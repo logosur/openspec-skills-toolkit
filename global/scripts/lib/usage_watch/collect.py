@@ -8,7 +8,7 @@ is not documented (design, evidence map): every field is read tolerantly, and a 
 Each run reads every file from its cursor (inode, size, byte offset) and appends normalised records to
 `<state_dir>/calls/<day>.jsonl` and `<state_dir>/turns/<day>.jsonl`. Readers deduplicate by id, the last record winning,
 so one pass and several passes give the same totals. A file whose inode changed or that shrank is read again from the
-start.
+start. Each run ends by writing or refreshing the aggregate that `status` reads (module aggregate).
 """
 from __future__ import annotations
 
@@ -311,9 +311,14 @@ def collect(cfg: dict, now_ts: float) -> dict:
         write_json(os.path.join(state_dir, 'cursors.json'), cursors)
         write_json(os.path.join(state_dir, 'sessions.json'), sessions)
         removed = prune(state_dir, now_ts, cfg['retention_days'])
+        from . import aggregate   # here: it reads the records through data, which imports this module
+        aggregate.refresh(state_dir, now_ts, _skipped_total(cursors))
     return {'calls': len(calls), 'turns': len(turns), 'pruned_files': removed}
 
 
 def skipped_lines(cfg: dict) -> int:
-    cursors = read_json(os.path.join(C.path(cfg, 'state_dir'), 'cursors.json'), {})
+    return _skipped_total(read_json(os.path.join(C.path(cfg, 'state_dir'), 'cursors.json'), {}))
+
+
+def _skipped_total(cursors: dict) -> int:
     return sum(c.get('skipped', 0) for c in cursors.values() if isinstance(c, dict) and isinstance(c.get('skipped'), int))

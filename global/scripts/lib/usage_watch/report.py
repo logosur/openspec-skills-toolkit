@@ -1,5 +1,6 @@
 """The status line, the self-refreshing page, `show` and `list` (design D12, D7, D10). Information only: no rule or
-command acts on the pace colour."""
+command acts on the pace colour. `status` takes its figures from the stored aggregate (module aggregate); the page builds
+the same rows from the records, so both share one place where figures are summed."""
 from __future__ import annotations
 
 import html
@@ -8,14 +9,17 @@ import os
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
-from . import attribution
+from . import aggregate, attribution
 from . import config as C
 from . import store
 from .collect import skipped_lines
-from .data import Data
+from .data import TOKENS, Data, price_of
 from .state import write_text
 
 WEEK = 7 * 86400
+# Unknown (null) while the usage is not aggregated.
+USAGE_FIGURES = ('week_units', 'week_budget_share', 'projected_ratio', 'calls', 'tokens', 'total_units',
+                 'unpriced_models', 'skipped_lines')
 
 
 def week_start(cfg: dict, now_ts: float) -> float:
@@ -50,41 +54,81 @@ def home_project_warning(cfg: dict) -> str | None:
     return f'the usage role home project {os.path.basename(home)} has no questions session'
 
 
-def status_data(cfg: dict, now_ts: float, data: Data | None = None) -> dict:
-    d = data or Data(cfg, now_ts)
+def figures(cfg: dict, now_ts: float, rows: list[dict]) -> dict:
+    """The usage figures from (hour, model, kind) rows, priced now: the one place where they are summed. Rows of an hour
+    that starts at or after the clock are ignored."""
     start = week_start(cfg, now_ts)
-    week = d.since(start)
-    week_units = sum(c['units'] for c in week)
+    week_units = total_units = 0.0
+    calls, tokens, unpriced = defaultdict(int), defaultdict(int), defaultdict(int)
+    for row in rows:
+        begin = row['hour'] * aggregate.HOUR
+        if begin >= now_ts:
+            continue
+        weights = price_of(row['model'], cfg['prices'])
+        if weights is None:
+            units = 0.0
+            unpriced[row['model']] += sum(row[k] for k in TOKENS)
+        else:
+            units = sum(row[k] * w for k, w in zip(TOKENS, weights)) / 1e6
+        total_units += units
+        if begin >= start:
+            week_units += units
+        calls[row['kind']] += row['calls']
+        for k in TOKENS:
+            tokens[k] += row[k]
+    return {'week_units': week_units, 'total_units': total_units,
+            'calls': {'main': calls['main'], 'subagent': calls['subagent'], 'advisor': calls['advisor'],
+                      'total': sum(calls.values())},
+            'tokens': dict(tokens), 'unpriced_models': dict(unpriced)}
+
+
+def status_data(cfg: dict, now_ts: float, data: Data | None = None) -> dict:
+    """What `status` prints. Without `data` the usage comes from the stored aggregate: no record, session or git is
+    touched. The page passes its `Data` and is never stale or missing."""
+    if data is None:
+        max_age_s = 2 * max(1, int(cfg['timer_interval_min'])) * 60
+        state, stored = aggregate.current(C.path(cfg, 'state_dir'), now_ts, max_age_s)
+    else:
+        state = 'ok'
+        stored = {'collected_at': None, 'skipped_lines': skipped_lines(cfg),
+                  'buckets': aggregate.bucket_rows(data.calls)}
+    start = week_start(cfg, now_ts)
     share = min(1.0, max(0.0, (now_ts - start) / WEEK))
-    pace, ratio = pace_of(cfg, share, week_units)
-    calls = defaultdict(int)
-    tokens = defaultdict(int)
-    for c in d.calls:
-        calls[c['kind']] += 1
-        for k in ('in', 'cw5', 'cw1h', 'cr', 'out'):
-            tokens[k] += int(c.get(k) or 0)
     budget = cfg['weekly_budget_units']
+    usage, pace, collected_at = dict.fromkeys(USAGE_FIGURES), 'unknown', None
+    if stored is not None:
+        sums = figures(cfg, now_ts, stored['buckets'])
+        pace, ratio = pace_of(cfg, share, sums['week_units'])
+        usage = dict(sums, week_units=round(sums['week_units'], 4), total_units=round(sums['total_units'], 4),
+                     week_budget_share=round(sums['week_units'] / budget, 4) if budget > 0 else None,
+                     projected_ratio=round(ratio, 4) if ratio is not None else None,
+                     skipped_lines=stored['skipped_lines'])
+        if stored['collected_at'] is not None:
+            collected_at = C.iso(stored['collected_at'])
     return {
         'now': C.iso(now_ts), 'week_start': C.iso(start), 'week_elapsed_share': round(share, 4),
-        'week_units': round(week_units, 4), 'unit_label': cfg['unit_label'], 'weekly_budget_units': budget,
-        'week_budget_share': round(week_units / budget, 4) if budget > 0 else None,
-        'pace': pace, 'projected_ratio': round(ratio, 4) if ratio is not None else None,
-        'calls': {'main': calls['main'], 'subagent': calls['subagent'], 'advisor': calls['advisor'],
-                  'total': sum(calls.values())},
-        'tokens': dict(tokens), 'total_units': round(sum(c['units'] for c in d.calls), 4),
-        'findings': store.counts(store.read(cfg)), 'unpriced_models': dict(d.unpriced),
-        'skipped_lines': skipped_lines(cfg), 'warning': home_project_warning(cfg),
+        'unit_label': cfg['unit_label'], 'weekly_budget_units': budget, 'pace': pace, **usage,
+        'aggregate': state, 'collected_at': collected_at,
+        'findings': store.counts(store.read(cfg)), 'warning': home_project_warning(cfg),
     }
 
 
 def status_line(s: dict) -> str:
-    budget = f', {round(s["week_budget_share"] * 100)}% of budget' if s['week_budget_share'] is not None else ''
     f = s['findings']
-    line = (f'usage-watch: week {round(s["week_elapsed_share"] * 100)}% elapsed, {s["week_units"]:g} {s["unit_label"]}'
-            f'{budget}, pace {s["pace"]} · findings new {f["new"]}, minor {f["minor"]}, asked {f["asked"]}, authorized {f["authorized"]}'
-            f' · unpriced {len(s["unpriced_models"])} · skipped {s["skipped_lines"]}')
+    findings = (f'findings new {f["new"]}, minor {f["minor"]}, asked {f["asked"]}, '
+                f'authorized {f["authorized"]}')
+    line = f'usage-watch: week {round(s["week_elapsed_share"] * 100)}% elapsed, '
+    if s['aggregate'] == 'missing':
+        line += f'usage not aggregated yet (run usage-watch collect), pace {s["pace"]} · {findings}'
+    else:
+        budget = (f', {round(s["week_budget_share"] * 100)}% of budget'
+                  if s['week_budget_share'] is not None else '')
+        line += (f'{s["week_units"]:g} {s["unit_label"]}{budget}, pace {s["pace"]} · {findings}'
+                 f' · unpriced {len(s["unpriced_models"])} · skipped {s["skipped_lines"]}')
     if s.get('warning'):
         line += f' · warning: {s["warning"]}'
+    if s['aggregate'] == 'stale':
+        line += f' · stale: figures as of {s["collected_at"]} (run usage-watch collect)'
     return line
 
 

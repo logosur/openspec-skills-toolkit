@@ -33,6 +33,22 @@ def _records(state_dir: str, sub: str):
             continue
 
 
+def read_calls(state_dir: str, until: float | None = None) -> dict:
+    """id -> call record, deduplicated across all day files: the last record wins, the tool calls of every record of an
+    id are kept, and the last text. With `until`, records after it are ignored."""
+    calls = {}
+    for rec in _records(state_dir, 'calls'):
+        if until is not None and rec['ts'] > until:
+            continue
+        old = calls.get(rec['id'])
+        if old is not None:
+            tools = list(old.get('tools') or [])
+            tools += [t for t in rec.get('tools') or [] if t not in tools]
+            rec = dict(rec, tools=tools, text=rec.get('text') or old.get('text'))
+        calls[rec['id']] = rec
+    return calls
+
+
 def price_of(model: str, prices: dict):
     for pattern, weights in prices.items():
         if re.search(pattern, model):
@@ -45,16 +61,7 @@ class Data:
         self.cfg = cfg
         self.now = now_ts
         state_dir = C.path(cfg, 'state_dir')
-        calls = {}
-        for rec in _records(state_dir, 'calls'):
-            if rec['ts'] > now_ts:
-                continue
-            old = calls.get(rec['id'])
-            if old is not None:
-                tools = list(old.get('tools') or [])
-                tools += [t for t in rec.get('tools') or [] if t not in tools]
-                rec = dict(rec, tools=tools, text=rec.get('text') or old.get('text'))
-            calls[rec['id']] = rec
+        calls = read_calls(state_dir, now_ts)
         self.turns = {}
         for rec in _records(state_dir, 'turns'):
             if rec['ts'] <= now_ts:
