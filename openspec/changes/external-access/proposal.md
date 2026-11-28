@@ -15,7 +15,7 @@ The cost is paid three times: in tokens (each project re-explains the mechanism)
 
 ## What Changes
 
-- A new optional module, `access`, with two read-only command-line pieces and one short skill:
+- A new optional module, `access`, with two read-only command-line pieces and one short skill (the change `access-setup-assistant` later added one exception, `stores fastlane`, for Google Play testing tracks):
   - **`mailbox`**: one interface over the backends an account can have — the local store of a desktop mail client, live IMAP, or a mail connector. Accounts are named in the piece's configuration; the command resolves the store, indexes it, searches, shows a message, lists a thread and saves attachments. For a connector account the command cannot make the call itself: it says which connector tools the session has to call and checks the connector's identity.
   - **`stores`**: one interface over Google Play (Developer API, service account) and App Store Connect (API key). It diagnoses what is missing, reads tracks, releases, reviews, versions and builds, checks the public listing, and prints the exact console address for what the API does not cover.
   - **`cuentas-externas`** skill: a routing page of a few lines. It is the only text a session loads; each command's `--help` is the documentation.
@@ -36,7 +36,7 @@ The cost is paid three times: in tokens (each project re-explains the mechanism)
 
 ## Out of scope
 
-- **Any write.** No sending, replying, moving, flagging or deleting mail; no upload, release, rollout, reply to a review or listing edit in a store. A later change may add writes behind their own authorisation.
+- **Any write.** No sending, replying, moving, flagging or deleting mail; no upload, release, rollout, reply to a review or listing edit in a store. A later change may add writes behind their own authorisation. (`access-setup-assistant` added one: `stores fastlane` uploads and promotes to Google Play testing tracks.)
 - **Lending a token to another program** (an external store CLI). The token of either store is read-write, so handing it to an arbitrary command is a write path; it belongs with the writes.
 - Creating credentials (a service account, an API key, a mail password). The owner of the account does that; `doctor` names exactly what is missing.
 - Installing external store or mail CLIs.
