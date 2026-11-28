@@ -46,4 +46,4 @@ None.
 Included: the two items above with their tests and texts.
 
 Excluded: other prefixed write names of a mail connector (a prefixed trash, label or draft tool), send names without
-one of the five words (design D2 lists them), the speed of `page`, `detect` and `tick`, installation on any machine.
+`send_` and one of the five words after it (design D2 lists them), the speed of `page`, `detect` and `tick`, installation on any machine.
