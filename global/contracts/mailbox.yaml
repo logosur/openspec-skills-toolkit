@@ -22,6 +22,7 @@ probes:
     contains: "header_scan_max"
   - name: help documents the header index setting
     args: [--help]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
     exit: [0]
     stdout: any
     contains: "index_headers"
