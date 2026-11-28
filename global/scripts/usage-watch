@@ -2,9 +2,12 @@
 """usage-watch: measure token usage from the local transcripts, detect usage far above normal, and turn each detection
 into a finding (module `usage`). No model is involved and the transcripts are only read.
 
-  usage-watch collect                       count new responses (incremental, deduplicated by message id)
+  usage-watch collect                       count new responses (incremental, deduplicated by message id) and write
+                                            the aggregate that status reads
   usage-watch detect                        run the nine rules; store new findings (never the same one twice)
-  usage-watch status [--json]               one line: week elapsed, units, pace (information only), findings
+  usage-watch status [--json]               one line: week elapsed, units, pace (information only), findings. The
+                                            usage is that of the last collect (it parses no record); the line says when
+                                            it is stale or not aggregated yet
   usage-watch page                          write the self-refreshing HTML page (page_path)
   usage-watch tick                          collect, detect and page: what the timer runs
   usage-watch show ID [--json]              one finding with the transcript locations that back it
