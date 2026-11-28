@@ -47,7 +47,7 @@ The `stores` command SHALL take each provider's settings (ids, key file path, co
 
 ### Requirement: Nothing in a store is changed
 
-The `stores` command SHALL only read. It SHALL offer no subcommand that uploads, releases, changes a rollout, edits a listing, answers a review or submits for review.
+The `stores` command SHALL only read, with one exception added by the change `access-setup-assistant`: `stores fastlane`, which can upload and promote to Google Play testing tracks (its capability `fastlane-boundary`). No other subcommand SHALL upload, release, change a rollout, edit a listing, answer a review or submit for review.
 
 #### Scenario: Requests are limited to an allow-list
 

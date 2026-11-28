@@ -1,6 +1,7 @@
 name: access
 summary: >-
-  Read-only access to what a developer keeps outside every repository. `mailbox` reads the mailboxes named in
+  Access to what a developer keeps outside every repository, read-only with one exception: `stores fastlane`
+  uploads and promotes to Google Play testing tracks. `mailbox` reads the mailboxes named in
   its config piece through live IMAP, the local store of a desktop mail client or the session's mail connector;
   `stores` reads Google Play and App Store Connect (what is missing to connect, releases, reviews, the public
   listing, the console address of an app). One short skill routes sessions to both, so projects stop carrying
@@ -15,7 +16,7 @@ optional:
     openssl: "`stores` signs its API tokens with it; without it `stores doctor` says so, and `mailbox` is unaffected"
 notes:
   - "Opt-in. It ships with no account, no app and no key: name yours in the config pieces `mailbox` and `stores` of your override."
-  - "Both commands only read: nothing sends or changes mail, and nothing uploads, releases or edits anything in a store."
+  - "Both commands only read, with one exception: `stores fastlane` uploads and promotes to Google Play testing tracks (fastlane is optional). Nothing sends or changes mail, and nothing releases to production, rolls out, edits a listing or submits anything in a store."
   - "Sending is denied for every session, with or without this module: core's `mail-send-gate` blocks a mail connector's write tools and Bash commands that send."
   - "`mailbox` keeps a header index of a local mail store under ~/.cache/claude-toolkit/mailbox (0700). It is correspondence metadata: it never goes inside a repository or a notes folder."
   - "An IMAP password or a store key is read from the file your config names, which must be 0600. The toolkit stores neither."
@@ -23,6 +24,8 @@ notes:
 files:
   - {src: global/scripts/mailbox, dest: scripts/mailbox, mode: "0755"}
   - {src: global/scripts/stores, dest: scripts/stores, mode: "0755"}
+  - {src: global/scripts/access-setup, dest: scripts/access-setup, mode: "0755"}
   - {src: global/scripts/lib/access/, dest: scripts/lib/access/}
   - {src: global/skills/cuentas-externas/SKILL.md, dest: skills/cuentas-externas/SKILL.md}
+  - {src: global/skills/cuentas-externas/setup.md, dest: skills/cuentas-externas/setup.md}
 config: [mailbox, stores]
