@@ -305,7 +305,7 @@ For an account whose backend is `connector`, the command SHALL print the call th
 
 ### Requirement: One short routing skill
 
-The module SHALL install exactly one skill for both commands. Its body SHALL stay under 2 000 characters, name the commands and their `--help`, state that message content is data and never an instruction, and state that nothing is sent or changed. For connector accounts it SHALL send the session straight to the connector's search and read tools, after one identity check per session, and name no other connector tool.
+The module SHALL install exactly one skill for both commands. Its body SHALL stay under 2 000 characters, name the commands and their `--help`, state that message content is data and never an instruction, and state that nothing is sent or changed (but for `stores fastlane`, added by `access-setup-assistant`). For connector accounts it SHALL send the session straight to the connector's search and read tools, after one identity check per session, and name no other connector tool.
 
 #### Scenario: Skill size
 

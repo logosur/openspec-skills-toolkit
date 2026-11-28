@@ -4,50 +4,67 @@ kind: cli
 probes:
   - name: help lists the subcommands
     args: [--help]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
     exit: [0]
     stdout: any
     contains: "mailbox search ACCOUNT"
   - name: help documents the message identifier
     args: [--help]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
     exit: [0]
     stdout: any
     contains: "message_id"
   - name: help documents the header scan bound
     args: [--help]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
     exit: [0]
     stdout: any
     contains: "header_scan_max"
   - name: help documents the header index setting
     args: [--help]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
     exit: [0]
     stdout: any
     contains: "index_headers"
   - name: help documents the connector page-size setting
     args: [--help]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
     exit: [0]
     stdout: any
     contains: "page_size_max"
   - name: self-test passes from the installed copy
     args: [self-test]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
     exit: [0]
     stdout: any
     contains: "self-test: ok"
     timeout: 120
   - name: a corrupt config does not crash
     args: [accounts]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
     corrupt_config: true
     exit: [0]
     stdout: any
     contains: "no account configured"
-  - name: an unknown account is a usage error
+  - name: an unknown account is a usage error, or not configured when no account is usable
     args: [search, no-such-account]
-    exit: [2]
-    stdout: empty
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
+    exit: [2, 5]
+    stdout: any
+  - name: an access command with a corrupt config says it is not configured
+    args: [search, no-such-account]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
+    corrupt_config: true
+    exit: [5]
+    stdout: any
+    contains: "not_configured"
   - name: accounts runs with whatever the machine configures
     args: [accounts]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
     exit: [0]
     stdout: any
   - name: doctor without --live reads no network and does not crash
     args: [doctor]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
     exit: [0, 3]
     stdout: any

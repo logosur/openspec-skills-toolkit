@@ -2,7 +2,7 @@
 
 Text by default, one line per item, at most 160 characters; `print_json` for scripts. Failures are one line
 on stderr and a fixed exit code (design D11): 0 ok, 1 unexpected or remote error, 2 usage or unknown
-account, 3 not available or not connected, 4 not found, 10 delegated to a connector.
+account, 3 not available or not connected, 4 not found, 5 not configured, 6 refused, 10 delegated to a connector.
 """
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import json
 import sys
 
 OK, ERROR, USAGE, UNAVAILABLE, NOT_FOUND, DELEGATED = 0, 1, 2, 3, 4, 10
+NOT_CONFIGURED, REFUSED = 5, 6
 DEFAULT_WIDTH = 160
 
 
