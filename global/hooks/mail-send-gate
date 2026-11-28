@@ -9,7 +9,9 @@ What it denies:
   - Connector tools `mcp__<server>__<tool>` (split at the last `__`) whose <tool> matches `send_tools`, unless the
     server matches `ignore_servers` (default: the desktop app's own `ccd_*` tools) or <tool> matches `read_tools`
     (read patterns always win). With `drafts` true, tools matching `draft_tools` pass. The server segment is never
-    compared with a stored connector identifier.
+    compared with a stored connector identifier. The default `send_tools` also denies a send behind a family prefix:
+    a <tool> with `send_` followed, anywhere later in the name, by email, mail, message, template or campaign
+    (`templates_send_test_template`, `resend_email`).
   - Shell commands that send mail (the `command` of Bash, Monitor or a connector's `run_in_terminal`), found at
     command position only (quote-aware split at shell separators, unquoted `$(…)` and backticks, `sh|bash|zsh|dash
     -c` or the commands a shell reads on stdin, `eval`, `su -c`, `find -exec`, assignments and wrappers such as sudo,
@@ -32,6 +34,14 @@ Known limits: a send inside a script file (`python3 send.py`, `bash send.sh`), a
 runner (`uv run`, `poetry run`, `npx`), a container or a remote host (`ssh`) is not seen (`extra_commands` covers a project's known scripts); detection is textual, so inline code that only
 mentions an SMTP library is denied; commands built at run time (`$CMD`, `eval`) are not seen; a non-mail connector
 tool named like a mail write (`send_message`) is denied unless its server matches `ignore_servers`.
+A connector send whose name has none of those five words after `send_` is not seen (`campaigns_send_now`, `email_send`,
+`sendEmail`, `send_sms`, `…_send_report`, and the hyphenated `send-email`), nor are other prefixed writes (a prefixed trash, label or draft tool).
+Accepted false positives of the prefixed rule: a read behind a family prefix (`templates_get_send_template_history`,
+because read patterns are anchored at the start), a tool that changes or cancels a send (`set_send_time_for_campaign`,
+`cancel_send_email`) and a message to a person that is not mail (`slack_send_message`, `whatsapp_send_template`). To
+let one pass, add its server to `ignore_servers` or a narrow pattern to `read_tools` in the override; either list
+replaces the default, so it must repeat the default entries. An override that sets `send_tools` also replaces the list
+and does not receive the prefixed pattern unless it repeats it.
 
 Never breaks a session: unparseable input, a non-object payload or any exception lets the call through with no output
 (the traceback goes to errors.log). decisions.log gets one line per deny and per exempt allow (time, session, tool,
@@ -68,6 +78,7 @@ DEFAULTS = {
         '^(label|unlabel)_(message|thread)$',
         '^(update_message_labels|apply_sensitive_message_label|apply_sensitive_thread_label)$',
         '^(create|update|delete)_label$',
+        'send_.*(email|mail|message|template|campaign)',
     ],
     'draft_tools': ['^(create_draft|update_draft)$'],
     'read_tools': ['^(search|get|list|read|download|fetch)_'],
