@@ -1,7 +1,8 @@
 """Configuration and local-file helpers shared by `mailbox` and `stores`.
 
-Nothing here reads a path at import time: the home directory, the config directory and the cache directory are
-resolved on every call, so a test can redirect them with HOME, CLAUDE_TOOLKIT_CONFIG_DIR and XDG_CACHE_HOME.
+Nothing here reads a path at import time: the home directory, the config directory, the override directory and the
+cache directory are resolved on every call, so a test can redirect them with HOME, CLAUDE_TOOLKIT_CONFIG_DIR,
+CLAUDE_TOOLKIT_OVERRIDE and XDG_CACHE_HOME.
 Secrets are never logged, printed or placed in an exception message.
 """
 from __future__ import annotations
@@ -32,25 +33,56 @@ def config_path(piece: str) -> Path:
     return _config_dir() / f'{piece}.json'
 
 
-def load(piece: str, defaults: dict) -> tuple[dict, str | None]:
-    """The config piece over DEFAULTS, deep-merged: the installer merges pieces shallowly, so an installed file may
-    carry a partial nested object and the sibling defaults must survive. A missing file gives the defaults; a broken
-    one gives the defaults and a one-line problem naming the file."""
-    values = copy.deepcopy(defaults)
-    path = config_path(piece)
+def override_dir() -> Path | None:
+    """$CLAUDE_TOOLKIT_OVERRIDE, else ~/.config/claude-toolkit (the installer's rule), or None when the override layer
+    is not read: CLAUDE_TOOLKIT_OVERRIDE is empty, or the config directory is redirected and no override is named, so
+    a redirected configuration stays closed."""
+    env = os.environ.get('CLAUDE_TOOLKIT_OVERRIDE')
+    if env is None:
+        if os.environ.get('CLAUDE_TOOLKIT_CONFIG_DIR'):
+            return None
+        return Path('~/.config/claude-toolkit').expanduser()
+    return Path(env).expanduser() if env else None
+
+
+def override_path(piece: str) -> Path | None:
+    root = override_dir()
+    return None if root is None else root / 'config' / f'{piece}.json'
+
+
+def _read_object(path: Path) -> tuple[dict, str]:
+    """The JSON object in PATH and ''; or {} and what is wrong with the file ('' too when there is no file)."""
     try:
         raw = path.read_text(encoding='utf-8')
     except FileNotFoundError:
-        return values, None
+        return {}, ''
     except (OSError, UnicodeDecodeError) as exc:
-        return values, f'{path}: cannot be read ({type(exc).__name__})'
+        return {}, f'cannot be read ({type(exc).__name__})'
     try:
         data = json.loads(raw)
     except ValueError:
-        return values, f'{path}: not valid JSON, using the defaults'
+        return {}, 'not valid JSON'
     if not isinstance(data, dict):
-        return values, f'{path}: not a JSON object, using the defaults'
-    return deep_merge(values, data), None
+        return {}, 'not a JSON object'
+    return data, ''
+
+
+def load(piece: str, defaults: dict) -> tuple[dict, str | None]:
+    """Three layers, deep-merged: DEFAULTS, the installed config piece, the override piece (so an edit of the override
+    works without reinstalling). The installer merges pieces shallowly, so a file may carry a partial nested object and
+    the sibling defaults must survive. A missing file adds nothing; a broken one is ignored and named in a one-line
+    problem."""
+    values = copy.deepcopy(defaults)
+    problems = []
+    installed, override = config_path(piece), override_path(piece)
+    for path, ignored in ((installed, 'using the defaults'), (override, 'ignoring it')):
+        if path is None:
+            continue
+        data, wrong = _read_object(path)
+        if wrong:
+            problems.append(f'{path}: {wrong}, {ignored}')
+        values = deep_merge(values, data)
+    return values, '; '.join(problems) or None
 
 
 def deep_merge(base: dict, over: dict) -> dict:
@@ -64,11 +96,59 @@ def deep_merge(base: dict, over: dict) -> dict:
     return merged
 
 
+PLACEHOLDER = '__FILL_IN__'      # a template value still to be filled in (design D3): it counts as not set
+
+
+def placeholder_fields(value: object, prefix: str = '') -> list[str]:
+    """The dotted names, under PREFIX, of the values of VALUE that hold the placeholder marker. A list counts as one
+    value; a VALUE that is itself a placeholder is named PREFIX."""
+    if isinstance(value, dict):
+        return [found for key, inner in value.items()
+                for found in placeholder_fields(inner, f'{prefix}.{key}' if prefix else str(key))]
+    if isinstance(value, list):
+        return [prefix] if any(placeholder_fields(inner) for inner in value) else []
+    return [prefix] if isinstance(value, str) and PLACEHOLDER in value else []
+
+
+def has_placeholder(value: object) -> bool:
+    return bool(placeholder_fields(value))
+
+
+def unset_placeholders(section: dict, defaults: dict) -> tuple[dict, list[str]]:
+    """A provider's settings without their placeholders, and the dotted names of the ones unset. An unset setting
+    takes its value in DEFAULTS again, or is left out when it has none."""
+    clean, unset = {}, []
+    for key, value in section.items():
+        if isinstance(value, dict):
+            default = defaults.get(key)
+            clean[key], inner = unset_placeholders(value, default if isinstance(default, dict) else {})
+            unset += [f'{key}.{name}' for name in inner]
+        elif has_placeholder(value):
+            unset.append(str(key))
+            if key in defaults:
+                clean[key] = copy.deepcopy(defaults[key])
+        else:
+            clean[key] = value
+    return clean, unset
+
+
 def lookup(table: object, name: str) -> dict | None:
     """The entry NAME of a config table (accounts, apps), or None; a non-dict entry does not count."""
     if isinstance(table, dict) and isinstance(table.get(name), dict):
         return table[name]
     return None
+
+
+def is_absent(path) -> bool:
+    """No file system entry at PATH. Anything that is there (a directory, a dangling link, a file that cannot be
+    checked) is not absent."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        return False
+    return False
 
 
 def is_private(path) -> tuple[bool, str]:
