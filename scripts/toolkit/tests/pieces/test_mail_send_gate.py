@@ -122,6 +122,27 @@ CONFIRM_PASSES = (
     'php -r \'$m = new PHPMailer\\PHPMailer\\PHPMailer(); $m->Host = "localhost";\'',
 )
 
+# A connector may prefix its tool names with a family: `send_` and a mail noun anywhere later in the name.
+PREFIXED_SENDS = (
+    'email_campaign_management_send_test_email', 'templates_send_test_template', 'transactional_send_transac_email',
+    'campaigns_send_campaign_now', 'send_campaign_now', 'x_send_emails', 'send_mail_merge', 'resend_email',
+    'send_templated_email', 'Email_Send_Test_Email',
+)
+
+# The reach of the prefixed rule: a change of the pattern shows here what it moves (synthetic names only).
+PREFIXED_PASSES = (  # nothing is sent
+    'x_get_email_campaigns', 'x_get_smtp_templates', 'senders_get_senders', 'senders_create_sender_email',
+    'create_email_campaign', 'update_campaign_sender', 'set_sender_email', 'send_file', 'send_keys', 'send_command',
+    'send_feedback', 'append_message', 'mailbox_send_status', 'get_send_test_email_status', 'list_send_message_logs',
+    'search_send_campaign_history',
+)
+PREFIXED_FALSE_POSITIVES = (  # denied although they send no mail: accepted
+    'templates_get_send_template_history', 'email_list_send_message_logs', 'set_send_time_for_campaign',
+    'campaigns_update_send_time_campaign', 'cancel_send_email', 'slack_send_message', 'sms_send_message',
+    'whatsapp_send_template', 'send_message_reaction',
+)
+PREFIXED_MISSES = ('campaigns_send_now', 'email_send', 'sendEmail', 'send_sms', 'x_send_report')  # send, not seen
+
 
 def load_hook(name='mail_send_gate_inproc'):
     loader = importlib.machinery.SourceFileLoader(name, HOOK)
@@ -346,6 +367,59 @@ class GateTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(out.getvalue(), '')
         self.assertIn('RuntimeError: boom', self.log('errors.log'))
+
+    # ---- 5.x prefixed send names of a connector
+
+    def test_prefixed_send_names_are_denied(self):
+        for name in PREFIXED_SENDS:
+            with self.subTest(tool=name):
+                self.assert_denied(self.tool('mcp__x__' + name), name)
+        self.assertEqual(self.log('decisions.log').count('deny-connector'), len(PREFIXED_SENDS))
+
+    def test_prefixed_send_is_denied_with_a_corrupt_config(self):
+        with open(os.path.join(self.config, 'mail-send-gate.json'), 'w') as fh:
+            fh.write('{not json')
+        self.assert_denied(self.tool('mcp__x__templates_send_test_template'), 'templates_send_test_template')
+
+    def test_prefixed_exemptions_keep_ignored_servers_and_read_verbs(self):
+        for name in ('mcp__ccd_session_mgmt__send_message', 'mcp__ccd_session__x_send_test_email'):
+            with self.subTest(tool=name):
+                self.assert_allowed(self.tool(name), name)
+        for name in ('get_send_test_email_status', 'list_send_message_logs', 'search_send_campaign_history'):
+            with self.subTest(tool=name):
+                self.assert_allowed(self.tool('mcp__x__' + name), name)
+
+    def test_prefixed_exemptions_leave_local_mailer_and_exempt_folder_as_before(self):
+        proj = os.path.join(self.tmp, 'proj')
+        os.makedirs(proj)
+        self.set_config(exempt_paths=[proj])
+        local = 'curl smtp://localhost:1025 --mail-rcpt a@example.test -T m'
+        self.assert_allowed(self.bash(local, cwd=proj))
+        self.assert_allowed(self.bash(local))
+        self.assert_denied(self.bash('sendmail -t < m'))
+        result = self.run_hook({'tool_name': 'mcp__x__x_send_test_email', 'session_id': 's1', 'cwd': proj,
+                                'tool_input': {}})
+        self.assert_denied(result, 'x_send_test_email')
+
+    def test_prefixed_reach_names_that_do_not_send_pass(self):
+        for name in PREFIXED_PASSES:
+            with self.subTest(tool=name):
+                self.assert_allowed(self.tool('mcp__x__' + name), name)
+
+    def test_prefixed_reach_accepted_false_positives_are_denied(self):
+        for name in PREFIXED_FALSE_POSITIVES:
+            with self.subTest(tool=name):
+                self.assert_denied(self.tool('mcp__x__' + name), name)
+
+    def test_prefixed_reach_known_misses_pass(self):
+        for name in PREFIXED_MISSES:
+            with self.subTest(tool=name):
+                self.assert_allowed(self.tool('mcp__x__' + name), name)
+
+    def test_prefixed_reach_known_misses_are_stated_in_the_hook(self):
+        limits = load_hook('mail_send_gate_limits').__doc__.split('Known limits:', 1)[1]
+        for name in ('campaigns_send_now', 'email_send', 'sendEmail', 'send_sms'):
+            self.assertIn(name, limits)
 
 
 if __name__ == '__main__':
