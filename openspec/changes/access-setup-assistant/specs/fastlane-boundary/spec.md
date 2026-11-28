@@ -132,6 +132,11 @@ Credentials SHALL be passed only through the variables of design D11, never in a
 - **WHEN** `play.key_file` is unset, or names a path where nothing exists
 - **THEN** the wrapper exits 5 without starting fastlane
 
+#### Scenario: A key pasted where its path belongs
+- **GIVEN** a `key_file` setting that holds the private key itself instead of a path
+- **WHEN** an operation runs, and `stores doctor` runs
+- **THEN** both exit 3, say that the setting holds a private key, print nothing of it and start no operation
+
 #### Scenario: Key not private or not parsable
 - **WHEN** the key file has mode 0644, or is not a service-account key
 - **THEN** the wrapper exits 3 without starting fastlane

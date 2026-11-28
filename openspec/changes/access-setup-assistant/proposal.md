@@ -1,6 +1,6 @@
 # Proposal — access-setup-assistant
 
-> **Status:** PROPOSED. Nothing implemented yet.
+> **Status:** IMPLEMENTED. Task 4.6 (`[prod-verify]`, a real fastlane and key) is not run.
 
 ## Why
 

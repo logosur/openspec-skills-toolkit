@@ -3996,6 +3996,8 @@ class Contract(Base):
         (corrupt / 'mailbox.json').write_text('{not json')
         names = []
         for probe in contract['probes']:
+            # whoever runs the contract may have an override of their own: every probe switches that layer off
+            self.assertEqual((probe.get('env') or {}).get('CLAUDE_TOOLKIT_OVERRIDE'), '', probe['name'])
             env = {k: v for k, v in os.environ.items() if not k.startswith('CLAUDE_')}
             env.update(self.env)
             env.update({k: str(v) for k, v in (probe.get('env') or {}).items()})
