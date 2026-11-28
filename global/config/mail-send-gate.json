@@ -10,7 +10,8 @@
     "^(mark|unmark)_(message|thread)_spam$",
     "^(label|unlabel)_(message|thread)$",
     "^(update_message_labels|apply_sensitive_message_label|apply_sensitive_thread_label)$",
-    "^(create|update|delete)_label$"
+    "^(create|update|delete)_label$",
+    "send_.*(email|mail|message|template|campaign)"
   ],
   "draft_tools": ["^(create_draft|update_draft)$"],
   "read_tools": ["^(search|get|list|read|download|fetch)_"],

@@ -10,6 +10,7 @@ CLAUDE_TOOLKIT_OVERRIDE inside it, synthetic transcripts (usage_watch.fixtures) 
 (USAGE_WATCH_NOW). The real home is never read: the script runs as a subprocess with that environment, and in-process
 checks run inside selftest.Sandbox, which points os.environ at the temporary HOME.
 """
+import builtins
 import contextlib
 import io
 import json
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -31,8 +33,10 @@ LIB = str(REPO_ROOT / 'global/scripts/lib')
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
+from usage_watch import aggregate, attribution  # noqa: E402
 from usage_watch import collect as collect_mod  # noqa: E402
 from usage_watch import config as C  # noqa: E402
+from usage_watch import data as data_mod  # noqa: E402
 from usage_watch import flow, report, rules, scenarios, store  # noqa: E402
 from usage_watch.data import Data  # noqa: E402
 from usage_watch.selftest import NOW, Sandbox  # noqa: E402
@@ -641,6 +645,402 @@ class StatusTest(Base):
         self.assertIn('warning', self.run_cli('status').stdout)
         self.home.lock('home-proj', repo, 'local_sup', mailbox='local_box')
         self.assertNotIn('warning', self.run_cli('status').stdout)
+
+
+# ------------------------------------------------------------------------------------------------ 4b. the aggregate
+def record(state, day, call_id, ts, model='model-small', kind='main', **tokens):
+    """One call record appended to <state>/calls/<day>.jsonl, in the collector's shape."""
+    folder = os.path.join(state, 'calls')
+    os.makedirs(folder, exist_ok=True)
+    rec = {'id': call_id, 'ts': ts, 'model': model, 'kind': kind, 'session': 's1', 'in': 0, 'cw5': 0, 'cw1h': 0,
+           'cr': 0, 'out': 0, **tokens}
+    with open(os.path.join(folder, day + '.jsonl'), 'a', encoding='utf-8') as fh:
+        fh.write(json.dumps(rec) + '\n')
+
+
+class AggregateTest(Base):
+    def test_a_whole_hour_belongs_to_the_bucket_before_it(self):
+        h = int(NOW // H)
+        self.assertEqual(NOW, h * H)
+        self.assertEqual([aggregate.hour_of(t) for t in (NOW - H + 1, NOW - 0.5, NOW, NOW + 0.5, NOW + 1)],
+                         [h - 1, h - 1, h - 1, h, h])
+
+    def test_build_sums_per_hour_model_and_kind_without_duplicates(self):
+        state, h = self.home.state, int(NOW // H)
+        record(state, '2026-01-14', 'a', NOW - 600, **{'in': 1, 'out': 2})
+        record(state, '2026-01-14', 'b', NOW, **{'in': 10, 'cr': 5})
+        record(state, '2026-01-14', 'c', NOW + 1, **{'in': 100})
+        record(state, '2026-01-15', 'a', NOW - 600, **{'in': 3, 'out': 4})   # the same id again: the last one wins
+        record(state, '2026-01-15', 'd', NOW - 60, kind='subagent', cw5=7)
+        record(state, '2026-01-15', 'e', NOW - 60, model='model-other', cw1h=9)
+        built = aggregate.build(state, NOW, 3)
+        self.assertEqual((built['version'], built['collected_at'], built['skipped_lines']), (1, NOW, 3))
+        sizes = [[name, os.path.getsize(os.path.join(state, 'calls', name))]
+                 for name in ('2026-01-14.jsonl', '2026-01-15.jsonl')]
+        self.assertEqual(built['sources'], sizes)
+        rows = {(r['hour'], r['model'], r['kind']): (r['calls'], r['in'], r['cw5'], r['cw1h'], r['cr'], r['out'])
+                for r in built['buckets']}
+        self.assertEqual(rows, {(h - 1, 'model-small', 'main'): (2, 13, 0, 0, 5, 4),
+                                (h - 1, 'model-small', 'subagent'): (1, 0, 7, 0, 0, 0),
+                                (h - 1, 'model-other', 'main'): (1, 0, 0, 9, 0, 0),
+                                (h, 'model-small', 'main'): (1, 100, 0, 0, 0, 0)})
+
+    def test_written_and_read_back(self):
+        state = self.home.state
+        self.assertIsNone(aggregate.read(state))
+        record(state, '2026-01-15', 'a', NOW - 60, out=1)
+        built = aggregate.build(state, NOW, 0)
+        aggregate.write(state, built)
+        self.assertEqual(aggregate.read(state), built)
+
+    def test_invalid_shapes_are_not_read_and_the_file_is_left_alone(self):
+        state = self.home.state
+        record(state, '2026-01-15', 'a', NOW - 60, out=1)
+        good = aggregate.build(state, NOW, 0)
+        row = good['buckets'][0]
+        bad = [[], 'text', None, {}, dict(good, version=2), dict(good, version=True), dict(good, collected_at='now'),
+               dict(good, collected_at=float('nan')), dict(good, collected_at=1e300), dict(good, skipped_lines=-1),
+               dict(good, sources={}), dict(good, sources=[['x']]), dict(good, sources=[['x', 'big']]),
+               dict(good, buckets={}), dict(good, buckets=[1]), dict(good, buckets=[dict(row, hour=1.5)]),
+               dict(good, buckets=[dict(row, model=None)]), dict(good, buckets=[dict(row, out='1')]),
+               dict(good, buckets=[{k: v for k, v in row.items() if k != 'calls'}])]
+        texts = [json.dumps(value) for value in bad] + ['{not json', '']
+        for text in texts:
+            with self.subTest(text=text[:80]):
+                with open(aggregate.path(state), 'w', encoding='utf-8') as fh:
+                    fh.write(text)
+                self.assertIsNone(aggregate.read(state))
+                self.assertEqual(read(aggregate.path(state)), text)
+        self.assertEqual(sorted(os.listdir(state)), ['aggregate.json', 'calls'])
+
+
+class AggregateCollectTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.tr = self.home.transcript('s1')
+        self.tr.user(NOW - 600, 'go').assistant(NOW - 500, msg_id='m1', inp=5, out=7)
+
+    def collect(self, now=NOW):
+        with self.sandbox:
+            return collect_mod.collect(C.load(), now)
+
+    def stored(self):
+        return aggregate.read(self.home.state)
+
+    def totals(self):
+        rows = self.stored()['buckets']
+        return sum(r['calls'] for r in rows), sum(r['in'] for r in rows), sum(r['out'] for r in rows)
+
+    def test_collect_writes_the_aggregate_of_the_records(self):
+        self.tr.raw('{not json')
+        self.collect()
+        data = self.stored()
+        self.assertEqual((data['collected_at'], data['skipped_lines']), (NOW, 1))
+        self.assertEqual(data['sources'], aggregate.sources(self.home.state))
+        self.assertEqual(self.totals(), (1, 5, 7))
+
+    def test_nothing_new_refreshes_only_the_time_and_the_skipped_count(self):
+        self.collect()
+        before = self.stored()
+        self.tr.raw('{not json')
+        with mock.patch.object(aggregate, 'read_calls', side_effect=AssertionError('records read')):
+            self.collect(NOW + 60)
+        self.assertEqual(self.stored(), dict(before, collected_at=NOW + 60, skipped_lines=1))
+
+    def test_a_damaged_aggregate_is_rebuilt_with_nothing_new(self):
+        self.collect()
+        good = self.stored()
+        file = aggregate.path(self.home.state)
+        for label, damage in (('deleted', None), ('not JSON', '{not json'),
+                              ('other version', json.dumps(dict(good, version=99, buckets=[])))):
+            with self.subTest(case=label):
+                if damage is None:
+                    os.remove(file)
+                else:
+                    with open(file, 'w', encoding='utf-8') as fh:
+                        fh.write(damage)
+                self.assertEqual(self.collect()['calls'], 0)
+                self.assertEqual(self.stored(), good)
+
+    def test_a_run_that_died_before_writing_is_repaired(self):
+        self.collect()
+        self.tr.assistant(NOW - 400, msg_id='m2', inp=1, out=1)
+        with mock.patch.object(aggregate, 'refresh', side_effect=RuntimeError('died')), self.assertRaises(RuntimeError):
+            self.collect()
+        self.assertNotEqual(self.stored()['sources'], aggregate.sources(self.home.state))
+        self.assertEqual(self.collect()['calls'], 0)
+        self.assertEqual(self.totals(), (2, 6, 8))
+
+    def test_pruned_records_leave_the_sums(self):
+        self.home.transcript('s-old').user(NOW - 20 * 86400, 'old').assistant(NOW - 20 * 86400 + 1, inp=100, out=100)
+        self.home.config(retention_days=30)
+        self.collect()
+        self.assertEqual(self.totals(), (2, 105, 107))
+        self.home.config(retention_days=15)
+        self.assertEqual(self.collect()['pruned_files'], 2)
+        self.assertEqual(self.totals(), (1, 5, 7))
+
+
+class StatusAggregateTest(Base):
+    PRICES = {'^model-small$': [1, 2, 3, 0.1, 5], '^model-adv$': [3, 0, 0, 0, 7]}
+
+    def json_status(self, now=NOW):
+        r = self.run_cli('status', '--json', now=now)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def line(self, now=NOW):
+        r = self.run_cli('status', now=now)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def collect(self, now=NOW):
+        r = self.run_cli('collect', now=now)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def one_call(self):
+        tr = self.home.transcript('s1')
+        tr.user(NOW - 600, 'go').assistant(NOW - 500, msg_id='m1', inp=1000000, out=0)
+        return tr
+
+    def state_files(self):
+        out = {}
+        for folder, _, names in os.walk(self.home.state):
+            for name in names:
+                file = os.path.join(folder, name)
+                with open(file, 'rb') as fh:
+                    out[os.path.relpath(file, self.home.state)] = (fh.read(), os.stat(file).st_mtime_ns)
+        return out
+
+    def assert_same_as_the_records(self):
+        shown = self.json_status()
+        with self.sandbox:
+            cfg = C.load()
+            d = Data(cfg, NOW)
+            week = d.since(report.week_start(cfg, NOW))
+            skipped = collect_mod.skipped_lines(cfg)
+        calls = {k: len([c for c in d.calls if c['kind'] == k]) for k in ('main', 'subagent', 'advisor')}
+        tokens = {k: sum(c[k] for c in d.calls) for k in ('in', 'cw5', 'cw1h', 'cr', 'out')}
+        self.assertEqual(shown['calls'], dict(calls, total=len(d.calls)))
+        self.assertEqual(shown['tokens'], tokens)
+        self.assertEqual(shown['unpriced_models'], d.unpriced)
+        self.assertEqual(shown['skipped_lines'], skipped)
+        self.assertAlmostEqual(shown['week_units'], sum(c['units'] for c in week), delta=0.001)
+        self.assertAlmostEqual(shown['total_units'], sum(c['units'] for c in d.calls), delta=0.001)
+        self.assertEqual(shown['aggregate'], 'ok')
+        return shown, d, week
+
+    def test_same_figures_as_the_records_in_one_run_or_several(self):
+        self.home.config(prices=self.PRICES)
+        with self.sandbox:
+            start = report.week_start(C.load(), NOW)
+        tr = self.home.transcript('s1')
+        tr.user(start - 7200, 'go')
+        tr.assistant(start - 3600, msg_id='before', inp=1000)
+        tr.assistant(start, msg_id='at-start', inp=500000)          # not in the week
+        tr.assistant(start + 1, msg_id='after-start', out=300000)
+        tr.assistant(start + 3600, msg_id='dup', inp=111, cw5=22, cw1h=33, cr=44, out=55)
+        tr.raw('{not json')
+        self.collect()
+        self.assert_same_as_the_records()
+        again = self.home.transcript('s1-resumed')
+        again.user(NOW - 7200, 'go')
+        again.assistant(start + 90000, msg_id='dup', inp=222, out=66)   # the same id, in another day file
+        again.assistant(NOW - 3600, msg_id='adv', iterations=[
+            {'type': 'message', 'input_tokens': 7000, 'output_tokens': 100},
+            {'type': 'advisor_message', 'model': 'model-adv', 'input_tokens': 40000, 'output_tokens': 4000}])
+        again.assistant(NOW - 10, msg_id='other', model='model-unpriced', inp=9, out=1)
+        self.home.subagent('s1', 'a1', ts=NOW - 5000)
+        self.collect()
+        shown, d, week = self.assert_same_as_the_records()
+        self.assertEqual(len([c for c in d.calls if c['id'] == 'dup']), 1)
+        self.assertNotIn('at-start', [c['id'] for c in week])
+        self.assertEqual((shown['calls']['advisor'], shown['calls']['subagent']), (1, 1))
+        self.assertEqual(list(shown['unpriced_models']), ['model-unpriced'])
+        self.assertEqual(shown['collected_at'], C.iso(NOW))
+
+    def test_damaged_or_outdated_aggregate_is_ok_after_a_collect(self):
+        self.one_call()
+        self.collect()
+        file = aggregate.path(self.home.state)
+        good = json.loads(read(file))
+        for label, damage in (('deleted', None), ('not JSON', '{not json'),
+                              ('other version', json.dumps(dict(good, version=99))), ('records appended', '')):
+            with self.subTest(case=label):
+                if damage is None:
+                    os.remove(file)
+                elif damage:
+                    with open(file, 'w', encoding='utf-8') as fh:
+                        fh.write(damage)
+                else:
+                    record(self.home.state, '2026-01-15', 'late', NOW - 60, out=1)
+                self.collect()
+                self.assertEqual(self.json_status()['aggregate'], 'ok')
+        self.assertEqual(self.json_status()['calls']['total'], 2)
+
+    def test_pruned_records_leave_the_figures(self):
+        self.one_call()
+        self.home.transcript('s-old').user(NOW - 20 * 86400, 'old').assistant(NOW - 20 * 86400 + 1, inp=100)
+        self.home.config(retention_days=30)
+        self.collect()
+        self.assertEqual(self.json_status()['calls']['total'], 2)
+        self.home.config(retention_days=15)
+        self.collect()
+        s = self.json_status()
+        self.assertEqual((s['calls']['total'], s['tokens']['in'], s['aggregate']), (1, 1000000, 'ok'))
+
+    def test_new_prices_show_without_a_new_collect(self):
+        self.one_call()
+        self.home.config(prices={'^model-small$': [2, 0, 0, 0, 0]})
+        self.collect()
+        s = self.json_status()
+        self.assertEqual((s['week_units'], s['total_units'], s['unpriced_models']), (2, 2, {}))
+        self.home.config(prices={'^model-small$': [7, 0, 0, 0, 0]})
+        self.assertEqual(self.json_status()['week_units'], 7)
+        self.home.config(prices={'^other$': [7, 0, 0, 0, 0]})
+        s = self.json_status()
+        self.assertEqual((s['week_units'], s['unpriced_models']), (0, {'model-small': 1000000}))
+
+    def test_missing_aggregate(self):
+        self.one_call()
+        self.collect()
+        with self.sandbox:
+            store.write(C.load(), {'x-1': {'id': 'x-1', 'state': 'new'}})
+        file = aggregate.path(self.home.state)
+        for text in (None, '{not json'):
+            with self.subTest(content=text):
+                if text is None:
+                    os.remove(file)
+                else:
+                    with open(file, 'w', encoding='utf-8') as fh:
+                        fh.write(text)
+                before = self.state_files()
+                s = self.json_status()
+                line = self.line()
+                self.assertEqual(self.state_files(), before)
+                self.assertEqual((s['aggregate'], s['pace'], s['collected_at']), ('missing', 'unknown', None))
+                for key in ('week_units', 'week_budget_share', 'projected_ratio', 'calls', 'tokens', 'total_units',
+                            'unpriced_models', 'skipped_lines'):
+                    self.assertIsNone(s[key], key)
+                self.assertEqual(s['findings']['new'], 1)
+                self.assertIn('usage not aggregated yet (run usage-watch collect)', line)
+                self.assertIn('pace unknown', line)
+                self.assertIn('findings new 1,', line)
+
+    def test_empty_home_prints_zeros_and_no_note(self):
+        s = self.json_status()
+        self.assertEqual((s['aggregate'], s['collected_at'], s['calls']['total'], s['week_units'], s['tokens'],
+                          s['skipped_lines']), ('ok', None, 0, 0, {}, 0))
+        line = self.line()
+        self.assertIn(' 0 units, pace unknown', line)
+        for note in ('stale', 'not aggregated'):
+            self.assertNotIn(note, line)
+
+    def test_old_aggregate_is_stale(self):
+        self.one_call()
+        self.collect()
+        fresh = self.json_status(now=NOW + 30 * 60)      # exactly twice the interval is not older than it
+        self.assertEqual(fresh['aggregate'], 'ok')
+        old = self.json_status(now=NOW + 30 * 60 + 1)
+        self.assertEqual((old['aggregate'], old['collected_at']), ('stale', C.iso(NOW)))
+        for key in ('week_units', 'total_units', 'calls', 'tokens', 'skipped_lines'):
+            self.assertEqual(old[key], fresh[key], key)
+        self.assertTrue(self.line(now=NOW + 31 * 60).endswith(
+            f'stale: figures as of {C.iso(NOW)} (run usage-watch collect)'))
+        self.home.config(timer_interval_min=60)
+        self.assertEqual(self.json_status(now=NOW + 31 * 60)['aggregate'], 'ok')
+
+    def test_records_newer_than_the_aggregate_are_stale(self):
+        self.one_call()
+        self.collect()
+        record(self.home.state, '2026-01-15', 'late', NOW - 60, out=1)
+        s = self.json_status()
+        self.assertEqual((s['aggregate'], s['calls']['total']), ('stale', 1))
+        self.assertIn('stale', self.line())
+
+    def test_the_page_does_not_depend_on_the_file(self):
+        self.one_call()
+        self.collect()
+        line = self.line()
+        os.remove(aggregate.path(self.home.state))
+        r = self.run_cli('page', now=NOW)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        page = read(os.path.join(self.home.state, 'usage.html'))
+        self.assertIn(f'<p class="status">{line}</p>', page)
+        for note in ('stale', 'not aggregated'):
+            self.assertNotIn(note, page)
+        self.assertFalse(os.path.exists(aggregate.path(self.home.state)))
+
+
+class StatusSpeedTest(Base):
+    """Design D6: what `status` touches, and its CPU time against rebuilding from the records in the same process. No
+    limit in seconds, so the result does not depend on how loaded the machine is."""
+
+    def test_status_reads_no_record_and_runs_nothing(self):
+        repo = self.home.git_repo('proj')
+        self.home.lock('proj', repo, 'local_sup', mailbox='local_box')
+        self.home.usage_role('local_u', home_project=repo)
+        self.home.app_record('local_s1', 's1', repo)
+        self.home.transcript('s1', cwd=repo).user(NOW - 600, 'go').assistant(NOW - 500, inp=1000000, out=0)
+        forbidden = AssertionError('status must not do this')
+        with self.sandbox:
+            self.home.config(prices={'.': [1, 0, 0, 0, 0]})
+            cfg = C.load()
+            collect_mod.collect(cfg, NOW)
+            store.write(cfg, {})
+            opened = []
+
+            def recording(real):
+                def wrapper(file, *args, **kwargs):
+                    opened.append(os.path.realpath(os.fsdecode(file)))
+                    return real(file, *args, **kwargs)
+                return wrapper
+
+            with mock.patch.object(subprocess, 'run', side_effect=forbidden), \
+                    mock.patch.object(subprocess, 'Popen', side_effect=forbidden), \
+                    mock.patch.object(attribution, 'sessions_info', side_effect=forbidden), \
+                    mock.patch.object(data_mod, '_records', side_effect=forbidden), \
+                    mock.patch.object(builtins, 'open', recording(builtins.open)), \
+                    mock.patch.object(io, 'open', recording(io.open)), \
+                    mock.patch.object(os, 'open', recording(os.open)):
+                s = report.status_data(cfg, NOW)
+        self.assertEqual((s['aggregate'], s['calls']['total'], s['week_units'], s['warning']), ('ok', 1, 1, None))
+        allowed = {aggregate.path(self.home.state), os.path.join(self.home.state, 'findings.json'),
+                   os.path.join(self.home.supervisor, 'usage-role.json'),
+                   os.path.join(self.home.supervisor, 'locks', 'proj.json')}
+        self.assertIn(aggregate.path(self.home.state), opened)   # the recording sees the reads
+        self.assertEqual(set(opened) - allowed, set())
+        for name in ('sessions.json', 'cursors.json'):
+            self.assertTrue(os.path.exists(os.path.join(self.home.state, name)), name)
+
+    def test_status_costs_a_fraction_of_rebuilding_from_the_records(self):
+        calls = os.path.join(self.home.state, 'calls')
+        os.makedirs(calls)
+        total, per_day = 0, 15000
+        for day in range(3):
+            with open(os.path.join(calls, f'2026-01-{12 + day}.jsonl'), 'w', encoding='utf-8') as fh:
+                for i in range(per_day):
+                    fh.write(json.dumps({
+                        'id': f'm{total}', 'ts': NOW - 3 * 86400 + total * 5, 'session': f's{i % 20}',
+                        'model': ('model-small', 'model-other')[i % 2], 'kind': ('main', 'subagent')[i % 7 == 0],
+                        'in': 10, 'cw5': 1, 'cw1h': 1, 'cr': 100, 'out': 20}) + '\n')
+                    total += 1
+
+        def best(runs, work):
+            spent = []
+            for _ in range(runs):
+                begin = time.process_time()
+                work()
+                spent.append(time.process_time() - begin)
+            return min(spent)
+
+        with self.sandbox:
+            cfg = C.load()
+            aggregate.refresh(self.home.state, NOW, 0)
+            self.assertEqual(report.status_data(cfg, NOW)['calls']['total'], total)
+            status = best(5, lambda: report.status_data(cfg, NOW))
+            rebuild = best(3, lambda: Data(cfg, NOW))
+        self.assertLessEqual(status, rebuild / 5, f'status {status:.4f}, rebuild {rebuild:.4f} (CPU seconds)')
 
 
 class PageTest(Base):
