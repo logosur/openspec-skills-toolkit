@@ -25,8 +25,8 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 
 from access import mail_local, settings
-from access.mail_message import (Filters, Interrupted, Item, NotFound, SearchResult, Unavailable, decode_words, mutf7_decode,
-                                 party_and_direction, split_headers, summarize)
+from access.mail_message import (Filters, Interrupted, Item, NotConfigured, NotFound, SearchResult, Unavailable,
+                                 decode_words, mutf7_decode, party_and_direction, split_headers, summarize)
 
 TIMEOUT = 20
 FETCH_BATCH = 200
@@ -104,11 +104,18 @@ class ImapBackend:
             handle.write(document)
 
     def _credentials(self) -> str:
-        """The password, or Unavailable with the reason. Never connects, never reveals the value."""
+        """The password, or Unavailable with the reason (NotConfigured when something is just not there yet). Never
+        connects, never reveals the value."""
+        missing = []                     # (reason, setting, why)
         if not self.host:
-            raise Unavailable('imap.host is not configured')
+            missing.append(('imap.host is not configured', 'imap.host', 'unset'))
         if not self.credentials_file:
-            raise Unavailable('imap.credentials_file is not configured')
+            missing.append(('imap.credentials_file is not configured', 'imap.credentials_file', 'unset'))
+        elif settings.is_absent(settings.expand(self.credentials_file)):
+            missing.append((f'{settings.expand(self.credentials_file)} does not exist', 'imap.credentials_file',
+                            'file_missing'))
+        if missing:
+            raise NotConfigured(missing[0][0], [(setting, why) for _, setting, why in missing])
         path = settings.expand(self.credentials_file)
         ok, why = settings.is_private(path)
         if not ok:
@@ -118,7 +125,7 @@ class ImapBackend:
         except OSError as exc:
             raise Unavailable(f'{path} cannot be read ({type(exc).__name__})') from None
         if not values.get(self.password_var):
-            raise Unavailable(f'{path} has no {self.password_var} value')
+            raise NotConfigured(f'{path} has no {self.password_var} value', [('imap.password_var', 'unset')])
         marker = self._marker()
         if marker:
             until = time.strftime('%H:%M', time.localtime(float(marker['until'])))

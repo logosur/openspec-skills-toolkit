@@ -4,30 +4,43 @@ kind: cli
 probes:
   - name: help lists the subcommands
     args: [--help]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
     exit: [0]
     stdout: any
     contains: "stores doctor"
   - name: self-test passes from the installed copy
     args: [self-test]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
     exit: [0]
     stdout: any
     contains: "self-test: ok"
     timeout: 120
   - name: a corrupt config does not crash
     args: [apps]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
     corrupt_config: true
     exit: [0]
     stdout: any
     contains: "no app is configured"
   - name: apps runs with whatever the machine configures
     args: [apps]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
     exit: [0]
     stdout: any
   - name: doctor without --live sends nothing and does not crash
     args: [doctor]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: "", PATH: "/nonexistent"}
     exit: [0, 3]
     stdout: any
-  - name: an unknown app is a usage error
+  - name: an unknown app is a usage error, or not configured when no app is usable
     args: [public, no-such-app]
-    exit: [2]
-    stdout: empty
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
+    exit: [2, 5]
+    stdout: any
+  - name: an access command with a corrupt config says it is not configured
+    args: [public, no-such-app]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
+    corrupt_config: true
+    exit: [5]
+    stdout: any
+    contains: "not_configured"

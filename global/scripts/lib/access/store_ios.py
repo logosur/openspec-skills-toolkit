@@ -63,8 +63,10 @@ def read_checks(cfg: dict, apps: dict) -> list[store_auth.Check]:
     mine = [a for a in apps.values() if a.get('provider') == NAME and a.get('id')]
     checks = [store_auth.Check('an app is configured for ios', bool(mine),
                                'add an app with provider ios and its bundle id under apps in the config piece stores'),
-              store_auth.Check('ios.key_id configured', bool(cfg.get('key_id')), 'set ios.key_id to the API key id'),
-              store_auth.Check('ios.issuer_id configured', bool(cfg.get('issuer_id')), 'set ios.issuer_id to the issuer id of the API keys page')]
+              store_auth.Check('ios.key_id configured', bool(cfg.get('key_id')), 'set ios.key_id to the API key id',
+                               missing=('ios.key_id', 'unset')),
+              store_auth.Check('ios.issuer_id configured', bool(cfg.get('issuer_id')),
+                               'set ios.issuer_id to the issuer id of the API keys page', missing=('ios.issuer_id', 'unset'))]
     checks += store_auth.key_checks('ios.key_file', cfg.get('key_file') or '', 'ec-p256')
     checks.append(store_auth.openssl_check())
     return checks
