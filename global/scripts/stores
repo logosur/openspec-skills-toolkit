@@ -322,12 +322,15 @@ def fastlane_credential(cfg, provider):
     if provider == store_ios.NAME:
         missing += [(f'ios.{field}', 'unset') for field in setup_check.IOS_IDS if not section.get(field)]
     configured = section.get('key_file') or ''
+    pasted = store_auth.holds_key_text(configured)     # the key where its path belongs: never looked up or quoted
     if not configured:
         missing.append((f'{provider}.key_file', 'unset'))
-    elif settings.is_absent(settings.expand(configured)):
+    elif not pasted and settings.is_absent(settings.expand(configured)):
         missing.append((f'{provider}.key_file', 'file_missing'))
     if missing:
         report_unset(cfg, missing)
+    if pasted:
+        die(output.UNAVAILABLE, f'{provider}.key_file holds a private key; set it to the path of the key file')
     try:
         path = str(settings.expand(configured))
         if not os.path.isabs(path):

@@ -1,7 +1,7 @@
 # GAPS — access-setup-assistant (spec review)
 
 > **Mode:** A
-> **Real status:** gaps verified, then hydrated into design, specs and tasks. No product code or test written or run.
+> **Real status:** implemented. The spec review (G-01 to G-25) came before the code; the independent confirmation (G-26 on) read the code and ran the affected checks. Task 4.6 is not run.
 
 ## Methodology
 
@@ -44,13 +44,26 @@ Single reviewer, inline, read-only on the code. The apply phase of this review t
 | G-24 | med | The look-alike scenario would pass for a missing `aab:` alone | fastlane spec | HYDRATED | scenario starts from a valid request |
 | G-25 | low | A placeholder written for a missing `id` unuses the whole entry | D3 against D5 | HYDRATED | stated in D5 |
 
+## Post-apply confirmation
+
+Independent review of the code and tests against the spec, after the merge of the main branch.
+
+| ID | Sev | Gap | Evidence (FACT) | Status | Where |
+|----|-----|-----|-----------------|--------|-------|
+| G-26 | high | A private key pasted into `key_file` in place of its path was printed: `stores fastlane` quoted it in its "not private" error when the system could not look the text up as a path; `doctor` quoted the configured value too | reproduced with a synthetic key; new test failed before the fix | FIXED | `store_auth.holds_key_text`, `key_checks`, `stores`; D11; scenario "A key pasted where its path belongs" |
+| G-27 | low | A `mailbox` contract probe that arrived with the merge did not switch the override layer off (D15), and nothing checked it | `mailbox.yaml`; new assertion failed before the fix | FIXED | `mailbox.yaml`; the contract tests of `mailbox` and `stores` assert it on every probe |
+| G-28 | low | The design did not say that the directories above the working directory are those of `TMPDIR` | design D9, D12 | HYDRATED | D12 (UNKNOWN) |
+| G-29 | low | Proposal, review and verification documents still said nothing was implemented | those files | FIXED | proposal, GAPS, VERIFY |
+
+Probed with no defect found: the fastlane policy (some 600 thousand generated requests, no accepted write outside the testing tracks or with a listing upload); the assistant over random configurations (no value of the right type changed).
+
 ## Out of v1 (does not block APPLY)
 
 - Custom project lanes: possible follow-up with its own design (design D10).
 - A key printed re-encoded or split inside a line is not redacted (D12).
 - UNKNOWN: installed fastlane version behaviour; whether a testing release commit sends other pending console changes (D12).
 
-## Verification (this document)
+## Verification (spec review)
 
 - **Verified:** code, tests, contracts and sizes cited above were read; `openspec validate access-setup-assistant --strict` and the privacy scan were run (see the review report).
 - **Not verified:** no test, `try.sh` or fastlane run; whether the whole suite passes under a temporary `HOME` (task 4.4).
@@ -60,6 +73,6 @@ Single reviewer, inline, read-only on the code. The apply phase of this review t
 | Metric | Count |
 |--------|------:|
 | FACT pending hydrate | 0 |
-| HYDRATED | 25 |
+| HYDRATED or FIXED | 29 |
 
 Gaps pending (mejora + apply): 0
