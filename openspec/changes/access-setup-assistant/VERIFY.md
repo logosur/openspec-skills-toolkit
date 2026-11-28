@@ -1,4 +1,16 @@
-# VERIFY — access-setup-assistant (preparation and review)
+# VERIFY — access-setup-assistant
+
+## Confirmation after apply
+
+| Check | Result |
+|---|---|
+| Test modules `test_mailbox`, `test_stores`, `test_fastlane`, `test_access_setup`, `test_access_helpers`, one at a time, temporary override, no display | pass (fake fastlane only) |
+| `mailbox` header index from the main branch next to the changes here | both sets of `mailbox` tests pass together; one probe fixed (`GAPS.md` G-27) |
+| Repository validator and its tests, `openspec validate --strict`, privacy scan, example run | pass |
+| Whole suite | run in the apply phase (task 4.4) and repeated by CI; not repeated here |
+| Real fastlane and key | **not run** (task 4.6, `[prod-verify]`) |
+
+## Preparation and review (before apply)
 
 | Check | Result |
 |---|---|

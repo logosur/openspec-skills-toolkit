@@ -1131,6 +1131,26 @@ class Credentials(CommandCase):
             with self.subTest(ios=index):
                 self.assert_wrong_key('ios', self.key_copy(None, f'ios-{index}', text=text))
 
+    def test_a_key_pasted_where_its_path_belongs_is_never_quoted(self):
+        # one line longer than a file name can be, so the file system refuses to look the "path" up at all
+        body = base64.b64encode(os.urandom(600)).decode().replace('/', 'x')
+        pem = '\n'.join((PEM_MARK % 'BEGIN', body, PEM_MARK % 'END')) + '\n'
+        for provider, pasted in (('play', pem), ('ios', pem), ('play', json.dumps({'private_key': pem}))):
+            with self.subTest(provider=provider, json=pasted.startswith('{')):
+                self.forget_calls()               # `doctor` of the subtest before asked fastlane its version
+                self.use_key(provider, pasted)
+                proc = self.assert_exit(3, *(self.PLAY_READ if provider == 'play' else self.IOS_READ))
+                self.assertIn(f'{provider}.key_file holds a private key', proc.stderr)
+                self.assertNotIn(body[:40], proc.stdout + proc.stderr)
+                for extra in ((), ('--json',)):
+                    doctor = subprocess.run([sys.executable, '-B', STORES, 'doctor', provider, *extra],
+                                            capture_output=True, text=True, env=self.environ(), cwd=self.project,
+                                            timeout=60)
+                    self.assertEqual(doctor.returncode, 3, doctor.stderr)
+                    self.assertIn('holds a private key', doctor.stdout)
+                    self.assertNotIn(body[:40], doctor.stdout + doctor.stderr)
+                    self.assertNotIn('Traceback', doctor.stderr)
+
     def test_openssl_is_not_needed(self):
         self.assertIsNone(shutil.which('openssl', path=self.environ()['PATH']))
         self.assert_runs(*self.IOS_READ)
