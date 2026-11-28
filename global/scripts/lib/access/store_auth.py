@@ -237,13 +237,22 @@ def exchange_google_token(key: dict, token_url: str, timeout: float = 20, now: f
 class Check:
     """One prerequisite: its name, whether it holds, and the single action that fixes it.
 
-    `reads` is False for what only the console addresses need (a read does not wait for it)."""
+    `reads` is False for what only the console addresses need (a read does not wait for it). `missing` is
+    (setting, why) when the prerequisite fails only because it is not configured yet (setting unset, or nothing at the
+    path it names), as opposed to a file that is there and wrong; `doctor` does not print it."""
 
-    def __init__(self, name: str, ok: bool, action: str = '', reads: bool = True):
-        self.name, self.ok, self.action, self.reads = name, ok, action, reads
+    def __init__(self, name: str, ok: bool, action: str = '', reads: bool = True,
+                 missing: tuple[str, str] | None = None):
+        self.name, self.ok, self.action, self.reads, self.missing = name, ok, action, reads, missing
 
     def as_dict(self) -> dict:
         return {'check': self.name, 'status': 'ok' if self.ok else 'missing', 'action': '' if self.ok else self.action}
+
+
+def holds_key_text(value: object) -> bool:
+    """Whether the VALUE of a `key_file` setting is the key itself, pasted where its path belongs."""
+    from .fastlane_run import holds_private_key
+    return holds_private_key(str(value).encode('utf-8', 'replace'))
 
 
 def require_private(path: str) -> None:
@@ -259,12 +268,18 @@ def key_checks(setting: str, path: str, kind: str) -> list[Check]:
 
     The list stops at the first one that is missing: a check that depends on it would only repeat "fix it first"."""
     from . import settings
+    if holds_key_text(path):      # every line below quotes the path: stop before one quotes the key
+        return [Check(f'{setting} configured', False,
+                      f'{setting} holds a private key; set it to the path of the key file')]
     if not path:
-        return [Check(f'{setting} configured', False, f'set {setting} in the config piece stores to the key file path')]
+        return [Check(f'{setting} configured', False, f'set {setting} in the config piece stores to the key file path',
+                      missing=(setting, 'unset'))]
     expanded = str(settings.expand(path))
     checks = [Check(f'{setting} configured', True)]
     if not os.path.isfile(expanded):
-        return checks + [Check(f'{setting} exists', False, f'put the key file at {path} or fix {setting}')]
+        # something else at that path (a directory, say) is a wrong file, not a missing one
+        return checks + [Check(f'{setting} exists', False, f'put the key file at {path} or fix {setting}',
+                               missing=(setting, 'file_missing') if settings.is_absent(expanded) else None)]
     checks.append(Check(f'{setting} exists', True))
     private, _reason = settings.is_private(expanded)
     if not private:
