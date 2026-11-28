@@ -43,7 +43,7 @@ answers their questions with a decision panel, and `heavy-jobs` denies heavy com
 emulators) that are not launched through its semaphore. `accounts` installs the session sync between Claude
 accounts and `account-switch`, which resumes the sessions a switch left stopped; they only run once you start
 the sync's service. `routines` installs the machine's own routine engine, which runs nothing until you add
-its timer. `access` installs two read-only commands, `mailbox` and `stores`, that do nothing until a session calls them. `usage` installs
+its timer. `access` installs `mailbox` and `stores`, which do nothing until a session calls them and only read, with one exception: `stores fastlane` uploads and promotes to Google Play testing tracks. `usage` installs
 `usage-watch`, which only reads the transcripts and measures nothing until you run it or add its timer. The [main README](../../README.md#modules) has the table.
 
 ## What each file turns on

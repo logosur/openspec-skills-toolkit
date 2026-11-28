@@ -24,6 +24,15 @@ class Unavailable(Exception):
     """A backend cannot answer; the text is the one-line reason."""
 
 
+class NotConfigured(Unavailable):
+    """A backend cannot answer only because something it needs is not configured. MISSING holds (setting, why) pairs,
+    the setting named inside the account entry (design D1, D2 of access-setup-assistant)."""
+
+    def __init__(self, reason: str, missing):
+        super().__init__(reason)
+        self.missing = list(missing)
+
+
 class Interrupted(Unavailable):
     """A live lookup failed after the message itself had been read (a timeout, a dropped connection). It carries the
     message's identifiers, so another backend can finish the job from them."""
