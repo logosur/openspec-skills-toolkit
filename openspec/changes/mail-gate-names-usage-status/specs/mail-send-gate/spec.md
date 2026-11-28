@@ -42,5 +42,5 @@ A test SHALL hold the synthetic names of design D2 in three lists, names that pa
 - **THEN** it is denied
 
 #### Scenario: Known misses
-- **WHEN** the tool is `campaigns_send_now`, `email_send`, `sendEmail` or `send_sms`
+- **WHEN** the tool is `campaigns_send_now`, `email_send`, `sendEmail`, `send_sms` or `send-email`
 - **THEN** the hook prints nothing, and the hook's «Known limits» text says that such names are not seen

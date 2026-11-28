@@ -48,7 +48,7 @@ Run against the pattern with the shipped read patterns; the spec's tests pin eac
 | Accepted false positive: changes or cancels a send | `set_send_time_for_campaign`, `campaigns_update_send_time_campaign`, `cancel_send_email` | denied |
 | Accepted false positive: not mail, but a message to a person | `slack_send_message`, `sms_send_message`, `whatsapp_send_template`, `send_message_reaction` | denied |
 | Mail word only before `send_` | `mailbox_send_status` | pass |
-| Known miss (out of scope) | `campaigns_send_now`, `email_send`, `sendEmail`, `send_sms`, `…_send_report` | pass |
+| Known miss (out of scope) | `campaigns_send_now`, `email_send`, `sendEmail`, `send_sms`, `…_send_report`, `send-email` | pass |
 
 Remedy for a false positive, in the override: add the connector's server to `ignore_servers`, or add a narrow pattern
 to `read_tools`. Either list replaces the default, so it must repeat the default entries.
