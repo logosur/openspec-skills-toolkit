@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""stores: read-only view of an app's state in Google Play and App Store Connect.
+"""stores: an app's state in Google Play and App Store Connect, and fastlane limited to testing tracks.
 
 Apps are named in the config piece `stores` (apps: alias -> provider, id, console_id, name); the provider of an
-alias decides which reads exist for it. Nothing is ever changed in a store: no upload, release, rollout, listing
-edit, review answer or submission exists here. No token is ever printed or handed to another program.
+alias decides which reads exist for it. Everything only reads, with one exception: `stores fastlane` can upload and
+promote to Google Play testing tracks. No production release, rollout, listing edit, review answer or submission
+exists here. No token is ever printed or handed to another program.
 
 Usage
   stores apps [--json] [--remote]        configured apps; --remote also lists the App Store Connect team's apps
   stores doctor [play|ios] [--live] [--json]
       One line per prerequisite: ok or missing plus the single action that fixes it; exit 3 if any is missing.
       --live also exchanges the token and asks the service whether each configured app is readable.
+      One more line says the fastlane version, or that it is absent; fastlane is optional and never changes the code.
   stores url PROVIDER [APP] [PAGE]       console address (browser) of the account, an app or a page of an app
   stores public APP [--json]             is the public store page up (no key needed); exit 4 when it is not
   stores tracks APP [--limit N] [--json]    Google Play: tracks and releases, rollout fraction
@@ -18,30 +20,52 @@ Usage
   stores versions APP [--limit N] [--json]  App Store Connect: versions and their store state
   stores builds APP [--limit N] [--json]    App Store Connect: builds, processing state, expired
   stores review APP [--limit N] [--json]    App Store Connect: review submissions
-  stores self-test                        signing, token exchange and one read per provider on a loopback simulator
+  stores fastlane APP OPERATION [key:value ...]
+      Run fastlane for one of six operations, with an argument list this command writes from the checked values.
+      Google Play, T being internal, alpha (closed testing), beta (open testing) and, for the two reads, production:
+        track_version_codes track:T
+        track_release_names track:T
+        upload track:T aab:PATH|apk:PATH [release_status:completed|draft] [mapping:PATH.txt]
+        promote from:T to:T version_code:N [release_status:completed|draft]
+      App Store Connect: testflight_build_number, app_store_build_number
+      Anything else is refused (6): another operation, parameter or value, any option, a lane, production as the
+      destination. Listing texts, images, screenshots and release notes are never uploaded. fastlane runs in an empty
+      directory with few environment variables; the key goes by environment and is redacted from its output, of which
+      the last 60 lines are printed. This is not a sandbox: it keeps this command from being used wrongly, and does
+      not stop another program that can read the same key file.
+  stores self-test                        signing, token exchange, one read per provider on a loopback simulator and
+                                          the not-configured answers
 
 Output: text, one line per item (160 characters at most) and the total when cut; --json for scripts.
-Exit codes: 0 ok, 1 unexpected or remote error, 2 usage or unknown app, 3 not available or not connected,
-4 not found.
+Exit codes: 0 ok, 1 unexpected or remote error (a failed fastlane run), 2 usage or unknown app, 3 not available or
+not connected (fastlane missing included), 4 not found, 5 not configured, 6 refused (`stores fastlane`).
+
+Not configured (5): a read, `url` or `fastlane` cannot run only because an app, a setting or the key file it names is not there
+yet (a value holding __FILL_IN__ counts as not set). One JSON line on stdout, with or without --json:
+`not_configured`, `piece`, `missing` (each `setting` and `why`), `setup` (the command that sets it up) and `skipped`.
 
 Configuration (config piece `stores`; every key has a built-in default, so a file only sets what differs):
   play: developer_id, console_user, key_file (service-account JSON), api_url, token_url, public_url, console_url,
         app_path, pages
   ios:  key_id, issuer_id, key_file (.p8 private key), api_url, public_url, console_url, app_path, pages
   apps: {"<alias>": {"provider": "play|ios", "id": "<package or bundle id>", "console_id": "...", "name": "..."}}
+  fastlane: timeout_seconds (how long a fastlane run may take; 1800 when not set)
   defaults: limit, line_width, timeout_seconds
   A key file must be mode 0600 and owned by you, or it is not used. Signing needs the `openssl` binary.
+  Your override piece (<override>/config/stores.json, <override> being $CLAUDE_TOOLKIT_OVERRIDE or
+  ~/.config/claude-toolkit) is read over the installed one, so an edit there works without reinstalling.
 """
 import argparse
 import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib'))
-from access import http, output, settings, store_auth, store_ios, store_play, store_selftest  # noqa: E402
+from access import fastlane_policy, fastlane_run, http, output, settings, setup_check  # noqa: E402
+from access import store_auth, store_ios, store_play, store_selftest  # noqa: E402
 
 PIECE = 'stores'
 PROVIDERS = {store_play.NAME: store_play, store_ios.NAME: store_ios}
-DEFAULTS = {'play': store_play.DEFAULTS, 'ios': store_ios.DEFAULTS, 'apps': {},
+DEFAULTS = {'play': store_play.DEFAULTS, 'ios': store_ios.DEFAULTS, 'apps': {}, 'fastlane': {},
             'defaults': store_auth.COMMON_DEFAULTS}
 
 
@@ -50,20 +74,30 @@ def die(code, message):
 
 
 def load_config():
-    """The merged config, a normalised copy and the one-line problem (or None) found while loading."""
-    cfg, problem = settings.load(PIECE, DEFAULTS)
-    if problem and str(settings.config_path(PIECE)) not in problem:
-        problem = f'{settings.config_path(PIECE)}: {problem}'
+    """The merged config, a normalised copy and the one-line problem (or None) found while loading.
+
+    The copy also keeps `raw` (as merged, for what is missing), `invalid` (a piece file could not be read),
+    `usable` (the apps without an unfilled placeholder) and `unfilled` (the `play` and `ios` settings a placeholder
+    unset)."""
+    cfg, problem = settings.load(PIECE, DEFAULTS)      # the problem names its own file
+    raw, invalid, unfilled = dict(cfg), problem is not None, set()
     for name in PROVIDERS:
         if not isinstance(cfg.get(name), dict):
             cfg[name] = dict(DEFAULTS[name])
             problem = problem or f'{settings.config_path(PIECE)}: "{name}" is not an object, using the defaults'
+        cfg[name], fields = settings.unset_placeholders(cfg[name], DEFAULTS[name])
+        unfilled.update(f'{name}.{field}' for field in fields)
         if not isinstance(cfg[name].get('pages'), dict) or not cfg[name]['pages']:
             cfg[name]['pages'] = dict(DEFAULTS[name]['pages'])
     apps = cfg.get('apps')
     if not isinstance(apps, dict):
         apps, problem = {}, problem or f'{settings.config_path(PIECE)}: "apps" is not an object, ignoring it'
+    if not isinstance(cfg.get('fastlane'), dict):
+        cfg['fastlane'] = {}
+        problem = problem or f'{settings.config_path(PIECE)}: "fastlane" is not an object, using the defaults'
     cfg['apps'] = {str(a): dict(v) for a, v in apps.items() if isinstance(v, dict)}
+    cfg['usable'] = {a: v for a, v in cfg['apps'].items() if not settings.has_placeholder(v)}
+    cfg['raw'], cfg['invalid'], cfg['unfilled'] = raw, invalid, unfilled
     shared = dict(store_auth.COMMON_DEFAULTS)
     for key, value in (cfg.get('defaults') if isinstance(cfg.get('defaults'), dict) else {}).items():
         if key in shared and isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
@@ -72,7 +106,20 @@ def load_config():
     return cfg, problem
 
 
+def require_configured(cfg, alias):
+    """Exit 5 when the command cannot run because of what is not configured: the app ALIAS still holds a placeholder,
+    or there is no such app and none that could be used. A name that is wrong next to usable apps is not that."""
+    entries = cfg['raw'].get('apps') if isinstance(cfg['raw'].get('apps'), dict) else {}
+    if alias in entries:
+        unfilled = setup_check.placeholder_items('apps', alias, entries[alias])
+        if unfilled:
+            setup_check.report(PIECE, unfilled)
+    elif not any(setup_check.usable_app(entry) for entry in entries.values()):
+        setup_check.report(PIECE, setup_check.stores_items(cfg['raw'], cfg['invalid']))
+
+
 def pick_app(cfg, alias):
+    require_configured(cfg, alias)
     app = settings.lookup(cfg['apps'], alias)
     if app is None:
         known = ', '.join(sorted(cfg['apps'])) or 'none configured'
@@ -81,7 +128,7 @@ def pick_app(cfg, alias):
     if provider not in PROVIDERS:
         die(output.USAGE, f'app "{alias}" has provider "{provider}"; use play or ios')
     if not app.get('id'):
-        die(output.UNAVAILABLE, f'apps.{alias}.id is not set; add the package or bundle id to the config piece stores')
+        setup_check.report(PIECE, [setup_check.item(f'apps.{alias}.id', 'unset')])
     return app, PROVIDERS[provider]
 
 
@@ -98,11 +145,20 @@ def guard(call, provider):
         die(output.UNAVAILABLE, f'{provider}: {err}; run `stores doctor {provider}`')
 
 
+def report_unset(cfg, settings_missing):
+    """Exit 5 for SETTINGS_MISSING, (setting, why) pairs; a setting that a placeholder unset is named as such."""
+    setup_check.report(PIECE, [setup_check.item(setting, 'placeholder' if setting in cfg['unfilled'] else why)
+                               for setting, why in settings_missing])
+
+
 def require_connected(cfg, module):
-    checks = module.read_checks(cfg[module.NAME], cfg['apps'])
-    missing = [c for c in checks if c.reads and not c.ok]
-    if missing:
-        die(output.UNAVAILABLE, f'{module.NAME} is not connected ({missing[0].name}); run `stores doctor {module.NAME}`')
+    checks = module.read_checks(cfg[module.NAME], cfg['usable'])
+    blocked = [c for c in checks if c.reads and not c.ok]
+    unconfigured = [c.missing for c in blocked if c.missing]
+    if unconfigured:                  # what is not configured wins over everything else, a missing openssl included
+        report_unset(cfg, unconfigured)
+    if blocked:
+        die(output.UNAVAILABLE, f'{module.NAME} is not connected ({blocked[0].name}); run `stores doctor {module.NAME}`')
 
 
 def emit_result(result, args, cfg):
@@ -139,29 +195,45 @@ def cmd_apps(args, cfg):
         output.print_items(team['lines'], team['total'], args.limit, team['header'])
 
 
+def fastlane_state():
+    """What `doctor` says about fastlane: (the document, the text line). Optional, so never a missing prerequisite."""
+    try:
+        present, version = fastlane_run.detect(os.environ)
+    except fastlane_run.Stopped as stop:
+        die(output.ERROR, f'stopped by signal {stop}; fastlane was killed')
+    if present:
+        line = f'fastlane  ok       version {version or "unknown"}'
+    else:
+        line = 'fastlane  absent   optional: only `stores fastlane` needs it'
+    return {'present': present, 'version': version}, line
+
+
 def cmd_doctor(args, cfg):
     names = [args.provider] if args.provider else list(PROVIDERS)
     timeout = cfg['defaults']['timeout_seconds']
     report, any_missing = [], False
     for name in names:
         module = PROVIDERS[name]
-        checks = module.read_checks(cfg[name], cfg['apps'])
+        checks = module.read_checks(cfg[name], cfg['usable'])
         blocked = [c for c in checks if c.reads and not c.ok]
         if args.live:
             if blocked:
                 checks.append(store_auth.Check('live checks (token, access per app)', False,
                                                'fix the missing lines above first; nothing was sent to the service'))
             else:
-                checks += module.live_checks(cfg[name], cfg['apps'], timeout)
+                checks += module.live_checks(cfg[name], cfg['usable'], timeout)
         for check in checks:
             any_missing = any_missing or not check.ok
             report.append((name, check))
+    fastlane, fastlane_line = fastlane_state()
     if args.json:
-        output.print_json({'ok': not any_missing, 'checks': [dict(c.as_dict(), provider=n) for n, c in report]})
+        output.print_json({'ok': not any_missing, 'checks': [dict(c.as_dict(), provider=n) for n, c in report],
+                           'fastlane': fastlane})
     else:
         for name, check in report:
             line = f'{name}  ok       {check.name}' if check.ok else f'{name}  missing  {check.name} -> {check.action}'
             output.emit(output.clip(line, cfg['defaults']['line_width']))
+        output.emit(output.clip(fastlane_line, cfg['defaults']['line_width']))
     return output.UNAVAILABLE if any_missing else output.OK
 
 
@@ -169,6 +241,7 @@ def cmd_url(args, cfg):
     module = PROVIDERS[args.provider]
     alias, app = None, None
     if args.app:
+        require_configured(cfg, args.app)
         app = settings.lookup(cfg['apps'], args.app)
         if app is None:
             die(output.USAGE, f'unknown app "{args.app}"; configured apps: {", ".join(sorted(cfg["apps"])) or "none configured"}')
@@ -178,7 +251,11 @@ def cmd_url(args, cfg):
     try:
         output.emit(module.console_url(cfg[module.NAME], alias, app, args.page))
     except KeyError as missing:
-        die(output.UNAVAILABLE, f'{missing.args[0]} is not set; add it to the config piece stores ({settings.config_path(PIECE)})')
+        setting = missing.args[0]
+        if setting == 'play.developer_id' or setting.startswith('apps.'):
+            report_unset(cfg, [(setting, 'unset')])
+        # anything else is a name a configured address template uses and nothing fills
+        die(output.UNAVAILABLE, f'{setting} is not set; add it to the config piece stores ({settings.config_path(PIECE)})')
 
 
 def cmd_public(args, cfg):
@@ -207,10 +284,119 @@ def cmd_read(args, cfg):
         sys.stderr.write(f'{PIECE}: {output.clip(warning)}\n')
 
 
+def caller_files(request):
+    """The resolved path of each file REQUEST names, as seen from the caller's directory; exit 2 for a wrong one.
+    Links are followed before the checks and the resolved path is what fastlane gets, so a link cannot pass another
+    file for what its name says. A mapping is a text file, so one holding a private key would be sent: refused."""
+    files = {}
+    for key, suffix in fastlane_policy.SUFFIXES.items():
+        if key not in request.values:
+            continue
+        typed = request.values[key]
+        try:
+            path = os.path.realpath(typed)
+        except OSError:
+            die(output.USAGE, f'{key}: the current directory is gone, so "{typed}" names nothing')
+        if not path.endswith(suffix):
+            die(output.USAGE, f'{key}: "{typed}" does not end in {suffix} once links are followed')
+        if not os.path.isfile(path):
+            die(output.USAGE, f'{key}: "{typed}" is not a file')
+        if key == 'mapping':
+            try:
+                with open(path, 'rb') as handle:
+                    content = handle.read()
+            except OSError as err:
+                die(output.USAGE, f'{key}: "{typed}" cannot be read ({type(err).__name__})')
+            if fastlane_run.holds_private_key(content):
+                die(output.USAGE, f'{key}: "{typed}" holds a private key and is not sent')
+        files[key] = path
+    return files
+
+
+def fastlane_credential(cfg, provider):
+    """What lets fastlane sign in to PROVIDER: (environment variables, the iOS key document or None, the key texts to
+    redact). Exit 5 when it is not configured yet, 3 when the key file is there and wrong. It goes by the environment
+    only, never by an argument; the Play key is read here to know what to redact and is not copied anywhere."""
+    section = cfg[provider]
+    missing = []
+    if provider == store_ios.NAME:
+        missing += [(f'ios.{field}', 'unset') for field in setup_check.IOS_IDS if not section.get(field)]
+    configured = section.get('key_file') or ''
+    if not configured:
+        missing.append((f'{provider}.key_file', 'unset'))
+    elif settings.is_absent(settings.expand(configured)):
+        missing.append((f'{provider}.key_file', 'file_missing'))
+    if missing:
+        report_unset(cfg, missing)
+    try:
+        path = str(settings.expand(configured))
+        if not os.path.isabs(path):
+            path = os.path.join(os.getcwd(), path)      # fastlane runs elsewhere
+        store_auth.require_private(path)
+        if provider == store_play.NAME:
+            key = store_auth.read_google_key(path)['private_key']
+            return {'SUPPLY_JSON_KEY': path}, None, (key,)
+        key = store_auth.read_pem(path).decode('ascii')
+        if not fastlane_run.is_pem_private_key(key):
+            raise store_auth.AuthError('the key file is not a PEM private key')
+        document = {'key_id': str(section['key_id']), 'issuer_id': str(section['issuer_id']), 'key': key}
+        return {}, document, (key,)
+    except store_auth.AuthError as err:
+        die(output.UNAVAILABLE, f'{provider}.key_file: {err}; run `stores doctor {provider}`')
+    except (OSError, ValueError, RecursionError) as err:      # the message of these may quote the file
+        die(output.UNAVAILABLE, f'{provider}.key_file cannot be used ({type(err).__name__}); '
+                                f'run `stores doctor {provider}`')
+
+
+def cmd_fastlane(words):
+    """`stores fastlane`, in the order that fixes the exit code (design D7). It is handled before argparse, so that no
+    word is read as an option or an abbreviation of one."""
+    try:
+        request = fastlane_policy.parse(words)                  # 1: the words alone, nothing is read
+    except fastlane_policy.Refused as err:
+        die(output.REFUSED, f'fastlane refused: {err}')
+    except fastlane_policy.Usage as err:
+        die(output.USAGE, str(err))
+    cfg = read_config()
+    app, module = pick_app(cfg, request.app)                    # 2: the app
+    if module.NAME != request.provider:
+        die(output.REFUSED, f'fastlane refused: {request.operation} is a {request.provider} operation and '
+                            f'"{request.app}" is a {module.NAME} app')
+    if not fastlane_policy.valid_app_id(app['id']):
+        die(output.USAGE, f'apps.{request.app}.id is not a package name or bundle id (a dotted identifier)')
+    files = caller_files(request)                               # 3: the caller's files
+    added, key_document, keys = fastlane_credential(cfg, module.NAME)       # 4: the credential
+    binary = fastlane_run.find_binary(os.environ)               # 5: fastlane itself
+    if binary is None:
+        die(output.UNAVAILABLE, 'fastlane is not installed: no `fastlane` on an absolute PATH entry')
+    arguments = fastlane_policy.arguments(request, app['id'], files)
+    limit = fastlane_run.timeout_seconds(cfg['fastlane'])
+    try:                                                        # 6: the run
+        result = fastlane_run.run(binary, arguments, os.environ, added, limit, key_document)
+    except fastlane_run.NotStarted as err:
+        die(output.UNAVAILABLE, f'fastlane could not be started ({err})')
+    except OSError as err:
+        die(output.ERROR, f'fastlane could not be run ({type(err).__name__})')
+    lines, total = fastlane_run.clean_output(result.output, keys)
+    for line in lines:
+        output.emit(line)
+    if total > len(lines):
+        output.emit(f'last {len(lines)} of {total} lines shown')
+    if result.stopped_by:
+        die(output.ERROR, f'stopped by signal {result.stopped_by}; fastlane was killed')
+    if result.timed_out:
+        die(output.ERROR, f'fastlane did not finish in {limit:g} s and was killed')
+    if result.status < 0:
+        die(output.ERROR, f'fastlane was ended by signal {-result.status}')
+    if result.status:
+        die(output.ERROR, f'fastlane exited with status {result.status}')
+    return output.OK
+
+
 def cmd_self_test(args, cfg):
     if store_auth.openssl_bin() is None:
         die(output.UNAVAILABLE, 'self-test needs the openssl binary, which is not installed')
-    ok = store_selftest.run_self_test(output.emit)
+    ok = store_selftest.run_self_test(output.emit, main)
     output.emit('self-test: ok' if ok else 'self-test: FAILED')
     return output.OK if ok else output.ERROR
 
@@ -243,6 +429,13 @@ def build_parser():
     return parser
 
 
+def read_config():
+    cfg, problem = load_config()
+    if problem:
+        sys.stderr.write(f'{PIECE}: {" ".join(problem.split())}\n')   # the file name is the point: never cut
+    return cfg
+
+
 COMMANDS = {'apps': cmd_apps, 'doctor': cmd_doctor, 'url': cmd_url, 'public': cmd_public, 'self-test': cmd_self_test}
 
 
@@ -252,12 +445,12 @@ def main(argv=None):
         stream = sys.stdout if argv else sys.stderr
         stream.write(__doc__.strip() + '\n')
         return output.OK if argv else output.USAGE
+    if argv[0] == 'fastlane':
+        return cmd_fastlane(argv[1:])
     args = build_parser().parse_args(argv)
     if args.command == 'self-test':
         return cmd_self_test(args, None) or 0   # needs no configuration: it never reads the machine's
-    cfg, problem = load_config()
-    if problem:
-        sys.stderr.write(f'{PIECE}: {" ".join(problem.split())}\n')   # the file name is the point: never cut
+    cfg = read_config()
     if getattr(args, 'limit', 1) is None:
         args.limit = int(cfg['defaults']['limit'])
     if getattr(args, 'limit', 1) < 1:

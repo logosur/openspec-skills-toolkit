@@ -51,12 +51,15 @@ class Base(unittest.TestCase):
         self.root = Path(self.tmp, 'profiles')
         for path in (self.home, self.cfg):
             path.mkdir()
+        self.override = Path(self.tmp, 'override')
         self.env = {'HOME': str(self.home), 'CLAUDE_TOOLKIT_CONFIG_DIR': str(self.cfg), 'XDG_CACHE_HOME': str(self.cache),
-                    'TZ': 'UTC', 'LC_ALL': 'C.UTF-8'}
+                    'CLAUDE_TOOLKIT_OVERRIDE': str(self.override), 'TZ': 'UTC', 'LC_ALL': 'C.UTF-8'}
         self.addCleanup(time.tzset)      # registered first, so it runs after the environment is restored
         patch = mock.patch.dict(os.environ, self.env)
         patch.start()
-        self.addCleanup(patch.stop)
+        self.addCleanup(patch.stop)      # patch.dict restores the whole environment, popped keys included
+        for name in ('DISPLAY', 'WAYLAND_DISPLAY'):
+            os.environ.pop(name, None)
         time.tzset()
 
     def account(self, **extra):
@@ -598,7 +601,7 @@ class Accounts(CliBase):
         self.assertNotIn('Traceback', err)
         self.assertEqual(err.count('\n'), 1)
         code, _, err = self.run_cli('search', 'work')
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 5)                      # nothing usable is left: not configured, not a typo
         self.assertNotIn('Traceback', err)
 
     def test_a_minimal_account_entry_works(self):
@@ -642,6 +645,101 @@ class Accounts(CliBase):
         self.assertEqual(code, 0)
         self.assertIn('mailbox search ACCOUNT', out)
         self.assertIn('Exit codes', out)
+
+
+ACCESS_COMMANDS = (('folders', 'work'), ('search', 'work'), ('show', 'work', 'l:INBOX-1:0'),
+                   ('thread', 'work', 'l:INBOX-1:0'), ('save', 'work', 'l:INBOX-1:0', '--out', 'out'), ('where', 'work'),
+                   ('whoami', 'work'))
+
+
+class NotConfiguredAccounts(CliBase):
+    """access-setup-assistant 1.7: no usable account, or a placeholder entry, is exit 5 (design D1, D2, D3)."""
+
+    def refused(self, *args):
+        """The `missing` list of an exit 5, checked for its shape."""
+        code, out, err = self.run_cli(*args)
+        self.assertEqual(code, 5, (args, out, err))
+        self.assertEqual(len(out.splitlines()), 1, out)
+        document = json.loads(out)
+        self.assertEqual(set(document), {'missing', 'not_configured', 'piece', 'setup', 'skipped'})
+        self.assertEqual((document['not_configured'], document['piece'], document['setup']),
+                         (True, 'mailbox', 'access-setup mailbox'))
+        self.assertIn('not configured', err.splitlines()[-1])
+        self.assertNotIn('Traceback', err)
+        return [(m['setting'], m['why']) for m in document['missing']]
+
+    def test_nothing_configured(self):
+        Path(self.cfg, 'mailbox.json').unlink()
+        for args in ACCESS_COMMANDS:
+            self.assertEqual(self.refused(*args), [('accounts', 'unset')], args)
+        self.assertEqual(self.refused('search', 'work', '--json'), [('accounts', 'unset')])
+        self.assertFalse(self.cache.exists())
+
+    def test_an_unreadable_piece_is_named_as_such(self):
+        Path(self.cfg, 'mailbox.json').write_text('{not json')
+        self.assertEqual(self.refused('search', 'work'), [('accounts', 'invalid_config')])
+
+    def test_only_placeholders(self):
+        self.write_config({'accounts': {'main': {'address': '__FILL_IN__ address', 'connector': {}}}})
+        self.assertEqual(self.refused('search', 'work'),
+                         [('accounts', 'placeholder'), ('accounts.main.address', 'placeholder')])
+        self.assertEqual(self.refused('search', 'main'), [('accounts.main.address', 'placeholder')])
+
+    def test_a_placeholder_entry_is_not_used_by_any_access_command(self):
+        usable = {'address': fx.ADDRESS, 'local': {'profile_roots': [str(self.root)]}}
+        self.write_config({'accounts': {'other': usable, 'work': {
+            'address': fx.ADDRESS, 'backends': ['imap', 'local'], 'imap': {'host': '__FILL_IN__', 'port': '__FILL_IN__'},
+            'local': {'profile_roots': [str(self.root)]}}}})
+        for args in ACCESS_COMMANDS:
+            self.assertEqual(self.refused(*args), [('accounts.work.imap.host', 'placeholder'),
+                                                   ('accounts.work.imap.port', 'placeholder')], args)
+        self.assertFalse(self.cache.exists(), 'nothing was read or indexed')
+        self.assertEqual(self.run_cli('search', 'other')[0], 0)
+        code, out, _ = self.run_cli('accounts')
+        self.assertEqual((code, 'work' in out), (0, True), 'the listing still lists it')
+        code, out, _ = self.run_cli('doctor', 'work', '--live')
+        self.assertEqual(code, 3, out)
+        self.assertIn('not filled in: imap.host, imap.port', out)
+        self.assertNotIn('imap:', out)
+
+    def test_a_typo_next_to_a_usable_account_is_still_a_usage_error(self):
+        for args in (('search', 'other'), ('whoami', 'other'), ('doctor', 'other')):
+            code, out, err = self.run_cli(*args)
+            self.assertEqual((code, out), (2, ''), args)
+            self.assertIn("unknown account 'other'", err)
+
+    def test_an_entry_that_is_wrong_in_another_way_stays_a_usage_error(self):
+        self.write_config({'accounts': {'work': {'backends': ['local']}}})
+        self.assertEqual(self.run_cli('search', 'work')[0], 2)
+        self.write_config({'accounts': {'work': 'text'}})
+        self.assertEqual(self.run_cli('search', 'work')[0], 2)
+
+    def test_listing_commands_keep_their_codes(self):
+        Path(self.cfg, 'mailbox.json').unlink()
+        for args in (('accounts',), ('doctor',)):
+            code, out, _ = self.run_cli(*args)
+            self.assertEqual(code, 0, args)
+            self.assertIn('no account configured', out)
+        self.assertEqual(self.run_cli('doctor', 'work')[0], 2)
+
+    def test_a_skipped_setup_still_exits_5(self):
+        Path(self.cfg, 'mailbox.json').unlink()
+        record = self.home / '.claude/state/access-setup/skipped.json'
+        record.parent.mkdir(parents=True)
+        record.write_text('{"mailbox": "2000-01-01"}')
+        code, out, _ = self.run_cli('search', 'work')
+        self.assertEqual(code, 5)
+        self.assertIn('"skipped":true', out)
+
+    def test_an_account_in_the_override_piece_works_without_reinstalling(self):
+        account = json.loads(Path(self.cfg, 'mailbox.json').read_text())
+        self.write_config({'accounts': {}})
+        (self.override / 'config').mkdir(parents=True)
+        (self.override / 'config/mailbox.json').write_text(json.dumps(account))
+        self.assertIn('work', self.run_cli('accounts')[1])
+        self.assertEqual(self.run_cli('search', 'work')[0], 0)
+        code, out, _ = self.run_cli('accounts', env={'CLAUDE_TOOLKIT_OVERRIDE': ''})
+        self.assertIn('no account configured', out)
 
 
 class LocalCommands(CliBase):
@@ -1517,6 +1615,81 @@ class ImapCredentials(ImapBase):
 
 def settings_cache():
     return Path(os.environ['XDG_CACHE_HOME']) / 'claude-toolkit' / 'mailbox'
+
+
+class NotConfiguredImap(ImapBase):
+    """access-setup-assistant 1.8: the `imap` rows of design D2."""
+
+    def commands(self):
+        item = self.lines(self.run_cli('search', 'work', '--folder', 'inbox', '--subject', 'Invoice 2026')[1])[0].split()[0]
+        self.server.connections = 0
+        return (('search', 'work'), ('search', 'work', '--backend', 'imap'), ('folders', 'work'), ('show', 'work', item),
+                ('thread', 'work', item), ('save', 'work', item, '--out', str(Path(self.tmp, 'o'))))
+
+    def not_configured(self, commands, *expected):
+        for args in commands:
+            code, out, err = self.run_cli(*args)
+            self.assertEqual(code, 5, (args, out, err))
+            self.assertEqual(len(out.splitlines()), 1, out)
+            document = json.loads(out)
+            self.assertEqual([(m['setting'], m['why']) for m in document['missing']],
+                             [(f'accounts.work.imap.{setting}', why) for setting, why in expected], args)
+            self.assertEqual(err.count('\n'), 1, err)
+            self.assertNotIn(PASSWORD, out + err)
+        self.assertEqual(self.server.connections, 0)
+
+    def test_host_or_credentials_file_unset(self):
+        commands = self.commands()
+        self.configure(host='')
+        self.not_configured(commands, ('host', 'unset'))
+        self.configure(credentials_file='')
+        self.not_configured(commands, ('credentials_file', 'unset'))
+        self.configure(host='', credentials_file='')
+        self.not_configured(commands, ('host', 'unset'), ('credentials_file', 'unset'))
+
+    def test_the_named_credentials_file_is_absent(self):
+        commands = self.commands()
+        self.creds.unlink()
+        self.not_configured(commands, ('credentials_file', 'file_missing'))
+
+    def test_a_credentials_file_without_the_password(self):
+        commands = self.commands()
+        for content in ('OTHER=1\n', 'MAIL_PASSWORD=\n', ''):
+            self.creds.write_text(content)
+            self.not_configured(commands, ('password_var', 'unset'))
+
+    def test_a_wrong_file_or_a_rejected_login_is_not_not_configured(self):
+        os.chmod(self.creds, 0o644)
+        self.assertEqual(self.run_cli('search', 'work')[:2], (3, ''))
+        self.configure(credentials_file=self.tmp)                    # a directory at the configured path
+        self.assertEqual(self.run_cli('search', 'work')[:2], (3, ''))
+        self.assertEqual(self.server.connections, 0)
+        os.chmod(self.creds, 0o600)
+        self.configure()
+        self.server.login_error = 'reject'
+        self.assertEqual(self.run_cli('search', 'work')[:2], (3, ''))
+
+    def test_a_forced_local_backend_is_unchanged(self):
+        self.configure(host='')
+        code, out, _ = self.run_cli('search', 'work', '--backend', 'local')
+        self.assertEqual((code, 'work | local |' in out), (0, True))
+        shutil.rmtree(self.root)
+        self.assertEqual(self.run_cli('search', 'work', '--backend', 'local')[:2], (3, ''))
+        self.assertEqual(self.run_cli('where', 'work')[:2], (3, ''))
+
+    def test_another_backend_still_answers(self):
+        self.configure(('imap', 'local'), host='')
+        code, out, _ = self.run_cli('search', 'work')
+        self.assertEqual(code, 0)
+        self.assertIn('skipped imap: imap.host is not configured', out)
+
+    def test_a_second_backend_that_is_not_there_keeps_exit_3(self):
+        self.configure(('imap', 'local'), host='')
+        shutil.rmtree(self.root)
+        for args in ((), ('--backend', 'local'), ('--backend', 'imap')):
+            code, out, err = self.run_cli('search', 'work', *args)
+            self.assertEqual((code, out), (3, ''), (args, err))
+        self.assertEqual(self.server.connections, 0)
 
 
 class Fallback(ImapBase):
@@ -2974,6 +3147,7 @@ class Contract(Base):
         for probe in contract['probes']:
             env = {k: v for k, v in os.environ.items() if not k.startswith('CLAUDE_')}
             env.update(self.env)
+            env.update({k: str(v) for k, v in (probe.get('env') or {}).items()})
             if probe.get('corrupt_config'):
                 env['CLAUDE_TOOLKIT_CONFIG_DIR'] = str(corrupt)
             result = subprocess.run([sys.executable, SCRIPT, *map(str, probe['args'])], capture_output=True, text=True,

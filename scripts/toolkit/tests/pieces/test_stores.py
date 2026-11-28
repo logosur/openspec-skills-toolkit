@@ -304,6 +304,10 @@ class CliCase(KeyedCase):
         self.addCleanup(shutil.rmtree, self.home, True)
         self.config_dir = os.path.join(self.home, 'config')
         os.makedirs(self.config_dir)
+        # the only program the command may find is openssl: `doctor` must not reach a fastlane of the machine
+        self.bin = os.path.join(self.home, 'bin')
+        os.makedirs(self.bin)
+        os.symlink(shutil.which('openssl'), os.path.join(self.bin, 'openssl'))
         self.outputs = []      # every (stdout, stderr) of this test, for the leak checks
 
     def write_config(self, document=None, raw=None):
@@ -311,9 +315,11 @@ class CliCase(KeyedCase):
             handle.write(raw if raw is not None else json.dumps(document if document is not None else self.sim.config()))
 
     def env(self, **extra):
-        env = {k: v for k, v in os.environ.items() if not k.lower().endswith('_proxy')}
+        env = {k: v for k, v in os.environ.items()
+               if not k.lower().endswith('_proxy') and k not in ('DISPLAY', 'WAYLAND_DISPLAY')}
         env.update(HOME=self.home, CLAUDE_TOOLKIT_CONFIG_DIR=self.config_dir, XDG_CACHE_HOME=os.path.join(self.home, 'cache'),
-                   PYTHONDONTWRITEBYTECODE='1')
+                   CLAUDE_TOOLKIT_OVERRIDE=os.path.join(self.home, 'override'), PYTHONDONTWRITEBYTECODE='1',
+                   PATH=self.bin)
         env.update(extra)
         return env
 
@@ -391,6 +397,165 @@ class ConfigAndAppsTest(CliCase):
         self.assertEqual({r['method'] for r in self.sim.requests}, {'GET'})
 
 
+class NotConfiguredCase(CliCase):
+    def not_configured(self, args, env=None):
+        """The `missing` list of an exit 5, checked for its shape; nothing was sent to any server."""
+        proc = self.run_stores(*args, env=env)
+        self.assertEqual(proc.returncode, 5, (args, proc.stdout, proc.stderr))
+        self.assertEqual(len(proc.stdout.splitlines()), 1, proc.stdout)
+        document = json.loads(proc.stdout)
+        self.assertEqual(set(document), {'missing', 'not_configured', 'piece', 'setup', 'skipped'})
+        self.assertEqual((document['not_configured'], document['piece'], document['setup']),
+                         (True, 'stores', 'access-setup stores'))
+        self.assertIn('not configured', proc.stderr.splitlines()[-1])
+        self.assertEqual(self.sim.requests, [])
+        return [(m['setting'], m['why']) for m in document['missing']]
+
+
+READS_AND_URL = (('tracks', 'demo'), ('reviews', 'demo'), ('listing', 'demo'), ('versions', 'demo'), ('builds', 'demo'),
+                 ('review', 'demo'), ('public', 'demo'), ('url', 'play', 'demo'), ('url', 'ios', 'demo'))
+
+
+class NotConfiguredApps(NotConfiguredCase):
+    """access-setup-assistant 1.10: no usable app, a placeholder entry or an app without id is exit 5."""
+
+    def test_nothing_configured(self):
+        for args in READS_AND_URL + (('tracks', 'demo', '--json'),):
+            self.assertEqual(self.not_configured(args), [('apps', 'unset')], args)
+
+    def test_an_unreadable_piece_is_named_as_such(self):
+        self.write_config(raw='{not json')
+        self.assertEqual(self.not_configured(('tracks', 'demo')), [('apps', 'invalid_config')])
+
+    def test_only_placeholders(self):
+        self.write_config({'apps': {'my-app': {'provider': 'play', 'id': '__FILL_IN__ package'}}})
+        self.assertEqual(self.not_configured(('tracks', 'demo')),
+                         [('apps', 'placeholder'), ('apps.my-app.id', 'placeholder')])
+        self.assertEqual(self.not_configured(('tracks', 'my-app')), [('apps.my-app.id', 'placeholder')])
+
+    def test_a_placeholder_entry_is_not_used_by_any_access_command(self):
+        self.config_with(lambda c: c['apps']['demo'].update(console_id='__FILL_IN__'))
+        for args in READS_AND_URL:
+            self.assertEqual(self.not_configured(args), [('apps.demo.console_id', 'placeholder')], args)
+        listed = self.run_stores('apps')
+        self.assertEqual((listed.returncode, 'demo play' in listed.stdout), (0, True), 'the listing still lists it')
+        live = self.run_stores('doctor', 'play', '--live')
+        self.assertNotIn('(demo)', live.stdout, 'doctor does not call the service for it')
+
+    def test_an_app_without_id(self):
+        self.config_with(lambda c: c['apps']['demo'].pop('id'))
+        for args in (('tracks', 'demo'), ('public', 'demo')):
+            self.assertEqual(self.not_configured(args), [('apps.demo.id', 'unset')], args)
+
+    def test_a_typo_next_to_a_usable_app_is_still_a_usage_error(self):
+        self.write_config()
+        for args in (('tracks', 'nope'), ('url', 'play', 'nope')):
+            proc = self.run_stores(*args)
+            self.assertEqual((proc.returncode, proc.stdout), (2, ''), args)
+
+    def test_an_entry_that_is_wrong_in_another_way_stays_a_usage_error(self):
+        for entry in ({'provider': 'amazon', 'id': 'com.example.app'}, 'text'):
+            self.write_config({'apps': {'demo': entry}})
+            proc = self.run_stores('tracks', 'demo')
+            self.assertEqual((proc.returncode, proc.stdout), (2, ''), entry)
+
+    def test_listing_commands_keep_their_codes(self):
+        proc = self.run_stores('apps')
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn('no app is configured', proc.stdout)
+        self.assertEqual(self.run_stores('doctor').returncode, 3)
+
+    def test_a_placeholder_provider_setting_counts_as_not_set(self):
+        self.config_with(lambda c: c['play'].update(key_file='__FILL_IN__ path', api_url='__FILL_IN__'))
+        with mock.patch.dict(os.environ, self.env()):
+            cfg, _problem = load_entry().load_config()
+        self.assertEqual(cfg['play']['key_file'], '')
+        self.assertEqual(cfg['play']['api_url'], 'https://androidpublisher.googleapis.com/androidpublisher/v3')
+        proc = self.run_stores('doctor', 'play')
+        self.assertIn('missing play.key_file configured -> set play.key_file', proc.stdout)
+        self.assertNotIn('__FILL_IN__', proc.stdout)
+
+
+class NotConfiguredKeys(NotConfiguredCase):
+    """access-setup-assistant 1.11: 5 against 3 for credentials and `url` (design D2)."""
+
+    def empty_path(self):
+        empty = os.path.join(self.home, 'empty-bin')
+        os.makedirs(empty, exist_ok=True)
+        return self.env(PATH=empty)
+
+    def test_the_key_setting_is_unset_or_names_an_absent_file(self):
+        absent = os.path.join(self.home, 'absent')
+        for value, why in (('', 'unset'), (absent, 'file_missing'), ('__FILL_IN__ path', 'placeholder')):
+            self.config_with(lambda c: (c['play'].update(key_file=value), c['ios'].update(key_file=value)))
+            for args in (('tracks', 'demo'), ('reviews', 'demo'), ('listing', 'demo')):
+                self.assertEqual(self.not_configured(args), [('play.key_file', why)], args)
+            for args in (('versions', 'phone'), ('builds', 'phone'), ('review', 'phone'), ('apps', '--remote'),
+                         ('apps', '--remote', '--json')):
+                self.assertEqual(self.not_configured(args), [('ios.key_file', why)], args)
+
+    def test_the_ios_ids(self):
+        self.config_with(lambda c: c['ios'].update(key_id='', issuer_id='__FILL_IN__'))
+        for args in (('versions', 'phone'), ('apps', '--remote')):
+            self.assertEqual(self.not_configured(args), [('ios.key_id', 'unset'), ('ios.issuer_id', 'placeholder')])
+
+    def test_apps_remote_with_nothing_names_the_ios_settings(self):
+        self.assertEqual(self.not_configured(('apps', '--remote')),
+                         [('ios.key_id', 'unset'), ('ios.issuer_id', 'unset'), ('ios.key_file', 'unset')])
+
+    def test_apps_remote_without_an_ios_app_keeps_its_code(self):
+        self.config_with(lambda c: [c['apps'].pop(alias) for alias in ('phone', 'phone2')])
+        proc = self.run_stores('apps', '--remote')
+        self.assertEqual((proc.returncode, proc.stdout), (3, ''))
+        self.assertIn('an app is configured for ios', proc.stderr)
+        self.assertEqual(self.sim.requests, [])
+
+    def test_a_missing_setting_wins_over_a_missing_openssl(self):
+        self.write_config(self.sim.config(play_key=False))
+        self.assertEqual(self.not_configured(('tracks', 'demo'), env=self.empty_path()), [('play.key_file', 'unset')])
+        self.write_config()                                     # everything configured: openssl alone stays 3
+        proc = self.run_stores('tracks', 'demo', env=self.empty_path())
+        self.assertEqual((proc.returncode, proc.stdout), (3, ''))
+        self.assertIn('openssl', proc.stderr)
+
+    def test_a_wrong_file_is_not_not_configured(self):
+        loose, junk = os.path.join(self.home, 'loose.json'), os.path.join(self.home, 'junk.json')
+        link = os.path.join(self.home, 'dangling')
+        shutil.copy(self.keys.google_file, loose)
+        os.chmod(loose, 0o644)
+        with open(junk, 'w') as handle:
+            handle.write('{"client_email": "x"}')
+        os.chmod(junk, 0o600)
+        os.symlink(os.path.join(self.home, 'nowhere'), link)
+        for path in (loose, self.home, junk, link):
+            self.config_with(lambda c: c['play'].update(key_file=path))
+            proc = self.run_stores('tracks', 'demo')
+            self.assertEqual((proc.returncode, proc.stdout), (3, ''), (path, proc.stderr))
+            self.assertEqual(self.sim.requests, [], path)
+
+    def test_url_without_the_ids_it_needs(self):
+        self.assertEqual(self.not_configured(('url', 'play')), [('play.developer_id', 'unset')])
+        self.config_with(lambda c: c['play'].update(developer_id='__FILL_IN__'))
+        self.assertEqual(self.not_configured(('url', 'play')), [('play.developer_id', 'placeholder')])
+        self.assertEqual(self.not_configured(('url', 'play', 'demo')), [('play.developer_id', 'placeholder')])
+        self.config_with(lambda c: c['apps']['demo'].pop('console_id'))
+        self.assertEqual(self.not_configured(('url', 'play', 'demo')), [('apps.demo.console_id', 'unset')])
+        proc = self.run_stores('url', 'ios')
+        self.assertEqual(proc.returncode, 0, 'the iOS account address needs nothing')
+
+    def test_an_address_template_with_an_unknown_name_keeps_its_code(self):
+        self.config_with(lambda c: c['play'].update(console_url='https://console.example.com/{nothing}'))
+        proc = self.run_stores('url', 'play')
+        self.assertEqual((proc.returncode, proc.stdout), (3, ''))
+
+    def test_doctor_keeps_its_output_and_code(self):
+        self.write_config(self.sim.config(play_key=False))
+        proc = self.run_stores('doctor', 'play', '--json')
+        self.assertEqual(proc.returncode, 3)
+        self.assertEqual({key for check in json.loads(proc.stdout)['checks'] for key in check},
+                         {'check', 'status', 'action', 'provider'})
+
+
 class UrlTest(CliCase):
     """Requirement: console addresses are built, not remembered."""
 
@@ -420,12 +585,12 @@ class UrlTest(CliCase):
     def test_missing_developer_id_names_the_setting(self):
         self.config_with(lambda c: c['play'].update(developer_id=''))
         proc = self.run_stores('url', 'play', 'demo')
-        self.assertEqual(proc.returncode, 3)
+        self.assertEqual(proc.returncode, 5)
         self.assertIn('play.developer_id', proc.stderr)
 
     def test_missing_console_id_names_the_setting(self):
         proc = self.run_stores('url', 'ios', 'phone2')
-        self.assertEqual(proc.returncode, 3)
+        self.assertEqual(proc.returncode, 5)
         self.assertIn('apps.phone2.console_id', proc.stderr)
 
     def test_unknown_app_and_wrong_provider_are_usage_errors(self):
@@ -444,6 +609,8 @@ class DoctorTest(CliCase):
         self.assertNotIn('missing', proc.stdout)
         self.assertIn('play ok play.key_file private', proc.stdout)
         self.assertIn('ios ok ios.key_file parsable', proc.stdout)
+        self.assertIsNone(shutil.which('fastlane', path=self.env()['PATH']))
+        self.assertIn('fastlane absent optional', proc.stdout)
         self.assertEqual(self.sim.requests, [])
 
     def test_no_key_file_names_the_setting_and_sends_nothing_even_live(self):
@@ -665,11 +832,22 @@ class AppStoreReadsTest(CliCase):
         self.assertIn('versions, builds, review', proc.stderr)
 
     def test_not_connected_points_to_doctor(self):
-        self.write_config(self.sim.config(ios_key=False))
+        loose = os.path.join(self.home, 'loose.p8')
+        shutil.copy(self.keys.apple_file, loose)
+        os.chmod(loose, 0o644)
+        self.config_with(lambda c: c['ios'].update(key_file=loose))
         proc = self.run_stores('versions', 'phone')
         self.assertEqual(proc.returncode, 3)
         self.assertEqual(len(proc.stderr.strip().splitlines()), 1)
         self.assertIn('stores doctor ios', proc.stderr)
+        self.assertEqual(self.sim.requests, [])
+
+    def test_a_key_that_is_not_configured_points_to_the_setup(self):
+        self.write_config(self.sim.config(ios_key=False))
+        proc = self.run_stores('versions', 'phone')
+        self.assertEqual(proc.returncode, 5)
+        self.assertEqual(len(proc.stderr.strip().splitlines()), 1)
+        self.assertIn('access-setup stores', proc.stderr)
         self.assertEqual(self.sim.requests, [])
 
 
@@ -820,7 +998,9 @@ class ContractTest(CliCase):
         with open(os.path.join(corrupt, 'stores.json'), 'w') as handle:
             handle.write('{not json')
         for probe in contract['probes']:
-            env = self.env(CLAUDE_TOOLKIT_CONFIG_DIR=corrupt) if probe.get('corrupt_config') else self.env()
+            env = self.env(**{k: str(v) for k, v in (probe.get('env') or {}).items()})
+            if probe.get('corrupt_config'):
+                env['CLAUDE_TOOLKIT_CONFIG_DIR'] = corrupt
             proc = subprocess.run([sys.executable, SCRIPT, *map(str, probe['args'])], capture_output=True, text=True,
                                   env=env, cwd=self.home, timeout=probe.get('timeout', 60))
             self.assertIn(proc.returncode, probe.get('exit', [0]), (probe['name'], proc.stderr))
