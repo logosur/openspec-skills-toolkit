@@ -249,6 +249,12 @@ class Check:
         return {'check': self.name, 'status': 'ok' if self.ok else 'missing', 'action': '' if self.ok else self.action}
 
 
+def holds_key_text(value: object) -> bool:
+    """Whether the VALUE of a `key_file` setting is the key itself, pasted where its path belongs."""
+    from .fastlane_run import holds_private_key
+    return holds_private_key(str(value).encode('utf-8', 'replace'))
+
+
 def require_private(path: str) -> None:
     """Refuse a key file that is not private: it is never opened."""
     from . import settings
@@ -262,6 +268,9 @@ def key_checks(setting: str, path: str, kind: str) -> list[Check]:
 
     The list stops at the first one that is missing: a check that depends on it would only repeat "fix it first"."""
     from . import settings
+    if holds_key_text(path):      # every line below quotes the path: stop before one quotes the key
+        return [Check(f'{setting} configured', False,
+                      f'{setting} holds a private key; set it to the path of the key file')]
     if not path:
         return [Check(f'{setting} configured', False, f'set {setting} in the config piece stores to the key file path',
                       missing=(setting, 'unset'))]

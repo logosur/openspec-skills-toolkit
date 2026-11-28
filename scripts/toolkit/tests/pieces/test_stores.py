@@ -998,6 +998,7 @@ class ContractTest(CliCase):
         with open(os.path.join(corrupt, 'stores.json'), 'w') as handle:
             handle.write('{not json')
         for probe in contract['probes']:
+            self.assertEqual((probe.get('env') or {}).get('CLAUDE_TOOLKIT_OVERRIDE'), '', probe['name'])
             env = self.env(**{k: str(v) for k, v in (probe.get('env') or {}).items()})
             if probe.get('corrupt_config'):
                 env['CLAUDE_TOOLKIT_CONFIG_DIR'] = corrupt
