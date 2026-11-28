@@ -20,6 +20,15 @@ probes:
     stdin: {tool_name: mcp__ccd_session_mgmt__send_message, session_id: probe, tool_input: {}}
     exit: [0]
     stdout: empty
+  - name: a send behind a family prefix is denied
+    stdin: {tool_name: mcp__mailsrv__templates_send_test_template, session_id: probe, tool_input: {}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: a prefixed name of the app's own tools passes
+    stdin: {tool_name: mcp__ccd_session__x_send_test_email, session_id: probe, tool_input: {}}
+    exit: [0]
+    stdout: empty
   - name: sendmail is denied
     stdin: {tool_name: Bash, session_id: probe, tool_input: {command: "sendmail -t < m"}}
     exit: [0]
