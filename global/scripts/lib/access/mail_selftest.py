@@ -231,7 +231,9 @@ def run(main) -> int:
 
     try:
         os.environ.update(HOME=str(tmp / 'home'), CLAUDE_TOOLKIT_CONFIG_DIR=str(tmp / 'config'),
-                          XDG_CACHE_HOME=str(tmp / 'cache'), TZ='UTC')
+                          CLAUDE_TOOLKIT_OVERRIDE=str(tmp / 'override'), XDG_CACHE_HOME=str(tmp / 'cache'), TZ='UTC')
+        for name in ('DISPLAY', 'WAYLAND_DISPLAY'):    # nothing here may open a desktop application
+            os.environ.pop(name, None)
         time.tzset()
         (tmp / 'home').mkdir()
         (tmp / 'config').mkdir()
@@ -337,6 +339,22 @@ def run(main) -> int:
         code, out, _ = invoke('doctor', 'remote')
         check('an imap account without credentials is unavailable and nothing connects', code == 3
               and 'imap: unavailable' in out, out)
+
+        def unset(*args):
+            code, out, _ = invoke(*args)
+            line = json.loads(out) if code == 5 and out.count('\n') == 1 else {}
+            return [(m.get('setting'), m.get('why')) for m in line.get('missing', [])], out
+
+        missing, out = unset('search', 'remote')
+        check('a search without its credentials file is not configured (5)',
+              missing == [('accounts.remote.imap.credentials_file', 'file_missing')], out)
+        (tmp / 'config' / 'mailbox.json').write_text(json.dumps({'accounts': {'main': {'address': '__FILL_IN__'}}}),
+                                                     encoding='utf-8')
+        missing, out = unset('search', 'main')
+        check('an unfilled placeholder is not used (5)', missing == [('accounts.main.address', 'placeholder')], out)
+        (tmp / 'config' / 'mailbox.json').write_text('{}', encoding='utf-8')
+        missing, out = unset('search', 'work')
+        check('with no account at all a search is not configured (5)', missing == [('accounts', 'unset')], out)
         check('the store was only read', snapshot(layout) == before)
     finally:
         os.environ.clear()

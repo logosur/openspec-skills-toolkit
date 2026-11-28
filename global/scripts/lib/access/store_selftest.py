@@ -7,6 +7,8 @@ simulator records every request so a test can assert what a command did. Keys ar
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -335,9 +337,10 @@ def full_config(sim: Simulator) -> dict:
             'apps': cfg['apps'], 'defaults': dict(store_auth.COMMON_DEFAULTS)}
 
 
-def run_self_test(write=print) -> bool:
+def run_self_test(write=print, main=None) -> bool:
     """Signing, token exchange, one read per provider, public listings and console addresses against the
-    simulator, with keys made for this run. WRITE gets one line per check."""
+    simulator, with keys made for this run. WRITE gets one line per check. With MAIN (the `stores` entry point) also
+    what it answers when nothing is configured, in a temporary home and config directory."""
     from . import http, store_ios, store_play
     results: list[bool] = []
 
@@ -350,8 +353,12 @@ def run_self_test(write=print) -> bool:
         write(f'ok    {label}' if problem in (None, True) else f'FAIL  {label}: {problem}')
 
     directory = tempfile.mkdtemp(prefix='stores-selftest-')
+    saved = dict(os.environ)
     sim = None
     try:
+        os.environ['CLAUDE_TOOLKIT_OVERRIDE'] = os.path.join(directory, 'override')    # never the owner's setup
+        for name in ('DISPLAY', 'WAYLAND_DISPLAY'):                                    # nor the owner's desktop
+            os.environ.pop(name, None)
         keys = generate_keys(directory)
         sim = Simulator(keys).start()
         cfg = full_config(sim)
@@ -403,6 +410,23 @@ def run_self_test(write=print) -> bool:
                       and not (r['path'] == '/token' or r['path'].endswith('/edits') or '/edits/' in r['path'])]
             return not odd and not writes or 'a request outside the read-only allow-list was made'
 
+        def not_configured(config, expected):
+            home = os.path.join(directory, 'home')
+            os.makedirs(os.path.join(home, 'config'), exist_ok=True)
+            os.environ.update(HOME=home, CLAUDE_TOOLKIT_CONFIG_DIR=os.path.join(home, 'config'))
+            with open(os.path.join(home, 'config', 'stores.json'), 'w', encoding='utf-8') as handle:
+                json.dump(config, handle)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    code = main(['tracks', 'demo'])
+                except SystemExit as exc:
+                    code = exc.code
+            if code != 5:
+                return f'exit {code}, not 5'
+            found = [(m['setting'], m['why']) for m in json.loads(out.getvalue())['missing']]
+            return found == expected or f'missing {found}'
+
         check('RS256 signature verifies against the public key', rs256)
         check('ES256 signature is 64 raw bytes and verifies as DER', es256)
         check('Google token exchange', exchange)
@@ -412,8 +436,16 @@ def run_self_test(write=print) -> bool:
         check('public listing, App Store', public_ios)
         check('console addresses', urls)
         check('only reads, the token exchange and edit open/delete were sent', read_only)
+        if main is not None:
+            sent = len(sim.requests)
+            check('with no app a read is not configured (5)', lambda: not_configured({}, [('apps', 'unset')]))
+            check('a read without its key file is not configured (5)', lambda: not_configured(
+                {'apps': {'demo': cfg['apps']['demo']}}, [('play.key_file', 'unset')]))
+            check('nothing is sent when not configured', lambda: len(sim.requests) == sent or 'a request was sent')
     finally:
         if sim is not None:
             sim.stop()
+        os.environ.clear()
+        os.environ.update(saved)
         shutil.rmtree(directory, ignore_errors=True)
     return bool(results) and all(results)

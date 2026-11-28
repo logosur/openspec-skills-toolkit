@@ -57,6 +57,30 @@ def print_plan(p: plan_mod.Plan, verbose: bool) -> None:
         print(f'note     {note}')
 
 
+def report_access_setup(p: plan_mod.Plan) -> None:
+    """End an install of the `access` module with what its configuration still misses. It reads the planned config
+    values with the repository's own code: no installed piece runs and nothing is written. It never changes the exit
+    code: whatever goes wrong becomes one note."""
+    if 'access' not in p.modules:
+        return
+    try:
+        lib = str(REPO_ROOT / 'global' / 'scripts' / 'lib')
+        sys.path.insert(0, lib)
+        try:
+            from access import output, setup_check
+        finally:
+            sys.path.remove(lib)
+        lines = [output.clip(f'{piece}: missing {one["setting"]} ({one["why"]})')
+                 for piece in setup_check.PIECES
+                 for one in setup_check.missing_items(piece, p.configs.get(piece, {}))]
+        if lines:
+            for line in lines:
+                print(f'access   {line}')
+            print(f'access   set it up with `{p.target / "scripts" / "access-setup"}` (--skip records that you will not)')
+    except Exception as exc:  # noqa: BLE001  (a report must not fail an install; the type alone: no config value)
+        print(f'note     the access setup was not checked ({type(exc).__name__})')
+
+
 def cmd_install(args) -> int:
     target, ov, mods = _context(args)
     errors, warnings = deps.check(mods)
@@ -83,6 +107,7 @@ def cmd_install(args) -> int:
         return 0
     if not p.changes() and p.previous:
         print('already installed: nothing to do')
+        report_access_setup(p)
         return 0
     from . import contracts
     replaced = {d for d, x in p.desired.items() if x.source.startswith('override')}
@@ -96,6 +121,7 @@ def cmd_install(args) -> int:
     target.mkdir(parents=True, exist_ok=True)
     apply_mod.install(p, toolkit_version())
     print(f'installed into {target}')
+    report_access_setup(p)
     return 0
 
 

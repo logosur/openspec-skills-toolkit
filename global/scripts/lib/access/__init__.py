@@ -1,1 +1,1 @@
-"""Shared code of the read-only external-access pieces (mailbox, stores)."""
+"""Shared code of the external-access pieces (mailbox, stores). They only read, but for `stores fastlane`."""

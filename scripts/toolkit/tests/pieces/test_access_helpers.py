@@ -37,6 +37,7 @@ class Output(unittest.TestCase):
     def test_exit_codes_are_the_documented_ones(self):
         self.assertEqual((output.OK, output.ERROR, output.USAGE, output.UNAVAILABLE, output.NOT_FOUND,
                           output.DELEGATED), (0, 1, 2, 3, 4, 10))
+        self.assertEqual((output.NOT_CONFIGURED, output.REFUSED), (5, 6))
 
     def test_clip_collapses_whitespace_and_cuts_with_an_ellipsis(self):
         self.assertEqual(output.clip('a \n\t b   c'), 'a b c')
@@ -171,6 +172,110 @@ class Settings(unittest.TestCase):
     def test_expand_handles_home_and_variables(self):
         with mock.patch.dict(os.environ, {'DEMO_DIR': 'sub'}):
             self.assertEqual(settings.expand('~/a/$DEMO_DIR/f'), Path(self.home, 'a', 'sub', 'f'))
+
+
+class OverrideLayer(unittest.TestCase):
+    """The override piece is read over the installed one (design D4). Everything lives in a temporary HOME."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='access-override-')
+        self.addCleanup(__import__('shutil').rmtree, self.tmp, True)
+        self.home = Path(self.tmp, 'home')
+        self.installed = self.home / '.claude/toolkit/config'
+        self.default_override = self.home / '.config/claude-toolkit'
+        self.installed.mkdir(parents=True)
+        patch = mock.patch.dict(os.environ, {'HOME': str(self.home)})
+        patch.start()                       # patch.dict restores the whole environment, popped keys included
+        self.addCleanup(patch.stop)
+        os.environ.pop('CLAUDE_TOOLKIT_CONFIG_DIR', None)
+        os.environ.pop('CLAUDE_TOOLKIT_OVERRIDE', None)
+
+    def put(self, directory, document):
+        directory.mkdir(parents=True, exist_ok=True)
+        text = document if isinstance(document, str) else json.dumps(document)
+        (directory / 'demo.json').write_text(text, encoding='utf-8')
+
+    def values(self):
+        return settings.load('demo', {'a': {'code': 1, 'kept': 1}})
+
+    def test_the_override_is_read_over_the_installed_piece_and_deep_merged(self):
+        self.put(self.installed, {'a': {'installed': 2, 'code': 2}, 'list': [1, 2]})
+        self.put(self.default_override / 'config', {'a': {'override': 3, 'installed': 3}, 'list': [3]})
+        self.assertEqual(self.values(), ({'a': {'code': 2, 'kept': 1, 'installed': 3, 'override': 3}, 'list': [3]}, None))
+
+    def test_the_override_works_without_an_installed_piece(self):
+        self.put(self.default_override / 'config', {'b': 1})
+        self.assertEqual(self.values()[0]['b'], 1)
+
+    def test_a_named_override_directory_wins_over_the_default_one(self):
+        named = Path(self.tmp, 'named')
+        self.put(self.default_override / 'config', {'b': 'default'})
+        self.put(named / 'config', {'b': 'named'})
+        os.environ['CLAUDE_TOOLKIT_OVERRIDE'] = str(named)
+        self.assertEqual(self.values()[0]['b'], 'named')
+        os.environ['CLAUDE_TOOLKIT_CONFIG_DIR'] = str(self.installed)     # both set: the named override is read
+        self.assertEqual(self.values()[0]['b'], 'named')
+
+    def test_a_redirected_config_directory_closes_the_default_override(self):
+        self.put(self.default_override / 'config', {'b': 1})
+        os.environ['CLAUDE_TOOLKIT_CONFIG_DIR'] = str(self.installed)
+        self.assertIsNone(settings.override_dir())
+        self.assertNotIn('b', self.values()[0])
+
+    def test_an_empty_override_variable_skips_the_layer(self):
+        self.put(self.default_override / 'config', {'b': 1})
+        os.environ['CLAUDE_TOOLKIT_OVERRIDE'] = ''
+        self.assertIsNone(settings.override_path('demo'))
+        self.assertNotIn('b', self.values()[0])
+
+    def test_an_override_piece_that_is_not_an_object_is_one_line_and_ignored(self):
+        self.put(self.installed, {'b': 1})
+        for raw in ('{broken', '[]', ''):
+            self.put(self.default_override / 'config', raw)
+            values, problem = self.values()
+            self.assertEqual(values['b'], 1, raw)
+            self.assertIn(str(self.default_override / 'config' / 'demo.json'), problem)
+            self.assertNotIn('\n', problem)
+
+    def test_a_broken_installed_piece_still_lets_the_override_through(self):
+        self.put(self.installed, '{broken')
+        self.put(self.default_override / 'config', {'b': 1})
+        values, problem = self.values()
+        self.assertEqual(values['b'], 1)
+        self.assertIn(str(self.installed / 'demo.json'), problem)
+        self.put(self.default_override / 'config', '{broken')
+        self.assertNotIn('\n', self.values()[1])
+
+
+class Placeholders(unittest.TestCase):
+    """A value holding the marker counts as not set (design D3)."""
+
+    def test_the_marker_is_found_anywhere_in_a_string(self):
+        self.assertEqual(settings.PLACEHOLDER, '__FILL_IN__')
+        for value in ('__FILL_IN__', '__FILL_IN__ your address', '~/keys/__FILL_IN__.json'):
+            self.assertTrue(settings.has_placeholder(value), value)
+        for value in ('', 'FILL_IN', 'user@example.com', None, 0, True, [], {}):
+            self.assertFalse(settings.has_placeholder(value), value)
+
+    def test_the_fields_of_an_entry_are_named_by_their_dotted_path(self):
+        entry = {'address': '__FILL_IN__', 'aliases': ['a@example.com', '__FILL_IN__'],
+                 'imap': {'host': '__FILL_IN__ host', 'port': 993}, 'local': {'folders': {'inbox': 'INBOX'}}}
+        self.assertEqual(settings.placeholder_fields(entry), ['address', 'aliases', 'imap.host'])
+        self.assertEqual(settings.placeholder_fields(entry, 'accounts.main'),
+                         ['accounts.main.address', 'accounts.main.aliases', 'accounts.main.imap.host'])
+        self.assertEqual(settings.placeholder_fields('__FILL_IN__', 'accounts.main'), ['accounts.main'])
+        self.assertEqual(settings.placeholder_fields({'address': 'user@example.com'}), [])
+        self.assertTrue(settings.has_placeholder(entry))
+
+    def test_a_placeholder_unsets_only_that_provider_setting(self):
+        defaults = {'key_file': '', 'api_url': 'https://api.example.com', 'pages': {'a': 'one'}}
+        section = {'key_file': '__FILL_IN__ path', 'api_url': '__FILL_IN__', 'developer_id': '1', 'extra': '__FILL_IN__',
+                   'pages': {'a': '__FILL_IN__', 'b': 'two'}}
+        clean, unset = settings.unset_placeholders(section, defaults)
+        self.assertEqual(clean, {'key_file': '', 'api_url': 'https://api.example.com', 'developer_id': '1',
+                                 'pages': {'a': 'one', 'b': 'two'}})
+        self.assertEqual(unset, ['key_file', 'api_url', 'extra', 'pages.a'])
+        self.assertEqual(section['key_file'], '__FILL_IN__ path', 'the caller section is not modified')
 
 
 if __name__ == '__main__':

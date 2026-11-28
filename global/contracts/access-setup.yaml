@@ -1,0 +1,28 @@
+piece: access-setup
+dest: scripts/access-setup
+config: stores
+kind: cli
+probes:
+  - name: help names the modes
+    args: [--help]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
+    exit: [0]
+    stdout: any
+    contains: "--check"
+  - name: check says what is missing, or that all is configured
+    args: [--check]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
+    exit: [0, 5]
+    stdout: any
+  - name: check with a corrupt config says so and does not crash
+    args: [stores, --check]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
+    corrupt_config: true
+    exit: [5]
+    stdout: any
+    contains: "invalid_config"
+  - name: an unknown piece is a usage error
+    args: [no-such-piece]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: ""}
+    exit: [2]
+    stdout: empty
