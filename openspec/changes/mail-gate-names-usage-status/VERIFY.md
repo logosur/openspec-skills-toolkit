@@ -24,3 +24,17 @@
 ## Not checked
 
 - No product code or test was written or run. No real state directory, transcript or configuration was read.
+
+## Independent confirmation (after apply)
+
+Run locally, one at a time, on synthetic data. All passed: `test_mail_send_gate`, `test_usage_watch`,
+`test_installer`, `validate-toolkit.py`, `test_validate_toolkit.py`, `openspec validate --strict`,
+`examples/override-full/try.sh` and `privacy-check.py --require-private`.
+`try.sh` ran before the last edit, which only changed the hook's docstring, one test name list and these texts.
+
+- No send name that the rule of the spec covers was found passing. The hyphenated form was declared (G-10).
+- `status`: no record file opened and no process started; the aggregate is written through a temporary file and a
+  rename; a missing or damaged one gives `null` figures, an old one is marked `stale`.
+- The merge of `origin/main` keeps both sides of `README.md`.
+- Not checked: the full suite (CI runs it), an installed override, and real usage data.
+

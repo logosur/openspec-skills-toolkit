@@ -141,7 +141,7 @@ PREFIXED_FALSE_POSITIVES = (  # denied although they send no mail: accepted
     'campaigns_update_send_time_campaign', 'cancel_send_email', 'slack_send_message', 'sms_send_message',
     'whatsapp_send_template', 'send_message_reaction',
 )
-PREFIXED_MISSES = ('campaigns_send_now', 'email_send', 'sendEmail', 'send_sms', 'x_send_report')  # send, not seen
+PREFIXED_MISSES = ('campaigns_send_now', 'email_send', 'sendEmail', 'send_sms', 'x_send_report', 'send-email')  # send, not seen
 
 
 def load_hook(name='mail_send_gate_inproc'):

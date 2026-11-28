@@ -35,7 +35,7 @@ runner (`uv run`, `poetry run`, `npx`), a container or a remote host (`ssh`) is 
 mentions an SMTP library is denied; commands built at run time (`$CMD`, `eval`) are not seen; a non-mail connector
 tool named like a mail write (`send_message`) is denied unless its server matches `ignore_servers`.
 A connector send whose name has none of those five words after `send_` is not seen (`campaigns_send_now`, `email_send`,
-`sendEmail`, `send_sms`, `…_send_report`), nor are other prefixed writes (a prefixed trash, label or draft tool).
+`sendEmail`, `send_sms`, `…_send_report`, and the hyphenated `send-email`), nor are other prefixed writes (a prefixed trash, label or draft tool).
 Accepted false positives of the prefixed rule: a read behind a family prefix (`templates_get_send_template_history`,
 because read patterns are anchored at the start), a tool that changes or cancels a send (`set_send_time_for_campaign`,
 `cancel_send_email`) and a message to a person that is not mail (`slack_send_message`, `whatsapp_send_template`). To
