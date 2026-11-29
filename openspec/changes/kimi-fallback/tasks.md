@@ -1,0 +1,131 @@
+# Tasks — kimi-fallback
+
+One Sonnet implementer, in order; each task has its own check and the next starts only when it passes. Tests first in
+each task. All test data is synthetic, in a temporary `HOME` (`FALLBACK_MODE_HOME`, `ACCOUNT_SWITCH_STATE`,
+`ACCOUNT_SWITCH_CLI_CREDENTIALS`, `FALLBACK_MODE_ACCOUNT_SWITCH` pointing at a stub module with `usage`, `usage_limit`,
+`cli_org`, `load`, `STATE` and `transcript_limit`, as the supervisor self-test already does); the repository is public,
+so no real reading, token, path or project name goes into a fixture. Piece tests:
+`python3 -m unittest scripts.toolkit.tests.pieces.test_fallback_mode -k <pattern>` (a run of 0 tests is not a pass).
+Never run a real `tick`, `install` or `force` on the machine before group 11.
+
+## 0. Probes (settle the hypotheses before code depends on them)
+
+- [ ] 0.1 E12: in a scratch folder, run the current launcher with `-p "reply OK"` and `--settings` adding a
+      `PreToolUse` hook that writes its environment to a scratch file, with a prompt that makes one `Bash` call. Record
+      in `evidence/probes.md` (no values, only names): whether the user's hooks ran and whether `ANTHROPIC_BASE_URL`
+      and an extra exported marker reached the hook. Check: the file states both answers with the command used.
+- [ ] 0.2 E13: header-logging stub on `127.0.0.1` with port 0, temporary HOME with a fake credentials file (synthetic
+      token), real CLI with the launcher's variables pointed at the stub. Record which authorisation headers arrived.
+      Check: `evidence/probes.md` says whether the synthetic token appeared. If it did, stop and report: D10 changes.
+- [ ] 0.3 E14: in the app's local transcripts, find the first user entry of one run of each app task and record its
+      origin kind and whether its text starts with the task's first words (names only, no content). Check: recorded.
+- [ ] 0.4 E15: `curl` the provider's `/api/version` and `/api/show` for the configured cloud model; record whether
+      `/api/show` answers without a model call. Record the provider's documented answer for lack of credit, or
+      UNKNOWN. Check: recorded; the config key `provider.credit_refusal_pattern` gets a provisional value or stays empty.
+
+## 1. Config and decision
+
+- [ ] 1.1 `global/config/fallback-mode.json` with every key of design D2–D11 (`enabled` false, `model` empty,
+      `threshold_pct` 85, `exit_margin_pct` 10, `min_dwell_s` 600, `tick_interval_s` 120, `state_max_age_s` 600,
+      `windows`, `provider`, `env_keep`, `deny_tools`, `secret_patterns`, `protected_branches`, `deploy_patterns`,
+      `held_prompt_prefixes`, `handoff_max_calls` 25, `runs`, `excluded_projects`, `bin_dir`, `bin_links`, `desktop`),
+      loaded with `toolkit_config.load_checked`. Check: `-k config` (defaults, a wrong type keeps the default, corrupt
+      file gives defaults) passes; `python3 scripts/privacy-check.py` on the file passes.
+- [ ] 1.2 Pure `decide(reading, refusal, state, cfg, now)` in `global/scripts/lib/fallback_mode/decide.py` with every
+      scenario of «Mode is decided…», «Extra usage…» and «Hysteresis…». Check: `-k decide` passes.
+
+## 2. Reading and state
+
+- [ ] 2.1 Usage reader: loads `account-switch` as a module, organisation guard, `--fresh` (ignores cache age), refusal
+      through `transcript_limit`; absent `account-switch` gives "unknown, accounts module missing". Check: `-k reader`
+      passes, including org mismatch and absent script.
+- [ ] 2.2 State file (atomic write, stale and corrupt read as `anthropic`), `flips.log`, notices through `routines
+      notify` or `notify-send` (both stubbed by `PATH`). Check: `-k state` and `-k notice` pass.
+- [ ] 2.3 Provider probe and one service start attempt (stub server on port 0 and a stub `systemctl`). Check:
+      `-k provider` passes.
+
+## 3. CLI
+
+- [ ] 3.1 `global/scripts/fallback-mode`: `tick [--fresh]`, `status [--json]`, `doctor`, `force on|off`, `--help`,
+      disabled behaviour. Check: `-k cli` passes; `python3 global/scripts/fallback-mode --help` lists every subcommand.
+- [ ] 3.2 `install [--print]` and `uninstall` (units, links, backups, refusal of `claude`), all under a temporary HOME
+      with a stub `systemctl`. Check: `-k install` passes.
+- [ ] 3.3 `global/contracts/fallback-mode.yaml`: help, status without state, status `--json`, `install --print`
+      writes nothing, corrupt config. Check: `python3 -m unittest scripts.toolkit.tests.test_installer` passes.
+
+## 4. Launchers
+
+- [ ] 4.1 `global/scripts/claude-fallback` from today's launcher: config values, environment allow-list, marker,
+      `--disallowedTools`, exit 3 without a model, `--if-fallback`; `FALLBACK_CLAUDE_BIN` selects a fake CLI. Check:
+      `-k launcher` passes.
+- [ ] 4.2 The header test of «The claude.ai login never reaches the provider», skipped without the real CLI. Check:
+      `-k launcher_auth` passes on this machine and is reported as skipped in CI.
+- [ ] 4.3 `global/scripts/claude-desktop-provider` with paths from config `desktop`; `status` test against a temporary
+      app config; the scan test that no other piece runs it. Check: `-k desktop_provider` passes.
+
+## 5. Gate
+
+- [ ] 5.1 `global/hooks/fallback-gate`, `UserPromptSubmit` branch: hold, journal, markers once per episode,
+      account-switch marker, typed prompt context and budget reset. Check: `-k gate_prompt` passes.
+- [ ] 5.2 `PreToolUse` branch for desktop sessions: denies of subagent and session tools, first-call notice, budget
+      and its allowed tools, session-scoped force. Check: `-k gate_desktop` passes.
+- [ ] 5.3 `PreToolUse` branch for Kimi processes: secrets, test-account store, protected branches, deploy patterns,
+      ask-queue answers, pauses and priorities; fail-open on errors. Check: `-k gate_kimi` and `-k gate_failopen` pass.
+- [ ] 5.4 `global/settings/hooks.fallback.json` (`UserPromptSubmit`; `PreToolUse` with matcher `.*`, since the notice
+      and the budget apply to every tool). Measure the gate's time per call on 1,000 synthetic calls. Check: the
+      installer tests pass and the median is under 30 ms (reported in `evidence/probes.md`).
+
+## 6. Runs
+
+- [ ] 6.1 `run add|list|cancel` with every refusal of «A run is queued…». Check: `-k run_add` passes.
+- [ ] 6.2 Runner: ordering, limits, transient unit through a stub `systemd-run`, preamble, timeout, check through a
+      stub `heavy-job`, `result.json`, credit refusal. Check: `-k run_exec` passes.
+- [ ] 6.3 `run wait|logs|result|stop` and the end-of-episode behaviour. Check: `-k run_wait` and `-k run_episode`
+      pass.
+
+## 7. Integrations (each guarded by the presence of `scripts/fallback-mode`; behaviour unchanged without it)
+
+- [ ] 7.1 `routines`: launcher or `waiting_fallback`, `fallback` key in the registry, report line, run after the mode
+      ends. Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_routines -k fallback` passes and the whole
+      file still passes.
+- [ ] 7.2 `session-nudge` (`HELD fallback`) and `cloud-tests` (`LOCAL fallback mode`). Check: `-k fallback` in
+      `test_session_nudge` and `test_cloud_tests` passes, whole files still pass.
+- [ ] 7.3 `supervisor-lock` watcher: `providers.fallback_of()`, `FALLBACK`, hold, `FALLBACK_END` with runs and held
+      sessions; add both to `GUARD_EVENTS`. Check: `test_supervisor_lock -k fallback` passes and the whole file passes.
+- [ ] 7.4 `account-switch on-switch` calls `fallback-mode tick --fresh` (stub). Check: `test_account_switch -k
+      fallback` passes and the whole file passes.
+
+## 8. Module and texts
+
+- [ ] 8.1 `global/modules/provider-fallback.yaml` (files, hooks, config, optional binaries, notes: opt-in, `install`
+      writes the timer and links, nothing switches the app, content goes to the provider's servers); declare the
+      touched pieces' optional use in their manifests' notes. Check: installer tests pass.
+- [ ] 8.2 `global/rules/proveedor-de-reserva.md` (short, Spanish like the other global rules): what a session does in
+      fallback mode, what stays on the plan, no advisor, no new sessions, runs instead, what a run may not do, the app
+      is never switched by an agent; pointer line in `global/CLAUDE.md`. Check: the file exists and is under 40 lines.
+- [ ] 8.3 `global/skills/supervisa-sesiones/reference/modo-reserva.md` (the hand-off turn of D8 and the
+      `FALLBACK_END` review: read results, integrate what passed, re-wake held sessions) and one pointer line in
+      `SKILL.md`; `subagent-orchestration` is referenced, not repeated. Check: the pointer resolves.
+- [ ] 8.4 `README.md` (module table row, opt-in list) and `examples/override-full/` (module on, synthetic values).
+      Check: `examples/override-full/try.sh` runs green, or its failure is unrelated and reported.
+- [ ] 8.5 Repository gates. Check: `python3 -m unittest scripts/test_validate_toolkit.py && python3
+      scripts/validate-toolkit.py` exits 0 (no catalog change: parity untouched); `python3 -m unittest discover -s
+      scripts/toolkit/tests -t .` exits 0 (through `heavy-job run`: it is a full suite); `openspec validate kimi-fallback
+      --strict` passes; `python3 scripts/privacy-check.py --staged --require-private` and `--message <file>` exit 0.
+
+## 9. Machine side (the supervisor, after merge; outside the repository)
+
+- [ ] 9.1 Override config `fallback-mode.json`: `enabled` true, the developer's chosen model, `bin_links` with the
+      current launcher names (`claude-ollama` kept as an alias), `held_prompt_prefixes` from 0.3, `deploy_patterns` from
+      the machine's deploy gate, `excluded_projects` from the projects whose rules keep data local or mark production as
+      real. Check: `fallback-mode status` reads them.
+- [ ] 9.2 `./install.sh install` with the module added to the override, then `fallback-mode install`: the old
+      launchers in `bin_dir` are renamed with `.bak-<date>` and replaced by links. Check: `fallback-mode doctor` exits
+      0 and `claude-ollama -p "reply OK"` answers through the link.
+- [ ] 9.3 Live check, bounded: `force on --for 5m --session <own id>`; `doctor`; `claude-fallback -p 'Answer only OK'
+      --output-format json` answers OK and names the configured model; one `Agent` call from the supervisor's own
+      session is denied with the run command; one `run add --now` with a trivial brief in a scratch worktree ends
+      `done`; `force off`; `status` is `anthropic` and the next `Agent` call is not denied. Check: each step recorded
+      PASS/FAIL with its output line in the machine's decision log; any FAIL is fixed before the module stays enabled.
+- [ ] 9.4 Notes: the decision (D5, D6) and the live check in the vault's project notes; the earlier decision about
+      the app stays and is linked.
