@@ -28,6 +28,7 @@ if LIB not in sys.path:
 
 from fallback_mode import config as C  # noqa: E402
 from fallback_mode import decide as D  # noqa: E402
+from fallback_mode import reader as R  # noqa: E402
 
 REAL_HOME = os.path.realpath(os.path.expanduser('~'))
 H = 3600
@@ -260,6 +261,141 @@ class DecideTests(unittest.TestCase):
         before = json.dumps(state, sort_keys=True)
         self.decide(reading_of(usage_answer(five=1)), state)
         self.assertEqual(json.dumps(state, sort_keys=True), before)
+
+
+# A stand-in for the account-switch script, with the helpers the module uses. Its behaviour comes from stub.json next
+# to it, and every helper appends its name to calls.log, so a test can say which ones ran (and how often).
+ACCOUNT_SWITCH_STUB = """
+import json, os
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATE = os.path.join(HERE, 'account-state.json')
+USAGE_FRESH = 60
+def _conf():
+    with open(os.path.join(HERE, 'stub.json')) as fh:
+        return json.load(fh)
+def _log(*what):
+    with open(os.path.join(HERE, 'calls.log'), 'a') as fh:
+        fh.write(' '.join(str(w) for w in what) + chr(10))
+def load(path, default):
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return default
+def cli_token():
+    return _conf().get('token', 'synthetic-token-1')
+def cli_org():
+    _log('cli_org')
+    return _conf().get('cli_org')
+def usage():
+    _log('usage', 'fresh=%s' % USAGE_FRESH)
+    return _conf().get('usage')
+def usage_limit(data):
+    return None
+def transcript_limit(since):
+    _log('transcript_limit', int(since))
+    return _conf().get('refusal')
+"""
+
+
+class AccountBase(Base):
+    """Base plus a stub account-switch the module loads through FALLBACK_MODE_ACCOUNT_SWITCH."""
+
+    def setUp(self):
+        super().setUp()
+        self.acct_dir = os.path.join(self.tmp, 'acct')
+        os.makedirs(self.acct_dir)
+        self.acct_path = os.path.join(self.acct_dir, 'account-switch')
+        with open(self.acct_path, 'w') as fh:
+            fh.write(ACCOUNT_SWITCH_STUB)
+        patch = mock.patch.dict(os.environ, {'FALLBACK_MODE_ACCOUNT_SWITCH': self.acct_path})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.account(app_org='org-a', cli_org='org-a')
+
+    def account(self, app_org='org-a', cli_org='org-a', usage=None, refusal=None, token='synthetic-token-1'):
+        with open(os.path.join(self.acct_dir, 'stub.json'), 'w') as fh:
+            json.dump({'cli_org': cli_org, 'usage': usage, 'refusal': refusal, 'token': token}, fh)
+        with open(os.path.join(self.acct_dir, 'account-state.json'), 'w') as fh:
+            json.dump({'org': app_org} if app_org else {}, fh)
+
+    def calls(self):
+        try:
+            with open(os.path.join(self.acct_dir, 'calls.log')) as fh:
+                return fh.read().split('\n')[:-1]
+        except OSError:
+            return []
+
+
+class ReaderTests(AccountBase):
+    def test_reader_trusted_reading_for_the_apps_account(self):
+        self.account(usage=usage_answer(five=40))
+        got = R.read(cfg_of(), NOW)
+        self.assertTrue(got['trusted'])
+        self.assertEqual((got['usage']['five_hour']['utilization'], got['problem'], got['at']), (40, None, NOW))
+        self.assertRegex(got['key'], r'^[0-9a-f]{16}$')
+        self.assertNotIn('synthetic-token-1', json.dumps(got))   # a hash of the token, never the token
+
+    def test_reader_organisation_mismatch_is_not_trusted_and_asks_no_usage(self):
+        self.account(app_org='org-a', cli_org='org-b', usage=usage_answer(five=99))
+        got = R.read(cfg_of(), NOW)
+        self.assertEqual((got['trusted'], got['usage'], got['problem']), (False, None, 'org-mismatch'))
+        self.assertNotIn('usage', [c.split()[0] for c in self.calls()])
+        self.assertIn('not measurable below 100 %', R.PROBLEMS['org-mismatch'])
+
+    def test_reader_unknown_app_organisation_is_not_trusted(self):
+        self.account(app_org=None, cli_org='org-a', usage=usage_answer(five=99))
+        self.assertEqual(R.read(cfg_of(), NOW)['problem'], 'org-mismatch')
+
+    def test_reader_refusal_is_read_even_when_organisations_differ(self):
+        self.account(app_org='org-a', cli_org='org-b', refusal={'until': NOW + H, 'what': 'seven_day'})
+        got = R.read(cfg_of(), NOW)
+        self.assertEqual(got['refusal'], {'until': NOW + H, 'what': 'seven_day'})
+        self.assertIn(f'transcript_limit {int(NOW - cfg_of()["refusal_lookback_s"])}', self.calls())
+
+    def test_reader_refusal_whose_reset_has_passed_is_dropped(self):
+        self.account(refusal={'until': NOW - 5, 'what': 'five_hour'}, usage=usage_answer(five=1))
+        self.assertIsNone(R.read(cfg_of(), NOW)['refusal'])
+
+    def test_reader_absent_accounts_module(self):
+        os.unlink(self.acct_path)
+        got = R.read(cfg_of(), NOW)
+        self.assertEqual((got['trusted'], got['usage'], got['refusal'], got['problem']),
+                         (False, None, None, 'accounts-missing'))
+
+    def test_reader_broken_accounts_module_never_raises(self):
+        with open(self.acct_path, 'w') as fh:
+            fh.write('def (:\n')
+        self.assertEqual(R.read(cfg_of(), NOW)['problem'], 'accounts-error')
+        with open(self.acct_path, 'w') as fh:
+            fh.write('raise RuntimeError("boom")\n')
+        self.assertEqual(R.read(cfg_of(), NOW)['problem'], 'accounts-error')
+
+    def test_reader_endpoint_without_an_answer(self):
+        self.account(usage=None)
+        got = R.read(cfg_of(), NOW)
+        self.assertEqual((got['trusted'], got['problem']), (False, 'no-reading'))
+
+    def test_reader_fresh_ignores_the_cache_age_and_restores_it(self):
+        self.account(usage=usage_answer(five=10))
+        R.read(cfg_of(), NOW)
+        R.read(cfg_of(), NOW, fresh=True)
+        R.read(cfg_of(), NOW)
+        self.assertEqual([c for c in self.calls() if c.startswith('usage')],
+                         ['usage fresh=60', 'usage fresh=0', 'usage fresh=60'])
+
+    def test_reader_organisation_is_cached_per_account_and_asked_again_after_a_switch(self):
+        self.account(usage=usage_answer(five=10))
+        for _ in range(3):
+            R.read(cfg_of(), NOW)
+        self.assertEqual(self.calls().count('cli_org'), 1)
+        self.account(usage=usage_answer(five=10), token='synthetic-token-2')   # the CLI logged into another account
+        R.read(cfg_of(), NOW + 10)
+        self.assertEqual(self.calls().count('cli_org'), 2)
+        R.read(cfg_of(), NOW + 10 + R.ORG_CACHE_TTL_S + 1)
+        self.assertEqual(self.calls().count('cli_org'), 3)
+        with open(os.path.join(self.state_dir, 'org-cache.json')) as fh:
+            self.assertNotIn('synthetic-token', fh.read())
 
 
 class ConfigTests(Base):
