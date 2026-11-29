@@ -1,0 +1,212 @@
+"""The fallback run queue (design D9).
+
+Each run owns one private folder below the fallback state directory. The brief is copied there, never into the worktree;
+`run.json` contains queue metadata and `result.json` the finished result. No environment or credential is stored.
+"""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from contextlib import contextmanager
+from datetime import datetime, timezone
+
+from . import paths, state as S
+
+ID_RE = re.compile(r'^\d{8}-\d{6}-[0-9a-f]{6}$')
+ACTIVE = ('pending', 'running')
+FINISHED = ('done', 'failed', 'blocked', 'stopped', 'cancelled')
+UNIT_PREFIX = 'fallback-run-'
+
+
+class RunError(Exception):
+    """A refused run request; `code` is the command-line exit status."""
+
+    def __init__(self, message, code=2):
+        super().__init__(message)
+        self.code = code
+
+
+def root() -> str:
+    return os.path.join(paths.state_dir(), 'runs')
+
+
+def run_dir(run_id: str, must_exist=True) -> str:
+    if not ID_RE.fullmatch(run_id or ''):
+        raise RunError(f'fallback-mode: invalid run id: {run_id!r}')
+    path = os.path.join(root(), run_id)
+    if must_exist and not os.path.isdir(path):
+        raise RunError(f'fallback-mode: no such run: {run_id}')
+    return path
+
+
+def metadata_path(run_id: str) -> str:
+    return os.path.join(run_dir(run_id), 'run.json')
+
+
+def read_json(path: str):
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def write_json(path: str, data: dict) -> None:
+    """Atomic, private JSON write in an existing directory."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.json-', suffix='.tmp')
+    try:
+        os.chmod(tmp, 0o600)
+        with os.fdopen(fd, 'w') as fh:
+            json.dump(data, fh, indent=2, sort_keys=True)
+            fh.write('\n')
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+@contextmanager
+def locked():
+    """Serialise queue changes and dispatch between timer ticks and manual commands."""
+    os.makedirs(root(), mode=0o700, exist_ok=True)
+    with open(os.path.join(root(), '.lock'), 'a+') as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def git(cwd: str, *args: str) -> str:
+    try:
+        out = subprocess.run(['git', '-C', cwd, *args], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RunError(f'fallback-mode: {cwd} is not a usable git worktree: {exc}')
+    if out.returncode:
+        raise RunError(f'fallback-mode: {cwd} is not a usable git worktree: {out.stderr.strip()[:240]}')
+    return out.stdout.strip()
+
+
+def project_of(cwd: str) -> str:
+    """The main checkout path shared by all of a repository's worktrees."""
+    listing = git(cwd, 'worktree', 'list', '--porcelain')
+    for line in listing.splitlines():
+        if line.startswith('worktree '):
+            return os.path.realpath(line[len('worktree '):])
+    raise RunError(f'fallback-mode: cannot determine the main checkout of {cwd}')
+
+
+def worktree_of(cwd: str, cfg: dict) -> dict:
+    """Validate and describe a linked worktree (never the repository's main checkout)."""
+    if not os.path.isdir(cwd):
+        raise RunError(f'fallback-mode: not a directory: {cwd}')
+    top = os.path.realpath(git(cwd, 'rev-parse', '--show-toplevel'))
+    git_dir = os.path.realpath(git(cwd, 'rev-parse', '--absolute-git-dir'))
+    common_dir = os.path.realpath(git(cwd, 'rev-parse', '--git-common-dir'))
+    project = project_of(top)
+    if git_dir == common_dir or top == project:
+        raise RunError(f'fallback-mode: {top} is the main checkout; queue a linked worktree instead')
+    branch = git(top, 'branch', '--show-current') or 'HEAD'
+    if branch in cfg['protected_branches']:
+        raise RunError(f'fallback-mode: branch {branch!r} is protected; use a feature branch')
+    if excluded(project, cfg):
+        raise RunError(f'fallback-mode: project {project!r} is excluded from fallback runs')
+    return {'cwd': top, 'project': project, 'branch': branch, 'head_before': git(top, 'rev-parse', 'HEAD')}
+
+
+def excluded(project: str, cfg: dict) -> bool:
+    project = os.path.realpath(project)
+    for item in cfg['excluded_projects']:
+        text = str(item).strip()
+        if text == os.path.basename(project) or os.path.realpath(os.path.expanduser(text)) == project:
+            return True
+    return False
+
+
+def summary(data: dict) -> dict:
+    """The metadata `run list` exposes; brief text and the check command stay out of it."""
+    keys = ('id', 'status', 'cwd', 'project', 'branch', 'label', 'created_at', 'started_at', 'ended_at',
+            'immediate', 'episode', 'unit', 'reason')
+    return {key: data.get(key) for key in keys}
+
+
+def load(run_id: str) -> dict:
+    data = read_json(metadata_path(run_id))
+    if data is None:
+        raise RunError(f'fallback-mode: run {run_id} has no readable metadata')
+    return data
+
+
+def all_runs() -> list[dict]:
+    try:
+        names = os.listdir(root())
+    except OSError:
+        return []
+    rows = []
+    for name in names:
+        if ID_RE.fullmatch(name):
+            data = read_json(os.path.join(root(), name, 'run.json'))
+            if data is not None:
+                rows.append(data)
+    return sorted(rows, key=lambda row: (row.get('sequence', 0), row.get('created_at', 0), row.get('id', '')))
+
+
+def queued() -> bool:
+    return any(row.get('status') == 'pending' for row in all_runs())
+
+
+def add(cwd: str, brief_file: str, check: str, label: str, immediate: bool, cfg: dict, now: float) -> dict:
+    """Validate everything before creating the queue folder, then copy the brief and enqueue atomically enough that
+    concurrent ticks see either no run or a complete pending run."""
+    work = worktree_of(cwd, cfg)
+    try:
+        with open(brief_file) as fh:
+            brief = fh.read()
+    except OSError as exc:
+        raise RunError(f'fallback-mode: cannot read the brief: {exc}')
+    if not brief.strip():
+        raise RunError('fallback-mode: the brief is empty')
+    if not check.strip():
+        raise RunError('fallback-mode: the check command is empty')
+    with locked():
+        for row in all_runs():
+            if row.get('cwd') == work['cwd'] and row.get('status') in ACTIVE:
+                raise RunError(f'fallback-mode: worktree {work["cwd"]} already has a {row["status"]} run: {row["id"]}')
+        run_id = datetime.fromtimestamp(now, timezone.utc).strftime('%Y%m%d-%H%M%S') + '-' + os.urandom(3).hex()
+        base = run_dir(run_id, must_exist=False)
+        os.makedirs(base, mode=0o700)
+        try:
+            brief_path = os.path.join(base, 'brief.md')
+            with open(brief_path, 'w') as fh:
+                fh.write(brief)
+            os.chmod(brief_path, 0o600)
+            sequence = max((row.get('sequence', 0) for row in all_runs()), default=0) + 1
+            stored, _ = S.read_raw()
+            data = dict(work, id=run_id, sequence=sequence, label=label or '', check=check, immediate=immediate,
+                        status='pending', created_at=now, started_at=None, ended_at=None,
+                        episode=(stored or {}).get('episode', 0), unit=UNIT_PREFIX + run_id, reason=None)
+            write_json(os.path.join(base, 'run.json'), data)
+        except BaseException:
+            shutil.rmtree(base, ignore_errors=True)
+            raise
+    return data
+
+
+def cancel(run_id: str, now: float) -> dict:
+    with locked():
+        data = load(run_id)
+        if data.get('status') != 'pending':
+            raise RunError(f'fallback-mode: only a pending run can be cancelled ({run_id} is {data.get("status")})')
+        data.update(status='cancelled', ended_at=now, reason='cancelled')
+        write_json(metadata_path(run_id), data)
+        write_json(os.path.join(run_dir(run_id), 'result.json'), {'outcome': 'cancelled', 'reason': 'cancelled'})
+    return data
