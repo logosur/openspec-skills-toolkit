@@ -47,7 +47,7 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       refusals are looked for only `refusal_lookback_s` back (transcripts are scanned every tick).
 - [x] 2.2 State file (atomic write, stale and corrupt read as `anthropic`), `flips.log`, notices through `routines
       notify` or `notify-send` (both stubbed by `PATH`). Check: `-k state` and `-k notice` pass.
-- [ ] 2.3 Provider probe and one service start attempt (stub server on port 0 and a stub `systemctl`). Check:
+- [x] 2.3 Provider probe and one service start attempt (stub server on port 0 and a stub `systemctl`). Check:
       `-k provider` passes.
 
 ## 3. CLI
