@@ -126,8 +126,10 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       `grep -n pause_of global/scripts/lib/supervisor/*.py` shows a `fallback_of` next to each site except `watch.py`.
       Done. Stop/start, reports, watchdog/nudges, revival with an explicit note, closer and backlog all hold; the related
       `unattended.py` revive site is guarded too. 4 focused tests and all 112 file tests pass; grep coverage is complete.
-- [ ] 7.5 `handoff-guard` lets every Stop pass in fallback mode. Check: `test_handoff_guard -k fallback` passes and the
+- [x] 7.5 `handoff-guard` lets every Stop pass in fallback mode. Check: `test_handoff_guard -k fallback` passes and the
       whole file passes.
+      Done. Presence-gated Stop pass-through happens before transcript or state work; other events and scoped-force
+      behavior stay unchanged. 2 focused and all 47 file tests pass.
 - [ ] 7.6 `account-switch on-switch` calls `fallback-mode tick --fresh` (stub). Check: `test_account_switch -k
       fallback` passes and the whole file passes.
 
