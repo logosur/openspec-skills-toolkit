@@ -56,25 +56,25 @@ Rules for every task:
 Before editing, note `wc -l` of every file in 4.2–4.7 (`git show origin/main:<path> | wc -l`). After each task the
 growth must be at most 3 lines.
 
-- [ ] 4.1 Write `global/rules/orquestacion-de-subagentes.md` with the nine points of D2 (Spanish, at most 20 lines, the
+- [x] 4.1 Write `global/rules/orquestacion-de-subagentes.md` with the nine points of D2 (Spanish, at most 20 lines, the
   `usage-watch` points conditional on the `usage` module), add it to `global/modules/core.yaml`, and add one bullet to
   `global/CLAUDE.md` under "Autonomía y seguridad". Check: `wc -l` ≤ 20; validator exits 0 (no orphan, no citation
   error); `grep -c "orquestacion-de-subagentes" global/CLAUDE.md` is 1.
-- [ ] 4.2 `global/rules/subagentes-con-modelo-explicito.md`: the advisor sentence states that the host does not call the
+- [x] 4.2 `global/rules/subagentes-con-modelo-explicito.md`: the advisor sentence states that the host does not call the
   hook for the advisor and names `advisor-excess`; `global/rules/modelo-por-rol.md`: micro-tasks are steps of one brief
   per piece, citing the new rule. Check: `grep` finds `advisor-excess` in the first and `orquestacion-de-subagentes` in the
   second; growth ≤ 3 each.
-- [ ] 4.3 `.claude/skills/multiagente/SKILL.md` (cites the rule) and `.cursor/skills/multiagente/SKILL.md` (three
+- [x] 4.3 `.claude/skills/multiagente/SKILL.md` (cites the rule) and `.cursor/skills/multiagente/SKILL.md` (three
   bullets inline): step 4 and the follow-up line. Check: `grep -c "Prefer parallel subagents"` is 0 in both; growth ≤ 3.
-- [ ] 4.4 `.cursor/rules/hazlo-en-modo-multiagente.mdc`: follow-up to the same subagent, or to a fresh one that carries
+- [x] 4.4 `.cursor/rules/hazlo-en-modo-multiagente.mdc`: follow-up to the same subagent, or to a fresh one that carries
   the previous result, plus the three bullets. Check: growth ≤ 3; `grep -c "relanza con el error exacto"` is 0.
-- [ ] 4.5 `openspec-gap-analysis`, in its `.claude` skill, `.cursor` skill and `.cursor/rules/openspec-gap-analysis.mdc`:
+- [x] 4.5 `openspec-gap-analysis`, in its `.claude` skill, `.cursor` skill and `.cursor/rules/openspec-gap-analysis.mdc`:
   single-hypothesis checks by the orchestrator; at most one `explore` subagent per iteration focus, carrying all its
   questions. Check: growth ≤ 3 each; the `.mdc` and both `SKILL.md` say the same thing.
-- [ ] 4.6 `run-spec`, in its `.claude` skill, `.cursor` skill and `.cursor/rules/run-spec-openspec-loop.mdc`: one row in
+- [x] 4.6 `run-spec`, in its `.claude` skill, `.cursor` skill and `.cursor/rules/run-spec-openspec-loop.mdc`: one row in
   the token-budget section saying subagents inside a phase follow the packing rule (Cursor: the bullets). Check: growth
   ≤ 3 each; the phase delegation contract is unchanged (`git diff` touches only the budget section).
-- [ ] 4.7 `global/skills/supervisa-sesiones/SKILL.md`: the F6 row adds "packed as the subagent orchestration rule says".
+- [x] 4.7 `global/skills/supervisa-sesiones/SKILL.md`: the F6 row adds "packed as the subagent orchestration rule says".
   Check: growth ≤ 3; validator exits 0.
 
 ## 5. Gates
