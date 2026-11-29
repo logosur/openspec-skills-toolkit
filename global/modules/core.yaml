@@ -25,6 +25,7 @@ files:
   - {src: global/rules/autoria-commits.md, dest: rules/autoria-commits.md}
   - {src: global/rules/matar-procesos-solo-propios.md, dest: rules/matar-procesos-solo-propios.md}
   - {src: global/rules/subagentes-con-modelo-explicito.md, dest: rules/subagentes-con-modelo-explicito.md}
+  - {src: global/rules/orquestacion-de-subagentes.md, dest: rules/orquestacion-de-subagentes.md}
   - {src: global/rules/correo-solo-lectura.md, dest: rules/correo-solo-lectura.md}
   - {src: global/rules/worktrees-ubicacion.md, dest: rules/worktrees-ubicacion.md}
   - {src: global/skills/panel-de-decision/SKILL.md, dest: skills/panel-de-decision/SKILL.md}

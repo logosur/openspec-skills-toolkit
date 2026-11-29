@@ -15,6 +15,8 @@ proyecto.
 | Consumo | Una sesión por máquina: confirma hallazgos de consumo, pregunta y aplica solo lo autorizado | Más barato | Medio |
 
 - Quien lanza una sesión o un subagente le da el modelo y el esfuerzo de su rol, y después lo comprueba.
+- Las micro-tareas de una pieza son pasos de un solo encargo, no un agente cada una
+  (`~/.claude/rules/orquestacion-de-subagentes.md`).
 - Una pieza es compleja si toca arquitectura, seguridad, concurrencia o varios módulos, si es un fallo difícil o tras
   dos intentos fallidos con hipótesis distintas.
 - A una sesión que ya existía no se le cambia el modelo por iniciativa propia: se dice y elige el desarrollador.
