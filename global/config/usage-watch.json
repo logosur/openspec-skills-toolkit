@@ -61,7 +61,7 @@
   "authorize_answers": [
     "apply"
   ],
-  "authorize_hint": "Answer \"apply\" to authorise this change; any other answer leaves it as it is.",
+  "authorize_hint": "Answer \"apply\" to authorise this change (anything you write after the word is kept as your note); any other answer leaves it as it is.",
   "ticket_ttl_s": 900,
   "min_saving_units_per_day": 0,
   "min_saving_share": 0.01,
