@@ -231,6 +231,32 @@ differently; what changes is what is stored as work and what is asked.
   `store.merge` now refreshes them, with the evidence and the saving, while the finding is `new` or `minor`; from
   `asked` on they stay exactly as asked (D6, D7).
 
+### D18. Answers with a note, a rejected answer read again, and a change already in effect (no new key)
+
+Found on a real finding: a config proposal was asked although the piece already held the value, and the answer
+«apply, and also optimise how subagents are orchestrated» was stored as `rejected` because only the bare word matched.
+
+- **The answer rule** (`role.authorization`). The text is stripped of outer whitespace and punctuation and folded (case,
+  accents). It authorises when it equals an `authorize_answers` entry, or starts with one followed by a character that is
+  neither a letter nor a digit, and the text after it does not start with a negation word (`no`, `not`, `nunca`,
+  `jamas`, `never`, `ni`, `tampoco`, `nope`). Letters-or-digits after the word (`applying`, `apply2`) are not a
+  separator. The rest, minus leading separators, is kept as `answer.note` and as `note` in the history entry; `show`
+  prints both. «Apply, not now» rejects, «Apply, but also…» authorises: the rule looks at how the rest starts, it does
+  not try to understand it.
+- **Decide again.** `decide` also accepts a `rejected` finding: it reads the queue item again with the same trust
+  checks. If the answer now authorises, the finding becomes `authorized` and the history entry carries
+  `redecided: rejected`; otherwise nothing is written (exit 0 for a still-rejected answer, 3 for a pending or untrusted
+  one). It fixes findings stored under the old rule without hand-editing the store.
+- **Already in effect.** A config finding is *in effect* when the installed piece (the one `apply` writes and `detect`
+  reads) holds the proposed key with an equal value of the same JSON type. `ask` then registers no question: the
+  finding goes to the closed state `in-effect` (added to `store.STATES`, counted by `status`, accepted by
+  `list --state`) with `in_effect = {reason, effective_at, at}`, `effective_at` being the piece's modification time.
+  `apply` of an authorised finding in that situation writes nothing, marks `applied` with `already_in_effect` and
+  `effective_at`, and records no `previous`.
+- **Measure.** `measure` uses `applied.effective_at` when present (else the apply time) both for the "too early" check
+  and for the before and after windows, so a change that took effect before the developer's answer is compared around
+  the moment it really started.
+
 ## Configuration (`global/config/usage-watch.json`, all defaults generic)
 
 `projects_dir`, `app_sessions_dir`, `supervisor_home`, `state_dir`, `page_path`, `page_refresh_s`, `retention_days`, `prices`, `unit_label`, `expensive_model_pattern` (`opus|fable`, like `agent-model-gate`), `escalation_mark_pattern`, `panel_pattern`, `cheap_roles` (`questions`, `closer`, `usage`, `routine`, after the rule table of `modelo-por-rol.md`), `cheap_model` (the value a `session-model` proposal sets; empty turns those proposals into notes), `origin_text_prefixes` (text prefixes that mark an automatic turn, e.g. `<task-notification>` → `task`), every threshold of D5, `measure_window_h`, `weekly_budget_units` (0), `week_start_weekday`, `week_start_hour`, `pace_amber_ratio`, `timer_interval_min`, `order_text` (empty), `no_default`, `authorize_answers`, `authorize_hint`, `ticket_ttl_s`, `proposals` (the six grouped notes are `<rule>-group`), `labels`, and the keys of D16: `min_saving_units_per_day` (0), `min_saving_share` (0.01), `session_active_window_h` (48), `group_min_sessions` (3), `pace_dedupe_share` (0.8), `max_open_questions` (4). The exact default values are written in task 1.1 and are provisional; none is a figure observed on any machine.

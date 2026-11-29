@@ -267,6 +267,103 @@ def cap_checks(root: str, script: str) -> tuple[list[str], int]:
     return fails, 2
 
 
+def answer_checks(root: str, script: str) -> tuple[list[str], int]:
+    """An answer that starts with the authorise word authorises and keeps its rest; a rejected answer is read again;
+    a config change already in effect is neither asked nor written."""
+    here = os.path.dirname(os.path.realpath(script)) if script else ''
+    tools = {n: os.path.join(here, n) for n in ('ask-queue', 'supervisor-lock')}
+    if not all(os.path.isfile(p) for p in tools.values()):
+        return [], 0
+    from .store import read as read_store, write as write_store
+    fails = []
+
+    def check(name, ok):
+        if not ok:
+            fails.append(name)
+
+    with Sandbox(root) as home:
+        bin_dir = os.path.join(home.root, '.claude', 'scripts')
+        os.makedirs(bin_dir, exist_ok=True)
+        for name, path in tools.items():
+            os.symlink(path, os.path.join(bin_dir, name))
+        home_repo = home.git_repo('home-proj')
+        home.usage_role(ROLE_APP, ROLE_CLI, home_project=home_repo)
+
+        def call(*args, env=None, tool=None, now=NOW):
+            e = home.env(now=now)
+            e.update(env if env is not None else {'CLAUDE_CODE_SESSION_ID': ROLE_CLI,
+                                                  'CLAUDE_CODE_HOST_SESSION_ID': ROLE_APP})
+            argv = [tools[tool]] if tool else [os.path.realpath(script)]
+            return subprocess.run([sys.executable, *argv, *args], capture_output=True, text=True, env=e, timeout=120)
+
+        def base(fid, proposal):
+            return {'id': fid, 'rule': fid.split('-')[0], 'scope': {'kind': 'machine', 'id': 'machine'}, 'project': None,
+                    'project_root': None, 'role': None, 'evidence': {'locations': []}, 'saving_units_per_day': 5,
+                    'proposal': proposal, 'applier': 'usage-role', 'undo': 'u', 'target_app_id': None, 'state': 'new',
+                    'first_seen': 'x', 'last_seen': 'x', 'history': []}
+
+        note = {'kind': 'note', 'text': 't'}
+        cfgp = {'kind': 'config', 'text': 't', 'piece': 'agent-model-gate', 'key': 'enabled', 'value': True}
+        ids = {'a': 'large-context-0000000001', 'b': 'large-context-0000000002', 'c': 'large-context-0000000003',
+               'd': 'config-0000000004', 'e': 'config-0000000005'}
+        cfg = C.load()
+        write_store(cfg, {ids[k]: base(ids[k], cfgp if k in 'de' else note) for k in ids})
+
+        def finding(k):
+            return read_store(cfg)[ids[k]]
+
+        def respond(k, text):
+            call('ask', ids[k], '--question', 'Do it?')
+            qid = (finding(k).get('queue') or {}).get('id')
+            call('answer', qid, '--text', text, tool='ask-queue', env={'CLAUDE_CODE_HOST_SESSION_ID': 'local_dev'})
+            return call('decide', ids[k])
+
+        r = respond('a', 'Apply, and also condense the queries into agents')
+        check('answers: one that starts with the authorise word authorises and keeps the rest as a note',
+              r.returncode == 0 and finding('a')['state'] == 'authorized'
+              and finding('a')['answer'].get('note') == 'and also condense the queries into agents'
+              and 'condense the queries' in call('show', ids['a']).stdout)
+        r = respond('b', 'Apply, not now')
+        check('answers: a negated rest does not authorise', r.returncode == 0 and finding('b')['state'] == 'rejected')
+        respond('c', 'Apply, fine')
+        found = read_store(cfg)
+        found[ids['c']].update(state='rejected')   # stored by a version that only accepted the bare word
+        write_store(cfg, found)
+        r = call('decide', ids['c'])
+        check('answers: a rejected finding whose answer now authorises is decided again',
+              r.returncode == 0 and finding('c')['state'] == 'authorized'
+              and finding('c')['history'][-1].get('redecided') == 'rejected')
+        mtime = NOW - 30 * H
+
+        def set_piece(enabled):
+            path = home.piece('agent-model-gate', {'enabled': enabled})
+            os.utime(path, (mtime, mtime))
+            return path
+
+        def queued():
+            return [it.get('key') for it in json.loads(call('list', '--project', home_repo, '--json',
+                                                             tool='ask-queue').stdout or '[]')]
+
+        set_piece(True)
+        r = call('ask', ids['d'], '--question', 'Turn it on?')
+        check('in effect: ask closes a change already in the installed piece without a question',
+              r.returncode == 0 and finding('d')['state'] == 'in-effect'
+              and finding('d')['in_effect']['effective_at'] == mtime and f'usage-watch:{ids["d"]}' not in queued())
+        set_piece(False)
+        respond('e', 'apply')
+        piece = set_piece(True)
+        r = call('apply', ids['e'])
+        applied = finding('e').get('applied') or {}
+        check('in effect: apply of a change already in the installed piece writes nothing and records effective_at',
+              r.returncode == 0 and finding('e')['state'] == 'applied' and applied.get('effective_at') == mtime
+              and not os.path.exists(os.path.join(home.override, 'config')) and os.stat(piece).st_mtime == mtime)
+        r = call('measure', ids['e'])
+        check('in effect: measure counts from effective_at, not from the apply time',
+              r.returncode == 0 and finding('e')['state'] == 'measured')
+    print('answer checks: authorise with a note, negation, decided again, in effect (ask, apply, measure) (6 checks)')
+    return fails, 6
+
+
 def role_checks(root: str, script: str) -> tuple[list[str], int]:
     """(failures, check groups) of the sub-supervision role. Needs ask-queue and supervisor-lock next to `script`."""
     here = os.path.dirname(os.path.realpath(script)) if script else ''
@@ -398,6 +495,9 @@ def run(script: str = '') -> int:
         role_fails, role_groups = role_checks(os.path.join(tmp, 'role'), script)
         fails += role_fails
         checks += role_groups
+        ans_fails, ans_groups = answer_checks(os.path.join(tmp, 'answers'), script)
+        fails += ans_fails
+        checks += ans_groups
         cap_fails, cap_groups = cap_checks(os.path.join(tmp, 'cap'), script)
         fails += cap_fails
         checks += cap_groups
