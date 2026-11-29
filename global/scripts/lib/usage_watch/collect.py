@@ -34,6 +34,7 @@ ORIGIN_KINDS = {
     'routine': 'routine', 'scheduled-task': 'routine', 'scheduled_task': 'routine',
     'compact': 'compact',
 }
+PROMPT_CHARS, HEAD_LINES = 2000, 200   # a subagent's first prompt: kept length, lines read by the backfill
 AUTOMATIC = {'task', 'peer', 'child', 'app', 'routine', 'other'}
 
 
@@ -154,6 +155,32 @@ def is_turn_start(obj: dict) -> bool:
     return isinstance(content, str)
 
 
+def prompt_text(obj: dict) -> str | None:
+    """The text of a `user` line (a string, or the `text` blocks of a list), None when it holds none (design D7)."""
+    if obj.get('type') != 'user' or not isinstance(obj.get('message'), dict):
+        return None
+    text = message_text(obj['message'].get('content'))
+    return text[:PROMPT_CHARS] if text.strip() else None
+
+
+def head_prompt(path: str) -> str | None:
+    """First prompt of a subagent transcript read from the head of its file: the first `user` line with text, or None
+    after HEAD_LINES lines. Never moves a cursor."""
+    try:
+        with open(path, 'rb') as fh:
+            for _, raw in zip(range(HEAD_LINES), fh):
+                try:
+                    obj = json.loads(raw.decode('utf-8'))
+                except ValueError:
+                    continue
+                text = prompt_text(obj) if isinstance(obj, dict) else None
+                if text is not None:
+                    return text
+    except OSError:
+        pass
+    return None
+
+
 def classify_origin(obj: dict, prefixes: dict) -> str:
     """human, task, peer, child, app, routine (set later from the app record), compact or other."""
     if obj.get('isCompactSummary') is True:
@@ -229,6 +256,13 @@ def process_file(path, session, agent, cursor, sessions, cfg, calls, turns):
         meta = _meta_of(path)
         if isinstance(meta.get('description'), str):
             sub['description'] = meta['description']
+        # an agent counted before its prompt was recorded: its head was already consumed, so read it once (design D7)
+        if 'first_prompt' not in sub and not sub.get('head_read') and cursor.get('line', 0) > 0 \
+                and not (lines and lines[0][0] == 1):
+            sub['head_read'] = True
+            found = head_prompt(path)
+            if found is not None:
+                sub['first_prompt'] = found
     for lineno, raw in lines:
         if not raw.strip():
             continue
@@ -242,8 +276,10 @@ def process_file(path, session, agent, cursor, sessions, cfg, calls, turns):
             kind = obj.get('type')
             if kind == 'user':
                 if agent is not None:
-                    if 'first_prompt' not in sub and is_turn_start(obj):
-                        sub['first_prompt'] = message_text(obj['message'].get('content'))[:2000]
+                    if 'first_prompt' not in sub:
+                        text = prompt_text(obj)
+                        if text is not None:
+                            sub['first_prompt'] = text
                     continue
                 if not is_turn_start(obj):
                     continue

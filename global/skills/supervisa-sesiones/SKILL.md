@@ -161,7 +161,7 @@ esfuerzo al lanzar y los compruebas con `get_session`. A una sesión que ya exis
 | **F4** | Convergencia | Rondas con vigilancia (§W) | Todas `RELEASED` o con lo que esperan |
 | **F4b** | Cierre | Verifica; archiva solo con permiso | Cada sesión archivada o con su motivo |
 | **F5** | Decisiones | Lo delegado lo decides; lo dudoso, el panel | Cada decisión anotada con su fuente |
-| **F6** | Ejecución | Subagentes o sesiones con el modelo de su rol | Evidencia verificada |
+| **F6** | Ejecución | Subagentes o sesiones con el modelo de su rol, empaquetados como dice `~/.claude/rules/orquestacion-de-subagentes.md` | Evidencia verificada |
 | **F7** | Integración | El flujo del proyecto, si está autorizado | SHA y verificación, o espera anotada |
 | **F8** | Despliegue | Solo con autorización que lo nombre | Comprobado desde fuera, o no hecho |
 | **F9** | Fin de ciclo | Tanda, trabajo siguiente del alcance o guardia | `$L beat --phase guardia` con 0, o F1 |
