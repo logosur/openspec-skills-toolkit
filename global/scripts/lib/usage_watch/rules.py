@@ -1,4 +1,4 @@
-"""The nine detection rules (design D5) and the candidates they produce (design D6).
+"""The ten detection rules (design D5) and the candidates they produce (design D6).
 
 Every rule works on the stored records as of `now`, every threshold is a key of the config piece, and each rule has a
 firing case and a healthy case in the tests and in `self-test`. Session rules look at the last 24 hours; `pace` uses
@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 
+from . import agents as agents_mod
 from . import config as C
 from .data import Data
 from .store import finding_id
@@ -21,13 +22,14 @@ except ImportError:
 
 DAY = 86400
 HOUR = 3600
-NOTE_RULES = ('loop', 'empty-wakes', 'large-context', 'idle-rewrite', 'pace')
+NOTE_RULES = ('loop', 'empty-wakes', 'large-context', 'idle-rewrite', 'pace', 'subagent-churn')
 MODEL_RULES = ('role-model', 'expensive-automation')
 CONFIG_RULES = ('expensive-subagents', 'advisor-excess')
-GROUPABLE = ('loop', 'empty-wakes', 'role-model', 'large-context', 'idle-rewrite', 'expensive-automation')
+GROUPABLE = ('loop', 'empty-wakes', 'role-model', 'large-context', 'idle-rewrite', 'expensive-automation',
+             'subagent-churn')
 TOP_SESSIONS, TOP_LOCATIONS = 5, 10
 ALL_RULES = ('loop', 'empty-wakes', 'role-model', 'expensive-subagents', 'advisor-excess', 'large-context',
-             'idle-rewrite', 'pace', 'expensive-automation')
+             'idle-rewrite', 'pace', 'expensive-automation', 'subagent-churn')
 GATE_PIECE, GATE_KEY, GATE_VALUE = 'agent-model-gate', 'enabled', True
 
 
@@ -69,6 +71,9 @@ class Detector:
         for info in self.d.info.values():
             if info.get('project_root'):
                 self.project_roots.setdefault(info['project'], info['project_root'])
+        self.agent_records = defaultdict(list)   # session -> its subagents of the last 24 h (module agents)
+        for r in agents_mod.records(self.d, cfg, self.day_start, now_ts):
+            self.agent_records[r['session']].append(r)
         self.floor = self.materiality_floor()
         self.folded = {}            # (rule, session id) -> id of the grouped finding that took its place
         self.dropped = {}           # finding id -> why this run no longer raises it
@@ -222,6 +227,23 @@ class Detector:
         if len(calls) > self.cfg['advisor_max_per_day']:
             self.config_triggers.append(('advisor-excess', sid, {'advisor_calls_24h': len(calls)}, calls))
 
+    def subagent_churn(self, sid):
+        """Re-launched work or short lookups launched as agents (design D5): both counts, the flagged agents'
+        descriptions and locations, never a prompt."""
+        cfg = self.cfg
+        mine = [r for r in self.agent_records.get(sid, []) if not r['panel']]
+        relaunched = [r for r in mine if r['relaunch']]
+        short = [r for r in mine if r['short']]
+        if len(relaunched) < cfg['churn_relaunch_min'] and len(short) < cfg['churn_short_min']:
+            return []
+        flagged = sorted((r for r in mine if r['relaunch'] or r['short']), key=lambda r: (r['first_ts'], r['agent']))
+        calls = sorted((c for r in flagged for c in r['calls']), key=lambda c: (c['ts'], c['id']))
+        listed = [{'description': r['description'], 'location': r['calls'][0].get('loc'),
+                   'why': [w for w, on in (('relaunch', r['relaunch']), ('short', r['short'])) if on]}
+                  for r in flagged[-TOP_LOCATIONS:]]
+        return [self.candidate('subagent-churn', 'session', sid, '',
+                               {'relaunch': len(relaunched), 'short': len(short), 'agents': listed}, calls, session=sid)]
+
     def large_context(self, sid):
         cfg = self.cfg
         run, best = [], []
@@ -309,7 +331,7 @@ class Detector:
     def group_candidate(self, rule, project, folded: dict) -> dict:
         per = []
         for sid, cs in folded.items():
-            figures = {k: v for k, v in cs[0]['evidence'].items() if k != 'locations'}
+            figures = {k: v for k, v in cs[0]['evidence'].items() if k not in ('locations', 'agents')}
             per.append({'session': sid, 'saving_units_per_day': round(sum(c['saving_units_per_day'] for c in cs), 4),
                         **figures, '_locations': [loc for c in cs for loc in c['evidence'].get('locations') or []]})
         per.sort(key=lambda p: (-p['saving_units_per_day'], p['session']))
@@ -387,6 +409,7 @@ class Detector:
             self.advisor_excess(sid)
             out += self.large_context(sid)
             out += self.idle_rewrite(sid)
+            out += self.subagent_churn(sid)
             out += self.expensive_automation(sid)
         out = self.group(out)
         by_session, by_project = defaultdict(list), defaultdict(list)

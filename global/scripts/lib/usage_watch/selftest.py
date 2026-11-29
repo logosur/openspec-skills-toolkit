@@ -91,6 +91,25 @@ def counting_checks(root: str) -> list[str]:
     return fails
 
 
+def agents_checks(root: str) -> list[str]:
+    """`agents` on the re-launching scenario: three re-launches among four agents, plus one panel member apart."""
+    from . import agents
+    fails = []
+    with Sandbox(root) as home:
+        scenarios.churn_fire(home, NOW)
+        home.subagent('s-churn', 'agent-panel', description='Panel member 1', first_prompt=scenarios.BRIEF,
+                      ts=NOW - 2 * H, tools=9)
+        cfg = C.load()
+        collect_mod.collect(cfg, NOW)
+        rep = agents.report(cfg, NOW, NOW - 7 * 86400)
+        got = (rep['subagents'], rep['panel_members'], rep['nonpanel'], rep['relaunch'], rep['short'],
+               rep['relaunch_unknown'])
+        if got != (5, 1, 4, 3, 0, 0):
+            fails.append(f'agents: the re-launch scenario gives subagents, panel, non-panel, re-launch, short, unknown '
+                         f'= {got}, expected (5, 1, 4, 3, 0, 0)')
+    return fails
+
+
 ROLE_APP, ROLE_CLI, DEV = 'local_role', 'cli-role', 'local_dev'
 H = 3600
 
@@ -489,6 +508,8 @@ def run(script: str = '') -> int:
                 fails.append(f'rule {rule}: the firing case raised no finding')
             if detect_rule(os.path.join(tmp, rule + '-healthy'), healthy, overrides, rule):
                 fails.append(f'rule {rule}: the healthy case raised a finding')
+        checks += 1
+        fails += agents_checks(os.path.join(tmp, 'agents'))
         sel_fails, sel_groups = selection_checks(os.path.join(tmp, 'selection'))
         fails += sel_fails
         checks += sel_groups
