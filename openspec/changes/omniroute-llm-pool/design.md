@@ -268,6 +268,22 @@ Moved into the core by the gap review: schedules (D7), the what-if simulator (D1
   - Cache weights (task 1.7), in units of one cache-write token: cache read 0.02 (0 to 0.05), output 1 (0 to 3); weights against fresh input cannot be separated. A soft wake of about 1.4 M raw tokens is worth about 42,000 cache-write tokens.
   - A wake that started no turn (another message arrived first) stays unclassified even with its events known. In the seven days those were 38 of 297; if they stay above one in ten, the share threshold of row 1 cannot be met as written and the developer sets it.
   - Next: task 6.4 makes the watcher keep its events; task 6.5 runs the simulator again on a window after the back-off with at least 100 classified soft wakes, and records the row. Nothing else is built meanwhile.
+- **Stage 0, second record (2026-11-29, task 6.5): row 1 as written; the share threshold of row 1 cannot be met as written, and the developer sets it.** Evidence: `evidence/what-if-2.md`. The window starts after the watcher's back-off and after task 6.4 (which landed 2026-11-27 08:35 +01:00).
+
+| | 2026-11-27 08:00 to 2026-11-29 15:16 UTC (379.5 supervisor-hours) |
+|---|---|
+| Supervisor transcripts, wakes | 7, 520 |
+| Classified soft wakes | 186 |
+| Unclassified, as a share of soft plus unclassified | 63, 25.3 % |
+| Of which "no turn" | 50, 20.1 % |
+| Needed, per 100 classified soft wakes | 10, 5.38 |
+| The rule's saving over the flow, at most: raw / central weights / range | 9.6 % / 3.9 % / 1.1 to 5.8 % |
+| Row | 1: more than one soft wake in ten is unclassified |
+
+  - **The data threshold is met** (186 classified soft wakes, where 100 are asked for); **the share threshold is not, and cannot be as written.** The wakes that started no turn alone are one in five, so they stay above one in ten, as task 6.5 foresaw. Without them the unclassified wakes are 13 of 199, 6.5 %. Task 6.4 did what it set out to do for the rest: wakes with no output fell from 89 of 941 to 5 of 520.
+  - The developer sets the threshold for the share of unclassified wakes, because the written one (one in ten, "no turn" included) cannot clear on this system. Until he does, the decision stays open on row 1 and nothing else is built.
+  - **A reading, not a decision.** If the "no turn" wakes were left out of the share (they started no turn, so they cost nothing and the rule's saving does not move), row 1 would clear and the figures would give: the rule is **not safe** (5.38 needed per 100 classified soft wakes, 5.81 per 100 slept, against 1; even counting every "no turn" wake as soft and not needed it is 4.2), so row 3 does not apply; and the saving **at the central weights is 3.9 %, under the 5 % line**, which is row 2 (no-go, too small). At the upper end of the range (5.8 %) or raw (9.6 %) the saving would be above the line and the row would be 4. The first record had the central saving at 5.6 %, above the line; the weights decide, as G-101 said. Row 4 would still wait on task 6.6, which needs task 1.2 (the gateway installed and a member connected by the developer); nothing of it is built before then. On row 2 the developer is also asked whether he wants the pool for the digest task kinds alone (task 6.3).
+  - **Baseline of task 7.4, taken again** (as in the first record, it lives in the report, `evidence/what-if-2.md`, "The baseline task 7.4 will be compared with"): per supervisor-hour, 1.37 wakes, 0.49 classified soft wakes, 5.49 M main-model tokens raw and 0.360 M in cache-write tokens at the central weights; the share of the flow spent in soft wakes is 10.4 % raw and 4.2 % central. It replaces the thin baseline of the first record.
 - The thresholds are provisional defaults; the developer can set others in writing when he reads the report.
 - **Limit of the method, stated:** "needed" is read from what the supervisor did, so a wake where it should have acted and did not counts as not needed.
 - **Removal after rollout (task 7.4):** after 7 days in `auto`, the pool's triage is switched off and the change says so plainly if any of these holds: weighted leverage under 10; more than one miss per 100 honoured sleeps; a measured saving under 3 % of the supervisors' weighted flow. Without cache weights the comparison uses raw tokens, says so, and leaves the leverage test out (G-88).
