@@ -16,6 +16,11 @@ probes:
     args: [status, --json]
     exit: [0]
     stdout: json
+  - name: agents --json with no transcripts is a JSON object with no launches
+    args: [agents, --json]
+    exit: [0]
+    stdout: json
+    contains: '"nonpanel": 0'
   - name: page with no transcripts is written
     args: [page]
     exit: [0]
