@@ -1,5 +1,6 @@
 """The watcher: waits for an event of the supervised sessions."""
 import glob
+import json
 import os
 import time
 import traceback
@@ -99,12 +100,86 @@ def hold_while_paused(project, interval):
     return True
 
 
+def fallback_watch_path(key):
+    return os.path.join(util.home(), 'fallback', f'{key}.json')
+
+
+def fallback_end_details(project, episode):
+    """Run outcomes and held sessions for FALLBACK_END, read from the fallback module's private state.
+
+    The prompt gate writes one JSON object per line to held-<episode>.jsonl. Run metadata stays authoritative for the
+    pending state; a finished run's outcome comes from result.json when available.
+    """
+    root = os.environ.get('FALLBACK_MODE_HOME') or os.path.expanduser('~/.claude/state/fallback-mode')
+    runs = []
+    try:
+        names = sorted(os.listdir(os.path.join(root, 'runs')))
+    except OSError:
+        names = []
+    checkout = os.path.realpath(project['checkout'])
+    for run_id in names:
+        meta = util.read_json(os.path.join(root, 'runs', run_id, 'run.json'), {})
+        if not isinstance(meta, dict) or not meta.get('project') \
+                or os.path.realpath(str(meta['project'])) != checkout:
+            continue
+        status = meta.get('status')
+        if status != 'pending' and status not in ('done', 'failed', 'blocked', 'stopped', 'cancelled'):
+            continue
+        result = util.read_json(os.path.join(root, 'runs', run_id, 'result.json'), {})
+        outcome = result.get('outcome') if isinstance(result, dict) else None
+        runs.append(f'{run_id}:{outcome or status}')
+    held = set()
+    try:
+        with open(os.path.join(root, f'held-{episode}.jsonl')) as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    session = row.get('session_id') or row.get('session') or row.get('local')
+                    if session:
+                        held.add(str(session))
+    except OSError:
+        pass
+    return f' runs={",".join(runs) or "none"} held={",".join(sorted(held)) or "none"}'
+
+
+def hold_while_fallback(project, interval):
+    """Signal each machine-wide fallback episode once, hold without a timeout, then report its end.
+
+    The per-project marker survives the wait process: after FALLBACK returns, the next wait holds instead of emitting
+    the same episode again. With the optional script absent no marker is read or written and behavior is unchanged.
+    """
+    if not providers.fallback_installed():
+        return False
+    path = fallback_watch_path(project['key'])
+    while True:
+        seen = util.read_json(path, {})
+        seen = seen if isinstance(seen, dict) else {}
+        active = providers.fallback_of()
+        if active:
+            episode = active.get('episode', 0)
+            if not seen.get('active') or seen.get('episode') != episode:
+                util.write_json_atomic(path, {'active': True, 'episode': episode})
+                emit(f'FALLBACK {episode}')
+                return True
+            time.sleep(max(0.05, float(interval or 30)))
+            continue
+        if seen.get('active'):
+            episode = seen.get('episode', 0)
+            util.write_json_atomic(path, {'active': False, 'episode': episode})
+            emit(f'FALLBACK_END {episode}' + fallback_end_details(project, episode))
+            return True
+        return False
+
+
 # After the final batch the supervisor keeps its lock and waits on guard, so a project is never left unsupervised.
 # Only what needs it wakes it: a turn ending or a status flip in one of a dozen sessions the developer drives would wake
 # it hundreds of times a day.
 GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', 'MODELSTALL', 'HANDOFF', 'IDLE',
                 'CLOSABLE', 'CUT', 'SUBAGENT_SILENT', 'REF', 'CLOUD', 'QUEUED', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
-                'ANSWERED')
+                'ANSWERED', 'FALLBACK', 'FALLBACK_END')
 
 
 ALLIDLE_ACTIVITY_TOLERANCE_S = 5   # idle_s is an integer: the same last activity reads a second apart between polls
@@ -165,6 +240,8 @@ def wait_events(args):
     """Block until something worth waking the supervisor happens; print one line per event."""
     project = projects.resolve(args.dir)
     if hold_while_paused(project, args.interval):
+        return 0
+    if hold_while_fallback(project, args.interval):
         return 0
     cache = {}
     excluded = set(args.exclude or [])
@@ -392,6 +469,8 @@ def wait_events(args):
             emit(f'TIMEOUT {tick(args.timeout)}s')
             return 0
         time.sleep(min(args.interval, remaining))
+        if hold_while_fallback(project, args.interval):
+            return 0
         if args.owner and time.monotonic() - last_beat >= args.beat_every:
             lock_mod.beat_owner(project, args.owner)
             last_beat = time.monotonic()
