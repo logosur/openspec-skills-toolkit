@@ -30,7 +30,7 @@ installed `usage-watch` store. Units are the machine's list-price units, as `usa
 
 Of the 5 sessions with most launches, four are project supervisors (FACT: their transcripts are driven by the
 supervision skill) and the fifth is a long working session that delegates to subagents. The four supervisors alone made
-506 of the 699 launches (72 %).
+505 of the 699 launches (72 %).
 
 Launches per local day: 20, 65, 55, 39, 82, 275, 108, 55 (the last day is partial). The peak day alone holds 39 % of the
 window.
@@ -109,7 +109,9 @@ order; which one wins depends on how much of the old context the next step needs
 | Since 2026-11-28 (gate on, advisor moved to Opus): session-days, consultations, above 8 | 17, 97, 2 |
 
 `agent-model-gate` was enabled during the window but never ran for the advisor: it keeps no per-session counter file and
-its decision log holds only `Agent` entries (FACT). The host does not call `PreToolUse` for this server-side tool.
+its decision log holds only `Agent` entries (FACT). Its `PreToolUse` matcher does list `advisor`
+(`global/settings/hooks.core.json`, and the same on the measured machine), so the cause is the host not calling
+`PreToolUse` for this server-side tool (INFERENCE from those two facts).
 
 ## Post-2026-11-28 subset (for the comparison)
 
