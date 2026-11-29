@@ -85,8 +85,10 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 
 ## 5. Gate
 
-- [ ] 5.1 `global/hooks/fallback-gate`, `UserPromptSubmit` branch: hold, journal, markers once per episode,
+- [x] 5.1 `global/hooks/fallback-gate`, `UserPromptSubmit` branch: hold, journal, markers once per episode,
       account-switch marker, typed prompt context and budget reset. Check: `-k gate_prompt` passes.
+      Done. Seven prompt tests pass; held entries use the watcher's `held-<episode>.jsonl`, and per-session records
+      are locked, private and reset by episode or a typed prompt.
 - [ ] 5.2 `PreToolUse` branch for desktop sessions: denies of subagent and session tools, first-call notice, budget
       and its allowed tools, session-scoped force. Check: `-k gate_desktop` passes.
 - [ ] 5.3 `PreToolUse` branch for Kimi processes: secrets, test-account store, protected branches, deploy patterns,
