@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -210,3 +211,52 @@ def cancel(run_id: str, now: float) -> dict:
         write_json(metadata_path(run_id), data)
         write_json(os.path.join(run_dir(run_id), 'result.json'), {'outcome': 'cancelled', 'reason': 'cancelled'})
     return data
+
+
+def dispatch(cfg: dict, now: float, script: str) -> list[str]:
+    """Start eligible pending runs in queue order, sequentially per project and within the machine-wide limit.
+
+    Metadata is marked running before systemd-run returns, which also makes synchronous test stubs safe. A unit-start
+    error restores pending; a model's eventual exit status is never mistaken for systemd-run's startup status.
+    """
+    started = []
+    with locked():
+        rows = all_runs()
+        stored = S.read(now, cfg['state_max_age_s'])
+        provider_ok = stored.get('provider_ok')
+        credit = bool(stored.get('provider_credit_refused'))
+        running = [row for row in rows if row.get('status') == 'running']
+        busy_projects = {row.get('project') for row in running}
+        busy_trees = {row.get('cwd') for row in running}
+        for row in rows:
+            if row.get('status') != 'pending':
+                continue
+            ordinary = S.in_fallback(stored, now) and provider_ok is True
+            if credit or provider_ok is not True or not (ordinary or row.get('immediate')):
+                continue
+            if len(running) >= cfg['runs']['max_parallel']:
+                break
+            if row.get('project') in busy_projects or row.get('cwd') in busy_trees:
+                continue
+            run_id = row['id']
+            row.update(status='running', started_at=now, ended_at=None, reason=None)
+            write_json(metadata_path(run_id), row)
+            command = ['systemd-run', '--user', '--quiet', '--collect', f'--unit={row["unit"]}',
+                       '--property=KillMode=control-group', f'--description=fallback run {run_id}',
+                       sys.executable, script, '_run', run_id]
+            try:
+                out = subprocess.run(command, capture_output=True, text=True, timeout=30)
+                error = None if out.returncode == 0 else (out.stderr.strip()[:240] or 'systemd-run failed')
+            except (OSError, subprocess.SubprocessError) as exc:
+                error = str(exc)
+            if error:
+                latest = load(run_id)
+                if latest.get('status') == 'running':
+                    latest.update(status='pending', started_at=None, reason='unit_start_failed')
+                    write_json(metadata_path(run_id), latest)
+                continue
+            started.append(run_id)
+            running.append(row)
+            busy_projects.add(row.get('project'))
+            busy_trees.add(row.get('cwd'))
+    return started
