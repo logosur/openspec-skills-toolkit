@@ -1616,6 +1616,60 @@ class GateFailopenTests(GateBase):
         self.assertTrue(os.path.exists(os.path.join(self.state_dir, 'errors.log')))
 
 
+class GateExemptTests(GateBase):
+    def spend_budget(self):
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'}, 'handoff_max_calls': 1})
+        self.activate()
+        self.assertIsNotNone(self.hook(event='PreToolUse', tool='Read'))
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Read'))
+
+    def test_gate_exempt_rebase_in_linked_worktree_passes_then_cap_resumes(self):
+        self.spend_budget()
+        git_dir = os.path.join(self.tmp, 'linked-git-dir')
+        os.makedirs(os.path.join(git_dir, 'rebase-merge'))
+        with open(os.path.join(self.cwd, '.git'), 'w') as fh:
+            fh.write('gitdir: ' + git_dir + '\n')
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Bash',
+                                    tool_input={'command': 'git rebase --continue'}))
+        shutil.rmtree(os.path.join(git_dir, 'rebase-merge'))
+        out = self.hook(event='PreToolUse', tool='Bash', tool_input={'command': 'git status'})
+        self.assertIn('end the turn', out['hookSpecificOutput']['permissionDecisionReason'])
+
+    def test_gate_exempt_merge_and_cherry_pick_defer_the_first_notice(self):
+        for marker in ('MERGE_HEAD', 'CHERRY_PICK_HEAD'):
+            with self.subTest(marker=marker):
+                self.cwd = os.path.join(self.tmp, marker)
+                os.makedirs(os.path.join(self.cwd, '.git'))
+                self.activate()
+                open(os.path.join(self.cwd, '.git', marker), 'w').close()
+                self.assertIsNone(self.hook(event='PreToolUse', tool='Read', session=marker))
+                os.unlink(os.path.join(self.cwd, '.git', marker))
+                out = self.hook(event='PreToolUse', tool='Read', session=marker)
+                self.assertIn('remaining work', out['hookSpecificOutput']['permissionDecisionReason'])
+
+    def test_gate_exempt_deploy_lock_held_by_a_cli_descendant_defers_the_cap(self):
+        self.spend_budget()
+        lock_path = os.path.join(self.tmp, 'deploy.lock')
+        open(lock_path, 'w').close()
+        locks = os.path.join(self.tmp, 'proc-locks')
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'}, 'handoff_max_calls': 1,
+                         'deploy_lock_paths': [lock_path]})
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        self.addCleanup(child.wait, timeout=5)
+        self.addCleanup(child.terminate)
+        stat_ = os.stat(lock_path)
+        with open(locks, 'w') as fh:
+            fh.write(f'1: FLOCK ADVISORY WRITE {child.pid} {os.major(stat_.st_dev):02x}:'
+                     f'{os.minor(stat_.st_dev):02x}:{stat_.st_ino} 0 EOF\n')
+        env = {'FALLBACK_GATE_PROC_LOCKS': locks}
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Bash',
+                                    tool_input={'command': 'curl --fail http://127.0.0.1:0/health'}, env=env))
+        with open(locks, 'w') as fh:
+            fh.write('')
+        out = self.hook(event='PreToolUse', tool='Bash', tool_input={'command': 'printf done'}, env=env)
+        self.assertIn('end the turn', out['hookSpecificOutput']['permissionDecisionReason'])
+
+
 class RunBase(CliBase):
     """A synthetic repository with linked worktrees, plus detached-runner and heavy-job stubs.
 

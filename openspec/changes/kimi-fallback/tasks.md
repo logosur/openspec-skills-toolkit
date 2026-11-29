@@ -97,9 +97,11 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       ask-queue answers, pauses and priorities; fail-open on errors. Check: `-k gate_kimi` and `-k gate_failopen` pass.
       Done. Five safety tests and four fail-open tests pass. Only the marker selects this branch; the sole subprocess
       is the protected-current-branch read, and each deny names its rule and the way out.
-- [ ] 5.4 Exemptions of «An operation half done is never cut»: merge, rebase or cherry-pick in progress in the session's
+- [x] 5.4 Exemptions of «An operation half done is never cut»: merge, rebase or cherry-pick in progress in the session's
       working tree; a `deploy_lock_paths` lock held (per a `/proc/locks` file the test can override) by a descendant of
       the session's CLI process. Check: `-k gate_exempt` passes.
+      Done. Three tests pass for linked-worktree rebase, merge/cherry-pick and a real descendant holding a synthetic
+      lock record; the notice or cap starts on the first call after the operation ends.
 - [ ] 5.5 `global/settings/hooks.fallback.json` (`UserPromptSubmit`; `PreToolUse` with matcher `.*`), each command a
       shell fast path (design D12): `{ [ -e "$HOME/.claude/state/fallback-mode/active" ] || [ "${CLAUDE_FALLBACK_RUN:-}"
       = 1 ]; } && exec python3 "$HOME/.claude/hooks/fallback-gate"; exit 0`, with stdin passed through. Measure the real

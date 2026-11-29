@@ -196,6 +196,94 @@ def allowed_after_cap(tool, tool_input):
     return os.path.basename(words[0]) in ('fallback-mode', 'supervisor-lock')
 
 
+def git_dir(cwd):
+    """The git administrative directory of a checkout or linked worktree, found without a subprocess."""
+    current = os.path.realpath(cwd or os.getcwd())
+    while True:
+        marker = os.path.join(current, '.git')
+        if os.path.isdir(marker):
+            return marker
+        if os.path.isfile(marker):
+            with open(marker) as fh:
+                text = fh.read().strip()
+            if not text.startswith('gitdir:'):
+                raise ValueError('invalid .git file')
+            return os.path.realpath(os.path.join(current, text[len('gitdir:'):].strip()))
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
+
+
+def git_operation_in_progress(cwd):
+    directory = git_dir(cwd)
+    if not directory:
+        return False
+    return any(os.path.exists(os.path.join(directory, name))
+               for name in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'rebase-merge', 'rebase-apply'))
+
+
+def process_parent(pid):
+    with open(f'/proc/{pid}/stat') as fh:
+        text = fh.read()
+    # The command between the outer parentheses can contain spaces; the first field after them is state, then ppid.
+    fields = text[text.rfind(')') + 1:].split()
+    if len(fields) < 2:
+        raise ValueError('short process stat')
+    return int(fields[1])
+
+
+def descendant_of(pid, ancestor):
+    """True when pid is the session CLI itself or one of its descendants, following /proc parent links."""
+    seen = set()
+    for _ in range(128):
+        if pid == ancestor:
+            return True
+        if pid <= 1 or pid in seen:
+            return False
+        seen.add(pid)
+        pid = process_parent(pid)
+    return False
+
+
+def lock_identity(path):
+    stat_ = os.stat(path)
+    return os.major(stat_.st_dev), os.minor(stat_.st_dev), stat_.st_ino
+
+
+def deploy_lock_held(cfg, cli_pid):
+    """Match configured locks by device and inode in /proc/locks, then require a descendant of this session's CLI."""
+    wanted = {}
+    for path in cfg['deploy_lock_paths']:
+        try:
+            wanted[lock_identity(os.path.expanduser(path))] = path
+        except FileNotFoundError:
+            pass
+    if not wanted:
+        return False
+    locks_file = os.environ.get('FALLBACK_GATE_PROC_LOCKS', '/proc/locks')
+    with open(locks_file) as fh:
+        lines = fh.readlines()
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 6:
+            continue
+        try:
+            pid = int(fields[4])
+            device, inode = fields[5].rsplit(':', 1)
+            major, minor = (int(part, 16) for part in device.split(':', 1))
+            identity = major, minor, int(inode)
+        except (ValueError, IndexError):
+            continue
+        if identity in wanted and descendant_of(pid, cli_pid):
+            return True
+    return False
+
+
+def operation_in_progress(payload, cfg):
+    return git_operation_in_progress(payload.get('cwd') or os.getcwd()) or deploy_lock_held(cfg, os.getppid())
+
+
 def desktop_decision(payload, cfg, current):
     """The one-time mid-turn notice, fixed refusals and the per-episode hand-off budget."""
     tool = payload.get('tool_name')
@@ -206,6 +294,11 @@ def desktop_decision(payload, cfg, current):
         raise ValueError('PreToolUse tool_input is not an object')
     session = payload.get('session_id') or 'unknown'
     episode = current.get('episode', 0)
+    if operation_in_progress(payload, cfg):
+        if tool in SESSION_TOOLS:
+            deny('Fallback mode still forbids new subagents and app sessions during an in-progress operation; use '
+                 '`fallback-mode run add` after the merge, rebase, cherry-pick or deploy safeguards finish.')
+        return
     with session_record(session, episode) as record:
         if not record.get('noticed'):
             record.update(noticed=True, calls=0)
