@@ -88,7 +88,7 @@ Part A (sections 1 to 5) must be complete and checked before Part B (sections 6 
 ## Field verification (real machine, after the supervisor installs)
 
 - [x] 12.1 After install, run `usage-watch timer install` and confirm one `tick` ran and the page and status line show real totals. [prod-verify] Evidence (field run, no figures kept here): the timer was installed with `usage-watch timer install`; `usage-watch timer status` reported both units installed; one `tick` ran through the timer with `Result=success` and exit status 0; the next run was scheduled one interval later; the status line and the page showed real totals.
-- [ ] 12.2 Walk one real finding through ask, answer, apply and measure, and record the before and after figures outside this repository. [prod-verify]
+- [x] 12.2 Walk one real finding through ask, answer, apply and measure, and record the before and after figures outside this repository. [prod-verify] Done 2026-11-29 on the machine with the expensive-subagents finding: asked, answered, re-decided as authorised after 14.2, applied as already in effect, measured over 24 h on each side of its effective time; the figures are in the private notes.
 
 ## What reaches the developer: floor, grouping, live sessions and a cap (design D16)
 
