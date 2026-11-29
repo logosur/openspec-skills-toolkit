@@ -40,9 +40,11 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 
 ## 2. Reading and state
 
-- [ ] 2.1 Usage reader: loads `account-switch` as a module, organisation guard, `--fresh` (ignores cache age), refusal
+- [x] 2.1 Usage reader: loads `account-switch` as a module, organisation guard, `--fresh` (ignores cache age), refusal
       through `transcript_limit`; absent `account-switch` gives "unknown, accounts module missing". Check: `-k reader`
       passes, including org mismatch and absent script.
+      Done. The CLI's organisation is cached an hour per token hash (so a tick usually makes no network call), and
+      refusals are looked for only `refusal_lookback_s` back (transcripts are scanned every tick).
 - [ ] 2.2 State file (atomic write, stale and corrupt read as `anthropic`), `flips.log`, notices through `routines
       notify` or `notify-send` (both stubbed by `PATH`). Check: `-k state` and `-k notice` pass.
 - [ ] 2.3 Provider probe and one service start attempt (stub server on port 0 and a stub `systemctl`). Check:
