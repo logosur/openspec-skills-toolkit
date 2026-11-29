@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Manually select the desktop app's first-party or third-party provider profile.
+
+Usage: claude-desktop-provider ollama|anthropic|status
+
+All paths come from the `desktop` object of the `fallback-mode` config piece. The selected `config_1p` or `config_3p`
+file is copied atomically to `config_library/claude_desktop_config.json`; that profile folder is passed to the app as
+CLAUDE_CONFIG_DIR when it is reopened. If the app is open, a detached helper waits at most 15 minutes for the developer
+to quit it. This script never closes, kills or restarts the app itself, and no other fallback piece executes it.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ENTRY = os.path.realpath(__file__)
+sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
+
+from fallback_mode import config as C  # noqa: E402
+
+WAIT_SECONDS = 15 * 60
+POLL_SECONDS = 2
+
+
+def paths(cfg):
+    desktop = cfg['desktop']
+    return {key: os.path.expanduser(desktop[key]) for key in
+            ('app_bin', 'config_1p', 'config_3p', 'config_library', 'process_pattern')}
+
+
+def app_open(paths_) -> bool:
+    """Ask pgrep only when a process pattern is configured; an empty pattern must never match every process."""
+    pattern = paths_['process_pattern'].strip()
+    if not pattern:
+        return False
+    try:
+        return subprocess.run(['pgrep', '-f', pattern], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def read_json(path):
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def provider_of(path):
+    data = read_json(path)
+    for key in ('provider', 'mode', 'apiProvider'):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip().lower()
+    if data.get('thirdParty') is True:
+        return 'ollama'
+    return ''
+
+
+def current_mode(paths_):
+    active = os.path.join(paths_['config_library'], 'claude_desktop_config.json')
+    for path in (active, paths_['config_3p'], paths_['config_1p']):
+        if not os.path.isfile(path):
+            continue
+        provider = provider_of(path)
+        if provider and provider not in ('anthropic', 'first-party', 'first_party', '1p'):
+            return 'third-party'
+        if path == active or path == paths_['config_1p']:
+            return 'anthropic'
+    return 'unknown'
+
+
+def apply(mode, paths_):
+    """Install the selected profile without changing either source config, then reopen the app in that profile."""
+    source = paths_['config_3p' if mode == 'ollama' else 'config_1p']
+    profile = paths_['config_library']
+    if not os.path.isfile(source):
+        raise RuntimeError(f'the selected app config does not exist: {source}')
+    os.makedirs(profile, mode=0o700, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=profile, prefix='.claude_desktop_config.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'wb') as out, open(source, 'rb') as src:
+            shutil.copyfileobj(src, out)
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, os.path.join(profile, 'claude_desktop_config.json'))
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    app = paths_['app_bin']
+    if not app:
+        raise RuntimeError('desktop.app_bin is empty; the profile was applied but the app was not reopened')
+    with open(os.devnull, 'rb') as stdin, open(os.devnull, 'ab') as output:
+        subprocess.Popen([app], stdin=stdin, stdout=output, stderr=output, start_new_session=True,
+                         env=dict(os.environ, CLAUDE_CONFIG_DIR=profile))
+
+
+def wait_and_apply(mode, paths_):
+    deadline = time.monotonic() + WAIT_SECONDS
+    while app_open(paths_) and time.monotonic() < deadline:
+        time.sleep(POLL_SECONDS)
+    if app_open(paths_):
+        return 1
+    apply(mode, paths_)
+    return 0
+
+
+def main(argv):
+    if len(argv) != 1 or argv[0] not in ('ollama', 'anthropic', 'status', '_wait-ollama', '_wait-anthropic'):
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    action = argv[0]
+    paths_ = paths(C.load())
+    if action == 'status':
+        print(f'desktop provider: {current_mode(paths_)}; app is ' +
+              ('open' if app_open(paths_) else 'not open'))
+        return 0
+    if action.startswith('_wait-'):
+        return wait_and_apply(action[len('_wait-'):], paths_)
+    if app_open(paths_):
+        with open(os.devnull, 'rb') as stdin, open(os.devnull, 'ab') as output:
+            subprocess.Popen([sys.executable, ENTRY, '_wait-' + action], stdin=stdin, stdout=output, stderr=output,
+                             start_new_session=True)
+        print('the app is open; a helper will wait up to 15 minutes for you to quit it, then apply and reopen it')
+        return 0
+    apply(action, paths_)
+    print(f'{action} profile applied; the app was reopened without closing any session')
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except Exception as exc:
+        print(f'claude-desktop-provider: {exc}', file=sys.stderr)
+        raise SystemExit(1)
