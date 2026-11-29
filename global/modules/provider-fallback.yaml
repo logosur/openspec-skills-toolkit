@@ -1,0 +1,34 @@
+name: provider-fallback
+summary: >-
+  Moves the machine's automatic model work to a fallback provider (a local Ollama service in front of a cloud model)
+  while the plan's usage is nearly spent, and back when it recovers. fallback-mode reads usage through account-switch's
+  shared cache, decides the mode with a threshold and hysteresis, keeps one state file that hooks read without network,
+  checks that the provider answers and sends a desktop notice at each flip.
+depends: [core]
+requires:
+  python: "3.10"
+  os: linux
+  binaries: [python3]
+optional:
+  binaries:
+    systemctl: "`fallback-mode install` enables a systemd --user timer that runs `fallback-mode tick`"
+    notify-send: desktop notices at each change of mode (libnotify)
+notes:
+  - >-
+    Opt-in, never a default, and inert as shipped: the config piece has enabled false and no model. Set both in your
+    override before installing the timer.
+  - >-
+    The installer writes no timer and no link. `python3 ~/.claude/scripts/fallback-mode install` (`--print` shows
+    everything and writes nothing) writes the user service and timer and links the names in bin_links; `uninstall`
+    removes only what it recorded.
+  - >-
+    Usage is read only through the accounts module's account-switch script and its shared cache; without it the mode
+    stays anthropic and `status` says so. Nothing here switches the desktop app.
+  - Content sent in fallback mode leaves the machine for the provider's servers.
+# Named by these pieces and installed by other modules: optional, every caller works without them.
+project_provided:
+  - scripts/account-switch
+  - scripts/routines
+files:
+  - {src: global/scripts/lib/fallback_mode/, dest: scripts/lib/fallback_mode/}
+config: [fallback-mode]
