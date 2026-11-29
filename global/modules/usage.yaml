@@ -2,8 +2,8 @@ name: usage
 summary: >-
   Token usage watch for a machine that runs many unattended sessions: usage-watch counts the usage of every model
   response in the local transcripts (sessions and subagents, without a model), detects usage far above normal with
-  nine configurable rules, and records each detection once as a finding with its evidence and a proposed
-  optimisation. Nothing is applied by itself: with the supervision module, one session per machine asks each finding
+  ten configurable rules, and records each detection once as a finding with its evidence and a proposed
+  optimisation; its read-only `agents` report measures how subagents are launched and packed. Nothing is applied by itself: with the supervision module, one session per machine asks each finding
   through the question queue and applies only what the developer's recorded answer authorised.
 depends: [core]
 requires:
