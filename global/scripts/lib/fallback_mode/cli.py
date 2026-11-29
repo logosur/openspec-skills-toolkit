@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from . import config as C
 from . import decide as D
 from . import notify as N
-from . import paths, provider, reader
+from . import paths, provider, reader, runs
 from . import state as S
 
 OK, FAILED, USAGE, REFUSED = 0, 1, 2, 3
@@ -28,9 +28,9 @@ def stamp(epoch_s) -> str:
 
 
 def runs_queued() -> bool:
-    """Whether Kimi runs wait in the queue. STUB until task 6.1 adds the queue: the provider is then probed in
-    anthropic mode too, so a run added with --now finds it awake."""
-    return False
+    """Whether fallback runs wait in the queue. The provider is then probed in anthropic mode too, so a run added
+    with --now finds it awake."""
+    return runs.queued()
 
 
 # ------------------------------------------------------------------ tick
@@ -216,12 +216,40 @@ def cmd_install(args, cfg, now):
     return install.run(args.command, cfg, args.script, now, print_only=getattr(args, 'print_only', False))
 
 
+# ------------------------------------------------------------------ fallback runs
+
+def cmd_run(args, cfg, now):
+    try:
+        if args.run_command == 'add':
+            data = runs.add(args.cwd, args.brief_file, args.check, args.label or '', args.now, cfg, now)
+            print(data['id'])
+            return OK
+        if args.run_command == 'list':
+            project = runs.project_of(args.project) if args.project else None
+            rows = [runs.summary(row) for row in runs.all_runs() if project is None or row.get('project') == project]
+            if args.json:
+                print(json.dumps(rows, indent=2, sort_keys=True))
+            else:
+                for row in rows:
+                    print(' '.join(str(row.get(key) or '-') for key in ('id', 'status', 'project', 'branch', 'label')))
+            return OK
+        if args.run_command == 'cancel':
+            data = runs.cancel(args.id, now)
+            print(f'{data["id"]} cancelled')
+            return OK
+        print(f'fallback-mode: run {args.run_command} is not implemented yet', file=sys.stderr)
+        return USAGE
+    except runs.RunError as exc:
+        print(str(exc), file=sys.stderr)
+        return exc.code
+
+
 # ------------------------------------------------------------------ parser
 
 def build_parser():
     p = argparse.ArgumentParser(prog='fallback-mode', description='Move automatic model work to a fallback provider while the plan\'s usage is nearly spent.',
                                 epilog='See the header of the script for the settings and the exit codes.')
-    p.add_argument('--now', help='simulated clock: epoch seconds or an ISO timestamp')
+    p.add_argument('--now', dest='clock', help='simulated clock: epoch seconds or an ISO timestamp')
     sub = p.add_subparsers(dest='command', required=True, metavar='COMMAND')
     t = sub.add_parser('tick', help='read usage, decide the mode, write the state file (what the timer runs)')
     t.add_argument('--fresh', action='store_true', help='ignore the usage cache age')
@@ -240,14 +268,28 @@ def build_parser():
     i.add_argument('--print', dest='print_only', action='store_true', help='show everything and write nothing')
     i.set_defaults(func=cmd_install)
     sub.add_parser('uninstall', help='remove only what install recorded').set_defaults(func=cmd_install)
+    r = sub.add_parser('run', help='queue, inspect and control detached fallback-model runs')
+    rs = r.add_subparsers(dest='run_command', required=True, metavar='ACTION')
+    a = rs.add_parser('add', help='queue a brief in a linked git worktree')
+    a.add_argument('--cwd', required=True, help='linked worktree (or a directory inside it)')
+    a.add_argument('--brief-file', required=True, help='brief to copy into the private run folder')
+    a.add_argument('--check', required=True, help='shell command the runner executes after the model exits')
+    a.add_argument('--label', help='short human-readable label')
+    a.add_argument('--now', action='store_true', help='start even outside fallback mode, as soon as the provider answers')
+    l = rs.add_parser('list', help='list runs without reading their briefs or check commands')
+    l.add_argument('--project', help='only runs of the project containing this directory')
+    l.add_argument('--json', action='store_true')
+    c = rs.add_parser('cancel', help='cancel a pending run')
+    c.add_argument('id')
+    r.set_defaults(func=cmd_run)
     return p
 
 
 def main(argv, script):
     args = build_parser().parse_args(argv)
     args.script = script
-    if args.now:
-        os.environ['FALLBACK_MODE_NOW'] = args.now
+    if args.clock:
+        os.environ['FALLBACK_MODE_NOW'] = args.clock
     now = paths.now()
     try:
         cfg = C.load()
