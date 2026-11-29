@@ -110,8 +110,10 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       ends. Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_routines -k fallback` passes and the whole
       file still passes.
       Done. Presence-gated launcher/wait routing, post-episode release and reports; 6 focused and all 80 file tests pass.
-- [ ] 7.2 `session-nudge` (`HELD fallback`) and `cloud-tests` (`LOCAL fallback mode`). Check: `-k fallback` in
+- [x] 7.2 `session-nudge` (`HELD fallback`) and `cloud-tests` (`LOCAL fallback mode`). Check: `-k fallback` in
       `test_session_nudge` and `test_cloud_tests` passes, whole files still pass.
+      Done. Presence-gated holds and LOCAL refusals ignore scoped force and fail open on stale/corrupt state; 3 focused
+      tests per file, all 114 nudge tests and all 46 cloud-tests tests pass.
 - [ ] 7.3 `supervisor-lock` watcher: `providers.fallback_of()`, `FALLBACK`, hold, `FALLBACK_END` with runs and held
       sessions; add both to `GUARD_EVENTS`. Check: `test_supervisor_lock -k fallback_watch` passes and the whole file
       passes.
