@@ -28,7 +28,9 @@ if LIB not in sys.path:
 
 from fallback_mode import config as C  # noqa: E402
 from fallback_mode import decide as D  # noqa: E402
+from fallback_mode import notify as N  # noqa: E402
 from fallback_mode import reader as R  # noqa: E402
+from fallback_mode import state as S  # noqa: E402
 
 REAL_HOME = os.path.realpath(os.path.expanduser('~'))
 H = 3600
@@ -71,6 +73,11 @@ class Base(unittest.TestCase):
                    PATH=self.bin + os.pathsep + env.get('PATH', ''))
         env.update(extra)
         return env
+
+
+def slurp(path):
+    with open(path) as fh:
+        return fh.read()
 
 
 def iso(epoch_s):
@@ -396,6 +403,138 @@ class ReaderTests(AccountBase):
         self.assertEqual(self.calls().count('cli_org'), 3)
         with open(os.path.join(self.state_dir, 'org-cache.json')) as fh:
             self.assertNotIn('synthetic-token', fh.read())
+
+
+class StateTests(Base):
+    def test_state_write_is_atomic_and_complete(self):
+        S.write({'mode': 'fallback', 'episode': 2, 'since': NOW, 'reason': {'kind': 'refusal'}, 'extra': 'dropped'}, NOW + 5)
+        self.assertEqual(sorted(os.listdir(self.state_dir)), ['state.json'])   # no temporary file left behind
+        data = json.loads(slurp(S.state_file()))
+        self.assertEqual((data['mode'], data['episode'], data['written_at']), ('fallback', 2, NOW + 5))
+        self.assertNotIn('extra', data)
+        self.assertEqual(stat.S_IMODE(os.stat(S.state_file()).st_mode), 0o600)
+
+    def test_state_failed_write_leaves_the_old_file_and_no_temporary(self):
+        S.write({'mode': 'fallback', 'episode': 1}, NOW)
+        with mock.patch('os.replace', side_effect=OSError('disk')):
+            with self.assertRaises(OSError):
+                S.write({'mode': 'anthropic', 'episode': 9}, NOW + 1)
+        self.assertEqual(json.loads(slurp(S.state_file()))['episode'], 1)
+        self.assertEqual(os.listdir(self.state_dir), ['state.json'])
+
+    def test_state_fresh_file_is_used(self):
+        S.write({'mode': 'fallback', 'episode': 3}, NOW)
+        got = S.read(NOW + 599, 600)
+        self.assertEqual((got['mode'], got['episode'], got['unusable']), ('fallback', 3, None))
+
+    def test_state_stale_reads_as_anthropic(self):
+        S.write({'mode': 'fallback', 'episode': 3}, NOW)
+        got = S.read(NOW + 20 * 60, 600)
+        self.assertEqual((got['mode'], got['unusable'], got['stored_mode']), ('anthropic', 'stale', 'fallback'))
+
+    def test_state_missing_and_corrupt_read_as_anthropic(self):
+        self.assertEqual(S.read(NOW, 600)['unusable'], 'missing')
+        os.makedirs(self.state_dir)
+        for raw in ('{broken', '[]', '"x"', ''):
+            with open(S.state_file(), 'w') as fh:
+                fh.write(raw)
+            got = S.read(NOW, 600)
+            self.assertEqual((got['mode'], got['unusable']), ('anthropic', 'corrupt'), raw)
+
+    def test_state_unknown_mode_or_no_timestamp_is_not_trusted(self):
+        os.makedirs(self.state_dir)
+        for data in ({'mode': 'weird', 'written_at': NOW}, {'mode': 'fallback'}):
+            with open(S.state_file(), 'w') as fh:
+                json.dump(data, fh)
+            self.assertEqual(S.read(NOW, 600)['mode'], 'anthropic', data)
+
+    def test_state_flag_exists_exactly_while_in_fallback_or_forced(self):
+        flag = S.flag_file()
+        self.assertTrue(S.sync_flag({'mode': 'fallback'}, NOW))
+        self.assertTrue(os.path.exists(flag))
+        self.assertFalse(S.sync_flag({'mode': 'anthropic'}, NOW))
+        self.assertFalse(os.path.exists(flag))
+        forced = {'mode': 'anthropic', 'forced': {'until': NOW + 60, 'session': 'S'}}
+        self.assertTrue(S.sync_flag(forced, NOW))
+        self.assertTrue(os.path.exists(flag))
+        self.assertFalse(S.sync_flag(forced, NOW + 61))   # expired
+        self.assertFalse(os.path.exists(flag))
+        self.assertFalse(S.sync_flag({'mode': 'anthropic'}, NOW))   # nothing to remove is fine
+
+    def test_state_forced_scope_applies_only_to_its_session(self):
+        scoped = {'mode': 'anthropic', 'forced': {'until': NOW + 60, 'session': 'S'}}
+        self.assertTrue(S.in_fallback(scoped, NOW, 'S'))
+        self.assertFalse(S.in_fallback(scoped, NOW, 'T'))
+        self.assertFalse(S.in_fallback(scoped, NOW), 'the machine-level callers ignore a session-scoped force')
+        everyone = {'mode': 'anthropic', 'forced': {'until': NOW + 60}}
+        self.assertTrue(S.in_fallback(everyone, NOW) and S.in_fallback(everyone, NOW, 'T'))
+        self.assertFalse(S.in_fallback(everyone, NOW + 60))
+        self.assertTrue(S.in_fallback({'mode': 'fallback'}, NOW, 'T'))
+
+    def test_state_flips_log_appends_one_line_per_flip(self):
+        S.log_flip(NOW, 'enter', 1, 'five_hour at 86 %')
+        S.log_flip(NOW + 60, 'exit', 1, 'usage recovered')
+        lines = slurp(S.flips_log()).splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIn('enter episode=1 five_hour at 86 %', lines[0])
+        self.assertTrue(lines[0].endswith('five_hour at 86 %') and lines[0][:4].isdigit())
+
+
+class NoticeTests(Base):
+    def routines_stub(self, code=0):
+        return self.stub('routines', f'printf "%s|%s|%s\\n" "$1" "$2" "$3" >> "{self.tmp}/routines.log"; exit {code}')
+
+    def notify_send_stub(self):
+        return self.stub('notify-send', f'printf "%s\\n" "$*" >> "{self.tmp}/notify-send.log"')
+
+    def logged(self, name):
+        try:
+            return slurp(os.path.join(self.tmp, name)).splitlines()
+        except OSError:
+            return []
+
+    def only_stubs_on_path(self):
+        patch = mock.patch.dict(os.environ, {'PATH': self.bin, 'FALLBACK_MODE_ROUTINES': ''})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_notice_goes_through_routines_when_it_exists(self):
+        self.routines_stub()
+        self.notify_send_stub()
+        self.only_stubs_on_path()
+        reason = {'kind': 'window', 'window': 'five_hour', 'utilization': 86, 'resets_at': 'T'}
+        self.assertEqual(N.announce('enter', NOW, 1, reason), 'routines')
+        self.assertEqual(len(self.logged('routines.log')), 1)
+        self.assertTrue(self.logged('routines.log')[0].startswith('notify|Automatic work moved'))
+        self.assertEqual(self.logged('notify-send.log'), [])
+
+    def test_notice_falls_back_to_notify_send(self):
+        self.notify_send_stub()
+        self.only_stubs_on_path()
+        self.assertEqual(N.announce('exit', NOW, 1, {'kind': 'recovered'}), 'notify-send')
+        self.assertIn('Back on the plan', self.logged('notify-send.log')[0])
+
+    def test_notice_a_failing_routines_falls_back_to_notify_send(self):
+        self.routines_stub(code=1)
+        self.notify_send_stub()
+        self.only_stubs_on_path()
+        self.assertEqual(N.announce('exit', NOW, 1, {'kind': 'recovered'}), 'notify-send')
+
+    def test_notice_no_notifier_still_logs_the_flip(self):
+        self.only_stubs_on_path()
+        self.assertIsNone(N.announce('enter', NOW, 2, {'kind': 'refusal', 'window': 'five_hour', 'resets_at': 1}))
+        self.assertIn('enter episode=2', slurp(S.flips_log()))
+
+    def test_notice_enter_text_says_what_moved_what_stays_and_asks_nothing(self):
+        title, text = N.texts('enter', {'kind': 'window', 'window': 'seven_day', 'utilization': 90, 'resets_at': 'T'})
+        self.assertIn('fallback model', title)
+        for needle in ('Automatic work', 'stays on the plan', 'desktop app', 'claude-desktop-provider', 'seven_day'):
+            self.assertIn(needle, text)
+        self.assertNotIn('?', text)
+
+    def test_notice_texts_name_no_provider_or_model(self):
+        for kind in ('enter', 'exit', 'provider-down', 'provider-up'):
+            self.assertNotRegex(' '.join(N.texts(kind, {'kind': 'recovered'})).lower(), r'kimi|ollama|moonshot')
 
 
 class ConfigTests(Base):
