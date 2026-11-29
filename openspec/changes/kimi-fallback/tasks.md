@@ -130,8 +130,10 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       whole file passes.
       Done. Presence-gated Stop pass-through happens before transcript or state work; other events and scoped-force
       behavior stay unchanged. 2 focused and all 47 file tests pass.
-- [ ] 7.6 `account-switch on-switch` calls `fallback-mode tick --fresh` (stub). Check: `test_account_switch -k
+- [x] 7.6 `account-switch on-switch` calls `fallback-mode tick --fresh` (stub). Check: `test_account_switch -k
       fallback` passes and the whole file passes.
+      Done. Presence-gated fresh tick runs before resume arming; an absent script leaves arming unchanged. 2 focused
+      tests with a temporary recording stub and all 153 file tests pass.
 
 ## 8. Module and texts
 
