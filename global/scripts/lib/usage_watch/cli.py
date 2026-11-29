@@ -43,6 +43,17 @@ def cmd_page(args, cfg, now):
     return OK
 
 
+def cmd_agents(args, cfg, now):
+    from . import agents
+    start = args.since if args.since is not None else now - (args.days if args.days is not None else 7.0) * 86400
+    if start > now:
+        print('usage-watch: --since is after the clock', file=sys.stderr)
+        return USAGE
+    rep = agents.report(cfg, now, start, args.project)
+    print(json.dumps(rep, indent=2, sort_keys=True) if args.json else '\n'.join(agents.flatten(rep)))
+    return OK
+
+
 def cmd_tick(args, cfg, now):
     collect_mod.collect(cfg, now)
     _merge(cfg, now)
@@ -111,6 +122,23 @@ def cmd_wait(args, cfg, now):
     return watcher.wait(cfg, args.session, args.timeout, args.interval)
 
 
+def _positive_days(text):
+    try:
+        value = float(text)
+    except ValueError:
+        value = 0.0
+    if not value > 0 or value == float('inf'):
+        raise argparse.ArgumentTypeError(f'{text!r} is not a positive number of days')
+    return value
+
+
+def _time(text):
+    value = C.parse_time(text)
+    if value is None:
+        raise argparse.ArgumentTypeError(f'{text!r} is not a time (ISO-8601 or epoch seconds)')
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog='usage-watch', description=(
         'Measure token usage from the local transcripts, detect usage far above normal, and turn each detection into '
@@ -138,6 +166,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument('--applier', choices=('usage-role', 'project-supervisor'))
     s.add_argument('--json', action='store_true')
     s.set_defaults(func=cmd_list)
+    s = sub.add_parser('agents', help='how subagents are launched and packed, and the advisor against its cap '
+                       '(read-only)')
+    when = s.add_mutually_exclusive_group()
+    when.add_argument('--days', type=_positive_days, help='window length in days, ending now (default 7)')
+    when.add_argument('--since', type=_time, help='window start (ISO-8601, naive = UTC, or epoch seconds)')
+    s.add_argument('--project', help='only the sessions of this project')
+    s.add_argument('--json', action='store_true')
+    s.set_defaults(func=cmd_agents)
     s = sub.add_parser('timer', help='systemd --user timer that runs tick: print (writes nothing), install, uninstall, status')
     s.add_argument('action', choices=('print', 'install', 'uninstall', 'status'))
     s.set_defaults(func=cmd_timer)
