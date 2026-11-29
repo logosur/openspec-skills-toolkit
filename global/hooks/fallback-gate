@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 import tempfile
 import traceback
@@ -37,6 +38,14 @@ WATCH_MARKER = re.compile(r'\b(FALLBACK(?:_END)?)\s+(\d+)\b')
 TYPED_CONTEXT = (
     'Fallback mode is active because the plan is nearly spent. Keep this turn short and put remaining work in '
     'fallback-model runs with `fallback-mode run add`; do not use the advisor or create new sessions.'
+)
+SESSION_TOOLS = {
+    'Agent', 'Task', 'mcp__ccd_session__start_session', 'mcp__ccd_session__spawn_task',
+    'mcp__ccd_session__hand_off_to_session',
+}
+NOTICE = (
+    'Fallback mode is active. Put remaining work in `fallback-mode run add` briefs and end the turn; '
+    'do not start subagents or new desktop sessions.'
 )
 
 
@@ -164,6 +173,60 @@ def prompt_decision(payload, cfg, current, now):
     emit({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': TYPED_CONTEXT}})
 
 
+def allowed_after_cap(tool, tool_input):
+    if tool.startswith('mcp__ccd_turn__') or tool in ('mcp__ccd_session_mgmt__stop_session', 'stop_session'):
+        return True
+    if tool != 'Bash':
+        return False
+    command = tool_input.get('command')
+    if not isinstance(command, str) or re.search(r'[;&|\n]', command):
+        return False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    if not words:
+        return False
+    if os.path.basename(words[0]) in ('python', 'python3'):
+        if len(words) < 2:
+            return False
+        words = words[1:]
+    return os.path.basename(words[0]) in ('fallback-mode', 'supervisor-lock')
+
+
+def desktop_decision(payload, cfg, current):
+    """The one-time mid-turn notice, fixed refusals and the per-episode hand-off budget."""
+    tool = payload.get('tool_name')
+    if not isinstance(tool, str):
+        raise ValueError('PreToolUse tool_name is not a string')
+    tool_input = payload.get('tool_input')
+    if not isinstance(tool_input, dict):
+        raise ValueError('PreToolUse tool_input is not an object')
+    session = payload.get('session_id') or 'unknown'
+    episode = current.get('episode', 0)
+    with session_record(session, episode) as record:
+        if not record.get('noticed'):
+            record.update(noticed=True, calls=0)
+            reason = NOTICE
+            if tool in SESSION_TOOLS:
+                reason += ' Use `fallback-mode run add` instead of this subagent or session tool.'
+            deny(reason)
+            return
+        if record.get('calls', 0) >= cfg['handoff_max_calls']:
+            if allowed_after_cap(tool, tool_input):
+                return
+            reason = f'Fallback hand-off budget is spent ({cfg["handoff_max_calls"]} calls): end the turn.'
+            if tool in SESSION_TOOLS:
+                reason += ' Use `fallback-mode run add` for remaining work.'
+            deny(reason)
+            return
+        record['calls'] = record.get('calls', 0) + 1
+        if tool in SESSION_TOOLS:
+            deny('Fallback mode does not start subagents or app sessions on the plan; use '
+                 '`fallback-mode run add --cwd <worktree> --brief-file <brief> --check <command>` instead.')
+            return
+
+
 def usable_fallback(current, now, session=None):
     if current.get('unusable') is not None:
         log_text('fallback-gate: state is ' + str(current.get('unusable')) + '; failing open')
@@ -189,6 +252,8 @@ def main():
             return
         if event == 'UserPromptSubmit':
             prompt_decision(payload, cfg, current, now)
+        else:
+            desktop_decision(payload, cfg, current)
     except Exception:
         log_exception()
     return 0
