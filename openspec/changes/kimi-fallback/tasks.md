@@ -72,8 +72,11 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       `-k launcher` passes.
       Done. Seven launcher tests pass; the child environment is rebuilt before the health check, and caller deny rules
       are merged with the configured ones.
-- [ ] 4.2 The header test of «The claude.ai login never reaches the provider», skipped without the real CLI. Check:
+- [x] 4.2 The header test of «The claude.ai login never reaches the provider», skipped without the real CLI. Check:
       `-k launcher_auth` passes on this machine and is reported as skipped in CI.
+      Done. The real-CLI loopback test passes here and skips with an explicit reason when that executable is absent.
+      It covers the OAuth variable path; the synthetic file is not a valid login, so the credentials-file path remains
+      unproved, as probe 0.2 states.
 - [ ] 4.3 `global/scripts/claude-desktop-provider` with paths from config `desktop`; `status` test against a temporary
       app config; the scan test that no other piece runs it. Check: `-k desktop_provider` passes.
 

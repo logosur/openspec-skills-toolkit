@@ -1243,6 +1243,77 @@ printf '%s\\n' "${{CLAUDE_CODE_OAUTH_TOKEN:-}}" > "{self.tmp}/plain-token"
         self.assertNotIn('CLAUDE_CODE_OAUTH_TOKEN', env)
 
 
+class LauncherAuthTests(Base):
+    """Real-CLI header test: synthetic values only, a temporary HOME and a loopback provider.
+
+    This covers the OAuth environment-variable path proved by probe 0.2. A synthetic credentials file is present too,
+    but it is not a valid claude.ai login, so this does NOT prove the credentials-file path; the observed placeholder
+    authorization is only the same limited evidence as that probe. CI skips the test when the real CLI is absent.
+    """
+
+    def test_launcher_auth_never_sends_the_synthetic_login_to_the_provider(self):
+        real_cli = shutil.which('claude')
+        if not real_cli:
+            self.skipTest('real CLI absent; launcher_auth is skipped (the variable path needs that executable)')
+        outer = self
+        self.requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def record(self, body=b''):
+                outer.requests.append({'path': self.path, 'headers': dict(self.headers), 'body': body})
+
+            def answer(self, code=200, data=None):
+                payload = json.dumps(data or {}).encode()
+                self.send_response(code)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_GET(self):
+                self.record()
+                self.answer(data={'version': 'synthetic-stub'})
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+                self.record(body)
+                self.answer(data={'id': 'msg_synthetic', 'type': 'message', 'role': 'assistant', 'model': 'm:cloud',
+                                  'content': [{'type': 'text', 'text': 'OK'}], 'stop_reason': 'end_turn',
+                                  'stop_sequence': None, 'usage': {'input_tokens': 1, 'output_tokens': 1}})
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f'http://127.0.0.1:{server.server_address[1]}'
+        self.set_config({'enabled': True, 'provider': {'base_url': base, 'health_url': base + '/api/version',
+                                                       'model': 'm:cloud', 'auth_token': 'placeholder'}})
+        token = 'synthetic-login-never-send'
+        credentials = os.path.join(self.home, '.claude', '.credentials.json')
+        os.makedirs(os.path.dirname(credentials))
+        with open(credentials, 'w') as fh:
+            json.dump({'claudeAiOauth': {'accessToken': token, 'refreshToken': 'synthetic-refresh',
+                                         'expiresAt': 4102444800000}}, fh)
+        out = subprocess.run([sys.executable, str(REPO_ROOT / 'global/scripts/claude-fallback'), '-p', 'hi',
+                              '--output-format', 'json'], capture_output=True, text=True, timeout=90,
+                             env=self.env(FALLBACK_CLAUDE_BIN=real_cli, CLAUDE_CODE_OAUTH_TOKEN=token,
+                                          FALLBACK_MODE_NOW=str(NOW)))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertTrue(self.requests, 'the real CLI made no request to the header-logging stub')
+        for request in self.requests:
+            recorded = json.dumps(dict(request, body=request['body'].decode(errors='replace')))
+            self.assertNotIn(token, recorded)
+            self.assertNotIn('synthetic-refresh', recorded)
+            authorization = request['headers'].get('Authorization')
+            if authorization is not None:
+                self.assertEqual(authorization, 'Bearer placeholder')
+
+
 class RunBase(CliBase):
     """A synthetic repository with linked worktrees, plus detached-runner and heavy-job stubs.
 
