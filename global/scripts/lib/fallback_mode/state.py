@@ -11,7 +11,7 @@ import tempfile
 from . import paths
 
 STATE_FIELDS = ('mode', 'episode', 'since', 'reason', 'entered_key', 'reading_at', 'trusted', 'problem',
-                'provider_ok', 'provider_notified_episode', 'forced', 'written_at')
+                'provider_ok', 'provider_notified_episode', 'provider_credit_refused', 'forced', 'written_at')
 
 
 def state_file() -> str:

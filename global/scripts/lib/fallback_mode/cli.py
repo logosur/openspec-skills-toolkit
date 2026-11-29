@@ -49,13 +49,16 @@ def cmd_tick(args, cfg, now):
     notified = prev.get('provider_notified_episode')
     change = None
     watching = C.active(cfg) and (decision['mode'] == 'fallback' or S.forced_in_force(decision, now) or runs_queued())
-    if watching:
+    if watching and not prev.get('provider_credit_refused'):
         provider_ok = provider.check(cfg)['ok']
         change = provider.change(prev.get('provider_ok'), provider_ok, decision['episode'], notified)
         if change == 'down':
             notified = decision['episode']
+    elif prev.get('provider_credit_refused'):
+        provider_ok = False
 
-    new = dict(decision, provider_ok=provider_ok, provider_notified_episode=notified)
+    new = dict(decision, provider_ok=provider_ok, provider_notified_episode=notified,
+               provider_credit_refused=bool(prev.get('provider_credit_refused')))
     try:
         S.write(new, now)
         S.sync_flag(new, now)
@@ -68,6 +71,12 @@ def cmd_tick(args, cfg, now):
         N.announce('provider-down', now, decision['episode'])
     elif change == 'up':
         S.log_flip(now, 'provider-up', decision['episode'], 'the provider answers again')
+    if C.active(cfg):
+        try:
+            runs.dispatch(cfg, now, args.script)
+        except (OSError, runs.RunError) as exc:
+            print(f'fallback-mode: cannot dispatch runs: {exc}', file=sys.stderr)
+            return FAILED
     print(status_line(status_data(cfg, now)))
     return OK
 
@@ -218,11 +227,34 @@ def cmd_install(args, cfg, now):
 
 # ------------------------------------------------------------------ fallback runs
 
+def prepare_immediate_run(cfg, now):
+    """An --now run does not wait for the timer: probe once, persist the health and let dispatch start it at once."""
+    stored, _ = S.read_raw()
+    if stored and stored.get('provider_credit_refused'):
+        return
+    new = dict(stored or D.base_state(None))
+    provider_ok = provider.check(cfg)['ok']
+    episode = new.get('episode', 0)
+    change = provider.change(new.get('provider_ok'), provider_ok, episode, new.get('provider_notified_episode'))
+    new.update(provider_ok=provider_ok)
+    if change == 'down':
+        new['provider_notified_episode'] = episode
+    S.write(new, now)
+    if change == 'down':
+        N.announce('provider-down', now, episode)
+
+
 def cmd_run(args, cfg, now):
     try:
         if args.run_command == 'add':
             data = runs.add(args.cwd, args.brief_file, args.check, args.label or '', args.now, cfg, now)
             print(data['id'])
+            if args.now:
+                if not C.active(cfg):
+                    print('fallback-mode: --now needs an enabled module and a configured model', file=sys.stderr)
+                    return REFUSED
+                prepare_immediate_run(cfg, now)
+                runs.dispatch(cfg, now, args.script)
             return OK
         if args.run_command == 'list':
             project = runs.project_of(args.project) if args.project else None
@@ -242,6 +274,14 @@ def cmd_run(args, cfg, now):
     except runs.RunError as exc:
         print(str(exc), file=sys.stderr)
         return exc.code
+
+
+def cmd_internal_run(args, cfg, now):
+    from . import runner
+    result = runner.execute(args.id, cfg, now)
+    outcome = result.get('outcome') or result.get('status')
+    print(f'{args.id} {outcome}')
+    return OK if outcome == 'done' else FAILED
 
 
 # ------------------------------------------------------------------ parser
@@ -268,6 +308,9 @@ def build_parser():
     i.add_argument('--print', dest='print_only', action='store_true', help='show everything and write nothing')
     i.set_defaults(func=cmd_install)
     sub.add_parser('uninstall', help='remove only what install recorded').set_defaults(func=cmd_install)
+    internal = sub.add_parser('_run', help=argparse.SUPPRESS)
+    internal.add_argument('id')
+    internal.set_defaults(func=cmd_internal_run)
     r = sub.add_parser('run', help='queue, inspect and control detached fallback-model runs')
     rs = r.add_subparsers(dest='run_command', required=True, metavar='ACTION')
     a = rs.add_parser('add', help='queue a brief in a linked git worktree')
