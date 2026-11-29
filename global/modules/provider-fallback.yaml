@@ -30,5 +30,6 @@ project_provided:
   - scripts/account-switch
   - scripts/routines
 files:
+  - {src: global/scripts/fallback-mode, dest: scripts/fallback-mode, mode: "0755"}
   - {src: global/scripts/lib/fallback_mode/, dest: scripts/lib/fallback_mode/}
 config: [fallback-mode]
