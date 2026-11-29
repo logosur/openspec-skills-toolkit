@@ -15,7 +15,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
@@ -29,6 +31,7 @@ if LIB not in sys.path:
 from fallback_mode import config as C  # noqa: E402
 from fallback_mode import decide as D  # noqa: E402
 from fallback_mode import notify as N  # noqa: E402
+from fallback_mode import provider as P  # noqa: E402
 from fallback_mode import reader as R  # noqa: E402
 from fallback_mode import state as S  # noqa: E402
 
@@ -535,6 +538,115 @@ class NoticeTests(Base):
     def test_notice_texts_name_no_provider_or_model(self):
         for kind in ('enter', 'exit', 'provider-down', 'provider-up'):
             self.assertNotRegex(' '.join(N.texts(kind, {'kind': 'recovered'})).lower(), r'kimi|ollama|moonshot')
+
+
+class HealthServer:
+    """A stub provider on 127.0.0.1 with an OS-chosen port: it answers 200 while the file `up` exists, else 503, and
+    counts the requests it got. Nothing but the health path is ever answered."""
+
+    def __init__(self, up_file):
+        outer = self
+        self.requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                outer.requests.append(self.path)
+                code = 200 if os.path.exists(up_file) else 503
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(b'{}')
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def url(self):
+        return f'http://127.0.0.1:{self.server.server_address[1]}/api/version'
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(5)
+
+
+class ProviderTests(Base):
+    def server(self):
+        self.up_file = os.path.join(self.tmp, 'up')
+        server = HealthServer(self.up_file)
+        self.addCleanup(server.close)
+        return server
+
+    def provider_cfg(self, url, wait=1):
+        return cfg_of(provider=dict(C.load()['provider'], model='m:cloud', health_url=url, service='stub.service',
+                                    start_wait_s=wait))
+
+    def systemctl_stub(self, touch_up=False):
+        body = f'echo "$*" >> "{self.tmp}/systemctl.log"' + (f'; : > "{self.tmp}/up"' if touch_up else '')
+        self.stub('systemctl', body)
+
+    def systemctl_calls(self):
+        try:
+            return slurp(os.path.join(self.tmp, 'systemctl.log')).splitlines()
+        except OSError:
+            return []
+
+    def test_provider_answering_is_ok_and_nothing_is_started(self):
+        server = self.server()
+        open(self.up_file, 'w').close()
+        self.systemctl_stub()
+        with mock.patch.dict(os.environ, {'PATH': self.bin}):
+            self.assertEqual(P.check(self.provider_cfg(server.url)), {'ok': True, 'started': False})
+        self.assertEqual(self.systemctl_calls(), [])
+        self.assertEqual(server.requests, ['/api/version'])   # a metadata GET only
+
+    def test_provider_down_starts_the_service_once_and_probes_again(self):
+        server = self.server()
+        self.systemctl_stub(touch_up=True)   # starting the service makes the stub answer
+        with mock.patch.dict(os.environ, {'PATH': self.bin}):
+            got = P.check(self.provider_cfg(server.url))
+        self.assertEqual(got, {'ok': True, 'started': True})
+        self.assertEqual(self.systemctl_calls(), ['--user start stub.service'])
+
+    def test_provider_that_stays_down_is_not_ok_and_the_service_is_started_only_once(self):
+        server = self.server()
+        self.systemctl_stub()
+        with mock.patch.dict(os.environ, {'PATH': self.bin}):
+            got = P.check(self.provider_cfg(server.url, wait=1))
+        self.assertEqual(got, {'ok': False, 'started': True})
+        self.assertEqual(self.systemctl_calls(), ['--user start stub.service'])
+
+    def test_provider_refusing_connections_is_not_ok(self):
+        server = self.server()
+        url = server.url
+        server.close()   # the port now refuses connections
+        self.systemctl_stub()
+        with mock.patch.dict(os.environ, {'PATH': self.bin}):
+            self.assertFalse(P.check(self.provider_cfg(url, wait=1))['ok'])
+
+    def test_provider_without_systemctl_is_not_ok_and_does_not_raise(self):
+        server = self.server()
+        with mock.patch.dict(os.environ, {'PATH': self.bin}):   # no systemctl stub on this PATH
+            self.assertEqual(P.check(self.provider_cfg(server.url)), {'ok': False, 'started': False})
+
+    def test_provider_check_without_start_never_touches_systemctl(self):
+        server = self.server()
+        self.systemctl_stub(touch_up=True)
+        with mock.patch.dict(os.environ, {'PATH': self.bin}):
+            self.assertEqual(P.check(self.provider_cfg(server.url), start=False), {'ok': False, 'started': False})
+        self.assertEqual(self.systemctl_calls(), [])
+
+    def test_provider_a_change_to_false_notices_once_per_episode(self):
+        self.assertEqual(P.change(True, False, 3, None), 'down')
+        self.assertEqual(P.change(None, False, 3, None), 'down')
+        self.assertIsNone(P.change(False, False, 3, 3))
+        self.assertIsNone(P.change(True, False, 3, 3), 'already told in this episode')
+        self.assertEqual(P.change(True, False, 4, 3), 'down', 'a new episode tells again')
+        self.assertEqual(P.change(False, True, 4, 4), 'up')
+        self.assertIsNone(P.change(True, True, 4, 4))
 
 
 class ConfigTests(Base):
