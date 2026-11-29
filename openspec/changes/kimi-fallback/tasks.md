@@ -106,9 +106,10 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 
 ## 7. Integrations (each guarded by the presence of `scripts/fallback-mode`; behaviour unchanged without it)
 
-- [ ] 7.1 `routines`: launcher or `waiting_fallback`, `fallback` key in the registry, report line, run after the mode
+- [x] 7.1 `routines`: launcher or `waiting_fallback`, `fallback` key in the registry, report line, run after the mode
       ends. Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_routines -k fallback` passes and the whole
       file still passes.
+      Done. Presence-gated launcher/wait routing, post-episode release and reports; 6 focused and all 80 file tests pass.
 - [ ] 7.2 `session-nudge` (`HELD fallback`) and `cloud-tests` (`LOCAL fallback mode`). Check: `-k fallback` in
       `test_session_nudge` and `test_cloud_tests` passes, whole files still pass.
 - [ ] 7.3 `supervisor-lock` watcher: `providers.fallback_of()`, `FALLBACK`, hold, `FALLBACK_END` with runs and held
