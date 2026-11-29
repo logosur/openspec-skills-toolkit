@@ -54,7 +54,9 @@ checks for `scripts/fallback-mode` and behaves as today without it.
   `resets_at`). So the natural exit is the reset, or an account switch (a new token hash, a new reading).
 - **Exit:** a fresh, trusted reading in which every counted window is below `threshold_pct - exit_margin_pct`
   (default margin 10), no refusal still in force, and at least `min_dwell_s` (default 600) since entering. An exit
-  never happens on an unknown reading.
+  never happens on an unknown reading. The dwell guards against noisy readings of one account, not against a new one:
+  the state keeps the cache key of the account that entered (the hash `account-switch` already uses, never the token),
+  and a trusted reading under another key skips the dwell.
 - **Tick:** every `tick_interval_s` (default 120). At most one endpoint call per tick, usually none (the cache is
   fresh for 60 s and shared). 2 minutes keeps the overshoot small without E16; the cost is near zero.
 - A weekly window over the threshold means fallback for **days**. Everything below is designed for that length.
@@ -95,6 +97,22 @@ checks for `scripts/fallback-mode` and behaves as today without it.
 | routines | launcher or wait (above) |
 | `cloud-tests` | `LOCAL` (exit 3), so suites go to local `heavy-job` |
 
+**Every place where a project pause changes behaviour** (the call sites of `providers.pause_of` and the pieces that
+load `project-pause`), so that no Anthropic turn is spent fighting the hold:
+
+| Place | Fallback behaviour |
+|-------|-------------------|
+| `supervisor-stop-gate` → `lib/supervisor/hook.py`, Stop and SessionStart | same as pause: a supervisor may end any turn; on start it is told the mode and arms nothing but the watcher |
+| `handoff-guard` (Stop, after the gate above) | new: lets every Stop pass, so a turn that ends after handing work to runs is not blocked |
+| `guard_report.py` (report clock at Stop) | same as pause: no report block |
+| `watchdog.py` | same as pause: no alert, no nudge |
+| `revival.py` (`supervisor-lock revive`, used by the app task) | same as pause: no targets, so even an app task that is not held does nothing |
+| `closing.py`, `backlog.py` | same as pause: no closer wake, no backlog work offered |
+| `watch.py` | new: `FALLBACK` once, hold, `FALLBACK_END` (D5 above) |
+| `ask-queue-prompt` (calls `project-pause hook`) | no change: the hold is `fallback-gate`'s own `UserPromptSubmit` branch |
+| `heavy-job` (paused projects wait behind active ones) | no change: heavy jobs spend no model tokens |
+| `cross-project-message-gate` (resume marker) | no change: a message to a desktop session is held at the recipient anyway |
+
 ## D6. The desktop app is never switched by a piece
 
 E7 and the decision log stand: a restart ends every session; agents may not close the app; arming the waiting helper
@@ -115,9 +133,22 @@ asserts that no code path of the module executes it.
 
 After the notice, a desktop session gets `handoff_max_calls` tool calls (default 25) in the episode; each typed prompt
 starts a new budget. Past it, every tool is denied except `fallback-mode` and `supervisor-lock` commands in `Bash`,
-`mcp__ccd_turn__*` and `stop_session`, with "end the turn". The supervisor's hand-off: queue one brief per open piece
-of work (worktree, check command, what is done), stop busy children that are not mid-merge or mid-deploy (as a pause
-does), re-arm the watcher, end the turn.
+`mcp__ccd_turn__*` and `stop_session`, with "end the turn". The watcher is armed as a background `Bash` command
+(`supervisor-lock wait …`, supervision reference `vigilancia.md`), so a capped supervisor can still re-arm it. The
+supervisor's hand-off: queue one brief per open piece of work (worktree, check command, what is done), stop busy
+children that are not mid-merge or mid-deploy (as a pause does), re-arm the watcher, end the turn.
+
+**Never cut an operation half done.** The notice and the cap do not apply to a session whose worktree has a merge,
+rebase or cherry-pick in progress, or that holds a lock named in `deploy_lock_paths` (machine values; a lock in
+`/proc/locks` held by a process whose ancestors include the session's CLI process). The deploy rule's safeguards (copy,
+check from outside, roll back) finish first; the session is capped at its first call after the operation ends.
+
+## D12. The hook's cost in `anthropic` mode
+
+The `PreToolUse` matcher is `.*`, so the hook runs on every call of every session. Its command is a shell fast path:
+Python starts only when the flag file `active` (written by tick while the mode is `fallback` or forced, removed
+otherwise) exists or the process carries `CLAUDE_FALLBACK_RUN=1` (the Kimi-process safety branch applies in any mode).
+A stale flag costs one Python start and then fails open (D4).
 
 ## D9. Kimi runs instead of subagents and sessions
 
