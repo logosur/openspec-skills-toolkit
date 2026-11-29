@@ -24,7 +24,7 @@ The goal is not to merely start work. The goal is to finish the task, verify it,
 - Owns the task, acceptance criteria, orchestration, and final verdict.
 - Splits work into small assignments for subagents when useful.
 - Monitors real evidence: tests, logs, CLI output, HTTP responses, browser checks, build output, generated artifacts, or repository files.
-- Interprets failures and sends subagents precise follow-up prompts containing the observed error and expected outcome.
+- Interprets failures and sends the observed error and expected outcome as a follow-up to the same subagent, or to a fresh one that carries the previous result.
 - Does not accept subagent claims without checking the relevant evidence.
 
 ### Subagents
@@ -38,7 +38,10 @@ The goal is not to merely start work. The goal is to finish the task, verify it,
 1. Restate the task internally as acceptance criteria.
 2. Inspect the project before editing: stack, commands, relevant docs/rules, existing patterns, and current state.
 3. Create a short task list for orchestration when the work has more than one meaningful step.
-4. Launch subagents for independent or specialized work. Prefer parallel subagents for exploration/review/test investigation when possible.
+4. Launch subagents for independent or specialized work, in parallel only for disjoint files or material:
+   - No agent for a short lookup (about five tool calls): do it in the main agent.
+   - One agent per independent piece with all its questions and micro-tasks in one brief; related questions on the same material go to one agent.
+   - A follow-up goes to the same agent (if active in the last 5 minutes) or to a fresh one whose brief carries the previous result.
 5. Integrate results and apply or request additional focused work until the criteria are met.
 6. Verify through the narrowest reliable checks first, then broaden only as risk requires.
 7. If verification fails, treat the failure as the next task and continue.
