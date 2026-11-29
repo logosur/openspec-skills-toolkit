@@ -199,6 +199,50 @@ def large_sessions(home: Home, now, count, live=True):
     return repo
 
 
+PIECES = ['Migrate the invoice totals to decimal arithmetic and update the rounding tests',
+          'Wire an exponential backoff retry policy into the upload client',
+          'Document the permission matrix of the administration screens in the handbook',
+          'Profile the nightly import and remove the slowest query from the planner',
+          'Translate the onboarding emails into the three supported languages',
+          'Replace the hand-written date parsing in the exporter with the standard library',
+          'Add keyboard navigation and focus outlines to the settings dialog',
+          'Investigate why the scheduler skips runs after a daylight saving change',
+          'Split the monolithic logger into a formatter and a transport',
+          'Audit the cookie flags sent by the login endpoint and list the gaps']
+BRIEF = 'Check whether the cache layer handles key expiry correctly in the storage module and report the files read'
+
+
+def churn_fire(home: Home, now):
+    """A live session that re-launches near-identical work three times (each 10 minutes after the previous one)."""
+    home.live('s-churn')
+    home.transcript('s-churn').turn(now - 4 * H)
+    for i in range(4):
+        home.subagent('s-churn', f'agent-{i}', description=f'Check the cache, attempt {i}',
+                      first_prompt=BRIEF if i == 0 else f'{BRIEF} attempt {i}', ts=now - 3 * H + i * 600, tools=9)
+
+
+def churn_healthy(home: Home, now):
+    """Ten agents of one live session with distinct prompts, each doing real work (more than five tool calls)."""
+    home.live('s-churn')
+    home.transcript('s-churn').turn(now - 4 * H)
+    for i, piece in enumerate(PIECES):
+        home.subagent('s-churn', f'agent-{i}', description=f'Piece {i}',
+                      first_prompt=piece, ts=now - 3 * H + i * 700, tools=9)
+
+
+def churn_sessions(home: Home, now, count):
+    """`count` live sessions of one project, each with the re-launching pattern of `churn_fire`."""
+    repo = home.git_repo('proj-churn')
+    for k in range(count):
+        sid = f's-churn-{k}'
+        home.app_record(f'local_{sid}', sid, repo)
+        home.transcript(sid, cwd=repo).turn(now - 4 * H)
+        for i in range(4):
+            home.subagent(sid, f'agent-{i}', description=f'Check the cache, attempt {i}',
+                          first_prompt=BRIEF if i == 0 else f'{BRIEF} attempt {i}', ts=now - 3 * H + i * 600, tools=9)
+    return repo
+
+
 CASES = [
     ('loop', loop_fire, loop_healthy, {}),
     ('empty-wakes', empty_fire, empty_healthy, {'empty_wakes_min_per_day': 24}),
@@ -209,4 +253,5 @@ CASES = [
     ('idle-rewrite', idle_fire, idle_healthy, {'idle_rewrite_min_count': 3}),
     ('pace', pace_fire, pace_healthy, {'prices': UNIT_PER_INPUT_TOKEN, 'pace_factor': 3, 'pace_min_units': 20}),
     ('expensive-automation', automation_fire, automation_healthy, {'automation_min_share': 0.6}),
+    ('subagent-churn', churn_fire, churn_healthy, {'churn_relaunch_min': 3, 'churn_short_min': 3}),
 ]

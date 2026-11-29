@@ -94,6 +94,7 @@ Literal token in a `tasks.md` line marking a task verifiable only against a prod
 | Missing credentials / human-only access / ambiguous product decision | `BLOCKED (<reason>)` |
 | git commit/push outside P7, or any merge/rebase/tag/force-push/other-branch push | **Never** |
 | Deploying without an explicit *deploy now* answer in the P8 dialog | **Never** — approval is not inferred from the invocation |
+| Subagents inside a phase | No agent for a short lookup; one agent per piece with all its questions; a follow-up to the same agent. The fresh-context phases stay |
 
 Ordinary fixable failures are not stop conditions — fix forward within the budget, never by weakening assertions.
 

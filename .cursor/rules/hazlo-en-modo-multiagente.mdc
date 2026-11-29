@@ -25,7 +25,7 @@ Cumplir la tarea sin intervención manual entre iteraciones, salvo bloqueo real.
 - Inspecciona el estado actual del proyecto antes de editar.
 - Divide el trabajo en tareas concretas y lanza subagentes cuando aporte velocidad, aislamiento o especialización.
 - Verifica los resultados contra evidencia real: tests, comandos del stack, logs, HTTP, navegador, archivos generados o salida de OpenSpec.
-- Si algo falla, convierte el fallo en la siguiente tarea y relanza con el error exacto.
+- Si algo falla, convierte el fallo en la siguiente tarea y manda el error exacto al mismo subagente, o a uno nuevo cuyo encargo lleve el resultado anterior.
 - Solo declara cierre cuando todo está verificado o el bloqueo es explícito.
 
 ### Subagentes
@@ -39,7 +39,10 @@ Cumplir la tarea sin intervención manual entre iteraciones, salvo bloqueo real.
 1. Extraer la tarea y convertirla en criterios de aceptación.
 2. Leer reglas y documentación relevantes del proyecto.
 3. Revisar estado actual y riesgos antes de modificar.
-4. Orquestar subagentes para tareas paralelizables o especializadas.
+4. Orquestar subagentes para tareas especializadas o independientes, en paralelo solo con material disjunto:
+   - Sin agente para una consulta corta (unas cinco llamadas): la hace el agente principal.
+   - Un agente por pieza independiente, con todas sus preguntas y micro-tareas en un solo encargo; las preguntas relacionadas sobre el mismo material van a un solo agente.
+   - Un seguimiento va al mismo agente (activo en los últimos 5 minutos) o a uno nuevo cuyo encargo lleve el resultado anterior.
 5. Integrar cambios y verificar en el entorno real.
 6. Iterar sobre cada fallo hasta que pase o exista bloqueo real.
 7. Cerrar con sección de verificación y, si queda algo pendiente, estado parcial explícito.
