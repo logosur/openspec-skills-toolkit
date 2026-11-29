@@ -25,13 +25,17 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 
 ## 1. Config and decision
 
-- [ ] 1.1 `global/config/fallback-mode.json` with every key of design D2–D11 (`enabled` false, `model` empty,
+- [x] 1.1 `global/config/fallback-mode.json` with every key of design D2–D11 (`enabled` false, `model` empty,
       `threshold_pct` 85, `exit_margin_pct` 10, `min_dwell_s` 600, `tick_interval_s` 120, `state_max_age_s` 600,
       `windows`, `provider`, `env_keep`, `deny_tools`, `secret_patterns`, `protected_branches`, `deploy_patterns`,
       `held_prompt_prefixes`, `handoff_max_calls` 25, `deploy_lock_paths`, `runs`, `excluded_projects`, `bin_dir`, `bin_links`, `desktop`),
       loaded with `toolkit_config.load_checked`. Check: `-k config` (defaults, a wrong type keeps the default, corrupt
       file gives defaults) passes; `python3 scripts/privacy-check.py` on the file passes.
-- [ ] 1.2 Pure `decide(reading, refusal, state, cfg, now)` in `global/scripts/lib/fallback_mode/decide.py` with every
+      Done. Added keys: `refusal_lookback_s`, `provider.start_wait_s`; `model` lives at `provider.model` (spec
+      wording); `credit_refusal_pattern` is `{statuses, body_regex}`. Stub: a minimal `provider-fallback` module
+      manifest and its name in `examples/override-full/override.yaml`, so the validator's orphan checks pass; 8.1
+      and 8.4 complete them.
+- [x] 1.2 Pure `decide(reading, refusal, state, cfg, now)` in `global/scripts/lib/fallback_mode/decide.py` with every
       scenario of «Mode is decided…», «Extra usage…» and «Hysteresis…». Check: `-k decide` passes.
 
 ## 2. Reading and state
