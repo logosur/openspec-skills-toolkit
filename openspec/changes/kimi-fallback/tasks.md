@@ -89,8 +89,10 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       account-switch marker, typed prompt context and budget reset. Check: `-k gate_prompt` passes.
       Done. Seven prompt tests pass; held entries use the watcher's `held-<episode>.jsonl`, and per-session records
       are locked, private and reset by episode or a typed prompt.
-- [ ] 5.2 `PreToolUse` branch for desktop sessions: denies of subagent and session tools, first-call notice, budget
+- [x] 5.2 `PreToolUse` branch for desktop sessions: denies of subagent and session tools, first-call notice, budget
       and its allowed tools, session-scoped force. Check: `-k gate_desktop` passes.
+      Done. Six desktop tests pass; the first-call notice does not consume the budget, typed prompts reset it, and
+      only the specified hand-off tools and commands pass after the cap.
 - [ ] 5.3 `PreToolUse` branch for Kimi processes: secrets, test-account store, protected branches, deploy patterns,
       ask-queue answers, pauses and priorities; fail-open on errors. Check: `-k gate_kimi` and `-k gate_failopen` pass.
 - [ ] 5.4 Exemptions of «An operation half done is never cut»: merge, rebase or cherry-pick in progress in the session's
