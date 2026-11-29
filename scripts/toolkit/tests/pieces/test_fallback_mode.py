@@ -1130,6 +1130,416 @@ class InstallTests(CliBase):
             self.assertNotRegex(text, r'subprocess[^\n]*desktop', name)
 
 
+class RunBase(CliBase):
+    """A synthetic repository with linked worktrees, plus detached-runner and heavy-job stubs.
+
+    Git is real (the queue's worktree checks must be); every command that can start a unit or semaphore job is a stub.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.make_repo('project-a')
+        self.tree = self.make_worktree(self.repo, 'tree-a', 'feature/a')
+        self.briefs = 0
+        self.systemd_stub()
+
+    def env(self, **extra):
+        env = super().env(**extra)
+        env['PATH'] = self.bin + os.pathsep + os.defpath   # real git; stubs still win for every external service
+        return env
+
+    def git(self, cwd, *args):
+        return subprocess.run(['git', '-C', cwd, *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def make_repo(self, name):
+        repo = os.path.join(self.tmp, name)
+        os.makedirs(repo)
+        subprocess.run(['git', 'init', '-q', '-b', 'main', repo], check=True)
+        self.git(repo, 'config', 'user.name', 'Synthetic Test')
+        self.git(repo, 'config', 'user.email', 'test@example.invalid')
+        with open(os.path.join(repo, 'tracked.txt'), 'w') as fh:
+            fh.write('before\n')
+        self.git(repo, 'add', 'tracked.txt')
+        self.git(repo, 'commit', '-q', '-m', 'Initial synthetic fixture')
+        return repo
+
+    def make_worktree(self, repo, name, branch):
+        path = os.path.join(self.tmp, name)
+        self.git(repo, 'worktree', 'add', '-q', '-b', branch, path)
+        return path
+
+    def brief(self, text='do X\n'):
+        self.briefs += 1
+        path = os.path.join(self.tmp, f'brief-{self.briefs}.md')
+        with open(path, 'w') as fh:
+            fh.write(text)
+        return path
+
+    def add(self, cwd=None, check='exit 0', brief=None, now=False, expect=0, label=None):
+        argv = ['run', 'add', '--cwd', cwd or self.tree, '--brief-file', brief or self.brief(), '--check', check]
+        if label:
+            argv += ['--label', label]
+        if now:
+            argv.append('--now')
+        out = self.run_cli(*argv)
+        self.assertEqual(out.returncode, expect, out.stdout + out.stderr)
+        return out.stdout.strip().splitlines()[0] if out.returncode == 0 else out
+
+    def rows(self, *extra):
+        out = self.run_cli('run', 'list', '--json', *extra)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def row(self, run_id):
+        return next(row for row in self.rows() if row['id'] == run_id)
+
+    def systemd_stub(self):
+        self.stub('systemd-run', f'''printf '%s\\n' "$*" >> "{self.tmp}/systemd-run.log"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --user|--quiet|--collect) shift ;;
+    --unit=*|--property=*|--description=*) shift ;;
+    *) break ;;
+  esac
+done
+if [ "${{SYSTEMD_STUB_EXECUTE:-0}}" = 1 ]; then "$@"; fi
+''')
+
+    def systemd_calls(self):
+        try:
+            return slurp(os.path.join(self.tmp, 'systemd-run.log')).splitlines()
+        except OSError:
+            return []
+
+    def finish(self, run_id, outcome='done'):
+        path = os.path.join(self.state_dir, 'runs', run_id, 'run.json')
+        with open(path) as fh:
+            data = json.load(fh)
+        data['status'] = outcome
+        data['ended_at'] = NOW
+        with open(path, 'w') as fh:
+            json.dump(data, fh)
+        with open(os.path.join(os.path.dirname(path), 'result.json'), 'w') as fh:
+            json.dump({'outcome': outcome}, fh)
+
+    def launcher(self, body):
+        path = os.path.join(self.home, '.claude', 'scripts', 'claude-fallback')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as fh:
+            fh.write('#!/bin/sh\n' + body + '\n')
+        os.chmod(path, 0o700)
+        return path
+
+    def execute_inline(self):
+        self.enable()
+        self.account(usage=usage_answer(five=90))
+        self.launcher('cat > "${LAUNCHER_STDIN:?}"\nprintf "model output\\nRESULT: done\\n"')
+
+
+class RunAddTests(RunBase):
+    def test_run_add_valid_worktree_copies_the_brief_and_lists_pending(self):
+        run_id = self.add(label='small piece')
+        self.assertRegex(run_id, r'^\d{8}-\d{6}-[0-9a-f]{6}$')
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['cwd'], row['branch'], row['label']),
+                         ('pending', self.tree, 'feature/a', 'small piece'))
+        self.assertEqual(slurp(os.path.join(self.state_dir, 'runs', run_id, 'brief.md')), 'do X\n')
+        self.assertFalse(os.path.exists(os.path.join(self.tree, 'brief.md')))
+        self.assertNotIn(run_id, self.git(self.tree, 'status', '--porcelain'))
+
+    def test_run_add_accepts_a_subdirectory_and_normalises_to_the_worktree(self):
+        nested = os.path.join(self.tree, 'nested')
+        os.makedirs(nested)
+        run_id = self.add(cwd=nested)
+        self.assertEqual(self.row(run_id)['cwd'], self.tree)
+
+    def test_run_add_refuses_the_main_checkout_and_a_non_git_directory(self):
+        out = self.add(cwd=self.repo, expect=2)
+        self.assertIn('main checkout', out.stderr)
+        plain = os.path.join(self.tmp, 'plain')
+        os.makedirs(plain)
+        out = self.add(cwd=plain, expect=2)
+        self.assertIn('worktree', out.stderr)
+        self.assertEqual(self.rows(), [])
+
+    def test_run_add_refuses_a_protected_branch(self):
+        protected = self.make_worktree(self.repo, 'tree-develop', 'develop')
+        out = self.add(cwd=protected, expect=2)
+        self.assertIn('protected', out.stderr)
+        self.assertIn('develop', out.stderr)
+        self.assertEqual(self.rows(), [])
+
+    def test_run_add_refuses_an_empty_brief_without_copying_it(self):
+        for text in ('', ' \n\t'):
+            out = self.add(brief=self.brief(text), expect=2)
+            self.assertIn('brief', out.stderr)
+        self.assertEqual(self.rows(), [])
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'runs')))
+
+    def test_run_add_refuses_an_excluded_project_by_checkout_or_name(self):
+        self.set_config({'excluded_projects': [self.repo]})
+        out = self.add(expect=2)
+        self.assertIn('excluded', out.stderr)
+        self.set_config({'excluded_projects': [os.path.basename(self.repo)]})
+        self.assertEqual(self.add(expect=2).returncode, 2)
+        self.assertEqual(self.rows(), [])
+
+    def test_run_add_refuses_a_second_pending_or_running_run_on_the_worktree(self):
+        run_id = self.add()
+        self.assertIn('already', self.add(expect=2).stderr)
+        self.finish(run_id, 'running')
+        self.assertEqual(self.add(expect=2).returncode, 2)
+
+    def test_run_cancel_drops_only_a_pending_run_and_frees_the_worktree(self):
+        run_id = self.add()
+        out = self.run_cli('run', 'cancel', run_id)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.row(run_id)['status'], 'cancelled')
+        self.finish(run_id, 'running')
+        self.assertEqual(self.run_cli('run', 'cancel', run_id).returncode, 2)
+        other = self.add()
+        self.assertNotEqual(other, run_id)
+
+    def test_run_list_filters_by_project_and_reports_only_public_metadata(self):
+        first = self.add()
+        other_repo = self.make_repo('project-b')
+        other_tree = self.make_worktree(other_repo, 'tree-b', 'feature/b')
+        second = self.add(cwd=other_tree)
+        rows = self.rows('--project', other_tree)
+        self.assertEqual([row['id'] for row in rows], [second])
+        self.assertNotIn(first, json.dumps(rows))
+        for row in rows:
+            self.assertNotIn('brief', row)
+            self.assertNotIn('check', row)
+
+    def test_run_exec_add_now_probes_the_provider_and_starts_immediately_in_anthropic_mode(self):
+        self.execute_inline()
+        self.account(usage=usage_answer(five=1))
+        stdin = os.path.join(self.tmp, 'launcher.stdin')
+        out = self.run_cli('run', 'add', '--cwd', self.tree, '--brief-file', self.brief(), '--check', 'exit 0', '--now',
+                           env={'SYSTEMD_STUB_EXECUTE': '1', 'LAUNCHER_STDIN': stdin})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        run_id = out.stdout.strip().splitlines()[0]
+        self.assertEqual(self.row(run_id)['status'], 'done')
+        self.assertEqual(len(self.systemd_calls()), 1)
+        self.assertGreaterEqual(len(self.server.requests), 1)
+
+
+class RunExecTests(RunBase):
+    def add_inline(self, check='exit 0', body=None, now=True, cwd=None):
+        stdin = os.path.join(self.tmp, f'launcher-{self.briefs + 1}.stdin')
+        body = body or f'cat > "{stdin}"\nprintf "model output\\nRESULT: done\\n"'
+        self.launcher(body)
+        out = self.run_cli('run', 'add', '--cwd', cwd or self.tree, '--brief-file', self.brief(), '--check', check,
+                           *( ['--now'] if now else [] ),
+                           env={'SYSTEMD_STUB_EXECUTE': '1', 'LAUNCHER_STDIN': stdin})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        return out.stdout.strip().splitlines()[0], stdin
+
+    def test_run_exec_orders_projects_and_enforces_parallel_and_per_project_limits(self):
+        self.enable()
+        self.set_config({'enabled': True, 'provider': dict(C.load()['provider'], model='m:cloud',
+                                                           health_url=self.server.url, service='stub.service'),
+                         'runs': {'max_parallel': 2}})
+        other_repo = self.make_repo('project-b')
+        other_tree = self.make_worktree(other_repo, 'tree-b', 'feature/b')
+        a1 = self.add()
+        a2 = self.add(cwd=self.make_worktree(self.repo, 'tree-a2', 'feature/a2'))
+        b1 = self.add(cwd=other_tree)
+        self.account(usage=usage_answer(five=90))
+        self.assertEqual(self.run_cli('tick').returncode, 0)
+        self.assertEqual([(r['id'], r['status']) for r in self.rows()],
+                         [(a1, 'running'), (a2, 'pending'), (b1, 'running')])
+        self.assertEqual(len(self.systemd_calls()), 2)
+        self.finish(a1)
+        self.run_cli('tick', now=NOW + 60)
+        self.assertEqual(self.row(a2)['status'], 'running')
+        self.assertEqual(self.row(b1)['status'], 'running')
+        self.assertEqual(len(self.systemd_calls()), 3)
+        self.assertIn(f'--unit=fallback-run-{a1}', self.systemd_calls()[0])
+
+    def test_run_exec_anthropic_mode_leaves_an_ordinary_run_pending(self):
+        self.enable()
+        self.account(usage=usage_answer(five=1))
+        run_id = self.add()
+        self.run_cli('tick')
+        self.assertEqual(self.row(run_id)['status'], 'pending')
+        self.assertEqual(self.systemd_calls(), [])
+
+    def test_run_exec_sends_the_preamble_and_brief_and_records_a_done_result(self):
+        self.execute_inline()
+        run_id, stdin = self.add_inline(body=f'''cat > "{self.tmp}/prompt"
+printf 'change\\n' >> tracked.txt
+git add tracked.txt
+git commit -q -m 'Complete the synthetic piece'
+printf 'model output\\nRESULT: done\\n'
+''', check='grep -q change tracked.txt')
+        prompt = slurp(os.path.join(self.tmp, 'prompt'))
+        self.assertIn('must not', prompt)
+        self.assertIn('commit and push only', prompt)
+        self.assertIn('RESULT: done', prompt)
+        self.assertTrue(prompt.endswith('do X\n'))
+        result = json.loads(self.run_cli('run', 'result', run_id, '--json').stdout)
+        self.assertEqual((result['outcome'], result['model_exit'], result['check_exit']), ('done', 0, 0))
+        self.assertEqual(result['result_line'], 'RESULT: done')
+        self.assertEqual(result['branch'], 'feature/a')
+        self.assertNotEqual(result['head_before'], result['head_after'])
+        self.assertEqual(result['new_commits'], [self.git(self.tree, 'rev-parse', 'HEAD')])
+        self.assertEqual(result['output'], '')
+        self.assertIn('RESULT: done', result['model_output'])
+
+    def test_run_exec_check_failure_makes_a_done_claim_failed(self):
+        self.execute_inline()
+        run_id, _ = self.add_inline(check='printf "check broke\\n"; exit 7')
+        result = json.loads(self.run_cli('run', 'result', run_id, '--json').stdout)
+        self.assertEqual((result['outcome'], result['check_exit'], result['output']),
+                         ('failed', 7, 'check broke\n'))
+
+    def test_run_exec_result_blocked_is_blocked_even_when_the_check_passes(self):
+        self.execute_inline()
+        run_id, _ = self.add_inline(body='printf "RESULT: blocked needs a documented decision\\n"')
+        result = json.loads(self.run_cli('run', 'result', run_id, '--json').stdout)
+        self.assertEqual((result['outcome'], result['result_line']),
+                         ('blocked', 'RESULT: blocked needs a documented decision'))
+
+    def test_run_exec_model_failure_is_failed_and_output_is_capped(self):
+        self.execute_inline()
+        run_id, _ = self.add_inline(body="printf 'x%.0s' $(seq 1 2100)\nprintf '\\nRESULT: done\\n'\nexit 9")
+        result = json.loads(self.run_cli('run', 'result', run_id, '--json').stdout)
+        self.assertEqual((result['outcome'], result['model_exit']), ('failed', 9))
+        self.assertEqual(len(result['model_output']), 2000)
+
+    def test_run_exec_timeout_test_override(self):
+        self.execute_inline()
+        self.launcher('sleep 10\nprintf "RESULT: done\\n"')
+        out = self.run_cli('run', 'add', '--cwd', self.tree, '--brief-file', self.brief(), '--check', 'exit 0', '--now',
+                           env={'SYSTEMD_STUB_EXECUTE': '1', 'FALLBACK_MODE_RUN_TIMEOUT_S': '2'})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        run_id = out.stdout.strip().splitlines()[0]
+        result = json.loads(self.run_cli('run', 'result', run_id, '--json').stdout)
+        self.assertEqual((result['outcome'], result['reason']), ('failed', 'timeout'))
+
+    def test_run_exec_heavy_check_goes_through_heavy_job(self):
+        self.execute_inline()
+        self.stub('heavy-job', f'''if [ "$1" = classify ]; then printf '%s\\n' "$*" >> "{self.tmp}/heavy.log"; exit 0; fi
+if [ "$1" = run ]; then
+  printf '%s\\n' "$*" >> "{self.tmp}/heavy.log"
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+  [ "$1" = -- ] && shift
+  "$@"
+fi
+''')
+        run_id, _ = self.add_inline(check='exit 0')
+        self.assertEqual(self.row(run_id)['status'], 'done')
+        log = slurp(os.path.join(self.tmp, 'heavy.log'))
+        self.assertIn('classify', log)
+        self.assertIn('run --kind gate', log)
+
+    def test_run_exec_light_check_does_not_call_heavy_job_run(self):
+        self.execute_inline()
+        self.stub('heavy-job', f'printf "%s\\n" "$*" >> "{self.tmp}/heavy.log"; exit 1')
+        run_id, _ = self.add_inline()
+        self.assertEqual(self.row(run_id)['status'], 'done')
+        self.assertNotIn('run --kind', slurp(os.path.join(self.tmp, 'heavy.log')))
+
+    def test_run_exec_credit_refusal_marks_the_provider_down_and_keeps_the_next_run_queued(self):
+        self.execute_inline()
+        second_tree = self.make_worktree(self.repo, 'tree-a2', 'feature/a2')
+        first = self.add()
+        second = self.add(cwd=second_tree)
+        self.launcher('printf "provider answered HTTP 402: credit exhausted\\n"')
+        out = self.run_cli('tick', env={'SYSTEMD_STUB_EXECUTE': '1'})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(self.row(first)['status'], 'failed')
+        self.assertEqual(self.row(first)['reason'], 'credit_refused')
+        self.assertEqual(self.row(second)['status'], 'pending')
+        self.assertIs(self.state()['provider_ok'], False)
+        calls = len(self.systemd_calls())
+        self.run_cli('tick', now=NOW + 60, env={'SYSTEMD_STUB_EXECUTE': '1'})
+        self.assertEqual(self.row(second)['status'], 'pending')
+        self.assertEqual(len(self.systemd_calls()), calls)
+
+    def test_run_exec_a_failed_unit_start_leaves_the_run_pending(self):
+        self.enable()
+        self.account(usage=usage_answer(five=90))
+        self.stub('systemd-run', 'exit 1')
+        run_id = self.add()
+        self.run_cli('tick')
+        self.assertEqual(self.row(run_id)['status'], 'pending')
+
+
+class RunWaitTests(RunBase):
+    def test_run_wait_returns_the_outcome_exit_codes(self):
+        for outcome, code in (('done', 0), ('failed', 1), ('blocked', 1), ('stopped', 1), ('cancelled', 1)):
+            run_id = self.add(cwd=self.make_worktree(self.repo, f'tree-{outcome}', f'feature/{outcome}'))
+            self.finish(run_id, outcome)
+            out = self.run_cli('run', 'wait', run_id, '--timeout', '1')
+            self.assertEqual(out.returncode, code, (outcome, out.stdout, out.stderr))
+            self.assertIn(outcome, out.stdout)
+
+    def test_run_wait_timeout_leaves_a_running_run_untouched(self):
+        run_id = self.add()
+        self.finish(run_id, 'running')
+        out = self.run_cli('run', 'wait', run_id, '--timeout', '1',
+                           env={'FALLBACK_MODE_RUN_POLL_S': '0.05'})
+        self.assertEqual(out.returncode, 124)
+        self.assertEqual(self.row(run_id)['status'], 'running')
+
+    def test_run_logs_and_result_read_without_changing_the_result(self):
+        self.execute_inline()
+        run_id, _ = self.add_inline(check='printf "check evidence\\n"')
+        result_path = os.path.join(self.state_dir, 'runs', run_id, 'result.json')
+        before = os.stat(result_path).st_mtime_ns
+        logs = self.run_cli('run', 'logs', run_id)
+        self.assertEqual(logs.returncode, 0)
+        self.assertIn('model output', logs.stdout)
+        self.assertIn('check evidence', logs.stdout)
+        text = self.run_cli('run', 'result', run_id)
+        self.assertIn('done', text.stdout)
+        self.assertEqual(os.stat(result_path).st_mtime_ns, before)
+
+    def test_run_stop_uses_only_the_runs_unique_unit_and_marks_stopped(self):
+        run_id = self.add()
+        self.finish(run_id, 'running')
+        out = self.run_cli('run', 'stop', run_id)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.row(run_id)['status'], 'stopped')
+        self.assertIn(f'--user stop fallback-run-{run_id}', slurp(os.path.join(self.tmp, 'systemctl.log')))
+        self.assertEqual(self.run_cli('run', 'stop', run_id).returncode, 2)
+
+    def test_run_unknown_or_unsafe_ids_are_usage_errors(self):
+        for command in ('wait', 'logs', 'result', 'stop', 'cancel'):
+            self.assertEqual(self.run_cli('run', command, '../escape').returncode, 2, command)
+            self.assertEqual(self.run_cli('run', command, '20260101-000000-ffffff').returncode, 2, command)
+
+
+class RunEpisodeTests(RunBase):
+    def test_run_episode_end_finishes_running_but_never_starts_pending(self):
+        self.enable()
+        self.account(usage=usage_answer(five=90))
+        running = self.add()
+        pending = self.add(cwd=self.make_worktree(self.repo, 'tree-a2', 'feature/a2'))
+        self.run_cli('tick')
+        self.finish(running, 'running')
+        later = NOW + 3 * H
+        self.account(usage=usage_answer(five=1, seven=1, now=later))
+        out = self.run_cli('tick', now=later)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(self.state()['mode'], 'anthropic')
+        self.assertEqual(self.row(running)['status'], 'running')
+        self.assertEqual(self.row(pending)['status'], 'pending')
+        self.assertEqual(len(self.systemd_calls()), 1)
+
+    def test_run_episode_runner_has_no_merge_or_deploy_operation(self):
+        # A run can commit its own feature branch; integration and deployment are not runner operations.
+        self.execute_inline()
+        run_id, _ = self.add_inline(body='printf "RESULT: done\\n"')
+        result = json.loads(self.run_cli('run', 'result', run_id, '--json').stdout)
+        self.assertEqual(result['branch'], 'feature/a')
+        self.assertEqual(self.git(self.repo, 'branch', '--show-current'), 'main')
+        self.assertEqual(self.git(self.repo, 'rev-parse', 'HEAD'), result['head_before'])
+
+
 class ConfigTests(Base):
     def test_config_defaults_are_inert_and_complete(self):
         cfg = C.load()
