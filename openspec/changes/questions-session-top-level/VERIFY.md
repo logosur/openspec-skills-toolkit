@@ -166,3 +166,11 @@ Self-test floor: 574/573 → 575/574 (+1: section 34, the sandbox-scoped watcher
 | `python3 -m unittest scripts/test_validate_toolkit.py`; `python3 scripts/validate-toolkit.py` | OK; 0 errors, 0 warnings |
 | `bash examples/override-full/try.sh` | every step passed, exit 0 |
 | `python3 scripts/privacy-check.py --require-private` | 0 findings, exit 0 |
+
+## Production verification (tasks 9.2 and 9.3, 2026-11-29)
+
+| Task | Result |
+|------|--------|
+| 9.2 | The installed `reference/cambios.md` has the entry «2026-11-28 — la sesión de preguntas vive en el nivel superior»; every live supervisor reloaded the skill (paused projects reload when resumed). |
+| 9.3 | The installed `f5-decisiones.md`, `vigilancia.md`, `f6-f9.md` and `arranque.md` carry the new phrases (`detach_session`, `ANSWERED`, `DETACH`, `ADOPT` only for the closer). |
+| 9.4 | Still open: not observed yet. |
