@@ -120,10 +120,12 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       Done. Fresh presence-gated state, persistent once-per-episode signaling, indefinite hold and end summaries with
       project runs and held sessions; 3 focused and all 108 file tests pass. The design leaves the journal filename
       unspecified; the watcher reads `held-<episode>.jsonl` from the fallback state directory.
-- [ ] 7.4 Every other `pause_of` call site of design D5's second table (`hook.py` Stop and SessionStart,
+- [x] 7.4 Every other `pause_of` call site of design D5's second table (`hook.py` Stop and SessionStart,
       `guard_report.py`, `watchdog.py`, `revival.py`, `closing.py`, `backlog.py`) also honours `fallback_of()`, with the
       scenarios of «Turns can end in fallback mode». Check: `test_supervisor_lock -k fallback_pause_sites` passes and
       `grep -n pause_of global/scripts/lib/supervisor/*.py` shows a `fallback_of` next to each site except `watch.py`.
+      Done. Stop/start, reports, watchdog/nudges, revival with an explicit note, closer and backlog all hold; the related
+      `unattended.py` revive site is guarded too. 4 focused tests and all 112 file tests pass; grep coverage is complete.
 - [ ] 7.5 `handoff-guard` lets every Stop pass in fallback mode. Check: `test_handoff_guard -k fallback` passes and the
       whole file passes.
 - [ ] 7.6 `account-switch on-switch` calls `fallback-mode tick --fresh` (stub). Check: `test_account_switch -k

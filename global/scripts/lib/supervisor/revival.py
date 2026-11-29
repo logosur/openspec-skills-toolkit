@@ -76,7 +76,7 @@ def dead_supervisors(dead_after):
     for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
         key = os.path.basename(path)[:-5]
         owner = store.read(key)
-        if not owner or not owner.get('session_id') or providers.pause_of(owner.get('checkout')):
+        if not owner or not owner.get('session_id') or (providers.pause_of(owner.get('checkout')) or providers.fallback_of()):
             continue
         if owner.get('session_id') not in live and util.age_seconds(owner.get('heartbeat')) > dead_after:
             out.append((key, owner))
@@ -110,7 +110,7 @@ def stalled_supervisors(stalled_after, now=None):
         rec = live.get((owner or {}).get('session_id'))
         short = min(LIMIT_CUT_AFTER_S, stalled_after)
         if (not owner or not rec or owner.get('state') != 'running'
-                or util.age_seconds(owner.get('heartbeat')) <= short or providers.pause_of(owner.get('checkout'))):
+                or util.age_seconds(owner.get('heartbeat')) <= short or (providers.pause_of(owner.get('checkout')) or providers.fallback_of())):
             continue
         # a turn cut by the usage limit shows at once in the main transcript (its newest record is the limit's error),
         # so it needs no 45 min of silence, and neither the CLI's busy status nor the transcripts of background
@@ -174,7 +174,7 @@ def paused_limit_supervisors():
         owner = store.read(key)
         rec = live.get((owner or {}).get('session_id'))
         if (not owner or not rec or not lock_mod.paused_for_limit(owner) or backlog.on_guard(owner)
-                or providers.pause_of(owner.get('checkout'))):
+                or (providers.pause_of(owner.get('checkout')) or providers.fallback_of())):
             continue
         out.append((key, owner, rec.get('status') == 'busy'))
     return out
@@ -213,8 +213,16 @@ def cmd_revive(args):
                     return 0
         print(f'unknown target {args.sent}', file=sys.stderr)
         return 2
-    has_usage = providers.account_has_usage()
     targets, lines = [], []
+    if providers.fallback_of():
+        lines.append('HOLD fallback mode: no supervisor is woken until the episode ends')
+        if args.json:
+            print(json.dumps({'targets': targets, 'notes': lines}, ensure_ascii=False, indent=1))
+        else:
+            print('\n'.join(lines))
+            print('NONE nothing to revive')
+        return 0
+    has_usage = providers.account_has_usage()
     if has_usage is False:
         lines.append('HOLD the account is out of usage: nobody is woken until it has usage again')
     else:
