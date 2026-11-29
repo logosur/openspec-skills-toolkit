@@ -378,6 +378,7 @@ echo 'AGENT_LOOP_WAKE_build_spec_<slug> {"prompt":"/run-spec <slug>"}'
 | Skip a phase whose exit gate already holds | on resume, and on a satisfied precondition |
 | No `.md` outside `openspec/changes/<slug>/` | no analysis reports, no scratch docs |
 | Subagent reports | ≤ 15 lines, the 6 fixed keys of §1, nothing else |
+| Subagents inside a phase | no agent for a short lookup; one agent per piece with all its questions; a follow-up to the same agent. Fresh-context phases stay |
 | Final chat | only the mandatory sections of §9 |
 
 ---
