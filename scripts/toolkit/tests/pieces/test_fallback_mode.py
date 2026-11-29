@@ -1130,6 +1130,119 @@ class InstallTests(CliBase):
             self.assertNotRegex(text, r'subprocess[^\n]*desktop', name)
 
 
+class LauncherTests(Base):
+    """The launcher always runs a fake CLI and a loopback health stub; no real login or provider is touched."""
+
+    def setUp(self):
+        super().setUp()
+        self.up_file = os.path.join(self.tmp, 'up')
+        open(self.up_file, 'w').close()
+        self.server = HealthServer(self.up_file)
+        self.addCleanup(self.server.close)
+        self.output = os.path.join(self.tmp, 'fake-cli.json')
+        self.fake = os.path.join(self.tmp, 'fake-cli')
+        with open(self.fake, 'w') as fh:
+            fh.write(f'''#!{sys.executable}
+import json, os, sys
+with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
+    json.dump({{"argv": sys.argv[1:], "env": dict(os.environ)}}, fh)
+''')
+        os.chmod(self.fake, 0o700)
+        self.set_config({'enabled': True, 'provider': {
+            'base_url': f'http://127.0.0.1:{self.server.server.server_address[1]}', 'auth_token': 'placeholder',
+            'model': 'm:cloud', 'health_url': self.server.url, 'service': 'stub.service', 'start_wait_s': 1}})
+        self.stub('systemctl', f'echo "$*" >> "{self.tmp}/systemctl.log"')
+
+    def run_launcher(self, *args, env=None):
+        environ = self.env(FALLBACK_CLAUDE_BIN=self.fake, FALLBACK_MODE_FAKE_OUT=self.output,
+                           FALLBACK_MODE_NOW=str(NOW))
+        environ.update(env or {})
+        return subprocess.run([sys.executable, str(REPO_ROOT / 'global/scripts/claude-fallback'), *args],
+                              capture_output=True, text=True, env=environ, timeout=30)
+
+    def fake_call(self):
+        with open(self.output) as fh:
+            return json.load(fh)
+
+    def test_launcher_configures_the_provider_model_on_every_tier(self):
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        call = self.fake_call()
+        self.assertEqual(call['argv'][:2], ['--model', 'm:cloud'])
+        for key in ('ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL',
+                    'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_SMALL_FAST_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL'):
+            self.assertEqual(call['env'][key], 'm:cloud', key)
+        self.assertEqual(call['env']['ANTHROPIC_BASE_URL'], f'http://127.0.0.1:{self.server.server.server_address[1]}')
+        self.assertEqual(call['env']['ANTHROPIC_AUTH_TOKEN'], 'placeholder')
+        self.assertEqual(call['env']['ANTHROPIC_API_KEY'], '')
+        self.assertEqual(call['env']['CLAUDE_FALLBACK_RUN'], '1')
+        self.assertIn('{"tui":"default"}', call['argv'])
+        for key in ('ENABLE_CLAUDEAI_MCP_SERVERS', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+                    'DISABLE_ERROR_REPORTING', 'DISABLE_TELEMETRY'):
+            self.assertIn(key, call['env'])
+
+    def test_launcher_without_a_model_exits_3_and_starts_nothing(self):
+        self.set_config({'enabled': True, 'provider': {'model': '', 'health_url': self.server.url}})
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 3)
+        self.assertIn('model', out.stderr)
+        self.assertFalse(os.path.exists(self.output))
+        self.assertEqual(self.server.requests, [])
+
+    def test_launcher_rebuilds_the_environment_from_the_allow_list(self):
+        secrets = {'CLAUDE_CODE_OAUTH_TOKEN': 'synthetic-oauth', 'CLAUDE_CODE_MESSAGING_TOKEN': 'synthetic-message',
+                   'CLAUDE_CODE_ACCOUNT_UUID': 'synthetic-account', 'CLAUDE_CODE_ORGANIZATION_UUID': 'synthetic-org',
+                   'CLAUDE_CODE_ENTRYPOINT': 'claude-desktop', 'UNLISTED_VALUE': 'not-kept',
+                   'SYNTHETIC_TOKEN': 'not-kept', 'SYNTHETIC_KEY': 'not-kept', 'SYNTHETIC_SECRET': 'not-kept'}
+        out = self.run_launcher('-p', 'hi', env=dict(secrets, LC_SYNTHETIC='allowed', FALLBACK_MODE_VISIBLE='yes'))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        env = self.fake_call()['env']
+        for key in secrets:
+            self.assertNotIn(key, env, key)
+        self.assertEqual(env['LC_SYNTHETIC'], 'allowed')
+        self.assertEqual(env['FALLBACK_MODE_VISIBLE'], 'yes')
+        self.assertNotIn('synthetic-oauth', json.dumps(env))
+
+    def test_launcher_adds_configured_denies_to_the_callers_list(self):
+        self.set_config({'enabled': True, 'deny_tools': ['Read(**/.env*)'], 'provider': {
+            'model': 'm:cloud', 'health_url': self.server.url}})
+        out = self.run_launcher('-p', 'hi', '--disallowedTools', 'Bash(rm:*)')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        argv = self.fake_call()['argv']
+        self.assertNotIn('Bash(rm:*)', argv[:argv.index('--disallowedTools')])
+        deny_at = argv.index('--disallowedTools')
+        self.assertIn('Read(**/.env*)', argv[deny_at:])
+        self.assertIn('Bash(rm:*)', argv[deny_at:])
+        self.assertNotIn('--model=m:cloud', argv)
+
+    def test_launcher_provider_asleep_is_started_once_before_the_cli(self):
+        os.unlink(self.up_file)
+        self.stub('systemctl', f'echo "$*" >> "{self.tmp}/systemctl.log"; : > "{self.up_file}"')
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(slurp(os.path.join(self.tmp, 'systemctl.log')).splitlines(), ['--user start stub.service'])
+        self.assertGreaterEqual(len(self.server.requests), 2)
+
+    def test_launcher_if_fallback_uses_the_plain_cli_with_an_unchanged_environment_in_anthropic_mode(self):
+        plain = self.stub('claude', f'''printf '%s\\n' "$@" > "{self.tmp}/plain-argv"
+printf '%s\\n' "${{CLAUDE_CODE_OAUTH_TOKEN:-}}" > "{self.tmp}/plain-token"
+''')
+        out = self.run_launcher('--if-fallback', '-p', 'hi', env={'CLAUDE_CODE_OAUTH_TOKEN': 'synthetic-oauth'})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(slurp(os.path.join(self.tmp, 'plain-argv')).splitlines(), ['-p', 'hi'])
+        self.assertEqual(slurp(os.path.join(self.tmp, 'plain-token')), 'synthetic-oauth\n')
+        self.assertFalse(os.path.exists(self.output), plain)
+        self.assertEqual(self.server.requests, [])
+
+    def test_launcher_if_fallback_uses_the_fallback_environment_when_the_mode_is_active(self):
+        S.write({'mode': 'fallback', 'episode': 2}, NOW)
+        out = self.run_launcher('--if-fallback', '-p', 'hi', env={'CLAUDE_CODE_OAUTH_TOKEN': 'synthetic-oauth'})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        env = self.fake_call()['env']
+        self.assertEqual(env['CLAUDE_FALLBACK_RUN'], '1')
+        self.assertNotIn('CLAUDE_CODE_OAUTH_TOKEN', env)
+
+
 class RunBase(CliBase):
     """A synthetic repository with linked worktrees, plus detached-runner and heavy-job stubs.
 

@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Run the Claude Code CLI on the configured fallback provider.
+
+The child starts from the config `env_keep` allow-list, not from the caller's environment. Provider model and limits
+come from the `fallback-mode` config piece. `CLAUDE_FALLBACK_RUN=1` is the only marker hooks use to recognise this
+process; the inherited entrypoint is deliberately discarded. `FALLBACK_CLAUDE_BIN` selects a fake CLI in tests.
+
+`--if-fallback` executes the plain `claude` found in PATH, with the environment untouched, unless the fresh state says
+fallback mode. Otherwise it uses this launcher. Secret-path deny rules are best effort, not a security boundary.
+"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import os
+import shutil
+import sys
+
+ENTRY = os.path.realpath(__file__)
+sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
+
+from fallback_mode import config as C  # noqa: E402
+from fallback_mode import paths  # noqa: E402
+from fallback_mode import provider as P  # noqa: E402
+from fallback_mode import state as S  # noqa: E402
+
+TIER_MODEL_VARS = (
+    'ANTHROPIC_MODEL',
+    'ANTHROPIC_DEFAULT_OPUS_MODEL',
+    'ANTHROPIC_DEFAULT_SONNET_MODEL',
+    'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+    'ANTHROPIC_SMALL_FAST_MODEL',
+    'CLAUDE_CODE_SUBAGENT_MODEL',
+)
+SETTINGS = json.dumps({'tui': 'default'}, separators=(',', ':'))
+
+
+def kept_environment(patterns: list[str]) -> dict[str, str]:
+    """Only explicitly allowed names survive; patterns are shell-style and match the whole variable name."""
+    return {key: value for key, value in os.environ.items()
+            if any(fnmatch.fnmatchcase(key, pattern) for pattern in patterns)}
+
+
+def option_values(args: list[str], name: str) -> tuple[list[str], list[str]]:
+    """Remove every occurrence of an option and return (remaining args, its values)."""
+    rest, values = [], []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == name:
+            if index + 1 < len(args):
+                values.append(args[index + 1])
+                index += 2
+            else:
+                rest.append(arg)
+                index += 1
+        elif arg.startswith(name + '='):
+            values.append(arg.split('=', 1)[1])
+            index += 1
+        else:
+            rest.append(arg)
+            index += 1
+    return rest, values
+
+
+def plain_cli(args: list[str]) -> int:
+    executable = shutil.which('claude')
+    if not executable:
+        print('claude-fallback: no plain claude executable found in PATH', file=sys.stderr)
+        return 3
+    os.execvpe(executable, [executable, *args], os.environ)
+    return 127  # not reached
+
+
+def main(argv: list[str]) -> int:
+    if argv and argv[0] == '--if-fallback':
+        args = argv[1:]
+        cfg = C.load()
+        now = paths.now()
+        current = S.read(now, cfg['state_max_age_s'])
+        if not S.in_fallback(current, now):
+            return plain_cli(args)
+    else:
+        args = list(argv)
+        cfg = C.load()
+
+    model = cfg['provider']['model'].strip()
+    if not model:
+        print('claude-fallback: provider.model is empty; configure a fallback model first', file=sys.stderr)
+        return 3
+    executable = os.environ.get('FALLBACK_CLAUDE_BIN') or shutil.which('claude')
+    if not executable:
+        print('claude-fallback: no claude executable found (FALLBACK_CLAUDE_BIN may select one)', file=sys.stderr)
+        return 3
+
+    # Scrub before the health check too, so its systemctl child cannot inherit a desktop session's credentials.
+    clean = kept_environment(cfg['env_keep'])
+    os.environ.clear()
+    os.environ.update(clean)
+    P.check(cfg)
+
+    model_env = {key: model for key in TIER_MODEL_VARS}
+    child_env = dict(clean, **model_env, **{
+        'ANTHROPIC_BASE_URL': cfg['provider']['base_url'],
+        'ANTHROPIC_AUTH_TOKEN': cfg['provider']['auth_token'],
+        'ANTHROPIC_API_KEY': '',
+        'CLAUDE_FALLBACK_RUN': '1',
+        'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST': '1',
+        'ENABLE_CLAUDEAI_MCP_SERVERS': '0',
+        'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1',
+        'CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY': '1',
+        'DISABLE_TELEMETRY': '1',
+        'DISABLE_ERROR_REPORTING': '1',
+    })
+    args, caller_models = option_values(args, '--model')
+    del caller_models  # the configured model is authoritative on every tier
+    args, caller_denies = option_values(args, '--disallowedTools')
+    denies = [*cfg['deny_tools'], *caller_denies]
+    command = [executable, '--model', model, '--settings', SETTINGS]
+    if denies:
+        command += ['--disallowedTools', *denies]
+    command += args
+    os.execvpe(executable, command, child_env)
+    return 127  # not reached
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except Exception as exc:
+        print(f'claude-fallback: {exc}', file=sys.stderr)
+        raise SystemExit(1)
