@@ -27,7 +27,7 @@ EXPORTS = ('cli_dir', 'collect_sessions', 'pid_alive', 'read_json_files', 'read_
            'ASK_GATE_MAILBOX_TITLES', 'NOT_HUMAN_PREFIXES', 'app_glob', 'fold_text', 'session_role',
            'title_names_project', 'session_files', 'last_human_input')
 SCRUB_PREFIXES = ('SUPERVISOR_', 'ASK_GATE', 'ASK_QUEUE', 'CLOUD_TESTS_', 'ACCOUNT_SWITCH', 'PROJECT_PAUSE',
-                  'CROSS_PROJECT_GATE_', 'CLAUDE_TOOLKIT_', 'CLAUDE_CODE_', 'CLAUDE_CONFIG_DIR', 'XDG_')
+                  'CROSS_PROJECT_GATE_', 'CLAUDE_TOOLKIT_', 'CLAUDE_CODE_', 'CLAUDE_CONFIG_DIR', 'FALLBACK_', 'XDG_')
 
 
 def load_entry(name):
@@ -970,6 +970,102 @@ class FakeHeavyJob(Base):
             fh.write(f'#!/bin/sh\ncat {path}.json\n')
         os.chmod(path, 0o755)
         return path
+
+
+class FallbackWatchTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.repo_dir = self.repo('proj')
+        self.script = os.path.join(self.home, '.claude', 'scripts', 'fallback-mode')
+        self.state_dir = os.path.join(self.home, '.claude', 'state', 'fallback-mode')
+
+    def write_fallback(self, mode='fallback', episode=4, **extra):
+        os.makedirs(os.path.dirname(self.script), exist_ok=True)
+        with open(self.script, 'w') as fh:
+            fh.write('# test double: only its presence matters\n')
+        os.makedirs(self.state_dir, exist_ok=True)
+        import time
+        with open(os.path.join(self.state_dir, 'state.json'), 'w') as fh:
+            json.dump({'mode': mode, 'episode': episode, 'written_at': time.time(), **extra}, fh)
+
+    def wait(self, timeout='1'):
+        return self.run_cli('wait', '--dir', self.repo_dir, '--interval', '0.05', '--timeout', timeout,
+                            '--all-idle-after', '1000', timeout=20)
+
+    def test_fallback_watch_provider_is_presence_gated_and_ignores_scoped_or_stale_force(self):
+        out = self.python(LOADER + '''
+lock = load('supervisor_lock')
+providers = lock._module('providers')
+print(providers.fallback_of())
+''')
+        self.assertEqual(out.strip(), 'None')
+        self.write_fallback()
+        out = self.python(LOADER + '''
+lock = load('supervisor_lock')
+print(lock._module('providers').fallback_of()['episode'])
+''')
+        self.assertEqual(out.strip(), '4')
+        import time
+        self.write_fallback(mode='anthropic', forced={'session': 'local_one', 'until': time.time() + 300})
+        out = self.python(LOADER + '''
+lock = load('supervisor_lock')
+print(lock._module('providers').fallback_of())
+''')
+        self.assertEqual(out.strip(), 'None')
+        self.write_fallback(written_at=time.time() - 3600)
+        out = self.python(LOADER + '''
+lock = load('supervisor_lock')
+print(lock._module('providers').fallback_of())
+''')
+        self.assertEqual(out.strip(), 'None')
+
+    def test_fallback_watch_signals_once_holds_without_timeout_and_reports_the_end(self):
+        import time
+        self.write_fallback()
+        first = self.wait()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(first.stdout.strip(), 'FALLBACK 4')
+
+        run_id = '20261129-010203-abcdef'
+        pending_id = '20261129-010204-abcdef'
+        for rid, status in ((run_id, 'done'), (pending_id, 'pending')):
+            folder = os.path.join(self.state_dir, 'runs', rid)
+            os.makedirs(folder)
+            with open(os.path.join(folder, 'run.json'), 'w') as fh:
+                json.dump({'id': rid, 'status': status, 'project': self.repo_dir, 'episode': 4}, fh)
+        with open(os.path.join(self.state_dir, 'runs', run_id, 'result.json'), 'w') as fh:
+            json.dump({'outcome': 'done'}, fh)
+        with open(os.path.join(self.state_dir, 'held-4.jsonl'), 'w') as fh:
+            fh.write(json.dumps({'session_id': 'local_held', 'text': 'synthetic'}) + '\n')
+
+        second = subprocess.Popen([sys.executable, ENTRY, 'wait', '--dir', self.repo_dir, '--interval', '0.05',
+                                   '--timeout', '1', '--all-idle-after', '1000'], cwd=self.tmp, env=self.env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            time.sleep(0.35)
+            self.assertIsNone(second.poll(), 'the wait timed out instead of holding during fallback')
+            self.write_fallback(mode='anthropic')
+            out, err = second.communicate(timeout=10)
+        finally:
+            if second.poll() is None:
+                second.terminate()
+                second.wait(timeout=5)
+        self.assertEqual(second.returncode, 0, err)
+        self.assertTrue(out.startswith('FALLBACK_END 4 '), out)
+        self.assertIn(run_id + ':done', out)
+        self.assertIn(pending_id + ':pending', out)
+        self.assertIn('local_held', out)
+        self.assertNotIn('TIMEOUT', out)
+        third = self.wait()
+        self.assertEqual(third.stdout.split(), ['TIMEOUT', '1s'])
+
+    def test_fallback_watch_events_pass_the_guard_filter(self):
+        out = self.python(LOADER + '''
+lock = load('supervisor_lock')
+events = lock._module('watch').GUARD_EVENTS
+print('FALLBACK' in events, 'FALLBACK_END' in events)
+''')
+        self.assertEqual(out.split(), ['True', 'True'])
 
 
 class QueuedJobSuppressesAllIdleTest(FakeHeavyJob):
