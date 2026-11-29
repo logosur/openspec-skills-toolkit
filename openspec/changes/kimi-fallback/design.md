@@ -19,10 +19,10 @@ on it or a task finds out).
 | E9 | The `PreToolUse` hook is never called for the advisor. | FACT | `subagent-orchestration`, `evidence/baseline.md` |
 | E10 | Routines call `claude -p … --permission-mode dontAsk` by name, inject `CLAUDE_CODE_OAUTH_TOKEN`, and run from a user timer whose `PATH` starts with `~/.local/bin`. | FACT | `global/scripts/routines`, the installed unit |
 | E11 | No script of the developer's projects calls `claude -p` (search to depth 4 of `*.sh`, `*.py`, `Makefile`, without `node_modules`, `vendor` and worktrees). | FACT (bounded) | search while writing this change |
-| E12 | The CLI loads the user's `settings.json` hooks in a process started by the launcher, and child processes (hooks) inherit the launcher's environment. | HYPOTHESIS | task 0.1 |
-| E13 | With `ANTHROPIC_AUTH_TOKEN` set, the CLI never sends the claude.ai OAuth token of the credentials file to the custom base URL. | HYPOTHESIS | task 0.2 |
-| E14 | How an app scheduled task's first prompt looks to `UserPromptSubmit` (origin kind and first words). | UNKNOWN | task 0.3 |
-| E15 | Ollama's `/api/show` answers for a `:cloud` model without spending tokens, and how a refusal for lack of credit looks. | UNKNOWN | task 0.4 |
+| E12 | The CLI loads the user's `settings.json` hooks in a process started by the launcher, and child processes (hooks) inherit the launcher's environment. | FACT (probe 0.1, `evidence/probes.md`) | task 0.1 |
+| E13 | With `ANTHROPIC_AUTH_TOKEN` set, the CLI never sends the claude.ai OAuth token of the credentials file to the custom base URL. | FACT for the environment-variable path; the credentials-file path is INFERENCE (probe 0.2, `evidence/probes.md`) | task 0.2 |
+| E14 | How an app scheduled task's first prompt looks to `UserPromptSubmit` (origin kind and first words). | FACT (probe 0.3): `origin` `task-notification`/`scheduled-trigger`; text starts with `<scheduled-task name="<id>"`, not the task's first words. Whether the hook payload carries `origin`: UNKNOWN | task 0.3 |
+| E15 | Ollama's `/api/show` answers for a `:cloud` model without spending tokens, and how a refusal for lack of credit looks. | FACT: `/api/show` answers locally with no generation fields. INFERENCE: it spends no tokens, and a credit refusal shows as HTTP 402. UNKNOWN: the refusal's body (probe 0.4) | task 0.4 |
 | E16 | How fast 15 % of a window is spent at this machine's pace. | UNKNOWN | the 2-minute tick is chosen to be safe without it (D3) |
 
 ## D1. A new optional module, not a branch of `usage-watch` or `account-switch`
