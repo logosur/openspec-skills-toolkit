@@ -1,0 +1,96 @@
+{
+  "enabled": false,
+  "threshold_pct": 85,
+  "exit_margin_pct": 10,
+  "min_dwell_s": 600,
+  "tick_interval_s": 120,
+  "state_max_age_s": 600,
+  "refusal_lookback_s": 21600,
+  "windows": [
+    "five_hour",
+    "seven_day"
+  ],
+  "provider": {
+    "base_url": "http://127.0.0.1:11434",
+    "auth_token": "placeholder",
+    "model": "",
+    "health_url": "http://127.0.0.1:11434/api/version",
+    "service": "ollama.service",
+    "start_wait_s": 4,
+    "credit_refusal_pattern": {
+      "statuses": [
+        402
+      ],
+      "body_regex": ""
+    }
+  },
+  "env_keep": [
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "PATH",
+    "SHELL",
+    "LANG",
+    "LC_*",
+    "TERM",
+    "COLORTERM",
+    "TMPDIR",
+    "XDG_*",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "SSH_AUTH_SOCK",
+    "HEAVY_JOB_ID",
+    "CLAUDE_TOOLKIT_CONFIG_DIR",
+    "FALLBACK_MODE_*"
+  ],
+  "deny_tools": [
+    "Read(**/.env)",
+    "Read(**/.env.*)",
+    "Read(**/*.pem)",
+    "Read(**/*.key)",
+    "Read(**/.ssh/**)",
+    "Read(**/.aws/**)",
+    "Read(**/.netrc)",
+    "Read(**/.credentials.json)"
+  ],
+  "secret_patterns": [
+    "(^|/)\\.env(\\.[^/]*)?$",
+    "\\.pem$",
+    "\\.key$",
+    "(^|/)\\.ssh(/|$)",
+    "(^|/)\\.aws(/|$)",
+    "(^|/)\\.netrc$",
+    "(^|/)\\.credentials\\.json$"
+  ],
+  "protected_branches": [
+    "main",
+    "master",
+    "develop",
+    "production"
+  ],
+  "deploy_patterns": [
+    "make deploy",
+    "terraform apply",
+    "kubectl apply",
+    "helm upgrade"
+  ],
+  "held_prompt_prefixes": [],
+  "handoff_max_calls": 25,
+  "deploy_lock_paths": [],
+  "runs": {
+    "max_parallel": 2,
+    "timeout_min": 240
+  },
+  "excluded_projects": [],
+  "bin_dir": "~/.local/bin",
+  "bin_links": [],
+  "desktop": {
+    "app_bin": "",
+    "config_1p": "~/.config/Claude/claude_desktop_config.json",
+    "config_3p": "~/.config/Claude-3p/claude_desktop_config.json",
+    "config_library": "~/.config/Claude-3p/configLibrary",
+    "process_pattern": ""
+  }
+}
