@@ -1314,6 +1314,60 @@ class LauncherAuthTests(Base):
                 self.assertEqual(authorization, 'Bearer placeholder')
 
 
+class DesktopProviderTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.config_1p = os.path.join(self.tmp, 'app-1p.json')
+        self.config_3p = os.path.join(self.tmp, 'app-3p.json')
+        self.profile = os.path.join(self.tmp, 'profile')
+        self.app_log = os.path.join(self.tmp, 'app.log')
+        app = os.path.join(self.tmp, 'app-stub')
+        with open(app, 'w') as fh:
+            fh.write(f'#!/bin/sh\nprintf "%s|%s\\n" "$CLAUDE_CONFIG_DIR" "$*" >> "{self.app_log}"\n')
+        os.chmod(app, 0o700)
+        with open(self.config_1p, 'w') as fh:
+            json.dump({'provider': 'anthropic'}, fh)
+        with open(self.config_3p, 'w') as fh:
+            json.dump({'provider': 'ollama', 'baseUrl': 'http://127.0.0.1:0'}, fh)
+        self.set_config({'desktop': {'app_bin': app, 'config_1p': self.config_1p, 'config_3p': self.config_3p,
+                                     'config_library': self.profile, 'process_pattern': ''}})
+
+    def run_desktop(self, action):
+        return subprocess.run([sys.executable, str(REPO_ROOT / 'global/scripts/claude-desktop-provider'), action],
+                              capture_output=True, text=True, env=self.env(), timeout=30)
+
+    def test_desktop_provider_status_reports_third_party_and_closed_without_writes(self):
+        before = {path: slurp(path) for path in (self.config_1p, self.config_3p)}
+        out = self.run_desktop('status')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('third-party', out.stdout)
+        self.assertIn('not open', out.stdout)
+        self.assertEqual({path: slurp(path) for path in before}, before)
+        self.assertFalse(os.path.exists(self.profile))
+        self.assertFalse(os.path.exists(self.app_log))
+
+    def test_desktop_provider_switch_uses_the_selected_config_and_profile(self):
+        out = self.run_desktop('ollama')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        active = os.path.join(self.profile, 'claude_desktop_config.json')
+        self.assertEqual(json.loads(slurp(active))['provider'], 'ollama')
+        self.assertIn(self.profile, slurp(self.app_log))
+        self.assertEqual(json.loads(slurp(self.config_3p))['provider'], 'ollama')
+
+    def test_desktop_provider_is_never_executed_by_another_module_piece(self):
+        candidates = [REPO_ROOT / 'global/scripts/fallback-mode', REPO_ROOT / 'global/scripts/claude-fallback',
+                      REPO_ROOT / 'global/hooks/fallback-gate']
+        candidates += list((REPO_ROOT / 'global/scripts/lib/fallback_mode').glob('*.py'))
+        for path in candidates:
+            if not path.is_file():
+                continue
+            text = path.read_text()
+            self.assertNotRegex(text, r'(?s)(subprocess|os\.exec|os\.posix_spawn|Popen)[^;\n]*claude-desktop-provider',
+                                str(path))
+            self.assertNotRegex(text, r'(?s)(subprocess|os\.exec|os\.posix_spawn|Popen)[^;\n]*DESKTOP_LAUNCHER',
+                                str(path))
+
+
 class RunBase(CliBase):
     """A synthetic repository with linked worktrees, plus detached-runner and heavy-job stubs.
 

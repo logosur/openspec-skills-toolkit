@@ -77,8 +77,11 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       Done. The real-CLI loopback test passes here and skips with an explicit reason when that executable is absent.
       It covers the OAuth variable path; the synthetic file is not a valid login, so the credentials-file path remains
       unproved, as probe 0.2 states.
-- [ ] 4.3 `global/scripts/claude-desktop-provider` with paths from config `desktop`; `status` test against a temporary
+- [x] 4.3 `global/scripts/claude-desktop-provider` with paths from config `desktop`; `status` test against a temporary
       app config; the scan test that no other piece runs it. Check: `-k desktop_provider` passes.
+      Done. Four selected tests pass, including the static no-automatic-execution scan. Design limit: the original
+      on-disk mode schema is not recorded; the faithful reading copies the selected config into the configured profile
+      folder and passes that folder to the reopened app.
 
 ## 5. Gate
 
