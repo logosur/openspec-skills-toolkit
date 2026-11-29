@@ -114,9 +114,12 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       `test_session_nudge` and `test_cloud_tests` passes, whole files still pass.
       Done. Presence-gated holds and LOCAL refusals ignore scoped force and fail open on stale/corrupt state; 3 focused
       tests per file, all 114 nudge tests and all 46 cloud-tests tests pass.
-- [ ] 7.3 `supervisor-lock` watcher: `providers.fallback_of()`, `FALLBACK`, hold, `FALLBACK_END` with runs and held
+- [x] 7.3 `supervisor-lock` watcher: `providers.fallback_of()`, `FALLBACK`, hold, `FALLBACK_END` with runs and held
       sessions; add both to `GUARD_EVENTS`. Check: `test_supervisor_lock -k fallback_watch` passes and the whole file
       passes.
+      Done. Fresh presence-gated state, persistent once-per-episode signaling, indefinite hold and end summaries with
+      project runs and held sessions; 3 focused and all 108 file tests pass. The design leaves the journal filename
+      unspecified; the watcher reads `held-<episode>.jsonl` from the fallback state directory.
 - [ ] 7.4 Every other `pause_of` call site of design D5's second table (`hook.py` Stop and SessionStart,
       `guard_report.py`, `watchdog.py`, `revival.py`, `closing.py`, `backlog.py`) also honours `fallback_of()`, with the
       scenarios of «Turns can end in fallback mode». Check: `test_supervisor_lock -k fallback_pause_sites` passes and
