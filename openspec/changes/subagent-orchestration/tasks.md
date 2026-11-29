@@ -14,39 +14,39 @@ Rules for every task:
 
 ## 1. First prompt of a subagent (UW: a subagent's first prompt is recorded; D7)
 
-- [ ] 1.1 In `collect.py`, record `first_prompt` for a subagent from its first `user` line with text, sidechain or not,
+- [x] 1.1 In `collect.py`, record `first_prompt` for a subagent from its first `user` line with text, sidechain or not,
   truncated to 2,000 characters. Keep `is_turn_start` unchanged for main transcripts. Check: new test with a sidechain
   first line, plus the existing collect tests, pass.
-- [ ] 1.2 Backfill: on `collect`, an agent in the store without `first_prompt` gets it from its file's head (first text
+- [x] 1.2 Backfill: on `collect`, an agent in the store without `first_prompt` gets it from its file's head (first text
   `user` line or 200 lines), once, without moving the cursor or counting a call twice. Check: test "backfill" (cursor
   past line 1; second collect does not read the head again: assert with a counter or a patched open).
-- [ ] 1.3 Check that `expensive-subagents` now sees a mark written only in the prompt. Check: test "mark in prompt" (no
+- [x] 1.3 Check that `expensive-subagents` now sees a mark written only in the prompt. Check: test "mark in prompt" (no
   finding at threshold 2).
 
 ## 2. `usage-watch agents` (UW: the report; thresholds are configuration; D4, D8)
 
-- [ ] 2.1 Config keys of D8 with defaults and checks (types, ranges, the inverted-gap case), and the two `proposals`
+- [x] 2.1 Config keys of D8 with defaults and checks (types, ranges, the inverted-gap case), and the two `proposals`
   entries in `config.py` and `global/config/usage-watch.json`. Check: tests "bad similarity" and "inverted gaps";
   `python3 scripts/validate-toolkit.py` exits 0.
-- [ ] 2.2 New module `usage_watch/agents.py` computing every D4 field from the store for a window (end = clock; `days`
+- [x] 2.2 New module `usage_watch/agents.py` computing every D4 field from the store for a window (end = clock; `days`
   or `since`; optional project). Check: one test per scenario of the requirement (panel apart, short, re-launch inside
   and outside the gap bounds, unknown prompt, session-days across midnight, advisor cap source, past window).
-- [ ] 2.3 CLI subcommand `agents` in `cli.py` (`--days`, `--since`, `--project`, `--json`; exit 2 on a bad argument) and
+- [x] 2.3 CLI subcommand `agents` in `cli.py` (`--days`, `--since`, `--project`, `--json`; exit 2 on a bad argument) and
   its line in the `global/scripts/usage-watch` docstring. Check: test "read-only" (no file under `state_dir` or
   `page_path` changes); `usage-watch agents --help` lists the options.
-- [ ] 2.4 Contract: one probe for `agents --json` on an empty store (exit 0, a JSON object with `nonpanel` 0) in
+- [x] 2.4 Contract: one probe for `agents --json` on an empty store (exit 0, a JSON object with `nonpanel` 0) in
   `global/contracts/usage-watch.yaml`. Check: `python3 scripts/validate-toolkit.py` exits 0 and the installer tests that
   run contracts pass.
 
 ## 3. Rule `subagent-churn` (UW: subagent-churn rule; D5)
 
-- [ ] 3.1 Add the rule in `rules.py` (session scope, note for `project-supervisor`, evidence without prompts, saving =
+- [x] 3.1 Add the rule in `rules.py` (session scope, note for `project-supervisor`, evidence without prompts, saving =
   flagged agents' units), in `ALL_RULES`, `NOTE_RULES` and `GROUPABLE`, reusing `agents.py` for the counts. Check: tests
   "re-launches fire", "healthy session", "prompts stay out of the finding", and one group case with
   `group_min_sessions` sessions.
-- [ ] 3.2 Scenarios in `scenarios.py` and cases in `selftest.py` (firing, healthy, one `agents` case). Check:
+- [x] 3.2 Scenarios in `scenarios.py` and cases in `selftest.py` (firing, healthy, one `agents` case). Check:
   `python3 global/scripts/usage-watch self-test` reports them ok.
-- [ ] 3.3 "Nine rules" becomes "ten rules" with `subagent-churn` named: `rules.py` docstring, `global/scripts/usage-watch`
+- [x] 3.3 "Nine rules" becomes "ten rules" with `subagent-churn` named: `rules.py` docstring, `global/scripts/usage-watch`
   docstring, `global/modules/usage.yaml` summary, `README.md` module row (also name `agents`). Check:
   `grep -rn "nine" global/scripts/usage-watch global/scripts/lib/usage_watch global/modules/usage.yaml README.md` finds no
   rule count; validator exits 0.

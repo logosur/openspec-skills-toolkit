@@ -35,7 +35,7 @@ class Transcript:
             obj.setdefault('cwd', self.cwd)
         return self.raw(json.dumps(obj))
 
-    def user(self, ts, text='hello', origin=None, uuid=None, meta=False, compact=False) -> 'Transcript':
+    def user(self, ts, text='hello', origin=None, uuid=None, meta=False, compact=False, sidechain=False) -> 'Transcript':
         obj = {'type': 'user', 'uuid': uuid or f'u{next(_ids)}', 'timestamp': iso(ts),
                'message': {'role': 'user', 'content': text}}
         if origin:
@@ -44,6 +44,8 @@ class Transcript:
             obj['isMeta'] = True
         if compact:
             obj['isCompactSummary'] = True
+        if sidechain:
+            obj['isSidechain'] = True
         return self._line(obj)
 
     def tool_result(self, ts) -> 'Transcript':
@@ -119,16 +121,18 @@ class Home:
         return Transcript(os.path.join(self.projects, slug, f'{session}.jsonl'), session, cwd=cwd)
 
     def subagent(self, session: str, agent: str, slug='-work-proj', description='', first_prompt='go', ts=None,
-                 model='model-small', calls=1) -> Transcript:
+                 model='model-small', calls=1, tools=0, cr=0) -> Transcript:
+        """A subagent transcript: `calls` responses from `ts`; the first carries `tools` tool uses and `cr` cache reads."""
         folder = os.path.join(self.projects, slug, session, 'subagents')
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, f'{agent}.meta.json'), 'w', encoding='utf-8') as fh:
             json.dump({'description': description, 'agentType': 'general-purpose'}, fh)
         tr = Transcript(os.path.join(folder, f'{agent}.jsonl'), session, agent=agent)
         if ts is not None:
-            tr.user(ts, first_prompt)
+            tr.user(ts, first_prompt, sidechain=True)   # a real subagent transcript marks its lines as sidechain
             for i in range(calls):
-                tr.assistant(ts + 1 + i, model=model, text='sub done')
+                used = [('Read', {'file_path': f'/x/{agent}/{n}'}) for n in range(tools)] if i == 0 else []
+                tr.assistant(ts + 1 + i, model=model, text='sub done', tools=used, cr=cr if i == 0 else 0)
         return tr
 
     def app_record(self, app_id: str, cli_id: str, cwd: str, title='', scheduled=None, model=None, archived=False) -> str:
