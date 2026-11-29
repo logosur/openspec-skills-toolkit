@@ -1368,6 +1368,104 @@ class DesktopProviderTests(Base):
                                 str(path))
 
 
+class GateBase(Base):
+    def setUp(self):
+        super().setUp()
+        self.gate = str(REPO_ROOT / 'global/hooks/fallback-gate')
+        self.cwd = os.path.join(self.tmp, 'work')
+        os.makedirs(self.cwd)
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'}})
+
+    def activate(self, episode=7, **extra):
+        S.write(dict(fallback_state(), episode=episode, **extra), NOW)
+
+    def hook(self, event='UserPromptSubmit', prompt='hello', tool='Read', tool_input=None, session='S', origin='human',
+             env=None, raw=None):
+        payload = {'hook_event_name': event, 'session_id': session, 'cwd': self.cwd}
+        if event == 'UserPromptSubmit':
+            payload.update(prompt=prompt, origin={'kind': origin} if origin else None)
+        else:
+            payload.update(tool_name=tool, tool_input=tool_input or {})
+        data = raw if raw is not None else json.dumps(payload)
+        environ = self.env(FALLBACK_MODE_NOW=str(NOW))
+        environ.update(env or {})
+        out = subprocess.run([sys.executable, self.gate], input=data, capture_output=True, text=True,
+                             env=environ, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stderr, '')
+        return json.loads(out.stdout) if out.stdout.strip() else None
+
+    def session_files(self):
+        directory = os.path.join(self.state_dir, 'sessions')
+        return [os.path.join(directory, name) for name in os.listdir(directory) if name.endswith('.json')] \
+            if os.path.isdir(directory) else []
+
+
+class GatePromptTests(GateBase):
+    def test_gate_prompt_anthropic_mode_prints_nothing(self):
+        self.assertIsNone(self.hook(prompt='<task-notification>done</task-notification>', origin='task-notification'))
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'held-0.jsonl')))
+        self.assertEqual(self.session_files(), [])
+
+    def test_gate_prompt_holds_and_journals_an_automated_prompt(self):
+        self.activate()
+        prompt = '<task-notification>' + ('synthetic ' * 40) + '</task-notification>'
+        out = self.hook(prompt=prompt, origin='task-notification')
+        self.assertEqual(out['decision'], 'block')
+        self.assertIn('fallback', out['reason'])
+        with open(os.path.join(self.state_dir, 'held-7.jsonl')) as fh:
+            row = json.loads(fh.read())
+        self.assertEqual(row['session_id'], 'S')
+        self.assertEqual(row['prompt'], ' '.join(prompt.split())[:240])
+        self.assertIn('time', row)
+
+    def test_gate_prompt_held_prefix_blocks_even_with_human_origin(self):
+        self.activate()
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'},
+                         'held_prompt_prefixes': ['<scheduled-task name="synthetic-task"']})
+        out = self.hook(prompt='<scheduled-task name="synthetic-task" file="x">body</scheduled-task>')
+        self.assertEqual(out['decision'], 'block')
+        self.assertTrue(os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl')))
+
+    def test_gate_prompt_account_switch_marker_always_passes(self):
+        self.activate()
+        for _ in range(2):
+            self.assertIsNone(self.hook(prompt='[cambio de cuenta] synthetic resume', origin='task-notification'))
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl')))
+
+    def test_gate_prompt_watcher_marker_passes_once_per_session_and_episode(self):
+        self.activate()
+        prompt = '<task-notification>FALLBACK 7</task-notification>'
+        self.assertIsNone(self.hook(prompt=prompt, origin='task-notification'))
+        second = self.hook(prompt=prompt, origin='task-notification')
+        self.assertEqual(second['decision'], 'block')
+        self.assertIsNone(self.hook(prompt=prompt, origin='task-notification', session='other'))
+
+    def test_gate_prompt_typed_prompt_has_context_and_resets_the_budget(self):
+        self.activate()
+        out = self.hook(prompt='please do one small thing')
+        context = out['hookSpecificOutput']['additionalContext']
+        for needle in ('nearly spent', 'short', 'runs', 'advisor', 'new sessions'):
+            self.assertIn(needle, context)
+        files = self.session_files()
+        self.assertEqual(len(files), 1)
+        with open(files[0]) as fh:
+            record = json.load(fh)
+        self.assertEqual((record['episode'], record['calls']), (7, 0))
+        record['calls'] = 9
+        with open(files[0], 'w') as fh:
+            json.dump(record, fh)
+        self.hook(prompt='another small request')
+        with open(files[0]) as fh:
+            self.assertEqual(json.load(fh)['calls'], 0)
+
+    def test_gate_prompt_fallback_process_is_never_held(self):
+        self.activate()
+        self.assertIsNone(self.hook(prompt='<task-notification>automatic</task-notification>',
+                                    origin='task-notification', env={'CLAUDE_FALLBACK_RUN': '1'}))
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl')))
+
+
 class RunBase(CliBase):
     """A synthetic repository with linked worktrees, plus detached-runner and heavy-job stubs.
 
