@@ -73,6 +73,12 @@ be denied by this gate.
 - **WHEN** the hook runs
 - **THEN** it prints nothing
 
+#### Scenario: Forced for one session
+
+- **GIVEN** `force on --for 5m --session S`
+- **WHEN** session T calls `Agent`
+- **THEN** the gate prints nothing for T
+
 ### Requirement: A session mid-turn is told once
 
 In `fallback` mode, the first `PreToolUse` call of a desktop session in an episode SHALL be denied once with the notice
@@ -97,11 +103,49 @@ SHALL be denied with "end the turn" except `Bash` commands that run `fallback-mo
 - **WHEN** S calls `Edit`
 - **THEN** it is denied with "end the turn", while `Bash` with `fallback-mode run add …` passes
 
-#### Scenario: Forced for one session
+#### Scenario: Watcher re-armed past the budget
 
-- **GIVEN** `force on --for 5m --session S`
-- **WHEN** session T calls `Agent`
-- **THEN** the gate prints nothing for T
+- **GIVEN** S has spent its budget
+- **WHEN** S runs `supervisor-lock wait --owner S --timeout 600` as a background `Bash` command
+- **THEN** the call passes
+
+### Requirement: An operation half done is never cut
+
+The notice and the cap SHALL NOT apply to a desktop session whose working tree has a merge, rebase or cherry-pick in
+progress, or that holds a lock file named in `deploy_lock_paths` (held, per `/proc/locks`, by a process whose ancestors
+include the session's CLI process). Once the operation ends, the next call SHALL get the notice and the cap.
+
+#### Scenario: Rebase in progress
+
+- **GIVEN** mode `fallback`, session S past its budget, and S's working tree with a rebase in progress
+- **WHEN** S calls `Bash` with `git rebase --continue`
+- **THEN** the call passes
+
+#### Scenario: Deploy lock held by the session
+
+- **GIVEN** mode `fallback`, a lock in `deploy_lock_paths` held by a child process of S's CLI process
+- **WHEN** S calls `Bash` for the outside check of its deploy
+- **THEN** the call passes, and after the lock is released S's next call is denied with "end the turn"
+
+### Requirement: Turns can end in fallback mode
+
+In `fallback` mode, the supervision Stop hook (`supervisor-stop-gate` and its `lib/supervisor/hook.py`) and
+`handoff-guard` SHALL let a desktop session end its turn, as the Stop branch does for a paused project; the report
+clock, the watchdog, `supervisor-lock revive`, the closer's wake and the backlog SHALL behave as for a paused project.
+The watcher SHALL behave as its own requirement says.
+
+#### Scenario: Supervisor past its budget ends the turn
+
+- **GIVEN** mode `fallback` and a supervisor that has spent its budget, with a supervision lock that would otherwise
+  block its Stop for pending work
+- **WHEN** the Stop hooks run
+- **THEN** neither blocks, and nothing re-prompts the supervisor
+
+#### Scenario: Revive in fallback mode
+
+- **GIVEN** mode `fallback` and a supervisor whose process died
+- **WHEN** `supervisor-lock revive --json` runs
+- **THEN** its `targets` list is empty and a note names the fallback mode
 
 ### Requirement: The supervisor's watcher signals the episode and holds in between
 

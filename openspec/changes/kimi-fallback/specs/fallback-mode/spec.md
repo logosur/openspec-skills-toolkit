@@ -109,11 +109,30 @@ window below `threshold_pct - exit_margin_pct` (default margin 10), no refusal i
 - **WHEN** `fallback-mode tick --fresh` runs
 - **THEN** the mode is `anthropic`
 
+### Requirement: A new account skips the dwell
+
+The state SHALL keep the usage cache key of the account whose reading entered `fallback` (the hash `account-switch`
+uses, never the token). A trusted reading under a different key SHALL be allowed to end `fallback` without waiting for
+`min_dwell_s`.
+
+#### Scenario: Switch five minutes into an episode
+
+- **GIVEN** mode `fallback` entered 5 minutes ago under key K1, and a trusted reading under key K2 with both windows at 5
+- **WHEN** `fallback-mode tick --fresh` runs
+- **THEN** the mode is `anthropic`
+
+#### Scenario: Same account, too soon
+
+- **GIVEN** mode `fallback` entered 5 minutes ago under key K1 and a reading under K1 with both windows at 5
+- **WHEN** tick runs
+- **THEN** the mode stays `fallback`
+
 ### Requirement: One state file, read by hooks without network
 
 Tick SHALL write `state.json` atomically under the state directory (`FALLBACK_MODE_HOME` overrides it) with `mode`,
-`episode`, `since`, `reason`, `reading_at`, `trusted`, `provider_ok`, `forced` and `written_at`. A reader SHALL treat
-a state whose `written_at` is older than `state_max_age_s` (default 600), or that is missing or corrupt, as `anthropic`.
+`episode`, `since`, `reason`, `entered_key`, `reading_at`, `trusted`, `provider_ok`, `forced` and `written_at`, and
+SHALL keep a flag file `active` present exactly while the mode is `fallback` or forced. A reader SHALL treat a state
+whose `written_at` is older than `state_max_age_s` (default 600), or that is missing or corrupt, as `anthropic`.
 
 #### Scenario: Timer stopped
 
