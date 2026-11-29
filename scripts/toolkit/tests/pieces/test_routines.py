@@ -114,7 +114,10 @@ class RoutinesTestCase(unittest.TestCase):
                  'LOCK_DIR': os.path.join(self.root, 'locks'), 'NOTIFY_LOG': os.path.join(self.root, 'n.log'),
                  'PROMPTS': os.path.join(self.tmp, 'prompts'), 'VAULT': os.path.join(self.tmp, 'vault'),
                  'VAULT_RAW': '~/notes-vault',
-                 'TOKEN_FILE': os.path.join(self.root, 'oauth-token.json')}
+                 'TOKEN_FILE': os.path.join(self.root, 'oauth-token.json'),
+                 'FALLBACK_SCRIPT': os.path.join(self.tmp, 'no-fallback-mode'),
+                 'FALLBACK_STATE': os.path.join(self.tmp, 'fallback-state.json'),
+                 'FALLBACK_LAUNCHER': os.path.join(self.tmp, 'claude-fallback')}
         for name, value in paths.items():
             patcher = mock.patch.object(R, name, value)
             patcher.start()
@@ -137,7 +140,7 @@ class RoutinesTestCase(unittest.TestCase):
         return patcher.start()
 
     def fake_run(self, cmd, *args, **kwargs):
-        if cmd and cmd[0] == 'claude':
+        if cmd and (cmd[0] == 'claude' or os.path.basename(cmd[0]) == 'claude-fallback'):
             self.claude_calls.append({'cmd': cmd, 'input': kwargs.get('input'), 'env': kwargs.get('env')})
             code, out, err = self.claude_result
             return subprocess.CompletedProcess(cmd, code, out, err)
@@ -326,22 +329,22 @@ class AddTest(RoutinesTestCase):
             fh.write('task\n')
         args = dict(id='new', cron='0 * * * *', at=None, cwd=self.cwd, prompt_file=prompt, chrome=False,
                     profile=None, disabled=False, model=None, effort=None, timeout_min=None, precheck=None,
-                    add_dir=None, bash_timeout_min=None)
+                    add_dir=None, bash_timeout_min=None, fallback=None)
         args.update(kwargs)
         R.cmd_add(Namespace(**args))
         return R.find(R.load_registry(), 'new')
 
     def test_fields_are_stored_only_when_given(self):
         r = self.add()
-        for key in ('model', 'effort', 'timeout_min', 'precheck', 'add_dirs', 'bash_timeout_min'):
+        for key in ('model', 'effort', 'timeout_min', 'precheck', 'add_dirs', 'bash_timeout_min', 'fallback'):
             self.assertNotIn(key, r)
 
     def test_fields_are_stored_when_given(self):
         r = self.add(model='sonnet', effort='medium', timeout_min=90, precheck='scripts/check.sh',
-                     add_dir=['/x', '/y'], bash_timeout_min=60)
+                     add_dir=['/x', '/y'], bash_timeout_min=60, fallback='kimi')
         self.assertEqual((r['model'], r['effort'], r['timeout_min'], r['precheck'], r['add_dirs'],
-                          r['bash_timeout_min']),
-                         ('sonnet', 'medium', 90, 'scripts/check.sh', ['/x', '/y'], 60))
+                          r['bash_timeout_min'], r['fallback']),
+                         ('sonnet', 'medium', 90, 'scripts/check.sh', ['/x', '/y'], 60, 'kimi'))
 
 
 class LockTest(RoutinesTestCase):
@@ -673,6 +676,83 @@ class FailureAlertOnceTest(ClockTestCase):
         self.again(15)
         self.assertEqual(self.state()['failure_notified_at'], '2026-11-04T10:02:00+01:00')
         self.assertEqual(self.titles(), ['Rutina demo falló', 'Rutinas en pausa por el límite de uso'])
+
+
+class FallbackTest(RoutinesTestCase):
+    def set_mode(self, mode='fallback', **extra):
+        with open(R.FALLBACK_SCRIPT, 'w') as fh:
+            fh.write('stub presence marker\n')
+        data = {'mode': mode, 'episode': 4, 'written_at': time.time()}
+        data.update(extra)
+        with open(R.FALLBACK_STATE, 'w') as fh:
+            json.dump(data, fh)
+
+    def test_fallback_absent_keeps_the_plain_cli_and_no_registry_branch(self):
+        self.routine()
+        self.assertEqual(self.run_routine(), 0)
+        self.assertEqual(self.claude_calls[0]['cmd'][0], 'claude')
+        self.assertNotIn('fallback', R.find(R.load_registry(), 'demo'))
+
+    def test_fallback_plain_routine_uses_the_same_arguments_without_oauth_and_reports_it(self):
+        self.set_mode()
+        self.routine()
+        with mock.patch.object(R, 'load_routine_token', return_value={'token': 'synthetic-not-a-secret'}):
+            self.assertEqual(self.run_routine(), 0)
+        call = self.claude_calls[0]
+        self.assertEqual(call['cmd'][0], R.FALLBACK_LAUNCHER)
+        self.assertEqual(call['cmd'][1:], R.claude_command(self.routine(), *R.permissions_for(self.routine()))[1:])
+        self.assertNotIn('CLAUDE_CODE_OAUTH_TOKEN', call['env'])
+        with open(os.path.join(self.root, 'runs', 'demo', 'latest.md')) as fh:
+            self.assertIn('fallback provider', fh.read())
+
+    def test_fallback_kimi_forces_the_launcher_outside_fallback_mode(self):
+        self.set_mode('anthropic')
+        self.routine(fallback='kimi')
+        self.run_routine()
+        self.assertEqual(self.claude_calls[0]['cmd'][0], R.FALLBACK_LAUNCHER)
+
+    def test_fallback_scoped_force_and_stale_state_are_ignored(self):
+        self.routine()
+        self.set_mode('anthropic', forced={'until': time.time() + 300, 'session': 'one-session'})
+        self.run_routine()
+        self.assertEqual(self.claude_calls[-1]['cmd'][0], 'claude')
+        self.set_mode('fallback', written_at=time.time() - 601)
+        self.run_routine()
+        self.assertEqual(self.claude_calls[-1]['cmd'][0], 'claude')
+
+    def test_fallback_waits_for_chrome_connectors_and_explicit_wait_then_runs_after_the_mode_ends(self):
+        self.now = R.parse_iso('2026-11-04T10:02:00+01:00')
+        clock = mock.patch.object(R, 'now_local', side_effect=lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        for extra in ({'chrome': True}, {'allow_extra': ['mcp__claude_ai_mail_*']}, {'fallback': 'wait'}):
+            self.set_mode()
+            self.routine(**extra)
+            R.save_state('demo', {})
+            self.started.clear()
+            with mock.patch.object(R, 'api_reachable', side_effect=AssertionError('must not probe the plan')), \
+                    mock.patch.object(R, 'auth_ok', side_effect=AssertionError('must not check plan login')), \
+                    mock.patch('builtins.print'):
+                self.assertEqual(R.cmd_tick(Namespace()), 0)
+            self.assertEqual(self.started, [], extra)
+            self.assertEqual(self.state()['waiting_fallback'], SCHEDULED, extra)
+            self.set_mode('anthropic')
+            with mock.patch.object(R, 'api_reachable', return_value=True), \
+                    mock.patch.object(R, 'auth_ok', return_value=True), mock.patch('builtins.print'):
+                R.cmd_tick(Namespace())
+            self.assertEqual(len(self.started), 1, extra)
+            self.assertNotIn('waiting_fallback', self.state())
+
+    def test_fallback_tick_runs_a_plain_routine_without_plan_network_or_auth_checks(self):
+        self.set_mode()
+        self.routine()
+        now = R.parse_iso('2026-11-04T10:02:00+01:00')
+        with mock.patch.object(R, 'now_local', return_value=now), \
+                mock.patch.object(R, 'api_reachable', side_effect=AssertionError('network')), \
+                mock.patch.object(R, 'auth_ok', side_effect=AssertionError('auth')), mock.patch('builtins.print'):
+            self.assertEqual(R.cmd_tick(Namespace()), 0)
+        self.assertEqual(len(self.started), 1)
+        self.assertIn('--scheduled-for', self.started[0])
 
 
 class ConfigTest(unittest.TestCase):
