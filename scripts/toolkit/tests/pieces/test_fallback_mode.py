@@ -1387,7 +1387,7 @@ class GateBase(Base):
         else:
             payload.update(tool_name=tool, tool_input=tool_input or {})
         data = raw if raw is not None else json.dumps(payload)
-        environ = self.env(FALLBACK_MODE_NOW=str(NOW))
+        environ = self.env(FALLBACK_MODE_NOW=str(NOW), PATH=self.bin + os.pathsep + os.defpath)
         environ.update(env or {})
         out = subprocess.run([sys.executable, self.gate], input=data, capture_output=True, text=True,
                              env=environ, timeout=30)
@@ -1523,6 +1523,97 @@ class GateDesktopTests(GateBase):
         forced = self.hook(event='PreToolUse', tool='Agent', session='S')
         self.assertIn('fallback-mode run add', forced['hookSpecificOutput']['permissionDecisionReason'])
         self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', session='T'))
+
+
+class GateKimiTests(GateBase):
+    def kimi(self, tool, tool_input=None, cwd=None, env=None):
+        if cwd is not None:
+            original = self.cwd
+            self.cwd = cwd
+            self.addCleanup(setattr, self, 'cwd', original)
+        return self.hook(event='PreToolUse', tool=tool, tool_input=tool_input,
+                         env=dict({'CLAUDE_FALLBACK_RUN': '1'}, **(env or {})))
+
+    def denied(self, out, needle):
+        self.assertIsNotNone(out)
+        decision = out['hookSpecificOutput']
+        self.assertEqual(decision['permissionDecision'], 'deny')
+        self.assertIn(needle, decision['permissionDecisionReason'])
+
+    def test_gate_kimi_denies_secret_reads_globs_greps_and_commands(self):
+        cases = [('Read', {'file_path': 'app/.env.local'}),
+                 ('Read', {'file_path': 'app/private.pem'}),
+                 ('Grep', {'path': 'app/.ssh', 'pattern': 'synthetic'}),
+                 ('Glob', {'pattern': '**/.aws/**'}),
+                 ('Bash', {'command': 'cat app/.env'}),
+                 ('Read', {'file_path': 'app/.credentials.json'})]
+        for tool, tool_input in cases:
+            with self.subTest(tool=tool, input=tool_input):
+                self.denied(self.kimi(tool, tool_input), 'secret')
+        self.assertIsNone(self.kimi('Read', {'file_path': 'README.md'}))
+        self.assertIsNone(self.kimi('Bash', {'command': 'printf synthetic'}))
+
+    def test_gate_kimi_denies_every_test_account_store_call(self):
+        for command in ('test-account list', 'python3 /synthetic/test-account exec --alias x -- env',
+                        '~/.claude/scripts/test-account env-file'):
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), 'test-account')
+
+    def test_gate_kimi_protected_push_is_denied_but_own_feature_push_passes(self):
+        for command in ('git push origin HEAD:main', 'git push origin develop', 'git push origin :production',
+                        'cd /synthetic && git push origin refs/heads/master'):
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), 'protected')
+        self.assertIsNone(self.kimi('Bash', {'command': 'git push -u origin feature/x'}))
+
+    def test_gate_kimi_merge_and_rebase_are_denied_only_on_a_protected_current_branch(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'main', self.cwd], check=True)
+        for command in ('git merge feature/x', 'git rebase feature/x'):
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), 'protected')
+        subprocess.run(['git', '-C', self.cwd, 'checkout', '-q', '-b', 'feature/x'], check=True)
+        self.assertIsNone(self.kimi('Bash', {'command': 'git merge feature/other'}))
+
+    def test_gate_kimi_deploy_answers_pauses_and_priorities_are_denied(self):
+        cases = [('make deploy', 'deploy'), ('terraform apply -auto-approve', 'deploy'),
+                 ('ask-queue answer synthetic --text no', 'answer'),
+                 ('project-pause pause /synthetic --order test', 'pause'),
+                 ('project-pause resume /synthetic', 'resume'),
+                 ('heavy-job priority 123 --order synthetic', 'priority'),
+                 ('heavy-job run --priority-order synthetic -- exit 0', 'priority')]
+        for command, needle in cases:
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), needle)
+        self.assertIsNone(self.kimi('Bash', {'command': 'git commit -m synthetic'}))
+        self.assertIsNone(self.kimi('Bash', {'command': 'heavy-job run -- exit 0'}))
+
+
+class GateFailopenTests(GateBase):
+    def test_gate_failopen_malformed_input_prints_nothing_and_logs(self):
+        for raw in ('{not json', '[1,2]', '"text"', ''):
+            with self.subTest(raw=raw):
+                self.assertIsNone(self.hook(raw=raw))
+        self.assertTrue(slurp(os.path.join(self.state_dir, 'errors.log')).strip())
+
+    def test_gate_failopen_unreadable_state_lets_the_call_through(self):
+        os.makedirs(self.state_dir)
+        with open(S.state_file(), 'w') as fh:
+            fh.write('{broken')
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Agent'))
+        self.assertIn('corrupt', slurp(os.path.join(self.state_dir, 'errors.log')))
+
+    def test_gate_failopen_corrupt_config_uses_defaults_and_still_denies_agent(self):
+        self.activate()
+        self.set_config('{broken')
+        out = self.hook(event='PreToolUse', tool='Agent')
+        self.assertIn('fallback-mode run add', out['hookSpecificOutput']['permissionDecisionReason'])
+
+    def test_gate_failopen_git_branch_error_never_breaks_the_session(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'main', self.cwd], check=True)
+        out = self.hook(event='PreToolUse', tool='Bash', tool_input={'command': 'git merge feature/x'},
+                        env={'CLAUDE_FALLBACK_RUN': '1', 'PATH': self.bin})
+        self.assertIsNone(out)
+        self.assertTrue(os.path.exists(os.path.join(self.state_dir, 'errors.log')))
 
 
 class RunBase(CliBase):
