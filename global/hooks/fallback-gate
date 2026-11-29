@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Fallback-mode UserPromptSubmit and PreToolUse hook (design D5, D7, D8 and D10).
+
+A fallback process is recognised only by CLAUDE_FALLBACK_RUN=1, never by the inherited entrypoint. Automated prompts
+to desktop sessions are held and journaled; typed prompts pass with a short hand-off note and a fresh tool budget.
+Errors, malformed input and unusable state fail open with no stdout and a line in the gate's error log. No network is
+used. Secret-path matching is best effort, not a security boundary.
+"""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+import traceback
+from contextlib import contextmanager
+from datetime import datetime, timezone
+
+ENTRY = os.path.realpath(__file__)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(ENTRY)), 'scripts', 'lib'))
+
+from fallback_mode import config as C  # noqa: E402
+from fallback_mode import paths  # noqa: E402
+from fallback_mode import state as S  # noqa: E402
+from toolkit_config import load_checked  # noqa: E402
+
+NOT_HUMAN_PREFIXES = (
+    'This session is being continued from a previous conversation', 'Background (from the session',
+    '<task-notification', '<agent-message', '[Subagent hand-back]', '<local-command',
+    'Another Claude session sent a message', '<side-sessions-event', '<ci-monitor-event', '<cross-session-message',
+    '[SYSTEM NOTIFICATION',
+)
+WATCH_MARKER = re.compile(r'\b(FALLBACK(?:_END)?)\s+(\d+)\b')
+TYPED_CONTEXT = (
+    'Fallback mode is active because the plan is nearly spent. Keep this turn short and put remaining work in '
+    'fallback-model runs with `fallback-mode run add`; do not use the advisor or create new sessions.'
+)
+
+
+def log_text(text):
+    try:
+        os.makedirs(paths.state_dir(), exist_ok=True)
+        with open(os.path.join(paths.state_dir(), 'errors.log'), 'a') as fh:
+            fh.write(datetime.now(timezone.utc).isoformat(timespec='seconds') + ' ' + text.rstrip() + '\n')
+    except OSError:
+        pass
+
+
+def log_exception():
+    log_text(traceback.format_exc())
+
+
+def emit(data):
+    json.dump(data, sys.stdout, ensure_ascii=False)
+
+
+def deny(reason):
+    emit({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                 'permissionDecisionReason': reason}})
+
+
+def block(reason):
+    emit({'decision': 'block', 'reason': reason})
+
+
+def account_marker():
+    cfg = load_checked('supervision', {'account_switch_marker': '[cambio de cuenta]'})
+    return cfg['account_switch_marker']
+
+
+def is_human(payload, account):
+    prompt = payload.get('prompt')
+    if not isinstance(prompt, str):
+        raise ValueError('UserPromptSubmit prompt is not a string')
+    if not prompt.strip():
+        return False
+    origin = payload.get('origin')
+    kind = origin.get('kind') if isinstance(origin, dict) else origin
+    if isinstance(kind, str) and kind and kind not in ('human', 'humanTurn'):
+        return False
+    return not prompt.lstrip().startswith((*NOT_HUMAN_PREFIXES, account))
+
+
+def session_name(session):
+    safe = re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', session or '')
+    return safe.group(0) if safe else hashlib.sha256((session or 'unknown').encode()).hexdigest()[:32]
+
+
+@contextmanager
+def session_record(session, episode):
+    """One locked per-session record; a new episode starts with no notice, calls or watcher markers."""
+    directory = os.path.join(paths.state_dir(), 'sessions')
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    path = os.path.join(directory, session_name(session) + '.json')
+    with open(path + '.lock', 'a+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            try:
+                with open(path) as fh:
+                    record = json.load(fh)
+                if not isinstance(record, dict):
+                    raise ValueError('session record is not an object')
+            except FileNotFoundError:
+                record = None
+            if not record or record.get('episode') != episode:
+                record = {'episode': episode, 'noticed': False, 'calls': 0, 'markers': []}
+            yield record
+            fd, temporary = tempfile.mkstemp(dir=directory, prefix='.session-', suffix='.tmp')
+            try:
+                os.chmod(temporary, 0o600)
+                with os.fdopen(fd, 'w') as fh:
+                    json.dump(record, fh, sort_keys=True)
+                    fh.write('\n')
+                os.replace(temporary, path)
+            except BaseException:
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+                raise
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def journal(payload, episode, now):
+    prompt = ' '.join(payload['prompt'].split())[:240]
+    row = {'session_id': payload.get('session_id') or 'unknown',
+           'time': datetime.fromtimestamp(now, timezone.utc).isoformat(timespec='seconds'), 'prompt': prompt}
+    os.makedirs(paths.state_dir(), exist_ok=True)
+    with open(os.path.join(paths.state_dir(), f'held-{episode}.jsonl'), 'a') as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + '\n')
+
+
+def prompt_decision(payload, cfg, current, now):
+    if os.environ.get('CLAUDE_FALLBACK_RUN') == '1':
+        return
+    prompt = payload.get('prompt')
+    if not isinstance(prompt, str):
+        raise ValueError('UserPromptSubmit prompt is not a string')
+    session = payload.get('session_id') or 'unknown'
+    episode = current.get('episode', 0)
+    stripped = prompt.lstrip()
+    account = account_marker()
+    if account and stripped.startswith(account):
+        return
+    watcher = WATCH_MARKER.search(prompt)
+    if watcher:
+        marker = watcher.group(1)
+        with session_record(session, episode) as record:
+            markers = record.setdefault('markers', [])
+            if marker not in markers:
+                markers.append(marker)
+                return
+    if any(stripped.startswith(prefix) for prefix in cfg['held_prompt_prefixes']) or not is_human(payload, account):
+        journal(payload, episode, now)
+        block(f'Fallback mode is active (episode {episode}): this automated prompt is held; queue work with '
+              '`fallback-mode run add` and let the session end its turn.')
+        return
+    with session_record(session, episode) as record:
+        record.update(noticed=True, calls=0)
+    emit({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': TYPED_CONTEXT}})
+
+
+def usable_fallback(current, now, session=None):
+    if current.get('unusable') is not None:
+        log_text('fallback-gate: state is ' + str(current.get('unusable')) + '; failing open')
+        return False
+    return S.in_fallback(current, now, session)
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+        if not isinstance(payload, dict):
+            raise ValueError('hook payload is not an object')
+        event = payload.get('hook_event_name')
+        if event not in ('UserPromptSubmit', 'PreToolUse'):
+            return
+        if event == 'PreToolUse' and os.environ.get('CLAUDE_FALLBACK_RUN') == '1':
+            return  # the fallback-process safety branch arrives with task 5.3
+        cfg = C.load()
+        now = paths.now()
+        current = S.read(now, cfg['state_max_age_s'])
+        session = payload.get('session_id') or 'unknown'
+        if not usable_fallback(current, now, session):
+            return
+        if event == 'UserPromptSubmit':
+            prompt_decision(payload, cfg, current, now)
+    except Exception:
+        log_exception()
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
