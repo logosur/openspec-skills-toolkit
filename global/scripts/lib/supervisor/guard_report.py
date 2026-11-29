@@ -34,7 +34,7 @@ def record_report(owner, payload, session, now=None, text=None):
     (`stop_hook_active`), on a turn another block fired or without a watcher still resets the report clock. Does nothing
     while the self-test switch is set or the project is paused. Never raises."""
     try:
-        if os.environ.get('SUPERVISOR_SELFTEST_NO_REPORT') or providers.pause_of(owner.get('checkout')):
+        if os.environ.get('SUPERVISOR_SELFTEST_NO_REPORT') or providers.pause_of(owner.get('checkout')) or providers.fallback_of():
             return False  # the variable is set only by the self-test, around the checks of the other Stop blocks
         if not looks_report(language.final_text(payload, session) if text is None else text):
             return False
@@ -58,7 +58,7 @@ def report_block(owner, local, payload, session, now=None):
     hours on guard) and whose closing message is not one; '' otherwise. A closing message that is a report resets the
     clock. Never raises."""
     try:
-        if os.environ.get('SUPERVISOR_SELFTEST_NO_REPORT') or providers.pause_of(owner.get('checkout')):
+        if os.environ.get('SUPERVISOR_SELFTEST_NO_REPORT') or providers.pause_of(owner.get('checkout')) or providers.fallback_of():
             return ''  # the variable is set only by the self-test, around the checks of the other Stop blocks
         now = time.time() if now is None else now
         stamp = report_stamp(owner)
