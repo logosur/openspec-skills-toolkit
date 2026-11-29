@@ -117,7 +117,7 @@ DEFAULTS = {
     'order_text': '',
     'no_default': 'Leave it as it is',
     'authorize_answers': ['apply'],
-    'authorize_hint': 'Answer "apply" to authorise this change; any other answer leaves it as it is.',
+    'authorize_hint': 'Answer "apply" to authorise this change (anything you write after the word is kept as your note); any other answer leaves it as it is.',
     'ticket_ttl_s': 900,
     # What reaches the developer: a finding worth less than the floor is stored as `minor` and never asked; session
     # findings of the same rule and project fold into one when at least `group_min_sessions` exist (or the session is a
