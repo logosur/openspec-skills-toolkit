@@ -16,6 +16,13 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-11-29: modo reserva con Kimi al quedar un 15 % del plan
+
+1. Lee `modo-reserva.md` entero: es la orden del desarrollador de pasar a Kimi cuando el plan se agota.
+2. Desde ahora, en cada ronda y antes de lanzar un subagente o una sesión, mira `get_usage`. Con 85 % o más en la
+   ventana de 5 horas o en la semanal, aplica esa página hasta que las dos lleven 10 minutos por debajo del 75 %.
+3. Si ya estás por encima, entra ahora: no lances nada más en Claude y lo pendiente va a Kimi o espera a la salida.
+
 ## 2026-11-27 (4): la sesión de preguntas vive en el nivel superior
 
 1. Lee `arranque.md`, «Sesiones hijas en la barra lateral», el punto 1 y el 5 de «La sesión de preguntas» en
