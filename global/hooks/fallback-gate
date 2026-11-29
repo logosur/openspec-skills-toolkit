@@ -9,11 +9,13 @@ used. Secret-path matching is best effort, not a security boundary.
 from __future__ import annotations
 
 import fcntl
+import fnmatch
 import hashlib
 import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import tempfile
 import traceback
@@ -227,6 +229,165 @@ def desktop_decision(payload, cfg, current):
             return
 
 
+def secret_values(tool, tool_input):
+    if tool == 'Bash':
+        value = tool_input.get('command')
+        return [value] if isinstance(value, str) else []
+    values = []
+    for key in ('file_path', 'path', 'glob', 'pattern'):
+        value = tool_input.get(key)
+        if isinstance(value, str):
+            values.append(value)
+    return values
+
+
+def secret_hit(values, cfg):
+    """Best-effort path matching: configured regular expressions plus the inside of deny_tools specifications."""
+    for pattern in cfg['secret_patterns']:
+        if any(re.search(pattern, value) for value in values):
+            return True
+    for specification in cfg['deny_tools']:
+        match = re.match(r'^[A-Za-z]+\((.*)\)$', specification)
+        pattern = match.group(1) if match else specification
+        alternatives = [pattern]
+        if pattern.startswith('**/'):
+            alternatives.append(pattern[3:])
+        for value in values:
+            try:
+                words = shlex.split(value)
+            except ValueError:
+                words = [value]
+            for text in [value, *words]:
+                if any(fnmatch.fnmatchcase(text, candidate) for candidate in alternatives):
+                    return True
+    return False
+
+
+def current_branch(cwd):
+    """The only subprocess this gate may run: read git's current branch for a protected-branch decision."""
+    done = subprocess.run(['git', '-C', cwd or os.getcwd(), 'branch', '--show-current'],
+                          capture_output=True, text=True, timeout=5)
+    if done.returncode:
+        raise RuntimeError('cannot read the current git branch: ' + done.stderr.strip()[:160])
+    return done.stdout.strip()
+
+
+def normal_branch(ref):
+    return ref[len('refs/heads/'):] if ref.startswith('refs/heads/') else ref
+
+
+def push_refs(words, cwd):
+    """Destination branches of one git-push command; HEAD and an omitted refspec mean the current branch."""
+    positionals = []
+    takes_value = {'--repo', '--exec', '--receive-pack', '-o', '--push-option'}
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if word == '--':
+            index += 1
+            continue
+        if word in takes_value:
+            index += 2
+            continue
+        if word.startswith('-'):
+            index += 1
+            continue
+        positionals.append(word)
+        index += 1
+    refs = positionals[1:]   # the first positional is the remote
+    if not refs:
+        return [current_branch(cwd)]
+    destinations = []
+    for ref in refs:
+        destination = ref.split(':', 1)[1] if ':' in ref else ref
+        if destination in ('', 'HEAD'):
+            destination = current_branch(cwd)
+        destinations.append(normal_branch(destination))
+    return destinations
+
+
+def shell_segments(command):
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=';&|')
+    lexer.whitespace_split = True
+    words, segments = [], []
+    for word in lexer:
+        if word and all(char in ';&|' for char in word):
+            if words:
+                segments.append(words)
+                words = []
+        else:
+            words.append(word)
+    if words:
+        segments.append(words)
+    return segments
+
+
+def git_arguments(words):
+    """(operation, remaining words) for a git token in one shell segment, or (None, [])."""
+    try:
+        start = next(i for i, word in enumerate(words) if os.path.basename(word) == 'git') + 1
+    except StopIteration:
+        return None, []
+    takes_value = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path'}
+    while start < len(words) and words[start].startswith('-'):
+        start += 2 if words[start] in takes_value else 1
+    if start >= len(words):
+        return None, []
+    return words[start], words[start + 1:]
+
+
+def fallback_process_decision(payload, cfg):
+    """Safety rules that apply in a marked fallback process in either machine mode."""
+    tool = payload.get('tool_name')
+    tool_input = payload.get('tool_input')
+    if not isinstance(tool, str) or not isinstance(tool_input, dict):
+        raise ValueError('malformed PreToolUse payload')
+    if tool in ('Read', 'Grep', 'Glob', 'Bash') and secret_hit(secret_values(tool, tool_input), cfg):
+        deny('fallback-gate: this call matches a configured secret path; fallback processes may not read secrets '
+             '(best-effort pattern check).')
+        return
+    if tool != 'Bash':
+        return
+    command = tool_input.get('command')
+    if not isinstance(command, str):
+        raise ValueError('Bash command is not a string')
+    if re.search(r'(?:^|[/\s])test-account(?:$|\s)', command):
+        deny('fallback-gate: fallback processes may not call the test-account store.')
+        return
+    for pattern in cfg['deploy_patterns']:
+        if re.search(pattern, command):
+            deny(f'fallback-gate: deploys are forbidden in fallback processes (matched {pattern!r}); '
+                 'leave the deploy to the supervisor after the episode.')
+            return
+    if re.search(r'(?:^|[/\s])ask-queue(?:\s|$)', command) and re.search(r'(?:^|\s)answer(?:\s|$)', command):
+        deny('fallback-gate: fallback processes may not answer ask-queue questions for the developer.')
+        return
+    pause = re.search(r'(?:^|[/\s])project-pause(?:\s|$)', command) and re.search(r'(?:^|\s)(pause|resume)(?:\s|$)',
+                                                                                 command)
+    if pause:
+        deny(f'fallback-gate: fallback processes may not {pause.group(1)} a project.')
+        return
+    if re.search(r'(?:^|[/\s])heavy-job(?:\s|$)', command) and \
+            (re.search(r'(?:^|\s)priority(?:\s|$)', command) or '--priority-order' in command):
+        deny('fallback-gate: fallback processes may not change heavy-job priority.')
+        return
+    for segment in shell_segments(command):
+        operation, words = git_arguments(segment)
+        if operation == 'merge' or operation == 'rebase':
+            branch = current_branch(payload.get('cwd') or os.getcwd())
+            if branch in cfg['protected_branches']:
+                deny(f'fallback-gate: git {operation} is forbidden while protected branch {branch!r} is current; '
+                     'integration waits for the supervisor.')
+                return
+        elif operation == 'push':
+            protected = [branch for branch in push_refs(words, payload.get('cwd') or os.getcwd())
+                         if branch in cfg['protected_branches']]
+            if protected:
+                deny(f'fallback-gate: pushing protected branch {protected[0]!r} is forbidden; push only the run\'s '
+                     'own feature branch.')
+                return
+
+
 def usable_fallback(current, now, session=None):
     if current.get('unusable') is not None:
         log_text('fallback-gate: state is ' + str(current.get('unusable')) + '; failing open')
@@ -243,7 +404,8 @@ def main():
         if event not in ('UserPromptSubmit', 'PreToolUse'):
             return
         if event == 'PreToolUse' and os.environ.get('CLAUDE_FALLBACK_RUN') == '1':
-            return  # the fallback-process safety branch arrives with task 5.3
+            fallback_process_decision(payload, C.load())
+            return
         cfg = C.load()
         now = paths.now()
         current = S.read(now, cfg['state_max_age_s'])
