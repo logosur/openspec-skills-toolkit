@@ -60,8 +60,10 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       with a stub `systemctl`. Check: `-k install` passes.
       Done. A link name other than `claude-desktop-provider` points to the `claude-fallback` launcher; `install`
       refuses (exit 3) when that launcher is not installed yet; `uninstall` also restores the renamed old file.
-- [ ] 3.3 `global/contracts/fallback-mode.yaml`: help, status without state, status `--json`, `install --print`
+- [x] 3.3 `global/contracts/fallback-mode.yaml`: help, status without state, status `--json`, `install --print`
       writes nothing, corrupt config. Check: `python3 -m unittest scripts.toolkit.tests.test_installer` passes.
+      Done. The full-example install test runs these probes (the manifest stub from 1.1 installs the script); two
+      extra probes: a forced fallback over 30 minutes exits 2, and the shipped `tick` says disabled.
 
 ## 4. Launchers
 
