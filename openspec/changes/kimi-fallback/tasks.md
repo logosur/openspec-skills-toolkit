@@ -52,10 +52,14 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 
 ## 3. CLI
 
-- [ ] 3.1 `global/scripts/fallback-mode`: `tick [--fresh]`, `status [--json]`, `doctor`, `force on|off`, `--help`,
+- [x] 3.1 `global/scripts/fallback-mode`: `tick [--fresh]`, `status [--json]`, `doctor`, `force on|off`, `--help`,
       disabled behaviour. Check: `-k cli` passes; `python3 global/scripts/fallback-mode --help` lists every subcommand.
-- [ ] 3.2 `install [--print]` and `uninstall` (units, links, backups, refusal of `claude`), all under a temporary HOME
+      Done. Stub: `runs_queued()` returns false until 6.1, so `tick` probes the provider only in fallback or forced
+      mode. `force on` is refused (exit 3) while the module is disabled; `run …` subcommands arrive with section 6.
+- [x] 3.2 `install [--print]` and `uninstall` (units, links, backups, refusal of `claude`), all under a temporary HOME
       with a stub `systemctl`. Check: `-k install` passes.
+      Done. A link name other than `claude-desktop-provider` points to the `claude-fallback` launcher; `install`
+      refuses (exit 3) when that launcher is not installed yet; `uninstall` also restores the renamed old file.
 - [ ] 3.3 `global/contracts/fallback-mode.yaml`: help, status without state, status `--json`, `install --print`
       writes nothing, corrupt config. Check: `python3 -m unittest scripts.toolkit.tests.test_installer` passes.
 
