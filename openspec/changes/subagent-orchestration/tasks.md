@@ -85,23 +85,27 @@ growth must be at most 3 lines.
 - [x] 5.2 `python3 -m unittest scripts.toolkit.tests.pieces.test_usage_watch` and the installer tests module.
 - [x] 5.3 `python3 scripts/privacy-check.py --range origin/main..HEAD` and `bash examples/override-full/try.sh`.
 - [x] 5.4 `openspec validate subagent-orchestration --strict`.
-- [ ] 5.5 CI green on the branch.
+- [x] 5.5 CI green on the branch. Done: both `validate` checks green on pull request 59 before its merge.
 
 ## 6. Machine-side follow-up (outside this repository, after the merge and the install)
 
-- [ ] 6.1 Install, then `./install.sh drift`. Every edited text that the machine's override replaces shows as
+- [x] 6.1 Install, then `./install.sh drift`. Every edited text that the machine's override replaces shows as
   `override-base-changed`: give each override copy the same pointer or bullets (one line each, in that machine's words).
   The override's own model-per-role rule, if it replaces `modelo-por-rol.md`, gets the micro-task sentence of 4.2.
   Check: `drift` lists none of the edited texts; the new rule is installed under `~/.claude/rules/`.
-- [ ] 6.2 If the machine's `agent-model-gate` piece sets an advisor cap, check that `usage-watch agents` prints it as
+  Done 2026-11-29: one pointer line added to the override's global instructions; `drift` shows only the two
+  untracked files it showed before; the rule is installed.
+- [x] 6.2 If the machine's `agent-model-gate` piece sets an advisor cap, check that `usage-watch agents` prints it as
   `advisor.cap`. Check: one run of `usage-watch agents --json`.
+  Done 2026-11-29: `advisor.cap` is 8.
 
 ## 7. Field verification (success criteria SC1–SC4 of `proposal.md`)
 
-- [ ] 7.1 **Before 2026-12-06**, after 1.2 has run on the installed store: `usage-watch --now 2026-11-29T17:05:24Z agents
+- [x] 7.1 **Before 2026-12-06**, after 1.2 has run on the installed store: `usage-watch --now 2026-11-29T17:05:24Z agents
   --days 7 --json` (window A) and `usage-watch --now 2026-11-29T17:05:24Z agents --since 2026-11-28T00:00:00 --json`
   (A-post). Save both in `evidence/measurement.md` (aggregated fields only) and in the machine's notes. Check: the file
   exists with both objects, and `relaunch_unknown` is under 5 % of `nonpanel`.
+  Done 2026-11-29: `relaunch_unknown` is 0 in both windows.
 - [ ] 7.2 Window B: the seven full local days after the install, or 14 if `active_session_days` < 20. Run the same
   command for B and add it to `evidence/measurement.md` with a pass/fail line per criterion, SC4 against A and A-post.
   Add the `--project` figures of the three projects with most launches in B (names only in the private notes; the repo
