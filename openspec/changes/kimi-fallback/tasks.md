@@ -28,7 +28,7 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 - [ ] 1.1 `global/config/fallback-mode.json` with every key of design D2–D11 (`enabled` false, `model` empty,
       `threshold_pct` 85, `exit_margin_pct` 10, `min_dwell_s` 600, `tick_interval_s` 120, `state_max_age_s` 600,
       `windows`, `provider`, `env_keep`, `deny_tools`, `secret_patterns`, `protected_branches`, `deploy_patterns`,
-      `held_prompt_prefixes`, `handoff_max_calls` 25, `runs`, `excluded_projects`, `bin_dir`, `bin_links`, `desktop`),
+      `held_prompt_prefixes`, `handoff_max_calls` 25, `deploy_lock_paths`, `runs`, `excluded_projects`, `bin_dir`, `bin_links`, `desktop`),
       loaded with `toolkit_config.load_checked`. Check: `-k config` (defaults, a wrong type keeps the default, corrupt
       file gives defaults) passes; `python3 scripts/privacy-check.py` on the file passes.
 - [ ] 1.2 Pure `decide(reading, refusal, state, cfg, now)` in `global/scripts/lib/fallback_mode/decide.py` with every
@@ -71,9 +71,15 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       and its allowed tools, session-scoped force. Check: `-k gate_desktop` passes.
 - [ ] 5.3 `PreToolUse` branch for Kimi processes: secrets, test-account store, protected branches, deploy patterns,
       ask-queue answers, pauses and priorities; fail-open on errors. Check: `-k gate_kimi` and `-k gate_failopen` pass.
-- [ ] 5.4 `global/settings/hooks.fallback.json` (`UserPromptSubmit`; `PreToolUse` with matcher `.*`, since the notice
-      and the budget apply to every tool). Measure the gate's time per call on 1,000 synthetic calls. Check: the
-      installer tests pass and the median is under 30 ms (reported in `evidence/probes.md`).
+- [ ] 5.4 Exemptions of «An operation half done is never cut»: merge, rebase or cherry-pick in progress in the session's
+      working tree; a `deploy_lock_paths` lock held (per a `/proc/locks` file the test can override) by a descendant of
+      the session's CLI process. Check: `-k gate_exempt` passes.
+- [ ] 5.5 `global/settings/hooks.fallback.json` (`UserPromptSubmit`; `PreToolUse` with matcher `.*`), each command a
+      shell fast path (design D12): `{ [ -e "$HOME/.claude/state/fallback-mode/active" ] || [ "${CLAUDE_FALLBACK_RUN:-}"
+      = 1 ]; } && exec python3 "$HOME/.claude/hooks/fallback-gate"; exit 0`, with stdin passed through. Measure the real
+      subprocess (`sh -c '<command>' < payload`), 200 calls each: without the flag, and with it. Check: the installer
+      tests pass; the median without the flag is under 10 ms and with it under 200 ms (both reported in
+      `evidence/probes.md`).
 
 ## 6. Runs
 
@@ -91,8 +97,15 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 - [ ] 7.2 `session-nudge` (`HELD fallback`) and `cloud-tests` (`LOCAL fallback mode`). Check: `-k fallback` in
       `test_session_nudge` and `test_cloud_tests` passes, whole files still pass.
 - [ ] 7.3 `supervisor-lock` watcher: `providers.fallback_of()`, `FALLBACK`, hold, `FALLBACK_END` with runs and held
-      sessions; add both to `GUARD_EVENTS`. Check: `test_supervisor_lock -k fallback` passes and the whole file passes.
-- [ ] 7.4 `account-switch on-switch` calls `fallback-mode tick --fresh` (stub). Check: `test_account_switch -k
+      sessions; add both to `GUARD_EVENTS`. Check: `test_supervisor_lock -k fallback_watch` passes and the whole file
+      passes.
+- [ ] 7.4 Every other `pause_of` call site of design D5's second table (`hook.py` Stop and SessionStart,
+      `guard_report.py`, `watchdog.py`, `revival.py`, `closing.py`, `backlog.py`) also honours `fallback_of()`, with the
+      scenarios of «Turns can end in fallback mode». Check: `test_supervisor_lock -k fallback_pause_sites` passes and
+      `grep -n pause_of global/scripts/lib/supervisor/*.py` shows a `fallback_of` next to each site except `watch.py`.
+- [ ] 7.5 `handoff-guard` lets every Stop pass in fallback mode. Check: `test_handoff_guard -k fallback` passes and the
+      whole file passes.
+- [ ] 7.6 `account-switch on-switch` calls `fallback-mode tick --fresh` (stub). Check: `test_account_switch -k
       fallback` passes and the whole file passes.
 
 ## 8. Module and texts
@@ -116,7 +129,7 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 ## 9. Machine side (the supervisor, after merge; outside the repository)
 
 - [ ] 9.1 Override config `fallback-mode.json`: `enabled` true, the developer's chosen model, `bin_links` with the
-      current launcher names (`claude-ollama` kept as an alias), `held_prompt_prefixes` from 0.3, `deploy_patterns` from
+      current launcher names (`claude-ollama` kept as an alias), `held_prompt_prefixes` from 0.3, `deploy_patterns` and `deploy_lock_paths` from
       the machine's deploy gate, `excluded_projects` from the projects whose rules keep data local or mark production as
       real. Check: `fallback-mode status` reads them.
 - [ ] 9.2 `./install.sh install` with the module added to the override, then `fallback-mode install`: the old

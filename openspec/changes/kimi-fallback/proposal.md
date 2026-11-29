@@ -68,7 +68,8 @@ A new opt-in module, `provider-fallback`:
 ### Modified Capabilities
 
 None in `openspec/specs/`. The touched pieces (`routines`, `session-nudge`, `cloud-tests`, `supervisor-lock`'s
-watcher, `account-switch`) gain small optional branches described in `fallback-routing`.
+watcher, its Stop hook and the other places where a pause changes behaviour, `handoff-guard`, `account-switch`) gain
+small optional branches described in `fallback-routing`.
 
 ## What stays on Anthropic (honest scope)
 
@@ -89,7 +90,8 @@ watcher, `account-switch`) gain small optional branches described in `fallback-r
   `global/settings/hooks.fallback.json`, `global/config/fallback-mode.json`, `global/contracts/fallback-mode.yaml`,
   `global/rules/proveedor-de-reserva.md`, `global/skills/supervisa-sesiones/reference/modo-reserva.md`, piece tests.
 - Touched: `global/scripts/routines`, `global/scripts/session-nudge`, `global/scripts/cloud-tests`,
-  `global/scripts/lib/supervisor/watch.py` and `providers.py`, `global/scripts/account-switch`, the supervision skill
+  `global/scripts/lib/supervisor/` (watcher, providers, Stop hook, report clock, watchdog, revive, closer, backlog),
+  `global/scripts/handoff-guard`, `global/scripts/account-switch`, the supervision skill
   (one pointer), `README.md`, `examples/override-full/`.
 - No catalog change under `.claude/` or `.cursor/`: Cursor/Claude parity is unaffected; the validator still runs.
 - External: the Ollama service and the developer's prepaid credit, both already in place. Content sent to Kimi leaves
