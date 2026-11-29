@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 
 from . import config as C
@@ -269,6 +270,37 @@ def cmd_run(args, cfg, now):
             data = runs.cancel(args.id, now)
             print(f'{data["id"]} cancelled')
             return OK
+        if args.run_command == 'logs':
+            sys.stdout.write(runs.logs(args.id))
+            return OK
+        if args.run_command == 'result':
+            result = runs.result(args.id)
+            if args.json:
+                print(json.dumps(result, indent=2, sort_keys=True))
+            else:
+                print(f'{args.id} {result.get("outcome")}' +
+                      (f': {result["reason"]}' if result.get('reason') else ''))
+            return OK
+        if args.run_command == 'stop':
+            data = runs.stop(args.id, now)
+            print(f'{data["id"]} {data["status"]}')
+            return OK
+        if args.run_command == 'wait':
+            deadline = time.monotonic() + args.timeout if args.timeout is not None else None
+            try:
+                poll = max(0.01, float(os.environ.get('FALLBACK_MODE_RUN_POLL_S', '0.2')))
+            except ValueError:
+                poll = 0.2
+            while True:
+                data = runs.load(args.id)
+                outcome = data.get('status')
+                if outcome in runs.FINISHED:
+                    print(f'{args.id} {outcome}' + (f': {data["reason"]}' if data.get('reason') else ''))
+                    return OK if outcome == 'done' else FAILED
+                if deadline is not None and time.monotonic() >= deadline:
+                    print(f'{args.id} still {outcome}')
+                    return 124
+                time.sleep(poll)
         print(f'fallback-mode: run {args.run_command} is not implemented yet', file=sys.stderr)
         return USAGE
     except runs.RunError as exc:
@@ -324,6 +356,16 @@ def build_parser():
     l.add_argument('--json', action='store_true')
     c = rs.add_parser('cancel', help='cancel a pending run')
     c.add_argument('id')
+    w = rs.add_parser('wait', help='wait for a run; 0 done, 1 unsuccessful, 124 timeout')
+    w.add_argument('id')
+    w.add_argument('--timeout', type=float, help='maximum seconds to wait')
+    for name, help_text in (('logs', 'print a run\'s combined model and check output'),
+                            ('result', 'print a run\'s current or finished result'),
+                            ('stop', 'stop only this run\'s unique systemd user unit')):
+        command = rs.add_parser(name, help=help_text)
+        command.add_argument('id')
+        if name == 'result':
+            command.add_argument('--json', action='store_true')
     r.set_defaults(func=cmd_run)
     return p
 

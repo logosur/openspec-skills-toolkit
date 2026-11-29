@@ -100,8 +100,9 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 - [x] 6.2 Runner: ordering, limits, transient unit through a stub `systemd-run`, preamble, timeout, check through a
       stub `heavy-job`, `result.json`, credit refusal. Check: `-k run_exec` passes.
       Done. Added detached unit dispatch and the private runner; 12 focused tests pass, including the credit latch.
-- [ ] 6.3 `run wait|logs|result|stop` and the end-of-episode behaviour. Check: `-k run_wait` and `-k run_episode`
+- [x] 6.3 `run wait|logs|result|stop` and the end-of-episode behaviour. Check: `-k run_wait` and `-k run_episode`
       pass.
+      Done. Added wait codes, read-only logs/results and unique-unit stop; both focused checks and all 142 file tests pass.
 
 ## 7. Integrations (each guarded by the presence of `scripts/fallback-mode`; behaviour unchanged without it)
 

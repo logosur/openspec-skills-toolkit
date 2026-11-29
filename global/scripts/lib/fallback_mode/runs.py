@@ -260,3 +260,44 @@ def dispatch(cfg: dict, now: float, script: str) -> list[str]:
             busy_projects.add(row.get('project'))
             busy_trees.add(row.get('cwd'))
     return started
+
+
+def result(run_id: str) -> dict:
+    """The recorded result, or the current unfinished status; reading it never creates or rewrites a file."""
+    stored = read_json(os.path.join(run_dir(run_id), 'result.json'))
+    if stored is not None:
+        return stored
+    data = load(run_id)
+    return {'id': run_id, 'outcome': data.get('status'), 'reason': data.get('reason')}
+
+
+def logs(run_id: str) -> str:
+    try:
+        with open(os.path.join(run_dir(run_id), 'output.log'), errors='replace') as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return ''
+    except OSError as exc:
+        raise RunError(f'fallback-mode: cannot read logs of {run_id}: {exc}', 1)
+
+
+def stop(run_id: str, now: float) -> dict:
+    """Stop only this run's uniquely named transient unit, never a process pattern or another session."""
+    with locked():
+        data = load(run_id)
+        if data.get('status') != 'running':
+            raise RunError(f'fallback-mode: only a running run can be stopped ({run_id} is {data.get("status")})')
+        try:
+            out = subprocess.run(['systemctl', '--user', 'stop', data['unit']], capture_output=True, text=True,
+                                 timeout=30)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RunError(f'fallback-mode: cannot stop {data["unit"]}: {exc}', 1)
+        if out.returncode:
+            raise RunError(f'fallback-mode: cannot stop {data["unit"]}: {out.stderr.strip()[:240]}', 1)
+        latest = load(run_id)
+        if latest.get('status') == 'running':
+            latest.update(status='stopped', outcome='stopped', reason='stopped', ended_at=now, runner_pid=None)
+            write_json(metadata_path(run_id), latest)
+            write_json(os.path.join(run_dir(run_id), 'result.json'),
+                       {'id': run_id, 'outcome': 'stopped', 'reason': 'stopped', 'ended_at': now})
+        return latest

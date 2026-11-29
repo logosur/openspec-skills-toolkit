@@ -1235,6 +1235,16 @@ exit 0
         os.chmod(path, 0o700)
         return path
 
+    def add_inline(self, check='exit 0', body=None, now=True, cwd=None):
+        stdin = os.path.join(self.tmp, f'launcher-{self.briefs + 1}.stdin')
+        body = body or f'cat > "{stdin}"\nprintf "model output\\nRESULT: done\\n"'
+        self.launcher(body)
+        out = self.run_cli('run', 'add', '--cwd', cwd or self.tree, '--brief-file', self.brief(), '--check', check,
+                           *(['--now'] if now else []),
+                           env={'SYSTEMD_STUB_EXECUTE': '1', 'LAUNCHER_STDIN': stdin})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        return out.stdout.strip().splitlines()[0], stdin
+
     def execute_inline(self):
         self.enable()
         self.account(usage=usage_answer(five=90))
@@ -1300,10 +1310,10 @@ class RunAddTests(RunBase):
         out = self.run_cli('run', 'cancel', run_id)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(self.row(run_id)['status'], 'cancelled')
-        self.finish(run_id, 'running')
-        self.assertEqual(self.run_cli('run', 'cancel', run_id).returncode, 2)
         other = self.add()
         self.assertNotEqual(other, run_id)
+        self.finish(other, 'running')
+        self.assertEqual(self.run_cli('run', 'cancel', other).returncode, 2)
 
     def test_run_list_filters_by_project_and_reports_only_public_metadata(self):
         first = self.add()
@@ -1331,16 +1341,6 @@ class RunAddTests(RunBase):
 
 
 class RunExecTests(RunBase):
-    def add_inline(self, check='exit 0', body=None, now=True, cwd=None):
-        stdin = os.path.join(self.tmp, f'launcher-{self.briefs + 1}.stdin')
-        body = body or f'cat > "{stdin}"\nprintf "model output\\nRESULT: done\\n"'
-        self.launcher(body)
-        out = self.run_cli('run', 'add', '--cwd', cwd or self.tree, '--brief-file', self.brief(), '--check', check,
-                           *( ['--now'] if now else [] ),
-                           env={'SYSTEMD_STUB_EXECUTE': '1', 'LAUNCHER_STDIN': stdin})
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        return out.stdout.strip().splitlines()[0], stdin
-
     def test_run_exec_orders_projects_and_enforces_parallel_and_per_project_limits(self):
         self.enable()
         self.set_config({'enabled': True, 'provider': dict(C.load()['provider'], model='m:cloud',
