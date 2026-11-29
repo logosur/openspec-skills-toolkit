@@ -373,6 +373,7 @@ Default is **inline**: all phases in one turn.
 | Skip a phase whose exit gate already holds | on resume, and on a satisfied precondition |
 | No `.md` outside `openspec/changes/<slug>/` | no analysis reports, no scratch docs |
 | Subagent reports | ≤ 15 lines, the 6 fixed keys of §1, nothing else |
+| Subagents inside a phase | follow `~/.claude/rules/orquestacion-de-subagentes.md`; the fresh-context phases stay as they are |
 | Final chat | only the mandatory sections of §9 |
 
 ---
