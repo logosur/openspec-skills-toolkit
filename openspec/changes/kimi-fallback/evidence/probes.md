@@ -99,3 +99,15 @@ service's own log for the last three days (counts and status codes only).
   text), to be confirmed the first time the credit really runs out; the key's text part stays empty. Task 1.1 should
   give the key the form «HTTP status list plus optional body regex», with `[402]` as the default, if the config shape
   allows it; otherwise the pattern is the string `402`. This is a naming detail of the config, not a design change.
+
+## 5.5 D12 — real shell fast-path cost
+
+Command: `python3 -m unittest scripts.toolkit.tests.pieces.test_fallback_mode -k gate_hook_fast_path`, which extracts
+the exact command shipped in `global/settings/hooks.fallback.json` and runs it as `sh -c '<command>' < payload`, 200
+times without the `active` flag and 200 times with it. The active case has a fresh synthetic fallback state and a typed
+prompt. HOME, the installed hook, libraries, config and state are all temporary; no live session or state is touched.
+
+- HECHO on 2026-11-29: median without the flag **1.19 ms** (required: under 10 ms).
+- HECHO on 2026-11-29: median with the flag **64.02 ms** (required: under 200 ms).
+- HECHO: every subprocess exited 0, inactive calls printed nothing, active calls delivered the typed-prompt context,
+  and `python3 -m unittest scripts.toolkit.tests.test_installer` passed all 29 tests with the fragment installed.

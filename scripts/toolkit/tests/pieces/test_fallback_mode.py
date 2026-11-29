@@ -12,10 +12,12 @@ import json
 import os
 import shutil
 import stat
+import statistics
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -1668,6 +1670,58 @@ class GateExemptTests(GateBase):
             fh.write('')
         out = self.hook(event='PreToolUse', tool='Bash', tool_input={'command': 'printf done'}, env=env)
         self.assertIn('end the turn', out['hookSpecificOutput']['permissionDecisionReason'])
+
+
+class GateHookSettingsTests(Base):
+    def test_gate_hook_fast_path_200_real_subprocess_timings(self):
+        fragment = json.loads((REPO_ROOT / 'global/settings/hooks.fallback.json').read_text())
+        self.assertEqual(fragment['PreToolUse'][0]['matcher'], '.*')
+        self.assertIn('UserPromptSubmit', fragment)
+        command = fragment['PreToolUse'][0]['hooks'][0]['command']
+        expected = ('{ [ -e "$HOME/.claude/state/fallback-mode/active" ] || [ "${CLAUDE_FALLBACK_RUN:-}" = 1 ]; } '
+                    '&& exec python3 "$HOME/.claude/hooks/fallback-gate"; exit 0')
+        self.assertEqual(command, expected)
+        self.assertEqual(fragment['UserPromptSubmit'][0]['hooks'][0]['command'], expected)
+
+        hooks = os.path.join(self.home, '.claude', 'hooks')
+        lib = os.path.join(self.home, '.claude', 'scripts', 'lib')
+        os.makedirs(hooks)
+        os.makedirs(lib)
+        shutil.copy2(REPO_ROOT / 'global/hooks/fallback-gate', os.path.join(hooks, 'fallback-gate'))
+        shutil.copytree(REPO_ROOT / 'global/scripts/lib/fallback_mode', os.path.join(lib, 'fallback_mode'))
+        shutil.copy2(REPO_ROOT / 'global/scripts/lib/toolkit_config.py', os.path.join(lib, 'toolkit_config.py'))
+        state = os.path.join(self.home, '.claude', 'state', 'fallback-mode')
+        env = self.env(FALLBACK_MODE_HOME=state, PATH=self.bin + os.pathsep + os.defpath,
+                       FALLBACK_MODE_NOW=str(NOW))
+        payload = json.dumps({'hook_event_name': 'UserPromptSubmit', 'session_id': 'timing', 'cwd': self.tmp,
+                              'prompt': 'small synthetic request', 'origin': {'kind': 'human'}})
+
+        def calls(count):
+            timings = []
+            for _ in range(count):
+                started = time.perf_counter()
+                out = subprocess.run(['sh', '-c', command], input=payload, capture_output=True, text=True,
+                                     env=env, timeout=10)
+                timings.append((time.perf_counter() - started) * 1000)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stderr, '')
+                if os.path.exists(os.path.join(state, 'active')):
+                    self.assertIn('additionalContext', out.stdout)
+                else:
+                    self.assertEqual(out.stdout, '')
+            return timings
+
+        without = calls(200)
+        os.makedirs(state)
+        with open(os.path.join(state, 'state.json'), 'w') as fh:
+            json.dump({'mode': 'fallback', 'episode': 1, 'written_at': NOW}, fh)
+        open(os.path.join(state, 'active'), 'w').close()
+        with_flag = calls(200)
+        medians = statistics.median(without), statistics.median(with_flag)
+        print(f'fallback-gate 200-call medians: without active flag {medians[0]:.2f} ms; '
+              f'with active flag {medians[1]:.2f} ms')
+        self.assertLess(medians[0], 10)
+        self.assertLess(medians[1], 200)
 
 
 class RunBase(CliBase):
