@@ -71,9 +71,12 @@ class Base(unittest.TestCase):
         return path
 
     def env(self, **extra):
-        env = {k: v for k, v in os.environ.items() if not k.startswith(('FALLBACK_', 'CLAUDE_FALLBACK'))}
+        """The environment of a script run: the temporary HOME, config and state, and a PATH holding only the stubs,
+        so a missing stub can never reach the real systemctl, routines or notify-send."""
+        env = {k: v for k, v in os.environ.items()
+               if k not in ('FALLBACK_MODE_NOW', 'FALLBACK_MODE_ROUTINES') and not k.startswith('CLAUDE_FALLBACK')}
         env.update(HOME=self.home, CLAUDE_TOOLKIT_CONFIG_DIR=self.config_dir, FALLBACK_MODE_HOME=self.state_dir,
-                   PATH=self.bin + os.pathsep + env.get('PATH', ''))
+                   PATH=self.bin)
         env.update(extra)
         return env
 
@@ -647,6 +650,484 @@ class ProviderTests(Base):
         self.assertEqual(P.change(True, False, 4, 3), 'down', 'a new episode tells again')
         self.assertEqual(P.change(False, True, 4, 4), 'up')
         self.assertIsNone(P.change(True, True, 4, 4))
+
+
+class CliBase(AccountBase):
+    """AccountBase plus running the script as a subprocess, an enabled config and a stub provider."""
+
+    def setUp(self):
+        super().setUp()
+        self.routines_log = os.path.join(self.tmp, 'routines.log')
+        self.stub('routines', f'printf "%s|%s\\n" "$1" "$2" >> "{self.routines_log}"')
+        self.stub('systemctl', f'echo "$*" >> "{self.tmp}/systemctl.log"; '
+                               '[ "$2" = is-active ] && echo active; exit 0')
+        self.server = None
+
+    def run_cli(self, *args, now=NOW, env=None):
+        e = self.env(FALLBACK_MODE_NOW=str(now))
+        e.update(env or {})
+        self.assertNotEqual(os.path.realpath(e['HOME']), REAL_HOME)
+        return subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True, env=e, timeout=60)
+
+    def provider(self, up=True):
+        self.up_file = os.path.join(self.tmp, 'up')
+        if up:
+            open(self.up_file, 'w').close()
+        self.server = HealthServer(self.up_file)
+        self.addCleanup(self.server.close)
+        return self.server.url
+
+    def enable(self, health_url=None, **extra):
+        provider = dict(C.load()['provider'], model='m:cloud', health_url=health_url or self.provider(),
+                        service='stub.service', start_wait_s=1)
+        self.set_config(dict({'enabled': True, 'provider': provider}, **extra))
+
+    def notices(self):
+        try:
+            return slurp(self.routines_log).splitlines()
+        except OSError:
+            return []
+
+    def state(self):
+        return json.loads(slurp(S.state_file()))
+
+
+class CliTests(CliBase):
+    def test_cli_help_lists_every_subcommand(self):
+        for argv in (['--help'], ['force', '--help']):
+            out = subprocess.run([sys.executable, SCRIPT, *argv], capture_output=True, text=True, env=self.env())
+            self.assertEqual(out.returncode, 0, out.stderr)
+        out = self.run_cli('--help').stdout
+        for word in ('tick', 'status', 'doctor', 'force', 'install', 'uninstall'):
+            self.assertIn(word, out)
+
+    def test_cli_unknown_command_is_a_usage_error(self):
+        self.assertEqual(self.run_cli('nonsense').returncode, 2)
+        self.assertEqual(self.run_cli().returncode, 2)
+
+    def test_cli_disabled_tick_writes_anthropic_with_reason_disabled_and_nothing_else(self):
+        self.account(usage=usage_answer(five=99))
+        out = self.run_cli('tick')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        state = self.state()
+        self.assertEqual((state['mode'], state['reason']), ('anthropic', {'kind': 'disabled'}))
+        self.assertEqual(sorted(os.listdir(self.state_dir)), ['state.json'])   # no flag, no log, no cache
+        self.assertEqual(self.notices(), [])
+        self.assertEqual(self.calls(), [])   # the usage helpers were not even called
+        self.assertIn('disabled', out.stdout)
+
+    def test_cli_tick_enters_fallback_writes_state_flag_log_and_notice(self):
+        self.enable()
+        self.account(usage=usage_answer(five=86, seven=40))
+        out = self.run_cli('tick')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        state = self.state()
+        self.assertEqual((state['mode'], state['episode'], state['trusted'], state['provider_ok']),
+                         ('fallback', 1, True, True))
+        self.assertEqual((state['reason']['window'], state['reason']['utilization']), ('five_hour', 86))
+        self.assertEqual(state['written_at'], NOW)
+        self.assertTrue(os.path.exists(S.flag_file()))
+        self.assertIn('enter episode=1', slurp(S.flips_log()))
+        self.assertEqual(len(self.notices()), 1)
+        self.assertTrue(self.notices()[0].startswith('notify|Automatic work moved'))
+        self.assertIn('fallback since', out.stdout)
+        self.assertNotIn('synthetic-token', json.dumps(state))
+
+    def test_cli_tick_below_the_threshold_stays_quiet(self):
+        self.enable()
+        self.account(usage=usage_answer(five=84, seven=84))
+        self.assertEqual(self.run_cli('tick').returncode, 0)
+        self.assertEqual(self.state()['mode'], 'anthropic')
+        self.assertFalse(os.path.exists(S.flag_file()))
+        self.assertEqual(self.notices(), [])
+
+    def test_cli_tick_leaves_fallback_when_the_window_resets(self):
+        self.enable()
+        self.account(usage=usage_answer(five=86))
+        self.run_cli('tick', now=NOW)
+        self.account(usage=usage_answer(five=2, seven=60, now=NOW + 3 * H))
+        out = self.run_cli('tick', now=NOW + 3 * H)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        state = self.state()
+        self.assertEqual((state['mode'], state['episode']), ('anthropic', 1))
+        self.assertFalse(os.path.exists(S.flag_file()))
+        self.assertEqual(len(self.notices()), 2)
+        self.assertIn('exit episode=1', slurp(S.flips_log()))
+
+    def test_cli_tick_keeps_fallback_on_noise_just_under_the_threshold(self):
+        self.enable()
+        self.account(usage=usage_answer(five=86))
+        self.run_cli('tick', now=NOW)
+        self.account(usage=usage_answer(five=80, now=NOW + 3 * H))
+        self.run_cli('tick', now=NOW + 3 * H)
+        self.assertEqual(self.state()['mode'], 'fallback')
+        self.assertEqual(len(self.notices()), 1)   # no second notice
+
+    def test_cli_tick_without_the_accounts_module_stays_anthropic_and_says_why(self):
+        self.enable()
+        os.unlink(self.acct_path)
+        out = self.run_cli('tick')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.state()['mode'], 'anthropic')
+        self.assertIn('accounts module is missing', out.stdout)
+        self.assertIn('accounts module is missing', self.run_cli('status').stdout)
+
+    def test_cli_tick_organisation_mismatch_says_not_measurable(self):
+        self.enable()
+        self.account(app_org='org-a', cli_org='org-b', usage=usage_answer(five=99))
+        out = self.run_cli('tick')
+        self.assertEqual(self.state()['mode'], 'anthropic')
+        self.assertIn('not measurable below 100 %', out.stdout)
+
+    def test_cli_tick_refusal_enters_even_when_organisations_differ(self):
+        self.enable()
+        self.account(app_org='org-a', cli_org='org-b', refusal={'until': NOW + H, 'what': 'five_hour'})
+        self.run_cli('tick')
+        state = self.state()
+        self.assertEqual((state['mode'], state['reason']['kind']), ('fallback', 'refusal'))
+
+    def test_cli_tick_fresh_ignores_the_cache_age(self):
+        self.enable()
+        self.account(usage=usage_answer(five=10))
+        self.run_cli('tick', '--fresh')
+        self.assertIn('usage fresh=0', self.calls())
+
+    def test_cli_tick_provider_down_notices_once_and_the_mode_stays(self):
+        server_url = self.provider(up=False)
+        self.enable(health_url=server_url)
+        self.account(usage=usage_answer(five=90))
+        self.run_cli('tick')
+        self.run_cli('tick', now=NOW + 120)
+        state = self.state()
+        self.assertEqual((state['mode'], state['provider_ok']), ('fallback', False))
+        down = [n for n in self.notices() if n.startswith('notify|Fallback provider is not answering')]
+        self.assertEqual(len(down), 1)
+        self.assertIn('provider-down', slurp(S.flips_log()))
+        self.assertIn('NOT answering', self.run_cli('status').stdout)
+
+    def test_cli_tick_provider_recovers_without_a_notice(self):
+        server_url = self.provider(up=False)
+        self.enable(health_url=server_url)
+        self.account(usage=usage_answer(five=90))
+        self.run_cli('tick')
+        open(self.up_file, 'w').close()
+        self.run_cli('tick', now=NOW + 120)
+        self.assertTrue(self.state()['provider_ok'])
+        self.assertIn('provider-up', slurp(S.flips_log()))
+        self.assertEqual(len([n for n in self.notices() if 'provider' in n]), 1)   # only the "down" one
+
+    def test_cli_tick_in_anthropic_mode_never_probes_the_provider(self):
+        self.enable()
+        self.account(usage=usage_answer(five=10))
+        self.run_cli('tick')
+        self.assertEqual(self.server.requests, [])
+
+    def test_cli_tick_unwritable_state_directory_fails_with_a_message(self):
+        blocker = os.path.join(self.tmp, 'blocker')
+        open(blocker, 'w').close()
+        out = self.run_cli('tick', env={'FALLBACK_MODE_HOME': os.path.join(blocker, 'state')})
+        self.assertEqual(out.returncode, 1)
+        self.assertIn('cannot write the state', out.stderr)
+
+    def test_cli_status_without_state_is_anthropic_and_exit_0(self):
+        out = self.run_cli('status')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('anthropic', out.stdout)
+        self.assertFalse(os.path.exists(self.state_dir), 'status writes nothing')
+
+    def test_cli_status_json_has_the_fields_scripts_need(self):
+        self.enable()
+        self.account(usage=usage_answer(five=90))
+        self.run_cli('tick')
+        data = json.loads(self.run_cli('status', '--json').stdout)
+        for key in ('mode', 'enabled', 'active', 'episode', 'since', 'reason', 'unusable', 'provider_ok', 'forced',
+                    'in_fallback', 'reading_trusted'):
+            self.assertIn(key, data)
+        self.assertEqual((data['mode'], data['in_fallback'], data['unusable']), ('fallback', True, None))
+        self.assertNotIn('m:cloud', json.dumps(data))   # the model id is not printed, only whether one is set
+        self.assertIs(data['model_configured'], True)
+
+    def test_cli_status_corrupt_state_prints_anthropic_with_the_reason_and_exits_0(self):
+        self.enable()
+        os.makedirs(self.state_dir)
+        with open(S.state_file(), 'w') as fh:
+            fh.write('{not json')
+        out = self.run_cli('status')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('anthropic', out.stdout)
+        self.assertIn('corrupt', out.stdout)
+
+    def test_cli_stale_state_reads_as_anthropic_and_doctor_exits_1_naming_it(self):
+        self.enable()
+        self.account(usage=usage_answer(five=90))
+        self.run_cli('tick', now=NOW)
+        later = NOW + 20 * 60
+        status = self.run_cli('status', now=later)
+        self.assertIn('stale', status.stdout)
+        self.assertEqual(json.loads(self.run_cli('status', '--json', now=later).stdout)['mode'], 'anthropic')
+        doc = self.run_cli('doctor', now=later)
+        self.assertEqual(doc.returncode, 1)
+        self.assertIn('stale', doc.stdout)
+
+    def test_cli_doctor_disabled_has_nothing_to_check(self):
+        out = self.run_cli('doctor')
+        self.assertEqual(out.returncode, 0)
+        self.assertIn('disabled', out.stdout)
+
+    def test_cli_doctor_all_good_exits_0_and_a_missing_piece_exits_1(self):
+        self.enable()
+        self.account(usage=usage_answer(five=10))
+        self.run_cli('tick')
+        launcher = os.path.join(self.home, '.claude', 'scripts', 'claude-fallback')
+        os.makedirs(os.path.dirname(launcher))
+        open(launcher, 'w').close()
+        out = self.run_cli('doctor')
+        self.assertEqual((out.returncode, out.stdout.count('FAIL')), (0, 0), out.stdout)
+        os.unlink(launcher)
+        out = self.run_cli('doctor')
+        self.assertEqual(out.returncode, 1)
+        self.assertIn('launcher', out.stdout)
+
+    def test_cli_doctor_provider_asleep_is_a_warning_in_anthropic_mode_and_a_failure_in_fallback(self):
+        url = self.provider(up=False)
+        self.enable(health_url=url)
+        self.account(usage=usage_answer(five=10))
+        launcher = os.path.join(self.home, '.claude', 'scripts', 'claude-fallback')
+        os.makedirs(os.path.dirname(launcher))
+        open(launcher, 'w').close()
+        self.run_cli('tick')
+        out = self.run_cli('doctor')
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertIn('warn', out.stdout)
+        self.account(usage=usage_answer(five=90, now=NOW + 5))
+        self.run_cli('tick', now=NOW + 5)
+        self.assertEqual(self.run_cli('doctor', now=NOW + 5).returncode, 1)
+
+    def test_cli_force_on_sets_the_flag_and_expires_by_itself(self):
+        self.enable()
+        self.account(usage=usage_answer(five=1))
+        out = self.run_cli('force', 'on', '--for', '5m', '--session', 'S1')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(os.path.exists(S.flag_file()))
+        data = json.loads(self.run_cli('status', '--json').stdout)
+        self.assertEqual(data['forced']['session'], 'S1')
+        self.assertEqual(data['mode'], 'anthropic')   # forced is separate from the readings' mode
+        later = NOW + 6 * 60
+        self.account(usage=usage_answer(five=1, now=later))
+        self.run_cli('tick', now=later)
+        self.assertIsNone(json.loads(self.run_cli('status', '--json', now=later).stdout)['forced'])
+        self.assertFalse(os.path.exists(S.flag_file()))
+
+    def test_cli_force_longer_than_allowed_is_refused_and_changes_nothing(self):
+        self.enable()
+        for bad in ('2h', '31m', '1801', 'soon', '0'):
+            out = self.run_cli('force', 'on', '--for', bad)
+            self.assertEqual(out.returncode, 2, bad)
+        self.assertEqual(self.run_cli('force', 'on').returncode, 2)
+        self.assertFalse(os.path.exists(self.state_dir))
+        self.assertEqual(self.run_cli('force', 'on', '--for', '30m').returncode, 0)
+
+    def test_cli_force_is_refused_while_the_module_is_disabled(self):
+        out = self.run_cli('force', 'on', '--for', '5m')
+        self.assertEqual(out.returncode, 3)
+        self.assertFalse(os.path.exists(self.state_dir))
+
+    def test_cli_force_off_ends_it_at_once(self):
+        self.enable()
+        self.run_cli('force', 'on', '--for', '5m')
+        self.assertTrue(os.path.exists(S.flag_file()))
+        self.assertEqual(self.run_cli('force', 'off').returncode, 0)
+        self.assertFalse(os.path.exists(S.flag_file()))
+        self.assertIsNone(self.state()['forced'])
+
+    def test_cli_force_off_with_nothing_forced_is_fine(self):
+        self.assertEqual(self.run_cli('force', 'off').returncode, 0)
+
+    def test_cli_force_does_not_revive_a_stale_fallback(self):
+        self.enable()
+        self.account(usage=usage_answer(five=90))
+        self.run_cli('tick', now=NOW)
+        later = NOW + 30 * 60
+        self.run_cli('force', 'on', '--for', '5m', now=later)
+        self.assertEqual(self.state()['mode'], 'anthropic')
+
+
+class InstallTests(CliBase):
+    def setUp(self):
+        super().setUp()
+        self.bin_dir = os.path.join(self.tmp, 'user-bin')
+        self.unit_dir = os.path.join(self.home, '.config', 'systemd', 'user')
+        self.scripts = os.path.join(self.home, '.claude', 'scripts')
+        os.makedirs(self.bin_dir)
+        os.makedirs(self.scripts)
+        for name in ('claude-fallback', 'claude-desktop-provider'):
+            with open(os.path.join(self.scripts, name), 'w') as fh:
+                fh.write('#!/bin/sh\n')
+        self.date = __import__('datetime').datetime.fromtimestamp(NOW, __import__('datetime').timezone.utc
+                                                                  ).strftime('%Y%m%d')
+
+    def links(self, *names):
+        self.set_config({'bin_dir': self.bin_dir, 'bin_links': list(names)})
+
+    def tree(self):
+        out = {}
+        for base, _, files in os.walk(self.tmp):
+            for name in files + [d for d in os.listdir(base) if os.path.islink(os.path.join(base, d))]:
+                path = os.path.join(base, name)
+                if not path.endswith('systemctl.log'):
+                    out[path] = os.readlink(path) if os.path.islink(path) else slurp(path)
+        return out
+
+    def systemctl_log(self):
+        try:
+            return slurp(os.path.join(self.tmp, 'systemctl.log')).splitlines()
+        except OSError:
+            return []
+
+    def test_install_print_shows_units_and_links_and_writes_nothing(self):
+        self.links('claude-ollama', 'claude-desktop-provider')
+        before = self.tree()
+        out = self.run_cli('install', '--print')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        for needle in ('fallback-mode.service', 'fallback-mode.timer', 'OnUnitActiveSec=120s', 'tick',
+                       f'link {self.bin_dir}/claude-ollama -> {self.scripts}/claude-fallback',
+                       f'link {self.bin_dir}/claude-desktop-provider -> {self.scripts}/claude-desktop-provider'):
+            self.assertIn(needle, out.stdout)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.systemctl_log(), [])
+        self.assertFalse(os.path.exists(self.unit_dir) or os.path.exists(self.state_dir))
+
+    def test_install_print_says_which_existing_file_would_be_renamed(self):
+        self.links('claude-ollama')
+        with open(os.path.join(self.bin_dir, 'claude-ollama'), 'w') as fh:
+            fh.write('old launcher')
+        out = self.run_cli('install', '--print')
+        self.assertIn(f'renamed to claude-ollama.bak-{self.date} first', out.stdout)
+        self.assertEqual(slurp(os.path.join(self.bin_dir, 'claude-ollama')), 'old launcher')
+
+    def test_install_writes_the_units_and_enables_the_timer(self):
+        self.set_config({'tick_interval_s': 90})
+        out = self.run_cli('install')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        service = slurp(os.path.join(self.unit_dir, 'fallback-mode.service'))
+        timer = slurp(os.path.join(self.unit_dir, 'fallback-mode.timer'))
+        self.assertIn(f'ExecStart={sys.executable} {SCRIPT} tick', service)
+        self.assertIn('OnUnitActiveSec=90s', timer)
+        self.assertEqual(self.systemctl_log(), ['--user daemon-reload', '--user enable --now fallback-mode.timer'])
+        self.assertTrue(os.path.exists(os.path.join(self.state_dir, 'install.json')))
+
+    def test_install_links_the_launchers_and_renames_what_was_there(self):
+        self.links('claude-ollama', 'claude-desktop-provider', 'claude-fallback')
+        old = os.path.join(self.bin_dir, 'claude-ollama')
+        with open(old, 'w') as fh:
+            fh.write('old launcher')
+        os.symlink('/nonexistent/elsewhere', os.path.join(self.bin_dir, 'claude-desktop-provider'))
+        out = self.run_cli('install')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(os.readlink(old), f'{self.scripts}/claude-fallback')
+        self.assertEqual(slurp(f'{old}.bak-{self.date}'), 'old launcher')
+        self.assertEqual(os.readlink(os.path.join(self.bin_dir, 'claude-desktop-provider')),
+                         f'{self.scripts}/claude-desktop-provider')
+        self.assertEqual(os.readlink(os.path.join(self.bin_dir, 'claude-fallback')), f'{self.scripts}/claude-fallback')
+
+    def test_install_never_touches_a_claude_in_the_bin_directory(self):
+        self.links('claude-ollama')
+        path = os.path.join(self.bin_dir, 'claude')
+        with open(path, 'w') as fh:
+            fh.write('the real CLI link')
+        self.assertEqual(self.run_cli('install').returncode, 0)
+        self.assertEqual(slurp(path), 'the real CLI link')
+        self.assertEqual(self.run_cli('uninstall').returncode, 0)
+        self.assertEqual(slurp(path), 'the real CLI link')
+        self.assertEqual(sorted(os.listdir(self.bin_dir)), ['claude'])
+
+    def test_install_a_link_named_claude_is_refused_and_nothing_is_written(self):
+        self.links('claude-ollama', 'claude')
+        before = self.tree()
+        out = self.run_cli('install')
+        self.assertEqual(out.returncode, 2)
+        self.assertIn('claude', out.stderr)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.systemctl_log(), [])
+        self.assertEqual(self.run_cli('install', '--print').returncode, 2)
+
+    def test_install_odd_link_names_are_refused(self):
+        for bad in ('../escape', 'a/b', '-rf'):
+            self.links(bad)
+            self.assertEqual(self.run_cli('install').returncode, 2, bad)
+        self.assertFalse(os.path.exists(self.unit_dir))
+
+    def test_install_a_missing_launcher_is_refused_before_anything_is_written(self):
+        self.links('claude-ollama')
+        os.unlink(os.path.join(self.scripts, 'claude-fallback'))
+        before = self.tree()
+        out = self.run_cli('install')
+        self.assertEqual(out.returncode, 3)
+        self.assertIn('not installed', out.stderr)
+        self.assertEqual(self.tree(), before)
+
+    def test_install_twice_keeps_the_first_backup_and_makes_no_second_one(self):
+        self.links('claude-ollama')
+        old = os.path.join(self.bin_dir, 'claude-ollama')
+        with open(old, 'w') as fh:
+            fh.write('old launcher')
+        self.run_cli('install')
+        self.assertEqual(self.run_cli('install').returncode, 0)
+        self.assertEqual(sorted(os.listdir(self.bin_dir)), ['claude-ollama', f'claude-ollama.bak-{self.date}'])
+        self.run_cli('uninstall')
+        self.assertEqual(slurp(old), 'old launcher')   # still restorable after a second install
+
+    def test_install_a_failing_systemctl_is_reported_but_the_files_stay(self):
+        self.stub('systemctl', 'exit 1')
+        out = self.run_cli('install')
+        self.assertEqual(out.returncode, 1)
+        self.assertIn('systemctl failed', out.stdout)
+        self.assertTrue(os.path.exists(os.path.join(self.unit_dir, 'fallback-mode.timer')))
+
+    def test_install_without_systemctl_does_not_raise(self):
+        os.unlink(os.path.join(self.bin, 'systemctl'))
+        self.assertEqual(self.run_cli('install').returncode, 1)
+
+    def test_install_uninstall_removes_only_what_was_recorded_and_restores_the_old_file(self):
+        self.links('claude-ollama')
+        old = os.path.join(self.bin_dir, 'claude-ollama')
+        with open(old, 'w') as fh:
+            fh.write('old launcher')
+        os.makedirs(self.unit_dir, exist_ok=True)
+        other = os.path.join(self.unit_dir, 'other.service')
+        with open(other, 'w') as fh:
+            fh.write('not ours')
+        self.run_cli('install')
+        out = self.run_cli('uninstall')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(slurp(old), 'old launcher')
+        self.assertEqual(sorted(os.listdir(self.unit_dir)), ['other.service'])
+        self.assertEqual(slurp(other), 'not ours')
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'install.json')))
+        self.assertIn('--user disable --now fallback-mode.timer', self.systemctl_log())
+
+    def test_install_uninstall_leaves_a_link_someone_changed(self):
+        self.links('claude-ollama')
+        self.run_cli('install')
+        path = os.path.join(self.bin_dir, 'claude-ollama')
+        os.unlink(path)
+        with open(path, 'w') as fh:
+            fh.write('replaced by hand')
+        self.run_cli('uninstall')
+        self.assertEqual(slurp(path), 'replaced by hand')
+
+    def test_install_uninstall_with_nothing_recorded_does_nothing(self):
+        before = self.tree()
+        out = self.run_cli('uninstall')
+        self.assertEqual(out.returncode, 0)
+        self.assertIn('nothing recorded', out.stdout)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.systemctl_log(), [])
+
+    def test_install_the_code_never_runs_the_desktop_provider(self):
+        for name in ('install.py', 'cli.py'):
+            text = slurp(os.path.join(LIB, 'fallback_mode', name))
+            self.assertNotRegex(text, r'subprocess[^\n]*desktop', name)
 
 
 class ConfigTests(Base):

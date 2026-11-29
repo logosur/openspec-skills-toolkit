@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""fallback-mode: move the machine's automatic model work to a fallback provider while the plan's usage is nearly spent,
+and back when it recovers (module `provider-fallback`). Usage is read only through account-switch's shared cache.
+
+  fallback-mode tick [--fresh]       read usage, decide the mode, write the state file, check the provider, send a
+                                     notice at each flip: what the timer runs. --fresh ignores the usage cache's age
+                                     (account-switch runs it right after a switch)
+  fallback-mode status [--json]      one line: the mode, why, since when, the reading and the provider
+  fallback-mode doctor               check the pieces (config, accounts module, state age, timer, provider, launcher);
+                                     exit 1 when one is wrong
+  fallback-mode force on --for DURATION [--session ID]
+                                     a forced fallback for a live check, at most 30 minutes; with --session only that
+                                     session is affected (routines, nudges and cloud tests ignore a scoped force)
+  fallback-mode force off            end a forced fallback at once
+  fallback-mode install [--print]    write the user service and timer and link the names in bin_links (--print shows
+                                     them and writes nothing)
+  fallback-mode uninstall            remove only what install recorded
+
+Settings come from the `fallback-mode` config piece (~/.claude/toolkit/config/fallback-mode.json). As shipped the module
+is disabled (`enabled` false, no provider model): `tick` then writes mode anthropic with reason disabled and does
+nothing else. A missing, corrupt or stale state reads as anthropic: every hook fails open.
+
+Global option --now (or FALLBACK_MODE_NOW) sets a simulated clock.
+
+Exit codes: 0 ok · 1 a check failed or the timer could not be set up · 2 usage error or refused request ·
+3 the module is disabled or a launcher is missing.
+"""
+import os
+import sys
+
+ENTRY = os.path.realpath(__file__)
+sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
+
+from fallback_mode import cli  # noqa: E402
+
+if __name__ == '__main__':
+    sys.exit(cli.main(sys.argv[1:], script=ENTRY))
