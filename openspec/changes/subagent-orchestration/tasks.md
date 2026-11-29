@@ -74,15 +74,17 @@ growth must be at most 3 lines.
 - [x] 4.6 `run-spec`, in its `.claude` skill, `.cursor` skill and `.cursor/rules/run-spec-openspec-loop.mdc`: one row in
   the token-budget section saying subagents inside a phase follow the packing rule (Cursor: the bullets). Check: growth
   ≤ 3 each; the phase delegation contract is unchanged (`git diff` touches only the budget section).
+  *Done:* the Cursor `.mdc` has no token-budget section, so its row went into "Budget and stop conditions" (the only
+  budget section it has); the other two files got the row in §8.
 - [x] 4.7 `global/skills/supervisa-sesiones/SKILL.md`: the F6 row adds "packed as the subagent orchestration rule says".
   Check: growth ≤ 3; validator exits 0.
 
 ## 5. Gates
 
-- [ ] 5.1 `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py`.
-- [ ] 5.2 `python3 -m unittest scripts.toolkit.tests.pieces.test_usage_watch` and the installer tests module.
-- [ ] 5.3 `python3 scripts/privacy-check.py --range origin/main..HEAD` and `bash examples/override-full/try.sh`.
-- [ ] 5.4 `openspec validate subagent-orchestration --strict`.
+- [x] 5.1 `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py`.
+- [x] 5.2 `python3 -m unittest scripts.toolkit.tests.pieces.test_usage_watch` and the installer tests module.
+- [x] 5.3 `python3 scripts/privacy-check.py --range origin/main..HEAD` and `bash examples/override-full/try.sh`.
+- [x] 5.4 `openspec validate subagent-orchestration --strict`.
 - [ ] 5.5 CI green on the branch.
 
 ## 6. Machine-side follow-up (outside this repository, after the merge and the install)
