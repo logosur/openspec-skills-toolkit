@@ -1193,6 +1193,10 @@ class RunBase(CliBase):
     def row(self, run_id):
         return next(row for row in self.rows() if row['id'] == run_id)
 
+    def result(self, run_id):
+        with open(os.path.join(self.state_dir, 'runs', run_id, 'result.json')) as fh:
+            return json.load(fh)
+
     def systemd_stub(self):
         self.stub('systemd-run', f'''printf '%s\\n' "$*" >> "{self.tmp}/systemd-run.log"
 while [ "$#" -gt 0 ]; do
@@ -1203,6 +1207,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 if [ "${{SYSTEMD_STUB_EXECUTE:-0}}" = 1 ]; then "$@"; fi
+exit 0
 ''')
 
     def systemd_calls(self):
@@ -1379,7 +1384,7 @@ printf 'model output\\nRESULT: done\\n'
         self.assertIn('commit and push only', prompt)
         self.assertIn('RESULT: done', prompt)
         self.assertTrue(prompt.endswith('do X\n'))
-        result = json.loads(self.run_cli('run', 'result', run_id, '--json').stdout)
+        result = self.result(run_id)
         self.assertEqual((result['outcome'], result['model_exit'], result['check_exit']), ('done', 0, 0))
         self.assertEqual(result['result_line'], 'RESULT: done')
         self.assertEqual(result['branch'], 'feature/a')
@@ -1391,21 +1396,21 @@ printf 'model output\\nRESULT: done\\n'
     def test_run_exec_check_failure_makes_a_done_claim_failed(self):
         self.execute_inline()
         run_id, _ = self.add_inline(check='printf "check broke\\n"; exit 7')
-        result = json.loads(self.run_cli('run', 'result', run_id, '--json').stdout)
+        result = self.result(run_id)
         self.assertEqual((result['outcome'], result['check_exit'], result['output']),
                          ('failed', 7, 'check broke\n'))
 
     def test_run_exec_result_blocked_is_blocked_even_when_the_check_passes(self):
         self.execute_inline()
         run_id, _ = self.add_inline(body='printf "RESULT: blocked needs a documented decision\\n"')
-        result = json.loads(self.run_cli('run', 'result', run_id, '--json').stdout)
+        result = self.result(run_id)
         self.assertEqual((result['outcome'], result['result_line']),
                          ('blocked', 'RESULT: blocked needs a documented decision'))
 
     def test_run_exec_model_failure_is_failed_and_output_is_capped(self):
         self.execute_inline()
         run_id, _ = self.add_inline(body="printf 'x%.0s' $(seq 1 2100)\nprintf '\\nRESULT: done\\n'\nexit 9")
-        result = json.loads(self.run_cli('run', 'result', run_id, '--json').stdout)
+        result = self.result(run_id)
         self.assertEqual((result['outcome'], result['model_exit']), ('failed', 9))
         self.assertEqual(len(result['model_output']), 2000)
 
@@ -1416,7 +1421,7 @@ printf 'model output\\nRESULT: done\\n'
                            env={'SYSTEMD_STUB_EXECUTE': '1', 'FALLBACK_MODE_RUN_TIMEOUT_S': '2'})
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         run_id = out.stdout.strip().splitlines()[0]
-        result = json.loads(self.run_cli('run', 'result', run_id, '--json').stdout)
+        result = self.result(run_id)
         self.assertEqual((result['outcome'], result['reason']), ('failed', 'timeout'))
 
     def test_run_exec_heavy_check_goes_through_heavy_job(self):
@@ -1534,7 +1539,7 @@ class RunEpisodeTests(RunBase):
         # A run can commit its own feature branch; integration and deployment are not runner operations.
         self.execute_inline()
         run_id, _ = self.add_inline(body='printf "RESULT: done\\n"')
-        result = json.loads(self.run_cli('run', 'result', run_id, '--json').stdout)
+        result = self.result(run_id)
         self.assertEqual(result['branch'], 'feature/a')
         self.assertEqual(self.git(self.repo, 'branch', '--show-current'), 'main')
         self.assertEqual(self.git(self.repo, 'rev-parse', 'HEAD'), result['head_before'])

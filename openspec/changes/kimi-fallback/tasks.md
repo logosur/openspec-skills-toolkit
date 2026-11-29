@@ -97,8 +97,9 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 
 - [x] 6.1 `run add|list|cancel` with every refusal of «A run is queued…». Check: `-k run_add` passes.
       Done. Private per-run folders, brief copies, linked-worktree validation and queue metadata; 7 focused tests pass.
-- [ ] 6.2 Runner: ordering, limits, transient unit through a stub `systemd-run`, preamble, timeout, check through a
+- [x] 6.2 Runner: ordering, limits, transient unit through a stub `systemd-run`, preamble, timeout, check through a
       stub `heavy-job`, `result.json`, credit refusal. Check: `-k run_exec` passes.
+      Done. Added detached unit dispatch and the private runner; 12 focused tests pass, including the credit latch.
 - [ ] 6.3 `run wait|logs|result|stop` and the end-of-episode behaviour. Check: `-k run_wait` and `-k run_episode`
       pass.
 
