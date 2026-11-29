@@ -36,3 +36,4 @@ files:
   - {src: global/scripts/lib/fallback_mode/, dest: scripts/lib/fallback_mode/}
   - {src: global/hooks/fallback-gate, dest: hooks/fallback-gate, mode: "0755"}
 config: [fallback-mode]
+hooks: [global/settings/hooks.fallback.json]

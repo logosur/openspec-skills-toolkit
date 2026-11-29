@@ -102,12 +102,14 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       the session's CLI process. Check: `-k gate_exempt` passes.
       Done. Three tests pass for linked-worktree rebase, merge/cherry-pick and a real descendant holding a synthetic
       lock record; the notice or cap starts on the first call after the operation ends.
-- [ ] 5.5 `global/settings/hooks.fallback.json` (`UserPromptSubmit`; `PreToolUse` with matcher `.*`), each command a
+- [x] 5.5 `global/settings/hooks.fallback.json` (`UserPromptSubmit`; `PreToolUse` with matcher `.*`), each command a
       shell fast path (design D12): `{ [ -e "$HOME/.claude/state/fallback-mode/active" ] || [ "${CLAUDE_FALLBACK_RUN:-}"
       = 1 ]; } && exec python3 "$HOME/.claude/hooks/fallback-gate"; exit 0`, with stdin passed through. Measure the real
       subprocess (`sh -c '<command>' < payload`), 200 calls each: without the flag, and with it. Check: the installer
       tests pass; the median without the flag is under 10 ms and with it under 200 ms (both reported in
       `evidence/probes.md`).
+      Done. All 29 installer tests pass; 200-call medians are 1.19 ms without the active flag and 64.02 ms with it,
+      recorded in `evidence/probes.md`.
 
 ## 6. Runs
 
