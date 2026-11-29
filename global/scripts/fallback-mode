@@ -15,6 +15,11 @@ and back when it recovers (module `provider-fallback`). Usage is read only throu
   fallback-mode install [--print]    write the user service and timer and link the names in bin_links (--print shows
                                      them and writes nothing)
   fallback-mode uninstall            remove only what install recorded
+  fallback-mode run add --cwd DIR --brief-file FILE --check CMD [--label TEXT] [--now]
+                                     copy a brief into the private queue; --now also starts it outside fallback mode
+  fallback-mode run list [--project DIR] [--json]
+  fallback-mode run cancel ID        drop a pending run
+  fallback-mode run wait ID [--timeout S] · logs ID · result ID [--json] · stop ID
 
 Settings come from the `fallback-mode` config piece (~/.claude/toolkit/config/fallback-mode.json). As shipped the module
 is disabled (`enabled` false, no provider model): `tick` then writes mode anthropic with reason disabled and does
