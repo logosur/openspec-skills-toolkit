@@ -1466,6 +1466,65 @@ class GatePromptTests(GateBase):
         self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl')))
 
 
+class GateDesktopTests(GateBase):
+    def test_gate_desktop_denies_subagents_and_session_creation_with_the_run_command(self):
+        self.activate()
+        tools = ('Agent', 'Task', 'mcp__ccd_session__start_session', 'mcp__ccd_session__spawn_task',
+                 'mcp__ccd_session__hand_off_to_session')
+        for index, tool in enumerate(tools):
+            with self.subTest(tool=tool):
+                out = self.hook(event='PreToolUse', tool=tool, session=f'S{index}')
+                decision = out['hookSpecificOutput']
+                self.assertEqual(decision['permissionDecision'], 'deny')
+                self.assertIn('fallback-mode run add', decision['permissionDecisionReason'])
+
+    def test_gate_desktop_fallback_process_keeps_its_own_subagents(self):
+        self.activate()
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', env={'CLAUDE_FALLBACK_RUN': '1'}))
+
+    def test_gate_desktop_first_call_notice_is_once_per_session_and_episode(self):
+        self.activate(episode=3)
+        first = self.hook(event='PreToolUse', tool='Read', tool_input={'file_path': 'README.md'})
+        reason = first['hookSpecificOutput']['permissionDecisionReason']
+        self.assertIn('remaining work', reason)
+        self.assertIn('end the turn', reason)
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Read', tool_input={'file_path': 'README.md'}))
+        self.activate(episode=4)
+        self.assertIsNotNone(self.hook(event='PreToolUse', tool='Read', tool_input={'file_path': 'README.md'}))
+
+    def test_gate_desktop_budget_denies_after_the_cap_with_named_exceptions(self):
+        self.activate()
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'}, 'handoff_max_calls': 2})
+        self.assertIsNotNone(self.hook(event='PreToolUse', tool='Read'))
+        for _ in range(2):
+            self.assertIsNone(self.hook(event='PreToolUse', tool='Read'))
+        denied = self.hook(event='PreToolUse', tool='Edit')
+        self.assertIn('end the turn', denied['hookSpecificOutput']['permissionDecisionReason'])
+        allowed = [('Bash', {'command': 'fallback-mode run add --cwd . --brief-file brief --check "exit 0"'}),
+                   ('Bash', {'command': 'supervisor-lock wait --owner S --timeout 600'}),
+                   ('mcp__ccd_turn__wrap_up', {}), ('mcp__ccd_session_mgmt__stop_session', {})]
+        for tool, tool_input in allowed:
+            with self.subTest(tool=tool, command=tool_input.get('command')):
+                self.assertIsNone(self.hook(event='PreToolUse', tool=tool, tool_input=tool_input))
+        bypass = self.hook(event='PreToolUse', tool='Bash', tool_input={'command': 'echo fallback-mode'})
+        self.assertIn('end the turn', bypass['hookSpecificOutput']['permissionDecisionReason'])
+
+    def test_gate_desktop_typed_prompt_starts_a_new_budget_without_a_second_notice(self):
+        self.activate()
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'}, 'handoff_max_calls': 1})
+        self.hook(event='PreToolUse', tool='Read')
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Read'))
+        self.assertIsNotNone(self.hook(event='PreToolUse', tool='Read'))
+        self.hook(prompt='a new small request')
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Read'))
+
+    def test_gate_desktop_session_scoped_force_does_not_affect_another_session(self):
+        S.write({'mode': 'anthropic', 'episode': 2, 'forced': {'until': NOW + 300, 'session': 'S'}}, NOW)
+        forced = self.hook(event='PreToolUse', tool='Agent', session='S')
+        self.assertIn('fallback-mode run add', forced['hookSpecificOutput']['permissionDecisionReason'])
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', session='T'))
+
+
 class RunBase(CliBase):
     """A synthetic repository with linked worktrees, plus detached-runner and heavy-job stubs.
 
