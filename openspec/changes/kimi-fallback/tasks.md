@@ -67,9 +67,11 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 
 ## 4. Launchers
 
-- [ ] 4.1 `global/scripts/claude-fallback` from today's launcher: config values, environment allow-list, marker,
+- [x] 4.1 `global/scripts/claude-fallback` from today's launcher: config values, environment allow-list, marker,
       `--disallowedTools`, exit 3 without a model, `--if-fallback`; `FALLBACK_CLAUDE_BIN` selects a fake CLI. Check:
       `-k launcher` passes.
+      Done. Seven launcher tests pass; the child environment is rebuilt before the health check, and caller deny rules
+      are merged with the configured ones.
 - [ ] 4.2 The header test of «The claude.ai login never reaches the provider», skipped without the real CLI. Check:
       `-k launcher_auth` passes on this machine and is reported as skipped in CI.
 - [ ] 4.3 `global/scripts/claude-desktop-provider` with paths from config `desktop`; `status` test against a temporary

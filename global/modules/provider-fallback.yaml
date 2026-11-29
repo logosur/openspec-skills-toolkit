@@ -31,5 +31,6 @@ project_provided:
   - scripts/routines
 files:
   - {src: global/scripts/fallback-mode, dest: scripts/fallback-mode, mode: "0755"}
+  - {src: global/scripts/claude-fallback, dest: scripts/claude-fallback, mode: "0755"}
   - {src: global/scripts/lib/fallback_mode/, dest: scripts/lib/fallback_mode/}
 config: [fallback-mode]
