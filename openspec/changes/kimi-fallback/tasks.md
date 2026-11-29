@@ -10,16 +10,16 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 
 ## 0. Probes (settle the hypotheses before code depends on them)
 
-- [ ] 0.1 E12: in a scratch folder, run the current launcher with `-p "reply OK"` and `--settings` adding a
+- [x] 0.1 E12: in a scratch folder, run the current launcher with `-p "reply OK"` and `--settings` adding a
       `PreToolUse` hook that writes its environment to a scratch file, with a prompt that makes one `Bash` call. Record
       in `evidence/probes.md` (no values, only names): whether the user's hooks ran and whether `ANTHROPIC_BASE_URL`
       and an extra exported marker reached the hook. Check: the file states both answers with the command used.
-- [ ] 0.2 E13: header-logging stub on `127.0.0.1` with port 0, temporary HOME with a fake credentials file (synthetic
+- [x] 0.2 E13: header-logging stub on `127.0.0.1` with port 0, temporary HOME with a fake credentials file (synthetic
       token), real CLI with the launcher's variables pointed at the stub. Record which authorisation headers arrived.
       Check: `evidence/probes.md` says whether the synthetic token appeared. If it did, stop and report: D10 changes.
-- [ ] 0.3 E14: in the app's local transcripts, find the first user entry of one run of each app task and record its
+- [x] 0.3 E14: in the app's local transcripts, find the first user entry of one run of each app task and record its
       origin kind and whether its text starts with the task's first words (names only, no content). Check: recorded.
-- [ ] 0.4 E15: `curl` the provider's `/api/version` and `/api/show` for the configured cloud model; record whether
+- [x] 0.4 E15: `curl` the provider's `/api/version` and `/api/show` for the configured cloud model; record whether
       `/api/show` answers without a model call. Record the provider's documented answer for lack of credit, or
       UNKNOWN. Check: recorded; the config key `provider.credit_refusal_pattern` gets a provisional value or stays empty.
 
