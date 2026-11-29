@@ -7,7 +7,7 @@ import os
 from . import config as C
 from .state import Locked, read_json, write_json
 
-STATES = ('new', 'minor', 'asked', 'authorized', 'rejected', 'applied', 'measured')
+STATES = ('new', 'minor', 'asked', 'authorized', 'rejected', 'in-effect', 'applied', 'measured')
 
 
 def finding_id(rule: str, scope_kind: str, scope_id: str, discriminator: str = '') -> str:

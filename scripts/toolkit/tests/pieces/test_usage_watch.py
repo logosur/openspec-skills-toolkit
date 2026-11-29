@@ -37,7 +37,7 @@ from usage_watch import aggregate, attribution  # noqa: E402
 from usage_watch import collect as collect_mod  # noqa: E402
 from usage_watch import config as C  # noqa: E402
 from usage_watch import data as data_mod  # noqa: E402
-from usage_watch import flow, report, rules, scenarios, store  # noqa: E402
+from usage_watch import flow, report, role, rules, scenarios, store  # noqa: E402
 from usage_watch.data import Data  # noqa: E402
 from usage_watch.selftest import NOW, Sandbox  # noqa: E402
 
@@ -1767,6 +1767,28 @@ class MeasureTest(RoleBase):
         self.assertEqual(f['state'], 'measured')
         self.assertEqual((f['measure']['before'], f['measure']['after']), (1000, 500))
 
+    def test_effective_at_moves_the_windows(self):
+        # applied just now, but the change took effect 25 hours ago: the windows are the ones around that moment
+        fid = self.seed_applied()
+        with self.sandbox:
+            cfg = C.load()
+            found = store.read(cfg)
+            found[fid]['applied'].update(ts=NOW, at=C.iso(NOW))
+            store.write(cfg, found)
+        r = self.run_cli('measure', fid, now=NOW)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(self.finding(fid)['state'], 'applied')
+        with self.sandbox:
+            cfg = C.load()
+            found = store.read(cfg)
+            found[fid]['applied'].update(effective_at=self.APPLIED)
+            store.write(cfg, found)
+        r = self.run_cli('measure', fid, now=NOW)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        f = self.finding(fid)
+        self.assertEqual(f['state'], 'measured')
+        self.assertEqual((f['measure']['before'], f['measure']['after']), (1000, 500))
+
 
 class WalkTest(RoleBase):
     def test_walk_and_redetect(self):
@@ -2286,6 +2308,238 @@ class ProposalTextRefreshTest(Planned):
             cfg2, plan2 = self.plan(proposals=self.TEXTS)
             self.merge(cfg2, plan2, floor=0, now=NOW + 60)
             self.assertEqual(json.dumps(self.stored(cfg2)[fid], sort_keys=True), before, state)
+
+
+ANSWER_CFG = {'authorize_answers': ['apply', 'aplicarla']}
+LONG_NOTE = 'but also reduce how the subagents are orchestrated, for example by condensing queries into one agent'
+
+
+class AnswerRuleTest(RoleBase):
+    """An answer authorises when it is the authorise word, or starts with it and then a separator."""
+
+    ACCEPTED = [
+        ('Apply', ''), ('apply.', ''), ('  APPLY!  ', ''), ('\u00a1Aplicarla!', ''), ('APL\u00cdCARLA', ''),
+        ('Aplicarla, ' + LONG_NOTE, LONG_NOTE), ('apply: ok', 'ok'), ('Apply - then watch it', 'then watch it'),
+        ('Apply.\nAlso tidy the queue', 'Also tidy the queue'), ('apply;do it', 'do it'),
+        ('Aplicarla, pero no antes del lunes', 'pero no antes del lunes'),
+    ]
+    REJECTED = [
+        'No', 'No apply', 'Apply, not now', 'Aplicarla, no', 'Apply - NEVER', 'Apply, nunca', 'Apply, jam\u00e1s',
+        'Apply; tampoco', 'Aplicarla. Ni hablar', 'Applying it later', 'Aplicarlas', 'apply2', 'Applyit',
+        'Leave it as it is', '', None, 'please apply', '   ',
+    ]
+
+    def test_accepted_variants_keep_the_rest_as_a_note(self):
+        for text, note in self.ACCEPTED:
+            with self.subTest(text=text):
+                self.assertEqual(role.authorization(ANSWER_CFG, text), (True, note))
+
+    def test_rejected_variants(self):
+        for text in self.REJECTED:
+            with self.subTest(text=text):
+                self.assertFalse(role.authorization(ANSWER_CFG, text)[0])
+
+    def test_the_default_hint_word_is_the_only_default(self):
+        self.assertTrue(role.authorization(C.DEFAULTS, 'Apply, and more')[0])
+        self.assertFalse(role.authorization(C.DEFAULTS, C.DEFAULTS['no_default'])[0])
+
+    def decided(self, text):
+        fid = self.seed_model()
+        qid = self.ask(fid)
+        self.answer(qid, text)
+        r = self.role('decide', fid)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return fid
+
+    def test_decide_authorises_and_keeps_the_note_in_the_finding_history_and_show(self):
+        text = 'Apply, ' + LONG_NOTE
+        fid = self.decided(text)
+        f = self.finding(fid)
+        self.assertEqual(f['state'], 'authorized')
+        self.assertEqual((f['answer']['text'], f['answer']['note']), (text, LONG_NOTE))
+        last = f['history'][-1]
+        self.assertEqual((last['state'], last['note'], last['answer']), ('authorized', LONG_NOTE, text))
+        shown = self.run_cli('show', fid).stdout
+        self.assertIn(LONG_NOTE, shown)
+        self.assertIn("developer's note", shown)
+
+    def test_a_bare_word_has_no_note(self):
+        fid = self.decided('Apply.')
+        f = self.finding(fid)
+        self.assertEqual(f['state'], 'authorized')
+        self.assertNotIn('note', f['answer'])
+        self.assertNotIn('note', f['history'][-1])
+
+    def test_decide_still_rejects_a_negated_answer(self):
+        fid = self.decided('Apply, not now')
+        f = self.finding(fid)
+        self.assertEqual(f['state'], 'rejected')
+        self.assertEqual(f['history'][-1]['answer'], 'Apply, not now')
+
+    def test_decide_still_rejects_the_default_answer(self):
+        self.assertEqual(self.finding(self.decided(C.DEFAULTS['no_default']))['state'], 'rejected')
+
+
+class RedecideTest(RoleBase):
+    """`decide` on a rejected finding reads its queue answer again."""
+
+    def rejected(self, text, by=DEV):
+        fid = self.seed_model()
+        qid = self.ask(fid)
+        self.answer(qid, text, by=by)
+        self.set_state(fid, 'rejected', answer={'text': text, 'by': by})   # what an older rule stored
+        return fid, qid
+
+    def test_now_authorising_answer_moves_to_authorized(self):
+        text = 'Apply, ' + LONG_NOTE
+        fid, qid = self.rejected(text)
+        r = self.role('decide', fid)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('decided again', r.stdout)
+        f = self.finding(fid)
+        self.assertEqual(f['state'], 'authorized')
+        self.assertEqual(f['answer']['note'], LONG_NOTE)
+        last = f['history'][-1]
+        self.assertEqual((last['state'], last['redecided'], last['ref'], last['answered_by']), ('authorized', 'rejected', qid, DEV))
+        self.assertIn('(decided again)', self.run_cli('show', fid).stdout)
+        self.assertEqual(self.role('apply', fid).returncode, 0)   # and it can be applied
+
+    def test_still_rejected_changes_nothing(self):
+        fid, _ = self.rejected('No apply')
+        before = json.dumps(self.finding(fid), sort_keys=True)
+        r = self.role('decide', fid)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('unchanged', r.stdout)
+        self.assertEqual(json.dumps(self.finding(fid), sort_keys=True), before)
+
+    def test_closed_item_changes_nothing(self):
+        fid, qid = self.rejected('x')
+        self.assertEqual(self.tool('ask-queue', 'close', qid).returncode, 0)
+        before = json.dumps(self.finding(fid), sort_keys=True)
+        self.assertEqual(self.role('decide', fid).returncode, 0)
+        self.assertEqual(json.dumps(self.finding(fid), sort_keys=True), before)
+
+    def untrusted(self, by):
+        fid, _ = self.rejected('Apply, ok', by=by)
+        r = self.role('decide', fid)
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn('not trusted', r.stderr)
+        self.assertEqual(self.finding(fid)['state'], 'rejected')
+
+    def test_an_answer_recorded_by_the_role_is_not_decided(self):
+        self.untrusted(ROLE_APP)
+
+    def test_an_answer_recorded_by_nobody_is_not_decided(self):
+        self.untrusted(None)
+
+    def test_pending_item_is_refused(self):
+        fid = self.seed_model()
+        self.ask(fid)
+        self.set_state(fid, 'rejected')
+        r = self.role('decide', fid)
+        self.assertEqual(r.returncode, 3)
+        self.assertEqual(self.finding(fid)['state'], 'rejected')
+
+    def test_other_states_are_still_refused(self):
+        fid = self.seed_model()
+        for state in ('new', 'authorized', 'applied', 'measured', 'in-effect'):
+            with self.subTest(state=state):
+                self.set_state(fid, state)
+                r = self.role('decide', fid)
+                self.assertEqual(r.returncode, 3)
+                self.assertEqual(self.finding(fid)['state'], state)
+
+
+class InEffectTest(RoleBase):
+    """A config change already in the installed piece is not asked and applying it writes nothing."""
+
+    MTIME = NOW - 30 * H
+
+    def set_piece(self, values, mtime=None):
+        path = self.home.piece('agent-model-gate', values)
+        if mtime is not None:
+            os.utime(path, (mtime, mtime))
+        return path
+
+    def test_ask_closes_a_change_already_in_effect_without_a_question(self):
+        fid = self.seed_config()
+        self.set_piece({'enabled': True}, self.MTIME)
+        r = self.role('ask', fid, '--question', 'Turn it on?')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('IN-EFFECT', r.stdout)
+        self.assertEqual(self.queue(self.home_repo), [])
+        f = self.finding(fid)
+        self.assertEqual(f['state'], 'in-effect')
+        self.assertNotIn('queue', f)
+        self.assertEqual(f['in_effect']['effective_at'], self.MTIME)
+        self.assertIn('already in effect', f['in_effect']['reason'])
+        last = f['history'][-1]
+        self.assertEqual((last['state'], last['effective_at']), ('in-effect', self.MTIME))
+        self.assertIn(fid, self.role('list', '--state', 'in-effect').stdout)
+        self.assertEqual(self.role('ask', fid).returncode, 3)   # closed: not asked afterwards either
+        status = json.loads(self.run_cli('status', '--json').stdout)
+        self.assertEqual(status['findings']['in-effect'], 1)
+        self.assertIn('already in effect', self.run_cli('show', fid).stdout)
+
+    def test_a_change_not_in_effect_is_asked_as_before(self):
+        fid = self.seed_config()   # the installed piece holds enabled false
+        r = self.role('ask', fid, '--question', 'Turn it on?')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('ASKED', r.stdout)
+        self.assertEqual(self.finding(fid)['state'], 'asked')
+        self.assertEqual(len(self.queue(self.home_repo)), 1)
+
+    def test_a_missing_piece_is_asked_as_before(self):
+        fid = self.seed_config()
+        os.remove(os.path.join(self.home.config_dir, 'agent-model-gate.json'))
+        self.assertEqual(self.role('ask', fid, '--question', 'Turn it on?').returncode, 0)
+        self.assertEqual(self.finding(fid)['state'], 'asked')
+
+    def test_config_in_effect_shapes(self):
+        base = {'proposal': {'kind': 'config', 'piece': 'agent-model-gate', 'key': 'enabled', 'value': True}}
+        with self.sandbox:
+            self.assertIsNone(flow.config_in_effect(base))                       # no piece
+            self.set_piece({'enabled': False}, self.MTIME)
+            self.assertIsNone(flow.config_in_effect(base))
+            self.set_piece({'enabled': 1}, self.MTIME)
+            self.assertIsNone(flow.config_in_effect(base))                       # 1 is not true
+            self.set_piece({'x': 1}, self.MTIME)
+            self.assertIsNone(flow.config_in_effect(base))
+            with open(os.path.join(self.home.config_dir, 'agent-model-gate.json'), 'w') as fh:
+                fh.write('{broken')
+            self.assertIsNone(flow.config_in_effect(base))
+            self.set_piece({'enabled': True}, self.MTIME)
+            self.assertEqual(flow.config_in_effect(base), self.MTIME)
+            self.assertIsNone(flow.config_in_effect({'proposal': {'kind': 'note', 'text': 'x'}}))
+
+    def test_apply_of_a_change_already_in_effect_writes_nothing(self):
+        fid = self.seed_config()
+        self.authorize(fid)
+        path = self.set_piece({'enabled': True}, self.MTIME)
+        self.assertFalse(os.path.isdir(self.home.override))   # no override: a real apply would exit 3
+        before = self.tree()
+        r = self.role('apply', fid)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('already in effect', r.stdout)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(os.stat(path).st_mtime, self.MTIME)
+        f = self.finding(fid)
+        self.assertEqual(f['state'], 'applied')
+        self.assertTrue(f['applied']['already_in_effect'])
+        self.assertEqual(f['applied']['effective_at'], self.MTIME)
+        self.assertNotIn('previous', f['applied'])
+        self.assertEqual(f['applied']['files'], [])
+        self.assertEqual(self.tickets(), [])
+
+    def test_apply_still_needs_the_answer(self):
+        fid = self.seed_config()
+        self.ask(fid)
+        self.set_piece({'enabled': True}, self.MTIME)
+        self.set_state(fid, 'authorized', answer={'text': 'apply', 'by': DEV})   # a store edited by hand
+        before = self.tree()
+        self.assertEqual(self.role('apply', fid).returncode, 3)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.finding(fid)['state'], 'authorized')
 
 
 class RoleSelfTestTest(RoleBase):
