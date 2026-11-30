@@ -123,15 +123,16 @@ def check_command(run_id: str, command: str) -> list[str]:
 def mark_credit_refused(run: dict, now: float, cfg: dict | None = None) -> None:
     """Latch credit refusal without reviving stale state or its active flag."""
     cfg = cfg or C.load()
-    stored = S.fresh_raw(now, cfg['state_max_age_s'])
-    previous = stored or {'mode': 'anthropic', 'episode': 0}
-    episode = previous.get('episode', 0)
-    change = provider.change(previous.get('provider_ok'), False, episode, previous.get('provider_notified_episode'))
-    previous.update(provider_ok=False, provider_credit_refused=True)
-    if change == 'down':
-        previous['provider_notified_episode'] = episode
-    S.write(previous, now)
-    S.sync_flag(previous, now)
+    with S.locked():
+        stored = S.fresh_raw(now, cfg['state_max_age_s'])
+        previous = stored or {'mode': 'anthropic', 'episode': 0}
+        episode = previous.get('episode', 0)
+        change = provider.change(previous.get('provider_ok'), False, episode, previous.get('provider_notified_episode'))
+        previous.update(provider_ok=False, provider_credit_refused=True)
+        if change == 'down':
+            previous['provider_notified_episode'] = episode
+        S.write(previous, now)
+        S.sync_flag(previous, now)
     if change == 'down':
         N.announce('provider-down', now, episode)
 
