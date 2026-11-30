@@ -14,7 +14,9 @@ import fnmatch
 import json
 import os
 import shutil
+import subprocess
 import sys
+import tempfile
 
 ENTRY = os.path.realpath(__file__)
 sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
@@ -23,6 +25,7 @@ from fallback_mode import config as C  # noqa: E402
 from fallback_mode import paths  # noqa: E402
 from fallback_mode import provider as P  # noqa: E402
 from fallback_mode import state as S  # noqa: E402
+from fallback_mode import sandbox as B  # noqa: E402
 
 TIER_MODEL_VARS = (
     'ANTHROPIC_MODEL',
@@ -32,13 +35,19 @@ TIER_MODEL_VARS = (
     'ANTHROPIC_SMALL_FAST_MODEL',
     'CLAUDE_CODE_SUBAGENT_MODEL',
 )
-SETTINGS = json.dumps({'tui': 'default'}, separators=(',', ':'))
-
-
 def kept_environment(patterns: list[str]) -> dict[str, str]:
     """Only explicitly allowed names survive; patterns are shell-style and match the whole variable name."""
     return {key: value for key, value in os.environ.items()
             if any(fnmatch.fnmatchcase(key, pattern) for pattern in patterns)}
+
+
+def refuse_sandbox(reason: str) -> int:
+    try:
+        B.record_error(reason)
+    except OSError:
+        pass
+    print(f'claude-fallback: {reason}; refusing to run unsandboxed', file=sys.stderr)
+    return 3
 
 
 def option_values(args: list[str], name: str) -> tuple[list[str], list[str]]:
@@ -97,31 +106,45 @@ def main(argv: list[str]) -> int:
     clean = kept_environment(cfg['env_keep'])
     os.environ.clear()
     os.environ.update(clean)
+    unavailable = B.preflight(clean)
+    if unavailable:
+        return refuse_sandbox(unavailable)
     P.check(cfg)
 
     model_env = {key: model for key in TIER_MODEL_VARS}
-    child_env = dict(clean, **model_env, **{
-        'ANTHROPIC_BASE_URL': cfg['provider']['base_url'],
-        'ANTHROPIC_AUTH_TOKEN': cfg['provider']['auth_token'],
-        'ANTHROPIC_API_KEY': '',
-        'CLAUDE_FALLBACK_RUN': '1',
-        'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST': '1',
-        'ENABLE_CLAUDEAI_MCP_SERVERS': '0',
-        'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1',
-        'CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY': '1',
-        'DISABLE_TELEMETRY': '1',
-        'DISABLE_ERROR_REPORTING': '1',
-    })
     args, caller_models = option_values(args, '--model')
     del caller_models  # the configured model is authoritative on every tier
     args, caller_denies = option_values(args, '--disallowedTools')
+    args, caller_settings = option_values(args, '--settings')
+    del caller_settings  # a second settings source could otherwise weaken the mandatory sandbox
     denies = [*cfg['deny_tools'], *caller_denies]
-    command = [executable, '--model', model, '--settings', SETTINGS]
-    if denies:
-        command += ['--disallowedTools', *denies]
-    command += args
-    os.execvpe(executable, command, child_env)
-    return 127  # not reached
+    temporary = tempfile.mkdtemp(prefix='fallback-cli-')
+    try:
+        child_env = dict(clean, **model_env, **{
+            'ANTHROPIC_BASE_URL': cfg['provider']['base_url'],
+            'ANTHROPIC_AUTH_TOKEN': cfg['provider']['auth_token'],
+            'ANTHROPIC_API_KEY': '',
+            'CLAUDE_FALLBACK_RUN': '1',
+            'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST': '1',
+            'ENABLE_CLAUDEAI_MCP_SERVERS': '0',
+            'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1',
+            'CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY': '1',
+            'DISABLE_TELEMETRY': '1',
+            'DISABLE_ERROR_REPORTING': '1',
+            'TMPDIR': temporary,
+        })
+        try:
+            settings = B.settings(cfg, os.getcwd(), temporary)
+        except ValueError as exc:
+            return refuse_sandbox(f'cannot build the sandbox settings: {exc}')
+        command = [executable, '--model', model, '--settings', json.dumps(settings, separators=(',', ':'))]
+        if denies:
+            command += ['--disallowedTools', *denies]
+        command += args
+        B.clear_error()
+        return subprocess.run(command, env=child_env).returncode
+    finally:
+        shutil.rmtree(temporary, ignore_errors=True)
 
 
 if __name__ == '__main__':
