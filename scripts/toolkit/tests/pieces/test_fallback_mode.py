@@ -1444,6 +1444,15 @@ class GatePromptTests(GateBase):
         self.assertEqual(second['decision'], 'block')
         self.assertIsNone(self.hook(prompt=prompt, origin='task-notification', session='other'))
 
+    def test_gate_prompt_watcher_marker_must_match_current_episode(self):
+        self.activate(episode=7)
+        stale = self.hook(prompt='<task-notification>FALLBACK 6</task-notification>', origin='task-notification')
+        self.assertEqual(stale['decision'], 'block')
+        current = '<task-notification>FALLBACK 7</task-notification>'
+        self.assertIsNone(self.hook(prompt=current, origin='task-notification'))
+        repeated = self.hook(prompt=current, origin='task-notification')
+        self.assertEqual(repeated['decision'], 'block')
+
     def test_gate_prompt_typed_prompt_has_context_and_resets_the_budget(self):
         self.activate()
         out = self.hook(prompt='please do one small thing')
