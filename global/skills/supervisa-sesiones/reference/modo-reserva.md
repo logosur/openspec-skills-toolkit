@@ -21,7 +21,7 @@
 
    ```bash
    env -i HOME="$HOME" PATH="$PATH" USER="$USER" LANG=C.UTF-8 XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
-     ~/.local/bin/claude-ollama -p "$(cat <fichero del brief>)" --permission-mode acceptEdits --max-turns 300 \
+     ~/.local/bin/claude-ollama -p "$(cat <fichero del brief>)" --permission-mode acceptEdits --max-turns 80 \
      --disallowedTools "Agent WebFetch WebSearch" \
      --allowedTools "Read Edit Write Glob Grep Bash(<orden de tests del proyecto>:*) Bash(git status:*) Bash(git diff:*) Bash(git log:*) Bash(git add:*) Bash(git commit:*)"
    ```
@@ -39,6 +39,24 @@
    y se anota.
 6. **Austeridad:** al entrar, si no está encendida, pon `austerity: true` en la pieza `agent-model-gate` del override e
    instala. Al salir la apaga quien la encendió, y lo anota en su historial.
+
+## Coste de cada encargo
+
+- **Una microtarea por ejecución**, con su propia comprobación. La siguiente tarea va en una ejecución nueva, con contexto
+  limpio; nunca varias tareas en una ejecución larga.
+- **`--max-turns` entre 60 y 80.** Si una tarea no cabe, se divide.
+- **El brief nombra exactamente qué ficheros leer.** Una revisión lee solo el diff de los commits nuevos
+  (`git diff <último commit revisado>..HEAD`) y los ficheros que toca, no otra vez todo el cambio.
+- **Tests:** solo los ficheros de test que toca el cambio o selecciones con `-k`. Nunca toda la suite dentro de una
+  ejecución de reserva.
+- **Un chequeo de salud o de crédito no pasa por el CLI completo:** es una petición mínima a la API del proveedor (unos
+  pocos tokens), como mucho una por ronda.
+- **Por qué:** cada petición reenvía toda la conversación, así que el coste lo domina el contexto y no la salida: se
+  midieron unos 42 000 tokens fijos por petición con un lanzamiento normal frente a unos 1 000 con uno recortado;
+  ejecuciones largas de 100 a 500 peticiones promediaron de 166 000 a 205 000 tokens por petición, con picos de 282 000, y
+  un chequeo de salud cada pocos minutos por el CLI completo costó unos 80 000 tokens cada vez.
+- **El lanzamiento recortado (`--bare` o equivalente) aún no se usa:** se salta los hooks de la máquina, así que espera al
+  sandbox del sistema operativo del change `kimi-fallback` y a pasar explícitamente los hooks necesarios.
 
 ## Al salir
 
