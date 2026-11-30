@@ -207,6 +207,12 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       Done. The synthetic sequence start 4 → stale → fresh 4 → fresh anthropic emits only one start and one real end;
       all four watcher tests pass.
 
+- [x] 7.8 A due `fallback: kimi` routine bypasses primary-provider usage, connectivity and login prechecks even outside
+      machine-wide fallback; ordinary plan routines in the same tick remain due when those checks fail. Check:
+      `-k fallback_kimi_tick` in `test_routines` fails before and passes after; `-k fallback` passes.
+      Done. Synthetic usage-pause, network-down and logged-out ticks each start one forced unit; the mixed tick starts
+      only that unit. All eight routine fallback selections pass (with pre-existing lock ResourceWarning messages).
+
 ## 8. Module and texts
 
 - [ ] 8.1 `global/modules/provider-fallback.yaml` (files, hooks, config, optional binaries, notes: opt-in, `install`

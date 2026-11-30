@@ -743,6 +743,38 @@ class FallbackTest(RoutinesTestCase):
             self.assertEqual(len(self.started), 1, extra)
             self.assertNotIn('waiting_fallback', self.state())
 
+    def test_fallback_kimi_tick_ignores_plan_usage_network_and_login_failures(self):
+        self.set_mode('anthropic')
+        self.routine(fallback='kimi')
+        now = R.parse_iso('2026-11-04T10:02:00+01:00')
+        scenarios = ((now + timedelta(hours=1), True, True), (None, False, True), (None, True, False))
+        for usage_until, reachable, authenticated in scenarios:
+            with self.subTest(usage=usage_until, reachable=reachable, authenticated=authenticated):
+                R.save_state('demo', {})
+                self.started.clear()
+                with mock.patch.object(R, 'now_local', return_value=now), \
+                        mock.patch.object(R, 'usage_paused_until', return_value=usage_until), \
+                        mock.patch.object(R, 'api_reachable', return_value=reachable), \
+                        mock.patch.object(R, 'auth_ok', return_value=authenticated), mock.patch('builtins.print'):
+                    self.assertEqual(R.cmd_tick(Namespace()), 0)
+                self.assertEqual(len(self.started), 1)
+                self.assertIn('--scheduled-for', self.started[0])
+
+    def test_fallback_kimi_tick_does_not_release_plan_routines_during_an_outage(self):
+        self.set_mode('anthropic')
+        routine = {'enabled': True, 'cwd': self.cwd, 'cron': '0 * * * *', 'profiles': []}
+        R.save_registry({'routines': [dict(routine, id='forced', fallback='kimi'), dict(routine, id='plan')]})
+        now = R.parse_iso('2026-11-04T10:02:00+01:00')
+        with mock.patch.object(R, 'now_local', return_value=now), \
+                mock.patch.object(R, 'usage_paused_until', return_value=None), \
+                mock.patch.object(R, 'api_reachable', return_value=True), \
+                mock.patch.object(R, 'auth_ok', return_value=False), mock.patch('builtins.print'):
+            self.assertEqual(R.cmd_tick(Namespace()), 0)
+        self.assertEqual(len(self.started), 1)
+        self.assertIn('--unit=routine-forced', self.started[0])
+        self.assertEqual(R.load_state('plan'), {})
+        self.assertEqual(R.load_state('forced')['last_scheduled_for'], SCHEDULED)
+
     def test_fallback_tick_runs_a_plain_routine_without_plan_network_or_auth_checks(self):
         self.set_mode()
         self.routine()
