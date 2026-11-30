@@ -35,6 +35,7 @@ from fallback_mode import decide as D  # noqa: E402
 from fallback_mode import notify as N  # noqa: E402
 from fallback_mode import provider as P  # noqa: E402
 from fallback_mode import reader as R  # noqa: E402
+from fallback_mode import runner as RUN  # noqa: E402
 from fallback_mode import state as S  # noqa: E402
 
 REAL_HOME = os.path.realpath(os.path.expanduser('~'))
@@ -2096,12 +2097,19 @@ fi
         self.assertEqual(self.row(run_id)['status'], 'done')
         self.assertNotIn('run --kind', slurp(os.path.join(self.tmp, 'heavy.log')))
 
+    def test_run_exec_credit_refusal_ignores_http_status_in_model_output(self):
+        self.assertFalse(RUN.credit_refused('handler returned HTTP 402 in the new test', cfg_of()))
+        self.execute_inline()
+        run_id, _ = self.add_inline(body='printf "provider answered HTTP 402: credit exhausted\\nRESULT: done\\n"')
+        self.assertEqual(self.result(run_id)['outcome'], 'done')
+        self.assertIs(self.state()['provider_ok'], True)
+
     def test_run_exec_credit_refusal_marks_the_provider_down_and_keeps_the_next_run_queued(self):
         self.execute_inline()
         second_tree = self.make_worktree(self.repo, 'tree-a2', 'feature/a2')
         first = self.add()
         second = self.add(cwd=second_tree)
-        self.launcher('printf "provider answered HTTP 402: credit exhausted\\n"')
+        self.launcher('printf "provider answered HTTP 402: credit exhausted\\n" >&2')
         out = self.run_cli('tick', env={'SYSTEMD_STUB_EXECUTE': '1'})
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertEqual(self.row(first)['status'], 'failed')
@@ -2112,6 +2120,13 @@ fi
         self.run_cli('tick', now=NOW + 60, env={'SYSTEMD_STUB_EXECUTE': '1'})
         self.assertEqual(self.row(second)['status'], 'pending')
         self.assertEqual(len(self.systemd_calls()), calls)
+
+    def test_run_exec_structured_cli_credit_error_is_recognised(self):
+        self.execute_inline()
+        run_id, _ = self.add_inline(
+            body="printf '%s\\n' '{\"error\":{\"status\":402,\"message\":\"credit exhausted\"}}' >&2")
+        self.assertEqual(self.result(run_id)['reason'], 'credit_refused')
+        self.assertFalse(self.state()['provider_ok'])
 
     def test_run_exec_a_failed_unit_start_leaves_the_run_pending(self):
         self.enable()
