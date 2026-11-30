@@ -35,10 +35,14 @@ TIER_MODEL_VARS = (
     'ANTHROPIC_SMALL_FAST_MODEL',
     'CLAUDE_CODE_SUBAGENT_MODEL',
 )
+SENSITIVE_SUFFIXES = ('_TOKEN', '_KEY', '_SECRET', '_PASSWORD')
+
+
 def kept_environment(patterns: list[str]) -> dict[str, str]:
-    """Only explicitly allowed names survive; patterns are shell-style and match the whole variable name."""
+    """Allow patterns never override sensitive suffixes; provider credentials are added later by the launcher."""
     return {key: value for key, value in os.environ.items()
-            if any(fnmatch.fnmatchcase(key, pattern) for pattern in patterns)}
+            if not key.endswith(SENSITIVE_SUFFIXES)
+            and any(fnmatch.fnmatchcase(key, pattern) for pattern in patterns)}
 
 
 def refuse_sandbox(reason: str) -> int:
