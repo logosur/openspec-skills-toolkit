@@ -167,6 +167,12 @@ def hold_while_fallback(project, interval):
             time.sleep(max(0.05, float(interval or 30)))
             continue
         if seen.get('active'):
+            reading = providers.fallback_state()
+            if reading is None or reading.get('unusable'):
+                # Unknown is not an episode end. Keeping the marker also prevents a duplicate start if the same
+                # episode becomes fresh again; only fresh anthropic state below closes it.
+                time.sleep(max(0.05, float(interval or 30)))
+                continue
             episode = seen.get('episode', 0)
             util.write_json_atomic(path, {'active': False, 'episode': episode})
             emit(f'FALLBACK_END {episode}' + fallback_end_details(project, episode))

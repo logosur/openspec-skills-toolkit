@@ -1127,6 +1127,30 @@ print(lock._module('providers').fallback_of())
         third = self.wait()
         self.assertEqual(third.stdout.split(), ['TIMEOUT', '1s'])
 
+    def test_fallback_watch_stale_is_unknown_and_same_episode_does_not_restart(self):
+        import time
+        self.write_fallback()
+        first = self.wait()
+        self.assertEqual(first.stdout.strip(), 'FALLBACK 4')
+        second = subprocess.Popen([sys.executable, ENTRY, 'wait', '--dir', self.repo_dir, '--interval', '0.05',
+                                   '--timeout', '1', '--all-idle-after', '1000'], cwd=self.tmp, env=self.env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            self.write_fallback(written_at=time.time() - 3600)
+            time.sleep(0.35)
+            self.assertIsNone(second.poll(), 'stale state must be unknown, not FALLBACK_END')
+            self.write_fallback()
+            time.sleep(0.35)
+            self.assertIsNone(second.poll(), 'fresh state for the same episode must keep holding without a new start')
+            self.write_fallback(mode='anthropic')
+            out, err = second.communicate(timeout=10)
+        finally:
+            if second.poll() is None:
+                second.terminate()
+                second.wait(timeout=5)
+        self.assertEqual(second.returncode, 0, err)
+        self.assertEqual(out.splitlines(), ['FALLBACK_END 4 runs=none held=none'], out)
+
     def test_fallback_watch_events_pass_the_guard_filter(self):
         out = self.python(LOADER + '''
 lock = load('supervisor_lock')
