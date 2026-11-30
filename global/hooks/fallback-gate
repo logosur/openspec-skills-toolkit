@@ -439,18 +439,52 @@ def shell_segments(command):
     return segments
 
 
-def git_arguments(words):
-    """(operation, remaining words) for a git token in one shell segment, or (None, [])."""
+def resolve_checkout(cwd, directory):
+    """Resolve one -C or cd directory, or reject it when the effective checkout cannot be established."""
+    if not directory or directory == '-':
+        raise GitTargetUnknown(f'cannot resolve directory {directory!r}')
+    path = os.path.expanduser(directory)
+    if not os.path.isabs(path):
+        if cwd is None:
+            raise GitTargetUnknown(f'cannot resolve relative directory {directory!r} without a base directory')
+        path = os.path.join(cwd, path)
+    path = os.path.realpath(path)
+    if not os.path.isdir(path):
+        raise GitTargetUnknown(f'directory {directory!r} is not usable')
+    return path
+
+
+def git_arguments(words, cwd):
+    """(operation, remaining words, effective cwd) for git in one shell segment, or (None, [], cwd)."""
     try:
         start = next(i for i, word in enumerate(words) if os.path.basename(word) == 'git') + 1
     except StopIteration:
-        return None, []
+        return None, [], cwd
     takes_value = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path'}
     while start < len(words) and words[start].startswith('-'):
-        start += 2 if words[start] in takes_value else 1
+        word = words[start]
+        if word in ('--git-dir', '--work-tree', '--namespace') or \
+                any(word.startswith(option + '=') for option in ('--git-dir', '--work-tree', '--namespace')):
+            raise GitTargetUnknown(f'{word} makes the effective checkout ambiguous')
+        if word == '-C':
+            if start + 1 >= len(words):
+                raise GitTargetUnknown('-C has no directory')
+            cwd = resolve_checkout(cwd, words[start + 1])
+            start += 2
+            continue
+        if word.startswith('-C') and len(word) > 2:
+            cwd = resolve_checkout(cwd, word[2:])
+            start += 1
+            continue
+        if word in takes_value:
+            if start + 1 >= len(words):
+                raise GitTargetUnknown(f'{word} has no value')
+            start += 2
+        else:
+            start += 1
     if start >= len(words):
-        return None, []
-    return words[start], words[start + 1:]
+        return None, [], cwd
+    return words[start], words[start + 1:], cwd
 
 
 def fallback_process_decision(payload, cfg):
@@ -488,26 +522,40 @@ def fallback_process_decision(payload, cfg):
             (re.search(r'(?:^|\s)priority(?:\s|$)', command) or '--priority-order' in command):
         deny('fallback-gate: fallback processes may not change heavy-job priority.')
         return
+    effective_cwd = payload.get('cwd') or os.getcwd()
     for segment in shell_segments(command):
-        operation, words = git_arguments(segment)
-        if operation == 'merge' or operation == 'rebase':
-            branch = current_branch(payload.get('cwd') or os.getcwd())
-            if branch in cfg['protected_branches']:
-                deny(f'fallback-gate: git {operation} is forbidden while protected branch {branch!r} is current; '
-                     'integration waits for the supervisor.')
-                return
-        elif operation == 'push':
+        if segment and os.path.basename(segment[0]) == 'cd':
+            arguments = segment[1:]
+            if arguments and arguments[0] == '--':
+                arguments = arguments[1:]
             try:
-                branches = push_refs(words, payload.get('cwd') or os.getcwd())
-            except GitTargetUnknown as exc:
-                deny(f'fallback-gate: cannot determine which branches this git push touches ({exc}); '
-                     'an ambiguous push is forbidden in a fallback process.')
-                return
-            protected = [branch for branch in branches if branch in cfg['protected_branches']]
-            if protected:
-                deny(f'fallback-gate: pushing protected branch {protected[0]!r} is forbidden; push only the run\'s '
-                     'own feature branch.')
-                return
+                if len(arguments) != 1:
+                    raise GitTargetUnknown('cd does not name exactly one directory')
+                effective_cwd = resolve_checkout(effective_cwd, arguments[0])
+            except GitTargetUnknown:
+                effective_cwd = None
+            continue
+        try:
+            operation, words, command_cwd = git_arguments(segment, effective_cwd)
+            if operation in ('merge', 'rebase', 'push') and command_cwd is None:
+                raise GitTargetUnknown('an earlier cd did not resolve to a usable directory')
+            if operation == 'merge' or operation == 'rebase':
+                branch = current_branch(command_cwd)
+                if branch in cfg['protected_branches']:
+                    deny(f'fallback-gate: git {operation} is forbidden while protected branch {branch!r} is current; '
+                         'integration waits for the supervisor.')
+                    return
+            elif operation == 'push':
+                branches = push_refs(words, command_cwd)
+                protected = [branch for branch in branches if branch in cfg['protected_branches']]
+                if protected:
+                    deny(f'fallback-gate: pushing protected branch {protected[0]!r} is forbidden; push only the '
+                         'run\'s own feature branch.')
+                    return
+        except GitTargetUnknown as exc:
+            deny(f'fallback-gate: cannot determine which protected branch this git command touches ({exc}); '
+                 'an ambiguous operation is forbidden in a fallback process.')
+            return
 
 
 def usable_fallback(current, now, session=None):
