@@ -109,6 +109,7 @@ lee al entrar en cada fase. `$L skill-lint` lo comprueba.
 | Modo «publicar primero» | `reference/modo-publicar-primero.md` |
 | Piezas opcionales que el toolkit no incluye | `reference/piezas-opcionales.md` |
 | Subsupervisión del consumo (una sesión por máquina, módulo `usage`) | `reference/subsupervision-consumo.md` |
+| Modo reserva: Kimi con un 15 % o menos del plan | `reference/modo-reserva.md` |
 | Qué hacer una vez al recargar tras un cambio | `reference/cambios.md` |
 | Anti-patrones | `reference/anti-patrones.md` |
 
@@ -161,7 +162,7 @@ esfuerzo al lanzar y los compruebas con `get_session`. A una sesión que ya exis
 | **F4** | Convergencia | Rondas con vigilancia (§W) | Todas `RELEASED` o con lo que esperan |
 | **F4b** | Cierre | Verifica; archiva solo con permiso | Cada sesión archivada o con su motivo |
 | **F5** | Decisiones | Lo delegado lo decides; lo dudoso, el panel | Cada decisión anotada con su fuente |
-| **F6** | Ejecución | Subagentes o sesiones con el modelo de su rol | Evidencia verificada |
+| **F6** | Ejecución | Subagentes o sesiones con el modelo de su rol, empaquetados como dice `~/.claude/rules/orquestacion-de-subagentes.md` | Evidencia verificada |
 | **F7** | Integración | El flujo del proyecto, si está autorizado | SHA y verificación, o espera anotada |
 | **F8** | Despliegue | Solo con autorización que lo nombre | Comprobado desde fuera, o no hecho |
 | **F9** | Fin de ciclo | Tanda, trabajo siguiente del alcance o guardia | `$L beat --phase guardia` con 0, o F1 |

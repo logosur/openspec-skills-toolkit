@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 
 from . import attribution
 
@@ -95,9 +96,50 @@ def queue_item(finding: dict) -> dict | None:
     return None
 
 
-def normalise(text) -> str:
-    """Case-folded, outer whitespace and punctuation stripped."""
-    return re.sub(r'^[\W_]+|[\W_]+$', '', str(text or '').strip()).casefold()
+NEGATIONS = frozenset({'no', 'not', 'nunca', 'jamas', 'never', 'ni', 'tampoco', 'nope'})
+
+
+def fold(text) -> str:
+    """Case and accents folded: `Aplicarla` and `aplicárla` compare equal."""
+    decomposed = unicodedata.normalize('NFKD', str(text or ''))
+    return ''.join(c for c in decomposed if not unicodedata.combining(c)).casefold()
+
+
+def _consume(text: str, word: str) -> int | None:
+    """Length of the prefix of `text` that folds to `word`, or None."""
+    for i in range(1, len(text) + 1):
+        got = fold(text[:i])
+        if got == word:
+            return i
+        if len(got) > len(word) or not word.startswith(got):
+            return None
+    return None
+
+
+def authorization(cfg: dict, text) -> tuple[bool, str]:
+    """(authorises, note): the developer's answer is the authorise word, or starts with it and then a separator.
+
+    The text after the word is the developer's note and is returned either way. It does not authorise when that text
+    starts with a negation word (`Apply, not now`); a letter or digit right after the word (`applying`) is not a
+    separator. Case, accents and outer punctuation are ignored.
+    """
+    raw = re.sub(r'^[\W_]+', '', str(text or '').strip())
+    words = sorted({fold(a).strip() for a in cfg['authorize_answers'] if isinstance(a, str) and fold(a).strip()},
+                   key=len, reverse=True)
+    for word in words:
+        n = _consume(raw, word)
+        if n is None:
+            continue
+        rest = raw[n:]
+        rest = re.sub(r'^[\u0300-\u036f]+', '', rest)   # a combining mark left over from decomposed input
+        if rest and (rest[0].isalnum()):
+            continue
+        note = re.sub(r'^[\W_]+', '', rest).strip()
+        first = re.match(r'\w+', fold(note))
+        if first and first.group(0) in NEGATIONS:
+            return False, note
+        return True, note
+    return False, ''
 
 
 def verdict(cfg: dict, finding: dict) -> tuple[str, dict | None]:
@@ -116,8 +158,7 @@ def verdict(cfg: dict, finding: dict) -> tuple[str, dict | None]:
     untrusted |= holder_ids(cfg)
     if not by or by in untrusted:
         return UNTRUSTED, item
-    allowed = {normalise(a) for a in cfg['authorize_answers'] if isinstance(a, str)}
-    return (AUTHORIZE if normalise(item.get('answer')) in allowed else REJECT), item
+    return (AUTHORIZE if authorization(cfg, item.get('answer'))[0] else REJECT), item
 
 
 def statuses(ids: list[str]) -> dict[str, str]:
