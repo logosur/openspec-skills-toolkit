@@ -11,6 +11,7 @@ import time
 from datetime import datetime, timezone
 
 from . import config as C
+from . import sandbox as B
 from . import decide as D
 from . import notify as N
 from . import paths, provider, reader, runs
@@ -94,7 +95,7 @@ def status_data(cfg: dict, now: float) -> dict:
         'unusable': st.get('unusable'), 'state_age_s': st.get('age'), 'stored_mode': st.get('stored_mode'),
         'reading_trusted': st.get('trusted'), 'reading_at': reading_at, 'problem': st.get('problem'),
         'provider_ok': st.get('provider_ok'), 'forced': st.get('forced') if S.forced_in_force(st, now) else None,
-        'in_fallback': S.in_fallback(st, now),
+        'in_fallback': S.in_fallback(st, now), 'launcher_error': B.error(),
     }
 
 
@@ -133,7 +134,10 @@ def status_line(s: dict) -> str:
 
 def cmd_status(args, cfg, now):
     s = status_data(cfg, now)
-    print(json.dumps(s, indent=2, sort_keys=True) if args.json else status_line(s))
+    line = status_line(s)
+    if s['launcher_error']:
+        line += f'; sandbox launcher refused: {s["launcher_error"]}'
+    print(json.dumps(s, indent=2, sort_keys=True) if args.json else line)
     return OK
 
 

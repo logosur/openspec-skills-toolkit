@@ -1155,13 +1155,17 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
             'base_url': f'http://127.0.0.1:{self.server.server.server_address[1]}', 'auth_token': 'placeholder',
             'model': 'm:cloud', 'health_url': self.server.url, 'service': 'stub.service', 'start_wait_s': 1}})
         self.stub('systemctl', f'echo "$*" >> "{self.tmp}/systemctl.log"')
+        self.stub('bwrap')
+        self.stub('socat')
+        self.work = os.path.join(self.tmp, 'work')
+        os.makedirs(self.work)
 
     def run_launcher(self, *args, env=None):
         environ = self.env(FALLBACK_CLAUDE_BIN=self.fake, FALLBACK_MODE_FAKE_OUT=self.output,
                            FALLBACK_MODE_NOW=str(NOW))
         environ.update(env or {})
         return subprocess.run([sys.executable, str(REPO_ROOT / 'global/scripts/claude-fallback'), *args],
-                              capture_output=True, text=True, env=environ, timeout=30)
+                              capture_output=True, text=True, env=environ, timeout=30, cwd=self.work)
 
     def fake_call(self):
         with open(self.output) as fh:
@@ -1179,7 +1183,8 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         self.assertEqual(call['env']['ANTHROPIC_AUTH_TOKEN'], 'placeholder')
         self.assertEqual(call['env']['ANTHROPIC_API_KEY'], '')
         self.assertEqual(call['env']['CLAUDE_FALLBACK_RUN'], '1')
-        self.assertIn('{"tui":"default"}', call['argv'])
+        launcher_settings = json.loads(call['argv'][call['argv'].index('--settings') + 1])
+        self.assertEqual(launcher_settings['tui'], 'default')
         for key in ('ENABLE_CLAUDEAI_MCP_SERVERS', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
                     'DISABLE_ERROR_REPORTING', 'DISABLE_TELEMETRY'):
             self.assertIn(key, call['env'])
@@ -1225,6 +1230,62 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(slurp(os.path.join(self.tmp, 'systemctl.log')).splitlines(), ['--user start stub.service'])
         self.assertGreaterEqual(len(self.server.requests), 2)
+
+    def test_launcher_sandbox_settings_limit_filesystem_and_network(self):
+        denied = os.path.join(self.tmp, 'denied-store')
+        other = os.path.join(self.tmp, 'other-checkout')
+        os.makedirs(denied)
+        os.makedirs(other)
+        self.set_config({'enabled': True, 'sandbox': {'deny_read': [denied], 'other_checkouts': [other]},
+                         'provider': {'base_url': f'http://127.0.0.1:{self.server.server.server_address[1]}',
+                                      'health_url': self.server.url, 'model': 'm:cloud'}})
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        call = self.fake_call()
+        self.assertEqual(call['argv'].count('--settings'), 1)
+        settings = json.loads(call['argv'][call['argv'].index('--settings') + 1])
+        sandbox = settings['sandbox']
+        self.assertIs(sandbox['enabled'], True)
+        self.assertIs(sandbox['failIfUnavailable'], True)
+        self.assertIs(sandbox['allowUnsandboxedCommands'], False)
+        self.assertEqual(sandbox['excludedCommands'], [])
+        self.assertEqual(sandbox['filesystem']['allowWrite'],
+                         [os.path.realpath(self.work), os.path.realpath(call['env']['TMPDIR'])])
+        self.assertEqual(sandbox['filesystem']['denyRead'], [os.path.realpath(denied), os.path.realpath(other)])
+        self.assertEqual(sandbox['network']['allowedDomains'],
+                         [f'127.0.0.1:{self.server.server.server_address[1]}'])
+        self.assertNotEqual(call['env']['TMPDIR'], self.tmp)
+        self.assertFalse(os.path.exists(call['env']['TMPDIR']), 'the private temporary directory is removed on exit')
+
+    def test_launcher_caller_settings_cannot_disable_the_sandbox(self):
+        out = self.run_launcher('-p', 'hi', '--settings', '{"sandbox":{"enabled":false,"failIfUnavailable":false}}')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        argv = self.fake_call()['argv']
+        self.assertEqual(argv.count('--settings'), 1)
+        settings = json.loads(argv[argv.index('--settings') + 1])
+        self.assertIs(settings['sandbox']['enabled'], True)
+        self.assertIs(settings['sandbox']['failIfUnavailable'], True)
+
+    def test_launcher_missing_bubblewrap_refuses_and_status_shows_the_reason(self):
+        os.unlink(os.path.join(self.bin, 'bwrap'))
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 3)
+        self.assertIn('bubblewrap', out.stderr)
+        self.assertFalse(os.path.exists(self.output))
+        status = subprocess.run([sys.executable, SCRIPT, 'status'], capture_output=True, text=True, env=self.env())
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertIn('sandbox', status.stdout)
+        self.assertIn('bubblewrap', status.stdout)
+        data = json.loads(subprocess.run([sys.executable, SCRIPT, 'status', '--json'], capture_output=True, text=True,
+                                         env=self.env()).stdout)
+        self.assertIn('bubblewrap', data['launcher_error'])
+
+    def test_launcher_failed_sandbox_dependency_probe_refuses_to_start(self):
+        self.stub('bwrap', 'exit 1')
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 3)
+        self.assertIn('sandbox', out.stderr)
+        self.assertFalse(os.path.exists(self.output))
 
     def test_launcher_if_fallback_uses_the_plain_cli_with_an_unchanged_environment_in_anthropic_mode(self):
         plain = self.stub('claude', f'''printf '%s\\n' "$@" > "{self.tmp}/plain-argv"
@@ -1305,7 +1366,7 @@ class LauncherAuthTests(Base):
         out = subprocess.run([sys.executable, str(REPO_ROOT / 'global/scripts/claude-fallback'), '-p', 'hi',
                               '--output-format', 'json'], capture_output=True, text=True, timeout=90,
                              env=self.env(FALLBACK_CLAUDE_BIN=real_cli, CLAUDE_CODE_OAUTH_TOKEN=token,
-                                          FALLBACK_MODE_NOW=str(NOW)))
+                                          FALLBACK_MODE_NOW=str(NOW), PATH=self.bin + os.pathsep + os.defpath))
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertTrue(self.requests, 'the real CLI made no request to the header-logging stub')
         for request in self.requests:
@@ -1315,6 +1376,74 @@ class LauncherAuthTests(Base):
             authorization = request['headers'].get('Authorization')
             if authorization is not None:
                 self.assertEqual(authorization, 'Bearer placeholder')
+
+    def test_launcher_real_sandbox_denies_a_read_outside_the_grants(self):
+        executables = {name: shutil.which(name) for name in ('claude', 'bwrap', 'socat')}
+        missing = [name for name, path in executables.items() if not path]
+        if missing:
+            self.skipTest('real CLI sandbox test needs ' + ', '.join(missing))
+        denied = os.path.join(self.tmp, 'denied')
+        os.makedirs(denied)
+        with open(os.path.join(denied, 'synthetic.txt'), 'w') as fh:
+            fh.write('synthetic-private-marker')
+        outer = self
+        self.tool_results = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def answer(self, data):
+                payload = json.dumps(data).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_GET(self):
+                self.answer({'version': 'synthetic-stub'})
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+                request = json.loads(body)
+                results = []
+                for message in request.get('messages', []):
+                    content = message.get('content', [])
+                    if isinstance(content, list):
+                        results += [item for item in content if isinstance(item, dict) and item.get('type') == 'tool_result']
+                if results:
+                    outer.tool_results.extend(results)
+                    self.answer({'id': 'msg_synthetic_done', 'type': 'message', 'role': 'assistant',
+                                 'model': 'm:cloud', 'content': [{'type': 'text', 'text': 'DONE'}],
+                                 'stop_reason': 'end_turn', 'stop_sequence': None,
+                                 'usage': {'input_tokens': 1, 'output_tokens': 1}})
+                    return
+                self.answer({'id': 'msg_synthetic_tool', 'type': 'message', 'role': 'assistant', 'model': 'm:cloud',
+                             'content': [{'type': 'tool_use', 'id': 'toolu_synthetic', 'name': 'Bash',
+                                          'input': {'command': f'cat {denied}/synthetic.txt'}}],
+                             'stop_reason': 'tool_use', 'stop_sequence': None,
+                             'usage': {'input_tokens': 1, 'output_tokens': 1}})
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f'http://127.0.0.1:{server.server_address[1]}'
+        self.set_config({'enabled': True, 'sandbox': {'deny_read': [denied]},
+                         'provider': {'base_url': base, 'health_url': base + '/api/version', 'model': 'm:cloud',
+                                      'auth_token': 'placeholder'}})
+        out = subprocess.run([sys.executable, str(REPO_ROOT / 'global/scripts/claude-fallback'), '-p', 'hi',
+                              '--output-format', 'json', '--strict-mcp-config'], capture_output=True, text=True,
+                             timeout=90, env=self.env(FALLBACK_CLAUDE_BIN=executables['claude'],
+                                                      PATH=self.bin + os.pathsep + os.defpath))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertTrue(self.tool_results, 'the real CLI did not return a Bash result')
+        self.assertTrue(all(result.get('is_error') for result in self.tool_results), self.tool_results)
+        self.assertNotIn('synthetic-private-marker', json.dumps(self.tool_results))
+        self.assertIn('No such file or directory', json.dumps(self.tool_results))
 
 
 class DesktopProviderTests(Base):
@@ -2228,9 +2357,9 @@ class ConfigTests(Base):
                            'state_max_age_s': 600, 'handoff_max_calls': 25}.items():
             self.assertEqual(cfg[key], value, key)
         self.assertEqual(cfg['windows'], ['five_hour', 'seven_day'])
-        for key in ('provider', 'env_keep', 'deny_tools', 'secret_patterns', 'protected_branches', 'deploy_patterns',
-                    'held_prompt_prefixes', 'deploy_lock_paths', 'runs', 'excluded_projects', 'bin_dir', 'bin_links',
-                    'desktop'):
+        for key in ('provider', 'env_keep', 'sandbox', 'deny_tools', 'secret_patterns', 'protected_branches',
+                    'deploy_patterns', 'held_prompt_prefixes', 'deploy_lock_paths', 'runs', 'excluded_projects',
+                    'bin_dir', 'bin_links', 'desktop'):
             self.assertIn(key, cfg)
 
     def test_config_shipped_file_matches_the_code_defaults(self):

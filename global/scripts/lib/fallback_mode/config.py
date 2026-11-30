@@ -37,6 +37,11 @@ DEFAULTS = {
     'env_keep': ['HOME', 'USER', 'LOGNAME', 'PATH', 'SHELL', 'LANG', 'LC_*', 'TERM', 'COLORTERM', 'TMPDIR', 'XDG_*',
                  'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS', 'SSH_AUTH_SOCK',
                  'HEAVY_JOB_ID', 'CLAUDE_TOOLKIT_CONFIG_DIR', 'FALLBACK_MODE_*'],
+    'sandbox': {
+        'deny_read': ['~/.claude/.credentials.json', '~/.config/test-accounts', '~/.claude/state/ask-queue'],
+        'other_checkouts': [],
+        'network_allowed_domains': [],
+    },
     'deny_tools': ['Read(**/.env)', 'Read(**/.env.*)', 'Read(**/*.pem)', 'Read(**/*.key)', 'Read(**/.ssh/**)',
                    'Read(**/.aws/**)', 'Read(**/.netrc)', 'Read(**/.credentials.json)'],
     'secret_patterns': ['(^|/)\\.env(\\.[^/]*)?$', '\\.pem$', '\\.key$', '(^|/)\\.ssh(/|$)', '(^|/)\\.aws(/|$)',

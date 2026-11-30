@@ -45,6 +45,15 @@
     "CLAUDE_TOOLKIT_CONFIG_DIR",
     "FALLBACK_MODE_*"
   ],
+  "sandbox": {
+    "deny_read": [
+      "~/.claude/.credentials.json",
+      "~/.config/test-accounts",
+      "~/.claude/state/ask-queue"
+    ],
+    "other_checkouts": [],
+    "network_allowed_domains": []
+  },
   "deny_tools": [
     "Read(**/.env)",
     "Read(**/.env.*)",

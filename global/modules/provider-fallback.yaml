@@ -13,6 +13,8 @@ optional:
   binaries:
     systemctl: "`fallback-mode install` enables a systemd --user timer that runs `fallback-mode tick`"
     notify-send: desktop notices at each change of mode (libnotify)
+    bwrap: required by the launcher's mandatory Linux Bash sandbox; without it the launcher refuses to start
+    socat: required by the launcher's mandatory Linux Bash sandbox; without it the launcher refuses to start
 notes:
   - >-
     Opt-in, never a default, and inert as shipped: the config piece has enabled false and no model. Set both in your

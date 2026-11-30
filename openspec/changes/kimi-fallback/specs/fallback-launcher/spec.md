@@ -22,14 +22,46 @@ configured it SHALL exit 3 and start nothing.
 ### Requirement: The launcher runs unattended and wakes the provider
 
 The launcher SHALL turn off claude.ai MCP servers, non-essential traffic, error reporting and attribution headers as
-today's launcher does, and pass `--settings '{"tui":"default"}'` so no first-run question appears. When the provider
-does not answer its health URL, it SHALL try to start the configured user service once before starting the CLI.
+today's launcher does, and pass `--settings` with `{"tui":"default"}` plus the mandatory sandbox settings below so no
+first-run question appears. When the provider does not answer its health URL, it SHALL try to start the configured user
+service once before starting the CLI.
 
 #### Scenario: Provider asleep
 
 - **GIVEN** a health URL that refuses connections and a stub `systemctl` that records its calls
 - **WHEN** `claude-fallback -p hi` runs with the fake CLI
 - **THEN** the stub was asked once to start the configured service, and the fake CLI received the `--settings` value
+
+### Requirement: Bash filesystem and network are contained
+
+The launcher SHALL require `sandbox.enabled`, `failIfUnavailable` and `allowUnsandboxedCommands: false`. Bash writes
+SHALL be limited to the working directory and a private `TMPDIR`; reads SHALL deny `sandbox.deny_read` and
+`other_checkouts`; network SHALL be limited to provider hosts and `sandbox.network_allowed_domains`.
+
+#### Scenario: Restricted Bash
+
+- **GIVEN** a working directory, a private temporary directory, denied stores and a loopback provider
+- **WHEN** the launcher builds its CLI settings
+- **THEN** only those two directories are write grants, every denied store is in `filesystem.denyRead`, and only the
+  provider host and port are in `network.allowedDomains`
+
+### Requirement: The launcher never runs unsandboxed
+
+The launcher SHALL probe bubblewrap and socat before provider work. A missing dependency or failed probe SHALL exit 3
+without starting the CLI and record a reason shown by status. Caller `--settings` arguments SHALL be removed so they
+cannot weaken the sandbox. A real-CLI test SHALL skip with a reason when a required executable is absent.
+
+#### Scenario: Sandbox unavailable
+
+- **GIVEN** bubblewrap is absent or its startup probe fails
+- **WHEN** the launcher is invoked
+- **THEN** it exits 3, the fake CLI is not started, and status names the sandbox failure
+
+#### Scenario: Caller tries to disable the sandbox
+
+- **GIVEN** a caller `--settings` value with `sandbox.enabled: false`
+- **WHEN** the launcher runs the CLI
+- **THEN** the CLI receives exactly one settings argument, with the sandbox still enabled and required
 
 ### Requirement: The launcher starts from an allow-listed environment
 
