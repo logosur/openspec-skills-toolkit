@@ -164,7 +164,8 @@ most `max_parallel` (default 2) machine-wide, one active run per worktree. Runs 
 - **Environment:** the launcher starts from `env_keep` only; `CLAUDE_CODE_OAUTH_TOKEN`, the app's messaging token and
   the account and organisation ids never reach a Kimi process (E5, E10). E13 is tested before anything relies on it.
 - **Secrets:** `deny_tools` (config) passed as `--disallowedTools`, and the gate denies `Read`/`Bash` on the same
-  patterns and any call of the test-account store. Best effort by pattern, not a security boundary; stated so.
+  patterns and any call of the test-account store. D13 makes the CLI's required Bash sandbox the operating-system
+  boundary; these text and tool-pattern checks are only its second layer.
 - **Operations:** in a Kimi process the gate denies push or merge to `protected_branches`, commands matching
   `deploy_patterns`, every `ask-queue` invocation or direct read/write of the question queue, and project pauses. A Kimi
   run may commit and push its own branch, as a child
