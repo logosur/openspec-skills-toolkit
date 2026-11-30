@@ -1,6 +1,7 @@
 """Execution of one detached fallback run (design D9). This code never merges, integrates or deploys."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -37,15 +38,59 @@ def result_line(output: str) -> str | None:
     return matches[-1] if matches else None
 
 
-def credit_refused(output: str, cfg: dict) -> bool:
-    pattern = cfg['provider']['credit_refusal_pattern']
-    statuses = '|'.join(re.escape(str(code)) for code in pattern['statuses'])
-    status_seen = bool(statuses and re.search(rf'(?<!\d)(?:{statuses})(?!\d)', output))
-    body = pattern.get('body_regex') or ''
+def structured_errors(text: str) -> list[dict]:
+    """Structured CLI error objects, never arbitrary JSON snippets embedded in prose."""
     try:
-        return status_seen and (not body or re.search(body, output, re.IGNORECASE) is not None)
-    except re.error:
-        return status_seen
+        documents = [json.loads(text)]
+    except (ValueError, TypeError):
+        documents = []
+        for line in text.splitlines():
+            try:
+                documents.append(json.loads(line))
+            except ValueError:
+                pass
+    errors = []
+    for document in documents:
+        if not isinstance(document, dict):
+            continue
+        error = document.get('error')
+        if isinstance(error, dict):
+            errors.append(error)
+        elif isinstance(error, str):
+            errors.append({'message': error})
+        elif document.get('is_error') is True or document.get('type') == 'error':
+            errors.append(document)
+    return errors
+
+
+def credit_refused(error_output: str, cfg: dict) -> bool:
+    """Match a configured status only in provider/CLI error text, never in the model's ordinary output."""
+    pattern = cfg['provider']['credit_refusal_pattern']
+    statuses = {str(code) for code in pattern['statuses']}
+    if not statuses:
+        return False
+    codes = '|'.join(re.escape(code) for code in sorted(statuses))
+    status = re.compile(rf'(?<![\w])(?:HTTP(?:/\d+(?:\.\d+)?)?\s+(?:status\s+)?|'
+                        rf'status(?:\s+code)?["\']?\s*[:=]?\s*)(?:{codes})(?!\d)', re.IGNORECASE)
+    api_error = re.compile(rf'\bAPI\s+Error\s*:\s*(?:{codes})(?!\d)', re.IGNORECASE)
+    matched = []
+    for line in error_output.splitlines():
+        provider_error = re.search(r'\bprovider\b|\bAPI\s+Error\b|^\s*Error\b', line, re.IGNORECASE)
+        if provider_error and (status.search(line) or api_error.search(line)):
+            matched.append(line)
+    for error in structured_errors(error_output):
+        text = json.dumps(error, ensure_ascii=False)
+        field_seen = any(str(error.get(key)) in statuses for key in ('status', 'status_code', 'statusCode', 'code'))
+        if field_seen or status.search(text) or api_error.search(text):
+            matched.append(text)
+    body = pattern.get('body_regex') or ''
+    for text in matched:
+        try:
+            if not body or re.search(body, text, re.IGNORECASE):
+                return True
+        except re.error:
+            return True
+    return False
 
 
 def timeout_seconds(cfg: dict) -> float:
@@ -100,6 +145,7 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
     with open(os.path.join(base, 'brief.md')) as fh:
         prompt = PREAMBLE + fh.read()
     model_output = ''
+    provider_error = ''
     model_exit = 1
     reason = None
     try:
@@ -107,11 +153,13 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
                                    cwd=data['cwd'], input=prompt, capture_output=True, text=True,
                                    timeout=timeout_seconds(cfg))
         model_exit = completed.returncode
-        model_output = _text(completed.stdout) + _text(completed.stderr)
+        provider_error = _text(completed.stderr)
+        model_output = _text(completed.stdout) + provider_error
     except subprocess.TimeoutExpired as exc:
         model_exit = 124
         reason = 'timeout'
-        model_output = _text(exc.stdout) + _text(exc.stderr) + '\nrunner: model timeout\n'
+        provider_error = _text(exc.stderr)
+        model_output = _text(exc.stdout) + provider_error + '\nrunner: model timeout\n'
     except OSError as exc:
         model_exit = 127
         reason = 'launcher_error'
@@ -131,7 +179,7 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
             fh.write('\n--- check ---\n' + check_output)
     os.chmod(os.path.join(base, 'output.log'), 0o600)
 
-    refused = credit_refused(model_output, cfg)
+    refused = credit_refused(provider_error, cfg)
     if refused:
         outcome, reason = 'failed', 'credit_refused'
     elif reason == 'timeout':
