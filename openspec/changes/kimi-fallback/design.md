@@ -216,6 +216,23 @@ working directory or a temporary directory. Interpreters may run only a file ins
 defaults in `fallback-mode.json` and use the same machine override as the other config keys. Protected-store, queue,
 deploy, pause and Git denials remain in force beneath the allow-list.
 
+## D15. The launcher's containment includes Read, Edit and Write
+
+D13's operating-system sandbox covers Bash, but the CLI's file tools use permission rules and also inherit every
+`permissions.additionalDirectories` entry from user settings. Probe 0.7 found that an empty array in `--settings` does
+not replace those inherited entries. The launcher therefore reads the user-settings list and adds every inherited
+directory to the configured `sandbox.deny_read` and `sandbox.other_checkouts` paths when building file-tool denies.
+Each path gets exact and recursive `Read`, `Edit` and `Write` rules using the CLI's `//<absolute-path>` spelling. An
+absolute rule with only one leading slash does not match. `Write(...)` alone did not deny the Write tool; the `Edit(...)`
+rule did, including in bypass mode, so all three rules are emitted rather than relying on the Write spelling.
+
+`permissions.blockWritesOutsideWorkingDirectories` is required, the working directory remains the run directory, and
+the private temporary directory is supplied as this launch's additional directory so file tools may write there. The
+probe observed outside writes denied and working/temporary writes allowed, also in bypass mode. Explicit denies contain
+inherited directories, which remain additional directories because settings merge. Caller settings are still stripped,
+so they cannot weaken these keys. The installed CLI can enforce the boundary; no inherited-directory launch refusal is
+needed. Evidence: probe 0.7.
+
 ## Alternatives rejected
 
 - **Arm the app switch for the next quit / switch while no turn runs:** D6.

@@ -1281,6 +1281,45 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         self.assertNotEqual(call['env']['TMPDIR'], self.tmp)
         self.assertFalse(os.path.exists(call['env']['TMPDIR']), 'the private temporary directory is removed on exit')
 
+    def test_launcher_file_tool_denies_cover_configured_paths_and_write_boundary(self):
+        denied = os.path.join(self.tmp, 'denied-store')
+        other = os.path.join(self.tmp, 'other-checkout')
+        self.set_config({'enabled': True, 'sandbox': {'deny_read': [denied], 'other_checkouts': [other]},
+                         'provider': {'model': 'm:cloud', 'health_url': self.server.url}})
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        call = self.fake_call()
+        settings = json.loads(call['argv'][call['argv'].index('--settings') + 1])
+        permissions = settings['permissions']
+        rules = set(permissions['deny'])
+        for path in (denied, other):
+            real = os.path.realpath(path)
+            for tool in ('Read', 'Edit', 'Write'):
+                self.assertIn(f'{tool}(/{real})', rules)
+                self.assertIn(f'{tool}(/{real}/**)', rules)
+        self.assertIs(permissions['blockWritesOutsideWorkingDirectories'], True)
+        self.assertEqual(permissions['additionalDirectories'], [os.path.realpath(call['env']['TMPDIR'])])
+
+    def test_launcher_run_with_inherited_directory_is_contained(self):
+        inherited = os.path.join(self.tmp, 'inherited-notes')
+        os.makedirs(inherited)
+        user_settings = os.path.join(self.home, '.claude', 'settings.json')
+        os.makedirs(os.path.dirname(user_settings))
+        with open(user_settings, 'w') as fh:
+            json.dump({'permissions': {'additionalDirectories': [inherited]}}, fh)
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        call = self.fake_call()
+        settings = json.loads(call['argv'][call['argv'].index('--settings') + 1])
+        permissions = settings['permissions']
+        rules = set(permissions['deny'])
+        real = os.path.realpath(inherited)
+        for tool in ('Read', 'Edit', 'Write'):
+            self.assertIn(f'{tool}(/{real})', rules)
+            self.assertIn(f'{tool}(/{real}/**)', rules)
+        self.assertIs(permissions['blockWritesOutsideWorkingDirectories'], True)
+        self.assertEqual(permissions['additionalDirectories'], [os.path.realpath(call['env']['TMPDIR'])])
+
     def test_launcher_caller_settings_cannot_disable_the_sandbox(self):
         out = self.run_launcher('-p', 'hi', '--settings', '{"sandbox":{"enabled":false,"failIfUnavailable":false}}')
         self.assertEqual(out.returncode, 0, out.stderr)

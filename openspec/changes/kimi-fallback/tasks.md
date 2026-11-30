@@ -117,6 +117,17 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       Done. The reviewer's `XDG_SESSION_TOKEN` and `FALLBACK_MODE_API_KEY` cases plus secret/password variants pass;
       all 16 launcher tests pass.
 
+- [x] 4.7 D15: probe `--settings` inheritance and Read/Edit/Write permission rules with a throwaway HOME and synthetic
+      paths, then emit exact and recursive double-slash denies for configured and inherited paths, require the
+      outside-write block and grant only the private temporary directory as this launch's additional directory.
+      Done. Probe 0.7 records that empty arrays do not clear inheritance and that Edit denies also cover Write.
+- [x] 4.8 D15 tests: generated settings cover a configured path, and a launcher run with an inherited user-settings
+      directory is contained. Check: both new tests fail before the launcher change and pass after; the complete
+      `test_fallback_mode.py` file passes.
+      Done. `test_launcher_file_tool_denies_cover_configured_paths_and_write_boundary` and
+      `test_launcher_run_with_inherited_directory_is_contained` showed the missing `permissions` key before the fix
+      and pass with the generated denies and write boundary.
+
 ## 5. Gate
 
 - [x] 5.1 `global/hooks/fallback-gate`, `UserPromptSubmit` branch: hold, journal, markers once per episode,
