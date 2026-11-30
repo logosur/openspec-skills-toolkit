@@ -160,11 +160,16 @@ def prompt_decision(payload, cfg, current, now):
     watcher = WATCH_MARKER.search(prompt)
     if watcher:
         marker = watcher.group(1)
-        with session_record(session, episode) as record:
-            markers = record.setdefault('markers', [])
-            if marker not in markers:
-                markers.append(marker)
-                return
+        try:
+            marker_episode = int(watcher.group(2))
+        except ValueError:
+            marker_episode = None
+        if marker_episode == episode:
+            with session_record(session, episode) as record:
+                markers = record.setdefault('markers', [])
+                if marker not in markers:
+                    markers.append(marker)
+                    return
     if any(stripped.startswith(prefix) for prefix in cfg['held_prompt_prefixes']) or not is_human(payload, account):
         journal(payload, episode, now)
         block(f'Fallback mode is active (episode {episode}): this automated prompt is held; queue work with '

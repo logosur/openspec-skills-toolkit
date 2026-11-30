@@ -28,7 +28,8 @@ pause: origin kind other than human, or a known automated prefix) and every prom
 ### Requirement: Some automated prompts pass the hold
 
 The hold SHALL let through, once per session per episode, a prompt carrying the watcher's `FALLBACK` or `FALLBACK_END`
-marker; always a prompt carrying the account-switch marker; and never hold a process with `CLAUDE_FALLBACK_RUN=1`.
+marker only when its episode number equals the current episode; always a prompt carrying the account-switch marker; and
+never hold a process with `CLAUDE_FALLBACK_RUN=1`.
 
 #### Scenario: Account switch resume
 
