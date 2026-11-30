@@ -61,6 +61,10 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       state is absent, never refreshed into a live episode. Check: `-k cli_tick_does_not_revive`,
       `-k run_add_does_not_copy` and `-k stale` pass after failing on the old tick and metadata paths.
       Done. Grep shows `read_raw()` only inside the state module; all eight stale-state tests pass.
+- [x] 2.5 Preserve episode continuity when `tick` re-evaluates stale state from a trusted reading, discard it on an
+      unknown reading, judge one snapshot in `fresh_raw()` and hold a common lock around every state read-modify-write.
+      Check: `-k credit_refusal_does_not_revive_stale_episode_between_reads` fails before and passes after; the whole
+      `test_fallback_mode.py` file passes, including both tick regressions and every stale-writer case.
 
 ## 3. CLI
 

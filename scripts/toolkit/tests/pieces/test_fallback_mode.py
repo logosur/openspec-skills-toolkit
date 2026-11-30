@@ -2397,6 +2397,25 @@ fi
         self.assertIs(state['provider_credit_refused'], True)
         self.assertFalse(os.path.exists(S.flag_file()))
 
+    def test_run_exec_credit_refusal_does_not_revive_stale_episode_between_reads(self):
+        stale = fallback_state(episode=9, provider_ok=True)
+        S.write(stale, NOW - 30 * 60)
+        S.sync_flag(stale, NOW - 30 * 60)
+        original_read = S.read
+
+        def write_fresh_state_before_second_read(now, max_age_s):
+            fresh = {'mode': 'anthropic', 'episode': 10, 'provider_ok': True}
+            S.write(fresh, now)
+            S.sync_flag(fresh, now)
+            return original_read(now, max_age_s)
+
+        with mock.patch.object(S, 'read', side_effect=write_fresh_state_before_second_read):
+            with mock.patch.object(RUN.N, 'announce'):
+                RUN.mark_credit_refused({'episode': 9}, NOW)
+        state = self.state()
+        self.assertEqual((state['mode'], state['episode']), ('anthropic', 0))
+        self.assertFalse(os.path.exists(S.flag_file()))
+
     def test_run_exec_credit_refusal_ignores_http_status_in_model_output(self):
         self.assertFalse(RUN.credit_refused('handler returned HTTP 402 in the new test', cfg_of()))
         self.execute_inline()
