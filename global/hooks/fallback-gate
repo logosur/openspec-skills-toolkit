@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -186,7 +187,8 @@ def allowed_after_cap(tool, tool_input):
     if tool != 'Bash':
         return False
     command = tool_input.get('command')
-    if not isinstance(command, str) or re.search(r'[;&|\n]', command):
+    # Quotes group arguments; every operator that can substitute, redirect, expand or join another command is refused.
+    if not isinstance(command, str) or re.search(r'[;&|\n`$<>()\[\]*?{}~#]', command):
         return False
     try:
         words = shlex.split(command)
@@ -194,11 +196,14 @@ def allowed_after_cap(tool, tool_input):
         return False
     if not words:
         return False
-    if os.path.basename(words[0]) in ('python', 'python3'):
-        if len(words) < 2:
-            return False
-        words = words[1:]
-    return os.path.basename(words[0]) in ('fallback-mode', 'supervisor-lock')
+    name = os.path.basename(words[0])
+    if name not in ('fallback-mode', 'supervisor-lock'):
+        return False
+    found = shutil.which(words[0])
+    if not found:
+        return False
+    installed = os.path.realpath(os.path.join(paths.claude_dir(), 'scripts', name))
+    return os.path.realpath(found) == installed
 
 
 def git_dir(cwd):
@@ -361,17 +366,38 @@ def secret_hit(values, cfg):
     return False
 
 
+INTERPRETER_FLAGS = {
+    'python': {'-c'}, 'python3': {'-c'}, 'sh': {'-c'}, 'bash': {'-c'}, 'perl': {'-e'}, 'node': {'-e'},
+}
+
+
+def interpreter_one_liner(command):
+    """Whether any tokenized shell segment is an interpreter with inline source."""
+    try:
+        segments = shell_segments(command)
+    except (ValueError, TypeError):
+        return False
+    for words in segments:
+        for index, word in enumerate(words[:-1]):
+            if words[index + 1] in INTERPRETER_FLAGS.get(os.path.basename(word), set()):
+                return True
+    return False
+
+
 def question_queue_hit(values, cwd):
     """Whether a call invokes ask-queue or names its default or explicitly configured storage."""
+    root = os.path.realpath(os.path.expanduser(os.environ.get('ASK_QUEUE_DIR', '~/.claude/state/ask-queue')))
     for value in values:
         if re.search(r'(?:^|[/\s])ask-queue(?=$|[/\s])', value):
             return True
-    root = os.path.realpath(os.path.expanduser(os.environ.get('ASK_QUEUE_DIR', '~/.claude/state/ask-queue')))
-    for value in values:
+        if interpreter_one_liner(value) and root in value:
+            return True   # a path embedded in interpreter source is not a standalone shell word
         try:
             words = shlex.split(value)
         except ValueError:
             words = [value]
+        if any(os.path.basename(word) == 'ask-queue' for word in words):
+            return True
         for word in words:
             path = os.path.expanduser(word)
             if not os.path.isabs(path):
@@ -434,7 +460,7 @@ def push_refs(words, cwd):
     # Without --repo the first positional is the remote; with it every positional is a refspec.
     refs = positionals if repo_option else positionals[1:]
     if not refs:
-        return [current_branch(cwd)]
+        raise GitTargetUnknown('push has no explicit refspec; configured push defaults could include protected branches')
     destinations = []
     for ref in refs:
         candidate = ref[1:] if ref.startswith('+') else ref
@@ -486,9 +512,13 @@ def git_arguments(words, cwd):
         start = next(i for i, word in enumerate(words) if os.path.basename(word) == 'git') + 1
     except StopIteration:
         return None, [], cwd
-    takes_value = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path'}
+    if any(re.match(r'^GIT_[A-Za-z0-9_]+=', word) for word in words[:start - 1]):
+        raise GitTargetUnknown('GIT_* environment assignments redirect the repository or its configuration')
+    takes_value = {'-C', '--namespace', '--exec-path'}
     while start < len(words) and words[start].startswith('-'):
         word = words[start]
+        if word == '-c' or (word.startswith('-c') and word != '--'):
+            raise GitTargetUnknown('git -c can change push defaults and repository behaviour')
         if word in ('--git-dir', '--work-tree', '--namespace') or \
                 any(word.startswith(option + '=') for option in ('--git-dir', '--work-tree', '--namespace')):
             raise GitTargetUnknown(f'{word} makes the effective checkout ambiguous')
@@ -533,25 +563,33 @@ def fallback_process_decision(payload, cfg):
     command = tool_input.get('command')
     if not isinstance(command, str):
         raise ValueError('Bash command is not a string')
-    if re.search(r'(?:^|[/\s])test-account(?:$|\s)', command):
+    try:
+        segments = shell_segments(command)
+    except ValueError as exc:
+        deny(f'fallback-gate: cannot tokenize this command safely ({exc}); an uncertain command is forbidden.')
+        return
+    normalized = '\n'.join(' '.join(segment) for segment in segments)
+    if any(os.path.basename(word) == 'test-account' for segment in segments for word in segment):
         deny('fallback-gate: fallback processes may not call the test-account store.')
         return
     for pattern in cfg['deploy_patterns']:
-        if re.search(pattern, command):
+        if re.search(pattern, normalized):
             deny(f'fallback-gate: deploys are forbidden in fallback processes (matched {pattern!r}); '
                  'leave the deploy to the supervisor after the episode.')
             return
-    pause = re.search(r'(?:^|[/\s])project-pause(?:\s|$)', command) and re.search(r'(?:^|\s)(pause|resume)(?:\s|$)',
-                                                                                 command)
-    if pause:
-        deny(f'fallback-gate: fallback processes may not {pause.group(1)} a project.')
-        return
-    if re.search(r'(?:^|[/\s])heavy-job(?:\s|$)', command) and \
-            (re.search(r'(?:^|\s)priority(?:\s|$)', command) or '--priority-order' in command):
-        deny('fallback-gate: fallback processes may not change heavy-job priority.')
-        return
+    for segment in segments:
+        names = [os.path.basename(word) for word in segment]
+        if 'project-pause' in names:
+            action = next((word for word in segment if word in ('pause', 'resume')), None)
+            if action:
+                deny(f'fallback-gate: fallback processes may not {action} a project.')
+                return
+        if 'heavy-job' in names and ('priority' in segment or '--priority-order' in segment
+                                     or any(word.startswith('--priority-order=') for word in segment)):
+            deny('fallback-gate: fallback processes may not change heavy-job priority.')
+            return
     effective_cwd = payload.get('cwd') or os.getcwd()
-    for segment in shell_segments(command):
+    for segment in segments:
         if segment and os.path.basename(segment[0]) == 'cd':
             arguments = segment[1:]
             if arguments and arguments[0] == '--':
@@ -565,6 +603,10 @@ def fallback_process_decision(payload, cfg):
             continue
         try:
             operation, words, command_cwd = git_arguments(segment, effective_cwd)
+            if operation in ('switch', 'checkout', 'worktree'):
+                deny(f'fallback-gate: git {operation} can change the effective checkout; fallback runs stay in their '
+                     'own worktree and on their own branch.')
+                return
             if operation in ('merge', 'rebase', 'push') and command_cwd is None:
                 raise GitTargetUnknown('an earlier cd did not resolve to a usable directory')
             if operation == 'merge' or operation == 'rebase':

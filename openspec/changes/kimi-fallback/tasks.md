@@ -131,6 +131,17 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       Done. All 29 installer tests pass; 200-call medians are 1.19 ms without the active flag and 64.02 ms with it,
       recorded in `evidence/probes.md`.
 
+- [x] 5.6 D13: make fallback-process command checks tokenized and deny-when-uncertain; deny Git checkout switches,
+      redirection and configuration, require an explicit push refspec, and inspect interpreter one-liners for queue
+      paths. Check: the reviewer scenarios in `-k gate_kimi_quoting`, `-k gate_kimi_git_cannot`,
+      `-k gate_kimi_push_requires` and `-k gate_kimi_interpreter` fail before and pass after; `-k gate_kimi` passes.
+      Done. The exact quoted, switched-checkout, environment-redirection, configured-push and inline-source probes are
+      regression tests; all 26 gate safety, desktop, fail-open and exemption selections pass.
+- [x] 5.7 D13: after the hand-off cap allow only exact `fallback-mode` and `supervisor-lock` invocations resolved to
+      their installed paths, with no shell operators, substitutions or interpreter wrappers. Check:
+      `-k gate_desktop_after_cap` fails before and passes after; `-k gate` passes.
+      Done. All 35 gate tests pass; the 200-call hook timing remains below both limits.
+
 ## 6. Runs
 
 - [x] 6.1 `run add|list|cancel` with every refusal of «A run is queued…». Check: `-k run_add` passes.

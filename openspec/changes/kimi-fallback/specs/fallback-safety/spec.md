@@ -44,6 +44,42 @@ branch SHALL pass.
 - **WHEN** the hook runs
 - **THEN** it denies
 
+### Requirement: Command denials use tokenized shell words
+
+For fallback processes, the gate SHALL tokenize shell commands before matching command names and arguments. Quoting or
+repeated whitespace SHALL NOT bypass denials. Inline source of `python3 -c`, `sh -c`, `bash -c`, `perl -e` and `node -e`
+SHALL be checked for question-queue storage paths. A command the tokenizer cannot understand SHALL be denied.
+
+#### Scenario: Quoted protected command
+
+- **GIVEN** a fallback process and `"ask-queue" list` or `make   deploy`
+- **WHEN** the hook runs
+- **THEN** it denies exactly as for the unquoted, normally spaced form
+
+#### Scenario: Interpreter reads queue storage
+
+- **GIVEN** a fallback process and `python3 -c` source that opens the configured queue file
+- **WHEN** the hook runs
+- **THEN** it denies the call even though the path is embedded in source rather than a standalone shell word
+
+### Requirement: Git cannot redirect or implicitly broaden an operation
+
+The gate SHALL deny fallback-process Git `switch`, `checkout`, `worktree`, `-c`, `--git-dir`, `--work-tree` and `GIT_*`
+assignments. Every allowed push SHALL name an explicit refspec; configured push defaults or remote refspecs SHALL NOT be
+assumed to affect only the current branch.
+
+#### Scenario: Switch before integration
+
+- **GIVEN** a feature checkout and `git switch main && git merge feature/x`
+- **WHEN** the hook runs
+- **THEN** it denies before evaluating the merge against the old branch
+
+#### Scenario: Push default configured
+
+- **GIVEN** a feature checkout and `git -c push.default=matching push origin`
+- **WHEN** the hook runs
+- **THEN** it denies; `git push origin feature/x` remains allowed
+
 ### Requirement: The gate fails open and never breaks a session
 
 Any exception, malformed input, missing or corrupt config or state SHALL let the call through with no output and a
