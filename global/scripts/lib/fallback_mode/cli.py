@@ -38,7 +38,7 @@ def runs_queued() -> bool:
 # ------------------------------------------------------------------ tick
 
 def cmd_tick(args, cfg, now):
-    stored, _ = S.read_raw()
+    stored = S.fresh_raw(now, cfg['state_max_age_s'])
     prev = stored or {}
     if not C.active(cfg):
         decision = D.decide({}, None, stored, cfg, now)
@@ -189,9 +189,7 @@ def parse_duration(text: str):
 
 
 def cmd_force(args, cfg, now):
-    stored, _ = S.read_raw()
-    if stored is not None and S.read(now, cfg['state_max_age_s'])['unusable']:
-        stored = None   # a stale state is not revived by writing it again with a fresh timestamp
+    stored = S.fresh_raw(now, cfg['state_max_age_s'])
     st = D.base_state(stored)
     if args.action == 'off':
         if stored is None:
@@ -234,9 +232,7 @@ def cmd_install(args, cfg, now):
 
 def prepare_immediate_run(cfg, now):
     """An --now run does not wait for the timer: probe once, persist the health and let dispatch start it at once."""
-    stored, _ = S.read_raw()
-    if stored is not None and S.read(now, cfg['state_max_age_s'])['unusable']:
-        stored = None   # an immediate run treats stale state as absent, just as every reader does
+    stored = S.fresh_raw(now, cfg['state_max_age_s'])
     if stored and stored.get('provider_credit_refused'):
         return
     new = dict(stored or D.base_state(None))

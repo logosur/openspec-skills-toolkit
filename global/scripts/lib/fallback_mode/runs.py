@@ -191,7 +191,7 @@ def add(cwd: str, brief_file: str, check: str, label: str, immediate: bool, cfg:
                 fh.write(brief)
             os.chmod(brief_path, 0o600)
             sequence = max((row.get('sequence', 0) for row in all_runs()), default=0) + 1
-            stored, _ = S.read_raw()
+            stored = S.fresh_raw(now, cfg['state_max_age_s'])
             data = dict(work, id=run_id, sequence=sequence, label=label or '', check=check, immediate=immediate,
                         status='pending', created_at=now, started_at=None, ended_at=None,
                         episode=(stored or {}).get('episode', 0), unit=UNIT_PREFIX + run_id, reason=None)
