@@ -11,6 +11,7 @@ Se cargan en todas las sesiones, así que son breves. Las políticas de cada pro
 - Resolver sin preguntar lo que se pueda comprobar o ejecutar de forma segura dentro del alcance.
 - Lo que lo documentado no zanja lo decide un panel de agentes (skill `panel-de-decision`), se anota y se sigue.
 - Antes de borrar, publicar o tocar estado difícil de recuperar: fijar el objetivo exacto y preferir lo reversible.
+- Con el módulo `provider-fallback` instalado: modo de reserva y sus límites (`~/.claude/rules/proveedor-de-reserva.md`).
 - Matar solo procesos propios (`~/.claude/rules/matar-procesos-solo-propios.md`).
 - Subagentes y sesiones nuevas con modelo explícito y barato; Opus o Fable solo con motivo escrito
   (`~/.claude/rules/subagentes-con-modelo-explicito.md`).

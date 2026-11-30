@@ -239,10 +239,10 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 
 ## 8. Module and texts
 
-- [ ] 8.1 `global/modules/provider-fallback.yaml` (files, hooks, config, optional binaries, notes: opt-in, `install`
+- [x] 8.1 `global/modules/provider-fallback.yaml` (files, hooks, config, optional binaries, notes: opt-in, `install`
       writes the timer and links, nothing switches the app, content goes to the provider's servers); declare the
       touched pieces' optional use in their manifests' notes. Check: installer tests pass.
-- [ ] 8.2 `global/rules/proveedor-de-reserva.md` (short, Spanish like the other global rules): what a session does in
+- [x] 8.2 `global/rules/proveedor-de-reserva.md` (short, Spanish like the other global rules): what a session does in
       fallback mode, what stays on the plan, no advisor, no new sessions, runs instead, what a run may not do, the app
       is never switched by an agent; pointer line in `global/CLAUDE.md`. Check: the file exists and is under 40 lines.
 - [ ] 8.3 `global/skills/supervisa-sesiones/reference/modo-reserva.md` (the hand-off turn of D8 and the
