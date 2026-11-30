@@ -248,7 +248,7 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 - [x] 8.3 `global/skills/supervisa-sesiones/reference/modo-reserva.md` (the hand-off turn of D8 and the
       `FALLBACK_END` review: read results, integrate what passed, re-wake held sessions) and one pointer line in
       `SKILL.md`; `subagent-orchestration` is referenced, not repeated. Check: the pointer resolves.
-- [ ] 8.4 `README.md` (module table row, opt-in list) and `examples/override-full/` (module on, synthetic values).
+- [x] 8.4 `README.md` (module table row, opt-in list) and `examples/override-full/` (module on, synthetic values).
       Check: `examples/override-full/try.sh` runs green, or its failure is unrelated and reported.
 - [ ] 8.5 Repository gates. Check: `python3 -m unittest scripts/test_validate_toolkit.py && python3
       scripts/validate-toolkit.py` exits 0 (no catalog change: parity untouched); `python3 -m unittest discover -s
