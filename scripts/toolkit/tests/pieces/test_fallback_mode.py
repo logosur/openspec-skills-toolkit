@@ -1507,6 +1507,14 @@ class GateBase(Base):
         self.cwd = os.path.join(self.tmp, 'work')
         os.makedirs(self.cwd)
         self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'}})
+        installed = os.path.join(self.home, '.claude', 'scripts')
+        os.makedirs(installed)
+        for name in ('fallback-mode', 'supervisor-lock'):
+            target = os.path.join(installed, name)
+            with open(target, 'w') as fh:
+                fh.write('#!/bin/sh\nexit 0\n')
+            os.chmod(target, 0o700)
+            os.symlink(target, os.path.join(self.bin, name))
 
     def activate(self, episode=7, **extra):
         S.write(dict(fallback_state(), episode=episode, **extra), NOW)
@@ -1650,6 +1658,20 @@ class GateDesktopTests(GateBase):
         bypass = self.hook(event='PreToolUse', tool='Bash', tool_input={'command': 'echo fallback-mode'})
         self.assertIn('end the turn', bypass['hookSpecificOutput']['permissionDecisionReason'])
 
+    def test_gate_desktop_after_cap_allows_only_exact_installed_commands(self):
+        self.activate()
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'}, 'handoff_max_calls': 1})
+        self.hook(event='PreToolUse', tool='Read')
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Read'))
+        for command in ('fallback-mode status `printf synthetic`', 'fallback-mode status $(printf synthetic)',
+                        'python3 /tmp/fallback-mode', '/tmp/fallback-mode status'):
+            with self.subTest(command=command):
+                out = self.hook(event='PreToolUse', tool='Bash', tool_input={'command': command})
+                self.assertIn('end the turn', out['hookSpecificOutput']['permissionDecisionReason'])
+        for command in ('fallback-mode status', 'supervisor-lock wait --owner S --timeout 600'):
+            with self.subTest(command=command):
+                self.assertIsNone(self.hook(event='PreToolUse', tool='Bash', tool_input={'command': command}))
+
     def test_gate_desktop_typed_prompt_starts_a_new_budget_without_a_second_notice(self):
         self.activate()
         self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'}, 'handoff_max_calls': 1})
@@ -1734,12 +1756,12 @@ class GateKimiTests(GateBase):
         subprocess.run(['git', '-C', main, 'commit', '-q', '-m', 'Initial synthetic fixture'], check=True)
         shutil.rmtree(self.cwd)
         subprocess.run(['git', '-C', main, 'worktree', 'add', '-q', '-b', 'feature/review', self.cwd], check=True)
-        for command in (f'git -C {main} merge feature/x', f'cd {main} && git rebase feature/x',
-                        f'cd {main} && git push origin'):
+        for command in (f'git -C {main} merge feature/x', f'cd {main} && git rebase feature/x'):
             with self.subTest(command=command):
                 self.denied(self.kimi('Bash', {'command': command}), 'protected')
+        self.denied(self.kimi('Bash', {'command': f'cd {main} && git push origin'}), 'explicit refspec')
         self.assertIsNone(self.kimi('Bash', {'command': f'git -C {self.cwd} merge feature/other'}))
-        self.assertIsNone(self.kimi('Bash', {'command': f'cd {self.cwd} && git push origin'}))
+        self.assertIsNone(self.kimi('Bash', {'command': f'cd {self.cwd} && git push origin feature/review'}))
         missing = os.path.join(self.tmp, 'missing-checkout')
         self.denied(self.kimi('Bash', {'command': f'git -C {missing} push origin'}), 'cannot determine')
 
@@ -1755,6 +1777,47 @@ class GateKimiTests(GateBase):
                 self.denied(self.kimi('Bash', {'command': command}), needle)
         self.assertIsNone(self.kimi('Bash', {'command': 'git commit -m synthetic'}))
         self.assertIsNone(self.kimi('Bash', {'command': 'heavy-job run -- exit 0'}))
+
+    def test_gate_kimi_quoting_and_whitespace_do_not_bypass_command_denials(self):
+        cases = [('"test-account" list', 'test-account'), ('"ask-queue" list', 'question queue'),
+                 ('"project-pause" resume /synthetic', 'resume'),
+                 ('"heavy-job" priority 123 --order synthetic', 'priority'),
+                 ('"make" deploy', 'deploy'), ('make   deploy', 'deploy')]
+        for command, needle in cases:
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), needle)
+
+    def test_gate_kimi_git_cannot_switch_redirect_or_reconfigure_its_target(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'feature/review', self.cwd], check=True)
+        main = os.path.join(self.tmp, 'main-checkout')
+        subprocess.run(['git', 'init', '-q', '-b', 'main', main], check=True)
+        cases = ('git switch main && git merge feature/x', 'git switch main && git push origin',
+                 f'GIT_DIR={main}/.git GIT_WORK_TREE={main} git merge feature/x',
+                 'git checkout main', 'git worktree add /tmp/synthetic feature/x',
+                 'git -c push.default=matching push origin', f'git --git-dir={main}/.git merge feature/x',
+                 f'git --work-tree={main} merge feature/x')
+        for command in cases:
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), 'fallback-gate')
+
+    def test_gate_kimi_push_requires_an_explicit_refspec(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'feature/review', self.cwd], check=True)
+        self.denied(self.kimi('Bash', {'command': 'git push origin'}), 'explicit refspec')
+        self.denied(self.kimi('Bash', {'command': 'git -c push.default=matching push origin'}), 'fallback-gate')
+        self.assertIsNone(self.kimi('Bash', {'command': 'git push origin feature/review'}))
+
+    def test_gate_kimi_interpreter_one_liners_cannot_access_queue_storage(self):
+        queue = os.path.join(self.tmp, 'custom-queue-store')
+        os.makedirs(queue)
+        queue_file = os.path.join(queue, 'project.jsonl')
+        cases = (f'python3 -c "print(open(\'{queue_file}\').read())"',
+                 f'python3 -c "open(\'{queue_file}\', \'a\').write(\'synthetic\')"',
+                 f'sh -c "cat {queue_file}"', f'bash -c "printf synthetic >> {queue_file}"',
+                 f'perl -e "open F, q(<{queue_file}>)"',
+                 f'node -e "require(\'fs\').readFileSync(\'{queue_file}\')"')
+        for command in cases:
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}, env={'ASK_QUEUE_DIR': queue}), 'question queue')
 
     def test_gate_kimi_question_queue_cannot_be_used_or_accessed_directly(self):
         queue_file = '/synthetic/state/ask-queue/project-deadbeef.jsonl'
