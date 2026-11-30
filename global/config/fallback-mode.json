@@ -79,6 +79,33 @@
     "develop",
     "production"
   ],
+  "command_allowlist": [
+    "cat",
+    "git",
+    "grep",
+    "head",
+    "ls",
+    "openspec",
+    "printf",
+    "python3",
+    "rg",
+    "tail",
+    "wc"
+  ],
+  "git_subcommand_allowlist": [
+    "add",
+    "branch",
+    "cherry-pick",
+    "commit",
+    "diff",
+    "log",
+    "merge",
+    "push",
+    "rebase",
+    "rev-parse",
+    "show",
+    "status"
+  ],
   "deploy_patterns": [
     "make deploy",
     "terraform apply",

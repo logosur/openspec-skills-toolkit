@@ -475,20 +475,134 @@ def push_refs(words, cwd):
     return destinations
 
 
-def shell_segments(command):
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=';&|')
-    lexer.whitespace_split = True
-    words, segments = [], []
-    for word in lexer:
-        if word and all(char in ';&|' for char in word):
-            if words:
-                segments.append(words)
-                words = []
+def raw_shell_segments(command):
+    """Split unquoted shell operators while retaining the original spelling of every word."""
+    segments, current = [], []
+    quote = None
+    escaped = False
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if escaped:
+            current.append(char)
+            escaped = False
+        elif char == '\\' and quote != "'":
+            current.append(char)
+            escaped = True
+        elif quote:
+            current.append(char)
+            if char == quote:
+                quote = None
+        elif char in "'\"":
+            current.append(char)
+            quote = char
+        elif char in '\n;':
+            segments.append(''.join(current))
+            current = []
+        elif char == '|':
+            if index + 1 < len(command) and command[index + 1] == '|':
+                index += 1
+            segments.append(''.join(current))
+            current = []
+        elif char == '&' and index + 1 < len(command) and command[index + 1] == '&':
+            index += 1
+            segments.append(''.join(current))
+            current = []
         else:
-            words.append(word)
-    if words:
-        segments.append(words)
+            current.append(char)
+        index += 1
+    if quote or escaped:
+        raise ValueError('unterminated quote or escape')
+    segments.append(''.join(current))
     return segments
+
+
+def segment_words(segment):
+    lexer = shlex.shlex(segment, posix=True, punctuation_chars='<>')
+    lexer.whitespace_split = True
+    return list(lexer)
+
+
+def shell_segments(command):
+    segments = []
+    for raw in raw_shell_segments(command):
+        words = segment_words(raw)
+        if words:
+            segments.append(words)
+    return segments
+
+
+def path_inside(path, directories, cwd):
+    """Resolve a shell path without requiring it to exist and check its approved roots."""
+    path = os.path.expanduser(path)
+    if not os.path.isabs(path):
+        if cwd is None:
+            return False
+        path = os.path.join(cwd, path)
+    path = os.path.realpath(path)
+    return any(path == root or path.startswith(root + os.sep) for root in directories if root)
+
+
+def command_allowlist_violation(command, cwd, cfg):
+    """Return the first offending word, or None when every segment has an allowed, understood form."""
+    for character in ('$', '`'):
+        if character in command:
+            return character
+    for construct in ('<(', '>(', '<<'):
+        if construct in command:
+            return construct
+    if '&' in command.replace('&&', ''):
+        return '&'
+    cwd = os.path.realpath(cwd or os.getcwd())
+    temporary = [os.path.realpath(tempfile.gettempdir())]
+    if os.environ.get('TMPDIR'):
+        temporary.append(os.path.realpath(os.path.expanduser(os.environ['TMPDIR'])))
+    prefixes = {'command', 'builtin', 'exec', 'eval', 'env', 'nohup', 'sudo', 'time', 'xargs'}
+    for raw in raw_shell_segments(command):
+        match = re.match(r'[ \t]*([^\s<>]+)', raw)
+        first = match.group(1) if match else raw.strip()
+        if not first:
+            return '(empty segment)'
+        if any(character in first for character in "'\"\\"):
+            return first
+        if first in prefixes or re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', first):
+            return first
+        if first == 'cd' or first not in cfg['command_allowlist']:
+            return first
+        words = segment_words(raw)
+        cleaned = []
+        index = 0
+        while index < len(words):
+            word = words[index]
+            if word and all(character in '<>' for character in word):
+                if word not in ('<', '>', '>>') or index + 1 >= len(words):
+                    return word
+                target = words[index + 1]
+                if all(character in '<>' for character in target) or \
+                        not path_inside(target, [cwd, *temporary], cwd):
+                    return target
+                index += 2
+                continue
+            cleaned.append(word)
+            index += 1
+        if not cleaned or cleaned[0] != first:
+            return first
+        if first in INTERPRETER_FLAGS:
+            for word in cleaned[1:]:
+                if word.startswith(('-c', '-e')):
+                    return word
+            if len(cleaned) >= 3 and cleaned[1:3] == ['-m', 'unittest']:
+                continue
+            if len(cleaned) < 2 or cleaned[1].startswith('-') or not path_inside(cleaned[1], [cwd], cwd):
+                return cleaned[1] if len(cleaned) > 1 else first
+        if first == 'git':
+            try:
+                operation, _, _ = git_arguments(cleaned, cwd)
+            except GitTargetUnknown:
+                continue   # the existing Git layer below reports its more specific denial
+            if operation is None or operation not in cfg['git_subcommand_allowlist']:
+                return operation or first
+    return None
 
 
 def resolve_checkout(cwd, directory):
@@ -626,6 +740,14 @@ def fallback_process_decision(payload, cfg):
             deny(f'fallback-gate: cannot determine which protected branch this git command touches ({exc}); '
                  'an ambiguous operation is forbidden in a fallback process.')
             return
+    try:
+        offending = command_allowlist_violation(command, payload.get('cwd') or os.getcwd(), cfg)
+    except ValueError as exc:
+        deny(f'fallback-gate: cannot tokenize this command safely ({exc}); an uncertain command is forbidden.')
+        return
+    if offending is not None:
+        deny(f'fallback-gate: fallback: command form not on the allow-list; offending word {offending!r}.')
+        return
 
 
 def usable_fallback(current, now, session=None):
