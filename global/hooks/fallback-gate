@@ -369,31 +369,55 @@ def normal_branch(ref):
     return ref[len('refs/heads/'):] if ref.startswith('refs/heads/') else ref
 
 
+class GitTargetUnknown(ValueError):
+    """The gate cannot prove which branch a git operation touches."""
+
+
 def push_refs(words, cwd):
-    """Destination branches of one git-push command; HEAD and an omitted refspec mean the current branch."""
+    """Destination branches of one git-push command; ambiguous bulk pushes and refspecs raise GitTargetUnknown."""
     positionals = []
     takes_value = {'--repo', '--exec', '--receive-pack', '-o', '--push-option'}
+    repo_option = False
+    options = True
     index = 0
     while index < len(words):
         word = words[index]
-        if word == '--':
+        if options and word == '--':
+            options = False
             index += 1
             continue
-        if word in takes_value:
+        if options and word in ('--all', '--mirror'):
+            raise GitTargetUnknown(f'{word} pushes refs beyond the current branch')
+        if options and word in takes_value:
+            if index + 1 >= len(words):
+                raise GitTargetUnknown(f'{word} has no value')
+            repo_option = repo_option or word == '--repo'
             index += 2
             continue
-        if word.startswith('-'):
+        if options and word.startswith('--repo='):
+            if not word.split('=', 1)[1]:
+                raise GitTargetUnknown('--repo has no value')
+            repo_option = True
+            index += 1
+            continue
+        if options and word.startswith('-'):
             index += 1
             continue
         positionals.append(word)
         index += 1
-    refs = positionals[1:]   # the first positional is the remote
+    # Without --repo the first positional is the remote; with it every positional is a refspec.
+    refs = positionals if repo_option else positionals[1:]
     if not refs:
         return [current_branch(cwd)]
     destinations = []
     for ref in refs:
-        destination = ref.split(':', 1)[1] if ':' in ref else ref
-        if destination in ('', 'HEAD'):
+        candidate = ref[1:] if ref.startswith('+') else ref
+        if not candidate or candidate.startswith('^') or candidate.count(':') > 1:
+            raise GitTargetUnknown(f'cannot parse refspec {ref!r}')
+        destination = candidate.split(':', 1)[1] if ':' in candidate else candidate
+        if not destination or any(char in destination for char in '*?['):
+            raise GitTargetUnknown(f'cannot determine the destination of refspec {ref!r}')
+        if destination == 'HEAD':
             destination = current_branch(cwd)
         destinations.append(normal_branch(destination))
     return destinations
@@ -473,8 +497,13 @@ def fallback_process_decision(payload, cfg):
                      'integration waits for the supervisor.')
                 return
         elif operation == 'push':
-            protected = [branch for branch in push_refs(words, payload.get('cwd') or os.getcwd())
-                         if branch in cfg['protected_branches']]
+            try:
+                branches = push_refs(words, payload.get('cwd') or os.getcwd())
+            except GitTargetUnknown as exc:
+                deny(f'fallback-gate: cannot determine which branches this git push touches ({exc}); '
+                     'an ambiguous push is forbidden in a fallback process.')
+                return
+            protected = [branch for branch in branches if branch in cfg['protected_branches']]
             if protected:
                 deny(f'fallback-gate: pushing protected branch {protected[0]!r} is forbidden; push only the run\'s '
                      'own feature branch.')
