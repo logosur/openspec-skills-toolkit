@@ -81,6 +81,12 @@ A run is `done` only when the model exited 0, the `RESULT` line says done and th
 - **WHEN** the run ends
 - **THEN** its outcome is `failed`, `provider_ok` becomes false and the next pending run stays queued
 
+#### Scenario: Credit refusal after state went stale
+
+- **GIVEN** a run that outlived its timer and stale fallback episode 9 with an active flag
+- **WHEN** the runner records a provider credit refusal
+- **THEN** it writes anthropic episode 0 with the refusal latched and removes the active flag instead of reviving episode 9
+
 ### Requirement: Runs can be waited on, read and stopped
 
 `run wait ID [--timeout S]` SHALL return when the run ends (exit 0 done, 1 failed or blocked, 124 timeout) printing the

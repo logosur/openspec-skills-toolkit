@@ -57,6 +57,11 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 - [x] 2.3 Provider probe and one service start attempt (stub server on port 0 and a stub `systemctl`). Check:
       `-k provider` passes.
 
+- [x] 2.4 Add one freshness-filtered read for every state writer and run-metadata writer; stale, missing and corrupt
+      state is absent, never refreshed into a live episode. Check: `-k cli_tick_does_not_revive`,
+      `-k run_add_does_not_copy` and `-k stale` pass after failing on the old tick and metadata paths.
+      Done. Grep shows `read_raw()` only inside the state module; all eight stale-state tests pass.
+
 ## 3. CLI
 
 - [x] 3.1 `global/scripts/fallback-mode`: `tick [--fresh]`, `status [--json]`, `doctor`, `force on|off`, `--help`,
@@ -158,6 +163,12 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 - [x] 6.3 `run wait|logs|result|stop` and the end-of-episode behaviour. Check: `-k run_wait` and `-k run_episode`
       pass.
       Done. Added wait codes, read-only logs/results and unique-unit stop; both focused checks and all 142 file tests pass.
+
+- [x] 6.4 `mark_credit_refused()` and all other state writers discard stale state first and synchronize the active flag;
+      a late refusal records provider health on a base anthropic state. Check: `-k credit_refusal_does_not_revive` fails
+      before and passes after; `-k run_exec` passes.
+      Done. The reviewer's stale episode 9 becomes anthropic episode 0 with the refusal latched and no active flag;
+      all 15 run-execution tests pass.
 
 ## 7. Integrations (each guarded by the presence of `scripts/fallback-mode`; behaviour unchanged without it)
 
