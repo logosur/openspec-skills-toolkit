@@ -4,9 +4,11 @@ tests only that file). A state that is missing, corrupt or older than `state_max
 open, and `status` and `doctor` say why."""
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import tempfile
+from contextlib import contextmanager
 
 from . import paths
 
@@ -38,10 +40,21 @@ def read_raw():
     return (data, None) if isinstance(data, dict) else (None, 'corrupt')
 
 
-def read(now: float, max_age_s: float) -> dict:
-    """The state as a reader must treat it. Always has `mode`; `unusable` names why the stored state is not used
-    ('missing', 'corrupt' or 'stale') and `age` is seconds since it was written (None when unknown)."""
-    raw, problem = read_raw()
+@contextmanager
+def locked():
+    """Serialize a complete state read-modify-write cycle, including its active-flag update."""
+    path = paths.state_dir() + '.lock'   # beside the state directory: readers do not see an extra state file
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    with os.fdopen(fd) as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def _view(raw, problem, now: float, max_age_s: float) -> dict:
     if raw is None:
         return {'mode': 'anthropic', 'episode': 0, 'unusable': problem, 'age': None}
     written = raw.get('written_at')
@@ -53,14 +66,26 @@ def read(now: float, max_age_s: float) -> dict:
     return dict(raw, unusable=None, age=age)
 
 
+def read(now: float, max_age_s: float) -> dict:
+    """The state as a reader must treat it. Always has `mode`; `unusable` names why the stored state is not used
+    ('missing', 'corrupt' or 'stale') and `age` is seconds since it was written (None when unknown)."""
+    raw, problem = read_raw()
+    return _view(raw, problem, now, max_age_s)
+
+
+def usable(raw, now: float, max_age_s: float) -> bool:
+    """Whether one already-read raw snapshot is fresh and valid enough for a writer to build on."""
+    return raw is not None and _view(raw, None, now, max_age_s)['unusable'] is None
+
+
 def fresh_raw(now: float, max_age_s: float):
     """Stored state a writer may build on; stale, missing and corrupt state are all absent.
 
     Writers must never give an old episode a fresh written_at timestamp. Readers still use read() to report why the
-    stored state is unusable; this helper deliberately returns only the raw fresh object or None.
+    stored state is unusable; this helper reads and judges one snapshot, so a concurrent write cannot mix two states.
     """
-    raw, _ = read_raw()
-    if raw is not None and read(now, max_age_s)['unusable']:
+    raw, problem = read_raw()
+    if raw is None or _view(raw, problem, now, max_age_s)['unusable']:
         return None
     return raw
 

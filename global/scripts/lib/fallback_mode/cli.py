@@ -38,32 +38,40 @@ def runs_queued() -> bool:
 # ------------------------------------------------------------------ tick
 
 def cmd_tick(args, cfg, now):
-    stored = S.fresh_raw(now, cfg['state_max_age_s'])
-    prev = stored or {}
-    if not C.active(cfg):
-        decision = D.decide({}, None, stored, cfg, now)
-        reading = {}
-    else:
-        reading = reader.read(cfg, now, fresh=args.fresh)
-        decision = D.decide(reading, reading.get('refusal'), stored, cfg, now)
-
-    provider_ok = prev.get('provider_ok')
-    notified = prev.get('provider_notified_episode')
-    change = None
-    watching = C.active(cfg) and (decision['mode'] == 'fallback' or S.forced_in_force(decision, now) or runs_queued())
-    if watching and not prev.get('provider_credit_refused'):
-        provider_ok = provider.check(cfg)['ok']
-        change = provider.change(prev.get('provider_ok'), provider_ok, decision['episode'], notified)
-        if change == 'down':
-            notified = decision['episode']
-    elif prev.get('provider_credit_refused'):
-        provider_ok = False
-
-    new = dict(decision, provider_ok=provider_ok, provider_notified_episode=notified,
-               provider_credit_refused=bool(prev.get('provider_credit_refused')))
     try:
-        S.write(new, now)
-        S.sync_flag(new, now)
+        with S.locked():
+            stored, _ = S.read_raw()
+            if not C.active(cfg):
+                if not S.usable(stored, now, cfg['state_max_age_s']):
+                    stored = None
+                decision = D.decide({}, None, stored, cfg, now)
+                reading = {}
+            else:
+                reading = reader.read(cfg, now, fresh=args.fresh)
+                # A tick re-evaluates an old episode from a trusted reading; an unknown reading must not revive it.
+                if (stored is not None and not S.usable(stored, now, cfg['state_max_age_s'])
+                        and not reading.get('trusted')):
+                    stored = None
+                decision = D.decide(reading, reading.get('refusal'), stored, cfg, now)
+
+            prev = stored or {}
+            provider_ok = prev.get('provider_ok')
+            notified = prev.get('provider_notified_episode')
+            change = None
+            watching = C.active(cfg) and (decision['mode'] == 'fallback' or S.forced_in_force(decision, now)
+                                          or runs_queued())
+            if watching and not prev.get('provider_credit_refused'):
+                provider_ok = provider.check(cfg)['ok']
+                change = provider.change(prev.get('provider_ok'), provider_ok, decision['episode'], notified)
+                if change == 'down':
+                    notified = decision['episode']
+            elif prev.get('provider_credit_refused'):
+                provider_ok = False
+
+            new = dict(decision, provider_ok=provider_ok, provider_notified_episode=notified,
+                       provider_credit_refused=bool(prev.get('provider_credit_refused')))
+            S.write(new, now)
+            S.sync_flag(new, now)
     except OSError as exc:
         print(f'fallback-mode: cannot write the state: {exc}', file=sys.stderr)
         return FAILED
@@ -189,31 +197,33 @@ def parse_duration(text: str):
 
 
 def cmd_force(args, cfg, now):
-    stored = S.fresh_raw(now, cfg['state_max_age_s'])
-    st = D.base_state(stored)
-    if args.action == 'off':
-        if stored is None:
-            print('fallback-mode: nothing was forced')
-            return OK
-        st['forced'] = None
-        msg = 'fallback-mode: force ended'
-    else:
-        seconds = parse_duration(args.duration or '')
-        if not seconds or seconds > MAX_FORCE_S:
-            print('fallback-mode: --for must be a duration of at most 30 minutes (for example 5m)', file=sys.stderr)
-            return USAGE
-        if not C.active(cfg):
-            print('fallback-mode: the module is disabled (enabled false or no provider model): nothing to force',
-                  file=sys.stderr)
-            return REFUSED
-        st['forced'] = {'until': now + seconds, 'session': args.session or None, 'set_at': now}
-        msg = (f'fallback-mode: forced fallback until {stamp(now + seconds)}'
-               + (f' for session {args.session}' if args.session else ''))
-    new = dict(stored or {}, **{k: st[k] for k in ('mode', 'episode', 'since', 'reason', 'entered_key', 'reading_at',
-                                                  'forced')})
     try:
-        S.write(new, now)
-        S.sync_flag(new, now)
+        with S.locked():
+            stored = S.fresh_raw(now, cfg['state_max_age_s'])
+            st = D.base_state(stored)
+            if args.action == 'off':
+                if stored is None:
+                    print('fallback-mode: nothing was forced')
+                    return OK
+                st['forced'] = None
+                msg = 'fallback-mode: force ended'
+            else:
+                seconds = parse_duration(args.duration or '')
+                if not seconds or seconds > MAX_FORCE_S:
+                    print('fallback-mode: --for must be a duration of at most 30 minutes (for example 5m)',
+                          file=sys.stderr)
+                    return USAGE
+                if not C.active(cfg):
+                    print('fallback-mode: the module is disabled (enabled false or no provider model): nothing to force',
+                          file=sys.stderr)
+                    return REFUSED
+                st['forced'] = {'until': now + seconds, 'session': args.session or None, 'set_at': now}
+                msg = (f'fallback-mode: forced fallback until {stamp(now + seconds)}'
+                       + (f' for session {args.session}' if args.session else ''))
+            new = dict(stored or {}, **{k: st[k] for k in ('mode', 'episode', 'since', 'reason', 'entered_key',
+                                                          'reading_at', 'forced')})
+            S.write(new, now)
+            S.sync_flag(new, now)
     except OSError as exc:
         print(f'fallback-mode: cannot write the state: {exc}', file=sys.stderr)
         return FAILED
@@ -232,18 +242,19 @@ def cmd_install(args, cfg, now):
 
 def prepare_immediate_run(cfg, now):
     """An --now run does not wait for the timer: probe once, persist the health and let dispatch start it at once."""
-    stored = S.fresh_raw(now, cfg['state_max_age_s'])
-    if stored and stored.get('provider_credit_refused'):
-        return
-    new = dict(stored or D.base_state(None))
-    provider_ok = provider.check(cfg)['ok']
-    episode = new.get('episode', 0)
-    change = provider.change(new.get('provider_ok'), provider_ok, episode, new.get('provider_notified_episode'))
-    new.update(provider_ok=provider_ok)
-    if change == 'down':
-        new['provider_notified_episode'] = episode
-    S.write(new, now)
-    S.sync_flag(new, now)
+    with S.locked():
+        stored = S.fresh_raw(now, cfg['state_max_age_s'])
+        if stored and stored.get('provider_credit_refused'):
+            return
+        new = dict(stored or D.base_state(None))
+        provider_ok = provider.check(cfg)['ok']
+        episode = new.get('episode', 0)
+        change = provider.change(new.get('provider_ok'), provider_ok, episode, new.get('provider_notified_episode'))
+        new.update(provider_ok=provider_ok)
+        if change == 'down':
+            new['provider_notified_episode'] = episode
+        S.write(new, now)
+        S.sync_flag(new, now)
     if change == 'down':
         N.announce('provider-down', now, episode)
 
