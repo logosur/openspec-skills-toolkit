@@ -41,10 +41,16 @@ cuenta como trabajo en el censo de ninguno (`open`, `closable`, `backlog`) y nin
    ningún otro. Esta sesión no abre diálogos ni contesta a la cola: una respuesta registrada por ella, por quien preguntó o
    por nadie no vale.
 4. **Decidir con un `ANSWER`:** `$U decide <id>`. No lleva resultado: lo lee de la cola. `authorized` o `rejected`; con
-   la pregunta aún abierta o con una respuesta que no vale, sale con 3 y no cambia nada.
+   la pregunta aún abierta o con una respuesta que no vale, sale con 3 y no cambia nada. Autoriza una respuesta que es la
+   palabra de autorizar o empieza por ella seguida de un separador («Aplicarla, pero además…»); el resto se guarda como
+   nota del desarrollador (`show` la enseña) y hay que leerla: puede pedir trabajo extra que no es de este cambio. Si
+   lo que sigue empieza por una negación («Aplicarla, no ahora»), no autoriza. Sobre un hallazgo `rejected`, `decide`
+   vuelve a leer la cola y lo pasa a `authorized` si la respuesta ahora autoriza; si no, no cambia nada.
 5. **Aplicar:** `$U apply <id>`, el único punto que cambia algo, solo con el hallazgo `authorized`, la respuesta aún en
    la cola y el mismo cambio que nombra la pregunta. Según el tipo:
-   - **config:** escribe el valor en el override y en la pieza instalada, con los valores de antes para deshacerlo.
+   - **config:** escribe el valor en el override y en la pieza instalada, con los valores de antes para deshacerlo. Si
+     la pieza instalada ya tiene ese valor, `ask` no pregunta (el hallazgo pasa a `in-effect`) y `apply` no escribe nada
+     y anota `effective_at`, la fecha de la pieza, para que `measure` compare antes y después de ese momento.
    - **modelo o esfuerzo de una sesión:** deja un vale de un solo uso; después se llama a la herramienta de la app que
      cambia el modelo o el esfuerzo de esa sesión, con ese valor exacto. El hook `usage-apply-gate` deniega esa llamada
      de esta sesión sin el vale de `apply`.

@@ -1,6 +1,7 @@
 """The state machine of a finding: ask, decide, apply, measure (design D7).
 
-`new → asked → authorized | rejected → applied → measured`. Each transition runs under the store's flock and appends
+`new → asked → authorized | rejected → applied → measured`, plus `in-effect` (a config change that was already in force when
+it was asked). A `rejected` finding is decided again when its queue answer now authorises. Each transition runs under the store's flock and appends
 `{state, at, by, ref}` to the finding's history. `apply` is the single place where anything outside the state directory
 changes or a session-tool ticket is issued, and it refuses (exit 3, nothing written) unless the finding is `authorized`
 and the queue, read again at that moment, still holds the trusted authorising answer that `decide` recorded.
@@ -62,6 +63,29 @@ def change_line(cfg: dict, f: dict) -> str:
     return f'{cfg["labels"]["change"]}: {change_text(f)}'
 
 
+def _same_json(a, b) -> bool:
+    return json.dumps(a, sort_keys=True, ensure_ascii=False) == json.dumps(b, sort_keys=True, ensure_ascii=False)
+
+
+def config_in_effect(f: dict) -> float | None:
+    """The modification time of the installed piece when a `config` finding's change is already in it, else None.
+
+    In effect means the installed piece (the file `apply` writes and `detect` reads) holds the proposed key with an
+    equal value of the same JSON type. A missing or unreadable piece is never in effect.
+    """
+    p = f.get('proposal') or {}
+    if p.get('kind') != 'config' or not isinstance(p.get('piece'), str) or not isinstance(p.get('key'), str):
+        return None
+    path = os.path.join(installed_dir(), f'{p["piece"]}.json')
+    installed = read_json_quiet(path)
+    if not isinstance(installed, dict) or p['key'] not in installed or not _same_json(installed[p['key']], p.get('value')):
+        return None
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return None
+
+
 # ------------------------------------------------------------------------------------------------ ask
 def queue_project(cfg: dict, f: dict, explicit: str | None) -> str | None:
     """The finding's project when a questions session would present it; else the role's home project; else --project."""
@@ -80,6 +104,15 @@ def ask(cfg: dict, fid: str, question: str | None, project: str | None, now_ts: 
         if f.get('state') != 'new':
             _err(f'{fid} is {f.get("state")}: only a new finding is asked, and only once')
             return REFUSED
+        effective = config_in_effect(f)
+        if effective is not None:
+            reason = (f'{change_text(f)} is already in effect in the installed piece '
+                      f'(modified {C.iso(effective)}); nothing to ask')
+            f['in_effect'] = {'reason': reason, 'effective_at': effective, 'at': C.iso(now_ts)}
+            _history(f, 'in-effect', now_ts, reason=reason, effective_at=effective)
+            store.write(cfg, findings)
+            print(f'IN-EFFECT {fid} ({change_text(f)})')
+            return OK
         target = queue_project(cfg, f, project)
         if not target:
             _err('no queue to register the question in: no usage role home project and no --project')
@@ -112,8 +145,9 @@ def decide(cfg: dict, fid: str, now_ts: float) -> int:
         if f is None:
             _err(f'no finding {fid}')
             return USAGE
-        if f.get('state') != 'asked':
-            _err(f'{fid} is {f.get("state")}: only an asked finding is decided')
+        again = f.get('state') == 'rejected'
+        if f.get('state') != 'asked' and not again:
+            _err(f'{fid} is {f.get("state")}: only an asked or rejected finding is decided')
             return REFUSED
         outcome, item = role.verdict(cfg, f)
         if outcome == role.PENDING:
@@ -123,14 +157,23 @@ def decide(cfg: dict, fid: str, now_ts: float) -> int:
             _err(f'{fid}: the answer was recorded by the session that asked, by the usage role or by nobody; '
                  'it is not trusted and nothing changed')
             return REFUSED
+        if again and outcome != role.AUTHORIZE:
+            print(f'REJECTED {fid} (unchanged)')
+            return OK
         answer = {'text': item.get('answer'), 'by': item.get('answered_by'), 'ts': item.get('answered_ts'),
                   'status': item.get('status')}
+        note = role.authorization(cfg, answer['text'])[1] if outcome == role.AUTHORIZE else ''
+        if note:
+            answer['note'] = note
         f['answer'] = answer
         state = 'authorized' if outcome == role.AUTHORIZE else 'rejected'
+        extra = {'note': note} if note else {}
+        if again:
+            extra['redecided'] = 'rejected'
         _history(f, state, now_ts, ref=item.get('id'), answer=answer['text'], answered_by=answer['by'],
-                 answered_ts=answer['ts'])
+                 answered_ts=answer['ts'], **extra)
         store.write(cfg, findings)
-    print(f'{state.upper()} {fid}')
+    print(f'{state.upper()} {fid}' + (' (decided again)' if again else ''))
     return OK
 
 
@@ -248,7 +291,13 @@ def apply(cfg: dict, fid: str, how: str | None, now_ts: float) -> int:
                 return USAGE
             code, done = OK, {'kind': 'note', 'how': how.strip()}
         elif kind == 'config':
-            code, done = _apply_config(f)
+            effective = config_in_effect(f)
+            if effective is not None:
+                p = f.get('proposal') or {}
+                code, done = OK, {'kind': 'config', 'piece': p.get('piece'), 'key': p.get('key'), 'value': p.get('value'),
+                                  'already_in_effect': True, 'effective_at': effective, 'files': []}
+            else:
+                code, done = _apply_config(f)
         elif kind in ('session-model', 'session-effort'):
             code, done = _issue_ticket(cfg, f, now_ts)
         else:
@@ -259,7 +308,7 @@ def apply(cfg: dict, fid: str, how: str | None, now_ts: float) -> int:
         f['applied'] = dict(done, at=C.iso(now_ts), ts=now_ts)
         _history(f, 'applied', now_ts, ref=done.get('ticket'))
         store.write(cfg, findings)
-    print(f'APPLIED {fid} ({kind})' + (f' ticket {done["ticket"]} for {done["session"]} {done["field"]}={done["value"]}'
+    print(f'APPLIED {fid} ({kind})' + (' already in effect, nothing written' if done.get('already_in_effect') else '') + (f' ticket {done["ticket"]} for {done["session"]} {done["field"]}={done["value"]}'
                                        if done.get('ticket') else ''))
     return OK
 
@@ -302,7 +351,8 @@ def measure(cfg: dict, fid: str, now_ts: float) -> int:
         if f.get('state') != 'applied':
             _err(f'{fid} is {f.get("state")}: only an applied finding is measured')
             return REFUSED
-        at = (f.get('applied') or {}).get('ts')
+        applied = f.get('applied') or {}
+        at = applied.get('effective_at') if isinstance(applied.get('effective_at'), (int, float)) else applied.get('ts')
         if not isinstance(at, (int, float)):
             _err(f'{fid} has no apply time')
             return REFUSED

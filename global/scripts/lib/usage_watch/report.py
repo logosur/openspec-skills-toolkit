@@ -263,6 +263,17 @@ def show_text(f: dict) -> str:
     lines.append('evidence: ' + json.dumps(evidence, ensure_ascii=False, sort_keys=True))
     lines.append('transcript locations:')
     lines += [f'  {loc}' for loc in (f.get('evidence') or {}).get('locations') or []] or ['  (none)']
+    answer = f.get('answer') or {}
+    if answer.get('text') is not None:
+        lines.append(f'answer: {answer.get("text")}')
+    if answer.get('note'):
+        lines.append(f"developer's note: {answer['note']}")
+    if (f.get('in_effect') or {}).get('reason'):
+        lines.append(f'in effect: {f["in_effect"]["reason"]}')
+    if (f.get('applied') or {}).get('already_in_effect'):
+        lines.append(f'applied with nothing written: already in effect since {C.iso(f["applied"]["effective_at"])}')
     lines.append('history:')
-    lines += [f'  {h.get("at")} {h.get("state")} by {h.get("by")}' for h in f.get('history') or []]
+    lines += [f'  {h.get("at")} {h.get("state")} by {h.get("by")}'
+              + (' (decided again)' if h.get('redecided') else '')
+              + (f' - note: {h["note"]}' if h.get('note') else '') for h in f.get('history') or []]
     return '\n'.join(lines)

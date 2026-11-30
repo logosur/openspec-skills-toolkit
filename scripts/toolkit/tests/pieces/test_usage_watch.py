@@ -1,4 +1,4 @@
-"""Tests for global/scripts/usage-watch (module `usage`): configuration, counting, attribution, the nine rules, the
+"""Tests for global/scripts/usage-watch (module `usage`): configuration, counting, attribution, the ten rules, the
 findings store, the status line, the page, show and list, the timer and the write scope; and the sub-supervision role
 (part B): the usage role in supervisor-lock, ask, decide, apply, measure, the ticket gate hook, the watcher and the
 backlog hand-off.
@@ -37,7 +37,7 @@ from usage_watch import aggregate, attribution  # noqa: E402
 from usage_watch import collect as collect_mod  # noqa: E402
 from usage_watch import config as C  # noqa: E402
 from usage_watch import data as data_mod  # noqa: E402
-from usage_watch import flow, report, rules, scenarios, store  # noqa: E402
+from usage_watch import flow, report, role, rules, scenarios, store  # noqa: E402
 from usage_watch.data import Data  # noqa: E402
 from usage_watch.selftest import NOW, Sandbox  # noqa: E402
 
@@ -49,6 +49,10 @@ REAL_HOME = os.path.realpath(os.path.expanduser('~'))
 def read(path):
     with open(path, encoding='utf-8') as fh:
         return fh.read()
+
+
+def read_json_file(path):
+    return json.loads(read(path))
 
 
 class Base(unittest.TestCase):
@@ -342,6 +346,339 @@ class CountingTest(Base):
         tr.assistant(NOW + 3600, msg_id='future')
         d, _ = self.data()
         self.assertEqual([c['id'] for c in d.calls], ['past'])
+
+
+class FirstPromptTest(Base):
+    """A subagent's first prompt is recorded, sidechain lines included, and backfilled once (design D7)."""
+
+    def prompts(self, **overrides):
+        with self.sandbox:
+            if overrides:
+                self.home.config(**overrides)
+            cfg = C.load()
+            collect_mod.collect(cfg, NOW)
+            meta = read_json_file(os.path.join(C.path(cfg, 'state_dir'), 'sessions.json'))
+        return {a: i.get('first_prompt') for s in meta.values() for a, i in (s.get('agents') or {}).items()}, cfg
+
+    def test_sidechain_first_line_is_recorded(self):
+        self.home.transcript('s1').turn(NOW - 3 * H)
+        self.home.subagent('s1', 'a1', first_prompt='Look at the cache layer', ts=NOW - H)
+        got, _ = self.prompts()
+        self.assertEqual(got, {'a1': 'Look at the cache layer'})
+
+    def test_prompt_is_truncated_and_text_blocks_count(self):
+        self.home.transcript('s1').turn(NOW - 3 * H)
+        self.home.subagent('s1', 'long', first_prompt='x' * 2500, ts=NOW - H)
+        tr = self.home.subagent('s1', 'blocks')
+        tr.raw(json.dumps({'type': 'user', 'isSidechain': True, 'timestamp': C.iso(NOW - H), 'message': {
+            'role': 'user', 'content': [{'type': 'tool_result', 'content': 'ok'}, {'type': 'text', 'text': 'from a block'}]}}))
+        tr.assistant(NOW - H + 1)
+        got, _ = self.prompts()
+        self.assertEqual((len(got['long']), got['blocks']), (2000, 'from a block'))
+
+    def test_a_line_without_text_is_not_the_prompt(self):
+        self.home.transcript('s1').turn(NOW - 3 * H)
+        tr = self.home.subagent('s1', 'a1')
+        tr.tool_result(NOW - H)
+        tr.user(NOW - H + 1, 'the real prompt', sidechain=True)
+        tr.assistant(NOW - H + 2)
+        got, _ = self.prompts()
+        self.assertEqual(got, {'a1': 'the real prompt'})
+
+    def test_main_transcripts_keep_their_turn_start_rule(self):
+        self.assertFalse(collect_mod.is_turn_start({'type': 'user', 'isSidechain': True, 'message': {'content': 'x'}}))
+        self.assertTrue(collect_mod.is_turn_start({'type': 'user', 'message': {'content': 'x'}}))
+
+    def test_backfill_reads_the_head_once_and_counts_nothing_twice(self):
+        self.home.transcript('s1').turn(NOW - 3 * H)
+        tr = self.home.subagent('s1', 'a1', first_prompt='Original brief', ts=NOW - H)
+        with self.sandbox:
+            cfg = C.load()
+            collect_mod.collect(cfg, NOW)
+            path = os.path.join(C.path(cfg, 'state_dir'), 'sessions.json')
+            meta = read_json_file(path)
+            del meta['s1']['agents']['a1']['first_prompt']      # the store as an older version left it
+            with open(path, 'w', encoding='utf-8') as fh:
+                json.dump(meta, fh)
+            tr.assistant(NOW - H + 50, msg_id='later')           # the cursor is now past line 1
+            with mock.patch.object(collect_mod, 'head_prompt', wraps=collect_mod.head_prompt) as head:
+                collect_mod.collect(cfg, NOW)
+                self.assertEqual(head.call_count, 1)
+                collect_mod.collect(cfg, NOW)
+                self.assertEqual(head.call_count, 1)
+            meta = read_json_file(path)
+            calls = [c for c in Data(cfg, NOW).calls if c['kind'] == 'subagent']
+        self.assertEqual(meta['s1']['agents']['a1']['first_prompt'], 'Original brief')
+        self.assertEqual(len(calls), 2)
+
+    def test_backfill_stops_after_the_head_window(self):
+        self.home.transcript('s1').turn(NOW - 3 * H)
+        tr = self.home.subagent('s1', 'a1')
+        for i in range(collect_mod.HEAD_LINES):
+            tr.tool_result(NOW - H + i)
+        tr.user(NOW - H + 500, 'too late', sidechain=True)
+        self.assertIsNone(collect_mod.head_prompt(tr.path))
+
+    def test_the_mark_written_only_in_the_prompt_is_seen(self):
+        self.home.transcript('s-mark').turn(NOW - 2 * H)
+        for i in range(2):
+            self.home.subagent('s-mark', f'agent-{i}', description=f'Hard piece {i}',
+                               first_prompt='[opus: cross-module refactor of the store] go', ts=NOW - H + i * 60,
+                               model=scenarios.EXPENSIVE)
+        found = [c for c in self.detect(expensive_subagents_min=2) if c['rule'] in ('expensive-subagents',)]
+        self.assertEqual(found, [])
+        self.home.subagent('s-mark', 'agent-x', description='Plain', first_prompt='go', ts=NOW - H + 200,
+                           model=scenarios.EXPENSIVE)
+        self.home.subagent('s-mark', 'agent-y', description='Plain too', first_prompt='go', ts=NOW - H + 260,
+                           model=scenarios.EXPENSIVE)
+        self.assertEqual(len([c for c in self.detect(expensive_subagents_min=2)
+                              if c['rule'] == 'expensive-subagents']), 1)
+
+
+class OrchestrationConfigTest(Base):
+    """The keys of design D8: generic defaults, range checks, the inverted gaps."""
+
+    KEYS = {'short_agent_max_tools': 5, 'relaunch_similarity': 0.6, 'relaunch_min_gap_s': 300,
+            'relaunch_max_gap_s': 21600, 'churn_relaunch_min': 3, 'churn_short_min': 3}
+
+    def load(self, **values):
+        if values:
+            self.home.config(**values)
+        with self.sandbox:
+            return C.load()
+
+    def test_defaults(self):
+        cfg = self.load()
+        self.assertEqual({k: cfg[k] for k in self.KEYS}, self.KEYS)
+        for name in ('subagent-churn', 'subagent-churn-group'):
+            self.assertIn(name, cfg['proposals'])
+
+    def test_bad_similarity(self):
+        for bad in (1.5, 0, -0.2, 'high', True):
+            self.assertEqual(self.load(relaunch_similarity=bad)['relaunch_similarity'], 0.6, bad)
+        self.assertEqual(self.load(relaunch_similarity=1)['relaunch_similarity'], 1)
+
+    def test_inverted_gaps(self):
+        cfg = self.load(relaunch_min_gap_s=600, relaunch_max_gap_s=300)
+        self.assertEqual((cfg['relaunch_min_gap_s'], cfg['relaunch_max_gap_s']), (300, 21600))
+        cfg = self.load(relaunch_min_gap_s=300, relaunch_max_gap_s=300)
+        self.assertEqual((cfg['relaunch_min_gap_s'], cfg['relaunch_max_gap_s']), (300, 21600))
+        cfg = self.load(relaunch_min_gap_s=60, relaunch_max_gap_s=7200)
+        self.assertEqual((cfg['relaunch_min_gap_s'], cfg['relaunch_max_gap_s']), (60, 7200))
+
+    def test_non_integers_and_low_values_keep_the_default(self):
+        cfg = self.load(short_agent_max_tools=2.5, churn_relaunch_min=0, churn_short_min='3', relaunch_min_gap_s=1.5)
+        self.assertEqual((cfg['short_agent_max_tools'], cfg['churn_relaunch_min'], cfg['churn_short_min'],
+                          cfg['relaunch_min_gap_s']), (5, 3, 3, 300))
+        self.assertEqual(self.load(short_agent_max_tools=0)['short_agent_max_tools'], 0)
+
+
+BRIEF = 'Check whether the cache layer handles key expiry correctly in the storage module and report the files read'
+BRIEF_AGAIN = BRIEF + ' again'
+
+
+class AgentsReportTest(Base):
+    """`usage-watch agents` (design D4): every field and every scenario of the requirement."""
+
+    FIELDS = ('window', 'subagents', 'panel_members', 'nonpanel', 'sessions_with_subagents', 'active_session_days',
+              'launches_per_session_day', 'short', 'short_share', 'relaunch', 'relaunch_share', 'relaunch_unknown',
+              'first_call_ctx_median', 'first_call_units', 'first_call_share', 'units', 'advisor')
+
+    def rep(self, days=7, now=NOW, project=None, start=None, **overrides):
+        from usage_watch import agents
+        with self.sandbox:
+            if overrides:
+                self.home.config(**overrides)
+            cfg = C.load()
+            collect_mod.collect(cfg, now)
+            return agents.report(cfg, now, start if start is not None else now - days * 86400 * 1.0, project)
+
+    def launch(self, agent, ts, prompt=BRIEF, desc='Explore', session='s1', **kw):
+        self.home.subagent(session, agent, description=desc, first_prompt=prompt, ts=ts, **kw)
+
+    def test_every_field_is_present_and_zero_on_an_empty_store(self):
+        r = self.rep()
+        for key in self.FIELDS:
+            self.assertIn(key, r)
+        self.assertEqual((r['subagents'], r['nonpanel'], r['launches_per_session_day'], r['short_share'],
+                          r['first_call_ctx_median']), (0, 0, 0, 0, 0))
+        self.assertEqual(set(r['units']), {'main', 'subagent', 'advisor', 'subagent_share', 'advisor_share'})
+        self.assertEqual({k: r['advisor'][k] for k in ('calls', 'session_days', 'per_session_day', 'over_cap')},
+                         dict(calls=0, session_days=0, per_session_day=0, over_cap=0))
+
+    def test_panel_members_are_apart(self):
+        self.home.transcript('s1').turn(NOW - 5 * H)
+        for i in range(3):
+            self.launch(f'p{i}', NOW - 3 * H + i * 700, prompt=BRIEF, desc=f'Panel member {i}')
+        self.launch('n1', NOW - 2 * H, prompt='alpha beta gamma', desc='Explore one')
+        self.launch('n2', NOW - H, prompt='delta epsilon zeta', desc='Explore two')
+        r = self.rep()
+        self.assertEqual((r['subagents'], r['panel_members'], r['nonpanel']), (5, 3, 2))
+        self.assertEqual((r['short'], r['relaunch']), (2, 0))   # the panel members (same prompt, 5 tool calls or fewer) count in neither
+
+    def test_short_agent_is_at_most_the_configured_tool_calls(self):
+        self.launch('a1', NOW - 4 * H, prompt='one two three', tools=5)
+        self.launch('a2', NOW - 3 * H, prompt='four five six', tools=6)
+        r = self.rep(short_agent_max_tools=5)
+        self.assertEqual((r['nonpanel'], r['short'], r['short_share']), (2, 1, 0.5))
+
+    def test_relaunch_inside_the_gap_bounds(self):
+        self.launch('a1', NOW - 4 * H, tools=9)
+        self.launch('a2', NOW - 4 * H + 600, prompt=BRIEF_AGAIN, tools=9)
+        r = self.rep()
+        self.assertEqual((r['relaunch'], r['relaunch_share']), (1, 0.5))
+
+    def test_templated_parallel_work_is_not_a_relaunch(self):
+        self.launch('a1', NOW - 10 * H, tools=9)
+        self.launch('a2', NOW - 10 * H + 120, prompt=BRIEF_AGAIN, tools=9)
+        self.launch('b1', NOW - 20 * H, tools=9, session='s2')
+        self.launch('b2', NOW - 20 * H + 7 * H, prompt=BRIEF_AGAIN, tools=9, session='s2')
+        self.assertEqual(self.rep()['relaunch'], 0)
+
+    def test_gap_and_similarity_boundaries(self):
+        self.launch('a1', NOW - 10 * H, tools=9)
+        self.launch('a2', NOW - 10 * H + 300, prompt=BRIEF_AGAIN, tools=9)           # exactly the minimum gap: not a re-launch
+        self.launch('b1', NOW - 20 * H, tools=9, session='s2')
+        self.launch('b2', NOW - 20 * H + 21600, prompt=BRIEF_AGAIN, tools=9, session='s2')   # exactly the maximum: is one
+        self.launch('c1', NOW - 30 * H, tools=9, session='s3')
+        self.launch('c2', NOW - 30 * H + 900, prompt='something else entirely different', tools=9, session='s3')
+        self.assertEqual(self.rep(days=3)['relaunch'], 1)
+
+    def test_relaunches_are_per_session(self):
+        self.launch('a1', NOW - 4 * H, tools=9)
+        self.launch('a2', NOW - 4 * H + 600, prompt=BRIEF_AGAIN, tools=9, session='other')
+        self.assertEqual(self.rep()['relaunch'], 0)
+
+    def test_unknown_prompt_is_neither_a_relaunch_nor_a_reference(self):
+        self.launch('a1', NOW - 4 * H, prompt='', tools=9)
+        self.launch('a2', NOW - 4 * H + 600, tools=9)
+        self.launch('a3', NOW - 4 * H + 1200, prompt=BRIEF_AGAIN, tools=9)
+        r = self.rep()
+        self.assertEqual((r['relaunch_unknown'], r['relaunch']), (1, 1))   # a3 repeats a2; a1 is no reference
+
+    def test_session_days_are_local_calendar_days(self):
+        from datetime import datetime, timezone
+        old = os.environ.get('TZ')
+        os.environ['TZ'] = 'Etc/GMT-2'   # local time is UTC+2
+        time.tzset()
+
+        def restore():
+            if old is None:
+                os.environ.pop('TZ', None)
+            else:
+                os.environ['TZ'] = old
+            time.tzset()
+        self.addCleanup(restore)
+        base = datetime(2026, 1, 14, 21, 50, tzinfo=timezone.utc).timestamp()   # 23:50 local on the 14th
+        self.launch('a1', base, prompt='alpha beta gamma', tools=9)
+        self.launch('a2', base + 1200, prompt='delta epsilon zeta', tools=9)    # 00:10 local on the 15th
+        self.launch('a3', base + 1800, prompt='eta theta iota', tools=9)        # the same local day as a2
+        self.assertEqual(self.rep()['active_session_days'], 2)
+
+    def test_advisor_cap_comes_from_the_gate_piece_when_installed(self):
+        tr = self.home.transcript('s-adv')
+        tr.user(NOW - 5 * H, 'work')
+        for i in range(6):
+            scenarios._advisor(tr, NOW - 5 * H + i * 60, 1)
+        self.home.piece('agent-model-gate', {'enabled': True, 'advisor_max_per_day': 8})
+        r = self.rep(advisor_max_per_day=4)['advisor']
+        self.assertEqual((r['cap'], r['over_cap'], r['calls'], r['session_days'], r['per_session_day']), (8, 0, 6, 1, 6))
+        os.remove(os.path.join(self.home.config_dir, 'agent-model-gate.json'))
+        r = self.rep(advisor_max_per_day=4)['advisor']
+        self.assertEqual((r['cap'], r['over_cap']), (4, 1))
+
+    def test_a_past_window_ignores_later_records(self):
+        self.launch('old', NOW - 13 * 86400, prompt='alpha beta gamma', tools=9)
+        self.launch('in', NOW - 8 * 86400, prompt='delta epsilon zeta', tools=9)
+        self.launch('late', NOW - 3 * 86400, prompt='eta theta iota', tools=9)
+        r = self.rep(now=NOW - 5 * 86400, days=7)
+        self.assertEqual((r['subagents'], r['nonpanel']), (1, 1))   # only the one that started inside the window
+        self.assertEqual(r['window']['end'], C.iso(NOW - 5 * 86400))
+
+    def test_since_and_project_restrict_the_window(self):
+        for i, slug in enumerate(('-work-alpha', '-work-beta')):
+            self.home.transcript(f's{i}', slug=slug, cwd=f'/work/{slug[6:]}').turn(NOW - 5 * H)
+            self.home.subagent(f's{i}', 'x', slug=slug, first_prompt='one two three', ts=NOW - 3 * H)
+        with self.sandbox:
+            cfg = C.load()
+            collect_mod.collect(cfg, NOW)
+            projects = sorted(Data(cfg, NOW).session(f's{i}')['project'] for i in range(2))
+        self.assertEqual(len(set(projects)), 2)
+        self.assertEqual(self.rep(project=projects[0])['subagents'], 1)
+        self.assertEqual(self.rep(start=NOW - H)['subagents'], 0)
+
+    def test_first_calls_and_units(self):
+        self.home.transcript('s1').turn(NOW - 5 * H, calls=1)
+        self.launch('a1', NOW - 3 * H, tools=9, calls=2, cr=1000)
+        self.launch('a2', NOW - 2 * H, prompt='alpha beta gamma', tools=9, cr=3000)
+        r = self.rep(prices={'.': [1e6, 1e6, 1e6, 1e6, 0]})   # one unit per input-side token, none for output
+        self.assertEqual(r['first_call_ctx_median'], 2010)       # median of 1010 and 3010
+        self.assertEqual(r['first_call_units'], 4020)
+        self.assertEqual(r['units']['subagent'], 4020 + 10)      # the second call of a1 loads 10 input tokens
+        self.assertGreater(r['units']['main'], 0)
+        self.assertAlmostEqual(r['first_call_share'], 4020 / 4030, places=4)
+
+
+class AgentsCommandTest(Base):
+    """The `agents` subcommand: arguments, output and the read-only guarantee."""
+
+    def launch(self, agent, ts, prompt=BRIEF, desc='Explore', session='s1', **kw):
+        self.home.subagent(session, agent, description=desc, first_prompt=prompt, ts=ts, **kw)
+
+    def populate(self):
+        self.home.transcript('s1').turn(NOW - 5 * H)
+        self.launch('a1', NOW - 4 * H, tools=9)
+        self.launch('a2', NOW - 4 * H + 600, prompt=BRIEF_AGAIN, tools=9)
+        self.assertEqual(self.run_cli('tick').returncode, 0)   # collect, detect and the page: the store is populated
+
+    @staticmethod
+    def tree(root):
+        out = {}
+        for base, _, files in os.walk(root):
+            for name in files:
+                path = os.path.join(base, name)
+                with open(path, 'rb') as fh:
+                    out[path] = (os.stat(path).st_mtime_ns, fh.read())
+        return out
+
+    def test_json_and_text_output(self):
+        self.populate()
+        r = self.run_cli('agents', '--days', '7', '--json')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        self.assertEqual((data['nonpanel'], data['relaunch'], data['short']), (2, 1, 0))
+        text = self.run_cli('agents', '--since', C.iso(NOW - 6 * H)).stdout
+        self.assertIn('relaunch: 1\n', text)
+        self.assertIn('advisor.cap: 4\n', text)
+        self.assertNotIn('{', text)
+
+    def test_read_only(self):
+        self.populate()
+        before = self.tree(self.home.root)
+        self.assertIn(os.path.join(self.home.state, 'usage.html'), before)
+        for args in (('agents',), ('agents', '--json'), ('agents', '--days', '1', '--project', 'nowhere')):
+            self.assertEqual(self.run_cli(*args).returncode, 0, args)
+        self.assertEqual(self.tree(self.home.root), before)
+
+    def test_bad_arguments_exit_two(self):
+        for args in (('--days', '0'), ('--days', '-3'), ('--days', 'many'), ('--since', 'yesterday'),
+                     ('--days', '1', '--since', C.iso(NOW - H)), ('--since', C.iso(NOW + H))):
+            r = self.run_cli('agents', *args)
+            self.assertEqual((r.returncode, r.stdout), (2, ''), args)
+
+    def test_help_lists_the_options(self):
+        r = self.run_cli('agents', '--help')
+        self.assertEqual(r.returncode, 0)
+        for option in ('--days', '--since', '--project', '--json'):
+            self.assertIn(option, r.stdout)
+        self.assertRegex(self.run_cli('--help').stdout, r'\n\s+agents\s')
+
+    def test_fractional_days_and_the_clock(self):
+        self.populate()
+        r = self.run_cli('agents', '--days', '0.1', '--json')   # 2.4 hours: the agents started 4 hours ago are out
+        self.assertEqual(json.loads(r.stdout)['subagents'], 0)
+        past = self.run_cli('--now', C.iso(NOW - 3 * H), 'agents', '--days', '1', '--json', now=NOW)
+        self.assertEqual(json.loads(past.stdout)['subagents'], 2)
 
 
 class TurnTest(Base):
@@ -1767,6 +2104,28 @@ class MeasureTest(RoleBase):
         self.assertEqual(f['state'], 'measured')
         self.assertEqual((f['measure']['before'], f['measure']['after']), (1000, 500))
 
+    def test_effective_at_moves_the_windows(self):
+        # applied just now, but the change took effect 25 hours ago: the windows are the ones around that moment
+        fid = self.seed_applied()
+        with self.sandbox:
+            cfg = C.load()
+            found = store.read(cfg)
+            found[fid]['applied'].update(ts=NOW, at=C.iso(NOW))
+            store.write(cfg, found)
+        r = self.run_cli('measure', fid, now=NOW)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(self.finding(fid)['state'], 'applied')
+        with self.sandbox:
+            cfg = C.load()
+            found = store.read(cfg)
+            found[fid]['applied'].update(effective_at=self.APPLIED)
+            store.write(cfg, found)
+        r = self.run_cli('measure', fid, now=NOW)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        f = self.finding(fid)
+        self.assertEqual(f['state'], 'measured')
+        self.assertEqual((f['measure']['before'], f['measure']['after']), (1000, 500))
+
 
 class WalkTest(RoleBase):
     def test_walk_and_redetect(self):
@@ -2080,6 +2439,100 @@ class GroupingTest(Planned):
         self.assertEqual(self.stored(cfg)[group['id']]['state'], 'new')
 
 
+class SubagentChurnTest(Planned):
+    """Rule `subagent-churn` (design D5): re-launches or short lookups launched as agents."""
+
+    def churn(self, build, **overrides):
+        with self.sandbox:
+            build(self.home, NOW)
+        cfg, plan = self.plan(**overrides)
+        return [c for c in plan['candidates'] if c['rule'] == 'subagent-churn'], cfg, plan
+
+    def test_relaunches_fire_for_the_session(self):
+        found, _, _ = self.churn(scenarios.churn_fire)
+        self.assertEqual(len(found), 1)
+        f = found[0]
+        self.assertEqual((f['scope'], f['applier'], f['proposal']['kind']),
+                         ({'kind': 'session', 'id': 's-churn'}, 'project-supervisor', 'note'))
+        self.assertEqual((f['evidence']['relaunch'], f['evidence']['short']), (3, 0))
+        self.assertGreater(f['saving_units_per_day'], 0)
+
+    def test_the_saving_is_the_flagged_agents_units(self):
+        found, cfg, _ = self.churn(scenarios.churn_fire, prices=scenarios.UNIT_PER_INPUT_TOKEN)
+        self.assertEqual(found[0]['saving_units_per_day'], 30)   # three flagged agents, one response of 10 input tokens each
+
+    def test_one_below_the_threshold_does_not_fire(self):
+        found, _, _ = self.churn(scenarios.churn_fire, churn_relaunch_min=4)
+        self.assertEqual(found, [])
+
+    def test_healthy_session(self):
+        found, _, _ = self.churn(scenarios.churn_healthy)
+        self.assertEqual(found, [])
+
+    def test_short_lookups_fire(self):
+        def build(home, now):
+            home.live('s-short')
+            home.transcript('s-short').turn(now - 4 * H)
+            for i, piece in enumerate(scenarios.PIECES[:3]):
+                home.subagent('s-short', f'a{i}', description=f'Look {i}', first_prompt=piece, ts=now - 3 * H + i * 700,
+                              tools=2)
+        found, _, _ = self.churn(build)
+        self.assertEqual([(f['evidence']['relaunch'], f['evidence']['short']) for f in found], [(0, 3)])
+
+    def test_panel_members_never_count(self):
+        def build(home, now):
+            home.live('s-panel')
+            home.transcript('s-panel').turn(now - 4 * H)
+            for i in range(5):
+                home.subagent('s-panel', f'p{i}', description=f'Panel member {i}', first_prompt=scenarios.BRIEF,
+                              ts=now - 3 * H + i * 600, tools=1)
+        self.assertEqual(self.churn(build)[0], [])
+
+    def test_only_the_last_24_hours_count(self):
+        def build(home, now):
+            home.live('s-old')
+            home.transcript('s-old').turn(now - 40 * H)
+            for i in range(4):
+                home.subagent('s-old', f'a{i}', description=f'Check {i}', first_prompt=scenarios.BRIEF,
+                              ts=now - 30 * H + i * 600, tools=9)
+        self.assertEqual(self.churn(build)[0], [])
+
+    def test_prompts_stay_out_of_the_finding(self):
+        self.assertEqual(self.run_cli('tick').returncode, 0)   # nothing yet: build first
+        with self.sandbox:
+            scenarios.churn_fire(self.home, NOW)
+        self.assertEqual(self.run_cli('tick').returncode, 0)
+        listed = json.loads(self.run_cli('list', '--json').stdout)
+        mine = [f for f in listed if f['rule'] == 'subagent-churn']
+        self.assertEqual(len(mine), 1)
+        shown = self.run_cli('show', mine[0]['id']).stdout + self.run_cli('show', mine[0]['id'], '--json').stdout
+        self.assertIn('Check the cache, attempt 1', shown)       # a description
+        self.assertIn(':', json.dumps(mine[0]['evidence']['locations'][0]))
+        for text in (shown, json.dumps(mine[0])):
+            self.assertNotIn('key expiry', text)                # a first prompt's words
+            self.assertNotIn('storage module', text)
+        self.assertEqual(sorted(mine[0]['evidence']['agents'][0]), ['description', 'location', 'why'])
+
+    def test_sessions_of_one_project_fold_into_a_group(self):
+        found, _, _ = self.churn(lambda h, n: scenarios.churn_sessions(h, n, 3))
+        self.assertEqual(len(found), 1)
+        g = found[0]
+        self.assertEqual((g['scope']['kind'], g['applier'], g['evidence']['sessions']), ('project', 'project-supervisor', 3))
+        self.assertEqual(g['proposal']['text'], C.DEFAULT_PROPOSALS['subagent-churn-group']['proposal'])
+        self.assertTrue(all('agents' not in t for t in g['evidence']['top_sessions']))
+        self.assertEqual(g['id'], store.finding_id('subagent-churn', 'project', g['project'], 'group'))
+
+    def test_two_sessions_of_one_project_stay_apart(self):
+        found, _, _ = self.churn(lambda h, n: scenarios.churn_sessions(h, n, 2))
+        self.assertEqual([f['scope']['kind'] for f in found], ['session', 'session'])
+
+    def test_the_materiality_floor_applies(self):
+        found, cfg, plan = self.churn(scenarios.churn_fire, min_saving_units_per_day=10 ** 6)
+        self.assertEqual(len(found), 1)
+        self.merge(cfg, plan)
+        self.assertEqual([f['state'] for f in self.stored(cfg).values() if f['rule'] == 'subagent-churn'], ['minor'])
+
+
 class PaceDedupeTest(Planned):
     """Point 4: one pace finding where a session accounts for most of its project's."""
 
@@ -2286,6 +2739,238 @@ class ProposalTextRefreshTest(Planned):
             cfg2, plan2 = self.plan(proposals=self.TEXTS)
             self.merge(cfg2, plan2, floor=0, now=NOW + 60)
             self.assertEqual(json.dumps(self.stored(cfg2)[fid], sort_keys=True), before, state)
+
+
+ANSWER_CFG = {'authorize_answers': ['apply', 'aplicarla']}
+LONG_NOTE = 'but also reduce how the subagents are orchestrated, for example by condensing queries into one agent'
+
+
+class AnswerRuleTest(RoleBase):
+    """An answer authorises when it is the authorise word, or starts with it and then a separator."""
+
+    ACCEPTED = [
+        ('Apply', ''), ('apply.', ''), ('  APPLY!  ', ''), ('\u00a1Aplicarla!', ''), ('APL\u00cdCARLA', ''),
+        ('Aplicarla, ' + LONG_NOTE, LONG_NOTE), ('apply: ok', 'ok'), ('Apply - then watch it', 'then watch it'),
+        ('Apply.\nAlso tidy the queue', 'Also tidy the queue'), ('apply;do it', 'do it'),
+        ('Aplicarla, pero no antes del lunes', 'pero no antes del lunes'),
+    ]
+    REJECTED = [
+        'No', 'No apply', 'Apply, not now', 'Aplicarla, no', 'Apply - NEVER', 'Apply, nunca', 'Apply, jam\u00e1s',
+        'Apply; tampoco', 'Aplicarla. Ni hablar', 'Applying it later', 'Aplicarlas', 'apply2', 'Applyit',
+        'Leave it as it is', '', None, 'please apply', '   ',
+    ]
+
+    def test_accepted_variants_keep_the_rest_as_a_note(self):
+        for text, note in self.ACCEPTED:
+            with self.subTest(text=text):
+                self.assertEqual(role.authorization(ANSWER_CFG, text), (True, note))
+
+    def test_rejected_variants(self):
+        for text in self.REJECTED:
+            with self.subTest(text=text):
+                self.assertFalse(role.authorization(ANSWER_CFG, text)[0])
+
+    def test_the_default_hint_word_is_the_only_default(self):
+        self.assertTrue(role.authorization(C.DEFAULTS, 'Apply, and more')[0])
+        self.assertFalse(role.authorization(C.DEFAULTS, C.DEFAULTS['no_default'])[0])
+
+    def decided(self, text):
+        fid = self.seed_model()
+        qid = self.ask(fid)
+        self.answer(qid, text)
+        r = self.role('decide', fid)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return fid
+
+    def test_decide_authorises_and_keeps_the_note_in_the_finding_history_and_show(self):
+        text = 'Apply, ' + LONG_NOTE
+        fid = self.decided(text)
+        f = self.finding(fid)
+        self.assertEqual(f['state'], 'authorized')
+        self.assertEqual((f['answer']['text'], f['answer']['note']), (text, LONG_NOTE))
+        last = f['history'][-1]
+        self.assertEqual((last['state'], last['note'], last['answer']), ('authorized', LONG_NOTE, text))
+        shown = self.run_cli('show', fid).stdout
+        self.assertIn(LONG_NOTE, shown)
+        self.assertIn("developer's note", shown)
+
+    def test_a_bare_word_has_no_note(self):
+        fid = self.decided('Apply.')
+        f = self.finding(fid)
+        self.assertEqual(f['state'], 'authorized')
+        self.assertNotIn('note', f['answer'])
+        self.assertNotIn('note', f['history'][-1])
+
+    def test_decide_still_rejects_a_negated_answer(self):
+        fid = self.decided('Apply, not now')
+        f = self.finding(fid)
+        self.assertEqual(f['state'], 'rejected')
+        self.assertEqual(f['history'][-1]['answer'], 'Apply, not now')
+
+    def test_decide_still_rejects_the_default_answer(self):
+        self.assertEqual(self.finding(self.decided(C.DEFAULTS['no_default']))['state'], 'rejected')
+
+
+class RedecideTest(RoleBase):
+    """`decide` on a rejected finding reads its queue answer again."""
+
+    def rejected(self, text, by=DEV):
+        fid = self.seed_model()
+        qid = self.ask(fid)
+        self.answer(qid, text, by=by)
+        self.set_state(fid, 'rejected', answer={'text': text, 'by': by})   # what an older rule stored
+        return fid, qid
+
+    def test_now_authorising_answer_moves_to_authorized(self):
+        text = 'Apply, ' + LONG_NOTE
+        fid, qid = self.rejected(text)
+        r = self.role('decide', fid)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('decided again', r.stdout)
+        f = self.finding(fid)
+        self.assertEqual(f['state'], 'authorized')
+        self.assertEqual(f['answer']['note'], LONG_NOTE)
+        last = f['history'][-1]
+        self.assertEqual((last['state'], last['redecided'], last['ref'], last['answered_by']), ('authorized', 'rejected', qid, DEV))
+        self.assertIn('(decided again)', self.run_cli('show', fid).stdout)
+        self.assertEqual(self.role('apply', fid).returncode, 0)   # and it can be applied
+
+    def test_still_rejected_changes_nothing(self):
+        fid, _ = self.rejected('No apply')
+        before = json.dumps(self.finding(fid), sort_keys=True)
+        r = self.role('decide', fid)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('unchanged', r.stdout)
+        self.assertEqual(json.dumps(self.finding(fid), sort_keys=True), before)
+
+    def test_closed_item_changes_nothing(self):
+        fid, qid = self.rejected('x')
+        self.assertEqual(self.tool('ask-queue', 'close', qid).returncode, 0)
+        before = json.dumps(self.finding(fid), sort_keys=True)
+        self.assertEqual(self.role('decide', fid).returncode, 0)
+        self.assertEqual(json.dumps(self.finding(fid), sort_keys=True), before)
+
+    def untrusted(self, by):
+        fid, _ = self.rejected('Apply, ok', by=by)
+        r = self.role('decide', fid)
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn('not trusted', r.stderr)
+        self.assertEqual(self.finding(fid)['state'], 'rejected')
+
+    def test_an_answer_recorded_by_the_role_is_not_decided(self):
+        self.untrusted(ROLE_APP)
+
+    def test_an_answer_recorded_by_nobody_is_not_decided(self):
+        self.untrusted(None)
+
+    def test_pending_item_is_refused(self):
+        fid = self.seed_model()
+        self.ask(fid)
+        self.set_state(fid, 'rejected')
+        r = self.role('decide', fid)
+        self.assertEqual(r.returncode, 3)
+        self.assertEqual(self.finding(fid)['state'], 'rejected')
+
+    def test_other_states_are_still_refused(self):
+        fid = self.seed_model()
+        for state in ('new', 'authorized', 'applied', 'measured', 'in-effect'):
+            with self.subTest(state=state):
+                self.set_state(fid, state)
+                r = self.role('decide', fid)
+                self.assertEqual(r.returncode, 3)
+                self.assertEqual(self.finding(fid)['state'], state)
+
+
+class InEffectTest(RoleBase):
+    """A config change already in the installed piece is not asked and applying it writes nothing."""
+
+    MTIME = NOW - 30 * H
+
+    def set_piece(self, values, mtime=None):
+        path = self.home.piece('agent-model-gate', values)
+        if mtime is not None:
+            os.utime(path, (mtime, mtime))
+        return path
+
+    def test_ask_closes_a_change_already_in_effect_without_a_question(self):
+        fid = self.seed_config()
+        self.set_piece({'enabled': True}, self.MTIME)
+        r = self.role('ask', fid, '--question', 'Turn it on?')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('IN-EFFECT', r.stdout)
+        self.assertEqual(self.queue(self.home_repo), [])
+        f = self.finding(fid)
+        self.assertEqual(f['state'], 'in-effect')
+        self.assertNotIn('queue', f)
+        self.assertEqual(f['in_effect']['effective_at'], self.MTIME)
+        self.assertIn('already in effect', f['in_effect']['reason'])
+        last = f['history'][-1]
+        self.assertEqual((last['state'], last['effective_at']), ('in-effect', self.MTIME))
+        self.assertIn(fid, self.role('list', '--state', 'in-effect').stdout)
+        self.assertEqual(self.role('ask', fid).returncode, 3)   # closed: not asked afterwards either
+        status = json.loads(self.run_cli('status', '--json').stdout)
+        self.assertEqual(status['findings']['in-effect'], 1)
+        self.assertIn('already in effect', self.run_cli('show', fid).stdout)
+
+    def test_a_change_not_in_effect_is_asked_as_before(self):
+        fid = self.seed_config()   # the installed piece holds enabled false
+        r = self.role('ask', fid, '--question', 'Turn it on?')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('ASKED', r.stdout)
+        self.assertEqual(self.finding(fid)['state'], 'asked')
+        self.assertEqual(len(self.queue(self.home_repo)), 1)
+
+    def test_a_missing_piece_is_asked_as_before(self):
+        fid = self.seed_config()
+        os.remove(os.path.join(self.home.config_dir, 'agent-model-gate.json'))
+        self.assertEqual(self.role('ask', fid, '--question', 'Turn it on?').returncode, 0)
+        self.assertEqual(self.finding(fid)['state'], 'asked')
+
+    def test_config_in_effect_shapes(self):
+        base = {'proposal': {'kind': 'config', 'piece': 'agent-model-gate', 'key': 'enabled', 'value': True}}
+        with self.sandbox:
+            self.assertIsNone(flow.config_in_effect(base))                       # no piece
+            self.set_piece({'enabled': False}, self.MTIME)
+            self.assertIsNone(flow.config_in_effect(base))
+            self.set_piece({'enabled': 1}, self.MTIME)
+            self.assertIsNone(flow.config_in_effect(base))                       # 1 is not true
+            self.set_piece({'x': 1}, self.MTIME)
+            self.assertIsNone(flow.config_in_effect(base))
+            with open(os.path.join(self.home.config_dir, 'agent-model-gate.json'), 'w') as fh:
+                fh.write('{broken')
+            self.assertIsNone(flow.config_in_effect(base))
+            self.set_piece({'enabled': True}, self.MTIME)
+            self.assertEqual(flow.config_in_effect(base), self.MTIME)
+            self.assertIsNone(flow.config_in_effect({'proposal': {'kind': 'note', 'text': 'x'}}))
+
+    def test_apply_of_a_change_already_in_effect_writes_nothing(self):
+        fid = self.seed_config()
+        self.authorize(fid)
+        path = self.set_piece({'enabled': True}, self.MTIME)
+        self.assertFalse(os.path.isdir(self.home.override))   # no override: a real apply would exit 3
+        before = self.tree()
+        r = self.role('apply', fid)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('already in effect', r.stdout)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(os.stat(path).st_mtime, self.MTIME)
+        f = self.finding(fid)
+        self.assertEqual(f['state'], 'applied')
+        self.assertTrue(f['applied']['already_in_effect'])
+        self.assertEqual(f['applied']['effective_at'], self.MTIME)
+        self.assertNotIn('previous', f['applied'])
+        self.assertEqual(f['applied']['files'], [])
+        self.assertEqual(self.tickets(), [])
+
+    def test_apply_still_needs_the_answer(self):
+        fid = self.seed_config()
+        self.ask(fid)
+        self.set_piece({'enabled': True}, self.MTIME)
+        self.set_state(fid, 'authorized', answer={'text': 'apply', 'by': DEV})   # a store edited by hand
+        before = self.tree()
+        self.assertEqual(self.role('apply', fid).returncode, 3)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.finding(fid)['state'], 'authorized')
 
 
 class RoleSelfTestTest(RoleBase):
