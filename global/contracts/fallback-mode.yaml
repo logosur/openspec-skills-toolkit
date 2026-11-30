@@ -25,8 +25,9 @@ probes:
     args: [force, on, --for, 2h]
     exit: [2]
     stdout: empty
-  - name: the shipped module is disabled and tick says so
+  - name: a corrupt config falls back to disabled and tick says so
     args: [tick]
+    corrupt_config: true
     exit: [0]
     stdout: any
     contains: "disabled"
