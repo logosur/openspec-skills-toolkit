@@ -77,6 +77,17 @@ With `--timeout 0`, the default, `wait` SHALL never time out; with a positive ti
 - **WHEN** `order_text` is empty
 - **THEN** the queue item carries no `order`
 
+### Requirement: A config change already in effect is not asked
+`usage-watch ask ID` for a `config` finding whose key already holds the proposed value in the installed piece SHALL register no question and SHALL move the finding to the closed state `in-effect`, recording the reason and the piece's modification time as `effective_at`. Any other `config` finding, and every other kind, is asked as before.
+
+#### Scenario: Already in effect
+- **WHEN** the installed `agent-model-gate` piece has `enabled` true and `ask` runs for a `new` finding that proposes it
+- **THEN** the queue has no item for it, the finding is `in-effect` with the reason and `effective_at`, and `list --state in-effect` shows it
+
+#### Scenario: Not in effect
+- **WHEN** the installed piece has `enabled` false, or is missing
+- **THEN** `ask` registers the question as before
+
 ### Requirement: Questions that no questions session would present go to the role's home project
 A machine-wide finding, or one whose project has no live lock with a `mailbox`, SHALL be registered in the queue of the usage role's `home_project`.
 
@@ -85,7 +96,7 @@ A machine-wide finding, or one whose project has no live lock with a `mailbox`, 
 - **THEN** its question goes to the queue of the role's `home_project`
 
 ### Requirement: The outcome of a question is read from the queue, never chosen by the role
-`usage-watch decide ID` SHALL take no outcome argument. For an `asked` finding with a trusted answer it SHALL move the finding to `authorized` when the normalised answer (case-folded, outer whitespace and punctuation stripped) is in `authorize_answers`, else to `rejected`; a `closed` item SHALL give `rejected`. It SHALL store the answer, `answered_by` and `answered_ts`. An `open`, `asked` or missing item SHALL exit 3 and change nothing.
+`usage-watch decide ID` SHALL take no outcome argument. For an `asked` finding with a trusted answer it SHALL move the finding to `authorized` when the answer authorises, else to `rejected`; a `closed` item SHALL give `rejected`. It SHALL store the answer, `answered_by` and `answered_ts`. An `open`, `asked` or missing item SHALL exit 3 and change nothing.
 
 #### Scenario: Queue item still open
 - **WHEN** `decide` runs while the queue item is `open` or `asked`
@@ -102,6 +113,36 @@ A machine-wide finding, or one whose project has no live lock with a `mailbox`, 
 #### Scenario: Closed without an answer
 - **WHEN** the queue item was closed without an answer
 - **THEN** `decide` moves the finding to `rejected`
+
+### Requirement: An answer authorises when it starts with the authorise word
+An answer SHALL authorise when, with case and accents folded and outer whitespace and punctuation stripped, it is one of `authorize_answers` or starts with one followed by a character that is neither a letter nor a digit, unless the text after it starts with a negation word. That text, minus its leading separators, SHALL be stored as the developer's note (`answer.note` and `note` in the history entry), shown by `show` and never dropped.
+
+#### Scenario: Authorising answer with a note
+- **WHEN** the questions session answered `Apply, but also condense the queries into agents`
+- **THEN** `decide` moves the finding to `authorized`, the finding keeps `but also condense the queries into agents` as the developer's note, and `show` prints it
+
+#### Scenario: A word that only begins like the authorise word
+- **WHEN** the questions session answered `Applying it later`
+- **THEN** `decide` moves the finding to `rejected`
+
+#### Scenario: A negated rest
+- **WHEN** the questions session answered `Apply, not now`, `Apply, nunca`, `No apply` or `No`, the negation words being `no`, `not`, `nunca`, `jamas`, `never`, `ni`, `tampoco` and `nope`
+- **THEN** `decide` moves the finding to `rejected`
+
+### Requirement: A rejected finding whose answer now authorises is decided again
+`usage-watch decide ID` on a `rejected` finding SHALL read its queue item again with the same trust checks. When the answer now authorises it SHALL move the finding to `authorized` and record in the history that it is a new decision of a rejected finding; otherwise it SHALL change nothing. A finding in any other state than `asked` or `rejected` SHALL still exit 3.
+
+#### Scenario: Rejected under an older rule
+- **WHEN** a finding is `rejected` and its queue item holds an answer that starts with the authorise word
+- **THEN** `decide` moves it to `authorized`, its history has the re-decision, and the note is kept
+
+#### Scenario: Still rejected
+- **WHEN** a finding is `rejected` and its queue answer does not authorise, or the item is closed
+- **THEN** `decide` changes nothing and the finding stays `rejected`
+
+#### Scenario: Not trusted
+- **WHEN** a finding is `rejected` and its queue answer authorises but was recorded by the asker, the role holder or nobody
+- **THEN** `decide` exits 3 and the finding stays `rejected`
 
 ### Requirement: An answer recorded by the role or by nobody is not trusted
 An answer SHALL be trusted only when its `answered_by` is not empty and is none of the ids that registered the queue item, the asker's ids recorded by `ask`, or the usage role holder's ids. `decide` on an untrusted answer SHALL exit 3 and change nothing.
@@ -142,6 +183,13 @@ A `config` finding SHALL be written into the override's piece and into the insta
 #### Scenario: No override
 - **WHEN** an authorised `config` finding is applied with no override directory
 - **THEN** it exits 3 and the installed piece is unchanged
+
+### Requirement: Applying a change already in effect writes nothing
+`usage-watch apply ID` for an authorised `config` finding whose key already holds the proposed value in the installed piece SHALL write no file, move the finding to `applied` and record `effective_at`, the piece's modification time, with a mark that nothing was written. All the checks of `apply` still hold first.
+
+#### Scenario: Already in effect at apply
+- **WHEN** an authorised `config` finding is applied while the installed piece already holds its value
+- **THEN** the override and the installed piece are unchanged, the finding is `applied` with `effective_at`, and `previous` is not recorded
 
 ### Requirement: A session finding is applied through a ticket
 A `session-model` or `session-effort` finding SHALL issue one ticket in `<state_dir>/tickets.json` naming the finding's `target_app_id`, the field, the value and an expiry `ticket_ttl_s` seconds ahead. Without a `target_app_id` it SHALL exit 3.
@@ -184,7 +232,7 @@ Calls by a session that is not the usage role holder, or with no usage role reco
 - **THEN** it exits 0 with no output
 
 ### Requirement: The effect is measured before and after
-`usage-watch measure ID` SHALL accept only an `applied` finding at least `measure_window_h` hours after it was applied, SHALL compute the rule's metric for the same scope over that window before and after the apply time, store both and move the finding to `measured`. Too early, it SHALL exit 4 and change nothing.
+`usage-watch measure ID` SHALL accept only an `applied` finding at least `measure_window_h` hours after it was applied (after `effective_at` when the finding records one), SHALL compute the rule's metric for the same scope over that window before and after that moment, store both and move the finding to `measured`. Too early, it SHALL exit 4 and change nothing.
 
 #### Scenario: Too early
 - **WHEN** `measure` runs one hour after `apply` with a 24-hour window
@@ -193,6 +241,10 @@ Calls by a session that is not the usage role holder, or with no usage role reco
 #### Scenario: Measured
 - **WHEN** `measure` runs 24 hours after `apply` with fixtures that halve the metric
 - **THEN** the finding is `measured` with both values recorded
+
+#### Scenario: Measured around the moment the change took effect
+- **WHEN** an applied finding records `effective_at` earlier than its apply time and `measure` runs `measure_window_h` hours after `effective_at`
+- **THEN** it is measured, and the before and after windows are the ones around `effective_at`, not around the apply time
 
 ### Requirement: The full walk never repeats a question
 A finding SHALL be able to go `new → asked → authorized → applied → measured` and `new → asked → rejected`, with every answer recorded in the queue by a session other than the role, and `detect` SHALL NOT raise its id again in any of those states.

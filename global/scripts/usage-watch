@@ -4,7 +4,7 @@ into a finding (module `usage`). No model is involved and the transcripts are on
 
   usage-watch collect                       count new responses (incremental, deduplicated by message id) and write
                                             the aggregate that status reads
-  usage-watch detect                        run the nine rules; store new findings (never the same one twice)
+  usage-watch detect                        run the ten rules; store new findings (never the same one twice)
   usage-watch status [--json]               one line: week elapsed, units, pace (information only), findings. The
                                             usage is that of the last collect (it parses no record); the line says when
                                             it is stale or not aggregated yet
@@ -12,6 +12,9 @@ into a finding (module `usage`). No model is involved and the transcripts are on
   usage-watch tick                          collect, detect and page: what the timer runs
   usage-watch show ID [--json]              one finding with the transcript locations that back it
   usage-watch list [--project P] [--state S] [--applier A] [--json]
+  usage-watch agents [--days N | --since T] [--project P] [--json]
+                                            how subagents are launched and packed, and the advisor against its cap,
+                                            for a window that ends now (read-only; default 7 days)
   usage-watch timer print|install|uninstall|status
                                             the systemd --user timer that runs tick (print writes nothing)
   usage-watch self-test                     the counting and every rule on throwaway data

@@ -173,7 +173,7 @@ Replace `<N>` with the integer count. **No extra text on that line.** Chat body 
 
 ## 3. Multiagent loop (max 5 iterations)
 
-Orchestrator runs one focus per iteration. Spawn subagents when parallel code search helps.
+Orchestrator runs one focus per iteration, with at most one `explore` subagent per focus carrying all that iteration's questions.
 
 ### Iteration focus table
 
@@ -182,7 +182,7 @@ Orchestrator runs one focus per iteration. Spawn subagents when parallel code se
 | **1** | Primary code paths (spec REQ **or** objective keywords) | Map scope → modules/services/routes | Trace async, KV, DL, locks, webhooks |
 | **2** | Adjacent integrations & edge cases | Compare assumptions vs grep hits | Find stubs, missing classes, ID field mismatches |
 | **3** | Ops / security / tooling coexistence | Read `OPERATOR.md` if present; permissions, admin vs CLI | Search admin UIs, recovery paths, locks |
-| **4** | Cross-verify spec/objective ↔ code ↔ GAPS.md | Mode A: `grep '^## Requirement'` on spec; Mode B: re-read objective vs findings | Confirm file existence (`Glob`, `Grep`) |
+| **4** | Cross-verify spec/objective ↔ code ↔ GAPS.md | Mode A: `grep '^## Requirement'` on spec; Mode B: re-read objective vs findings | None: the orchestrator confirms file existence (`Glob`, `Grep`) |
 | **5** | STOP check | If no new FACT gaps → **STOP** early | N/A |
 
 **Early stop:** same criterion as archived GAPS iter 5 — remaining candidates are INFERENCE, REJECTED (policy), UNKNOWN, or ALREADY.
@@ -191,8 +191,8 @@ Orchestrator runs one focus per iteration. Spawn subagents when parallel code se
 
 | Situation | Subagent type | Prompt must include |
 |-----------|---------------|---------------------|
-| Broad code search across application source | `explore`, thoroughness `medium` | Slug, objective or REQ ids, return path+line evidence only |
-| Verify single hypothesis (file exists?) | `explore`, `quick` | Exact symbol; readonly |
+| Broad code search across application source (one per iteration focus) | `explore`, thoroughness `medium` | Slug, objective or REQ ids, return path+line evidence only |
+| Verify single hypothesis (file exists?) | None: the orchestrator itself (`Grep`/`Glob`) | No subagent for a single check |
 | Readonly environment checks | `shell` | Project health check, `openspec validate <slug>` — no writes |
 
 Subagents return: candidate gap, evidence quote, suggested taxonomy. Orchestrator **re-verifies** before writing FACT rows.

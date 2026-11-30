@@ -73,8 +73,8 @@ Combine with **`hazlo-en-modo-multiagente.mdc`**: orchestrator **delegates disco
 
 | Role | Does | Does not |
 |------|------|----------|
-| **Orchestrator** | Picks iter focus, spawns subagents, verifies claims, writes `GAPS.md` | Write product code, hydrate REQ into spec without user follow-up |
-| **Subagent (`explore`)** | Code/config search, file reads, grep, readonly CLI | Invent gaps, edit spec/code |
+| **Orchestrator** | Picks iter focus, checks single hypotheses itself (`Grep`/`Glob`), spawns at most one `explore` per focus, verifies claims, writes `GAPS.md` | Write product code, hydrate REQ into spec without user follow-up |
+| **Subagent (`explore`)** | Code/config search, file reads, grep, readonly CLI; all of one iteration focus's questions in one brief | Invent gaps, edit spec/code |
 | **Subagent (`shell`)** | Readonly CLI (`grep`, project health check, `openspec validate`) | DB import, destructive ops |
 
 ## Loop — max 5 iterations (early stop allowed)
