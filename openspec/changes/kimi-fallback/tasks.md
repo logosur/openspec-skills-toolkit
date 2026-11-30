@@ -102,6 +102,12 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       Done. All 15 launcher-focused tests pass, including the real CLI's hidden-file result and the provider header
       test. The temporary directory is private to the child and removed after it exits.
 
+- [x] 4.6 Launcher allow-list: sensitive `*_TOKEN`, `*_KEY`, `*_SECRET` and `*_PASSWORD` suffixes beat every wildcard;
+      only variables set by the launcher itself survive that exclusion. Check: `-k launcher_wildcards` fails before and
+      passes after; `-k launcher` passes.
+      Done. The reviewer's `XDG_SESSION_TOKEN` and `FALLBACK_MODE_API_KEY` cases plus secret/password variants pass;
+      all 16 launcher tests pass.
+
 ## 5. Gate
 
 - [x] 5.1 `global/hooks/fallback-gate`, `UserPromptSubmit` branch: hold, journal, markers once per episode,
