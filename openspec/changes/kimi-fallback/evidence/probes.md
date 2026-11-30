@@ -100,6 +100,32 @@ service's own log for the last three days (counts and status codes only).
   give the key the form «HTTP status list plus optional body regex», with `[402]` as the default, if the config shape
   allows it; otherwise the pattern is the string `402`. This is a naming detail of the config, not a design change.
 
+## 0.6 D13 — the CLI's Linux command sandbox: confirmed
+
+Source: the installed CLI's own `--help`, then the settings schema and explanatory strings bundled in that executable.
+`--help` documents `--settings <file-or-json>`; the bundled schema documents `sandbox.enabled`, `failIfUnavailable`,
+`allowUnsandboxedCommands`, `autoAllowBashIfSandboxed`, `filesystem.allowWrite`, `filesystem.denyRead` and
+`network.allowedDomains`. It says Linux needs bubblewrap and socat. Both executables were present for this probe.
+
+Command: a probe script in a throwaway directory ran the real CLI four times with a temporary HOME, synthetic provider
+credentials, `--settings <temporary file>` and `--permission-mode bypassPermissions`. A loopback HTTP stub played the
+provider and requested exactly one Bash command per run. The settings enabled the sandbox, set `failIfUnavailable` and
+`allowUnsandboxedCommands` to true and false respectively, allowed writes only in the working and temporary directories,
+denied reads of a synthetic sibling directory, and allowed network only to the provider's loopback host and port.
+
+- HECHO (control): Bash wrote and read a file in the working directory; the tool result was not an error.
+- HECHO (read): `cat <denied directory>/synthetic.txt` exited 1 inside the tool and reported the file as absent; the
+  synthetic read marker did not appear in the result.
+- HECHO (write): shell redirection to a sibling directory outside both write grants exited 1 with `Read-only file
+  system`; no file appeared there.
+- HECHO (network): `curl` to a second loopback HTTP listener on a port absent from `allowedDomains` exited 7; that
+  listener recorded zero requests.
+- HECHO (provider): all four CLI processes exited 0 with a final response from the loopback provider, which received
+  both the tool-use request and the follow-up containing each tool result. Thus the CLI itself still reached its
+  provider while its Bash commands were contained.
+- Check met: denied read, denied write and denied network were observed empirically, together with a working write
+  control and provider connectivity. No real home path, account, credential or external provider was used.
+
 ## 5.5 D12 — real shell fast-path cost
 
 Command: `python3 -m unittest scripts.toolkit.tests.pieces.test_fallback_mode -k gate_hook_fast_path`, which extracts

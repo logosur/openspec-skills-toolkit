@@ -183,6 +183,22 @@ writes the timer and service, and links `bin_dir/<alias>` to the installed launc
 (machine values; an existing regular file is renamed `<name>.bak-<date>` first); `--print` writes nothing;
 `uninstall` removes only what `install` recorded. It never touches `bin_dir/claude`.
 
+## D13. Containment belongs to the operating system; the text gate is a second layer
+
+The command gate cannot be the containment boundary for a process that can write and execute code: shell quoting,
+interpreters, checkout switches and Git configuration always leave another spelling or another execution path. The
+launcher therefore starts the CLI with its Linux Bash sandbox required (`sandbox.enabled` and `failIfUnavailable`), and
+forbids unsandboxed commands. Sandboxed Bash may write only in the run's working directory and a private temporary
+directory, may not read the configured secret, test-account, question-queue and other-checkout stores, and may reach
+only the provider's configured hosts. Missing sandbox dependencies or a failed startup probe refuse the launch and are
+shown by `fallback-mode status`; there is no unsandboxed fallback. Evidence: probe 0.6.
+
+`fallback-gate` remains a second, fail-closed-for-uncertain-commands layer for fallback processes. It tokenizes shell
+commands before matching, rejects Git operations that redirect or change their checkout, rejects implicit-refspec
+pushes, denies interpreter one-liners naming protected stores, and permits only exact, resolved command forms after the
+hand-off cap. This second layer reduces accidental exposure and enforces policy; it is not represented as a substitute
+for the operating-system boundary.
+
 ## Alternatives rejected
 
 - **Arm the app switch for the next quit / switch while no turn runs:** D6.
