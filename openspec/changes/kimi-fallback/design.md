@@ -67,7 +67,8 @@ checks for `scripts/fallback-mode` and behaves as today without it.
   utilization, resets_at or refusal), last reading time, whether the reading was trusted, provider health, forced
   mode with expiry and scope. Hooks read only this file.
 - **Stale state** (older than `state_max_age_s`, default 600): hooks act as in `anthropic` mode (fail open, like every
-  hook of the toolkit) and `status`/`doctor` report the dead timer. The worst case of failing open is spending the
+  hook of the toolkit) and `status`/`doctor` report the dead timer. Every writer discards stale state before building a
+  write, so a late run cannot revive an old episode or active flag. The worst case of failing open is spending the
   remaining credit, which the app then refuses anyway.
 - Notices at each flip and when the provider fails: `routines notify` when present, else `notify-send`, always a line
   in `flips.log`. The entering notice says, in plain words, that automatic work moved to Kimi, what stays on the plan,
