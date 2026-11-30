@@ -23,6 +23,13 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       `/api/show` answers without a model call. Record the provider's documented answer for lack of credit, or
       UNKNOWN. Check: recorded; the config key `provider.credit_refusal_pattern` gets a provisional value or stays empty.
 
+- [x] 0.6 D13: discover the CLI's Linux Bash sandbox settings from its own help, bundled schema or documentation, then
+      use a temporary HOME, synthetic loopback provider and throwaway directories to prove denied reads, denied writes
+      outside the working and temporary directories, and denied network to an unlisted host while the CLI still reaches
+      its provider. Record the commands and observations in `evidence/probes.md`, without machine or account values.
+      Done. The real CLI's sandbox passed the working control and all three denial probes; the provider received every
+      tool result. `sandbox.enabled`, `failIfUnavailable` and `allowUnsandboxedCommands: false` are required.
+
 ## 1. Config and decision
 
 - [x] 1.1 `global/config/fallback-mode.json` with every key of design D2–D11 (`enabled` false, `model` empty,
