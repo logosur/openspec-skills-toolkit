@@ -37,6 +37,9 @@ DEFAULT_PROPOSALS = {
              'undo': 'Nothing to undo: the scope is only looked at.'},
     'expensive-automation': {'proposal': 'Run this session, which mostly answers automatic notices, on the cheaper model.',
                              'undo': 'Set the session back to its previous model.'},
+    'subagent-churn': {'proposal': 'Look at how this session launches subagents: re-launched work and short lookups '
+                                   'are cheaper as one agent per piece, or done by the session itself.',
+                       'undo': 'Nothing to undo: the session is only looked at.'},
     # Grouped findings (one per rule and project, a note for the project's supervisor): the fix lives in the project's
     # recurring or finished sessions, never in one session's model.
     'loop-group': {'proposal': 'Look at why the automatic sessions of this project repeat themselves and stop the loop at its source.',
@@ -49,6 +52,9 @@ DEFAULT_PROPOSALS = {
                             'undo': 'Nothing to undo.'},
     'idle-rewrite-group': {'proposal': 'Keep the sessions of this project busy or let them end: each wake-up after a long pause rewrites the cache.',
                            'undo': 'Restore the previous schedules.'},
+    'subagent-churn-group': {'proposal': 'Look at how the sessions of this project launch subagents: pack the work of one '
+                                         'piece into one agent and do short lookups in the session itself.',
+                             'undo': 'Nothing to undo: the sessions are only looked at.'},
     'expensive-automation-group': {'proposal': "Run this project's sessions that mostly answer automatic notices on the cheaper model.",
                                    'undo': 'Set those sessions back to their previous model.'},
 }
@@ -96,6 +102,17 @@ DEFAULTS = {
     'role_model_min_share': 0.5,
     'expensive_subagents_min': 2,
     'advisor_max_per_day': 4,
+    # Subagent orchestration (the `agents` report and the `subagent-churn` rule): a short agent makes at most
+    # `short_agent_max_tools` tool calls; an agent re-launches earlier work when a sibling of its session started
+    # between `relaunch_min_gap_s` and `relaunch_max_gap_s` before and the word overlap of their first prompts is at
+    # least `relaunch_similarity`; a session is flagged at `churn_relaunch_min` re-launches or `churn_short_min` short
+    # agents in 24 hours.
+    'short_agent_max_tools': 5,
+    'relaunch_similarity': 0.6,
+    'relaunch_min_gap_s': 300,
+    'relaunch_max_gap_s': 21600,
+    'churn_relaunch_min': 3,
+    'churn_short_min': 3,
     'large_context_calls': 20,
     'large_context_tokens': 150000,
     'idle_rewrite_gap_s': 3600,
@@ -117,7 +134,7 @@ DEFAULTS = {
     'order_text': '',
     'no_default': 'Leave it as it is',
     'authorize_answers': ['apply'],
-    'authorize_hint': 'Answer "apply" to authorise this change; any other answer leaves it as it is.',
+    'authorize_hint': 'Answer "apply" to authorise this change (anything you write after the word is kept as your note); any other answer leaves it as it is.',
     'ticket_ttl_s': 900,
     # What reaches the developer: a finding worth less than the floor is stored as `minor` and never asked; session
     # findings of the same rule and project fold into one when at least `group_min_sessions` exist (or the session is a
@@ -185,7 +202,26 @@ def load() -> dict:
         cfg['week_start_weekday'] = DEFAULTS['week_start_weekday']
     if not (isinstance(cfg['week_start_hour'], int) and 0 <= cfg['week_start_hour'] <= 23):
         cfg['week_start_hour'] = DEFAULTS['week_start_hour']
+    _clean_orchestration(cfg)
     return cfg
+
+
+def _int(value, low=0) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= low
+
+
+def _clean_orchestration(cfg: dict) -> None:
+    """Range checks of the subagent orchestration keys (design D8); a bad value keeps its default."""
+    for key, low in (('short_agent_max_tools', 0), ('relaunch_min_gap_s', 0), ('relaunch_max_gap_s', 0),
+                     ('churn_relaunch_min', 1), ('churn_short_min', 1)):
+        if not _int(cfg[key], low):
+            cfg[key] = DEFAULTS[key]
+    sim = cfg['relaunch_similarity']
+    if isinstance(sim, bool) or not isinstance(sim, (int, float)) or not 0 < sim <= 1:
+        cfg['relaunch_similarity'] = DEFAULTS['relaunch_similarity']
+    if cfg['relaunch_max_gap_s'] <= cfg['relaunch_min_gap_s']:
+        cfg['relaunch_min_gap_s'] = DEFAULTS['relaunch_min_gap_s']
+        cfg['relaunch_max_gap_s'] = DEFAULTS['relaunch_max_gap_s']
 
 
 def path(cfg: dict, key: str) -> str:
