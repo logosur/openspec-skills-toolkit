@@ -1568,6 +1568,14 @@ class GateKimiTests(GateBase):
                 self.denied(self.kimi('Bash', {'command': command}), 'protected')
         self.assertIsNone(self.kimi('Bash', {'command': 'git push -u origin feature/x'}))
 
+    def test_gate_kimi_bulk_and_repo_pushes_cannot_bypass_protected_branches(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'main', self.cwd], check=True)
+        subprocess.run(['git', '-C', self.cwd, 'checkout', '-q', '-b', 'feature/review'], check=True)
+        for command in ('git push --all origin', 'git push --mirror origin'):
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), 'cannot determine')
+        self.denied(self.kimi('Bash', {'command': 'git push --repo=origin HEAD:main'}), 'protected')
+
     def test_gate_kimi_merge_and_rebase_are_denied_only_on_a_protected_current_branch(self):
         subprocess.run(['git', 'init', '-q', '-b', 'main', self.cwd], check=True)
         for command in ('git merge feature/x', 'git rebase feature/x'):
