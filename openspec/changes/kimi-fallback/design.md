@@ -201,6 +201,21 @@ pushes, denies interpreter one-liners naming protected stores, and permits only 
 hand-off cap. This second layer reduces accidental exposure and enforces policy; it is not represented as a substitute
 for the operating-system boundary.
 
+## D14. Fallback Bash commands are allow-listed form by form
+
+D13's deny-when-unsure rule becomes an allow-list in `fallback-gate`: a fallback `Bash` command passes only when every
+segment separated by `&&`, `||`, `;`, a pipe or a newline has a recognised form. Anything unrecognised is denied as
+`fallback: command form not on the allow-list`, naming the offending word. Other processes do not use this check.
+
+The first word must be unquoted and unescaped in the original command and appear in `command_allowlist`; shell prefixes
+(including `command`, `builtin`, `env` and `xargs`), assignments and `cd` are never allowed. Dollar expansion, backticks,
+process substitution, backgrounding and here-documents are denied. Redirection targets must resolve inside the run's
+working directory or a temporary directory. Interpreters may run only a file inside the working directory or
+`python3 -m unittest` with arguments; inline-source flags are denied whether attached or separate. Git accepts only
+`git_subcommand_allowlist`, under the existing checkout, protected-branch and push-refspec checks. Both lists have generic
+defaults in `fallback-mode.json` and use the same machine override as the other config keys. Protected-store, queue,
+deploy, pause and Git denials remain in force beneath the allow-list.
+
 ## Alternatives rejected
 
 - **Arm the app switch for the next quit / switch while no turn runs:** D6.
