@@ -1617,6 +1617,18 @@ class GateKimiTests(GateBase):
         self.assertIsNone(self.kimi('Bash', {'command': 'git commit -m synthetic'}))
         self.assertIsNone(self.kimi('Bash', {'command': 'heavy-job run -- exit 0'}))
 
+    def test_gate_kimi_question_queue_cannot_be_used_or_accessed_directly(self):
+        queue_file = '/synthetic/state/ask-queue/project-deadbeef.jsonl'
+        for command in ('ask-queue list', 'python3 /synthetic/ask-queue pending synthetic',
+                        f'cat {queue_file}', f'printf synthetic >> {queue_file}'):
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), 'question queue')
+        for tool, tool_input in (('Read', {'file_path': queue_file}), ('Grep', {'path': os.path.dirname(queue_file)}),
+                                 ('Glob', {'pattern': '/synthetic/state/ask-queue/*.jsonl'})):
+            with self.subTest(tool=tool):
+                self.denied(self.kimi(tool, tool_input), 'question queue')
+        self.assertIsNone(self.kimi('Read', {'file_path': '/synthetic/state/runs/synthetic.json'}))
+
 
 class GateFailopenTests(GateBase):
     def test_gate_failopen_malformed_input_prints_nothing_and_logs(self):

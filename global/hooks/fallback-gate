@@ -356,6 +356,27 @@ def secret_hit(values, cfg):
     return False
 
 
+def question_queue_hit(values, cwd):
+    """Whether a call invokes ask-queue or names its default or explicitly configured storage."""
+    for value in values:
+        if re.search(r'(?:^|[/\s])ask-queue(?=$|[/\s])', value):
+            return True
+    root = os.path.realpath(os.path.expanduser(os.environ.get('ASK_QUEUE_DIR', '~/.claude/state/ask-queue')))
+    for value in values:
+        try:
+            words = shlex.split(value)
+        except ValueError:
+            words = [value]
+        for word in words:
+            path = os.path.expanduser(word)
+            if not os.path.isabs(path):
+                path = os.path.join(cwd or os.getcwd(), path)
+            path = os.path.realpath(path)
+            if path == root or path.startswith(root + os.sep):
+                return True
+    return False
+
+
 def current_branch(cwd):
     """The only subprocess this gate may run: read git's current branch for a protected-branch decision."""
     done = subprocess.run(['git', '-C', cwd or os.getcwd(), 'branch', '--show-current'],
@@ -493,9 +514,14 @@ def fallback_process_decision(payload, cfg):
     tool_input = payload.get('tool_input')
     if not isinstance(tool, str) or not isinstance(tool_input, dict):
         raise ValueError('malformed PreToolUse payload')
-    if tool in ('Read', 'Grep', 'Glob', 'Bash') and secret_hit(secret_values(tool, tool_input), cfg):
+    values = secret_values(tool, tool_input)
+    if tool in ('Read', 'Grep', 'Glob', 'Bash') and secret_hit(values, cfg):
         deny('fallback-gate: this call matches a configured secret path; fallback processes may not read secrets '
              '(best-effort pattern check).')
+        return
+    if question_queue_hit(values, payload.get('cwd') or os.getcwd()):
+        deny('fallback-gate: fallback processes may not use ask-queue, answer questions, or read or write the '
+             'question queue directly.')
         return
     if tool != 'Bash':
         return
@@ -510,9 +536,6 @@ def fallback_process_decision(payload, cfg):
             deny(f'fallback-gate: deploys are forbidden in fallback processes (matched {pattern!r}); '
                  'leave the deploy to the supervisor after the episode.')
             return
-    if re.search(r'(?:^|[/\s])ask-queue(?:\s|$)', command) and re.search(r'(?:^|\s)answer(?:\s|$)', command):
-        deny('fallback-gate: fallback processes may not answer ask-queue questions for the developer.')
-        return
     pause = re.search(r'(?:^|[/\s])project-pause(?:\s|$)', command) and re.search(r'(?:^|\s)(pause|resume)(?:\s|$)',
                                                                                  command)
     if pause:
