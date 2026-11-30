@@ -94,7 +94,8 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       Done. Six desktop tests pass; the first-call notice does not consume the budget, typed prompts reset it, and
       only the specified hand-off tools and commands pass after the cap.
 - [x] 5.3 `PreToolUse` branch for Kimi processes: secrets, test-account store, protected branches, deploy patterns,
-      ask-queue answers, pauses and priorities; fail-open on errors. Check: `-k gate_kimi` and `-k gate_failopen` pass.
+      all ask-queue use and direct queue-storage access, pauses and priorities; fail-open on errors. Check:
+      `-k gate_kimi` and `-k gate_failopen` pass.
       Done. Five safety tests and four fail-open tests pass. Only the marker selects this branch; the sole subprocess
       is the protected-current-branch read, and each deny names its rule and the way out.
 - [x] 5.4 Exemptions of «An operation half done is never cut»: merge, rebase or cherry-pick in progress in the session's

@@ -22,7 +22,8 @@ In a process with `CLAUDE_FALLBACK_RUN=1`, the `PreToolUse` branch of `fallback-
 
 In a process with `CLAUDE_FALLBACK_RUN=1`, the gate SHALL deny `git push` whose destination is a branch in
 `protected_branches`, `git merge` or `git rebase` while the current branch is protected, any command matching
-`deploy_patterns`, `ask-queue answer`, `project-pause pause|resume` and `heavy-job priority`. A push of the run's own
+`deploy_patterns`, every `ask-queue` invocation and every direct read or write of the question queue's storage,
+`project-pause pause|resume` and `heavy-job priority`. A push of the run's own
 branch SHALL pass.
 
 #### Scenario: Push to main
