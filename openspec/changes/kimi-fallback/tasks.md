@@ -201,6 +201,12 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       Done. Presence-gated fresh tick runs before resume arming; an absent script leaves arming unchanged. 2 focused
       tests with a temporary recording stub and all 153 file tests pass.
 
+- [x] 7.7 Watcher episodes: stale, missing or corrupt state is unknown rather than an episode end; fresh fallback for
+      the same episode does not emit another start. Check: `-k fallback_watch_stale` fails before and passes after;
+      `-k fallback_watch` passes.
+      Done. The synthetic sequence start 4 → stale → fresh 4 → fresh anthropic emits only one start and one real end;
+      all four watcher tests pass.
+
 ## 8. Module and texts
 
 - [ ] 8.1 `global/modules/provider-fallback.yaml` (files, hooks, config, optional binaries, notes: opt-in, `install`
