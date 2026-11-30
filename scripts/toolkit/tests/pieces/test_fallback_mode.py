@@ -1973,6 +1973,21 @@ class RunAddTests(RunBase):
         self.assertEqual(len(self.systemd_calls()), 1)
         self.assertGreaterEqual(len(self.server.requests), 1)
 
+    def test_run_add_now_does_not_revive_a_stale_fallback(self):
+        self.enable()
+        self.account(usage=usage_answer(five=1))
+        stale = fallback_state(episode=9, provider_ok=False, provider_credit_refused=True)
+        S.write(stale, NOW - 30 * 60)
+        S.sync_flag(stale, NOW - 30 * 60)
+        self.assertTrue(os.path.exists(S.flag_file()))
+        run_id, _ = self.add_inline(body='printf "RESULT: done\\n"')
+        self.assertEqual(self.row(run_id)['status'], 'done')
+        state = self.state()
+        self.assertEqual((state['mode'], state['episode']), ('anthropic', 0))
+        self.assertFalse(state['provider_credit_refused'])
+        self.assertIs(state['provider_ok'], True)
+        self.assertFalse(os.path.exists(S.flag_file()))
+
 
 class RunExecTests(RunBase):
     def test_run_exec_orders_projects_and_enforces_parallel_and_per_project_limits(self):
