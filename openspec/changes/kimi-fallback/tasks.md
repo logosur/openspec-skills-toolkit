@@ -152,6 +152,15 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       their installed paths, with no shell operators, substitutions or interpreter wrappers. Check:
       `-k gate_desktop_after_cap` fails before and passes after; `-k gate` passes.
       Done. All 35 gate tests pass; the 200-call hook timing remains below both limits.
+- [x] 5.8 D14: allow-list every fallback Bash segment, with configurable first words and Git subcommands, plain
+      unquoted command names, no prefixes or `cd`, safe redirection roots and restricted interpreter forms. Check:
+      `-k gate_kimi_allowlist` passes and the ordinary `git status`, `python3 -m unittest` and `openspec validate`
+      commands remain allowed; a non-fallback process is unaffected.
+      Done. Both lists are in the shipped config and code defaults, and all six new allow-list tests pass.
+- [x] 5.9 D14: regress the third review's `command cd`, `builtin cd`, ANSI-C quoting and attached interpreter-flag
+      bypasses. Check: `-k gate_kimi_shell_wrappers`, `-k gate_kimi_ansi_c` and `-k gate_kimi_attached` fail before
+      and pass after; `-k gate_kimi` passes.
+      Done. All three reviewer tests failed with no hook output before the fix and pass after; all 18 safety tests pass.
 
 ## 6. Runs
 

@@ -1747,8 +1747,7 @@ class GateKimiTests(GateBase):
                 self.denied(self.kimi('Bash', {'command': command}), 'test-account')
 
     def test_gate_kimi_protected_push_is_denied_but_own_feature_push_passes(self):
-        for command in ('git push origin HEAD:main', 'git push origin develop', 'git push origin :production',
-                        'cd /synthetic && git push origin refs/heads/master'):
+        for command in ('git push origin HEAD:main', 'git push origin develop', 'git push origin :production'):
             with self.subTest(command=command):
                 self.denied(self.kimi('Bash', {'command': command}), 'protected')
         self.assertIsNone(self.kimi('Bash', {'command': 'git push -u origin feature/x'}))
@@ -1780,12 +1779,12 @@ class GateKimiTests(GateBase):
         subprocess.run(['git', '-C', main, 'commit', '-q', '-m', 'Initial synthetic fixture'], check=True)
         shutil.rmtree(self.cwd)
         subprocess.run(['git', '-C', main, 'worktree', 'add', '-q', '-b', 'feature/review', self.cwd], check=True)
-        for command in (f'git -C {main} merge feature/x', f'cd {main} && git rebase feature/x'):
+        for command in (f'git -C {main} merge feature/x', f'git -C {main} rebase feature/x'):
             with self.subTest(command=command):
                 self.denied(self.kimi('Bash', {'command': command}), 'protected')
-        self.denied(self.kimi('Bash', {'command': f'cd {main} && git push origin'}), 'explicit refspec')
+        self.denied(self.kimi('Bash', {'command': f'git -C {main} push origin'}), 'explicit refspec')
         self.assertIsNone(self.kimi('Bash', {'command': f'git -C {self.cwd} merge feature/other'}))
-        self.assertIsNone(self.kimi('Bash', {'command': f'cd {self.cwd} && git push origin feature/review'}))
+        self.assertIsNone(self.kimi('Bash', {'command': f'git -C {self.cwd} push origin feature/review'}))
         missing = os.path.join(self.tmp, 'missing-checkout')
         self.denied(self.kimi('Bash', {'command': f'git -C {missing} push origin'}), 'cannot determine')
 
@@ -1800,7 +1799,8 @@ class GateKimiTests(GateBase):
             with self.subTest(command=command):
                 self.denied(self.kimi('Bash', {'command': command}), needle)
         self.assertIsNone(self.kimi('Bash', {'command': 'git commit -m synthetic'}))
-        self.assertIsNone(self.kimi('Bash', {'command': 'heavy-job run -- exit 0'}))
+        self.denied(self.kimi('Bash', {'command': 'heavy-job run -- exit 0'}),
+                    'fallback: command form not on the allow-list')
 
     def test_gate_kimi_quoting_and_whitespace_do_not_bypass_command_denials(self):
         cases = [('"test-account" list', 'test-account'), ('"ask-queue" list', 'question queue'),
@@ -1842,6 +1842,60 @@ class GateKimiTests(GateBase):
         for command in cases:
             with self.subTest(command=command):
                 self.denied(self.kimi('Bash', {'command': command}, env={'ASK_QUEUE_DIR': queue}), 'question queue')
+
+    def test_gate_kimi_shell_wrappers_cannot_hide_cd(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'feature/review', self.cwd], check=True)
+        main = os.path.join(self.tmp, 'main-checkout')
+        subprocess.run(['git', 'init', '-q', '-b', 'main', main], check=True)
+        for wrapper in ('command', 'builtin'):
+            command = f'{wrapper} cd {main} && git merge feature/x'
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}),
+                            'fallback: command form not on the allow-list')
+                self.denied(self.kimi('Bash', {'command': command}), wrapper)
+
+    def test_gate_kimi_ansi_c_quoting_cannot_hide_commands(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'feature/review', self.cwd], check=True)
+        for command in ("$'git' switch main && git merge feature/x", "$'test-account' list"):
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}),
+                            'fallback: command form not on the allow-list')
+
+    def test_gate_kimi_attached_interpreter_flags_are_denied(self):
+        queue = os.path.join(self.tmp, 'custom-queue-store')
+        os.makedirs(queue)
+        queue_file = os.path.join(queue, 'project.jsonl')
+        command = f'python3 -c"print(open(\'{queue_file}\').read())"'
+        self.denied(self.kimi('Bash', {'command': command}, env={'ASK_QUEUE_DIR': queue}),
+                    'fallback: command form not on the allow-list')
+        self.denied(self.kimi('Bash', {'command': command}), '-cprint')
+
+    def test_gate_kimi_allowlist_keeps_ordinary_commands_working(self):
+        for command in ('git status', 'python3 -m unittest scripts/toolkit/tests/pieces/test_fallback_mode.py',
+                        'openspec validate kimi-fallback --strict'):
+            with self.subTest(command=command):
+                self.assertIsNone(self.kimi('Bash', {'command': command}))
+
+    def test_gate_kimi_allowlist_does_not_affect_other_processes(self):
+        for command in ('command cd /synthetic', 'python3 -c"print(\'synthetic\')"', 'not-on-the-allow-list'):
+            with self.subTest(command=command):
+                self.assertIsNone(self.hook(event='PreToolUse', tool='Bash', tool_input={'command': command}))
+
+    def test_gate_kimi_allowlist_denies_unrecognised_shell_forms(self):
+        cases = ('cd .', 'env git status', 'NAME=value git status', 'git status | not-on-the-allow-list',
+                 'git status\ngit init', 'git status `printf synthetic`', 'git status <(printf synthetic)',
+                 'git status &', 'git status <<EOF', 'git status > /synthetic/outside',
+                 'python3 /synthetic/outside.py', 'git init')
+        for command in cases:
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}),
+                            'fallback: command form not on the allow-list')
+        with open(os.path.join(self.cwd, 'synthetic_script.py'), 'w') as fh:
+            fh.write('print("synthetic")\n')
+        for command in ('git status && printf synthetic', 'git status | wc -l', 'git status > synthetic-status.txt',
+                        'python3 synthetic_script.py --safe'):
+            with self.subTest(command=command):
+                self.assertIsNone(self.kimi('Bash', {'command': command}))
 
     def test_gate_kimi_question_queue_cannot_be_used_or_accessed_directly(self):
         queue_file = '/synthetic/state/ask-queue/project-deadbeef.jsonl'
@@ -2466,8 +2520,8 @@ class ConfigTests(Base):
             self.assertEqual(cfg[key], value, key)
         self.assertEqual(cfg['windows'], ['five_hour', 'seven_day'])
         for key in ('provider', 'env_keep', 'sandbox', 'deny_tools', 'secret_patterns', 'protected_branches',
-                    'deploy_patterns', 'held_prompt_prefixes', 'deploy_lock_paths', 'runs', 'excluded_projects',
-                    'bin_dir', 'bin_links', 'desktop'):
+                    'command_allowlist', 'git_subcommand_allowlist', 'deploy_patterns', 'held_prompt_prefixes',
+                    'deploy_lock_paths', 'runs', 'excluded_projects', 'bin_dir', 'bin_links', 'desktop'):
             self.assertIn(key, cfg)
 
     def test_config_shipped_file_matches_the_code_defaults(self):
