@@ -6,7 +6,8 @@ come from the `fallback-mode` config piece. `CLAUDE_FALLBACK_RUN=1` is the only 
 process; the inherited entrypoint is deliberately discarded. `FALLBACK_CLAUDE_BIN` selects a fake CLI in tests.
 
 `--if-fallback` executes the plain `claude` found in PATH, with the environment untouched, unless the fresh state says
-fallback mode. Otherwise it uses this launcher. Secret-path deny rules are best effort, not a security boundary.
+fallback mode. Otherwise it uses this launcher. Mandatory settings contain both Bash and the file tools; a failed
+sandbox preflight refuses the launch.
 """
 from __future__ import annotations
 
