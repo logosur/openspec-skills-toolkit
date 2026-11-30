@@ -166,7 +166,8 @@ most `max_parallel` (default 2) machine-wide, one active run per worktree. Runs 
 - **Secrets:** `deny_tools` (config) passed as `--disallowedTools`, and the gate denies `Read`/`Bash` on the same
   patterns and any call of the test-account store. Best effort by pattern, not a security boundary; stated so.
 - **Operations:** in a Kimi process the gate denies push or merge to `protected_branches`, commands matching
-  `deploy_patterns`, ask-queue answers and project pauses. A Kimi run may commit and push its own branch, as a child
+  `deploy_patterns`, every `ask-queue` invocation or direct read/write of the question queue, and project pauses. A Kimi
+  run may commit and push its own branch, as a child
   session may. Integration and deploy wait for an Anthropic supervisor (in this machine every active project is
   supervised). Hard limits stay hard limits.
 - **Family change:** moving queries to Kimi is the developer's own order, so it is not an agent changing model family.
