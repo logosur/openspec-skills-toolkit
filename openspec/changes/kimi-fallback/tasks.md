@@ -90,6 +90,18 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       on-disk mode schema is not recorded; the faithful reading copies the selected config into the configured profile
       folder and passes that folder to the reopened app.
 
+- [x] 4.4 D13: add generic `sandbox` config keys for denied stores, other checkouts and network; build CLI settings that
+      require the Linux Bash sandbox, allow writes only in the working and private temporary directories, and strip
+      caller settings that could weaken it. Check: `-k launcher_sandbox` and `-k launcher_caller_settings` pass.
+      Done. The settings test checks both write roots, all read denies, provider-only networking and mandatory flags;
+      the caller override test proves there is exactly one authoritative settings argument.
+- [x] 4.5 D13: probe bubblewrap and socat before provider work, refuse exit 3 without starting the CLI when either is
+      absent or fails, record a generic reason shown by status, and cover a real-CLI denied read with explicit skips
+      when executables are absent. Check: `-k launcher_missing_bubblewrap`, `-k launcher_failed_sandbox`,
+      `-k launcher_real_sandbox` and `-k launcher` pass.
+      Done. All 15 launcher-focused tests pass, including the real CLI's hidden-file result and the provider header
+      test. The temporary directory is private to the child and removed after it exits.
+
 ## 5. Gate
 
 - [x] 5.1 `global/hooks/fallback-gate`, `UserPromptSubmit` branch: hold, journal, markers once per episode,
