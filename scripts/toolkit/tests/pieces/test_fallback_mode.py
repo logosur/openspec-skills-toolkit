@@ -1211,6 +1211,18 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         self.assertEqual(env['FALLBACK_MODE_VISIBLE'], 'yes')
         self.assertNotIn('synthetic-oauth', json.dumps(env))
 
+    def test_launcher_wildcards_never_keep_sensitive_suffixes(self):
+        sensitive = {'XDG_SESSION_TOKEN': 'synthetic-token', 'FALLBACK_MODE_API_KEY': 'synthetic-key',
+                     'XDG_SESSION_SECRET': 'synthetic-secret', 'FALLBACK_MODE_PASSWORD': 'synthetic-password'}
+        out = self.run_launcher('-p', 'hi', env=dict(sensitive, FALLBACK_MODE_VISIBLE='yes', LC_VISIBLE='yes'))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        env = self.fake_call()['env']
+        for key in sensitive:
+            self.assertNotIn(key, env, key)
+        self.assertEqual(env['FALLBACK_MODE_VISIBLE'], 'yes')
+        self.assertEqual(env['LC_VISIBLE'], 'yes')
+        self.assertEqual(env['ANTHROPIC_AUTH_TOKEN'], 'placeholder', 'launcher-set variables remain authoritative')
+
     def test_launcher_adds_configured_denies_to_the_callers_list(self):
         self.set_config({'enabled': True, 'deny_tools': ['Read(**/.env*)'], 'provider': {
             'model': 'm:cloud', 'health_url': self.server.url}})

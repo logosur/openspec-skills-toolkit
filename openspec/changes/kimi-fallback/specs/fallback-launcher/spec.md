@@ -67,8 +67,15 @@ cannot weaken the sandbox. A real-CLI test SHALL skip with a reason when a requi
 
 The launcher SHALL pass to the CLI only the variables named in config `env_keep` (patterns allowed) plus those it sets.
 In particular `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_MESSAGING_TOKEN`, `CLAUDE_CODE_ACCOUNT_UUID`,
-`CLAUDE_CODE_ORGANIZATION_UUID`, `CLAUDE_CODE_ENTRYPOINT` and any `*_TOKEN`, `*_KEY` or `*_SECRET` variable not set by
-the launcher itself SHALL NOT reach it. It SHALL export the marker `CLAUDE_FALLBACK_RUN=1`.
+`CLAUDE_CODE_ORGANIZATION_UUID`, `CLAUDE_CODE_ENTRYPOINT` and any `*_TOKEN`, `*_KEY`, `*_SECRET` or `*_PASSWORD`
+variable not set by the launcher itself SHALL NOT reach it, even when an `env_keep` wildcard matches. It SHALL export
+the marker `CLAUDE_FALLBACK_RUN=1`.
+
+#### Scenario: Sensitive name matches an allowed wildcard
+
+- **GIVEN** `XDG_SESSION_TOKEN` and `FALLBACK_MODE_API_KEY` in the caller environment
+- **WHEN** the launcher starts the fake CLI
+- **THEN** neither reaches it, while non-sensitive variables matching the same wildcards do
 
 #### Scenario: Started from a desktop session's shell
 
