@@ -95,14 +95,21 @@ episode.
 ### Requirement: The hand-off turn is capped
 
 After the notice, a desktop session SHALL get `handoff_max_calls` (default 25) tool calls per budget; past it every tool
-SHALL be denied with "end the turn" except `Bash` commands that run `fallback-mode` or `supervisor-lock`,
-`mcp__ccd_turn__*` and `mcp__ccd_session_mgmt__stop_session`.
+SHALL be denied with "end the turn" except exact `Bash` commands whose executable resolves to the installed
+`fallback-mode` or `supervisor-lock`, with no shell metacharacters or interpreter wrapper, plus `mcp__ccd_turn__*` and
+`mcp__ccd_session_mgmt__stop_session`.
 
 #### Scenario: Budget spent
 
 - **GIVEN** S has made 25 calls after the notice
 - **WHEN** S calls `Edit`
 - **THEN** it is denied with "end the turn", while `Bash` with `fallback-mode run add …` passes
+
+#### Scenario: Substitution past the budget
+
+- **GIVEN** S has spent its budget
+- **WHEN** S runs ``fallback-mode status `printf synthetic` `` or `python3 /tmp/fallback-mode`
+- **THEN** both are denied; only the exact installed `fallback-mode status` form passes
 
 #### Scenario: Watcher re-armed past the budget
 
