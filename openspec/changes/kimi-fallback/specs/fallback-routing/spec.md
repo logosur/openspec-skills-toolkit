@@ -201,6 +201,13 @@ launcher.
 - **WHEN** it is due
 - **THEN** it runs through the launcher and its environment has no OAuth token
 
+#### Scenario: Forced routine during a plan outage
+
+- **GIVEN** anthropic mode, a due `fallback: kimi` routine, and a usage pause, unreachable plan API or failed login check
+- **WHEN** the scheduled tick runs
+- **THEN** it starts one unit for the forced routine without a plan precheck; an ordinary plan routine in the same tick
+  stays due
+
 #### Scenario: Routine that needs a connector
 
 - **GIVEN** mode `fallback` and a routine allowing a claude.ai mail connector tool
