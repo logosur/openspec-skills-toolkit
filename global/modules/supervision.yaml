@@ -33,6 +33,11 @@ notes:
     supervisor-lock works without its optional pieces (cloud-tests, routines notify): cloud actions say the provider
     is unavailable and alerts do nothing.
   - "Deploys are never pre-authorised by default: only deploy_preauthorised in the supervision config says so."
+  - >-
+    Only with the provider-fallback module installed, handoff-guard, session-nudge and the supervisor library read fresh
+    machine-wide fallback state: Stop passes, nudges and automatic wake or work offers are held, and the watcher emits
+    `FALLBACK` once per episode and `FALLBACK_END` with run and held-session details. Without the module they behave
+    exactly as before.
 # Named by these pieces and not installed by this module or its dependencies: installed by another module
 # (account-switch, routines, heavy-job, usage-watch) or absent from the toolkit. Every caller works without them.
 project_provided:
