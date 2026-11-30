@@ -24,6 +24,10 @@ notes:
   - "account-switch reads the CLI's own login (~/.claude/.credentials.json) to ask Claude for the account's organisation, usage and connectors; it never writes it."
   - "The routines engine and project pauses are optional: without scripts/routines no routines login is asked, and without scripts/project-pause no project counts as paused."
   - "The ask queue is optional too (module supervision): with scripts/ask-queue, a supervision's questions session that had unanswered questions is asked to present them again after a switch; without it none is listed for that."
+  - >-
+    Only with the provider-fallback module installed, account-switch runs `fallback-mode tick --fresh` after a switch so
+    the new account's usage decides the mode before resumes are armed; without it nothing is run and resume arming
+    behaves exactly as before.
 # Named by these pieces and not installed by this module: optional, installed by other modules (routines by routines;
 # ask-queue, project-pause and cross-project-message-gate by supervision), or (open-in-developer-chrome) the machine's own.
 project_provided:
