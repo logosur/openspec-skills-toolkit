@@ -126,6 +126,33 @@ denied reads of a synthetic sibling directory, and allowed network only to the p
 - Check met: denied read, denied write and denied network were observed empirically, together with a working write
   control and provider connectivity. No real home path, account, credential or external provider was used.
 
+## 0.7 D15 — inherited directories and file-tool permission rules: confirmed with syntax caveats
+
+Source: the installed CLI 2.1.332's own `--help`, then its bundled settings schema. The help documents `--settings
+<file-or-json>` and print-mode permission options; the schema documents `permissions.additionalDirectories`, `deny`,
+`blockWritesOutsideWorkingDirectories` and `workingDirectoriesExclude`.
+
+Command: a probe script in a throwaway directory ran the installed CLI in `-p` mode with a throwaway HOME, synthetic
+provider credentials, a temporary settings file and a loopback HTTP provider. User settings listed a synthetic
+`/tmp/probe/inherited` additional directory containing a marker file. The provider requested one Read, Edit or Write
+call per run and returned the tool result to the probe. No real settings, credential, content or provider was used.
+
+- HECHO (inheritance control): Read returned the synthetic marker from the inherited directory.
+- HECHO (empty does not clear): with `permissions.additionalDirectories: []` in the `--settings` file, Read still
+  returned the marker. The array is merged, not a replacement for the inherited list.
+- HECHO (absolute syntax): `Read(/tmp/probe/inherited/**)` did not deny the read; `Read(//tmp/probe/inherited/**)` did.
+  An exact `Read(//tmp/probe/inherited/synthetic.txt)` rule also denied it. The double-slash Edit rule denied Edit.
+- HECHO (Write caveat): `Write(//tmp/probe/inherited/**)` alone did not stop Write in either bypass or accept-edits
+  mode. `Edit(//tmp/probe/inherited/**)` did stop Write in both modes, without creating or changing the target file.
+- HECHO (write boundary): `blockWritesOutsideWorkingDirectories: true` denied Write outside the working directories
+  in bypass mode. A working-directory write succeeded, and a temporary-directory write succeeded when that directory
+  was listed in this launch's `additionalDirectories`.
+- HECHO (exclusion not used): listing the inherited directory itself in `workingDirectoriesExclude` did not stop Edit
+  or Write there; the launcher therefore uses explicit denies instead.
+- Check met: inherited-directory enumeration plus exact and recursive double-slash Read/Edit/Write denies, with Edit
+  also covering Write, and the outside-write block have empirical support. The single-slash and Write-only forms are
+  recorded as ineffective rather than assumed to work.
+
 ## 5.5 D12 — real shell fast-path cost
 
 Command: `python3 -m unittest scripts.toolkit.tests.pieces.test_fallback_mode -k gate_hook_fast_path`, which extracts

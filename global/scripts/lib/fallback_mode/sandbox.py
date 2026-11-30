@@ -1,8 +1,8 @@
-"""Required Linux Bash sandbox for fallback CLI processes (design D13).
+"""Required Linux Bash and file-tool containment for fallback CLI processes (design D13 and D15).
 
-The CLI itself applies these settings to Bash with bubblewrap and socat. This module builds the restrictive settings,
-checks both dependencies before provider work, and keeps launch failures outside state.json so an old episode is never
-revived by a launcher error.
+The CLI itself applies the Bash settings with bubblewrap and socat, and its permission rules constrain Read, Edit and
+Write. This module builds both sets of restrictive settings, checks the Bash dependencies before provider work, and
+keeps launch failures outside state.json so an old episode is never revived by a launcher error.
 """
 from __future__ import annotations
 
@@ -79,6 +79,28 @@ def _real_paths(values) -> list[str]:
     return [os.path.realpath(os.path.expanduser(value)) for value in values]
 
 
+def _inherited_additional_directories() -> list[str]:
+    """User settings are merged by the CLI, so each inherited grant needs its own explicit deny (probe 0.7)."""
+    user_settings = os.path.join(os.path.expanduser('~'), '.claude', 'settings.json')
+    try:
+        with open(user_settings) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict) or not isinstance(data.get('permissions'), dict):
+        return []
+    directories = data['permissions'].get('additionalDirectories')
+    if not isinstance(directories, list):
+        return []
+    return _real_paths(value for value in directories if isinstance(value, str) and value)
+
+
+def _file_tool_denies(paths: list[str]) -> list[str]:
+    """Absolute permission rules need a second leading slash; Edit denies also govern Write (probe 0.7)."""
+    return [f'{tool}(/{path}{suffix})'
+            for path in paths for tool in ('Read', 'Edit', 'Write') for suffix in ('', '/**')]
+
+
 def _host(url: str) -> str:
     parsed = urlparse(url)
     if not parsed.hostname:
@@ -89,9 +111,12 @@ def _host(url: str) -> str:
 
 
 def settings(cfg: dict, cwd: str, temporary: str) -> dict:
-    """CLI settings whose sandbox keys are authoritative over every caller-supplied settings argument."""
+    """CLI settings whose containment keys are authoritative over every caller-supplied settings argument."""
     sandbox = cfg['sandbox']
     denied = _real_paths([*sandbox['deny_read'], *sandbox['other_checkouts']])
+    file_denied = list(dict.fromkeys([*denied, *_inherited_additional_directories()]))
+    work = os.path.realpath(cwd)
+    temp = os.path.realpath(temporary)
     providers = [_host(cfg['provider']['base_url'])]
     health = cfg['provider'].get('health_url', '')
     if health:
@@ -100,6 +125,11 @@ def settings(cfg: dict, cwd: str, temporary: str) -> dict:
             providers.append(health_host)
     return {
         'tui': 'default',
+        'permissions': {
+            'additionalDirectories': [temp],
+            'blockWritesOutsideWorkingDirectories': True,
+            'deny': _file_tool_denies(file_denied),
+        },
         'sandbox': {
             'enabled': True,
             'failIfUnavailable': True,
@@ -107,7 +137,7 @@ def settings(cfg: dict, cwd: str, temporary: str) -> dict:
             'allowUnsandboxedCommands': False,
             'excludedCommands': [],
             'filesystem': {
-                'allowWrite': [os.path.realpath(cwd), os.path.realpath(temporary)],
+                'allowWrite': [work, temp],
                 'denyRead': denied,
             },
             'network': {'allowedDomains': [*providers, *sandbox['network_allowed_domains']]},
