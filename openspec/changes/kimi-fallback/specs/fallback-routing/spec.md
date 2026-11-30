@@ -174,6 +174,19 @@ sessions in the held journal when the mode returns to `anthropic`. Without `fall
 - **WHEN** the mode returns to `anthropic`
 - **THEN** the watcher prints `FALLBACK_END 4` with that run's id and outcome
 
+### Requirement: The watcher treats stale state as unknown
+
+After announcing an episode, stale, missing or corrupt state SHALL NOT emit `FALLBACK_END`. The watcher SHALL keep the
+episode marker and hold; if fresh fallback state returns for the same episode it SHALL NOT emit a second `FALLBACK`.
+Only fresh anthropic state ends the announced episode.
+
+#### Scenario: Stale then fresh again
+
+- **GIVEN** the watcher already emitted `FALLBACK 4`
+- **WHEN** episode 4 becomes stale, then fresh fallback again, then freshly anthropic
+- **THEN** there is no end at the stale reading, no duplicate start at recovery, and exactly one `FALLBACK_END 4` at the
+  real end
+
 ### Requirement: Routines run on the fallback model or wait
 
 In `fallback` mode (not a session-scoped force), `routines` SHALL run a routine through `claude-fallback` with the same
