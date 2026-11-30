@@ -53,6 +53,18 @@ def read(now: float, max_age_s: float) -> dict:
     return dict(raw, unusable=None, age=age)
 
 
+def fresh_raw(now: float, max_age_s: float):
+    """Stored state a writer may build on; stale, missing and corrupt state are all absent.
+
+    Writers must never give an old episode a fresh written_at timestamp. Readers still use read() to report why the
+    stored state is unusable; this helper deliberately returns only the raw fresh object or None.
+    """
+    raw, _ = read_raw()
+    if raw is not None and read(now, max_age_s)['unusable']:
+        return None
+    return raw
+
+
 def forced_in_force(state: dict, now: float) -> bool:
     """True while a forced fallback has not expired, whatever its scope."""
     forced = state.get('forced')

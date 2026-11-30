@@ -146,6 +146,18 @@ whose `written_at` is older than `state_max_age_s` (default 600), or that is mis
 - **WHEN** `fallback-mode status` runs
 - **THEN** it prints mode `anthropic` with the reason and exits 0
 
+### Requirement: State writers discard stale state
+
+Every writer that builds on stored state SHALL first treat stale, missing or corrupt state as absent. A write SHALL NOT
+give an old episode a fresh timestamp or preserve its active flag. New run metadata SHALL use episode 0 when no fresh
+state exists.
+
+#### Scenario: Unknown reading after a stale episode
+
+- **GIVEN** stale fallback state for episode 9 and no current usage reading
+- **WHEN** tick writes the state
+- **THEN** the new state is anthropic episode 0 and the active flag is absent
+
 ### Requirement: Provider health is checked without spending tokens
 
 Each tick in `fallback` mode, or with runs queued, SHALL probe the provider's health URL from config; when it does not

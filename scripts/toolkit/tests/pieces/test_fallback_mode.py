@@ -946,6 +946,18 @@ class CliTests(CliBase):
     def test_cli_force_off_with_nothing_forced_is_fine(self):
         self.assertEqual(self.run_cli('force', 'off').returncode, 0)
 
+    def test_cli_tick_does_not_revive_stale_fallback_on_an_unknown_reading(self):
+        self.enable()
+        self.account(usage=None)
+        stale = fallback_state(episode=9, provider_ok=True)
+        S.write(stale, NOW - 30 * 60)
+        S.sync_flag(stale, NOW - 30 * 60)
+        out = self.run_cli('tick')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        state = self.state()
+        self.assertEqual((state['mode'], state['episode']), ('anthropic', 0))
+        self.assertFalse(os.path.exists(S.flag_file()))
+
     def test_cli_force_does_not_revive_a_stale_fallback(self):
         self.enable()
         self.account(usage=usage_answer(five=90))
@@ -2147,6 +2159,14 @@ class RunAddTests(RunBase):
         self.assertEqual(self.add(expect=2).returncode, 2)
         self.assertEqual(self.rows(), [])
 
+    def test_run_add_does_not_copy_a_stale_episode_into_new_metadata(self):
+        stale = fallback_state(episode=9)
+        S.write(stale, NOW - 30 * 60)
+        run_id = self.add()
+        with open(os.path.join(self.state_dir, 'runs', run_id, 'run.json')) as fh:
+            data = json.load(fh)
+        self.assertEqual(data['episode'], 0)
+
     def test_run_add_refuses_a_second_pending_or_running_run_on_the_worktree(self):
         run_id = self.add()
         self.assertIn('already', self.add(expect=2).stderr)
@@ -2309,6 +2329,19 @@ fi
         run_id, _ = self.add_inline()
         self.assertEqual(self.row(run_id)['status'], 'done')
         self.assertNotIn('run --kind', slurp(os.path.join(self.tmp, 'heavy.log')))
+
+    def test_run_exec_credit_refusal_does_not_revive_stale_fallback_or_its_active_flag(self):
+        stale = fallback_state(episode=9, provider_ok=True)
+        S.write(stale, NOW - 30 * 60)
+        S.sync_flag(stale, NOW - 30 * 60)
+        self.assertTrue(os.path.exists(S.flag_file()))
+        with mock.patch.object(RUN.N, 'announce'):
+            RUN.mark_credit_refused({'episode': 9}, NOW)
+        state = self.state()
+        self.assertEqual((state['mode'], state['episode']), ('anthropic', 0))
+        self.assertIs(state['provider_ok'], False)
+        self.assertIs(state['provider_credit_refused'], True)
+        self.assertFalse(os.path.exists(S.flag_file()))
 
     def test_run_exec_credit_refusal_ignores_http_status_in_model_output(self):
         self.assertFalse(RUN.credit_refused('handler returned HTTP 402 in the new test', cfg_of()))
