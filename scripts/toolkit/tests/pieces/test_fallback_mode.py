@@ -1584,6 +1584,26 @@ class GateKimiTests(GateBase):
         subprocess.run(['git', '-C', self.cwd, 'checkout', '-q', '-b', 'feature/x'], check=True)
         self.assertIsNone(self.kimi('Bash', {'command': 'git merge feature/other'}))
 
+    def test_gate_kimi_git_operations_use_the_effective_checkout(self):
+        main = os.path.join(self.tmp, 'main-checkout')
+        subprocess.run(['git', 'init', '-q', '-b', 'main', main], check=True)
+        subprocess.run(['git', '-C', main, 'config', 'user.name', 'Synthetic Test'], check=True)
+        subprocess.run(['git', '-C', main, 'config', 'user.email', 'test@example.invalid'], check=True)
+        with open(os.path.join(main, 'tracked.txt'), 'w') as fh:
+            fh.write('synthetic\n')
+        subprocess.run(['git', '-C', main, 'add', 'tracked.txt'], check=True)
+        subprocess.run(['git', '-C', main, 'commit', '-q', '-m', 'Initial synthetic fixture'], check=True)
+        shutil.rmtree(self.cwd)
+        subprocess.run(['git', '-C', main, 'worktree', 'add', '-q', '-b', 'feature/review', self.cwd], check=True)
+        for command in (f'git -C {main} merge feature/x', f'cd {main} && git rebase feature/x',
+                        f'cd {main} && git push origin'):
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), 'protected')
+        self.assertIsNone(self.kimi('Bash', {'command': f'git -C {self.cwd} merge feature/other'}))
+        self.assertIsNone(self.kimi('Bash', {'command': f'cd {self.cwd} && git push origin'}))
+        missing = os.path.join(self.tmp, 'missing-checkout')
+        self.denied(self.kimi('Bash', {'command': f'git -C {missing} push origin'}), 'cannot determine')
+
     def test_gate_kimi_deploy_answers_pauses_and_priorities_are_denied(self):
         cases = [('make deploy', 'deploy'), ('terraform apply -auto-approve', 'deploy'),
                  ('ask-queue answer synthetic --text no', 'answer'),
