@@ -231,6 +231,8 @@ def cmd_install(args, cfg, now):
 def prepare_immediate_run(cfg, now):
     """An --now run does not wait for the timer: probe once, persist the health and let dispatch start it at once."""
     stored, _ = S.read_raw()
+    if stored is not None and S.read(now, cfg['state_max_age_s'])['unusable']:
+        stored = None   # an immediate run treats stale state as absent, just as every reader does
     if stored and stored.get('provider_credit_refused'):
         return
     new = dict(stored or D.base_state(None))
@@ -241,6 +243,7 @@ def prepare_immediate_run(cfg, now):
     if change == 'down':
         new['provider_notified_episode'] = episode
     S.write(new, now)
+    S.sync_flag(new, now)
     if change == 'down':
         N.announce('provider-down', now, episode)
 
