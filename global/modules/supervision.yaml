@@ -1,11 +1,11 @@
 name: supervision
 summary: >-
   Supervision of the sessions of a project on one machine: the session supervisor (supervisor-lock: one
-  live supervisor per project, its census, watcher, question gate and Stop hook), a per-project queue for
-  the decisions only the developer can take, the hook that presents each one in the session it belongs
-  to, the gate that keeps a session from messaging sessions of other projects, project pauses, the nudges
-  that wake stuck sessions, the guard against handing work back to the developer, and the app task that
-  revives supervisors.
+  live supervisor per project or per declared subproject, its census, watcher, question gate and Stop
+  hook), a per-project queue for the decisions only the developer can take, the hook that presents each
+  one in the session it belongs to, the gate that keeps a session from messaging sessions of other
+  projects, project pauses, the nudges that wake stuck sessions, the guard against handing work back to
+  the developer, and the app task that revives supervisors.
 depends: [core]
 requires:
   python: "3.10"
@@ -13,6 +13,10 @@ requires:
   binaries: [python3, git]
 notes:
   - Opt-in, never a default. It is built for unattended work in the Claude desktop app.
+  - >-
+    One repository can have more than one supervisor only when the machine's private override declares `subprojects`
+    for it (supervision config piece, shipped empty): up to N+1 locks for N declarations, never two for the same
+    scope. Without declarations nothing changes. The detail is skills/supervisa-sesiones/reference/subproyectos.md.
   - No message exception is on until the supervision config piece lists it (message_exceptions).
   - account-switch comes with the accounts module; without it the account-switch exception and resumes do nothing.
   - >-
@@ -71,6 +75,7 @@ files:
   - {src: global/skills/supervisa-sesiones/reference/f6-f9.md, dest: skills/supervisa-sesiones/reference/f6-f9.md}
   - {src: global/skills/supervisa-sesiones/reference/modo-publicar-primero.md, dest: skills/supervisa-sesiones/reference/modo-publicar-primero.md}
   - {src: global/skills/supervisa-sesiones/reference/piezas-opcionales.md, dest: skills/supervisa-sesiones/reference/piezas-opcionales.md}
+  - {src: global/skills/supervisa-sesiones/reference/subproyectos.md, dest: skills/supervisa-sesiones/reference/subproyectos.md}
   - {src: global/skills/supervisa-sesiones/reference/subsupervision-consumo.md, dest: skills/supervisa-sesiones/reference/subsupervision-consumo.md}
   - {src: global/skills/supervisa-sesiones/reference/registro-y-cierre.md, dest: skills/supervisa-sesiones/reference/registro-y-cierre.md}
   - {src: global/skills/supervisa-sesiones/reference/vigilancia.md, dest: skills/supervisa-sesiones/reference/vigilancia.md}
