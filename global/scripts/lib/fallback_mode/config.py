@@ -23,6 +23,8 @@ DEFAULTS = {
     'state_max_age_s': 600,
     'refusal_lookback_s': 6 * 3600,
     'refusal_grace_s': 300,
+    'app_usage_history_path': '~/.config/Claude/plan-usage-history.json',   # '' disables the source
+    'app_usage_max_age_s': 1200,   # the app writes a sample about every 900 s
     'windows': ['five_hour', 'seven_day'],
     'provider': {
         'base_url': 'http://127.0.0.1:11434',
@@ -70,7 +72,7 @@ DEFAULTS = {
 
 # Keys whose value must be above zero: a zero would stop the timer, empty every window or cap nothing.
 POSITIVE = ('threshold_pct', 'min_dwell_s', 'tick_interval_s', 'state_max_age_s', 'refusal_lookback_s',
-            'refusal_grace_s', 'handoff_max_calls')
+            'refusal_grace_s', 'app_usage_max_age_s', 'handoff_max_calls')
 NESTED_POSITIVE = {'provider': ('start_wait_s',), 'runs': ('max_parallel', 'timeout_min')}
 
 
@@ -122,6 +124,9 @@ def load() -> dict:
         if not cfg[key]:
             cfg[key] = DEFAULTS[key]
     nested = _raw_nested()
+    # load_checked keeps the default for an empty string; for this key empty is the way to turn the source off.
+    if isinstance(nested.get('app_usage_history_path'), str) and not nested['app_usage_history_path'].strip():
+        cfg['app_usage_history_path'] = ''
     for key, default in DEFAULTS.items():
         if isinstance(default, dict):
             cfg[key] = _nested(nested.get(key), default, NESTED_POSITIVE.get(key, ()))

@@ -3,7 +3,7 @@
 synthetic values.
 
 reading  {'usage': dict|None, 'trusted': bool, 'key': str|None, 'at': epoch|None, 'problem': str|None,
-          'refusal_answered': bool}
+          'refusal_answered': bool, 'source': 'cli'|'app-history'|None, 'max_age_s': number|None}
          what reader.read() found; `usage` is the usage answer, `trusted` says it is the app's account, `key` is the
          account's usage-cache key (never a token), `problem` says why there is no trusted reading.
 refusal  {'until': epoch, 'what': str} for a refused turn of the app's account that still holds (refusal.py), or None.
@@ -54,13 +54,14 @@ def capped_extra(usage: dict) -> dict | None:
 
 def counted(usage: dict, cfg: dict, now: float) -> list[dict]:
     """One row per counted window: {window, utilization, resets_at, live}. A window whose reset has passed is spent
-    no more (live False, utilization 0); a window the answer lacks counts as 0."""
+    no more (live False, utilization 0); a window without a reset time (the app-history source gives none) is live
+    and counts as it is; a window the answer lacks counts as 0."""
     rows = []
     for name in cfg['windows']:
         slot = window(usage, name)
         resets = epoch(slot.get('resets_at'))
-        live = resets is not None and resets > now
-        rows.append({'window': name, 'utilization': number(slot.get('utilization')) if live or resets is None else 0.0,
+        live = resets is None or resets > now
+        rows.append({'window': name, 'utilization': number(slot.get('utilization')) if live else 0.0,
                      'raw_utilization': number(slot.get('utilization')), 'resets_at': slot.get('resets_at'),
                      'live': live})
     return rows
@@ -91,6 +92,7 @@ def base_state(state) -> dict:
     return {'mode': st.get('mode') if st.get('mode') in MODES else 'anthropic',
             'episode': int(number(st.get('episode'))), 'since': st.get('since'), 'reason': st.get('reason'),
             'entered_key': st.get('entered_key'), 'reading_at': st.get('reading_at'),
+            'reading_source': st.get('reading_source'), 'reading_summary': st.get('reading_summary'),
             'forced': st.get('forced') if isinstance(st.get('forced'), dict) else None}
 
 
@@ -112,12 +114,18 @@ def decide(reading, refusal, state, cfg, now) -> dict:
 
     usage = reading.get('usage') if isinstance(reading.get('usage'), dict) else None
     at = epoch(reading.get('at'))
-    fresh = usage is not None and at is not None and 0 <= now - at <= READING_MAX_AGE_S
+    max_age = reading.get('max_age_s')
+    max_age = float(max_age) if isinstance(max_age, (int, float)) and not isinstance(max_age, bool) and max_age > 0 \
+        else READING_MAX_AGE_S   # a source with its own cadence (app-history) says how old its reading may be
+    fresh = usage is not None and at is not None and 0 <= now - at <= max_age
     trusted = bool(reading.get('trusted')) and fresh
     out['trusted'] = trusted
     out['problem'] = None if trusted else (reading.get('problem') or ('no reading' if usage is None else 'stale reading'))
     if trusted:
         out['reading_at'] = at
+        out['reading_source'] = reading.get('source') or 'cli'
+        top = max(counted(usage, cfg, now), key=lambda r: r['raw_utilization'], default=None)
+        out['reading_summary'] = {'window': top['window'], 'utilization': top['raw_utilization']} if top else None
     key = reading.get('key')
 
     refused = refusal if isinstance(refusal, dict) and number(refusal.get('until')) > now else None
