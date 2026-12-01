@@ -86,7 +86,7 @@ def warn_no_mailbox(flagged, every):
             text = (f'La supervisión «{title}» lleva en marcha sin sesión de preguntas: al acabar no tendrá dónde '
                     f'presentarte la tanda final. Que abra «{settings.questions_title(project, subprojects.lock_label(owner))}» y la registre '
                     f'con `supervisor-lock beat --mailbox`.')
-            if not providers.notify(f'Supervisión sin sesión de preguntas: {project}', text):
+            if not providers.notify(f'Supervisión sin sesión de preguntas: {subprojects.lock_project_name(owner, key)}', text):
                 continue
             new_mark = util.now_iso()
         elif mark:
@@ -150,7 +150,7 @@ def cmd_watchdog(args, pushed=frozenset()):
     warn_no_mailbox(no_mailbox, [(k, o) for k, o, *_ in incidents])
     for key, owner, kind, reason, ts, detail, was_pushed in incidents:
         stamp = datetime.fromtimestamp(ts).strftime('%H:%M') if ts else util.clock(owner.get('heartbeat'))
-        title, project = owner.get('title') or owner.get('session_id'), owner.get('project') or key
+        title, project = owner.get('title') or owner.get('session_id'), subprojects.lock_project_name(owner, key)
         delivered = False
         if kind == 'DEAD' and util.age_seconds(owner.get('heartbeat')) < revival.DEAD_ALERT_GRACE_S \
                 and not revival.revive_exhausted(key, owner):
