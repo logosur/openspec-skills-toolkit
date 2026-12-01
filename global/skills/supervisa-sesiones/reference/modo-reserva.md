@@ -1,8 +1,10 @@
 # supervisa-sesiones: modo reserva (Kimi cuando el plan se agota)
 
 > Referencia del núcleo (`../SKILL.md`). Cuando el plan está a punto de agotarse (un 15 % o menos), el trabajo nuevo
-> pasa al proveedor de reserva, Kimi K3.1 Pro con `claude-ollama`. Mientras el paso automático no esté instalado
-> (change `kimi-fallback` del toolkit), cada supervisora lo aplica a mano con esta página.
+> pasa al proveedor de reserva, Kimi K3.1 Pro con `claude-ollama`.
+>
+> **Qué procedimiento sigue:** con el módulo `provider-fallback` instalado (`fallback-mode status` responde), el
+> automático de «Entrada y salida automáticas». Sin él, el manual de «Procedimiento manual», más abajo.
 
 ## Cuándo entra y cuándo sale
 
@@ -11,6 +13,36 @@
 - **Sale** cuando las dos ventanas llevan 10 minutos por debajo del 75 % (normalmente, al renovarse la ventana).
 - **Se mira** en cada ronda (F1 y cada tick de F4) y justo antes de lanzar un subagente o una sesión, siempre con
   `get_usage`, nunca con una hora anotada.
+
+## Entrada y salida automáticas
+
+### Entrar: `FALLBACK <episodio>`
+
+1. **Turno de entrega con tope:** dispones de `handoff_max_calls` llamadas a herramientas (25 por defecto; cada prompt
+   escrito renueva el presupuesto). Al agotarlo solo quedan `fallback-mode`, `supervisor-lock`, `mcp__ccd_turn__*` y
+   `stop_session`: termina el turno.
+2. **Encola un brief por pieza de trabajo abierta**, con su worktree, lo ya hecho y su comprobación:
+
+   ```bash
+   fallback-mode run add --cwd <worktree> --brief-file <brief> --check '<orden de comprobación>' --label <etiqueta>
+   ```
+
+   Cómo empaquetar el trabajo delegado: `~/.claude/rules/orquestacion-de-subagentes.md`; no se repite aquí.
+3. **Para las sesiones hijas ocupadas** que no estén a mitad de un merge o un deploy, como en una pausa. Nada se corta a
+   medias: con merge, rebase o cherry-pick en curso, o un deploy con su cerrojo, terminan primero la operación y sus
+   salvaguardas (copia, comprobación desde fuera y rollback si falla); el tope se aplica en la primera llamada posterior.
+4. **Rearma el vigilante y termina el turno.** Las ejecuciones son desacopladas: no esperes a que acaben.
+
+### Salir: `FALLBACK_END <episodio> runs=… held=…`
+
+1. **Lee el resultado de cada ejecución:** `fallback-mode run list --project <dir>` y, para cada una,
+   `fallback-mode run result <id>` y `fallback-mode run logs <id>`. La señal resume sus desenlaces en `runs`; las que
+   seguían corriendo terminan y las pendientes quedan listadas.
+2. **Revisa el diff de cada rama y ejecuta su comprobación antes de integrar.** Integra solo lo que haya pasado.
+3. **Despierta a las sesiones que la guardia de prompts retuvo durante el episodio:** las lista `held` en la señal.
+4. **Anota en el historial cuánto duró el episodio.**
+
+## Procedimiento manual (sin `provider-fallback`)
 
 ## Mientras dura
 

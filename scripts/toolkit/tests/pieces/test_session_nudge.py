@@ -97,7 +97,8 @@ class NudgeTestCase(unittest.TestCase):
         self.saved = {k: os.environ.get(k) for k in (
             'SESSION_NUDGE_HOME', 'SESSION_NUDGE_SESSIONS_DIR', 'SESSION_NUDGE_APP_GLOB', 'SESSION_NUDGE_PROJECTS_DIR',
             'SESSION_NUDGE_HANDOFF_GUARD', 'SESSION_NUDGE_ASK_QUEUE', 'SESSION_NUDGE_VERIFY_S',
-            'SESSION_NUDGE_ACCOUNT_SWITCH', 'PROJECT_PAUSE_BIN', 'CLAUDE_TOOLKIT_CONFIG_DIR')}
+            'SESSION_NUDGE_ACCOUNT_SWITCH', 'SESSION_NUDGE_FALLBACK_MODE', 'FALLBACK_MODE_HOME',
+            'PROJECT_PAUSE_BIN', 'CLAUDE_TOOLKIT_CONFIG_DIR')}
         os.environ['SESSION_NUDGE_HOME'] = self.dirs['home']
         os.environ['SESSION_NUDGE_SESSIONS_DIR'] = self.dirs['sessions']
         os.environ['SESSION_NUDGE_APP_GLOB'] = os.path.join(self.dirs['app'], '*', '*', 'local_*.json')
@@ -107,6 +108,8 @@ class NudgeTestCase(unittest.TestCase):
         os.environ['SESSION_NUDGE_VERIFY_S'] = '2'  # `stuck --send` verify window; tests of a held nudge shorten it
         # the real account-switch would ask the real account's usage: absent unless a test adds a fake one
         os.environ['SESSION_NUDGE_ACCOUNT_SWITCH'] = os.path.join(self.tmp, 'no-account-switch')
+        os.environ['SESSION_NUDGE_FALLBACK_MODE'] = os.path.join(self.tmp, 'no-fallback-mode')
+        os.environ['FALLBACK_MODE_HOME'] = os.path.join(self.tmp, 'fallback-state')
         # hermetic: neither the machine's paused projects nor its toolkit config count (a test writes its own config)
         os.environ['PROJECT_PAUSE_BIN'] = os.path.join(self.tmp, 'no-project-pause')
         self.config = os.path.join(self.tmp, 'toolkit-config')
@@ -1125,6 +1128,44 @@ class TestOptionalPieces(NudgeTestCase):
         os.environ['PROJECT_PAUSE_BIN'] = path
         N._PAUSE.clear()
         self.assertFalse(N.paused_project('/work/proj'))
+
+
+class TestFallback(NudgeTestCase):
+    def write_fallback(self, state):
+        script = os.environ['SESSION_NUDGE_FALLBACK_MODE']
+        with open(script, 'w') as fh:
+            fh.write('# test double: presence enables the integration\n')
+        os.makedirs(os.environ['FALLBACK_MODE_HOME'], exist_ok=True)
+        with open(os.path.join(os.environ['FALLBACK_MODE_HOME'], 'state.json'), 'w') as fh:
+            json.dump({'mode': 'fallback', 'written_at': time.time(), 'episode': 4, **state}, fh)
+
+    def test_fallback_holds_every_candidate_without_sending_or_recording_a_nudge(self):
+        sessions = [self.session(records=self.ask_records(30)) for _ in range(2)]
+        self.write_fallback({})
+        code, out, _ = self.run_cli('stuck', '--send')
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count('HELD fallback'), 2, out)
+        self.assertIn('nudged 0 session(s), 0 held', out)
+        time.sleep(0.15)
+        self.assertTrue(all(not s['inbox'].received for s in sessions))
+        self.assertFalse(os.path.exists(os.path.join(self.dirs['home'], 'state.json')))
+
+    def test_fallback_scoped_force_is_ignored(self):
+        self.write_fallback({'mode': 'anthropic', 'forced': {'session': 'one-session', 'until': time.time() + 300}})
+        s = self.session(records=self.ask_records(30))
+        code, out, _ = self.run_cli('stuck', '--send')
+        self.assertEqual(code, 0)
+        self.assertIn('nudged 1 session(s)', out)
+        self.assertTrue(self.wait_for(lambda: s['inbox'].received))
+
+    def test_fallback_stale_or_corrupt_state_fails_open(self):
+        self.write_fallback({'written_at': time.time() - 3600})
+        self.assertFalse(N.fallback_mode())
+        with open(os.path.join(os.environ['FALLBACK_MODE_HOME'], 'state.json'), 'w') as fh:
+            fh.write('{broken')
+        self.assertFalse(N.fallback_mode())
+        self.write_fallback({'mode': 'anthropic', 'forced': {'until': time.time() + 300}})
+        self.assertTrue(N.fallback_mode())
 
 
 class TestCommandLine(unittest.TestCase):
