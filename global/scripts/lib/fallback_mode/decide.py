@@ -3,7 +3,7 @@
 synthetic values.
 
 reading  {'usage': dict|None, 'trusted': bool, 'key': str|None, 'at': epoch|None, 'problem': str|None,
-          'refusal_answered': bool, 'source': 'cli'|'app-history'|None, 'max_age_s': number|None}
+          'refusal_answered': bool, 'source': 'cli'|'app-history'|'app-get-usage'|None, 'max_age_s': number|None}
          what reader.read() found; `usage` is the usage answer, `trusted` says it is the app's account, `key` is the
          account's usage-cache key (never a token), `problem` says why there is no trusted reading.
 refusal  {'until': epoch, 'what': str} for a refused turn of the app's account that still holds (refusal.py), or None.
