@@ -15,9 +15,10 @@ While it exists:
   * `session-nudge` and the account-switch resume list leave its sessions out;
   * its global routines stay disabled.
 
-Which sessions are "paused" (and woken on resume): those busy when the pause began, the supervisor that held the
-project's lock, and every session whose automated prompt was blocked during the pause. A session that was idle and
-nothing tried to wake had nothing in flight, so it is not disturbed on resume.
+Which sessions are "paused" (and woken on resume): those busy when the pause began, every supervisor that held a lock
+of the project (one per declared subproject, a pause covers the whole repository), and every session whose automated
+prompt was blocked during the pause. A session that was idle and nothing tried to wake had nothing in flight, so it is
+not disturbed on resume.
 
   project-pause pause DIR... --order TEXT [--by SESSION]  pause; idempotent (a second pause keeps the first snapshot)
   project-pause status [--json]                           what is paused, since when, and what resume would wake
@@ -217,21 +218,44 @@ def set_routine(routine_id, enabled):
 
 # ---------------------------------------------------------------- pause / resume
 
+def supervisors_of(data):
+    """Every supervisor a marker records: its `supervisors` collection (one row per scoped lock of the repository) or,
+    in a marker written before subprojects existed, the singular `supervisor` field read as the main supervisor."""
+    found = data.get('supervisors')
+    if isinstance(found, list):
+        return [row for row in found if isinstance(row, dict) and row]
+    legacy = data.get('supervisor')
+    return [legacy] if isinstance(legacy, dict) and legacy else []
+
+
+def lock_of_project(data, project):
+    """True when a lock record is one of the repository's locks: the main lock (its key is the repository's) or the lock
+    of one of its declared subprojects (`<key>--<id>`). A sibling repository's lock never matches."""
+    key = data.get('key')
+    if key == project['key']:
+        return True
+    return bool(data.get('subproject')) and key == f'{project["key"]}--{data["subproject"]}'
+
+
 def snapshot(project):
+    """(sessions, supervisors): the repository's sessions and one row per supervisor lock of the whole repository (a
+    project pause covers every scope, so it records them all). A scoped row also names its lock key and subproject."""
     lock = lock_module()
     rows = lock.collect_sessions(project, False, {})
-    owner = None
+    owners = []
     try:
-        held = lock.read_locks()
-        for local, data in held.items():
-            if data.get('key') == project['key']:
+        for local, data in lock.read_locks().items():
+            if lock_of_project(data, project):
                 owner = {'session': data.get('session_id') or local, 'mailbox': data.get('mailbox'),
                          'state': data.get('state'), 'phase': data.get('phase'), 'round': data.get('round')}
+                if 'subproject' in data:
+                    owner.update(key=data.get('key'), subproject=data.get('subproject'))
+                owners.append(owner)
     except Exception:
-        owner = None
+        owners = []
     sessions = [{'id': r.get('id'), 'cli': r.get('cli'), 'title': r.get('title'), 'cwd': r.get('cwd'),
                  'live': bool(r.get('live')), 'status': r.get('status')} for r in rows]
-    return sessions, owner
+    return sessions, owners
 
 
 def cmd_pause(args):
@@ -242,7 +266,7 @@ def cmd_pause(args):
         if os.path.exists(path):
             print(f'ALREADY {project["key"]} since {read_json(path).get("paused_at")}')
             continue
-        sessions, owner = snapshot(project)
+        sessions, owners = snapshot(project)
         disabled = []
         for routine_id in routines_in(project):
             ok, text = set_routine(routine_id, False)
@@ -254,7 +278,8 @@ def cmd_pause(args):
         data = {'key': project['key'], 'name': project['name'], 'checkout': project['checkout'],
                 'common_dir': project.get('common_dir'), 'paused_at': now_iso(), 'order': args.order,
                 'by': args.by or os.environ.get('CLAUDE_CODE_HOST_SESSION_ID') or '', 'sessions': sessions,
-                'supervisor': owner, 'routines_disabled': disabled, 'blocked': []}
+                'supervisors': owners, 'supervisor': next((o for o in owners if not o.get('subproject')), None),
+                'routines_disabled': disabled, 'blocked': []}
         write_json(path, data)
         busy = [s for s in sessions if s['live'] and s['status'] == 'busy']
         print(f'PAUSED {project["key"]} sessions={len(sessions)} busy={len(busy)} routines_disabled={len(disabled)}')
@@ -298,8 +323,8 @@ def cmd_free(args):
         if not data or (keys is not None and data['key'] not in keys):
             continue
         local = rec.get('hostSessionId') or ''
-        owner = data.get('supervisor') or {}
-        if local and local in (owner.get('session'), owner.get('mailbox')):
+        kept = {i for row in supervisors_of(data) for i in (row.get('session'), row.get('mailbox')) if i}
+        if local and local in kept:
             print(f'KEEP {local} (supervisor or its questions session)')
             continue
         if rec.get('status') in ('busy', 'waiting'):
@@ -328,14 +353,13 @@ def cmd_free(args):
 
 
 def to_wake(data):
-    """Session ids to wake on resume: busy at pause time, the lock owner, and every session a blocked prompt hit."""
+    """Session ids to wake on resume: busy at pause time, every supervisor lock owner, and every session a blocked
+    prompt hit."""
     wanted = []
     for s in data.get('sessions', []):
         if s.get('live') and s.get('status') == 'busy':
             wanted.append(s['id'])
-    owner = (data.get('supervisor') or {}).get('session')
-    if owner:
-        wanted.append(owner)
+    wanted.extend(row.get('session') for row in supervisors_of(data) if row.get('session'))
     for hit in data.get('blocked', []):
         wanted.append(hit.get('session'))
     seen, out = set(), []

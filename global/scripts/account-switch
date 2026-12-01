@@ -31,6 +31,9 @@ What happens on a switch (claude-sessions-sync calls `detect` on every pass; it 
      is listed with the kind "questions", whatever its transcript shows, and gets questions_text(): present those
      questions again, unchanged. It stays pending until it receives that, is archived, or the queue shows none of them
      still asked to it (a queue that cannot be read keeps it). An owner or closer is never listed this way.
+  4d. Where the repository declares subprojects, every scoped lock keeps its own owner, closer and questions session:
+     none is merged by repository. A watcher of a subproject lock is told to rearm `wait --subproject <id>` (or
+     `wait-closer --subproject <id>`), and its questions session gets only the questions recorded for its own scope.
   5. Nothing starts a session by itself after a switch, so `arm` leaves the app's own scheduled task
      `account-switch-resume` ready in the scheduled-tasks.json of every account/org folder except the active one:
      one-shot, enabled, never run, fireAt already past, saved in Bypass permissions. The app loads the new
@@ -385,6 +388,25 @@ def mailbox_ids():
             if isinstance(lock.get("mailbox"), str) and lock["mailbox"] and beat_within(lock, MAILBOX_LOOKBACK)}
 
 
+ANY_SCOPE = object()   # a session of a lock with no scope field (a repository without subprojects): nothing to filter by
+
+
+def lock_scopes():
+    """{local session id: declared subproject id, or None for main} of the owner, closer and questions session of every
+    supervisor lock that records a scope. A lock with no `subproject` field (a repository without subprojects) adds
+    nothing, so its sessions keep the legacy handling. Each scoped lock keeps its own entries: nothing is merged by
+    repository."""
+    scopes = {}
+    for lock in supervisor_locks():
+        if "subproject" not in lock:
+            continue
+        scope = lock["subproject"] if isinstance(lock["subproject"], str) and lock["subproject"] else None
+        for key in ("closer", "mailbox", "session_id"):
+            if isinstance(lock.get(key), str) and lock[key]:
+                scopes[lock[key]] = scope
+    return scopes
+
+
 def queue_items():
     """{id: item} of what can be read of the ask queue (the optional `ask-queue list --json`), every status. Never
     raises; possibly empty. ask-queue skips a garbage line or a file it cannot open without saying so, hence the rule
@@ -414,16 +436,19 @@ def queue_items():
     return {item["id"]: item for item in items if isinstance(item, dict) and isinstance(item.get("id"), str)}
 
 
-def asked_ids(queue, session):
-    """The ids of the `asked` items addressed to this session (by its local or its CLI id)."""
+def asked_ids(queue, session, scope=ANY_SCOPE):
+    """The ids of the `asked` items addressed to this session (by its local or its CLI id). With a `scope` (a subproject
+    id, or None for main) only the items recorded for that scope count: an item with no scope field is main's."""
     ids = (session.get("sessionId"), session.get("cliSessionId"))
-    return [key for key, item in queue.items() if item.get("status") == "asked" and item.get("asked_to") in ids]
+    return [key for key, item in queue.items() if item.get("status") == "asked" and item.get("asked_to") in ids
+            and (scope is ANY_SCOPE or (item.get("subproject") or None) == scope)]
 
 
 def stopped_sessions(folder, own_session=None):
     out = []
     roles = lock_roles()
     mailboxes = mailbox_ids()
+    scopes = lock_scopes()
     queue = None
     for path in glob.glob(os.path.join(folder, "local_*.json")):
         rec = load(path, {})
@@ -435,7 +460,7 @@ def stopped_sessions(folder, own_session=None):
         asked = []   # unanswered questions of a questions session; an owner or closer keeps its own handling
         if not role and rec.get("sessionId") in mailboxes:
             queue = queue_items() if queue is None else queue
-            asked = asked_ids(queue, rec)
+            asked = asked_ids(queue, rec, scopes.get(rec.get("sessionId"), ANY_SCOPE))
         quiet = now() - (rec.get("lastActivityAt") or 0) / 1000 > LOOKBACK
         if quiet and not role and not asked:
             continue  # a supervisor on guard may be quiet for hours: its lock heartbeat says it is alive
@@ -454,6 +479,8 @@ def stopped_sessions(folder, own_session=None):
                    "title": rec.get("title") or "?", "cwd": rec.get("cwd"), "kind": kind}
             if asked:
                 row["asked"] = asked
+            if rec.get("sessionId") in scopes:
+                row["subproject"] = scopes[rec["sessionId"]]   # its own lock's scope: its text names its own watcher
             out.append(row)
     return sorted(out, key=lambda s: (s["kind"], s["title"]))
 
@@ -1039,19 +1066,24 @@ def resume_text():
             "preguntar si continuar.")
 
 
-def watcher_text():
-    """What a session that lost its background watcher receives: the resume plus how to get the watcher back."""
+def watcher_text(scope=None):
+    """What a session that lost its background watcher receives: the resume plus how to get the watcher back. `scope` is
+    the declared subproject of its lock: its watcher then carries `--subproject`, so it resolves its own lock and not
+    main's."""
+    flag = f" --subproject {scope}" if scope else ""
     return (resume_text() + " Tu proceso se cerró con el cambio de cuenta y con él tu vigilante en segundo plano: "
-            "rearma tu vigilante como dice tu skill (`supervisor-lock wait …`, o `wait-closer` si eres la sesión de "
-            "cierre) y sigue donde estabas.")
+            f"rearma tu vigilante como dice tu skill (`supervisor-lock wait{flag} …`, o `wait-closer{flag}` si eres la "
+            "sesión de cierre) y sigue donde estabas.")
 
 
-def questions_text(ids):
+def questions_text(ids, scope=ANY_SCOPE):
     """What a questions session receives: its own ids, so each one has its own text. resume_text() is left out on
-    purpose: «sin repetir lo hecho» would contradict the request."""
+    purpose: «sin repetir lo hecho» would contradict the request. `scope` (a subproject id, None for main) makes
+    `ask-queue pending` refuse an id of another scope."""
+    flag = "" if scope is ANY_SCOPE else f" --subproject {scope or 'main'}"
     return (f"{MARKER} La cuenta de Claude cambió y tu proceso se cerró: el diálogo de preguntas que tuvieras abierto "
             "quedó sin contestar y nadie lo está viendo. Ejecuta "
-            f"`~/.claude/scripts/ask-queue pending {' '.join(ids)}` y vuelve a presentar ahora las que sigan `asked`, "
+            f"`~/.claude/scripts/ask-queue pending {' '.join(ids)}{flag}` y vuelve a presentar ahora las que sigan `asked`, "
             "en diálogos de hasta cuatro por diálogo y encadenados hasta la última, con las mismas preguntas y opciones "
             "que te mandó la supervisora, sin cambiar una palabra, y con `ask-queue:<id>,<id>` (los ids de ese diálogo) "
             "en `metadata.source`. Si alguna ya la contestó el desarrollador en un diálogo y no quedó anotada, "
@@ -1092,7 +1124,8 @@ def pending_sessions(event):
 def unanswered_ids(queue, row):
     """The ids a questions row still waits on: its own that are unknown (not listed) or still `asked` to it, plus any
     other `asked` to it by now."""
-    stored, current = row.get("asked") or [], asked_ids(queue, row)
+    scope = row["subproject"] if "subproject" in row else ANY_SCOPE
+    stored, current = row.get("asked") or [], asked_ids(queue, row, scope)
     return [i for i in stored if i not in queue or i in current] + [i for i in current if i not in stored]
 
 
@@ -1158,10 +1191,13 @@ def connectors_step(missing):
 
 def session_line(s):
     """One listed session: its id and title, and what sets it apart when it needs different handling."""
+    watcher = " (vigilante: lleva el texto con la frase del vigilante)"
+    if s["kind"] == "watcher" and s.get("subproject"):
+        watcher = f" (vigilante del subproyecto {s['subproject']}: lleva el texto de su ámbito)"
     note = {"hard": " (se cortó con el error del límite)",
             "questions": " (sesión de preguntas: lleva su propio texto; preguntas sin contestar: "
                          + ", ".join(s.get("asked") or []) + ")",
-            "watcher": " (vigilante: lleva el texto con la frase del vigilante)"}.get(s["kind"], "")
+            "watcher": watcher}.get(s["kind"], "")
     return f"{s['sessionId']} · {s['title']}{note}"
 
 
@@ -1179,11 +1215,15 @@ def steps(event):
     normal = [x for x in event["sessions"] if x["kind"] not in ("watcher", "questions")]
     watchers = [x for x in event["sessions"] if x["kind"] == "watcher"]
     # (text, sessions, how it is introduced when it is not the first block)
-    blocks = [(resume_text(), normal, ""),
-              (watcher_text(), watchers, "Y a estas otras, que no se cortaron pero perdieron su vigilante en segundo "
-                                         "plano, exactamente este otro texto, no el anterior")]
-    blocks += [(questions_text(x.get("asked") or []), [x], "Y a esta sesión de preguntas, exactamente su propio texto, "
-                                                           "no el de otra")
+    blocks = [(resume_text(), normal, "")]
+    # one watcher block per scope: the watchers of different subprojects rearm different commands, so they never share a text
+    scopes = list(dict.fromkeys(x.get("subproject") for x in watchers))
+    blocks += [(watcher_text(scope), [x for x in watchers if x.get("subproject") == scope],
+                "Y a estas otras, que no se cortaron pero perdieron su vigilante en segundo plano, exactamente este "
+                "otro texto, no el anterior" + (f" (el del subproyecto {scope})" if scope else ""))
+               for scope in scopes]
+    blocks += [(questions_text(x.get("asked") or [], x["subproject"] if "subproject" in x else ANY_SCOPE), [x],
+                "Y a esta sesión de preguntas, exactamente su propio texto, no el de otra")
                for x in event["sessions"] if x["kind"] == "questions"]
     first = True
     for text, group, intro in blocks:
@@ -1282,7 +1322,7 @@ def cmd_mine(args):
     for s in left:
         print(f"   - {session_line(s)}")
         if s["kind"] == "questions":   # its text is its own: a claimant that was compacted rebuilds it from here
-            print(f"     «{questions_text(s.get('asked') or [])}»")
+            print(f"     «{questions_text(s.get('asked') or [], s['subproject'] if 'subproject' in s else ANY_SCOPE)}»")
     return 0
 
 
