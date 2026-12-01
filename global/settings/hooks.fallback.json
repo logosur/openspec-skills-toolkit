@@ -1,0 +1,25 @@
+{
+  "UserPromptSubmit": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "{ [ -e \"$HOME/.claude/state/fallback-mode/active\" ] || [ \"${CLAUDE_FALLBACK_RUN:-}\" = 1 ]; } && exec python3 \"$HOME/.claude/hooks/fallback-gate\"; exit 0",
+          "timeout": 10
+        }
+      ]
+    }
+  ],
+  "PreToolUse": [
+    {
+      "matcher": ".*",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "{ [ -e \"$HOME/.claude/state/fallback-mode/active\" ] || [ \"${CLAUDE_FALLBACK_RUN:-}\" = 1 ]; } && exec python3 \"$HOME/.claude/hooks/fallback-gate\"; exit 0",
+          "timeout": 10
+        }
+      ]
+    }
+  ]
+}
