@@ -2039,6 +2039,25 @@ print(json.dumps(lock._module('subprojects').declarations(p), sort_keys=True))
         r = self.selected(repo)
         self.assertEqual((r.returncode, json.loads(r.stdout), r.stderr), (0, {}, ''))
 
+    def test_several_matching_selectors_are_ignored_with_one_warning(self):
+        repo = self.repo('demo-repo')
+        worktree = self.worktree(repo)
+        configured = [
+            {'demo-repo': {'app-web': self.declaration(['app'])},
+             os.path.realpath(repo): {'marketing': self.declaration(['marketing'])}},
+            {'demo-repo': {'app-web': self.declaration(['app'])},
+             'demo-repo-wt': {'app-web': self.declaration(['app'])}},
+        ]
+        for entry in configured:
+            self.configure(entry)
+            for directory in (repo, worktree):
+                with self.subTest(selectors=list(entry), directory=directory):
+                    r = self.selected(directory)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual(json.loads(r.stdout), {})
+                    self.assertEqual(len(r.stderr.splitlines()), 1, r.stderr)
+                    self.assertIn('several selectors', r.stderr)
+
     def test_absolute_dotdot_symlink_escape_and_nested_paths_invalidate_the_entry(self):
         repo = self.repo('demo-repo')
         outside = self.mkdir('outside')
