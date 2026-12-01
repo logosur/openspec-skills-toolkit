@@ -1375,11 +1375,14 @@ class AnsweredWatchTest(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.key = json.loads(self.run_cli('project', '--dir', self.repo_dir, '--json').stdout)['key']
 
-    def box(self, turns, status='idle', local='local_box'):
-        """The questions session: a live CLI record (this test's pid) and an app record with its turn count."""
+    def box(self, turns, status='idle', local='local_box', skew=0):
+        """The questions session: a live CLI record (this test's pid) and an app record with its turn count. The two
+        files belong to different processes in the app; `skew` is the seconds between the first write and the second."""
         with open(os.path.join(self.cli, f'cli-{local}.json'), 'w') as fh:
             json.dump({'sessionId': f'cli-{local}', 'hostSessionId': local, 'cwd': self.repo_dir, 'pid': os.getpid(),
                        'status': status, 'name': 'Sesión de preguntas de proj'}, fh)
+        if skew:
+            subprocess.run(['sleep', str(skew)])
         folder = os.path.join(self.app, 'acct', 'org')
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, local + '.json'), 'w') as fh:
@@ -1515,6 +1518,37 @@ print(json.dumps([answers, turns]))
         self.assertEqual(len(self.answered(lines)), 1, lines)
         self.assertTrue(self.answered(lines)[0].startswith(
             f'ANSWERED local_box turno 3->4 contestadas {",".join(sorted([a, b]))} ('), lines)
+
+    def test_idle_seen_before_the_turn_count_still_wakes_once_with_the_turn(self):
+        # the CLI status goes idle first and the app's turn count follows 0.5 s later (> 2 polls): the poll that sees
+        # only the idle status must not release the answer alone
+        self.box(3, 'busy')
+        self.wait(timeout='1')
+        qid = self.add('¿Uno?')
+
+        hold = os.path.join(self.tmp, 'hold')
+
+        def during():
+            self.answer(qid)
+            os.remove(hold)                                        # polls run while the two files change
+            subprocess.run(['sleep', '0.4'])
+            self.box(4, 'idle', skew=0.5)
+            open(hold, 'w').close()                                # wait() removes it after this returns
+        lines = self.wait(timeout='6', during=during)
+        self.assertEqual(len(self.answered(lines)), 1, lines)
+        self.assertTrue(self.answered(lines)[0].startswith(f'ANSWERED local_box turno 3->4 contestadas {qid} ('), lines)
+
+    def test_idle_without_a_turn_count_fires_alone_after_the_settle_time(self):
+        self.box(3, 'busy')
+        self.wait(timeout='1')
+        qid = self.add('¿Uno?')
+
+        def during():
+            self.answer(qid)
+            self.box(3, 'idle')                                    # turn count never moves
+        lines = self.wait(timeout='9', during=during)
+        self.assertEqual(len(self.answered(lines)), 1, lines)
+        self.assertTrue(self.answered(lines)[0].startswith(f'ANSWERED local_box contestadas {qid} ('), lines)
 
     def test_both_triggers_in_one_poll_are_one_line(self):
         self.box(3, 'busy')

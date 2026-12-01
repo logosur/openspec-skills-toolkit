@@ -447,6 +447,14 @@ def wait_events(args):
         except Exception:
             util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
 
+    answered_memory = {}
+    if args.owner:  # whether the questions session was busy at the first snapshot, for a change seen by the first poll
+        try:
+            mailbox = (lock_mod.Store().read(project['key']) or {}).get('mailbox')
+            answered_memory['busy'] = questions_wake.is_busy(first.get(mailbox) if mailbox else None)
+        except Exception:
+            util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
+
     def answered_events(rows):
         """The ANSWERED line of this poll (one at most), from the unfiltered census: the questions session is usually
         in --exclude, and only this event sees past it. Nothing while the project is paused or when reading fails."""
@@ -458,7 +466,8 @@ def wait_events(args):
             lock = lock_mod.Store().read(project['key']) or {}
             if lock.get('session_id') != args.owner:
                 return []  # a watcher left over from a former owner must not use up the current owner's announcements
-            line = questions_wake.answered_line(project['key'], lock.get('mailbox'), rows, answer_source, time.time())
+            line = questions_wake.answered_line(project['key'], lock.get('mailbox'), rows, answer_source, time.time(),
+                                                answered_memory)
             return [line] if line else []
         except Exception:
             util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
