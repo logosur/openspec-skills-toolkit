@@ -1335,9 +1335,10 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         rules = set(permissions['deny'])
         for path in (denied, other):
             real = os.path.realpath(path)
-            for tool in ('Read', 'Edit', 'Write'):
+            for tool in ('Read', 'Edit'):
                 self.assertIn(f'{tool}(/{real})', rules)
                 self.assertIn(f'{tool}(/{real}/**)', rules)
+        self.assertFalse([rule for rule in rules if rule.startswith('Write(')])   # the CLI ignores Write rules
         self.assertIs(permissions['blockWritesOutsideWorkingDirectories'], True)
         self.assertEqual(permissions['additionalDirectories'], [os.path.realpath(call['env']['TMPDIR'])])
 
@@ -1355,9 +1356,10 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         permissions = settings['permissions']
         rules = set(permissions['deny'])
         real = os.path.realpath(inherited)
-        for tool in ('Read', 'Edit', 'Write'):
+        for tool in ('Read', 'Edit'):
             self.assertIn(f'{tool}(/{real})', rules)
             self.assertIn(f'{tool}(/{real}/**)', rules)
+        self.assertFalse([rule for rule in rules if rule.startswith('Write(')])
         self.assertIs(permissions['blockWritesOutsideWorkingDirectories'], True)
         self.assertEqual(permissions['additionalDirectories'], [os.path.realpath(call['env']['TMPDIR'])])
 
