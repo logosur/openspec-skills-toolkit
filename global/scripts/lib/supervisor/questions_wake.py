@@ -11,6 +11,10 @@ ends a turn. The watcher (`wait --owner`, also on guard and with the questions s
 
 While the questions session is live and busy the queue trigger is held (it records each answer, then ends its turn), so
 one batch of answers wakes the supervisor once, with the turn; an answer held longer than ANSWERED_HOLD_S fires alone.
+The two files the census reads (the CLI status and the app's turn count) are written by different processes, so a
+poll can see the session idle before its turn count moved (or a half-written status file as not busy): a busy-to-idle
+change with no turn yet keeps the answers held for ANSWERED_SETTLE_S more (`memory`, kept by the watcher between its
+polls); if no turn arrives by then they fire alone.
 What is announced is recorded before it is printed, under the store lock, so a later poll or wait never repeats it.
 Advisory: the caller logs any failure and prints nothing for it.
 """
@@ -20,6 +24,7 @@ from . import closable, cloud, lock as lock_mod, providers, util
 
 ANSWERED_WINDOW_S = 24 * 3600   # an answer older than this is never announced
 ANSWERED_HOLD_S = 600           # an answer held while the questions session is busy fires alone after this long
+ANSWERED_SETTLE_S = 5           # after busy -> idle, answers wait this long for the turn count, written by another process
 
 
 def queue_source(project):
@@ -78,13 +83,25 @@ def turn_trigger(key, mailbox, row):
     return fired
 
 
-def answered_line(key, mailbox, rows, source, now):
-    """The ANSWERED line of this poll, or None. `rows` are the unfiltered census rows {local id: row}."""
+def is_busy(row):
+    """True when the questions session is live and in the middle of a turn."""
+    return bool(row and row.get('live') and row.get('status') == 'busy')
+
+
+def answered_line(key, mailbox, rows, source, now, memory=None):
+    """The ANSWERED line of this poll, or None. `rows` are the unfiltered census rows {local id: row}. `memory` is a
+    dict the caller keeps between the polls of one wait; without it every poll stands alone."""
     row = rows.get(mailbox) if mailbox else None
     turn = turn_trigger(key, mailbox, row)
     pending = unannounced(key, recent_answers(source, now))
-    busy = bool(row and row.get('live') and row.get('status') == 'busy')
+    busy = is_busy(row)
     held = busy and turn is None and pending and now - min(pending.values()) < ANSWERED_HOLD_S
+    if memory is not None:
+        if memory.get('busy') and not busy:
+            memory['settle_until'] = now + ANSWERED_SETTLE_S
+        memory['busy'] = busy
+        if turn is None and pending and now < memory.get('settle_until', 0):
+            held = True   # busy -> idle seen before the turn count moved: give the other file a moment
     ids = []
     if pending and not held:
         ids = sorted(cloud.announce_once(key, 'answered', [(i, i) for i in sorted(pending)], closable.HOLD_HISTORY_S, now))
