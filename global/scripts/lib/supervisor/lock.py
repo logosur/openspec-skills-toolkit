@@ -8,7 +8,7 @@ import sys
 import time
 from datetime import datetime
 
-from . import backlog, census, lint, projects, providers, session_roles, settings, util, workmode
+from . import backlog, census, lint, projects, providers, session_roles, settings, subprojects, util, workmode
 
 
 TTL = {'running': 1800, 'paused': 7200}
@@ -59,6 +59,11 @@ def is_stale(owner):
     return util.age_seconds(owner.get('heartbeat')) > TTL.get(owner.get('state'), TTL['running'])
 
 
+def subproject_of(owner):
+    """None for main, including legacy records with no scope field; otherwise the declared id."""
+    return owner.get('subproject') if isinstance(owner, dict) else None
+
+
 def new_owner(project, args, **extra):
     stamp = util.now_iso()
     owner = {
@@ -69,6 +74,8 @@ def new_owner(project, args, **extra):
         'state': 'running', 'phase': '', 'round': 0, 'started': stamp, 'heartbeat': stamp,
     }
     # No `skill_seen` here: taking the lock does not mean the skill was read. Only `beat --skill-seen` records it.
+    if 'subproject' in project:
+        owner['subproject'] = project['subproject']
     owner.update(extra)
     return owner
 
@@ -95,6 +102,8 @@ def status_line(owner, with_checkout=False, asking=None):
     line = (f'{word} {owner["key"]} session={owner.get("session_id")} state={owner.get("state")} '
             f'phase={owner.get("phase") or "-"} round={owner.get("round")} '
             f'heartbeat_age_s={util.age_seconds(owner.get("heartbeat"))} title={owner.get("title") or "-"}')
+    if 'subproject' in owner:
+        line += f' subproject={owner.get("subproject") or "main"}'
     if owner.get('mailbox'):
         line += f' mailbox={owner["mailbox"]}'
     elif lacks_mailbox(owner):
@@ -150,7 +159,7 @@ def cmd_reclaim(args):
     refused = refuse_title(args.title)
     if refused:
         return refused
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     with Store() as store:
         owner = store.read(project['key'])
         if owner is not None and owner.get('session_id') != args.from_id:
@@ -230,7 +239,7 @@ def cmd_beat(args):
     refused = refuse_title(getattr(args, 'title', None))
     if refused:
         return refused
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     third_party = ' '.join((getattr(args, 'third_party', None) or '').split())
     if getattr(args, 'third_party', None) is not None and (args.state != 'paused' or len(third_party) < backlog.BACKLOG_WHY_MIN):
         print(f'USAGE: --state paused --third-party "<qué espera y de quién; {backlog.BACKLOG_WHY_MIN} caracteres o más>"',
@@ -389,7 +398,7 @@ def cmd_open(args):
 
 
 def cmd_release(args):
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     if args.open_ok is not None and not args.open_ok.strip():
         util.die('--open-ok needs a non-empty reason', 2)
     with Store() as store:
@@ -405,6 +414,15 @@ def cmd_release(args):
             print(f'supervisor-lock: warning: could not read the session census ({exc!r}); releasing without the checks',
                   file=sys.stderr)
             rows = []
+        if 'subproject' in project:
+            own_rows = []
+            for row in rows:
+                try:
+                    if subprojects.session_subproject(project, row['id'], row.get('cwd')) == project['subproject']:
+                        own_rows.append(row)
+                except ValueError:
+                    continue
+            rows = own_rows
         # the questions session is expected to be busy presenting the final batch when the supervisor lets go
         busy = [r for r in rows
                 if r['live'] and r['status'] == 'busy' and r['id'] != args.session and r['id'] != owner.get('mailbox')]
@@ -424,6 +442,8 @@ def cmd_release(args):
             return 6
         entry = {'time': util.now_iso(), 'key': project['key'], 'project': project['name'], 'session': args.session,
                  'verdict': args.verdict}
+        if 'subproject' in project:
+            entry['subproject'] = project['subproject']
         if owner.get('mailbox'):
             entry['mailbox'] = owner['mailbox']  # the questions session keeps asking after the release (ask gate)
         if args.force_close:
@@ -447,24 +467,43 @@ def with_age(owner):
 
 
 def cmd_status(args):
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     with Store() as store:
         owner = store.read(project['key'])
+    if owner is not None and 'subproject' in project:
+        owner = dict(owner)
+        owner.setdefault('subproject', project['subproject'])
     if args.json:
-        print(json.dumps({'key': project['key'], 'status': 'FREE'} if owner is None else with_age(owner),
-                         indent=2, sort_keys=True))
+        free = {'key': project['key'], 'status': 'FREE'}
+        if 'subproject' in project:
+            free['subproject'] = project['subproject']
+        print(json.dumps(free if owner is None else with_age(owner), indent=2, sort_keys=True))
     else:
         print(f'FREE {project["key"]}' if owner is None else status_line(owner, asking=args.session))
     return 0
 
 
+def _display_scope(owner):
+    """Add null to a legacy main record only when its repository now has valid declarations."""
+    if 'subproject' in owner or not os.path.isdir(owner.get('checkout') or ''):
+        return owner
+    try:
+        project = projects.resolve(owner['checkout'])
+    except (OSError, SystemExit):
+        return owner
+    return dict(owner, subproject=subproject_of(owner)) if subprojects.declarations(project) else owner
+
+
 def cmd_list(args):
+    selected = None
+    if getattr(args, 'subproject', None) is not None:
+        selected = projects.resolve_supervision(args.dir, args.subproject)
     rows = []
     with Store() as store:
         for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
             owner = store.read(os.path.basename(path)[:-5])
-            if owner:
-                rows.append(owner)
+            if owner and (selected is None or owner.get('key') == selected['key']):
+                rows.append(_display_scope(owner))
     legacy = os.path.join(util.home(), 'MASTER.lock.d')
     has_legacy = os.path.isdir(legacy)
     from . import usage_role  # the machine-wide usage role (usage-watch), null when free
