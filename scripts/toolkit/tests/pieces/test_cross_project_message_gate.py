@@ -720,5 +720,94 @@ class DefaultsTest(unittest.TestCase):
         self.assertIsNone(self.decide('', payload=['x']))
 
 
+class SubprojectMessageGateTest(unittest.TestCase):
+    """Supervisors of two subprojects of one repository are same-project peers; another repository is still gated.
+
+    The gate roots every session at its git repository: the scoped lock keys (`<key>--app-web`) and labels of the
+    supervision locks never make two subprojects of one repository different projects."""
+
+    WEB_CLI = 'aaaaaaaa-7777-4777-8777-777777777777'
+    MKT_CLI = 'aaaaaaaa-8888-4888-8888-888888888888'
+    OUTSIDER = 'aaaaaaaa-9999-4999-8999-999999999999'
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='cross-gate-subprojects-')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        mk = lambda n: (os.makedirs(os.path.join(self.tmp, n)), os.path.join(self.tmp, n))[1]
+        self.state, self.registry, self.app, self.locks = mk('state'), mk('registry'), mk('app'), mk('locks')
+        self.repo_path = os.path.realpath(mk('demo-repo'))
+        self.other = os.path.realpath(mk('other-repo'))
+        for path in (self.repo_path, self.other):
+            subprocess.run(['git', 'init', '-q', path], check=True)
+        self.web_dir = os.path.join(self.repo_path, 'app')
+        self.mkt_dir = os.path.join(self.repo_path, 'marketing')
+        os.makedirs(self.web_dir)
+        os.makedirs(self.mkt_dir)
+        for key, scope, session in (('demo-repo-1234', None, 'local_main'),
+                                    ('demo-repo-1234--app-web', 'app-web', 'local_web'),
+                                    ('demo-repo-1234--marketing', 'marketing', 'local_mkt')):
+            with open(os.path.join(self.locks, key + '.json'), 'w') as fh:
+                json.dump({'key': key, 'session_id': session, 'project': 'demo-repo', 'checkout': self.repo_path,
+                           'subproject': scope}, fh)
+        self.row('web', self.WEB_CLI, self.web_dir)
+        self.row('mkt', self.MKT_CLI, self.mkt_dir)
+        self.row('outsider', self.OUTSIDER, self.other)
+
+    def row(self, name, session_id, cwd):
+        with open(os.path.join(self.registry, name + '.json'), 'w') as fh:
+            json.dump({'pid': os.getpid(), 'sessionId': session_id, 'cwd': cwd, 'name': name}, fh)
+
+    def send(self, to, cwd, text='coordination message', mode='bypassPermissions'):
+        payload = {'tool_name': TOOL, 'session_id': SENDER, 'cwd': cwd, 'permission_mode': mode,
+                   'tool_input': {'session_id': to, 'message': text}}
+        env = gate_env(self.tmp, CROSS_PROJECT_GATE_STATE=self.state, CROSS_PROJECT_GATE_REGISTRY=self.registry,
+                       CROSS_PROJECT_GATE_APP_SESSIONS=self.app, CROSS_PROJECT_GATE_LOCKS=self.locks,
+                       ACCOUNT_SWITCH_STATE=os.path.join(self.tmp, 'none'),
+                       ACCOUNT_SWITCH_PROJECTS=os.path.join(self.tmp, 'none'))
+        out = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True, text=True,
+                             env=env, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)['hookSpecificOutput'] if out.stdout.strip() else None
+
+    def decisions(self):
+        try:
+            with open(os.path.join(self.state, 'decisions.log')) as fh:
+                return fh.read()
+        except OSError:
+            return ''
+
+    def test_a_subproject_supervisor_writes_to_a_sibling_subproject_without_a_dialog(self):
+        for mode in ('default', 'bypassPermissions'):
+            with self.subTest(mode=mode):
+                self.assertIsNone(self.send(self.MKT_CLI, self.web_dir, mode=mode))
+                self.assertIsNone(self.send(self.WEB_CLI, self.mkt_dir, mode=mode))
+        self.assertEqual(self.decisions(), '')
+
+    def test_the_root_checkout_and_a_nested_folder_are_the_same_project_as_each_subproject(self):
+        nested = os.path.join(self.web_dir, 'src')
+        os.makedirs(nested)
+        self.assertIsNone(self.send(self.MKT_CLI, self.repo_path))
+        self.assertIsNone(self.send(self.MKT_CLI, nested))
+        self.assertEqual(self.decisions(), '')
+
+    def test_another_repository_is_still_cross_project(self):
+        out = self.send(self.OUTSIDER, self.web_dir, mode='default')
+        self.assertEqual(out['permissionDecision'], 'ask')
+        self.assertIn('otro proyecto', out['permissionDecisionReason'])
+        out = self.send(self.OUTSIDER, self.web_dir, mode='bypassPermissions')
+        self.assertEqual(out['permissionDecision'], 'deny')
+        self.assertIn('AskUserQuestion', out['permissionDecisionReason'])
+        self.assertIn('other-repo', out['permissionDecisionReason'])
+        self.assertIn('deny-dialog', self.decisions())
+
+    def test_a_sibling_subproject_of_another_repository_is_cross_project_from_each_scope(self):
+        for cwd in (self.web_dir, self.mkt_dir, self.repo_path):
+            with self.subTest(cwd=cwd):
+                out = self.send(self.OUTSIDER, cwd, mode='default')
+                self.assertEqual(out['permissionDecision'], 'ask')
+                reverse = self.send(self.MKT_CLI, self.other, mode='default')
+                self.assertEqual(reverse['permissionDecision'], 'ask')
+
+
 if __name__ == '__main__':
     unittest.main()
