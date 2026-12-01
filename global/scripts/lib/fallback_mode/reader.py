@@ -11,7 +11,7 @@ import json
 import os
 import tempfile
 
-from . import app_history, paths, refusal as refusal_evidence
+from . import app_history, paths, refusal as refusal_evidence, session_usage
 
 ORG_CACHE_TTL_S = 3600   # the CLI's organisation changes only with a login: asking Claude every tick would be waste
 
@@ -93,17 +93,26 @@ def refusal_of(acct, cfg: dict, now: float):
     return refusal_state(acct, cfg, now)['refusal']
 
 
-def app_history_status(cfg: dict, now: float) -> dict:
-    """What `doctor` reports about the app-history source: {status, age_s}; see app_history.inspect. Never raises."""
+def _app_org():
     path = account_switch_path()
-    org = None
     if os.path.isfile(path):
         try:
             acct = load_account_switch(path)
-            org = (acct.load(acct.STATE, {}) or {}).get('org')
+            return (acct.load(acct.STATE, {}) or {}).get('org')
         except Exception:
-            org = None
-    found = app_history.inspect(cfg, org, now)
+            pass
+    return None
+
+
+def app_history_status(cfg: dict, now: float) -> dict:
+    """What `doctor` reports about the app-history source: {status, age_s}; see app_history.inspect. Never raises."""
+    found = app_history.inspect(cfg, _app_org(), now)
+    return {'status': found['status'], 'age_s': found['age_s']}
+
+
+def session_usage_status(cfg: dict, now: float) -> dict:
+    """What `doctor` reports about the app-get-usage source: {status, age_s}. Never raises."""
+    found = session_usage.inspect(cfg, _app_org(), now)
     return {'status': found['status'], 'age_s': found['age_s']}
 
 
@@ -122,8 +131,11 @@ def read(cfg: dict, now: float, fresh: bool = False) -> dict:
         found = refusal_state(acct, cfg, now)
         result['refusal'], result['refusal_answered'] = found['refusal'], found['answered']
         if not app_org or cli_org(acct, now) != app_org:
-            # The usage endpoint answers for the CLI's account. The app's own usage history says the app's (D36).
-            found = app_history.inspect(cfg, app_org, now)['reading']
+            # The usage endpoint answers for the CLI's account. The app's own history (D36) and the live get_usage
+            # captures of its sessions (D37) answer for the app's account; the newer fresh reading wins.
+            readings = [app_history.inspect(cfg, app_org, now)['reading'],
+                        session_usage.inspect(cfg, app_org, now)['reading']]
+            found = max((reading for reading in readings if reading), key=lambda reading: reading['at'], default=None)
             if found:
                 result.update(found)
                 return result

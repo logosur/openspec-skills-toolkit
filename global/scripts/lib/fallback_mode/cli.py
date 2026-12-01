@@ -200,6 +200,14 @@ def cmd_doctor(args, cfg, now):
                'no-sample': 'no sample for the app\'s organisation',
                'no-org': 'the app\'s organisation is unknown'}[history['status']]
         report(history['status'] == 'fresh', 'app usage history source: ' + how, fails=False)
+    live = reader.session_usage_status(cfg, now)
+    age = live['age_s']
+    how = {'fresh': f'readable and fresh ({int(age // 60)} min old)' if age is not None else 'readable and fresh',
+           'stale': f'readable but stale ({int(age // 60)} min old)' if age is not None else 'readable but stale',
+           'absent': 'file not found (no get_usage call has been captured yet)',
+           'unreadable': 'file not readable as a get_usage capture',
+           'other-org': 'the capture belongs to another organisation'}[live['status']]
+    report(live['status'] == 'fresh', 'app get_usage source: ' + how, fails=False)
     st = S.read(now, cfg['state_max_age_s'])
     if st['unusable'] is None:
         report(True, f'state fresh (written {int(st["age"])} s ago)')

@@ -33,9 +33,11 @@ if LIB not in sys.path:
 from fallback_mode import config as C  # noqa: E402
 from fallback_mode import decide as D  # noqa: E402
 from fallback_mode import notify as N  # noqa: E402
+from fallback_mode import paths  # noqa: E402
 from fallback_mode import provider as P  # noqa: E402
 from fallback_mode import reader as R  # noqa: E402
 from fallback_mode import runner as RUN  # noqa: E402
+from fallback_mode import session_usage as U  # noqa: E402
 from fallback_mode import state as S  # noqa: E402
 
 REAL_HOME = os.path.realpath(os.path.expanduser('~'))
@@ -3168,6 +3170,163 @@ class AppHistoryTickTests(AppHistoryBase):
                          'provider': dict(C.load()['provider'], model='m:cloud', health_url=self.server.url,
                                           service='stub.service', start_wait_s=1)})
         self.assertNotIn('app usage history', self.run_cli('doctor', now=NOW).stdout)
+
+
+# ---------------------------------------------------------------- app-get-usage source (design D37)
+
+
+class SessionUsageBase(AppHistoryBase):
+    def answer(self, fh=20, sd=30, status='ok', counted=True):
+        windows = []
+        if counted:
+            windows = [{'label': '5-hour limit', 'percentUsed': fh, 'resetsAt': iso(NOW + 2 * H), 'resetsIn': 2 * H},
+                       {'label': 'Weekly · all models', 'percentUsed': sd, 'resetsAt': iso(NOW + 3 * 24 * H),
+                        'resetsIn': 3 * 24 * H}]
+        windows.append({'label': 'Weekly · Fable', 'percentUsed': 99, 'resetsAt': iso(NOW + H), 'resetsIn': H})
+        extra = {'percentUsed': 100, 'status': 'ok'}
+        return {'plan': {'status': status, 'windows': windows, 'extraUsage': extra}, 'extraUsage': extra}
+
+    def capture(self, response, at=NOW, tool='mcp__synthetic__get_usage'):
+        return U.capture({'tool_name': tool, 'tool_response': response}, cfg_of(), at)
+
+    def stored(self):
+        return json.loads(slurp(paths.session_usage_path()))
+
+
+class SessionUsageCaptureTests(SessionUsageBase):
+    def test_capture_accepts_every_tool_response_shape(self):
+        answer = self.answer(fh=41, sd=42)
+        shapes = {'dict': answer, 'json-string': json.dumps(answer),
+                  'content-blocks': [{'type': 'text', 'text': json.dumps(answer)}],
+                  'dict-with-content': {'content': [{'type': 'text', 'text': json.dumps(answer)}]}}
+        for name, response in shapes.items():
+            with self.subTest(shape=name):
+                self.assertTrue(self.capture(response))
+                got = U.inspect(cfg_of(), H_ORG, NOW)
+                self.assertEqual(got['status'], 'fresh')
+                self.assertEqual(got['reading']['source'], 'app-get-usage')
+                self.assertEqual(got['reading']['usage']['five_hour']['utilization'], 41.0)
+
+    def test_capture_rejects_other_tools_bad_plans_missing_windows_and_garbage(self):
+        bad = [({'tool_name': 'mcp__synthetic__other_tool', 'tool_response': self.answer()}),
+               ({'tool_name': 'get_usage', 'tool_response': self.answer(status='error')}),
+               ({'tool_name': 'get_usage', 'tool_response': self.answer(counted=False)}),
+               None, {}, [], 'garbage', {'tool_name': 'get_usage', 'tool_response': '{broken'},
+               {'tool_name': 'get_usage', 'tool_response': {'plan': {'status': 'ok', 'windows': 'no'}}}]
+        for payload in bad:
+            with self.subTest(payload=payload):
+                self.assertFalse(U.capture(payload, cfg_of(), NOW))
+                self.assertFalse(os.path.exists(paths.session_usage_path()))
+
+    def test_capture_ignores_the_fable_window_and_extra_usage(self):
+        self.assertTrue(self.capture(self.answer(fh=10, sd=20)))
+        usage = self.stored()['usage']
+        self.assertEqual(set(usage), {'five_hour', 'seven_day'})
+        self.assertNotIn('Fable', json.dumps(usage))
+        self.assertNotIn('extra', json.dumps(usage))
+        self.assertEqual(usage['seven_day'], {'utilization': 20.0, 'resets_at': iso(NOW + 3 * 24 * H)})
+
+    def test_capture_is_atomic_private_and_never_stores_the_raw_organisation(self):
+        self.assertTrue(self.capture(self.answer()))
+        path = paths.session_usage_path()
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        self.assertEqual(os.listdir(self.state_dir), ['session-usage.json'])
+        self.assertNotIn(H_ORG, slurp(path))
+        self.assertRegex(self.stored()['key'], r'^org-[0-9a-f]{12}$')
+
+    def test_capture_without_an_organisation_stores_a_null_key(self):
+        self.account(app_org=None, cli_org='org-synthetic-cli')
+        self.assertTrue(self.capture(self.answer()))
+        self.assertIsNone(self.stored()['key'])
+        self.assertEqual(U.inspect(cfg_of(), None, NOW)['status'], 'fresh')
+        self.assertEqual(U.inspect(cfg_of(), H_ORG, NOW)['status'], 'other-org')
+
+
+class SessionUsageInspectTests(SessionUsageBase):
+    def test_inspect_reports_absent_fresh_stale_other_org_and_unreadable(self):
+        cfg = cfg_of()
+        self.assertEqual(U.inspect(cfg, H_ORG, NOW), {'status': 'absent', 'age_s': None, 'reading': None})
+        self.capture(self.answer(), at=NOW - 60)
+        got = U.inspect(cfg, H_ORG, NOW)
+        self.assertEqual((got['status'], got['age_s']), ('fresh', 60))
+        self.assertEqual(set(got['reading']), {'usage', 'trusted', 'key', 'at', 'problem', 'source', 'max_age_s'})
+        self.assertEqual((got['reading']['trusted'], got['reading']['at'], got['reading']['problem']),
+                         (True, NOW - 60, None))
+        self.assertEqual(U.inspect(cfg, H_OTHER, NOW)['status'], 'other-org')
+        self.capture(self.answer(), at=NOW - 1201)
+        self.assertEqual(U.inspect(cfg, H_ORG, NOW)['status'], 'stale')
+        self.capture(self.answer(), at=NOW - 1200)
+        self.assertEqual(U.inspect(cfg, H_ORG, NOW)['status'], 'fresh')
+        for raw in ('{broken', '[]', '{"t": true, "usage": {}}', '{"t": 1, "usage": {}}'):
+            os.makedirs(self.state_dir, exist_ok=True)
+            with open(paths.session_usage_path(), 'w') as fh:
+                fh.write(raw)
+            self.assertEqual(U.inspect(cfg, H_ORG, NOW)['status'], 'unreadable', raw)
+
+    def test_inspect_tolerates_only_the_same_clock_skew_as_app_history(self):
+        self.capture(self.answer(), at=NOW + 60)
+        self.assertEqual(U.inspect(cfg_of(), H_ORG, NOW)['status'], 'fresh')
+        self.capture(self.answer(), at=NOW + 61)
+        self.assertEqual(U.inspect(cfg_of(), H_ORG, NOW)['status'], 'stale')
+
+
+class SessionUsageReaderTests(SessionUsageBase):
+    def test_reader_picks_the_newer_of_two_fresh_app_sources(self):
+        self.write_history(self.sample(NOW - 200, fh=10, sd=20))
+        self.capture(self.answer(fh=30, sd=40), at=NOW - 100)
+        got = R.read(cfg_of(), NOW)
+        self.assertEqual((got['source'], got['at'], got['usage']['five_hour']['utilization']),
+                         ('app-get-usage', NOW - 100, 30.0))
+        self.write_history(self.sample(NOW - 50, fh=50, sd=60))
+        got = R.read(cfg_of(), NOW)
+        self.assertEqual((got['source'], got['at']), ('app-history', NOW - 50))
+
+    def test_reader_falls_back_to_the_other_fresh_app_source(self):
+        self.write_history(self.sample(NOW - 100, fh=50, sd=60))
+        self.capture(self.answer(fh=90, sd=90), at=NOW - 1201)
+        self.assertEqual(R.read(cfg_of(), NOW)['source'], 'app-history')
+        self.write_history(self.sample(NOW - 1201, fh=50, sd=60))
+        self.capture(self.answer(fh=30, sd=40), at=NOW - 100)
+        got = R.read(cfg_of(), NOW)
+        self.assertEqual((got['source'], got['usage']['five_hour']['utilization']), ('app-get-usage', 30.0))
+
+    def test_reader_with_both_app_sources_stale_keeps_org_mismatch(self):
+        self.write_history(self.sample(NOW - 1201, fh=90, sd=90))
+        self.capture(self.answer(fh=90, sd=90), at=NOW - 1201)
+        got = R.read(cfg_of(), NOW)
+        self.assertEqual((got['trusted'], got['usage'], got['problem']), (False, None, 'org-mismatch'))
+
+    def test_reader_keeps_cli_precedence_when_organisations_match(self):
+        self.account(app_org=H_ORG, cli_org=H_ORG, usage=usage_answer(five=40))
+        self.capture(self.answer(fh=99, sd=99))
+        got = R.read(cfg_of(), NOW)
+        self.assertEqual((got['source'], got['usage']['five_hour']['utilization']), ('cli', 40))
+
+    def test_captured_weekly_reading_at_87_percent_enters_at_the_85_threshold(self):
+        self.capture(self.answer(fh=10, sd=87), at=NOW)
+        reading = R.read(cfg_of(), NOW)
+        self.assertEqual(reading['source'], 'app-get-usage')
+        out = D.decide(reading, reading.get('refusal'), None, cfg_of(), NOW)
+        self.assertEqual((out['mode'], out['event'], out['reason']['window'], out['reason']['utilization']),
+                         ('fallback', 'enter', 'seven_day', 87.0))
+        self.assertEqual(out['reason']['resets_at'], iso(NOW + 3 * 24 * H))
+
+
+class SessionUsageDoctorTests(SessionUsageBase):
+    def test_doctor_reports_fresh_and_absent_without_failing(self):
+        self.enable()
+        launcher = os.path.join(self.home, '.claude', 'scripts', 'claude-fallback')
+        os.makedirs(os.path.dirname(launcher))
+        open(launcher, 'w').close()
+        self.tick(NOW)
+        self.capture(self.answer(), at=NOW - 120)
+        out = self.run_cli('doctor', now=NOW)
+        self.assertEqual((out.returncode, out.stdout.count('FAIL')), (0, 0), out.stdout)
+        self.assertIn('ok    app get_usage source: readable and fresh (2 min old)', out.stdout)
+        os.unlink(paths.session_usage_path())
+        out = self.run_cli('doctor', now=NOW)
+        self.assertEqual((out.returncode, out.stdout.count('FAIL')), (0, 0), out.stdout)
+        self.assertIn('warn  app get_usage source: file not found', out.stdout)
 
 
 if __name__ == '__main__':

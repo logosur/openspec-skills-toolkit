@@ -10,6 +10,10 @@ def state_dir() -> str:
     return os.path.expanduser(os.environ.get('FALLBACK_MODE_HOME') or '~/.claude/state/fallback-mode')
 
 
+def session_usage_path() -> str:
+    return os.path.join(state_dir(), 'session-usage.json')
+
+
 def claude_dir() -> str:
     return os.path.expanduser('~/.claude')
 
