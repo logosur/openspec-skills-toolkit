@@ -1,7 +1,7 @@
 # Design — supervisor-subprojects
 
 Labels: **FACT** means the cited source was opened while writing this change; **INFERENCE** follows from those facts;
-**UNKNOWN** is not silently turned into behavior. The numbered decisions D1–D10 are fixed by the supervisor. The
+**UNKNOWN** is not silently turned into behavior. The numbered decisions D1–D11 are fixed by the supervisor. The
 implementation details below make them testable; they do not replace those decisions.
 
 ## Context and evidence
@@ -272,24 +272,15 @@ effect only in the machine override after the updated module is installed.
 Removing declarations later does not move or release their locks automatically: an operator first closes/releases those
 supervisors, then removes the override. This is an operational instruction, not an automatic session migration.
 
-## Open questions
+## D11. Decisions on the former open questions
 
-1. **D1's selector precedent is not literally present in supervision.** FACT (E14): supervision's
-   `excluded_projects` has no matcher today; fallback has the exact basename/path matcher. **Closest interpretation used
-   above:** exact names known by `project_names` or paths known by `project_dir_matcher`, with no globs. If several
-   selectors match one repository, the documents do not define precedence. Closest safe alternative: ignore all matching
-   entries for that repository with one warning rather than merge them. This does not block the normal one-selector case,
-   but implementation must not silently choose a different merge rule.
-2. **D7 cannot prove the targets of an arbitrary shell command.** `integrate -- <command>` can verify the calling lock
-   and invoking worktree, but no current code supplies a structured target branch and parsing every possible command would
-   be unsound. The requirements therefore guarantee caller/worktree ownership and serialization, not semantic inspection
-   of arbitrary command text. Closest alternative if stronger enforcement is required: add a required structured
-   `--branch` and validate it against D3 before running a constrained integration operation. That interface is not part
-   of D7 and needs an explicit decision before being added.
-3. **Work-mode scope is unspecified.** `workmode.cmd_mode` stores modes by `project.key`; using a scoped key would make
-   `publish-first` independent per subproject, while using `base_key` would keep it repository-wide. D1–D10 do not choose.
-   Closest alternative: keep it repository-wide because integration/deploy are shared by D7. Do not change work-mode
-   behavior until that choice is confirmed; it is not needed for three concurrent locks.
-4. **Cloud ownership without branch or assignment is main.** D3's directory rule has no local directory for a cloud
-   session. The specified fallback is main, but if cloud sessions need path-derived ownership, the provider must expose a
-   real worktree/directory; inventing one from a title is not acceptable.
+**Decision.** When several selectors match one repository, ignore every matching declaration for that repository, emit
+one warning line, and grant only main; never merge declarations or choose one by configuration order. `integrate`
+guarantees serialization by repository, caller ownership of its lock, and invocation from that subproject's worktree.
+It does not parse the command and has no `--branch`. Work mode, including `publish-first`, stays repository-wide under
+`base_key`, because D7 makes integration and deployment shared resources. A cloud session with neither an explicit
+assignment nor a matching advertised branch belongs to main; ownership is never inferred from its title.
+
+**Why.** These choices make ambiguous configuration fail safely, keep integration's guarantee limited to facts the
+command can verify, avoid splitting repository-wide integration policy, and leave unclassified cloud work with the
+legacy supervisor.
