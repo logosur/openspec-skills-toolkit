@@ -156,23 +156,23 @@ integrate or fallback hand-off outside the isolated tests until section 8.
 
 ## 7. Skills, contracts, README, example override, shipped config
 
-- [ ] 7.1 Add `global/skills/supervisa-sesiones/reference/subproyectos.md` with D1–D10 operating detail, one pointer row
+- [x] 7.1 Add `global/skills/supervisa-sesiones/reference/subproyectos.md` with D1–D10 operating detail, one pointer row
       in core `SKILL.md`, and one newest-first reload entry in `reference/cambios.md` (read the reference, resolve scope,
       assign deliberately, rearm the scoped watcher). Keep core within lint limits.
-      Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectSkillLintTest` runs the real
+      Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_subprojects_s7.SubprojectSkillLintTest` runs the real
       `skill_lint` against a temporary installed copy and passes with the new reference present and core within limits.
-- [ ] 7.2 Update the main-agent workflow identically in `.claude/skills/multiagente/SKILL.md` and
+- [x] 7.2 Update the main-agent workflow identically in `.claude/skills/multiagente/SKILL.md` and
       `.cursor/skills/multiagente/SKILL.md`; add the new supervision reference to `global/modules/supervision.yaml` and
       update its one-supervisor wording without adding catalog-only globals.
-      Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectDocumentationTest && python3
+      Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_subprojects_s7.SubprojectDocumentationTest && python3
       scripts/validate-toolkit.py` verifies identical multiagente copies, manifest membership and catalog invariants.
-- [ ] 7.3 Extend `global/contracts/supervisor-lock.yaml` with fast temporary-HOME probes for default help/output, unknown
+- [x] 7.3 Extend `global/contracts/supervisor-lock.yaml` with fast temporary-HOME probes for default help/output, unknown
       scope exit 2 and scoped acquire/list behavior; keep all existing probes.
       Check: `python3 -m unittest scripts.toolkit.tests.test_installer.SupervisorSubprojectContractTest` executes those
       probes against an isolated installed copy and checks that no machine state is read or written.
-- [ ] 7.4 Update README supervision text, `examples/override-full/config/supervision.json` with only the synthetic
+- [x] 7.4 Update README supervision text, `examples/override-full/config/supervision.json` with only the synthetic
       `demo-repo` example, and the already shipped empty default; document private-override ownership, N+1 and D10 limits.
-      Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectExampleTest` loads the
+      Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_subprojects_s7.SubprojectExampleTest` loads the
       example, sees exactly app-web/marketing for demo-repo, and verifies shipped defaults remain empty.
 - [ ] 7.5 Run the bounded repository gates after implementation, with no unverified checkbox marked complete.
       Check: `openspec validate supervisor-subprojects --strict`, `python3 -m unittest
