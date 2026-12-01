@@ -162,6 +162,21 @@ def lock_label(owner):
     return lock_labels(owner).get(subproject) or subproject
 
 
+def lock_project_name(owner, fallback=None):
+    """What a lock's project is called in a message: the project, or `<project> \u00b7 <label>` for a subproject lock.
+
+    Main (and any record with no scope) keeps the bare project name, so its messages stay exactly as they were."""
+    name = owner.get('project') or fallback
+    return settings.scoped_project(name, lock_label(owner)) if name else name
+
+
+def watcher_flag(owner):
+    """` --subproject <id>` for the lock of a declared subproject, else '': what a rearmed watcher must carry so it
+    resolves its own lock and not the main one."""
+    subproject = owner.get('subproject') if isinstance(owner, dict) else None
+    return f' --subproject {subproject}' if subproject else ''
+
+
 def assignments_path(project):
     """Assignments are shared by all scopes of one repository, never by its scoped lock key."""
     return os.path.join(util.home(), 'assignments', (project.get('base_key') or project['key']) + '.json')
@@ -304,6 +319,40 @@ def cwd_scope_fn(project):
             return own is None
         return resolve_membership(declared, relative, branch, None) == own
     return inside
+
+
+def worktree_scope_fn(project):
+    """A function (worktree directory, branch) -> True when a run's worktree belongs to the project's own scope.
+
+    Without a scoped project every worktree does. A worktree that no longer exists is judged by its recorded branch
+    alone (directory unknown), like a branch-only membership: it never counts for another scope by accident."""
+    if 'subproject' not in project:
+        return lambda cwd, branch=None: True
+    declared = declarations(project)
+    own = project['subproject']
+
+    def inside(cwd, branch=None):
+        try:
+            relative, found = _locate(project, cwd)
+        except ValueError:
+            relative, found = None, branch
+        return resolve_membership(declared, relative, found or branch, None) == own
+    return inside
+
+
+def held_scope_fn(project):
+    """A function session id -> True when a held fallback session belongs to the project's own scope.
+
+    Without a scoped project every session does. A scoped project keeps only the sessions its own census lists (by local
+    or CLI id), so a session of another scope, or one that left the census, never appears in this lock's report."""
+    if 'subproject' not in project:
+        return lambda session: True
+    from . import census  # local: census imports this module
+
+    own = set()
+    for row in census.collect_sessions(project, True, {}):
+        own.update(i for i in (row.get('id'), row.get('cli')) if i)
+    return lambda session: session in own
 
 
 def cloud_scope_fn(project, sid_key):

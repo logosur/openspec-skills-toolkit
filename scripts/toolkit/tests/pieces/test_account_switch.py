@@ -1209,6 +1209,123 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertIn('questions  local_box', out)
 
 
+class SubprojectAccountSwitchTest(unittest.TestCase):
+    """Where a repository declares subprojects, every lock is one supervisor: its owner, closer and questions session are
+    kept apart, and each one gets the text of its own scope (supervisor-subprojects, task 6.2). The fixtures are borrowed
+    from AccountSwitchTest, so the legacy cases above stay the only ones that run twice."""
+
+    for _name in ('setUp', 'transcript', 'event', 'saved_event', 'env', 'hook', 'app_folder', 'lock', 'record',
+                  'stamped', 'idle', 'rows', 'dialog_open', 'box', 'project', 'ask', 'item', 'queue_file', 'module', 'sent_text'):
+        locals()[_name] = AccountSwitchTest.__dict__[_name]
+    del _name
+
+    queue_bin = ASK_QUEUE
+
+    def three_locks(self):
+        """demo (main), demo--app-web and demo--marketing: each with its owner, closer and questions session."""
+        folder = None
+        for cli in ('boss', 'closer', 'web', 'web_closer', 'web_box', 'mkt', 'mkt_closer', 'mkt_box', 'worker'):
+            folder = self.box(cli)
+        self.lock(key='demo', session_id='local_boss', closer='local_closer', subproject=None)
+        self.lock(key='demo--app-web', session_id='local_web', closer='local_web_closer', mailbox='local_web_box',
+                  subproject='app-web')
+        self.lock(key='demo--marketing', session_id='local_mkt', closer='local_mkt_closer', mailbox='local_mkt_box',
+                  subproject='marketing')
+        return folder
+
+    def scope_item(self, item, scope):
+        """Record `scope` (a subproject id, None for main) on the queue item `item`, as ask-queue add does."""
+        path = self.queue_file('demo')
+        with open(path) as fh:
+            rows = [json.loads(line) for line in fh if line.strip()]
+        for row in rows:
+            if row['id'] == item:
+                row['subproject'] = scope
+        with open(path, 'w') as fh:
+            fh.write(''.join(json.dumps(row) + '\n' for row in rows))
+
+    def test_three_owners_and_two_closers_are_all_watchers_of_their_own_scope(self):
+        found = self.rows(self.three_locks())
+        self.assertEqual({k: (v['kind'], v.get('subproject', 'none')) for k, v in found.items()},
+                         {'local_boss': ('watcher', None), 'local_closer': ('watcher', None),
+                          'local_web': ('watcher', 'app-web'), 'local_web_closer': ('watcher', 'app-web'),
+                          'local_mkt': ('watcher', 'marketing'), 'local_mkt_closer': ('watcher', 'marketing')})
+        self.assertNotIn('local_worker', found)
+
+    def test_each_scope_gets_its_own_watcher_text_in_its_own_block(self):
+        found = list(self.rows(self.three_locks()).values())
+        self.event([], at=time.time() - 300)
+        data = self.saved_event()
+        data['sessions'] = found
+        with open(os.path.join(self.state, 'event.json'), 'w') as fh:
+            json.dump(data, fh)
+        lines = self.hook(mode='bypassPermissions').splitlines()
+        mod = self.module()
+        self.assertEqual(self.sent_text(lines, 'local_boss'), mod.watcher_text())
+        self.assertEqual(self.sent_text(lines, 'local_closer'), mod.watcher_text())
+        self.assertEqual(self.sent_text(lines, 'local_web'), mod.watcher_text('app-web'))
+        self.assertEqual(self.sent_text(lines, 'local_web_closer'), mod.watcher_text('app-web'))
+        self.assertEqual(self.sent_text(lines, 'local_mkt'), mod.watcher_text('marketing'))
+        self.assertEqual(self.sent_text(lines, 'local_mkt_closer'), mod.watcher_text('marketing'))
+        self.assertEqual(sum(line.startswith('   - local_web ') for line in lines), 1)
+
+    def test_a_scoped_watcher_text_rearms_its_own_wait_and_main_keeps_the_legacy_text(self):
+        mod = self.module()
+        self.assertIn('`supervisor-lock wait --subproject app-web …`', mod.watcher_text('app-web'))
+        self.assertIn('`wait-closer --subproject app-web`', mod.watcher_text('app-web'))
+        self.assertNotIn('--subproject', mod.watcher_text())
+        self.assertIn('`supervisor-lock wait …`', mod.watcher_text())
+
+    def test_two_questions_sessions_keep_their_own_pending_ids(self):
+        folder = self.three_locks()
+        for cli in ('web_box', 'mkt_box'):
+            self.dialog_open(cli)
+        web, mkt = self.item(to='local_web_box'), self.item(to='local_mkt_box')
+        self.scope_item(web, 'app-web')
+        self.scope_item(mkt, 'marketing')
+        found = self.rows(folder)
+        self.assertEqual((found['local_web_box']['kind'], found['local_web_box']['asked']), ('questions', [web]))
+        self.assertEqual((found['local_mkt_box']['kind'], found['local_mkt_box']['asked']), ('questions', [mkt]))
+        mod = self.module()
+        self.assertIn(f'ask-queue pending {web} --subproject app-web`', mod.questions_text([web], 'app-web'))
+        self.assertIn(f'ask-queue pending {mkt} --subproject marketing`', mod.questions_text([mkt], 'marketing'))
+        self.assertIn('--subproject main`', mod.questions_text([web], None))
+        self.assertNotIn('--subproject', mod.questions_text([web]))
+
+    def test_an_item_of_another_scope_does_not_make_a_questions_session_pending(self):
+        folder = self.three_locks()
+        self.dialog_open('web_box')
+        mine, theirs = self.item(to='local_web_box'), self.item(to='local_web_box')
+        self.scope_item(mine, 'app-web')
+        self.scope_item(theirs, 'marketing')
+        self.assertEqual(self.rows(folder)['local_web_box']['asked'], [mine])
+        self.scope_item(mine, 'marketing')
+        self.assertNotIn('local_web_box', self.rows(folder))
+
+    def test_the_questions_row_of_a_scoped_lock_sends_its_scoped_text(self):
+        folder = self.three_locks()
+        self.dialog_open('web_box')
+        web = self.item(to='local_web_box')
+        self.scope_item(web, 'app-web')
+        found = list(self.rows(folder).values())
+        self.event([], at=time.time() - 300)
+        data = self.saved_event()
+        data['sessions'] = found
+        with open(os.path.join(self.state, 'event.json'), 'w') as fh:
+            json.dump(data, fh)
+        lines = self.hook(mode='bypassPermissions').splitlines()
+        self.assertEqual(self.sent_text(lines, 'local_web_box'), self.module().questions_text([web], 'app-web'))
+
+    def test_a_repository_without_scoped_locks_keeps_the_legacy_rows_and_texts(self):
+        folder = self.box('boss')
+        self.lock(session_id='local_boss')
+        found = self.rows(folder)
+        self.assertEqual(found['local_boss']['kind'], 'watcher')
+        self.assertNotIn('subproject', found['local_boss'])
+        mod = self.module()
+        self.assertNotIn('--subproject', mod.questions_text(['x']))
+
+
 class ModuleTest(unittest.TestCase):
     """The script loaded as a module, with the network, notifications, systemd and sleeps replaced."""
 
