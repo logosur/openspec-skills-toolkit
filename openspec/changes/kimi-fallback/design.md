@@ -156,8 +156,8 @@ A stale flag costs one Python start and then fails open (D4).
 A desktop `Bash` call is capped near 10 minutes, so a run is detached (transient user unit `fallback-run-<id>`), with
 a result file and `wait`, like `heavy-job --detach`. Sequential per project (later briefs build on earlier ones), at
 most `max_parallel` (default 2) machine-wide, one active run per worktree. Runs start only in fallback mode, or with
-`--now`. When the mode ends, running runs finish (prepaid), pending ones stay listed for the supervisor in
-`FALLBACK_END`. A run's check command is run by the runner after the model exits, through `heavy-job run` when
+`--now`. When the mode ends, running runs finish (prepaid) and pending ordinary ones are cancelled (D35); `FALLBACK_END` lists
+the outcomes. A run's check command is run by the runner after the model exits, through `heavy-job run` when
 `heavy-job classify` says it is heavy.
 
 ## D10. Safety and privacy
@@ -232,6 +232,28 @@ probe observed outside writes denied and working/temporary writes allowed, also 
 inherited directories, which remain additional directories because settings merge. Caller settings are still stripped,
 so they cannot weaken these keys. The installed CLI can enforce the boundary; no inherited-directory launch refusal is
 needed. Evidence: probe 0.7.
+
+## D35. A refusal counts only with evidence that it still holds
+
+Context: on a machine whose CLI is logged into another organisation than the app, there is never a trusted reading, so
+the refusal path was the only way in, and `decide()` left a fallback episode only on a trusted reading. A scheduled task
+of the app that starts on the previous, exhausted account has its first turn refused (`usage_limit_reached`, synthetic
+assistant entry); a minute later account-switch resumes it and its turns answer on the current account. The first tick
+entered an episode for a refusal that was already over, and no refusal-entered episode could ever leave. Runs queued
+during that episode would have started, with stale briefs, in the next real one.
+
+The rule: `refusal.py` keeps the newest refused desktop-app turn only while its reset is ahead, no later desktop-app
+turn answered (real model, no `apiError`), it is not older than account-switch's recorded last switch (`since` in its
+state file), and it has stayed unanswered for `refusal_grace_s` (300, more than two ticks). `transcript_limit` stays as
+the cheap gate and is not changed (`account_limit` shares it); the check reads only transcripts modified since the
+refusal and their last 256 KB. `decide()` leaves an episode a refusal started when no refusal counts and no trusted
+reading is over the threshold (`refusal_cleared`), after `min_dwell_s`, or at once when an answered turn followed the
+refusal. Every tick that ends in `anthropic` (no forced fallback in force) cancels pending non-immediate runs with
+reason `mode_not_fallback`.
+
+Why: the evidence is what the transcripts already say, so no new source is needed, and an answered turn is direct proof
+the app works, which a missing reading cannot be. Cancelling pending runs when the mode ends keeps stale briefs out of
+the next episode; their work goes back to the plan's sessions.
 
 ## Alternatives rejected
 
