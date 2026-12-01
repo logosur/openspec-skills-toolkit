@@ -16,10 +16,11 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from scripts.toolkit import apply as apply_mod, cli, modules, plan as plan_mod, settings_merge
+from scripts.toolkit import apply as apply_mod, cli, contracts, modules, plan as plan_mod, settings_merge
 from scripts.toolkit.paths import REPO_ROOT, is_sandbox
 
 
@@ -431,6 +432,93 @@ class PiecesInSandbox(Sandbox):
                 os.kill(int(pid), 15)
         self.assertTrue(found, 'the fake foreign process did not start')
         self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+
+
+class SupervisorSubprojectContractTest(Sandbox):
+    """The supervisor-lock contract probes for subprojects, run on an isolated installed copy (sandbox HOME only)."""
+    PIECE = 'scripts/supervisor-lock'
+    modules = 'core,supervision'        # the piece and what it needs; the other modules add nothing to these probes
+
+    def contract(self) -> dict:
+        return next(c for c in contracts.load_all() if c['dest'] == self.PIECE)
+
+    def run_supervisor_probes(self, recorder=None, stray=None):
+        self.assertEqual(self.run_cli('install')[0], 0)
+        manifest = plan_mod.read_manifest(self.target)
+        only = unittest.mock.patch.object(contracts, 'load_all', return_value=[self.contract()])
+        with only, unittest.mock.patch.dict(os.environ, stray or {}):
+            if recorder is None:
+                return contracts.run_probes(self.target, None, manifest)
+            with unittest.mock.patch.object(contracts.subprocess, 'run', recorder):
+                return contracts.run_probes(self.target, None, manifest)
+
+    def test_the_contract_keeps_its_probes_and_adds_the_subproject_ones(self):
+        names = [p['name'] for p in self.contract()['probes']]
+        for kept in ('help lists the subcommands', 'with no state, list prints an empty census',
+                     'outside a git repository a project command fails cleanly', 'a corrupt config gives the defaults'):
+            self.assertIn(kept, names)
+        scoped = [p for p in self.contract()['probes'] if p.get('repo')]
+        self.assertGreaterEqual(len(scoped), 6)
+        text = json.dumps(self.contract()['probes'])
+        for needle in ('assign', 'valid scopes: main', 'valid scopes: main, app-web, marketing', 'HELD', '--subproject'):
+            self.assertIn(needle, text)
+        self.assertTrue(all(p['repo'] == 'demo-repo' for p in scoped))
+
+    def test_every_probe_passes_against_an_isolated_install(self):
+        ran, failures = self.run_supervisor_probes()
+        self.assertEqual([f.render() for f in failures], [])
+        self.assertEqual(ran, len(self.contract()['probes']))
+        locks = sorted(p.name for p in (self.home / '.claude/supervisor/locks').glob('*.json'))
+        self.assertEqual(len([n for n in locks if n.endswith('--app-web.json')]), 1, locks)
+        self.assertEqual(len([n for n in locks if n.endswith('--marketing.json')]), 1, locks)
+
+    def test_no_machine_state_is_read_or_written(self):
+        real = subprocess.run
+        calls = []
+        decoys = {}
+        for name in ('SUPERVISOR_LOCK_HOME', 'ASK_QUEUE_DIR', 'XDG_STATE_HOME', 'CLAUDE_CONFIG_DIR'):
+            decoys[name] = str(self.tmp / 'decoy' / name)       # stands for the machine's own state
+            os.makedirs(decoys[name])
+        stray = decoys
+
+        def recorder(argv, **kwargs):
+            if str(self.target) in ' '.join(map(str, argv)):
+                calls.append((kwargs.get('env') or {}, kwargs.get('cwd')))
+            return real(argv, **kwargs)
+
+        before = set(os.listdir(tempfile.gettempdir()))
+        ran, failures = self.run_supervisor_probes(recorder, stray)
+        self.assertEqual([f.render() for f in failures], [])
+        self.assertEqual(len(calls), ran)
+        for env, cwd in calls:
+            self.assertEqual(env['HOME'], str(self.home))
+            if str(cwd) != str(self.home):
+                self.assertTrue(str(cwd).startswith(tempfile.gettempdir()), cwd)
+                self.assertFalse(str(cwd).startswith(str(self.tmp)), cwd)
+                for key in stray:
+                    self.assertNotIn(key, env)
+                self.assertTrue(env['CLAUDE_TOOLKIT_CONFIG_DIR'].startswith(tempfile.gettempdir()))
+        for path in decoys.values():
+            self.assertEqual(os.listdir(path), [], path)        # nothing was read from or written to it
+        leftovers = set(os.listdir(tempfile.gettempdir())) - before
+        self.assertEqual([n for n in leftovers if n.startswith('toolkit-contract')], [])
+
+    def test_the_runner_keys_repo_config_json_and_stderr_contains(self):
+        self.assertEqual(self.run_cli('install')[0], 0)
+        piece = self.write('hooks/echo-env', '#!/usr/bin/env python3\nimport os, sys, json\n'
+                           'print(os.getcwd()); print(open(os.path.join(os.environ["CLAUDE_TOOLKIT_CONFIG_DIR"], "echo.json")).read())\n'
+                           'print(os.path.isdir(".git")); print("SUPERVISOR_LOCK_HOME" in os.environ)\n'
+                           'sys.stderr.write("note: scoped\\n"); sys.exit(2)\n')
+        piece.chmod(0o755)
+        probe = {'name': 'sees it', 'repo': 'demo-repo', 'config_json': {'subprojects': {'demo-repo': {}}}, 'exit': [2],
+                 'stderr_contains': 'note: scoped', 'contains': ['/demo-repo\n', '"subprojects"', 'True\nFalse']}
+        contract = {'piece': 'echo-env', 'dest': 'hooks/echo-env', 'config': 'echo', 'probes': [probe]}
+        with unittest.mock.patch.object(contracts, 'load_all', return_value=[contract]):
+            self.assertEqual(contracts.run_probes(self.target), (1, []))
+            probe['stderr_contains'] = 'not there'
+            ran, failures = contracts.run_probes(self.target)
+        self.assertEqual((ran, len(failures)), (1, 1))
+        self.assertIn('stderr lacks', failures[0].detail)
 
 
 if __name__ == '__main__':
