@@ -3,6 +3,7 @@
 > **Created by:** `/prepara-tarea omniroute-llm-pool` — 2026-11-27; gap review (`GAPS.md`) and hydration the same day.
 > **Origin:** a request to have OmniRoute, with a pool of LLMs that can be switched on and off by prompt or from a desktop app, used for now only by the supervisor session and its child sessions, with tight control of which model does what and when. **The goal is to spend fewer tokens.**
 > **Status:** EXPLORE → PROPOSE → HYDRATE → VERIFY (`VERIFY.md`); **nothing is implemented**.
+> **Stage 0 outcome (2026-12-01):** the pool was not built because the fixed rule's saving was 3.91 % of the weighted flow with no-turn wakes excluded as the developer directed, below the 5 % minimum of D15 (row 2, no-go, too small).
 > **Related:** `watcher-wake-backoff` (the first step of the same goal, already installed).
 
 ## Why
