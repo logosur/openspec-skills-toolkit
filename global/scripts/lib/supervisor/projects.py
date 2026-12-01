@@ -69,12 +69,13 @@ def _registered_subproject(project, session):
     """The scope whose live record names this owner/helper, else None; consulted only with valid declarations."""
     if not session:
         return None
-    from . import lock as lock_mod  # local: lock imports this module
+    from . import census, lock as lock_mod  # local: lock imports this module
 
+    aliases = census.session_aliases(session)
     for owner in lock_mod.all_lock_files():
         if owner.get('common_dir') != project.get('common_dir') or owner.get('checkout') != project.get('checkout'):
             continue
-        if session in (owner.get('session_id'), owner.get('mailbox'), owner.get('closer')):
+        if any(alias in (owner.get('session_id'), owner.get('mailbox'), owner.get('closer')) for alias in aliases):
             return owner.get('subproject') or 'main'
     return None
 
@@ -125,7 +126,7 @@ def project_of_lock(owner):
 # ---------------------------------------------------------------- subcommands
 
 def cmd_project(args):
-    project = resolve_supervision(args.dir, getattr(args, 'subproject', None))
+    project = resolve_supervision(args.dir, getattr(args, 'subproject', None), getattr(args, 'session', None))
     if args.json:
         print(json.dumps(project, indent=2, sort_keys=True))
     else:

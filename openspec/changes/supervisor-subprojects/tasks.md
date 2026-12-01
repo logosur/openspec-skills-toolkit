@@ -81,25 +81,25 @@ integrate or fallback hand-off outside the isolated tests until section 8.
 
 ## 4. Gates, titles and questions (`ask_gate`, hooks, `titles`, `session_roles`, `ask-queue`)
 
-- [ ] 4.1 Add optional labels to the four settings title functions and use lock scope in `new_owner`,
+- [x] 4.1 Add optional labels to the four settings title functions and use lock scope in `new_owner`,
       `expected_titles`, `fix_lock_title`, hints and remote-title scoping. Main and empty-config titles stay exact.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectTitleTest` covers main,
       `App and web`, id-as-label, worker tasks and lock title repair.
-- [ ] 4.2 Replace prefix/substring scope leakage with normalized complete scoped-title recognition in
+- [x] 4.2 Replace prefix/substring scope leakage with normalized complete scoped-title recognition in
       `title_names_project`, `mailbox_title_in_scope`, `is_mailbox_session` and closing role recognizers; registered ids
       remain authoritative during title repair.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectRoleTest` proves
       `demo-repo` differs from `demo-repo · App and web` and from the marketing label in both mailbox and closer paths.
-- [ ] 4.3 Thread session identity and D3 membership through `lock_containing`, `session_role`, `ask_gate_decide` and
+- [x] 4.3 Thread session identity and D3 membership through `lock_containing`, `session_role`, `ask_gate_decide` and
       `hook_decide`; scope owner Stop reasons, supervised/free decisions and helper handling to the selected lock.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectGateTest` proves B's gates
       do not claim A, an app-web-only lock does not supervise main, and B's owner Stop ignores A's work.
-- [ ] 4.4 Add `entry_subproject` and `item_subproject` to `global/scripts/ask-queue`; store null/id at registration and
+- [x] 4.4 Add `entry_subproject` and `item_subproject` to `global/scripts/ask-queue`; store null/id at registration and
       filter list/due/asked/presentation paths. Missing/null fields remain main, and an unreadable scoped queue never
       falls back to an all-scope listing.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_ask_queue.SubprojectQueueTest` covers registration,
       exact listing, legacy entries, cross-scope asked refusal and queue-read failure.
-- [ ] 4.5 Propagate scope through `ask-queue-prompt.session_scope`, `askdue.askdue_state/askdue_events` and
+- [x] 4.5 Propagate scope through `ask-queue-prompt.session_scope`, `askdue.askdue_state/askdue_events` and
       `questions_wake.queue_source/recent_answers/answered_line`; keep ASKDUE/ANSWERED announcements per scoped key.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_ask_queue.SubprojectPromptTest && python3 -m unittest
       scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectQuestionsWakeTest` proves prompt, due and answered

@@ -7,7 +7,7 @@ Reading the queue is advisory: any failure gives no line and never changes what 
 """
 import traceback
 
-from . import cloud, providers, util
+from . import cloud, providers, subprojects, util
 
 ASKDUE_POLL_S = 300                 # the watcher reads the queue at most this often
 ASKDUE_REANNOUNCE_S = 6 * 3600      # an unchanged set of due ids is announced again after this long
@@ -20,7 +20,10 @@ def askdue_state(project):
     except (OSError, ImportError):
         return None  # no queue installed (a bare HOME, a partial install): nothing to say
     try:
-        return queue.partial_batch_state(queue.project_root(project['checkout']))
+        scope = subprojects.queue_scope(project)
+        root = queue.project_root(project['checkout'])
+        # a scoped supervisor reads only its own scope's items: another scope's due entry is never its ASKDUE
+        return queue.partial_batch_state(root) if scope is None else queue.partial_batch_state(root, subproject=scope)
     except Exception:
         try:
             util.hook_log('askdue-errors.log', traceback.format_exc().rstrip())
@@ -38,9 +41,11 @@ def askdue_line(project, state=None):
     orders = sum(1 for i in state['due'] if i.get('due_reason') == 'order')
     why = (f'{orders} por bloquear una orden del desarrollador' if orders
            else 'todas por llevar tiempo bloqueando trabajo')
+    scope = subprojects.queue_scope(project)
+    flag = '' if scope is None else f' --subproject {scope}'
     return (f'ASKDUE {len(ids)} {",".join(ids)} (tanda parcial: {len(ids)} pregunta(s) de la cola sin presentar, {why}. '
-            f'Míralas con `~/.claude/scripts/ask-queue list --due --project "{project["checkout"]}"`, márcalas con '
-            f'`ask-queue asked <ids> --to <sesión de preguntas>` y mándalas juntas a tu sesión de preguntas, como un '
+            f'Míralas con `~/.claude/scripts/ask-queue list --due --project "{project["checkout"]}"{flag}`, márcalas con '
+            f'`ask-queue asked <ids> --to <sesión de preguntas>{flag}` y mándalas juntas a tu sesión de preguntas, como un '
             f'radical; lo afectado se aparca y lo demás sigue. Mientras no se le presenten, nada dice que espera su '
             f'respuesta (f5-decisiones.md, «Antes del final»))')
 
