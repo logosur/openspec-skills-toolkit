@@ -115,14 +115,21 @@ def hook_decide(raw):
             guard_report.record_report(owner, payload, session)
         except Exception:
             util.hook_log('hook-errors.log', traceback.format_exc().rstrip())
-    paused = providers.pause_of(owner.get('checkout')) if event in ('Stop', 'SessionStart') else None
-    if paused:
-        # The developer paused the project (optional project-pause provider): its supervisor may end any turn, and on
-        # start it does nothing
+    paused = (providers.pause_of(owner.get('checkout')) or providers.fallback_of()) \
+        if event in ('Stop', 'SessionStart') else None
+    fallback = paused if paused and 'mode' in paused and 'episode' in paused else None
+    if paused or fallback:
+        # A pause and machine-wide fallback both let the supervisor end its turn. Fallback still needs its watcher.
         if event == 'SessionStart':
-            context = (f'El proyecto {owner.get("project")} está en pausa por orden del desarrollador desde '
-                       f'{paused.get("paused_at")}. No retomes la supervisión, no armes vigilantes ni lances '
-                       f'sesiones: espera a que el desarrollador ordene reanudarlo.')
+            if fallback:
+                context = (f'El proyecto {owner.get("project")} está en modo fallback (episodio '
+                           f'{fallback.get("episode", 0)}). No retomes trabajo ni armes otras tareas o sesiones: deja el '
+                           f'trabajo en runs y termina el turno. Arma solo supervisor-lock wait --owner {local} en '
+                           f'segundo plano; FALLBACK_END te devolverá la revisión cuando acabe el episodio.')
+            else:
+                context = (f'El proyecto {owner.get("project")} está en pausa por orden del desarrollador desde '
+                           f'{paused.get("paused_at")}. No retomes la supervisión, no armes vigilantes ni lances '
+                           f'sesiones: espera a que el desarrollador ordene reanudarlo.')
             return json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': context}})
         return ''
     where = (f'{owner.get("project")} (cerrojo {owner.get("key")}, fase {owner.get("phase") or "-"}, '

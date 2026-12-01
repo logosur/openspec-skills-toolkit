@@ -1,0 +1,112 @@
+## ADDED Requirements
+
+### Requirement: A run is queued with a worktree, a brief and a check
+
+`fallback-mode run add --cwd DIR --brief-file FILE --check CMD [--label TEXT] [--now]` SHALL queue a run and print its
+id. It SHALL refuse with exit 2: a `DIR` that is not a git worktree other than the main checkout; a branch named in
+`protected_branches`; an empty brief; a project in `excluded_projects`; a second pending or running run on the same
+worktree. The brief SHALL be copied into the run's folder under the state directory, never into the repository.
+
+#### Scenario: Main checkout refused
+
+- **GIVEN** `DIR` is a repository's main checkout
+- **WHEN** `run add` runs
+- **THEN** it exits 2 and nothing is queued
+
+#### Scenario: Excluded project
+
+- **GIVEN** `DIR` is a worktree of a project listed in `excluded_projects`
+- **WHEN** `run add` runs
+- **THEN** it exits 2 naming the exclusion
+
+#### Scenario: Valid run
+
+- **GIVEN** a worktree on a feature branch and a non-empty brief
+- **WHEN** `run add` runs
+- **THEN** it prints an id and `run list` shows it `pending`
+
+### Requirement: Runs start detached, in order, within limits
+
+Tick SHALL start pending runs only in `fallback` mode with `provider_ok` true, or at once for runs added with `--now`:
+in queue order per project, one at a time per project, at most `runs.max_parallel` (default 2) machine-wide, each as a
+transient user unit named `fallback-run-<id>`.
+
+#### Scenario: Two projects, three runs
+
+- **GIVEN** mode `fallback`, runs a1 and a2 of project A and b1 of project B, `max_parallel` 2
+- **WHEN** tick runs
+- **THEN** a1 and b1 start, and a2 starts only after a1 ends
+
+#### Scenario: Anthropic mode
+
+- **GIVEN** mode `anthropic` and a pending run without `--now`
+- **WHEN** tick runs
+- **THEN** it stays `pending`
+
+### Requirement: A run gets a preamble and a time limit
+
+The unit SHALL run the launcher with `-p`, `--permission-mode bypassPermissions`, a timeout of `runs.timeout_min`
+(default 240), and the brief prefixed by the run preamble: what a run may not do, commit and push only its own branch,
+stop and report a decision that documents do not settle, end with `RESULT: done` or `RESULT: blocked <why>`.
+
+#### Scenario: Prompt sent to the model
+
+- **GIVEN** a fake launcher that records its standard input and a brief `do X`
+- **WHEN** the run starts
+- **THEN** the recorded input starts with the preamble and ends with `do X`
+
+#### Scenario: Timeout
+
+- **GIVEN** a timeout of 2 seconds (test override `FALLBACK_MODE_RUN_TIMEOUT_S`) and a fake launcher that sleeps 10
+- **WHEN** the run starts
+- **THEN** it ends `failed` with reason `timeout`
+
+### Requirement: The check is run by the runner and the result is recorded
+
+After the model exits, the runner SHALL run the check command in the worktree (through `heavy-job run` when `heavy-job
+classify` says it is heavy and heavy-job exists) and write `result.json` with the model's exit code, the `RESULT` line,
+the branch, the head before and after, the new commits, the check's exit code and the last 2,000 characters of output.
+A run is `done` only when the model exited 0, the `RESULT` line says done and the check exited 0; otherwise `failed` or
+`blocked`.
+
+#### Scenario: Model says done, check fails
+
+- **GIVEN** a fake launcher that prints `RESULT: done` and exits 0, and a check that exits 1
+- **WHEN** the run ends
+- **THEN** its outcome is `failed` with the check's exit code
+
+#### Scenario: Provider refuses for credit
+
+- **GIVEN** a fake launcher whose output matches the configured credit refusal pattern
+- **WHEN** the run ends
+- **THEN** its outcome is `failed`, `provider_ok` becomes false and the next pending run stays queued
+
+#### Scenario: Credit refusal after state went stale
+
+- **GIVEN** a run that outlived its timer and stale fallback episode 9 with an active flag
+- **WHEN** the runner records a provider credit refusal
+- **THEN** it writes anthropic episode 0 with the refusal latched and removes the active flag instead of reviving episode 9
+
+### Requirement: Runs can be waited on, read and stopped
+
+`run wait ID [--timeout S]` SHALL return when the run ends (exit 0 done, 1 failed or blocked, 124 timeout) printing the
+outcome; `run logs ID`, `run result ID [--json]`, `run list [--project DIR] [--json]` SHALL read only the state
+directory; `run stop ID` SHALL stop the run's own unit by its unique name and mark it `stopped`; `run cancel ID` SHALL
+drop a pending run.
+
+#### Scenario: Wait with timeout
+
+- **GIVEN** a running run
+- **WHEN** `run wait ID --timeout 1` runs
+- **THEN** it exits 124 and the run keeps running
+
+### Requirement: The end of an episode leaves runs to the supervisor
+
+When the mode returns to `anthropic`, running runs SHALL finish; pending runs SHALL stay `pending`, listed by
+`FALLBACK_END` and `run list`; nothing SHALL be merged or deployed by the runner.
+
+#### Scenario: Mode ends with a pending run
+
+- **GIVEN** one running and one pending run of a project, and the mode flips to `anthropic`
+- **WHEN** tick runs
+- **THEN** the running one continues, the pending one stays `pending`

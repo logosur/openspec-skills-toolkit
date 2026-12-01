@@ -101,6 +101,8 @@ empiezo la escalera.
 | `CRASH` | Error de la API o caída del turno | Mensaje de reanudación desde la última micro-tarea verificada |
 | `CUT <id> limit\|api` | Cortada por el límite de uso o por la API, y ya puede seguir | Un mensaje a cada sesión cortada para que retome su encargo. Nunca se cierra por eso |
 | `USAGE <clave>` | Tu cerrojo sigue en pausa por el límite de uso y la cuenta ya tiene uso | `get_usage`, `$L beat --session <id> --state running` y seguir el ciclo desde F1. Solo justifica la pausa lo que espera a un tercero, con `--third-party` |
+| `FALLBACK <episodio>` | Empezó un episodio del proveedor de reserva (módulo `provider-fallback`) | Turno de entrega y encargo de ejecuciones: `modo-reserva.md`, «Entrar» |
+| `FALLBACK_END <episodio> runs=… held=…` | Terminó el episodio; la señal lleva los desenlaces de las ejecuciones y las sesiones retenidas | Revisar e integrar solo lo verificado, despertar `held` y anotar la duración: `modo-reserva.md`, «Salir» |
 | `GONE` | Murió su proceso con trabajo sin terminar | Mensaje de reanudación; si no vuelve, relevo |
 | `SUBAGENT_SILENT` | Un subagente tuyo calla a mitad de trabajo | Escalera, columna de subagente |
 | `REF` | Se movió una rama de integración | Verificar lo integrado y seguir con lo autorizado de F7 |

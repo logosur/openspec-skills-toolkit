@@ -32,7 +32,7 @@ LIB = str(REPO_ROOT / 'global/scripts/lib')
 with open(os.path.join(LIB, 'cloud_tests_kit.py'), encoding='utf-8') as _kit:
     KIT_SHA = __import__('hashlib').sha256((_kit.read().rstrip('\n') + '\n').encode()).hexdigest()
 SCRUB_PREFIXES = ('CLOUD_TESTS_', 'HEAVY_JOB_', 'SUPERVISOR_', 'ACCOUNT_SWITCH', 'PROJECT_PAUSE', 'CLAUDE_TOOLKIT_',
-                  'FAKE_CLAUDE', 'GIT_')
+                  'FALLBACK_', 'FAKE_CLAUDE', 'GIT_')
 REFUSING_CLAUDE = '#!/bin/sh\necho "fake claude: refused" >&2\nexit 1\n'
 
 
@@ -213,6 +213,39 @@ class TestStatuses(Base):
         for cmd in ('check', 'request', 'poll', 'wait', 'result', 'record-local', 'status', 'runner', 'local-guard',
                     'stop-local', 'brief', 'pump', 'sweep', 'self-test'):
             self.assertIn(cmd, r.stdout)
+
+
+class TestFallback(Base):
+    def write_fallback(self, state):
+        script = os.path.join(self.home, '.claude', 'scripts', 'fallback-mode')
+        os.makedirs(os.path.dirname(script), exist_ok=True)
+        with open(script, 'w') as f:
+            f.write('# test double: presence enables the integration\n')
+        state_dir = os.path.join(self.home, '.claude', 'state', 'fallback-mode')
+        os.makedirs(state_dir, exist_ok=True)
+        with open(os.path.join(state_dir, 'state.json'), 'w') as f:
+            json.dump({'mode': 'fallback', 'written_at': time.time(), 'episode': 4, **state}, f)
+
+    def test_fallback_check_and_request_are_local_without_touching_a_repository(self):
+        self.write_fallback({})
+        for argv in (('check',), ('request', '--suite', 'unit')):
+            r = self.cli(*argv, cwd=self.mkdir('plain-' + argv[0]))
+            self.assertEqual((r.returncode, r.stdout.strip()), (3, 'LOCAL fallback mode'), argv)
+        self.assertFalse(os.path.exists(self.state), 'fallback created a cloud ledger')
+
+    def test_fallback_scoped_force_is_ignored(self):
+        self.write_fallback({'mode': 'anthropic', 'forced': {'session': 'one-session', 'until': time.time() + 300}})
+        r = self.cli('check', cwd=self.mkdir('plain'))
+        self.assertEqual((r.returncode, r.stdout.strip()), (3, 'LOCAL not a git repository'))
+
+    def test_fallback_stale_or_corrupt_state_fails_open(self):
+        self.write_fallback({'written_at': time.time() - 3600})
+        r = self.cli('check', cwd=self.mkdir('stale'))
+        self.assertEqual(r.stdout.strip(), 'LOCAL not a git repository')
+        with open(os.path.join(self.home, '.claude', 'state', 'fallback-mode', 'state.json'), 'w') as f:
+            f.write('{broken')
+        r = self.cli('check', cwd=self.mkdir('corrupt'))
+        self.assertEqual(r.stdout.strip(), 'LOCAL not a git repository')
 
 
 class TestLocalGuard(Base):

@@ -1,0 +1,2642 @@
+"""Tests for global/scripts/fallback-mode (module `provider-fallback`): configuration, the pure decision, the usage
+reader, the state file, notices, the provider probe, the command line and the install of its timer.
+
+Run from the repository root:  python3 -m unittest scripts.toolkit.tests.pieces.test_fallback_mode
+
+Every test works in a temporary HOME. The state directory (FALLBACK_MODE_HOME), the config directory
+(CLAUDE_TOOLKIT_CONFIG_DIR) and the account-switch module (FALLBACK_MODE_ACCOUNT_SWITCH, a stub) all live inside it,
+and `systemctl`, `routines` and `notify-send` are stubs found through PATH. The real home, the real provider and the
+real usage endpoint are never touched. All values are synthetic.
+"""
+import json
+import os
+import shutil
+import stat
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
+
+from scripts.toolkit.paths import REPO_ROOT
+
+SCRIPT = str(REPO_ROOT / 'global/scripts/fallback-mode')
+LIB = str(REPO_ROOT / 'global/scripts/lib')
+CONFIG_FILE = REPO_ROOT / 'global/config/fallback-mode.json'
+if LIB not in sys.path:
+    sys.path.insert(0, LIB)
+
+from fallback_mode import config as C  # noqa: E402
+from fallback_mode import decide as D  # noqa: E402
+from fallback_mode import notify as N  # noqa: E402
+from fallback_mode import provider as P  # noqa: E402
+from fallback_mode import reader as R  # noqa: E402
+from fallback_mode import runner as RUN  # noqa: E402
+from fallback_mode import state as S  # noqa: E402
+
+REAL_HOME = os.path.realpath(os.path.expanduser('~'))
+H = 3600
+NOW = 1_800_000_000.0   # a fixed clock: every test says 'now' explicitly
+
+
+class Base(unittest.TestCase):
+    """A temporary HOME with its own config directory; `set_config` writes the machine's override of the piece."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='fallback-mode-test-')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.home = os.path.join(self.tmp, 'home')
+        self.config_dir = os.path.join(self.tmp, 'config')
+        self.state_dir = os.path.join(self.tmp, 'state')
+        self.bin = os.path.join(self.tmp, 'bin')
+        for d in (self.home, self.config_dir, self.bin):
+            os.makedirs(d)
+        patch = mock.patch.dict(os.environ, {'HOME': self.home, 'CLAUDE_TOOLKIT_CONFIG_DIR': self.config_dir,
+                                             'FALLBACK_MODE_HOME': self.state_dir})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.assertNotEqual(os.path.realpath(self.home), REAL_HOME)
+
+    def set_config(self, data):
+        with open(os.path.join(self.config_dir, 'fallback-mode.json'), 'w') as fh:
+            fh.write(data if isinstance(data, str) else json.dumps(data))
+
+    def stub(self, name, body='exit 0'):
+        """An executable stub in the first PATH directory; returns its path."""
+        path = os.path.join(self.bin, name)
+        with open(path, 'w') as fh:
+            fh.write(f'#!/bin/sh\n{body}\n')
+        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+        return path
+
+    def env(self, **extra):
+        """The environment of a script run: the temporary HOME, config and state, and a PATH holding only the stubs,
+        so a missing stub can never reach the real systemctl, routines or notify-send."""
+        env = {k: v for k, v in os.environ.items()
+               if k not in ('FALLBACK_MODE_NOW', 'FALLBACK_MODE_ROUTINES') and not k.startswith('CLAUDE_FALLBACK')}
+        env.update(HOME=self.home, CLAUDE_TOOLKIT_CONFIG_DIR=self.config_dir, FALLBACK_MODE_HOME=self.state_dir,
+                   PATH=self.bin)
+        env.update(extra)
+        return env
+
+
+def slurp(path):
+    with open(path) as fh:
+        return fh.read()
+
+
+def iso(epoch_s):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(epoch_s, timezone.utc).isoformat()
+
+
+def usage_answer(five=0, seven=0, extra=None, scoped=None, five_resets=2 * H, seven_resets=3 * 24 * H, now=NOW):
+    """A synthetic usage answer shaped like the endpoint's: two windows, optional extra usage and a model-scoped
+    weekly entry in `limits`."""
+    data = {'five_hour': {'utilization': five, 'resets_at': iso(now + five_resets)},
+            'seven_day': {'utilization': seven, 'resets_at': iso(now + seven_resets)}}
+    if extra is not None:
+        data['extra_usage'] = extra
+    if scoped is not None:
+        data['limits'] = [{'type': 'weekly_scoped', 'scope': {'model': 'family-x'}, 'utilization': scoped,
+                           'resets_at': iso(now + seven_resets)}]
+    return data
+
+
+def reading_of(usage, key='K1', trusted=True, at=NOW, problem=None):
+    return {'usage': usage, 'trusted': trusted, 'key': key, 'at': at, 'problem': problem}
+
+
+def capped(utilization, limit=100):
+    return {'is_enabled': True, 'monthly_limit': limit, 'utilization': utilization, 'spend_limit_reached': False}
+
+
+def cfg_of(**over):
+    cfg = C.load()
+    cfg.update(enabled=True)
+    cfg['provider'] = dict(cfg['provider'], model='m:cloud')
+    cfg.update(over)
+    return cfg
+
+
+def fallback_state(since=NOW - 3 * H, key='K1', **extra):
+    return dict({'mode': 'fallback', 'episode': 4, 'since': since, 'entered_key': key,
+                 'reason': {'kind': 'window', 'window': 'five_hour', 'utilization': 90}}, **extra)
+
+
+class DecideTests(unittest.TestCase):
+    def decide(self, reading, state=None, refusal=None, cfg=None, now=NOW):
+        return D.decide(reading, refusal, state, cfg or cfg_of(), now)
+
+    def test_decide_five_hour_crosses_the_threshold(self):
+        out = self.decide(reading_of(usage_answer(five=86, seven=40)), {'mode': 'anthropic', 'episode': 2})
+        self.assertEqual((out['mode'], out['event'], out['episode']), ('fallback', 'enter', 3))
+        self.assertEqual((out['reason']['window'], out['reason']['utilization']), ('five_hour', 86))
+        self.assertEqual(out['reason']['resets_at'], iso(NOW + 2 * H))
+        self.assertEqual((out['since'], out['entered_key']), (NOW, 'K1'))
+
+    def test_decide_below_the_threshold_stays(self):
+        out = self.decide(reading_of(usage_answer(five=84, seven=84)))
+        self.assertEqual((out['mode'], out['event']), ('anthropic', None))
+
+    def test_decide_exactly_at_the_threshold_enters(self):
+        self.assertEqual(self.decide(reading_of(usage_answer(seven=85)))['mode'], 'fallback')
+
+    def test_decide_model_scoped_window_is_not_counted_by_default(self):
+        out = self.decide(reading_of(usage_answer(five=30, seven=50, scoped=95)))
+        self.assertEqual(out['mode'], 'anthropic')
+
+    def test_decide_a_machine_can_count_a_model_scoped_window(self):
+        out = self.decide(reading_of(usage_answer(five=30, seven=50, scoped=95)),
+                          cfg=cfg_of(windows=['five_hour', 'seven_day', 'weekly_scoped']))
+        self.assertEqual((out['mode'], out['reason']['window']), ('fallback', 'weekly_scoped'))
+
+    def test_decide_a_window_that_already_reset_does_not_enter(self):
+        out = self.decide(reading_of(usage_answer(five=99, five_resets=-60)))
+        self.assertEqual(out['mode'], 'anthropic')
+
+    def test_decide_capped_extra_usage_with_room_stays(self):
+        out = self.decide(reading_of(usage_answer(five=100, extra=capped(40))))
+        self.assertEqual(out['mode'], 'anthropic')
+
+    def test_decide_capped_extra_usage_nearly_spent_enters(self):
+        out = self.decide(reading_of(usage_answer(five=100, extra=capped(90))))
+        self.assertEqual(out['mode'], 'fallback')
+
+    def test_decide_disabled_extra_usage_is_ignored(self):
+        extra = {'is_enabled': False, 'monthly_limit': 100, 'utilization': 95}
+        self.assertEqual(self.decide(reading_of(usage_answer(seven=85, extra=extra)))['mode'], 'fallback')
+
+    def test_decide_extra_usage_without_a_cap_is_ignored(self):
+        for limit in (None, 0, 'x'):
+            extra = {'is_enabled': True, 'monthly_limit': limit, 'utilization': 10, 'spend_limit_reached': False}
+            self.assertEqual(self.decide(reading_of(usage_answer(five=100, extra=extra)))['mode'], 'fallback', limit)
+
+    def test_decide_extra_usage_with_its_limit_reached_is_ignored(self):
+        extra = dict(capped(10), spend_limit_reached=True)
+        self.assertEqual(self.decide(reading_of(usage_answer(five=100, extra=extra)))['mode'], 'fallback')
+
+    def test_decide_refused_turn_enters_at_once_whatever_the_reading(self):
+        refusal = {'until': NOW + H, 'what': 'five_hour'}
+        for reading in (reading_of(None, trusted=False, problem='org-mismatch'), reading_of(usage_answer(five=10))):
+            out = self.decide(reading, refusal=refusal)
+            self.assertEqual((out['mode'], out['reason']['kind']), ('fallback', 'refusal'), reading)
+
+    def test_decide_a_refusal_whose_reset_has_passed_is_nothing(self):
+        out = self.decide(reading_of(usage_answer(five=10)), refusal={'until': NOW - 1, 'what': 'five_hour'})
+        self.assertEqual(out['mode'], 'anthropic')
+
+    def test_decide_window_resets_and_the_mode_goes_back(self):
+        out = self.decide(reading_of(usage_answer(five=2, seven=60)), fallback_state())
+        self.assertEqual((out['mode'], out['event']), ('anthropic', 'exit'))
+
+    def test_decide_noise_just_under_the_threshold_stays_in_fallback(self):
+        out = self.decide(reading_of(usage_answer(five=80, seven=10)), fallback_state())
+        self.assertEqual((out['mode'], out['event']), ('fallback', None))
+        self.assertEqual(out['episode'], 4)   # same episode, nothing re-entered
+
+    def test_decide_just_below_the_exit_margin_leaves(self):
+        self.assertEqual(self.decide(reading_of(usage_answer(five=74)), fallback_state())['mode'], 'anthropic')
+        self.assertEqual(self.decide(reading_of(usage_answer(five=75)), fallback_state())['mode'], 'fallback')
+
+    def test_decide_too_soon_after_entering_stays(self):
+        out = self.decide(reading_of(usage_answer(five=10, seven=10)), fallback_state(since=NOW - 300))
+        self.assertEqual(out['mode'], 'fallback')
+
+    def test_decide_unknown_reading_never_changes_the_mode(self):
+        out = self.decide(reading_of(None, trusted=False, problem='no reading'), fallback_state())
+        self.assertEqual((out['mode'], out['trusted'], out['problem']), ('fallback', False, 'no reading'))
+        out = self.decide(reading_of(None, trusted=False, problem='no reading'), {'mode': 'anthropic'})
+        self.assertEqual(out['mode'], 'anthropic')
+
+    def test_decide_reading_since_is_kept_while_unknown(self):
+        good = self.decide(reading_of(usage_answer(five=90)))
+        out = self.decide(reading_of(None, trusted=False), good, now=NOW + 300)
+        self.assertEqual(out['reading_at'], NOW)
+
+    def test_decide_untrusted_reading_does_not_enter_or_leave(self):
+        high = reading_of(usage_answer(five=99), trusted=False, problem='org-mismatch')
+        self.assertEqual(self.decide(high)['mode'], 'anthropic')
+        low = reading_of(usage_answer(five=1), trusted=False, problem='org-mismatch')
+        self.assertEqual(self.decide(low, fallback_state())['mode'], 'fallback')
+
+    def test_decide_stale_reading_is_no_reading(self):
+        old = reading_of(usage_answer(five=99), at=NOW - 601)
+        self.assertEqual(self.decide(old)['mode'], 'anthropic')
+        self.assertEqual(self.decide(reading_of(usage_answer(five=99), at=NOW - 600))['mode'], 'fallback')
+
+    def test_decide_still_refused_blocks_the_exit(self):
+        refusal = {'until': NOW + H, 'what': 'five_hour'}
+        out = self.decide(reading_of(usage_answer(five=1)), fallback_state(), refusal=refusal)
+        self.assertEqual(out['mode'], 'fallback')
+
+    def test_decide_account_switch_with_credit_leaves(self):
+        out = self.decide(reading_of(usage_answer(five=5, seven=5), key='K2'), fallback_state())
+        self.assertEqual(out['mode'], 'anthropic')
+
+    def test_decide_a_new_account_skips_the_dwell(self):
+        out = self.decide(reading_of(usage_answer(five=5, seven=5), key='K2'), fallback_state(since=NOW - 300))
+        self.assertEqual((out['mode'], out['event']), ('anthropic', 'exit'))
+
+    def test_decide_same_account_too_soon_stays(self):
+        out = self.decide(reading_of(usage_answer(five=5, seven=5), key='K1'), fallback_state(since=NOW - 300))
+        self.assertEqual(out['mode'], 'fallback')
+
+    def test_decide_unknown_key_does_not_skip_the_dwell(self):
+        out = self.decide(reading_of(usage_answer(five=5, seven=5), key=None), fallback_state(since=NOW - 300))
+        self.assertEqual(out['mode'], 'fallback')
+
+    def test_decide_disabled_module_stays_anthropic_with_its_reason(self):
+        out = self.decide(reading_of(usage_answer(five=99)), cfg=C.load())   # shipped defaults
+        self.assertEqual((out['mode'], out['event'], out['reason']), ('anthropic', None, {'kind': 'disabled'}))
+        no_model = cfg_of(provider=dict(C.load()['provider'], model=''))
+        self.assertEqual(self.decide(reading_of(usage_answer(five=99)), cfg=no_model)['mode'], 'anthropic')
+
+    def test_decide_disabling_while_in_fallback_leaves_it(self):
+        out = self.decide(reading_of(usage_answer(five=99)), fallback_state(), cfg=C.load())
+        self.assertEqual((out['mode'], out['event']), ('anthropic', 'exit'))
+
+    def test_decide_forced_mode_is_carried_until_it_expires_and_never_decides(self):
+        forced = {'until': NOW + 300, 'session': 'S'}
+        out = self.decide(reading_of(usage_answer(five=1)), {'mode': 'anthropic', 'forced': forced})
+        self.assertEqual((out['mode'], out['forced']), ('anthropic', forced))
+        out = self.decide(reading_of(usage_answer(five=1)), {'mode': 'anthropic', 'forced': forced}, now=NOW + 360)
+        self.assertEqual((out['mode'], out['forced']), ('anthropic', None))
+
+    def test_decide_corrupt_state_reads_as_anthropic(self):
+        for state in (None, 'x', [], {'mode': 'weird', 'episode': 'many'}):
+            out = self.decide(reading_of(usage_answer(five=90)), state)
+            self.assertEqual((out['mode'], out['episode']), ('fallback', 1), state)
+
+    def test_decide_is_pure(self):
+        state = fallback_state()
+        before = json.dumps(state, sort_keys=True)
+        self.decide(reading_of(usage_answer(five=1)), state)
+        self.assertEqual(json.dumps(state, sort_keys=True), before)
+
+
+# A stand-in for the account-switch script, with the helpers the module uses. Its behaviour comes from stub.json next
+# to it, and every helper appends its name to calls.log, so a test can say which ones ran (and how often).
+ACCOUNT_SWITCH_STUB = """
+import json, os
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATE = os.path.join(HERE, 'account-state.json')
+USAGE_FRESH = 60
+def _conf():
+    with open(os.path.join(HERE, 'stub.json')) as fh:
+        return json.load(fh)
+def _log(*what):
+    with open(os.path.join(HERE, 'calls.log'), 'a') as fh:
+        fh.write(' '.join(str(w) for w in what) + chr(10))
+def load(path, default):
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return default
+def cli_token():
+    return _conf().get('token', 'synthetic-token-1')
+def cli_org():
+    _log('cli_org')
+    return _conf().get('cli_org')
+def usage():
+    _log('usage', 'fresh=%s' % USAGE_FRESH)
+    return _conf().get('usage')
+def usage_limit(data):
+    return None
+def transcript_limit(since):
+    _log('transcript_limit', int(since))
+    return _conf().get('refusal')
+"""
+
+
+class AccountBase(Base):
+    """Base plus a stub account-switch the module loads through FALLBACK_MODE_ACCOUNT_SWITCH."""
+
+    def setUp(self):
+        super().setUp()
+        self.acct_dir = os.path.join(self.tmp, 'acct')
+        os.makedirs(self.acct_dir)
+        self.acct_path = os.path.join(self.acct_dir, 'account-switch')
+        with open(self.acct_path, 'w') as fh:
+            fh.write(ACCOUNT_SWITCH_STUB)
+        patch = mock.patch.dict(os.environ, {'FALLBACK_MODE_ACCOUNT_SWITCH': self.acct_path})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.account(app_org='org-a', cli_org='org-a')
+
+    def account(self, app_org='org-a', cli_org='org-a', usage=None, refusal=None, token='synthetic-token-1'):
+        with open(os.path.join(self.acct_dir, 'stub.json'), 'w') as fh:
+            json.dump({'cli_org': cli_org, 'usage': usage, 'refusal': refusal, 'token': token}, fh)
+        with open(os.path.join(self.acct_dir, 'account-state.json'), 'w') as fh:
+            json.dump({'org': app_org} if app_org else {}, fh)
+
+    def calls(self):
+        try:
+            with open(os.path.join(self.acct_dir, 'calls.log')) as fh:
+                return fh.read().split('\n')[:-1]
+        except OSError:
+            return []
+
+
+class ReaderTests(AccountBase):
+    def test_reader_trusted_reading_for_the_apps_account(self):
+        self.account(usage=usage_answer(five=40))
+        got = R.read(cfg_of(), NOW)
+        self.assertTrue(got['trusted'])
+        self.assertEqual((got['usage']['five_hour']['utilization'], got['problem'], got['at']), (40, None, NOW))
+        self.assertRegex(got['key'], r'^[0-9a-f]{16}$')
+        self.assertNotIn('synthetic-token-1', json.dumps(got))   # a hash of the token, never the token
+
+    def test_reader_organisation_mismatch_is_not_trusted_and_asks_no_usage(self):
+        self.account(app_org='org-a', cli_org='org-b', usage=usage_answer(five=99))
+        got = R.read(cfg_of(), NOW)
+        self.assertEqual((got['trusted'], got['usage'], got['problem']), (False, None, 'org-mismatch'))
+        self.assertNotIn('usage', [c.split()[0] for c in self.calls()])
+        self.assertIn('not measurable below 100 %', R.PROBLEMS['org-mismatch'])
+
+    def test_reader_unknown_app_organisation_is_not_trusted(self):
+        self.account(app_org=None, cli_org='org-a', usage=usage_answer(five=99))
+        self.assertEqual(R.read(cfg_of(), NOW)['problem'], 'org-mismatch')
+
+    def test_reader_refusal_is_read_even_when_organisations_differ(self):
+        self.account(app_org='org-a', cli_org='org-b', refusal={'until': NOW + H, 'what': 'seven_day'})
+        got = R.read(cfg_of(), NOW)
+        self.assertEqual(got['refusal'], {'until': NOW + H, 'what': 'seven_day'})
+        self.assertIn(f'transcript_limit {int(NOW - cfg_of()["refusal_lookback_s"])}', self.calls())
+
+    def test_reader_refusal_whose_reset_has_passed_is_dropped(self):
+        self.account(refusal={'until': NOW - 5, 'what': 'five_hour'}, usage=usage_answer(five=1))
+        self.assertIsNone(R.read(cfg_of(), NOW)['refusal'])
+
+    def test_reader_absent_accounts_module(self):
+        os.unlink(self.acct_path)
+        got = R.read(cfg_of(), NOW)
+        self.assertEqual((got['trusted'], got['usage'], got['refusal'], got['problem']),
+                         (False, None, None, 'accounts-missing'))
+
+    def test_reader_broken_accounts_module_never_raises(self):
+        with open(self.acct_path, 'w') as fh:
+            fh.write('def (:\n')
+        self.assertEqual(R.read(cfg_of(), NOW)['problem'], 'accounts-error')
+        with open(self.acct_path, 'w') as fh:
+            fh.write('raise RuntimeError("boom")\n')
+        self.assertEqual(R.read(cfg_of(), NOW)['problem'], 'accounts-error')
+
+    def test_reader_endpoint_without_an_answer(self):
+        self.account(usage=None)
+        got = R.read(cfg_of(), NOW)
+        self.assertEqual((got['trusted'], got['problem']), (False, 'no-reading'))
+
+    def test_reader_fresh_ignores_the_cache_age_and_restores_it(self):
+        self.account(usage=usage_answer(five=10))
+        R.read(cfg_of(), NOW)
+        R.read(cfg_of(), NOW, fresh=True)
+        R.read(cfg_of(), NOW)
+        self.assertEqual([c for c in self.calls() if c.startswith('usage')],
+                         ['usage fresh=60', 'usage fresh=0', 'usage fresh=60'])
+
+    def test_reader_organisation_is_cached_per_account_and_asked_again_after_a_switch(self):
+        self.account(usage=usage_answer(five=10))
+        for _ in range(3):
+            R.read(cfg_of(), NOW)
+        self.assertEqual(self.calls().count('cli_org'), 1)
+        self.account(usage=usage_answer(five=10), token='synthetic-token-2')   # the CLI logged into another account
+        R.read(cfg_of(), NOW + 10)
+        self.assertEqual(self.calls().count('cli_org'), 2)
+        R.read(cfg_of(), NOW + 10 + R.ORG_CACHE_TTL_S + 1)
+        self.assertEqual(self.calls().count('cli_org'), 3)
+        with open(os.path.join(self.state_dir, 'org-cache.json')) as fh:
+            self.assertNotIn('synthetic-token', fh.read())
+
+
+class StateTests(Base):
+    def test_state_write_is_atomic_and_complete(self):
+        S.write({'mode': 'fallback', 'episode': 2, 'since': NOW, 'reason': {'kind': 'refusal'}, 'extra': 'dropped'}, NOW + 5)
+        self.assertEqual(sorted(os.listdir(self.state_dir)), ['state.json'])   # no temporary file left behind
+        data = json.loads(slurp(S.state_file()))
+        self.assertEqual((data['mode'], data['episode'], data['written_at']), ('fallback', 2, NOW + 5))
+        self.assertNotIn('extra', data)
+        self.assertEqual(stat.S_IMODE(os.stat(S.state_file()).st_mode), 0o600)
+
+    def test_state_failed_write_leaves_the_old_file_and_no_temporary(self):
+        S.write({'mode': 'fallback', 'episode': 1}, NOW)
+        with mock.patch('os.replace', side_effect=OSError('disk')):
+            with self.assertRaises(OSError):
+                S.write({'mode': 'anthropic', 'episode': 9}, NOW + 1)
+        self.assertEqual(json.loads(slurp(S.state_file()))['episode'], 1)
+        self.assertEqual(os.listdir(self.state_dir), ['state.json'])
+
+    def test_state_fresh_file_is_used(self):
+        S.write({'mode': 'fallback', 'episode': 3}, NOW)
+        got = S.read(NOW + 599, 600)
+        self.assertEqual((got['mode'], got['episode'], got['unusable']), ('fallback', 3, None))
+
+    def test_state_stale_reads_as_anthropic(self):
+        S.write({'mode': 'fallback', 'episode': 3}, NOW)
+        got = S.read(NOW + 20 * 60, 600)
+        self.assertEqual((got['mode'], got['unusable'], got['stored_mode']), ('anthropic', 'stale', 'fallback'))
+
+    def test_state_missing_and_corrupt_read_as_anthropic(self):
+        self.assertEqual(S.read(NOW, 600)['unusable'], 'missing')
+        os.makedirs(self.state_dir)
+        for raw in ('{broken', '[]', '"x"', ''):
+            with open(S.state_file(), 'w') as fh:
+                fh.write(raw)
+            got = S.read(NOW, 600)
+            self.assertEqual((got['mode'], got['unusable']), ('anthropic', 'corrupt'), raw)
+
+    def test_state_unknown_mode_or_no_timestamp_is_not_trusted(self):
+        os.makedirs(self.state_dir)
+        for data in ({'mode': 'weird', 'written_at': NOW}, {'mode': 'fallback'}):
+            with open(S.state_file(), 'w') as fh:
+                json.dump(data, fh)
+            self.assertEqual(S.read(NOW, 600)['mode'], 'anthropic', data)
+
+    def test_state_flag_exists_exactly_while_in_fallback_or_forced(self):
+        flag = S.flag_file()
+        self.assertTrue(S.sync_flag({'mode': 'fallback'}, NOW))
+        self.assertTrue(os.path.exists(flag))
+        self.assertFalse(S.sync_flag({'mode': 'anthropic'}, NOW))
+        self.assertFalse(os.path.exists(flag))
+        forced = {'mode': 'anthropic', 'forced': {'until': NOW + 60, 'session': 'S'}}
+        self.assertTrue(S.sync_flag(forced, NOW))
+        self.assertTrue(os.path.exists(flag))
+        self.assertFalse(S.sync_flag(forced, NOW + 61))   # expired
+        self.assertFalse(os.path.exists(flag))
+        self.assertFalse(S.sync_flag({'mode': 'anthropic'}, NOW))   # nothing to remove is fine
+
+    def test_state_forced_scope_applies_only_to_its_session(self):
+        scoped = {'mode': 'anthropic', 'forced': {'until': NOW + 60, 'session': 'S'}}
+        self.assertTrue(S.in_fallback(scoped, NOW, 'S'))
+        self.assertFalse(S.in_fallback(scoped, NOW, 'T'))
+        self.assertFalse(S.in_fallback(scoped, NOW), 'the machine-level callers ignore a session-scoped force')
+        everyone = {'mode': 'anthropic', 'forced': {'until': NOW + 60}}
+        self.assertTrue(S.in_fallback(everyone, NOW) and S.in_fallback(everyone, NOW, 'T'))
+        self.assertFalse(S.in_fallback(everyone, NOW + 60))
+        self.assertTrue(S.in_fallback({'mode': 'fallback'}, NOW, 'T'))
+
+    def test_state_flips_log_appends_one_line_per_flip(self):
+        S.log_flip(NOW, 'enter', 1, 'five_hour at 86 %')
+        S.log_flip(NOW + 60, 'exit', 1, 'usage recovered')
+        lines = slurp(S.flips_log()).splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIn('enter episode=1 five_hour at 86 %', lines[0])
+        self.assertTrue(lines[0].endswith('five_hour at 86 %') and lines[0][:4].isdigit())
+
+
+class NoticeTests(Base):
+    def routines_stub(self, code=0):
+        return self.stub('routines', f'printf "%s|%s|%s\\n" "$1" "$2" "$3" >> "{self.tmp}/routines.log"; exit {code}')
+
+    def notify_send_stub(self):
+        return self.stub('notify-send', f'printf "%s\\n" "$*" >> "{self.tmp}/notify-send.log"')
+
+    def logged(self, name):
+        try:
+            return slurp(os.path.join(self.tmp, name)).splitlines()
+        except OSError:
+            return []
+
+    def only_stubs_on_path(self):
+        patch = mock.patch.dict(os.environ, {'PATH': self.bin, 'FALLBACK_MODE_ROUTINES': ''})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_notice_goes_through_routines_when_it_exists(self):
+        self.routines_stub()
+        self.notify_send_stub()
+        self.only_stubs_on_path()
+        reason = {'kind': 'window', 'window': 'five_hour', 'utilization': 86, 'resets_at': 'T'}
+        self.assertEqual(N.announce('enter', NOW, 1, reason), 'routines')
+        self.assertEqual(len(self.logged('routines.log')), 1)
+        self.assertTrue(self.logged('routines.log')[0].startswith('notify|Automatic work moved'))
+        self.assertEqual(self.logged('notify-send.log'), [])
+
+    def test_notice_falls_back_to_notify_send(self):
+        self.notify_send_stub()
+        self.only_stubs_on_path()
+        self.assertEqual(N.announce('exit', NOW, 1, {'kind': 'recovered'}), 'notify-send')
+        self.assertIn('Back on the plan', self.logged('notify-send.log')[0])
+
+    def test_notice_a_failing_routines_falls_back_to_notify_send(self):
+        self.routines_stub(code=1)
+        self.notify_send_stub()
+        self.only_stubs_on_path()
+        self.assertEqual(N.announce('exit', NOW, 1, {'kind': 'recovered'}), 'notify-send')
+
+    def test_notice_no_notifier_still_logs_the_flip(self):
+        self.only_stubs_on_path()
+        self.assertIsNone(N.announce('enter', NOW, 2, {'kind': 'refusal', 'window': 'five_hour', 'resets_at': 1}))
+        self.assertIn('enter episode=2', slurp(S.flips_log()))
+
+    def test_notice_enter_text_says_what_moved_what_stays_and_asks_nothing(self):
+        title, text = N.texts('enter', {'kind': 'window', 'window': 'seven_day', 'utilization': 90, 'resets_at': 'T'})
+        self.assertIn('fallback model', title)
+        for needle in ('Automatic work', 'stays on the plan', 'desktop app', 'claude-desktop-provider', 'seven_day'):
+            self.assertIn(needle, text)
+        self.assertNotIn('?', text)
+
+    def test_notice_texts_name_no_provider_or_model(self):
+        for kind in ('enter', 'exit', 'provider-down', 'provider-up'):
+            self.assertNotRegex(' '.join(N.texts(kind, {'kind': 'recovered'})).lower(), r'kimi|ollama|moonshot')
+
+
+class HealthServer:
+    """A stub provider on 127.0.0.1 with an OS-chosen port: it answers 200 while the file `up` exists, else 503, and
+    counts the requests it got. Nothing but the health path is ever answered."""
+
+    def __init__(self, up_file):
+        outer = self
+        self.requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                outer.requests.append(self.path)
+                code = 200 if os.path.exists(up_file) else 503
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(b'{}')
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def url(self):
+        return f'http://127.0.0.1:{self.server.server_address[1]}/api/version'
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(5)
+
+
+class ProviderTests(Base):
+    def server(self):
+        self.up_file = os.path.join(self.tmp, 'up')
+        server = HealthServer(self.up_file)
+        self.addCleanup(server.close)
+        return server
+
+    def provider_cfg(self, url, wait=1):
+        return cfg_of(provider=dict(C.load()['provider'], model='m:cloud', health_url=url, service='stub.service',
+                                    start_wait_s=wait))
+
+    def systemctl_stub(self, touch_up=False):
+        body = f'echo "$*" >> "{self.tmp}/systemctl.log"' + (f'; : > "{self.tmp}/up"' if touch_up else '')
+        self.stub('systemctl', body)
+
+    def systemctl_calls(self):
+        try:
+            return slurp(os.path.join(self.tmp, 'systemctl.log')).splitlines()
+        except OSError:
+            return []
+
+    def test_provider_answering_is_ok_and_nothing_is_started(self):
+        server = self.server()
+        open(self.up_file, 'w').close()
+        self.systemctl_stub()
+        with mock.patch.dict(os.environ, {'PATH': self.bin}):
+            self.assertEqual(P.check(self.provider_cfg(server.url)), {'ok': True, 'started': False})
+        self.assertEqual(self.systemctl_calls(), [])
+        self.assertEqual(server.requests, ['/api/version'])   # a metadata GET only
+
+    def test_provider_down_starts_the_service_once_and_probes_again(self):
+        server = self.server()
+        self.systemctl_stub(touch_up=True)   # starting the service makes the stub answer
+        with mock.patch.dict(os.environ, {'PATH': self.bin}):
+            got = P.check(self.provider_cfg(server.url))
+        self.assertEqual(got, {'ok': True, 'started': True})
+        self.assertEqual(self.systemctl_calls(), ['--user start stub.service'])
+
+    def test_provider_that_stays_down_is_not_ok_and_the_service_is_started_only_once(self):
+        server = self.server()
+        self.systemctl_stub()
+        with mock.patch.dict(os.environ, {'PATH': self.bin}):
+            got = P.check(self.provider_cfg(server.url, wait=1))
+        self.assertEqual(got, {'ok': False, 'started': True})
+        self.assertEqual(self.systemctl_calls(), ['--user start stub.service'])
+
+    def test_provider_refusing_connections_is_not_ok(self):
+        server = self.server()
+        url = server.url
+        server.close()   # the port now refuses connections
+        self.systemctl_stub()
+        with mock.patch.dict(os.environ, {'PATH': self.bin}):
+            self.assertFalse(P.check(self.provider_cfg(url, wait=1))['ok'])
+
+    def test_provider_without_systemctl_is_not_ok_and_does_not_raise(self):
+        server = self.server()
+        with mock.patch.dict(os.environ, {'PATH': self.bin}):   # no systemctl stub on this PATH
+            self.assertEqual(P.check(self.provider_cfg(server.url)), {'ok': False, 'started': False})
+
+    def test_provider_check_without_start_never_touches_systemctl(self):
+        server = self.server()
+        self.systemctl_stub(touch_up=True)
+        with mock.patch.dict(os.environ, {'PATH': self.bin}):
+            self.assertEqual(P.check(self.provider_cfg(server.url), start=False), {'ok': False, 'started': False})
+        self.assertEqual(self.systemctl_calls(), [])
+
+    def test_provider_a_change_to_false_notices_once_per_episode(self):
+        self.assertEqual(P.change(True, False, 3, None), 'down')
+        self.assertEqual(P.change(None, False, 3, None), 'down')
+        self.assertIsNone(P.change(False, False, 3, 3))
+        self.assertIsNone(P.change(True, False, 3, 3), 'already told in this episode')
+        self.assertEqual(P.change(True, False, 4, 3), 'down', 'a new episode tells again')
+        self.assertEqual(P.change(False, True, 4, 4), 'up')
+        self.assertIsNone(P.change(True, True, 4, 4))
+
+
+class CliBase(AccountBase):
+    """AccountBase plus running the script as a subprocess, an enabled config and a stub provider."""
+
+    def setUp(self):
+        super().setUp()
+        self.routines_log = os.path.join(self.tmp, 'routines.log')
+        self.stub('routines', f'printf "%s|%s\\n" "$1" "$2" >> "{self.routines_log}"')
+        self.stub('systemctl', f'echo "$*" >> "{self.tmp}/systemctl.log"; '
+                               '[ "$2" = is-active ] && echo active; exit 0')
+        self.server = None
+
+    def run_cli(self, *args, now=NOW, env=None):
+        e = self.env(FALLBACK_MODE_NOW=str(now))
+        e.update(env or {})
+        self.assertNotEqual(os.path.realpath(e['HOME']), REAL_HOME)
+        return subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True, env=e, timeout=60)
+
+    def provider(self, up=True):
+        self.up_file = os.path.join(self.tmp, 'up')
+        if up:
+            open(self.up_file, 'w').close()
+        self.server = HealthServer(self.up_file)
+        self.addCleanup(self.server.close)
+        return self.server.url
+
+    def enable(self, health_url=None, **extra):
+        provider = dict(C.load()['provider'], model='m:cloud', health_url=health_url or self.provider(),
+                        service='stub.service', start_wait_s=1)
+        self.set_config(dict({'enabled': True, 'provider': provider}, **extra))
+
+    def notices(self):
+        try:
+            return slurp(self.routines_log).splitlines()
+        except OSError:
+            return []
+
+    def state(self):
+        return json.loads(slurp(S.state_file()))
+
+
+class CliTests(CliBase):
+    def test_cli_help_lists_every_subcommand(self):
+        for argv in (['--help'], ['force', '--help']):
+            out = subprocess.run([sys.executable, SCRIPT, *argv], capture_output=True, text=True, env=self.env())
+            self.assertEqual(out.returncode, 0, out.stderr)
+        out = self.run_cli('--help').stdout
+        for word in ('tick', 'status', 'doctor', 'force', 'install', 'uninstall'):
+            self.assertIn(word, out)
+
+    def test_cli_unknown_command_is_a_usage_error(self):
+        self.assertEqual(self.run_cli('nonsense').returncode, 2)
+        self.assertEqual(self.run_cli().returncode, 2)
+
+    def test_cli_disabled_tick_writes_anthropic_with_reason_disabled_and_nothing_else(self):
+        self.account(usage=usage_answer(five=99))
+        out = self.run_cli('tick')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        state = self.state()
+        self.assertEqual((state['mode'], state['reason']), ('anthropic', {'kind': 'disabled'}))
+        self.assertEqual(sorted(os.listdir(self.state_dir)), ['state.json'])   # no flag, no log, no cache
+        self.assertEqual(self.notices(), [])
+        self.assertEqual(self.calls(), [])   # the usage helpers were not even called
+        self.assertIn('disabled', out.stdout)
+
+    def test_cli_tick_enters_fallback_writes_state_flag_log_and_notice(self):
+        self.enable()
+        self.account(usage=usage_answer(five=86, seven=40))
+        out = self.run_cli('tick')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        state = self.state()
+        self.assertEqual((state['mode'], state['episode'], state['trusted'], state['provider_ok']),
+                         ('fallback', 1, True, True))
+        self.assertEqual((state['reason']['window'], state['reason']['utilization']), ('five_hour', 86))
+        self.assertEqual(state['written_at'], NOW)
+        self.assertTrue(os.path.exists(S.flag_file()))
+        self.assertIn('enter episode=1', slurp(S.flips_log()))
+        self.assertEqual(len(self.notices()), 1)
+        self.assertTrue(self.notices()[0].startswith('notify|Automatic work moved'))
+        self.assertIn('fallback since', out.stdout)
+        self.assertNotIn('synthetic-token', json.dumps(state))
+
+    def test_cli_tick_below_the_threshold_stays_quiet(self):
+        self.enable()
+        self.account(usage=usage_answer(five=84, seven=84))
+        self.assertEqual(self.run_cli('tick').returncode, 0)
+        self.assertEqual(self.state()['mode'], 'anthropic')
+        self.assertFalse(os.path.exists(S.flag_file()))
+        self.assertEqual(self.notices(), [])
+
+    def test_cli_tick_leaves_fallback_when_the_window_resets(self):
+        self.enable()
+        self.account(usage=usage_answer(five=86))
+        self.run_cli('tick', now=NOW)
+        self.account(usage=usage_answer(five=2, seven=60, now=NOW + 3 * H))
+        out = self.run_cli('tick', now=NOW + 3 * H)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        state = self.state()
+        self.assertEqual((state['mode'], state['episode']), ('anthropic', 1))
+        self.assertFalse(os.path.exists(S.flag_file()))
+        self.assertEqual(len(self.notices()), 2)
+        self.assertIn('exit episode=1', slurp(S.flips_log()))
+
+    def test_cli_tick_keeps_fallback_on_noise_just_under_the_threshold(self):
+        self.enable()
+        self.account(usage=usage_answer(five=86))
+        self.run_cli('tick', now=NOW)
+        self.account(usage=usage_answer(five=80, now=NOW + 3 * H))
+        self.run_cli('tick', now=NOW + 3 * H)
+        self.assertEqual(self.state()['mode'], 'fallback')
+        self.assertEqual(len(self.notices()), 1)   # no second notice
+
+    def test_cli_tick_without_the_accounts_module_stays_anthropic_and_says_why(self):
+        self.enable()
+        os.unlink(self.acct_path)
+        out = self.run_cli('tick')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.state()['mode'], 'anthropic')
+        self.assertIn('accounts module is missing', out.stdout)
+        self.assertIn('accounts module is missing', self.run_cli('status').stdout)
+
+    def test_cli_tick_organisation_mismatch_says_not_measurable(self):
+        self.enable()
+        self.account(app_org='org-a', cli_org='org-b', usage=usage_answer(five=99))
+        out = self.run_cli('tick')
+        self.assertEqual(self.state()['mode'], 'anthropic')
+        self.assertIn('not measurable below 100 %', out.stdout)
+
+    def test_cli_tick_refusal_enters_even_when_organisations_differ(self):
+        self.enable()
+        self.account(app_org='org-a', cli_org='org-b', refusal={'until': NOW + H, 'what': 'five_hour'})
+        self.run_cli('tick')
+        state = self.state()
+        self.assertEqual((state['mode'], state['reason']['kind']), ('fallback', 'refusal'))
+
+    def test_cli_tick_fresh_ignores_the_cache_age(self):
+        self.enable()
+        self.account(usage=usage_answer(five=10))
+        self.run_cli('tick', '--fresh')
+        self.assertIn('usage fresh=0', self.calls())
+
+    def test_cli_tick_provider_down_notices_once_and_the_mode_stays(self):
+        server_url = self.provider(up=False)
+        self.enable(health_url=server_url)
+        self.account(usage=usage_answer(five=90))
+        self.run_cli('tick')
+        self.run_cli('tick', now=NOW + 120)
+        state = self.state()
+        self.assertEqual((state['mode'], state['provider_ok']), ('fallback', False))
+        down = [n for n in self.notices() if n.startswith('notify|Fallback provider is not answering')]
+        self.assertEqual(len(down), 1)
+        self.assertIn('provider-down', slurp(S.flips_log()))
+        self.assertIn('NOT answering', self.run_cli('status').stdout)
+
+    def test_cli_tick_provider_recovers_without_a_notice(self):
+        server_url = self.provider(up=False)
+        self.enable(health_url=server_url)
+        self.account(usage=usage_answer(five=90))
+        self.run_cli('tick')
+        open(self.up_file, 'w').close()
+        self.run_cli('tick', now=NOW + 120)
+        self.assertTrue(self.state()['provider_ok'])
+        self.assertIn('provider-up', slurp(S.flips_log()))
+        self.assertEqual(len([n for n in self.notices() if 'provider' in n]), 1)   # only the "down" one
+
+    def test_cli_tick_in_anthropic_mode_never_probes_the_provider(self):
+        self.enable()
+        self.account(usage=usage_answer(five=10))
+        self.run_cli('tick')
+        self.assertEqual(self.server.requests, [])
+
+    def test_cli_tick_unwritable_state_directory_fails_with_a_message(self):
+        blocker = os.path.join(self.tmp, 'blocker')
+        open(blocker, 'w').close()
+        out = self.run_cli('tick', env={'FALLBACK_MODE_HOME': os.path.join(blocker, 'state')})
+        self.assertEqual(out.returncode, 1)
+        self.assertIn('cannot write the state', out.stderr)
+
+    def test_cli_status_without_state_is_anthropic_and_exit_0(self):
+        out = self.run_cli('status')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('anthropic', out.stdout)
+        self.assertFalse(os.path.exists(self.state_dir), 'status writes nothing')
+
+    def test_cli_status_json_has_the_fields_scripts_need(self):
+        self.enable()
+        self.account(usage=usage_answer(five=90))
+        self.run_cli('tick')
+        data = json.loads(self.run_cli('status', '--json').stdout)
+        for key in ('mode', 'enabled', 'active', 'episode', 'since', 'reason', 'unusable', 'provider_ok', 'forced',
+                    'in_fallback', 'reading_trusted'):
+            self.assertIn(key, data)
+        self.assertEqual((data['mode'], data['in_fallback'], data['unusable']), ('fallback', True, None))
+        self.assertNotIn('m:cloud', json.dumps(data))   # the model id is not printed, only whether one is set
+        self.assertIs(data['model_configured'], True)
+
+    def test_cli_status_corrupt_state_prints_anthropic_with_the_reason_and_exits_0(self):
+        self.enable()
+        os.makedirs(self.state_dir)
+        with open(S.state_file(), 'w') as fh:
+            fh.write('{not json')
+        out = self.run_cli('status')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('anthropic', out.stdout)
+        self.assertIn('corrupt', out.stdout)
+
+    def test_cli_stale_state_reads_as_anthropic_and_doctor_exits_1_naming_it(self):
+        self.enable()
+        self.account(usage=usage_answer(five=90))
+        self.run_cli('tick', now=NOW)
+        later = NOW + 20 * 60
+        status = self.run_cli('status', now=later)
+        self.assertIn('stale', status.stdout)
+        self.assertEqual(json.loads(self.run_cli('status', '--json', now=later).stdout)['mode'], 'anthropic')
+        doc = self.run_cli('doctor', now=later)
+        self.assertEqual(doc.returncode, 1)
+        self.assertIn('stale', doc.stdout)
+
+    def test_cli_doctor_disabled_has_nothing_to_check(self):
+        out = self.run_cli('doctor')
+        self.assertEqual(out.returncode, 0)
+        self.assertIn('disabled', out.stdout)
+
+    def test_cli_doctor_all_good_exits_0_and_a_missing_piece_exits_1(self):
+        self.enable()
+        self.account(usage=usage_answer(five=10))
+        self.run_cli('tick')
+        launcher = os.path.join(self.home, '.claude', 'scripts', 'claude-fallback')
+        os.makedirs(os.path.dirname(launcher))
+        open(launcher, 'w').close()
+        out = self.run_cli('doctor')
+        self.assertEqual((out.returncode, out.stdout.count('FAIL')), (0, 0), out.stdout)
+        os.unlink(launcher)
+        out = self.run_cli('doctor')
+        self.assertEqual(out.returncode, 1)
+        self.assertIn('launcher', out.stdout)
+
+    def test_cli_doctor_provider_asleep_is_a_warning_in_anthropic_mode_and_a_failure_in_fallback(self):
+        url = self.provider(up=False)
+        self.enable(health_url=url)
+        self.account(usage=usage_answer(five=10))
+        launcher = os.path.join(self.home, '.claude', 'scripts', 'claude-fallback')
+        os.makedirs(os.path.dirname(launcher))
+        open(launcher, 'w').close()
+        self.run_cli('tick')
+        out = self.run_cli('doctor')
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertIn('warn', out.stdout)
+        self.account(usage=usage_answer(five=90, now=NOW + 5))
+        self.run_cli('tick', now=NOW + 5)
+        self.assertEqual(self.run_cli('doctor', now=NOW + 5).returncode, 1)
+
+    def test_cli_force_on_sets_the_flag_and_expires_by_itself(self):
+        self.enable()
+        self.account(usage=usage_answer(five=1))
+        out = self.run_cli('force', 'on', '--for', '5m', '--session', 'S1')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(os.path.exists(S.flag_file()))
+        data = json.loads(self.run_cli('status', '--json').stdout)
+        self.assertEqual(data['forced']['session'], 'S1')
+        self.assertEqual(data['mode'], 'anthropic')   # forced is separate from the readings' mode
+        later = NOW + 6 * 60
+        self.account(usage=usage_answer(five=1, now=later))
+        self.run_cli('tick', now=later)
+        self.assertIsNone(json.loads(self.run_cli('status', '--json', now=later).stdout)['forced'])
+        self.assertFalse(os.path.exists(S.flag_file()))
+
+    def test_cli_force_longer_than_allowed_is_refused_and_changes_nothing(self):
+        self.enable()
+        for bad in ('2h', '31m', '1801', 'soon', '0'):
+            out = self.run_cli('force', 'on', '--for', bad)
+            self.assertEqual(out.returncode, 2, bad)
+        self.assertEqual(self.run_cli('force', 'on').returncode, 2)
+        self.assertFalse(os.path.exists(self.state_dir))
+        self.assertEqual(self.run_cli('force', 'on', '--for', '30m').returncode, 0)
+
+    def test_cli_force_is_refused_while_the_module_is_disabled(self):
+        out = self.run_cli('force', 'on', '--for', '5m')
+        self.assertEqual(out.returncode, 3)
+        self.assertFalse(os.path.exists(self.state_dir))
+
+    def test_cli_force_off_ends_it_at_once(self):
+        self.enable()
+        self.run_cli('force', 'on', '--for', '5m')
+        self.assertTrue(os.path.exists(S.flag_file()))
+        self.assertEqual(self.run_cli('force', 'off').returncode, 0)
+        self.assertFalse(os.path.exists(S.flag_file()))
+        self.assertIsNone(self.state()['forced'])
+
+    def test_cli_force_off_with_nothing_forced_is_fine(self):
+        self.assertEqual(self.run_cli('force', 'off').returncode, 0)
+
+    def test_cli_tick_does_not_revive_stale_fallback_on_an_unknown_reading(self):
+        self.enable()
+        self.account(usage=None)
+        stale = fallback_state(episode=9, provider_ok=True)
+        S.write(stale, NOW - 30 * 60)
+        S.sync_flag(stale, NOW - 30 * 60)
+        out = self.run_cli('tick')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        state = self.state()
+        self.assertEqual((state['mode'], state['episode']), ('anthropic', 0))
+        self.assertFalse(os.path.exists(S.flag_file()))
+
+    def test_cli_force_does_not_revive_a_stale_fallback(self):
+        self.enable()
+        self.account(usage=usage_answer(five=90))
+        self.run_cli('tick', now=NOW)
+        later = NOW + 30 * 60
+        self.run_cli('force', 'on', '--for', '5m', now=later)
+        self.assertEqual(self.state()['mode'], 'anthropic')
+
+
+class InstallTests(CliBase):
+    def setUp(self):
+        super().setUp()
+        self.bin_dir = os.path.join(self.tmp, 'user-bin')
+        self.unit_dir = os.path.join(self.home, '.config', 'systemd', 'user')
+        self.scripts = os.path.join(self.home, '.claude', 'scripts')
+        os.makedirs(self.bin_dir)
+        os.makedirs(self.scripts)
+        for name in ('claude-fallback', 'claude-desktop-provider'):
+            with open(os.path.join(self.scripts, name), 'w') as fh:
+                fh.write('#!/bin/sh\n')
+        self.date = __import__('datetime').datetime.fromtimestamp(NOW, __import__('datetime').timezone.utc
+                                                                  ).strftime('%Y%m%d')
+
+    def links(self, *names):
+        self.set_config({'bin_dir': self.bin_dir, 'bin_links': list(names)})
+
+    def tree(self):
+        out = {}
+        for base, _, files in os.walk(self.tmp):
+            for name in files + [d for d in os.listdir(base) if os.path.islink(os.path.join(base, d))]:
+                path = os.path.join(base, name)
+                if not path.endswith('systemctl.log'):
+                    out[path] = os.readlink(path) if os.path.islink(path) else slurp(path)
+        return out
+
+    def systemctl_log(self):
+        try:
+            return slurp(os.path.join(self.tmp, 'systemctl.log')).splitlines()
+        except OSError:
+            return []
+
+    def test_install_print_shows_units_and_links_and_writes_nothing(self):
+        self.links('claude-ollama', 'claude-desktop-provider')
+        before = self.tree()
+        out = self.run_cli('install', '--print')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        for needle in ('fallback-mode.service', 'fallback-mode.timer', 'OnUnitActiveSec=120s', 'tick',
+                       f'link {self.bin_dir}/claude-ollama -> {self.scripts}/claude-fallback',
+                       f'link {self.bin_dir}/claude-desktop-provider -> {self.scripts}/claude-desktop-provider'):
+            self.assertIn(needle, out.stdout)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.systemctl_log(), [])
+        self.assertFalse(os.path.exists(self.unit_dir) or os.path.exists(self.state_dir))
+
+    def test_install_print_says_which_existing_file_would_be_renamed(self):
+        self.links('claude-ollama')
+        with open(os.path.join(self.bin_dir, 'claude-ollama'), 'w') as fh:
+            fh.write('old launcher')
+        out = self.run_cli('install', '--print')
+        self.assertIn(f'renamed to claude-ollama.bak-{self.date} first', out.stdout)
+        self.assertEqual(slurp(os.path.join(self.bin_dir, 'claude-ollama')), 'old launcher')
+
+    def test_install_writes_the_units_and_enables_the_timer(self):
+        self.set_config({'tick_interval_s': 90})
+        out = self.run_cli('install')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        service = slurp(os.path.join(self.unit_dir, 'fallback-mode.service'))
+        timer = slurp(os.path.join(self.unit_dir, 'fallback-mode.timer'))
+        self.assertIn(f'ExecStart={sys.executable} {SCRIPT} tick', service)
+        self.assertIn('OnUnitActiveSec=90s', timer)
+        self.assertEqual(self.systemctl_log(), ['--user daemon-reload', '--user enable --now fallback-mode.timer'])
+        self.assertTrue(os.path.exists(os.path.join(self.state_dir, 'install.json')))
+
+    def test_install_links_the_launchers_and_renames_what_was_there(self):
+        self.links('claude-ollama', 'claude-desktop-provider', 'claude-fallback')
+        old = os.path.join(self.bin_dir, 'claude-ollama')
+        with open(old, 'w') as fh:
+            fh.write('old launcher')
+        os.symlink('/nonexistent/elsewhere', os.path.join(self.bin_dir, 'claude-desktop-provider'))
+        out = self.run_cli('install')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(os.readlink(old), f'{self.scripts}/claude-fallback')
+        self.assertEqual(slurp(f'{old}.bak-{self.date}'), 'old launcher')
+        self.assertEqual(os.readlink(os.path.join(self.bin_dir, 'claude-desktop-provider')),
+                         f'{self.scripts}/claude-desktop-provider')
+        self.assertEqual(os.readlink(os.path.join(self.bin_dir, 'claude-fallback')), f'{self.scripts}/claude-fallback')
+
+    def test_install_never_touches_a_claude_in_the_bin_directory(self):
+        self.links('claude-ollama')
+        path = os.path.join(self.bin_dir, 'claude')
+        with open(path, 'w') as fh:
+            fh.write('the real CLI link')
+        self.assertEqual(self.run_cli('install').returncode, 0)
+        self.assertEqual(slurp(path), 'the real CLI link')
+        self.assertEqual(self.run_cli('uninstall').returncode, 0)
+        self.assertEqual(slurp(path), 'the real CLI link')
+        self.assertEqual(sorted(os.listdir(self.bin_dir)), ['claude'])
+
+    def test_install_a_link_named_claude_is_refused_and_nothing_is_written(self):
+        self.links('claude-ollama', 'claude')
+        before = self.tree()
+        out = self.run_cli('install')
+        self.assertEqual(out.returncode, 2)
+        self.assertIn('claude', out.stderr)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.systemctl_log(), [])
+        self.assertEqual(self.run_cli('install', '--print').returncode, 2)
+
+    def test_install_odd_link_names_are_refused(self):
+        for bad in ('../escape', 'a/b', '-rf'):
+            self.links(bad)
+            self.assertEqual(self.run_cli('install').returncode, 2, bad)
+        self.assertFalse(os.path.exists(self.unit_dir))
+
+    def test_install_a_missing_launcher_is_refused_before_anything_is_written(self):
+        self.links('claude-ollama')
+        os.unlink(os.path.join(self.scripts, 'claude-fallback'))
+        before = self.tree()
+        out = self.run_cli('install')
+        self.assertEqual(out.returncode, 3)
+        self.assertIn('not installed', out.stderr)
+        self.assertEqual(self.tree(), before)
+
+    def test_install_twice_keeps_the_first_backup_and_makes_no_second_one(self):
+        self.links('claude-ollama')
+        old = os.path.join(self.bin_dir, 'claude-ollama')
+        with open(old, 'w') as fh:
+            fh.write('old launcher')
+        self.run_cli('install')
+        self.assertEqual(self.run_cli('install').returncode, 0)
+        self.assertEqual(sorted(os.listdir(self.bin_dir)), ['claude-ollama', f'claude-ollama.bak-{self.date}'])
+        self.run_cli('uninstall')
+        self.assertEqual(slurp(old), 'old launcher')   # still restorable after a second install
+
+    def test_install_a_failing_systemctl_is_reported_but_the_files_stay(self):
+        self.stub('systemctl', 'exit 1')
+        out = self.run_cli('install')
+        self.assertEqual(out.returncode, 1)
+        self.assertIn('systemctl failed', out.stdout)
+        self.assertTrue(os.path.exists(os.path.join(self.unit_dir, 'fallback-mode.timer')))
+
+    def test_install_without_systemctl_does_not_raise(self):
+        os.unlink(os.path.join(self.bin, 'systemctl'))
+        self.assertEqual(self.run_cli('install').returncode, 1)
+
+    def test_install_uninstall_removes_only_what_was_recorded_and_restores_the_old_file(self):
+        self.links('claude-ollama')
+        old = os.path.join(self.bin_dir, 'claude-ollama')
+        with open(old, 'w') as fh:
+            fh.write('old launcher')
+        os.makedirs(self.unit_dir, exist_ok=True)
+        other = os.path.join(self.unit_dir, 'other.service')
+        with open(other, 'w') as fh:
+            fh.write('not ours')
+        self.run_cli('install')
+        out = self.run_cli('uninstall')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(slurp(old), 'old launcher')
+        self.assertEqual(sorted(os.listdir(self.unit_dir)), ['other.service'])
+        self.assertEqual(slurp(other), 'not ours')
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'install.json')))
+        self.assertIn('--user disable --now fallback-mode.timer', self.systemctl_log())
+
+    def test_install_uninstall_leaves_a_link_someone_changed(self):
+        self.links('claude-ollama')
+        self.run_cli('install')
+        path = os.path.join(self.bin_dir, 'claude-ollama')
+        os.unlink(path)
+        with open(path, 'w') as fh:
+            fh.write('replaced by hand')
+        self.run_cli('uninstall')
+        self.assertEqual(slurp(path), 'replaced by hand')
+
+    def test_install_uninstall_with_nothing_recorded_does_nothing(self):
+        before = self.tree()
+        out = self.run_cli('uninstall')
+        self.assertEqual(out.returncode, 0)
+        self.assertIn('nothing recorded', out.stdout)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.systemctl_log(), [])
+
+    def test_install_the_code_never_runs_the_desktop_provider(self):
+        for name in ('install.py', 'cli.py'):
+            text = slurp(os.path.join(LIB, 'fallback_mode', name))
+            self.assertNotRegex(text, r'subprocess[^\n]*desktop', name)
+
+
+class LauncherTests(Base):
+    """The launcher always runs a fake CLI and a loopback health stub; no real login or provider is touched."""
+
+    def setUp(self):
+        super().setUp()
+        self.up_file = os.path.join(self.tmp, 'up')
+        open(self.up_file, 'w').close()
+        self.server = HealthServer(self.up_file)
+        self.addCleanup(self.server.close)
+        self.output = os.path.join(self.tmp, 'fake-cli.json')
+        self.fake = os.path.join(self.tmp, 'fake-cli')
+        with open(self.fake, 'w') as fh:
+            fh.write(f'''#!{sys.executable}
+import json, os, sys
+with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
+    json.dump({{"argv": sys.argv[1:], "env": dict(os.environ)}}, fh)
+''')
+        os.chmod(self.fake, 0o700)
+        self.set_config({'enabled': True, 'provider': {
+            'base_url': f'http://127.0.0.1:{self.server.server.server_address[1]}', 'auth_token': 'placeholder',
+            'model': 'm:cloud', 'health_url': self.server.url, 'service': 'stub.service', 'start_wait_s': 1}})
+        self.stub('systemctl', f'echo "$*" >> "{self.tmp}/systemctl.log"')
+        self.stub('bwrap')
+        self.stub('socat')
+        self.work = os.path.join(self.tmp, 'work')
+        os.makedirs(self.work)
+
+    def run_launcher(self, *args, env=None):
+        environ = self.env(FALLBACK_CLAUDE_BIN=self.fake, FALLBACK_MODE_FAKE_OUT=self.output,
+                           FALLBACK_MODE_NOW=str(NOW))
+        environ.update(env or {})
+        return subprocess.run([sys.executable, str(REPO_ROOT / 'global/scripts/claude-fallback'), *args],
+                              capture_output=True, text=True, env=environ, timeout=30, cwd=self.work)
+
+    def fake_call(self):
+        with open(self.output) as fh:
+            return json.load(fh)
+
+    def test_launcher_configures_the_provider_model_on_every_tier(self):
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        call = self.fake_call()
+        self.assertEqual(call['argv'][:2], ['--model', 'm:cloud'])
+        for key in ('ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL',
+                    'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_SMALL_FAST_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL'):
+            self.assertEqual(call['env'][key], 'm:cloud', key)
+        self.assertEqual(call['env']['ANTHROPIC_BASE_URL'], f'http://127.0.0.1:{self.server.server.server_address[1]}')
+        self.assertEqual(call['env']['ANTHROPIC_AUTH_TOKEN'], 'placeholder')
+        self.assertEqual(call['env']['ANTHROPIC_API_KEY'], '')
+        self.assertEqual(call['env']['CLAUDE_FALLBACK_RUN'], '1')
+        launcher_settings = json.loads(call['argv'][call['argv'].index('--settings') + 1])
+        self.assertEqual(launcher_settings['tui'], 'default')
+        for key in ('ENABLE_CLAUDEAI_MCP_SERVERS', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+                    'DISABLE_ERROR_REPORTING', 'DISABLE_TELEMETRY'):
+            self.assertIn(key, call['env'])
+
+    def test_launcher_without_a_model_exits_3_and_starts_nothing(self):
+        self.set_config({'enabled': True, 'provider': {'model': '', 'health_url': self.server.url}})
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 3)
+        self.assertIn('model', out.stderr)
+        self.assertFalse(os.path.exists(self.output))
+        self.assertEqual(self.server.requests, [])
+
+    def test_launcher_rebuilds_the_environment_from_the_allow_list(self):
+        secrets = {'CLAUDE_CODE_OAUTH_TOKEN': 'synthetic-oauth', 'CLAUDE_CODE_MESSAGING_TOKEN': 'synthetic-message',
+                   'CLAUDE_CODE_ACCOUNT_UUID': 'synthetic-account', 'CLAUDE_CODE_ORGANIZATION_UUID': 'synthetic-org',
+                   'CLAUDE_CODE_ENTRYPOINT': 'claude-desktop', 'UNLISTED_VALUE': 'not-kept',
+                   'SYNTHETIC_TOKEN': 'not-kept', 'SYNTHETIC_KEY': 'not-kept', 'SYNTHETIC_SECRET': 'not-kept'}
+        out = self.run_launcher('-p', 'hi', env=dict(secrets, LC_SYNTHETIC='allowed', FALLBACK_MODE_VISIBLE='yes'))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        env = self.fake_call()['env']
+        for key in secrets:
+            self.assertNotIn(key, env, key)
+        self.assertEqual(env['LC_SYNTHETIC'], 'allowed')
+        self.assertEqual(env['FALLBACK_MODE_VISIBLE'], 'yes')
+        self.assertNotIn('synthetic-oauth', json.dumps(env))
+
+    def test_launcher_wildcards_never_keep_sensitive_suffixes(self):
+        sensitive = {'XDG_SESSION_TOKEN': 'synthetic-token', 'FALLBACK_MODE_API_KEY': 'synthetic-key',
+                     'XDG_SESSION_SECRET': 'synthetic-secret', 'FALLBACK_MODE_PASSWORD': 'synthetic-password'}
+        out = self.run_launcher('-p', 'hi', env=dict(sensitive, FALLBACK_MODE_VISIBLE='yes', LC_VISIBLE='yes'))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        env = self.fake_call()['env']
+        for key in sensitive:
+            self.assertNotIn(key, env, key)
+        self.assertEqual(env['FALLBACK_MODE_VISIBLE'], 'yes')
+        self.assertEqual(env['LC_VISIBLE'], 'yes')
+        self.assertEqual(env['ANTHROPIC_AUTH_TOKEN'], 'placeholder', 'launcher-set variables remain authoritative')
+
+    def test_launcher_adds_configured_denies_to_the_callers_list(self):
+        self.set_config({'enabled': True, 'deny_tools': ['Read(**/.env*)'], 'provider': {
+            'model': 'm:cloud', 'health_url': self.server.url}})
+        out = self.run_launcher('-p', 'hi', '--disallowedTools', 'Bash(rm:*)')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        argv = self.fake_call()['argv']
+        self.assertNotIn('Bash(rm:*)', argv[:argv.index('--disallowedTools')])
+        deny_at = argv.index('--disallowedTools')
+        self.assertIn('Read(**/.env*)', argv[deny_at:])
+        self.assertIn('Bash(rm:*)', argv[deny_at:])
+        self.assertNotIn('--model=m:cloud', argv)
+
+    def test_launcher_provider_asleep_is_started_once_before_the_cli(self):
+        os.unlink(self.up_file)
+        self.stub('systemctl', f'echo "$*" >> "{self.tmp}/systemctl.log"; : > "{self.up_file}"')
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(slurp(os.path.join(self.tmp, 'systemctl.log')).splitlines(), ['--user start stub.service'])
+        self.assertGreaterEqual(len(self.server.requests), 2)
+
+    def test_launcher_sandbox_settings_limit_filesystem_and_network(self):
+        denied = os.path.join(self.tmp, 'denied-store')
+        other = os.path.join(self.tmp, 'other-checkout')
+        os.makedirs(denied)
+        os.makedirs(other)
+        self.set_config({'enabled': True, 'sandbox': {'deny_read': [denied], 'other_checkouts': [other]},
+                         'provider': {'base_url': f'http://127.0.0.1:{self.server.server.server_address[1]}',
+                                      'health_url': self.server.url, 'model': 'm:cloud'}})
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        call = self.fake_call()
+        self.assertEqual(call['argv'].count('--settings'), 1)
+        settings = json.loads(call['argv'][call['argv'].index('--settings') + 1])
+        sandbox = settings['sandbox']
+        self.assertIs(sandbox['enabled'], True)
+        self.assertIs(sandbox['failIfUnavailable'], True)
+        self.assertIs(sandbox['allowUnsandboxedCommands'], False)
+        self.assertEqual(sandbox['excludedCommands'], [])
+        self.assertEqual(sandbox['filesystem']['allowWrite'],
+                         [os.path.realpath(self.work), os.path.realpath(call['env']['TMPDIR'])])
+        self.assertEqual(sandbox['filesystem']['denyRead'], [os.path.realpath(denied), os.path.realpath(other)])
+        self.assertEqual(sandbox['network']['allowedDomains'],
+                         [f'127.0.0.1:{self.server.server.server_address[1]}'])
+        self.assertNotEqual(call['env']['TMPDIR'], self.tmp)
+        self.assertFalse(os.path.exists(call['env']['TMPDIR']), 'the private temporary directory is removed on exit')
+
+    def test_launcher_file_tool_denies_cover_configured_paths_and_write_boundary(self):
+        denied = os.path.join(self.tmp, 'denied-store')
+        other = os.path.join(self.tmp, 'other-checkout')
+        self.set_config({'enabled': True, 'sandbox': {'deny_read': [denied], 'other_checkouts': [other]},
+                         'provider': {'model': 'm:cloud', 'health_url': self.server.url}})
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        call = self.fake_call()
+        settings = json.loads(call['argv'][call['argv'].index('--settings') + 1])
+        permissions = settings['permissions']
+        rules = set(permissions['deny'])
+        for path in (denied, other):
+            real = os.path.realpath(path)
+            for tool in ('Read', 'Edit', 'Write'):
+                self.assertIn(f'{tool}(/{real})', rules)
+                self.assertIn(f'{tool}(/{real}/**)', rules)
+        self.assertIs(permissions['blockWritesOutsideWorkingDirectories'], True)
+        self.assertEqual(permissions['additionalDirectories'], [os.path.realpath(call['env']['TMPDIR'])])
+
+    def test_launcher_run_with_inherited_directory_is_contained(self):
+        inherited = os.path.join(self.tmp, 'inherited-notes')
+        os.makedirs(inherited)
+        user_settings = os.path.join(self.home, '.claude', 'settings.json')
+        os.makedirs(os.path.dirname(user_settings))
+        with open(user_settings, 'w') as fh:
+            json.dump({'permissions': {'additionalDirectories': [inherited]}}, fh)
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        call = self.fake_call()
+        settings = json.loads(call['argv'][call['argv'].index('--settings') + 1])
+        permissions = settings['permissions']
+        rules = set(permissions['deny'])
+        real = os.path.realpath(inherited)
+        for tool in ('Read', 'Edit', 'Write'):
+            self.assertIn(f'{tool}(/{real})', rules)
+            self.assertIn(f'{tool}(/{real}/**)', rules)
+        self.assertIs(permissions['blockWritesOutsideWorkingDirectories'], True)
+        self.assertEqual(permissions['additionalDirectories'], [os.path.realpath(call['env']['TMPDIR'])])
+
+    def test_launcher_caller_settings_cannot_disable_the_sandbox(self):
+        out = self.run_launcher('-p', 'hi', '--settings', '{"sandbox":{"enabled":false,"failIfUnavailable":false}}')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        argv = self.fake_call()['argv']
+        self.assertEqual(argv.count('--settings'), 1)
+        settings = json.loads(argv[argv.index('--settings') + 1])
+        self.assertIs(settings['sandbox']['enabled'], True)
+        self.assertIs(settings['sandbox']['failIfUnavailable'], True)
+
+    def test_launcher_missing_bubblewrap_refuses_and_status_shows_the_reason(self):
+        os.unlink(os.path.join(self.bin, 'bwrap'))
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 3)
+        self.assertIn('bubblewrap', out.stderr)
+        self.assertFalse(os.path.exists(self.output))
+        status = subprocess.run([sys.executable, SCRIPT, 'status'], capture_output=True, text=True, env=self.env())
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertIn('sandbox', status.stdout)
+        self.assertIn('bubblewrap', status.stdout)
+        data = json.loads(subprocess.run([sys.executable, SCRIPT, 'status', '--json'], capture_output=True, text=True,
+                                         env=self.env()).stdout)
+        self.assertIn('bubblewrap', data['launcher_error'])
+
+    def test_launcher_failed_sandbox_dependency_probe_refuses_to_start(self):
+        self.stub('bwrap', 'exit 1')
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 3)
+        self.assertIn('sandbox', out.stderr)
+        self.assertFalse(os.path.exists(self.output))
+
+    def test_launcher_if_fallback_uses_the_plain_cli_with_an_unchanged_environment_in_anthropic_mode(self):
+        plain = self.stub('claude', f'''printf '%s\\n' "$@" > "{self.tmp}/plain-argv"
+printf '%s\\n' "${{CLAUDE_CODE_OAUTH_TOKEN:-}}" > "{self.tmp}/plain-token"
+''')
+        out = self.run_launcher('--if-fallback', '-p', 'hi', env={'CLAUDE_CODE_OAUTH_TOKEN': 'synthetic-oauth'})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(slurp(os.path.join(self.tmp, 'plain-argv')).splitlines(), ['-p', 'hi'])
+        self.assertEqual(slurp(os.path.join(self.tmp, 'plain-token')), 'synthetic-oauth\n')
+        self.assertFalse(os.path.exists(self.output), plain)
+        self.assertEqual(self.server.requests, [])
+
+    def test_launcher_if_fallback_uses_the_fallback_environment_when_the_mode_is_active(self):
+        S.write({'mode': 'fallback', 'episode': 2}, NOW)
+        out = self.run_launcher('--if-fallback', '-p', 'hi', env={'CLAUDE_CODE_OAUTH_TOKEN': 'synthetic-oauth'})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        env = self.fake_call()['env']
+        self.assertEqual(env['CLAUDE_FALLBACK_RUN'], '1')
+        self.assertNotIn('CLAUDE_CODE_OAUTH_TOKEN', env)
+
+
+class LauncherAuthTests(Base):
+    """Real-CLI header test: synthetic values only, a temporary HOME and a loopback provider.
+
+    This covers the OAuth environment-variable path proved by probe 0.2. A synthetic credentials file is present too,
+    but it is not a valid claude.ai login, so this does NOT prove the credentials-file path; the observed placeholder
+    authorization is only the same limited evidence as that probe. CI skips the test when the real CLI is absent.
+    """
+
+    def test_launcher_auth_never_sends_the_synthetic_login_to_the_provider(self):
+        real_cli = shutil.which('claude')
+        if not real_cli:
+            self.skipTest('real CLI absent; launcher_auth is skipped (the variable path needs that executable)')
+        outer = self
+        self.requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def record(self, body=b''):
+                outer.requests.append({'path': self.path, 'headers': dict(self.headers), 'body': body})
+
+            def answer(self, code=200, data=None):
+                payload = json.dumps(data or {}).encode()
+                self.send_response(code)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_GET(self):
+                self.record()
+                self.answer(data={'version': 'synthetic-stub'})
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+                self.record(body)
+                self.answer(data={'id': 'msg_synthetic', 'type': 'message', 'role': 'assistant', 'model': 'm:cloud',
+                                  'content': [{'type': 'text', 'text': 'OK'}], 'stop_reason': 'end_turn',
+                                  'stop_sequence': None, 'usage': {'input_tokens': 1, 'output_tokens': 1}})
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f'http://127.0.0.1:{server.server_address[1]}'
+        self.set_config({'enabled': True, 'provider': {'base_url': base, 'health_url': base + '/api/version',
+                                                       'model': 'm:cloud', 'auth_token': 'placeholder'}})
+        token = 'synthetic-login-never-send'
+        credentials = os.path.join(self.home, '.claude', '.credentials.json')
+        os.makedirs(os.path.dirname(credentials))
+        with open(credentials, 'w') as fh:
+            json.dump({'claudeAiOauth': {'accessToken': token, 'refreshToken': 'synthetic-refresh',
+                                         'expiresAt': 4102444800000}}, fh)
+        out = subprocess.run([sys.executable, str(REPO_ROOT / 'global/scripts/claude-fallback'), '-p', 'hi',
+                              '--output-format', 'json'], capture_output=True, text=True, timeout=90,
+                             env=self.env(FALLBACK_CLAUDE_BIN=real_cli, CLAUDE_CODE_OAUTH_TOKEN=token,
+                                          FALLBACK_MODE_NOW=str(NOW), PATH=self.bin + os.pathsep + os.defpath))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertTrue(self.requests, 'the real CLI made no request to the header-logging stub')
+        for request in self.requests:
+            recorded = json.dumps(dict(request, body=request['body'].decode(errors='replace')))
+            self.assertNotIn(token, recorded)
+            self.assertNotIn('synthetic-refresh', recorded)
+            authorization = request['headers'].get('Authorization')
+            if authorization is not None:
+                self.assertEqual(authorization, 'Bearer placeholder')
+
+    def test_launcher_real_sandbox_denies_a_read_outside_the_grants(self):
+        executables = {name: shutil.which(name) for name in ('claude', 'bwrap', 'socat')}
+        missing = [name for name, path in executables.items() if not path]
+        if missing:
+            self.skipTest('real CLI sandbox test needs ' + ', '.join(missing))
+        denied = os.path.join(self.tmp, 'denied')
+        os.makedirs(denied)
+        with open(os.path.join(denied, 'synthetic.txt'), 'w') as fh:
+            fh.write('synthetic-private-marker')
+        outer = self
+        self.tool_results = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def answer(self, data):
+                payload = json.dumps(data).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_GET(self):
+                self.answer({'version': 'synthetic-stub'})
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+                request = json.loads(body)
+                results = []
+                for message in request.get('messages', []):
+                    content = message.get('content', [])
+                    if isinstance(content, list):
+                        results += [item for item in content if isinstance(item, dict) and item.get('type') == 'tool_result']
+                if results:
+                    outer.tool_results.extend(results)
+                    self.answer({'id': 'msg_synthetic_done', 'type': 'message', 'role': 'assistant',
+                                 'model': 'm:cloud', 'content': [{'type': 'text', 'text': 'DONE'}],
+                                 'stop_reason': 'end_turn', 'stop_sequence': None,
+                                 'usage': {'input_tokens': 1, 'output_tokens': 1}})
+                    return
+                self.answer({'id': 'msg_synthetic_tool', 'type': 'message', 'role': 'assistant', 'model': 'm:cloud',
+                             'content': [{'type': 'tool_use', 'id': 'toolu_synthetic', 'name': 'Bash',
+                                          'input': {'command': f'cat {denied}/synthetic.txt'}}],
+                             'stop_reason': 'tool_use', 'stop_sequence': None,
+                             'usage': {'input_tokens': 1, 'output_tokens': 1}})
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f'http://127.0.0.1:{server.server_address[1]}'
+        self.set_config({'enabled': True, 'sandbox': {'deny_read': [denied]},
+                         'provider': {'base_url': base, 'health_url': base + '/api/version', 'model': 'm:cloud',
+                                      'auth_token': 'placeholder'}})
+        out = subprocess.run([sys.executable, str(REPO_ROOT / 'global/scripts/claude-fallback'), '-p', 'hi',
+                              '--output-format', 'json', '--strict-mcp-config'], capture_output=True, text=True,
+                             timeout=90, env=self.env(FALLBACK_CLAUDE_BIN=executables['claude'],
+                                                      PATH=self.bin + os.pathsep + os.defpath))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertTrue(self.tool_results, 'the real CLI did not return a Bash result')
+        self.assertTrue(all(result.get('is_error') for result in self.tool_results), self.tool_results)
+        self.assertNotIn('synthetic-private-marker', json.dumps(self.tool_results))
+        self.assertIn('No such file or directory', json.dumps(self.tool_results))
+
+
+class DesktopProviderTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.config_1p = os.path.join(self.tmp, 'app-1p.json')
+        self.config_3p = os.path.join(self.tmp, 'app-3p.json')
+        self.profile = os.path.join(self.tmp, 'profile')
+        self.app_log = os.path.join(self.tmp, 'app.log')
+        app = os.path.join(self.tmp, 'app-stub')
+        with open(app, 'w') as fh:
+            fh.write(f'#!/bin/sh\nprintf "%s|%s\\n" "$CLAUDE_CONFIG_DIR" "$*" >> "{self.app_log}"\n')
+        os.chmod(app, 0o700)
+        with open(self.config_1p, 'w') as fh:
+            json.dump({'provider': 'anthropic'}, fh)
+        with open(self.config_3p, 'w') as fh:
+            json.dump({'provider': 'ollama', 'baseUrl': 'http://127.0.0.1:0'}, fh)
+        self.set_config({'desktop': {'app_bin': app, 'config_1p': self.config_1p, 'config_3p': self.config_3p,
+                                     'config_library': self.profile, 'process_pattern': ''}})
+
+    def run_desktop(self, action):
+        return subprocess.run([sys.executable, str(REPO_ROOT / 'global/scripts/claude-desktop-provider'), action],
+                              capture_output=True, text=True, env=self.env(), timeout=30)
+
+    def test_desktop_provider_status_reports_third_party_and_closed_without_writes(self):
+        before = {path: slurp(path) for path in (self.config_1p, self.config_3p)}
+        out = self.run_desktop('status')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('third-party', out.stdout)
+        self.assertIn('not open', out.stdout)
+        self.assertEqual({path: slurp(path) for path in before}, before)
+        self.assertFalse(os.path.exists(self.profile))
+        self.assertFalse(os.path.exists(self.app_log))
+
+    def test_desktop_provider_switch_uses_the_selected_config_and_profile(self):
+        out = self.run_desktop('ollama')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        active = os.path.join(self.profile, 'claude_desktop_config.json')
+        self.assertEqual(json.loads(slurp(active))['provider'], 'ollama')
+        self.assertIn(self.profile, slurp(self.app_log))
+        self.assertEqual(json.loads(slurp(self.config_3p))['provider'], 'ollama')
+
+    def test_desktop_provider_is_never_executed_by_another_module_piece(self):
+        candidates = [REPO_ROOT / 'global/scripts/fallback-mode', REPO_ROOT / 'global/scripts/claude-fallback',
+                      REPO_ROOT / 'global/hooks/fallback-gate']
+        candidates += list((REPO_ROOT / 'global/scripts/lib/fallback_mode').glob('*.py'))
+        for path in candidates:
+            if not path.is_file():
+                continue
+            text = path.read_text()
+            self.assertNotRegex(text, r'(?s)(subprocess|os\.exec|os\.posix_spawn|Popen)[^;\n]*claude-desktop-provider',
+                                str(path))
+            self.assertNotRegex(text, r'(?s)(subprocess|os\.exec|os\.posix_spawn|Popen)[^;\n]*DESKTOP_LAUNCHER',
+                                str(path))
+
+
+class GateBase(Base):
+    def setUp(self):
+        super().setUp()
+        self.gate = str(REPO_ROOT / 'global/hooks/fallback-gate')
+        self.cwd = os.path.join(self.tmp, 'work')
+        os.makedirs(self.cwd)
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'}})
+        installed = os.path.join(self.home, '.claude', 'scripts')
+        os.makedirs(installed)
+        for name in ('fallback-mode', 'supervisor-lock'):
+            target = os.path.join(installed, name)
+            with open(target, 'w') as fh:
+                fh.write('#!/bin/sh\nexit 0\n')
+            os.chmod(target, 0o700)
+            os.symlink(target, os.path.join(self.bin, name))
+
+    def activate(self, episode=7, **extra):
+        S.write(dict(fallback_state(), episode=episode, **extra), NOW)
+
+    def hook(self, event='UserPromptSubmit', prompt='hello', tool='Read', tool_input=None, session='S', origin='human',
+             env=None, raw=None):
+        payload = {'hook_event_name': event, 'session_id': session, 'cwd': self.cwd}
+        if event == 'UserPromptSubmit':
+            payload.update(prompt=prompt, origin={'kind': origin} if origin else None)
+        else:
+            payload.update(tool_name=tool, tool_input=tool_input or {})
+        data = raw if raw is not None else json.dumps(payload)
+        environ = self.env(FALLBACK_MODE_NOW=str(NOW), PATH=self.bin + os.pathsep + os.defpath)
+        environ.update(env or {})
+        out = subprocess.run([sys.executable, self.gate], input=data, capture_output=True, text=True,
+                             env=environ, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stderr, '')
+        return json.loads(out.stdout) if out.stdout.strip() else None
+
+    def session_files(self):
+        directory = os.path.join(self.state_dir, 'sessions')
+        return [os.path.join(directory, name) for name in os.listdir(directory) if name.endswith('.json')] \
+            if os.path.isdir(directory) else []
+
+
+class GatePromptTests(GateBase):
+    def test_gate_prompt_anthropic_mode_prints_nothing(self):
+        self.assertIsNone(self.hook(prompt='<task-notification>done</task-notification>', origin='task-notification'))
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'held-0.jsonl')))
+        self.assertEqual(self.session_files(), [])
+
+    def test_gate_prompt_holds_and_journals_an_automated_prompt(self):
+        self.activate()
+        prompt = '<task-notification>' + ('synthetic ' * 40) + '</task-notification>'
+        out = self.hook(prompt=prompt, origin='task-notification')
+        self.assertEqual(out['decision'], 'block')
+        self.assertIn('fallback', out['reason'])
+        with open(os.path.join(self.state_dir, 'held-7.jsonl')) as fh:
+            row = json.loads(fh.read())
+        self.assertEqual(row['session_id'], 'S')
+        self.assertEqual(row['prompt'], ' '.join(prompt.split())[:240])
+        self.assertIn('time', row)
+
+    def test_gate_prompt_held_prefix_blocks_even_with_human_origin(self):
+        self.activate()
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'},
+                         'held_prompt_prefixes': ['<scheduled-task name="synthetic-task"']})
+        out = self.hook(prompt='<scheduled-task name="synthetic-task" file="x">body</scheduled-task>')
+        self.assertEqual(out['decision'], 'block')
+        self.assertTrue(os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl')))
+
+    def test_gate_prompt_account_switch_marker_always_passes(self):
+        self.activate()
+        for _ in range(2):
+            self.assertIsNone(self.hook(prompt='[cambio de cuenta] synthetic resume', origin='task-notification'))
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl')))
+
+    def test_gate_prompt_watcher_marker_passes_once_per_session_and_episode(self):
+        self.activate()
+        prompt = '<task-notification>FALLBACK 7</task-notification>'
+        self.assertIsNone(self.hook(prompt=prompt, origin='task-notification'))
+        second = self.hook(prompt=prompt, origin='task-notification')
+        self.assertEqual(second['decision'], 'block')
+        self.assertIsNone(self.hook(prompt=prompt, origin='task-notification', session='other'))
+
+    def test_gate_prompt_watcher_marker_must_match_current_episode(self):
+        self.activate(episode=7)
+        stale = self.hook(prompt='<task-notification>FALLBACK 6</task-notification>', origin='task-notification')
+        self.assertEqual(stale['decision'], 'block')
+        current = '<task-notification>FALLBACK 7</task-notification>'
+        self.assertIsNone(self.hook(prompt=current, origin='task-notification'))
+        repeated = self.hook(prompt=current, origin='task-notification')
+        self.assertEqual(repeated['decision'], 'block')
+
+    def test_gate_prompt_typed_prompt_has_context_and_resets_the_budget(self):
+        self.activate()
+        out = self.hook(prompt='please do one small thing')
+        context = out['hookSpecificOutput']['additionalContext']
+        for needle in ('nearly spent', 'short', 'runs', 'advisor', 'new sessions'):
+            self.assertIn(needle, context)
+        files = self.session_files()
+        self.assertEqual(len(files), 1)
+        with open(files[0]) as fh:
+            record = json.load(fh)
+        self.assertEqual((record['episode'], record['calls']), (7, 0))
+        record['calls'] = 9
+        with open(files[0], 'w') as fh:
+            json.dump(record, fh)
+        self.hook(prompt='another small request')
+        with open(files[0]) as fh:
+            self.assertEqual(json.load(fh)['calls'], 0)
+
+    def test_gate_prompt_fallback_process_is_never_held(self):
+        self.activate()
+        self.assertIsNone(self.hook(prompt='<task-notification>automatic</task-notification>',
+                                    origin='task-notification', env={'CLAUDE_FALLBACK_RUN': '1'}))
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl')))
+
+
+class GateDesktopTests(GateBase):
+    def test_gate_desktop_denies_subagents_and_session_creation_with_the_run_command(self):
+        self.activate()
+        tools = ('Agent', 'Task', 'mcp__ccd_session__start_session', 'mcp__ccd_session__spawn_task',
+                 'mcp__ccd_session__hand_off_to_session')
+        for index, tool in enumerate(tools):
+            with self.subTest(tool=tool):
+                out = self.hook(event='PreToolUse', tool=tool, session=f'S{index}')
+                decision = out['hookSpecificOutput']
+                self.assertEqual(decision['permissionDecision'], 'deny')
+                self.assertIn('fallback-mode run add', decision['permissionDecisionReason'])
+
+    def test_gate_desktop_fallback_process_keeps_its_own_subagents(self):
+        self.activate()
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', env={'CLAUDE_FALLBACK_RUN': '1'}))
+
+    def test_gate_desktop_first_call_notice_is_once_per_session_and_episode(self):
+        self.activate(episode=3)
+        first = self.hook(event='PreToolUse', tool='Read', tool_input={'file_path': 'README.md'})
+        reason = first['hookSpecificOutput']['permissionDecisionReason']
+        self.assertIn('remaining work', reason)
+        self.assertIn('end the turn', reason)
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Read', tool_input={'file_path': 'README.md'}))
+        self.activate(episode=4)
+        self.assertIsNotNone(self.hook(event='PreToolUse', tool='Read', tool_input={'file_path': 'README.md'}))
+
+    def test_gate_desktop_budget_denies_after_the_cap_with_named_exceptions(self):
+        self.activate()
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'}, 'handoff_max_calls': 2})
+        self.assertIsNotNone(self.hook(event='PreToolUse', tool='Read'))
+        for _ in range(2):
+            self.assertIsNone(self.hook(event='PreToolUse', tool='Read'))
+        denied = self.hook(event='PreToolUse', tool='Edit')
+        self.assertIn('end the turn', denied['hookSpecificOutput']['permissionDecisionReason'])
+        allowed = [('Bash', {'command': 'fallback-mode run add --cwd . --brief-file brief --check "exit 0"'}),
+                   ('Bash', {'command': 'supervisor-lock wait --owner S --timeout 600'}),
+                   ('mcp__ccd_turn__wrap_up', {}), ('mcp__ccd_session_mgmt__stop_session', {})]
+        for tool, tool_input in allowed:
+            with self.subTest(tool=tool, command=tool_input.get('command')):
+                self.assertIsNone(self.hook(event='PreToolUse', tool=tool, tool_input=tool_input))
+        bypass = self.hook(event='PreToolUse', tool='Bash', tool_input={'command': 'echo fallback-mode'})
+        self.assertIn('end the turn', bypass['hookSpecificOutput']['permissionDecisionReason'])
+
+    def test_gate_desktop_after_cap_allows_only_exact_installed_commands(self):
+        self.activate()
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'}, 'handoff_max_calls': 1})
+        self.hook(event='PreToolUse', tool='Read')
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Read'))
+        for command in ('fallback-mode status `printf synthetic`', 'fallback-mode status $(printf synthetic)',
+                        'python3 /tmp/fallback-mode', '/tmp/fallback-mode status'):
+            with self.subTest(command=command):
+                out = self.hook(event='PreToolUse', tool='Bash', tool_input={'command': command})
+                self.assertIn('end the turn', out['hookSpecificOutput']['permissionDecisionReason'])
+        for command in ('fallback-mode status', 'supervisor-lock wait --owner S --timeout 600'):
+            with self.subTest(command=command):
+                self.assertIsNone(self.hook(event='PreToolUse', tool='Bash', tool_input={'command': command}))
+
+    def test_gate_desktop_typed_prompt_starts_a_new_budget_without_a_second_notice(self):
+        self.activate()
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'}, 'handoff_max_calls': 1})
+        self.hook(event='PreToolUse', tool='Read')
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Read'))
+        self.assertIsNotNone(self.hook(event='PreToolUse', tool='Read'))
+        self.hook(prompt='a new small request')
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Read'))
+
+    def test_gate_desktop_session_scoped_force_does_not_affect_another_session(self):
+        S.write({'mode': 'anthropic', 'episode': 2, 'forced': {'until': NOW + 300, 'session': 'S'}}, NOW)
+        forced = self.hook(event='PreToolUse', tool='Agent', session='S')
+        self.assertIn('fallback-mode run add', forced['hookSpecificOutput']['permissionDecisionReason'])
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', session='T'))
+
+
+class GateKimiTests(GateBase):
+    def kimi(self, tool, tool_input=None, cwd=None, env=None):
+        if cwd is not None:
+            original = self.cwd
+            self.cwd = cwd
+            self.addCleanup(setattr, self, 'cwd', original)
+        return self.hook(event='PreToolUse', tool=tool, tool_input=tool_input,
+                         env=dict({'CLAUDE_FALLBACK_RUN': '1'}, **(env or {})))
+
+    def denied(self, out, needle):
+        self.assertIsNotNone(out)
+        decision = out['hookSpecificOutput']
+        self.assertEqual(decision['permissionDecision'], 'deny')
+        self.assertIn(needle, decision['permissionDecisionReason'])
+
+    def test_gate_kimi_denies_secret_reads_globs_greps_and_commands(self):
+        cases = [('Read', {'file_path': 'app/.env.local'}),
+                 ('Read', {'file_path': 'app/private.pem'}),
+                 ('Grep', {'path': 'app/.ssh', 'pattern': 'synthetic'}),
+                 ('Glob', {'pattern': '**/.aws/**'}),
+                 ('Bash', {'command': 'cat app/.env'}),
+                 ('Read', {'file_path': 'app/.credentials.json'})]
+        for tool, tool_input in cases:
+            with self.subTest(tool=tool, input=tool_input):
+                self.denied(self.kimi(tool, tool_input), 'secret')
+        self.assertIsNone(self.kimi('Read', {'file_path': 'README.md'}))
+        self.assertIsNone(self.kimi('Bash', {'command': 'printf synthetic'}))
+
+    def test_gate_kimi_denies_every_test_account_store_call(self):
+        for command in ('test-account list', 'python3 /synthetic/test-account exec --alias x -- env',
+                        '~/.claude/scripts/test-account env-file'):
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), 'test-account')
+
+    def test_gate_kimi_protected_push_is_denied_but_own_feature_push_passes(self):
+        for command in ('git push origin HEAD:main', 'git push origin develop', 'git push origin :production'):
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), 'protected')
+        self.assertIsNone(self.kimi('Bash', {'command': 'git push -u origin feature/x'}))
+
+    def test_gate_kimi_bulk_and_repo_pushes_cannot_bypass_protected_branches(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'main', self.cwd], check=True)
+        subprocess.run(['git', '-C', self.cwd, 'checkout', '-q', '-b', 'feature/review'], check=True)
+        for command in ('git push --all origin', 'git push --mirror origin'):
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), 'cannot determine')
+        self.denied(self.kimi('Bash', {'command': 'git push --repo=origin HEAD:main'}), 'protected')
+
+    def test_gate_kimi_merge_and_rebase_are_denied_only_on_a_protected_current_branch(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'main', self.cwd], check=True)
+        for command in ('git merge feature/x', 'git rebase feature/x'):
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), 'protected')
+        subprocess.run(['git', '-C', self.cwd, 'checkout', '-q', '-b', 'feature/x'], check=True)
+        self.assertIsNone(self.kimi('Bash', {'command': 'git merge feature/other'}))
+
+    def test_gate_kimi_git_operations_use_the_effective_checkout(self):
+        main = os.path.join(self.tmp, 'main-checkout')
+        subprocess.run(['git', 'init', '-q', '-b', 'main', main], check=True)
+        subprocess.run(['git', '-C', main, 'config', 'user.name', 'Synthetic Test'], check=True)
+        subprocess.run(['git', '-C', main, 'config', 'user.email', 'test@example.invalid'], check=True)
+        with open(os.path.join(main, 'tracked.txt'), 'w') as fh:
+            fh.write('synthetic\n')
+        subprocess.run(['git', '-C', main, 'add', 'tracked.txt'], check=True)
+        subprocess.run(['git', '-C', main, 'commit', '-q', '-m', 'Initial synthetic fixture'], check=True)
+        shutil.rmtree(self.cwd)
+        subprocess.run(['git', '-C', main, 'worktree', 'add', '-q', '-b', 'feature/review', self.cwd], check=True)
+        for command in (f'git -C {main} merge feature/x', f'git -C {main} rebase feature/x'):
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), 'protected')
+        self.denied(self.kimi('Bash', {'command': f'git -C {main} push origin'}), 'explicit refspec')
+        self.assertIsNone(self.kimi('Bash', {'command': f'git -C {self.cwd} merge feature/other'}))
+        self.assertIsNone(self.kimi('Bash', {'command': f'git -C {self.cwd} push origin feature/review'}))
+        missing = os.path.join(self.tmp, 'missing-checkout')
+        self.denied(self.kimi('Bash', {'command': f'git -C {missing} push origin'}), 'cannot determine')
+
+    def test_gate_kimi_deploy_answers_pauses_and_priorities_are_denied(self):
+        cases = [('make deploy', 'deploy'), ('terraform apply -auto-approve', 'deploy'),
+                 ('ask-queue answer synthetic --text no', 'answer'),
+                 ('project-pause pause /synthetic --order test', 'pause'),
+                 ('project-pause resume /synthetic', 'resume'),
+                 ('heavy-job priority 123 --order synthetic', 'priority'),
+                 ('heavy-job run --priority-order synthetic -- exit 0', 'priority')]
+        for command, needle in cases:
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), needle)
+        self.assertIsNone(self.kimi('Bash', {'command': 'git commit -m synthetic'}))
+        self.denied(self.kimi('Bash', {'command': 'heavy-job run -- exit 0'}),
+                    'fallback: command form not on the allow-list')
+
+    def test_gate_kimi_quoting_and_whitespace_do_not_bypass_command_denials(self):
+        cases = [('"test-account" list', 'test-account'), ('"ask-queue" list', 'question queue'),
+                 ('"project-pause" resume /synthetic', 'resume'),
+                 ('"heavy-job" priority 123 --order synthetic', 'priority'),
+                 ('"make" deploy', 'deploy'), ('make   deploy', 'deploy')]
+        for command, needle in cases:
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), needle)
+
+    def test_gate_kimi_git_cannot_switch_redirect_or_reconfigure_its_target(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'feature/review', self.cwd], check=True)
+        main = os.path.join(self.tmp, 'main-checkout')
+        subprocess.run(['git', 'init', '-q', '-b', 'main', main], check=True)
+        cases = ('git switch main && git merge feature/x', 'git switch main && git push origin',
+                 f'GIT_DIR={main}/.git GIT_WORK_TREE={main} git merge feature/x',
+                 'git checkout main', 'git worktree add /tmp/synthetic feature/x',
+                 'git -c push.default=matching push origin', f'git --git-dir={main}/.git merge feature/x',
+                 f'git --work-tree={main} merge feature/x')
+        for command in cases:
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), 'fallback-gate')
+
+    def test_gate_kimi_push_requires_an_explicit_refspec(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'feature/review', self.cwd], check=True)
+        self.denied(self.kimi('Bash', {'command': 'git push origin'}), 'explicit refspec')
+        self.denied(self.kimi('Bash', {'command': 'git -c push.default=matching push origin'}), 'fallback-gate')
+        self.assertIsNone(self.kimi('Bash', {'command': 'git push origin feature/review'}))
+
+    def test_gate_kimi_interpreter_one_liners_cannot_access_queue_storage(self):
+        queue = os.path.join(self.tmp, 'custom-queue-store')
+        os.makedirs(queue)
+        queue_file = os.path.join(queue, 'project.jsonl')
+        cases = (f'python3 -c "print(open(\'{queue_file}\').read())"',
+                 f'python3 -c "open(\'{queue_file}\', \'a\').write(\'synthetic\')"',
+                 f'sh -c "cat {queue_file}"', f'bash -c "printf synthetic >> {queue_file}"',
+                 f'perl -e "open F, q(<{queue_file}>)"',
+                 f'node -e "require(\'fs\').readFileSync(\'{queue_file}\')"')
+        for command in cases:
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}, env={'ASK_QUEUE_DIR': queue}), 'question queue')
+
+    def test_gate_kimi_shell_wrappers_cannot_hide_cd(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'feature/review', self.cwd], check=True)
+        main = os.path.join(self.tmp, 'main-checkout')
+        subprocess.run(['git', 'init', '-q', '-b', 'main', main], check=True)
+        for wrapper in ('command', 'builtin'):
+            command = f'{wrapper} cd {main} && git merge feature/x'
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}),
+                            'fallback: command form not on the allow-list')
+                self.denied(self.kimi('Bash', {'command': command}), wrapper)
+
+    def test_gate_kimi_ansi_c_quoting_cannot_hide_commands(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'feature/review', self.cwd], check=True)
+        for command in ("$'git' switch main && git merge feature/x", "$'test-account' list"):
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}),
+                            'fallback: command form not on the allow-list')
+
+    def test_gate_kimi_attached_interpreter_flags_are_denied(self):
+        queue = os.path.join(self.tmp, 'custom-queue-store')
+        os.makedirs(queue)
+        queue_file = os.path.join(queue, 'project.jsonl')
+        command = f'python3 -c"print(open(\'{queue_file}\').read())"'
+        self.denied(self.kimi('Bash', {'command': command}, env={'ASK_QUEUE_DIR': queue}),
+                    'fallback: command form not on the allow-list')
+        self.denied(self.kimi('Bash', {'command': command}), '-cprint')
+
+    def test_gate_kimi_allowlist_keeps_ordinary_commands_working(self):
+        for command in ('git status', 'python3 -m unittest scripts/toolkit/tests/pieces/test_fallback_mode.py',
+                        'openspec validate kimi-fallback --strict'):
+            with self.subTest(command=command):
+                self.assertIsNone(self.kimi('Bash', {'command': command}))
+
+    def test_gate_kimi_allowlist_does_not_affect_other_processes(self):
+        for command in ('command cd /synthetic', 'python3 -c"print(\'synthetic\')"', 'not-on-the-allow-list'):
+            with self.subTest(command=command):
+                self.assertIsNone(self.hook(event='PreToolUse', tool='Bash', tool_input={'command': command}))
+
+    def test_gate_kimi_allowlist_denies_unrecognised_shell_forms(self):
+        cases = ('cd .', 'env git status', 'NAME=value git status', 'git status | not-on-the-allow-list',
+                 'git status\ngit init', 'git status `printf synthetic`', 'git status <(printf synthetic)',
+                 'git status &', 'git status <<EOF', 'git status > /synthetic/outside',
+                 'python3 /synthetic/outside.py', 'git init')
+        for command in cases:
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}),
+                            'fallback: command form not on the allow-list')
+        with open(os.path.join(self.cwd, 'synthetic_script.py'), 'w') as fh:
+            fh.write('print("synthetic")\n')
+        for command in ('git status && printf synthetic', 'git status | wc -l', 'git status > synthetic-status.txt',
+                        'python3 synthetic_script.py --safe'):
+            with self.subTest(command=command):
+                self.assertIsNone(self.kimi('Bash', {'command': command}))
+
+    def test_gate_kimi_question_queue_cannot_be_used_or_accessed_directly(self):
+        queue_file = '/synthetic/state/ask-queue/project-deadbeef.jsonl'
+        for command in ('ask-queue list', 'python3 /synthetic/ask-queue pending synthetic',
+                        f'cat {queue_file}', f'printf synthetic >> {queue_file}'):
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), 'question queue')
+        for tool, tool_input in (('Read', {'file_path': queue_file}), ('Grep', {'path': os.path.dirname(queue_file)}),
+                                 ('Glob', {'pattern': '/synthetic/state/ask-queue/*.jsonl'})):
+            with self.subTest(tool=tool):
+                self.denied(self.kimi(tool, tool_input), 'question queue')
+        self.assertIsNone(self.kimi('Read', {'file_path': '/synthetic/state/runs/synthetic.json'}))
+
+
+class GateFailopenTests(GateBase):
+    def test_gate_failopen_malformed_input_prints_nothing_and_logs(self):
+        for raw in ('{not json', '[1,2]', '"text"', ''):
+            with self.subTest(raw=raw):
+                self.assertIsNone(self.hook(raw=raw))
+        self.assertTrue(slurp(os.path.join(self.state_dir, 'errors.log')).strip())
+
+    def test_gate_failopen_unreadable_state_lets_the_call_through(self):
+        os.makedirs(self.state_dir)
+        with open(S.state_file(), 'w') as fh:
+            fh.write('{broken')
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Agent'))
+        self.assertIn('corrupt', slurp(os.path.join(self.state_dir, 'errors.log')))
+
+    def test_gate_failopen_corrupt_config_uses_defaults_and_still_denies_agent(self):
+        self.activate()
+        self.set_config('{broken')
+        out = self.hook(event='PreToolUse', tool='Agent')
+        self.assertIn('fallback-mode run add', out['hookSpecificOutput']['permissionDecisionReason'])
+
+    def test_gate_failopen_git_branch_error_never_breaks_the_session(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'main', self.cwd], check=True)
+        out = self.hook(event='PreToolUse', tool='Bash', tool_input={'command': 'git merge feature/x'},
+                        env={'CLAUDE_FALLBACK_RUN': '1', 'PATH': self.bin})
+        self.assertIsNone(out)
+        self.assertTrue(os.path.exists(os.path.join(self.state_dir, 'errors.log')))
+
+
+class GateExemptTests(GateBase):
+    def spend_budget(self):
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'}, 'handoff_max_calls': 1})
+        self.activate()
+        self.assertIsNotNone(self.hook(event='PreToolUse', tool='Read'))
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Read'))
+
+    def test_gate_exempt_rebase_in_linked_worktree_passes_then_cap_resumes(self):
+        self.spend_budget()
+        git_dir = os.path.join(self.tmp, 'linked-git-dir')
+        os.makedirs(os.path.join(git_dir, 'rebase-merge'))
+        with open(os.path.join(self.cwd, '.git'), 'w') as fh:
+            fh.write('gitdir: ' + git_dir + '\n')
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Bash',
+                                    tool_input={'command': 'git rebase --continue'}))
+        shutil.rmtree(os.path.join(git_dir, 'rebase-merge'))
+        out = self.hook(event='PreToolUse', tool='Bash', tool_input={'command': 'git status'})
+        self.assertIn('end the turn', out['hookSpecificOutput']['permissionDecisionReason'])
+
+    def test_gate_exempt_merge_and_cherry_pick_defer_the_first_notice(self):
+        for marker in ('MERGE_HEAD', 'CHERRY_PICK_HEAD'):
+            with self.subTest(marker=marker):
+                self.cwd = os.path.join(self.tmp, marker)
+                os.makedirs(os.path.join(self.cwd, '.git'))
+                self.activate()
+                open(os.path.join(self.cwd, '.git', marker), 'w').close()
+                self.assertIsNone(self.hook(event='PreToolUse', tool='Read', session=marker))
+                os.unlink(os.path.join(self.cwd, '.git', marker))
+                out = self.hook(event='PreToolUse', tool='Read', session=marker)
+                self.assertIn('remaining work', out['hookSpecificOutput']['permissionDecisionReason'])
+
+    def test_gate_exempt_deploy_lock_held_by_a_cli_descendant_defers_the_cap(self):
+        self.spend_budget()
+        lock_path = os.path.join(self.tmp, 'deploy.lock')
+        open(lock_path, 'w').close()
+        locks = os.path.join(self.tmp, 'proc-locks')
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'}, 'handoff_max_calls': 1,
+                         'deploy_lock_paths': [lock_path]})
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        self.addCleanup(child.wait, timeout=5)
+        self.addCleanup(child.terminate)
+        stat_ = os.stat(lock_path)
+        with open(locks, 'w') as fh:
+            fh.write(f'1: FLOCK ADVISORY WRITE {child.pid} {os.major(stat_.st_dev):02x}:'
+                     f'{os.minor(stat_.st_dev):02x}:{stat_.st_ino} 0 EOF\n')
+        env = {'FALLBACK_GATE_PROC_LOCKS': locks}
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Bash',
+                                    tool_input={'command': 'curl --fail http://127.0.0.1:0/health'}, env=env))
+        with open(locks, 'w') as fh:
+            fh.write('')
+        out = self.hook(event='PreToolUse', tool='Bash', tool_input={'command': 'printf done'}, env=env)
+        self.assertIn('end the turn', out['hookSpecificOutput']['permissionDecisionReason'])
+
+
+class GateHookSettingsTests(Base):
+    def test_gate_hook_fast_path_200_real_subprocess_timings(self):
+        fragment = json.loads((REPO_ROOT / 'global/settings/hooks.fallback.json').read_text())
+        self.assertEqual(fragment['PreToolUse'][0]['matcher'], '.*')
+        self.assertIn('UserPromptSubmit', fragment)
+        command = fragment['PreToolUse'][0]['hooks'][0]['command']
+        expected = ('{ [ -e "$HOME/.claude/state/fallback-mode/active" ] || [ "${CLAUDE_FALLBACK_RUN:-}" = 1 ]; } '
+                    '&& exec python3 "$HOME/.claude/hooks/fallback-gate"; exit 0')
+        self.assertEqual(command, expected)
+        self.assertEqual(fragment['UserPromptSubmit'][0]['hooks'][0]['command'], expected)
+
+        hooks = os.path.join(self.home, '.claude', 'hooks')
+        lib = os.path.join(self.home, '.claude', 'scripts', 'lib')
+        os.makedirs(hooks)
+        os.makedirs(lib)
+        shutil.copy2(REPO_ROOT / 'global/hooks/fallback-gate', os.path.join(hooks, 'fallback-gate'))
+        shutil.copytree(REPO_ROOT / 'global/scripts/lib/fallback_mode', os.path.join(lib, 'fallback_mode'))
+        shutil.copy2(REPO_ROOT / 'global/scripts/lib/toolkit_config.py', os.path.join(lib, 'toolkit_config.py'))
+        state = os.path.join(self.home, '.claude', 'state', 'fallback-mode')
+        env = self.env(FALLBACK_MODE_HOME=state, PATH=self.bin + os.pathsep + os.defpath,
+                       FALLBACK_MODE_NOW=str(NOW))
+        payload = json.dumps({'hook_event_name': 'UserPromptSubmit', 'session_id': 'timing', 'cwd': self.tmp,
+                              'prompt': 'small synthetic request', 'origin': {'kind': 'human'}})
+
+        def calls(count):
+            timings = []
+            for _ in range(count):
+                started = time.perf_counter()
+                out = subprocess.run(['sh', '-c', command], input=payload, capture_output=True, text=True,
+                                     env=env, timeout=10)
+                timings.append((time.perf_counter() - started) * 1000)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stderr, '')
+                if os.path.exists(os.path.join(state, 'active')):
+                    self.assertIn('additionalContext', out.stdout)
+                else:
+                    self.assertEqual(out.stdout, '')
+            return timings
+
+        without = calls(200)
+        os.makedirs(state)
+        with open(os.path.join(state, 'state.json'), 'w') as fh:
+            json.dump({'mode': 'fallback', 'episode': 1, 'written_at': NOW}, fh)
+        open(os.path.join(state, 'active'), 'w').close()
+        with_flag = calls(200)
+        medians = statistics.median(without), statistics.median(with_flag)
+        print(f'fallback-gate 200-call medians: without active flag {medians[0]:.2f} ms; '
+              f'with active flag {medians[1]:.2f} ms')
+        self.assertLess(medians[0], 10)
+        self.assertLess(medians[1], 200)
+
+
+class RunBase(CliBase):
+    """A synthetic repository with linked worktrees, plus detached-runner and heavy-job stubs.
+
+    Git is real (the queue's worktree checks must be); every command that can start a unit or semaphore job is a stub.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.make_repo('project-a')
+        self.tree = self.make_worktree(self.repo, 'tree-a', 'feature/a')
+        self.briefs = 0
+        self.systemd_stub()
+
+    def env(self, **extra):
+        env = super().env(**extra)
+        env['PATH'] = self.bin + os.pathsep + os.defpath   # real git; stubs still win for every external service
+        return env
+
+    def git(self, cwd, *args):
+        return subprocess.run(['git', '-C', cwd, *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def make_repo(self, name):
+        repo = os.path.join(self.tmp, name)
+        os.makedirs(repo)
+        subprocess.run(['git', 'init', '-q', '-b', 'main', repo], check=True)
+        self.git(repo, 'config', 'user.name', 'Synthetic Test')
+        self.git(repo, 'config', 'user.email', 'test@example.invalid')
+        with open(os.path.join(repo, 'tracked.txt'), 'w') as fh:
+            fh.write('before\n')
+        self.git(repo, 'add', 'tracked.txt')
+        self.git(repo, 'commit', '-q', '-m', 'Initial synthetic fixture')
+        return repo
+
+    def make_worktree(self, repo, name, branch):
+        path = os.path.join(self.tmp, name)
+        self.git(repo, 'worktree', 'add', '-q', '-b', branch, path)
+        return path
+
+    def brief(self, text='do X\n'):
+        self.briefs += 1
+        path = os.path.join(self.tmp, f'brief-{self.briefs}.md')
+        with open(path, 'w') as fh:
+            fh.write(text)
+        return path
+
+    def add(self, cwd=None, check='exit 0', brief=None, now=False, expect=0, label=None):
+        argv = ['run', 'add', '--cwd', cwd or self.tree, '--brief-file', brief or self.brief(), '--check', check]
+        if label:
+            argv += ['--label', label]
+        if now:
+            argv.append('--now')
+        out = self.run_cli(*argv)
+        self.assertEqual(out.returncode, expect, out.stdout + out.stderr)
+        return out.stdout.strip().splitlines()[0] if out.returncode == 0 else out
+
+    def rows(self, *extra):
+        out = self.run_cli('run', 'list', '--json', *extra)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def row(self, run_id):
+        return next(row for row in self.rows() if row['id'] == run_id)
+
+    def result(self, run_id):
+        with open(os.path.join(self.state_dir, 'runs', run_id, 'result.json')) as fh:
+            return json.load(fh)
+
+    def systemd_stub(self):
+        self.stub('systemd-run', f'''printf '%s\\n' "$*" >> "{self.tmp}/systemd-run.log"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --user|--quiet|--collect) shift ;;
+    --unit=*|--property=*|--description=*) shift ;;
+    *) break ;;
+  esac
+done
+if [ "${{SYSTEMD_STUB_EXECUTE:-0}}" = 1 ]; then "$@"; fi
+exit 0
+''')
+
+    def systemd_calls(self):
+        try:
+            return slurp(os.path.join(self.tmp, 'systemd-run.log')).splitlines()
+        except OSError:
+            return []
+
+    def finish(self, run_id, outcome='done'):
+        path = os.path.join(self.state_dir, 'runs', run_id, 'run.json')
+        with open(path) as fh:
+            data = json.load(fh)
+        data['status'] = outcome
+        data['ended_at'] = NOW
+        with open(path, 'w') as fh:
+            json.dump(data, fh)
+        with open(os.path.join(os.path.dirname(path), 'result.json'), 'w') as fh:
+            json.dump({'outcome': outcome}, fh)
+
+    def launcher(self, body):
+        path = os.path.join(self.home, '.claude', 'scripts', 'claude-fallback')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as fh:
+            fh.write('#!/bin/sh\n' + body + '\n')
+        os.chmod(path, 0o700)
+        return path
+
+    def add_inline(self, check='exit 0', body=None, now=True, cwd=None):
+        stdin = os.path.join(self.tmp, f'launcher-{self.briefs + 1}.stdin')
+        body = body or f'cat > "{stdin}"\nprintf "model output\\nRESULT: done\\n"'
+        self.launcher(body)
+        out = self.run_cli('run', 'add', '--cwd', cwd or self.tree, '--brief-file', self.brief(), '--check', check,
+                           *(['--now'] if now else []),
+                           env={'SYSTEMD_STUB_EXECUTE': '1', 'LAUNCHER_STDIN': stdin})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        return out.stdout.strip().splitlines()[0], stdin
+
+    def execute_inline(self):
+        self.enable()
+        self.account(usage=usage_answer(five=90))
+        self.launcher('cat > "${LAUNCHER_STDIN:?}"\nprintf "model output\\nRESULT: done\\n"')
+
+
+class RunAddTests(RunBase):
+    def test_run_add_valid_worktree_copies_the_brief_and_lists_pending(self):
+        run_id = self.add(label='small piece')
+        self.assertRegex(run_id, r'^\d{8}-\d{6}-[0-9a-f]{6}$')
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['cwd'], row['branch'], row['label']),
+                         ('pending', self.tree, 'feature/a', 'small piece'))
+        self.assertEqual(slurp(os.path.join(self.state_dir, 'runs', run_id, 'brief.md')), 'do X\n')
+        self.assertFalse(os.path.exists(os.path.join(self.tree, 'brief.md')))
+        self.assertNotIn(run_id, self.git(self.tree, 'status', '--porcelain'))
+
+    def test_run_add_accepts_a_subdirectory_and_normalises_to_the_worktree(self):
+        nested = os.path.join(self.tree, 'nested')
+        os.makedirs(nested)
+        run_id = self.add(cwd=nested)
+        self.assertEqual(self.row(run_id)['cwd'], self.tree)
+
+    def test_run_add_refuses_the_main_checkout_and_a_non_git_directory(self):
+        out = self.add(cwd=self.repo, expect=2)
+        self.assertIn('main checkout', out.stderr)
+        plain = os.path.join(self.tmp, 'plain')
+        os.makedirs(plain)
+        out = self.add(cwd=plain, expect=2)
+        self.assertIn('worktree', out.stderr)
+        self.assertEqual(self.rows(), [])
+
+    def test_run_add_refuses_a_protected_branch(self):
+        protected = self.make_worktree(self.repo, 'tree-develop', 'develop')
+        out = self.add(cwd=protected, expect=2)
+        self.assertIn('protected', out.stderr)
+        self.assertIn('develop', out.stderr)
+        self.assertEqual(self.rows(), [])
+
+    def test_run_add_refuses_an_empty_brief_without_copying_it(self):
+        for text in ('', ' \n\t'):
+            out = self.add(brief=self.brief(text), expect=2)
+            self.assertIn('brief', out.stderr)
+        self.assertEqual(self.rows(), [])
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'runs')))
+
+    def test_run_add_refuses_an_excluded_project_by_checkout_or_name(self):
+        self.set_config({'excluded_projects': [self.repo]})
+        out = self.add(expect=2)
+        self.assertIn('excluded', out.stderr)
+        self.set_config({'excluded_projects': [os.path.basename(self.repo)]})
+        self.assertEqual(self.add(expect=2).returncode, 2)
+        self.assertEqual(self.rows(), [])
+
+    def test_run_add_does_not_copy_a_stale_episode_into_new_metadata(self):
+        stale = fallback_state(episode=9)
+        S.write(stale, NOW - 30 * 60)
+        run_id = self.add()
+        with open(os.path.join(self.state_dir, 'runs', run_id, 'run.json')) as fh:
+            data = json.load(fh)
+        self.assertEqual(data['episode'], 0)
+
+    def test_run_add_refuses_a_second_pending_or_running_run_on_the_worktree(self):
+        run_id = self.add()
+        self.assertIn('already', self.add(expect=2).stderr)
+        self.finish(run_id, 'running')
+        self.assertEqual(self.add(expect=2).returncode, 2)
+
+    def test_run_cancel_drops_only_a_pending_run_and_frees_the_worktree(self):
+        run_id = self.add()
+        out = self.run_cli('run', 'cancel', run_id)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.row(run_id)['status'], 'cancelled')
+        other = self.add()
+        self.assertNotEqual(other, run_id)
+        self.finish(other, 'running')
+        self.assertEqual(self.run_cli('run', 'cancel', other).returncode, 2)
+
+    def test_run_list_filters_by_project_and_reports_only_public_metadata(self):
+        first = self.add()
+        other_repo = self.make_repo('project-b')
+        other_tree = self.make_worktree(other_repo, 'tree-b', 'feature/b')
+        second = self.add(cwd=other_tree)
+        rows = self.rows('--project', other_tree)
+        self.assertEqual([row['id'] for row in rows], [second])
+        self.assertNotIn(first, json.dumps(rows))
+        for row in rows:
+            self.assertNotIn('brief', row)
+            self.assertNotIn('check', row)
+
+    def test_run_exec_add_now_probes_the_provider_and_starts_immediately_in_anthropic_mode(self):
+        self.execute_inline()
+        self.account(usage=usage_answer(five=1))
+        stdin = os.path.join(self.tmp, 'launcher.stdin')
+        out = self.run_cli('run', 'add', '--cwd', self.tree, '--brief-file', self.brief(), '--check', 'exit 0', '--now',
+                           env={'SYSTEMD_STUB_EXECUTE': '1', 'LAUNCHER_STDIN': stdin})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        run_id = out.stdout.strip().splitlines()[0]
+        self.assertEqual(self.row(run_id)['status'], 'done')
+        self.assertEqual(len(self.systemd_calls()), 1)
+        self.assertGreaterEqual(len(self.server.requests), 1)
+
+    def test_run_add_now_does_not_revive_a_stale_fallback(self):
+        self.enable()
+        self.account(usage=usage_answer(five=1))
+        stale = fallback_state(episode=9, provider_ok=False, provider_credit_refused=True)
+        S.write(stale, NOW - 30 * 60)
+        S.sync_flag(stale, NOW - 30 * 60)
+        self.assertTrue(os.path.exists(S.flag_file()))
+        run_id, _ = self.add_inline(body='printf "RESULT: done\\n"')
+        self.assertEqual(self.row(run_id)['status'], 'done')
+        state = self.state()
+        self.assertEqual((state['mode'], state['episode']), ('anthropic', 0))
+        self.assertFalse(state['provider_credit_refused'])
+        self.assertIs(state['provider_ok'], True)
+        self.assertFalse(os.path.exists(S.flag_file()))
+
+
+class RunExecTests(RunBase):
+    def test_run_exec_orders_projects_and_enforces_parallel_and_per_project_limits(self):
+        self.enable()
+        self.set_config({'enabled': True, 'provider': dict(C.load()['provider'], model='m:cloud',
+                                                           health_url=self.server.url, service='stub.service'),
+                         'runs': {'max_parallel': 2}})
+        other_repo = self.make_repo('project-b')
+        other_tree = self.make_worktree(other_repo, 'tree-b', 'feature/b')
+        a1 = self.add()
+        a2 = self.add(cwd=self.make_worktree(self.repo, 'tree-a2', 'feature/a2'))
+        b1 = self.add(cwd=other_tree)
+        self.account(usage=usage_answer(five=90))
+        self.assertEqual(self.run_cli('tick').returncode, 0)
+        self.assertEqual([(r['id'], r['status']) for r in self.rows()],
+                         [(a1, 'running'), (a2, 'pending'), (b1, 'running')])
+        self.assertEqual(len(self.systemd_calls()), 2)
+        self.finish(a1)
+        self.run_cli('tick', now=NOW + 60)
+        self.assertEqual(self.row(a2)['status'], 'running')
+        self.assertEqual(self.row(b1)['status'], 'running')
+        self.assertEqual(len(self.systemd_calls()), 3)
+        self.assertIn(f'--unit=fallback-run-{a1}', self.systemd_calls()[0])
+
+    def test_run_exec_anthropic_mode_leaves_an_ordinary_run_pending(self):
+        self.enable()
+        self.account(usage=usage_answer(five=1))
+        run_id = self.add()
+        self.run_cli('tick')
+        self.assertEqual(self.row(run_id)['status'], 'pending')
+        self.assertEqual(self.systemd_calls(), [])
+
+    def test_run_exec_sends_the_preamble_and_brief_and_records_a_done_result(self):
+        self.execute_inline()
+        run_id, stdin = self.add_inline(body=f'''cat > "{self.tmp}/prompt"
+printf 'change\\n' >> tracked.txt
+git add tracked.txt
+git commit -q -m 'Complete the synthetic piece'
+printf 'model output\\nRESULT: done\\n'
+''', check='grep -q change tracked.txt')
+        prompt = slurp(os.path.join(self.tmp, 'prompt'))
+        self.assertIn('must not', prompt)
+        self.assertIn('commit and push only', prompt)
+        self.assertIn('RESULT: done', prompt)
+        self.assertTrue(prompt.endswith('do X\n'))
+        result = self.result(run_id)
+        self.assertEqual((result['outcome'], result['model_exit'], result['check_exit']), ('done', 0, 0))
+        self.assertEqual(result['result_line'], 'RESULT: done')
+        self.assertEqual(result['branch'], 'feature/a')
+        self.assertNotEqual(result['head_before'], result['head_after'])
+        self.assertEqual(result['new_commits'], [self.git(self.tree, 'rev-parse', 'HEAD')])
+        self.assertEqual(result['output'], '')
+        self.assertIn('RESULT: done', result['model_output'])
+
+    def test_run_exec_check_failure_makes_a_done_claim_failed(self):
+        self.execute_inline()
+        run_id, _ = self.add_inline(check='printf "check broke\\n"; exit 7')
+        result = self.result(run_id)
+        self.assertEqual((result['outcome'], result['check_exit'], result['output']),
+                         ('failed', 7, 'check broke\n'))
+
+    def test_run_exec_result_blocked_is_blocked_even_when_the_check_passes(self):
+        self.execute_inline()
+        run_id, _ = self.add_inline(body='printf "RESULT: blocked needs a documented decision\\n"')
+        result = self.result(run_id)
+        self.assertEqual((result['outcome'], result['result_line']),
+                         ('blocked', 'RESULT: blocked needs a documented decision'))
+
+    def test_run_exec_model_failure_is_failed_and_output_is_capped(self):
+        self.execute_inline()
+        run_id, _ = self.add_inline(body="printf 'x%.0s' $(seq 1 2100)\nprintf '\\nRESULT: done\\n'\nexit 9")
+        result = self.result(run_id)
+        self.assertEqual((result['outcome'], result['model_exit']), ('failed', 9))
+        self.assertEqual(len(result['model_output']), 2000)
+
+    def test_run_exec_timeout_test_override(self):
+        self.execute_inline()
+        self.launcher('sleep 10\nprintf "RESULT: done\\n"')
+        out = self.run_cli('run', 'add', '--cwd', self.tree, '--brief-file', self.brief(), '--check', 'exit 0', '--now',
+                           env={'SYSTEMD_STUB_EXECUTE': '1', 'FALLBACK_MODE_RUN_TIMEOUT_S': '2'})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        run_id = out.stdout.strip().splitlines()[0]
+        result = self.result(run_id)
+        self.assertEqual((result['outcome'], result['reason']), ('failed', 'timeout'))
+
+    def test_run_exec_heavy_check_goes_through_heavy_job(self):
+        self.execute_inline()
+        self.stub('heavy-job', f'''if [ "$1" = classify ]; then printf '%s\\n' "$*" >> "{self.tmp}/heavy.log"; exit 0; fi
+if [ "$1" = run ]; then
+  printf '%s\\n' "$*" >> "{self.tmp}/heavy.log"
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+  [ "$1" = -- ] && shift
+  "$@"
+fi
+''')
+        run_id, _ = self.add_inline(check='exit 0')
+        self.assertEqual(self.row(run_id)['status'], 'done')
+        log = slurp(os.path.join(self.tmp, 'heavy.log'))
+        self.assertIn('classify', log)
+        self.assertIn('run --kind gate', log)
+
+    def test_run_exec_light_check_does_not_call_heavy_job_run(self):
+        self.execute_inline()
+        self.stub('heavy-job', f'printf "%s\\n" "$*" >> "{self.tmp}/heavy.log"; exit 1')
+        run_id, _ = self.add_inline()
+        self.assertEqual(self.row(run_id)['status'], 'done')
+        self.assertNotIn('run --kind', slurp(os.path.join(self.tmp, 'heavy.log')))
+
+    def test_run_exec_credit_refusal_does_not_revive_stale_fallback_or_its_active_flag(self):
+        stale = fallback_state(episode=9, provider_ok=True)
+        S.write(stale, NOW - 30 * 60)
+        S.sync_flag(stale, NOW - 30 * 60)
+        self.assertTrue(os.path.exists(S.flag_file()))
+        with mock.patch.object(RUN.N, 'announce'):
+            RUN.mark_credit_refused({'episode': 9}, NOW)
+        state = self.state()
+        self.assertEqual((state['mode'], state['episode']), ('anthropic', 0))
+        self.assertIs(state['provider_ok'], False)
+        self.assertIs(state['provider_credit_refused'], True)
+        self.assertFalse(os.path.exists(S.flag_file()))
+
+    def test_run_exec_credit_refusal_does_not_revive_stale_episode_between_reads(self):
+        stale = fallback_state(episode=9, provider_ok=True)
+        S.write(stale, NOW - 30 * 60)
+        S.sync_flag(stale, NOW - 30 * 60)
+        original_read = S.read
+
+        def write_fresh_state_before_second_read(now, max_age_s):
+            fresh = {'mode': 'anthropic', 'episode': 10, 'provider_ok': True}
+            S.write(fresh, now)
+            S.sync_flag(fresh, now)
+            return original_read(now, max_age_s)
+
+        with mock.patch.object(S, 'read', side_effect=write_fresh_state_before_second_read):
+            with mock.patch.object(RUN.N, 'announce'):
+                RUN.mark_credit_refused({'episode': 9}, NOW)
+        state = self.state()
+        self.assertEqual((state['mode'], state['episode']), ('anthropic', 0))
+        self.assertFalse(os.path.exists(S.flag_file()))
+
+    def test_run_exec_credit_refusal_ignores_http_status_in_model_output(self):
+        self.assertFalse(RUN.credit_refused('handler returned HTTP 402 in the new test', cfg_of()))
+        self.execute_inline()
+        run_id, _ = self.add_inline(body='printf "provider answered HTTP 402: credit exhausted\\nRESULT: done\\n"')
+        self.assertEqual(self.result(run_id)['outcome'], 'done')
+        self.assertIs(self.state()['provider_ok'], True)
+
+    def test_run_exec_credit_refusal_marks_the_provider_down_and_keeps_the_next_run_queued(self):
+        self.execute_inline()
+        second_tree = self.make_worktree(self.repo, 'tree-a2', 'feature/a2')
+        first = self.add()
+        second = self.add(cwd=second_tree)
+        self.launcher('printf "provider answered HTTP 402: credit exhausted\\n" >&2')
+        out = self.run_cli('tick', env={'SYSTEMD_STUB_EXECUTE': '1'})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(self.row(first)['status'], 'failed')
+        self.assertEqual(self.row(first)['reason'], 'credit_refused')
+        self.assertEqual(self.row(second)['status'], 'pending')
+        self.assertIs(self.state()['provider_ok'], False)
+        calls = len(self.systemd_calls())
+        self.run_cli('tick', now=NOW + 60, env={'SYSTEMD_STUB_EXECUTE': '1'})
+        self.assertEqual(self.row(second)['status'], 'pending')
+        self.assertEqual(len(self.systemd_calls()), calls)
+
+    def test_run_exec_structured_cli_credit_error_is_recognised(self):
+        self.execute_inline()
+        run_id, _ = self.add_inline(
+            body="printf '%s\\n' '{\"error\":{\"status\":402,\"message\":\"credit exhausted\"}}' >&2")
+        self.assertEqual(self.result(run_id)['reason'], 'credit_refused')
+        self.assertFalse(self.state()['provider_ok'])
+
+    def test_run_exec_a_failed_unit_start_leaves_the_run_pending(self):
+        self.enable()
+        self.account(usage=usage_answer(five=90))
+        self.stub('systemd-run', 'exit 1')
+        run_id = self.add()
+        self.run_cli('tick')
+        self.assertEqual(self.row(run_id)['status'], 'pending')
+
+
+class RunWaitTests(RunBase):
+    def test_run_wait_returns_the_outcome_exit_codes(self):
+        for outcome, code in (('done', 0), ('failed', 1), ('blocked', 1), ('stopped', 1), ('cancelled', 1)):
+            run_id = self.add(cwd=self.make_worktree(self.repo, f'tree-{outcome}', f'feature/{outcome}'))
+            self.finish(run_id, outcome)
+            out = self.run_cli('run', 'wait', run_id, '--timeout', '1')
+            self.assertEqual(out.returncode, code, (outcome, out.stdout, out.stderr))
+            self.assertIn(outcome, out.stdout)
+
+    def test_run_wait_timeout_leaves_a_running_run_untouched(self):
+        run_id = self.add()
+        self.finish(run_id, 'running')
+        out = self.run_cli('run', 'wait', run_id, '--timeout', '1',
+                           env={'FALLBACK_MODE_RUN_POLL_S': '0.05'})
+        self.assertEqual(out.returncode, 124)
+        self.assertEqual(self.row(run_id)['status'], 'running')
+
+    def test_run_logs_and_result_read_without_changing_the_result(self):
+        self.execute_inline()
+        run_id, _ = self.add_inline(check='printf "check evidence\\n"')
+        result_path = os.path.join(self.state_dir, 'runs', run_id, 'result.json')
+        before = os.stat(result_path).st_mtime_ns
+        logs = self.run_cli('run', 'logs', run_id)
+        self.assertEqual(logs.returncode, 0)
+        self.assertIn('model output', logs.stdout)
+        self.assertIn('check evidence', logs.stdout)
+        text = self.run_cli('run', 'result', run_id)
+        self.assertIn('done', text.stdout)
+        self.assertEqual(os.stat(result_path).st_mtime_ns, before)
+
+    def test_run_stop_uses_only_the_runs_unique_unit_and_marks_stopped(self):
+        run_id = self.add()
+        self.finish(run_id, 'running')
+        out = self.run_cli('run', 'stop', run_id)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.row(run_id)['status'], 'stopped')
+        self.assertIn(f'--user stop fallback-run-{run_id}', slurp(os.path.join(self.tmp, 'systemctl.log')))
+        self.assertEqual(self.run_cli('run', 'stop', run_id).returncode, 2)
+
+    def test_run_unknown_or_unsafe_ids_are_usage_errors(self):
+        for command in ('wait', 'logs', 'result', 'stop', 'cancel'):
+            self.assertEqual(self.run_cli('run', command, '../escape').returncode, 2, command)
+            self.assertEqual(self.run_cli('run', command, '20260101-000000-ffffff').returncode, 2, command)
+
+
+class RunEpisodeTests(RunBase):
+    def test_run_episode_end_finishes_running_but_never_starts_pending(self):
+        self.enable()
+        self.account(usage=usage_answer(five=90))
+        running = self.add()
+        pending = self.add(cwd=self.make_worktree(self.repo, 'tree-a2', 'feature/a2'))
+        self.run_cli('tick')
+        self.finish(running, 'running')
+        later = NOW + 3 * H
+        self.account(usage=usage_answer(five=1, seven=1, now=later))
+        out = self.run_cli('tick', now=later)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(self.state()['mode'], 'anthropic')
+        self.assertEqual(self.row(running)['status'], 'running')
+        self.assertEqual(self.row(pending)['status'], 'pending')
+        self.assertEqual(len(self.systemd_calls()), 1)
+
+    def test_run_episode_runner_has_no_merge_or_deploy_operation(self):
+        # A run can commit its own feature branch; integration and deployment are not runner operations.
+        self.execute_inline()
+        run_id, _ = self.add_inline(body='printf "RESULT: done\\n"')
+        result = self.result(run_id)
+        self.assertEqual(result['branch'], 'feature/a')
+        self.assertEqual(self.git(self.repo, 'branch', '--show-current'), 'main')
+        self.assertEqual(self.git(self.repo, 'rev-parse', 'HEAD'), result['head_before'])
+
+
+class ConfigTests(Base):
+    def test_config_defaults_are_inert_and_complete(self):
+        cfg = C.load()
+        self.assertFalse(cfg['enabled'])
+        self.assertEqual(cfg['provider']['model'], '')
+        self.assertFalse(C.active(cfg))
+        for key, value in {'threshold_pct': 85, 'exit_margin_pct': 10, 'min_dwell_s': 600, 'tick_interval_s': 120,
+                           'state_max_age_s': 600, 'handoff_max_calls': 25}.items():
+            self.assertEqual(cfg[key], value, key)
+        self.assertEqual(cfg['windows'], ['five_hour', 'seven_day'])
+        for key in ('provider', 'env_keep', 'sandbox', 'deny_tools', 'secret_patterns', 'protected_branches',
+                    'command_allowlist', 'git_subcommand_allowlist', 'deploy_patterns', 'held_prompt_prefixes',
+                    'deploy_lock_paths', 'runs', 'excluded_projects', 'bin_dir', 'bin_links', 'desktop'):
+            self.assertIn(key, cfg)
+
+    def test_config_shipped_file_matches_the_code_defaults(self):
+        shipped = json.loads(CONFIG_FILE.read_text())
+        self.assertEqual(shipped, C.DEFAULTS)
+        self.assertIs(shipped['enabled'], False)
+        self.assertEqual(shipped['provider']['model'], '')
+
+    def test_config_shipped_file_passes_the_privacy_check(self):
+        out = subprocess.run([sys.executable, str(REPO_ROOT / 'scripts/privacy-check.py'), '--root', str(REPO_ROOT)],
+                             capture_output=True, text=True, timeout=120)
+        self.assertIn(out.returncode, (0, 1), out.stderr)   # 2 would mean the checker itself could not run
+        findings = [line for line in (out.stdout + out.stderr).splitlines() if 'fallback-mode.json' in line]
+        self.assertEqual(findings, [], findings)
+
+    def test_config_valid_values_replace_the_defaults(self):
+        self.set_config({'enabled': True, 'threshold_pct': 90, 'windows': ['five_hour'], 'bin_links': ['a-link'],
+                         'provider': {'model': 'm:cloud', 'service': 'x.service'}, 'runs': {'max_parallel': 3}})
+        cfg = C.load()
+        self.assertTrue(cfg['enabled'])
+        self.assertEqual((cfg['threshold_pct'], cfg['windows'], cfg['bin_links']), (90, ['five_hour'], ['a-link']))
+        self.assertEqual(cfg['provider']['model'], 'm:cloud')
+        self.assertEqual(cfg['provider']['service'], 'x.service')
+        self.assertEqual(cfg['provider']['base_url'], C.DEFAULTS['provider']['base_url'])   # untouched entry kept
+        self.assertEqual(cfg['runs'], {'max_parallel': 3, 'timeout_min': 240})
+        self.assertTrue(C.active(cfg))
+
+    def test_config_wrong_type_keeps_the_default(self):
+        self.set_config({'enabled': 'yes', 'threshold_pct': '85', 'tick_interval_s': -5, 'windows': 'five_hour',
+                         'deny_tools': [1], 'provider': {'model': 3, 'credit_refusal_pattern': {'statuses': ['402']}},
+                         'runs': {'max_parallel': True}, 'desktop': 'x', 'bin_dir': ''})
+        cfg = C.load()
+        defaults = C.DEFAULTS
+        for key in ('enabled', 'threshold_pct', 'tick_interval_s', 'windows', 'deny_tools', 'desktop', 'runs'):
+            self.assertEqual(cfg[key], defaults[key], key)
+        self.assertEqual(cfg['provider'], defaults['provider'])
+        self.assertEqual(cfg['bin_dir'], defaults['bin_dir'])
+
+    def test_config_zero_where_it_would_disable_a_limit_keeps_the_default(self):
+        self.set_config({'tick_interval_s': 0, 'handoff_max_calls': 0, 'windows': [], 'runs': {'max_parallel': 0}})
+        cfg = C.load()
+        self.assertEqual(cfg['tick_interval_s'], 120)
+        self.assertEqual(cfg['handoff_max_calls'], 25)
+        self.assertEqual(cfg['windows'], ['five_hour', 'seven_day'])
+        self.assertEqual(cfg['runs']['max_parallel'], 2)
+
+    def test_config_corrupt_or_missing_file_gives_the_defaults(self):
+        self.assertEqual(C.load(), C.DEFAULTS)
+        for raw in ('{broken', '[]', '', '{"unknown": 1}'):
+            self.set_config(raw)
+            self.assertEqual(C.load(), C.DEFAULTS, raw)
+
+    def test_config_credit_refusal_pattern_is_a_status_list_plus_optional_body(self):
+        self.set_config({'provider': {'credit_refusal_pattern': {'statuses': [402, 429], 'body_regex': 'credit'}}})
+        self.assertEqual(C.load()['provider']['credit_refusal_pattern'], {'statuses': [402, 429], 'body_regex': 'credit'})
+        self.assertEqual(C.DEFAULTS['provider']['credit_refusal_pattern'], {'statuses': [402], 'body_regex': ''})
+
+
+if __name__ == '__main__':
+    unittest.main()
