@@ -288,3 +288,5 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       `python3 -m unittest scripts.toolkit.tests.pieces.test_fallback_mode` exits 0; `python3 -m unittest
       scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py`, `openspec validate kimi-fallback
       --strict` and `python3 scripts/privacy-check.py --staged` exit 0.
+- [x] 10.5 The launcher no longer emits `Write(...)` deny rules (the CLI ignores them and warns on every launch; the
+      `Edit(...)` rule already covers writes). Check: no generated deny rule starts with `Write(`.

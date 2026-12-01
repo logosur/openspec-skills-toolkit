@@ -222,9 +222,10 @@ D13's operating-system sandbox covers Bash, but the CLI's file tools use permiss
 `permissions.additionalDirectories` entry from user settings. Probe 0.7 found that an empty array in `--settings` does
 not replace those inherited entries. The launcher therefore reads the user-settings list and adds every inherited
 directory to the configured `sandbox.deny_read` and `sandbox.other_checkouts` paths when building file-tool denies.
-Each path gets exact and recursive `Read`, `Edit` and `Write` rules using the CLI's `//<absolute-path>` spelling. An
+Each path gets exact and recursive `Read` and `Edit` rules using the CLI's `//<absolute-path>` spelling. An
 absolute rule with only one leading slash does not match. `Write(...)` alone did not deny the Write tool; the `Edit(...)`
-rule did, including in bypass mode, so all three rules are emitted rather than relying on the Write spelling.
+rule did, including in bypass mode, so only `Read` and `Edit` rules are emitted: the CLI ignores `Write(...)` rules
+and prints a warning on every launch (fixed after the first merge).
 
 `permissions.blockWritesOutsideWorkingDirectories` is required, the working directory remains the run directory, and
 the private temporary directory is supplied as this launch's additional directory so file tools may write there. The
