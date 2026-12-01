@@ -17,7 +17,8 @@ integrate or fallback hand-off outside the isolated tests until section 8.
       validation, cross-subproject overlap rejection and default labels. Cover the single-selector contract; if several
       selectors match, stop at design open question 1 rather than inventing merge precedence.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectValidationTest` covers
-      repository/worktree names, real paths, foreign selectors, absolute paths, `..`, symlink escape and nested paths.
+      repository/worktree names, real paths, foreign selectors, absolute paths, `..`, symlink escape, nested paths and
+      D11's one-warning refusal when several selectors match.
 - [x] 1.3 Implement pure `resolve_membership`, the I/O wrapper `session_subproject`, checkout-relative paths and branch
       lookup through the existing git helpers. Add explicit-assignment precedence, outside-repository rejection and no
       automatic assignment rewrite.
