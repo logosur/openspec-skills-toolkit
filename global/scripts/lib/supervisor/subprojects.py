@@ -1,5 +1,6 @@
 """Declared subprojects: exact selection, validation and deterministic membership."""
 import fcntl
+import fnmatch
 import json
 import os
 import re
@@ -205,6 +206,31 @@ def resolve_membership(declaration, relative_directory, branch, explicit_assignm
     if isinstance(branch, str):
         for subproject_id, spec in declaration.items():
             if any(branch.startswith(prefix) for prefix in spec.get('branch_prefixes') or []):
+                return subproject_id
+    return None
+
+
+def change_owner(declaration, change_directory, slug):
+    """Return the declared id that owns an OpenSpec change, or None for main.
+
+    `change_directory` is the change's folder relative to the repository root. The first declaration whose path
+    contains it wins (a nested OpenSpec tree belongs to its subproject whatever the slug); otherwise the first
+    declaration, in order, with a `changes` glob that matches the slug; otherwise main. Pure: no I/O."""
+    declaration = declaration if isinstance(declaration, dict) else {}
+    relative = None
+    if isinstance(change_directory, str) and change_directory and not os.path.isabs(change_directory):
+        candidate = os.path.normpath(change_directory)
+        if candidate != '..' and not candidate.startswith('..' + os.sep):
+            relative = candidate
+    if relative is not None:
+        for subproject_id, spec in declaration.items():
+            for claimed in spec.get('paths') or []:
+                if (claimed == '.' or relative == claimed
+                        or relative.startswith(claimed.rstrip(os.sep) + os.sep)):
+                    return subproject_id
+    if isinstance(slug, str):
+        for subproject_id, spec in declaration.items():
+            if any(fnmatch.fnmatchcase(slug, pattern) for pattern in spec.get('changes') or []):
                 return subproject_id
     return None
 
