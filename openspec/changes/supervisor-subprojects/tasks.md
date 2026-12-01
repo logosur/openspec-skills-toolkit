@@ -132,27 +132,29 @@ integrate or fallback hand-off outside the isolated tests until section 8.
 
 ## 6. Machine pieces (watcher, watchdog, revival, nudge, account-switch, pause, fallback gate)
 
-- [ ] 6.1 Preserve per-lock iteration in watchdog, revival and unattended tracking; key alerts, retry state, NOMAILBOX and
+- [x] 6.1 Preserve per-lock iteration in watchdog, revival and unattended tracking; key alerts, retry state, NOMAILBOX and
       revive plans by scoped key and render scoped titles. Never regroup by checkout.
-      Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectRevivalTest` proves three
+      Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_subprojects_s6.SubprojectRevivalTest` proves three
       dead locks yield three targets, retries do not collide and only the lock without a mailbox warns.
-- [ ] 6.2 Keep every scoped owner, closer and mailbox in account-switch roles and stopped/pending resume lists; filter each
+- [x] 6.2 Keep every scoped owner, closer and mailbox in account-switch roles and stopped/pending resume lists; filter each
       questions session's ids and tell each owner/closer which scoped watcher to rearm.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_account_switch.SubprojectAccountSwitchTest` covers
       three owners, two closers and separate pending ids for two mailboxes.
-- [ ] 6.3 Change `project-pause.snapshot` to record all repository locks while retaining legacy singular-marker reads;
+- [x] 6.3 Change `project-pause.snapshot` to record all repository locks while retaining legacy singular-marker reads;
       pause all scopes, preserve every owner/mailbox in free, and include every active supervisor in resume wake planning.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_project_pause.SubprojectPauseTest` covers three-lock
       pause, free role protection, three-target resume and a legacy main-only marker.
-- [ ] 6.4 Keep fallback episode state machine-wide while keying watcher markers by lock; filter fallback run worktrees and
+- [x] 6.4 Keep fallback episode state machine-wide while keying watcher markers by lock; filter fallback run worktrees and
       held sessions in `fallback_end_details`, and prove independent per-session hand-off notices/budgets in the gate.
-      Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectFallbackTest && python3 -m
+      Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_subprojects_s6.SubprojectFallbackTest && python3 -m
       unittest scripts.toolkit.tests.pieces.test_fallback_mode.SubprojectFallbackGateTest` covers three notices,
       partitioned FALLBACK_END details and one shared episode.
-- [ ] 6.5 Make session-nudge role/cooldown handling retain distinct scoped candidates and recognize only the matched
+- [x] 6.5 Make session-nudge role/cooldown handling retain distinct scoped candidates and recognize only the matched
       scope's mailbox; do not change nudge timings or fallback/pause policy.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_session_nudge.SubprojectNudgeTest` proves two stopped
       owners survive and app-web's mailbox exclusion does not hide a marketing worker.
+      Note: no code change was needed; `session-nudge` already keys candidates and cooldowns by CLI session id and
+      recognizes a mailbox by its title, so this task is covered by tests only.
 
 ## 7. Skills, contracts, README, example override, shipped config
 
