@@ -84,6 +84,43 @@ VAULT = os.path.expanduser(VAULT_RAW) if VAULT_RAW else ""
 SELF = os.path.abspath(__file__)
 CLI_PATH = HOME + "/.local/bin:/usr/local/bin:/usr/bin:/bin"
 NESTING_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_CHILD_SESSION")
+FALLBACK_SCRIPT = os.path.join(HOME, ".claude", "scripts", "fallback-mode")
+FALLBACK_LAUNCHER = os.path.join(HOME, ".claude", "scripts", "claude-fallback")
+FALLBACK_STATE = os.path.join(os.environ.get("FALLBACK_MODE_HOME") or os.path.join(HOME, ".claude", "state", "fallback-mode"),
+                              "state.json")
+
+
+def fallback_mode():
+    """Machine-level fallback only. Missing/corrupt/stale state and session-scoped forces fail open to the plan."""
+    if not os.path.isfile(FALLBACK_SCRIPT):
+        return False
+    try:
+        with open(FALLBACK_STATE) as fh:
+            state = json.load(fh)
+        written = state["written_at"]
+        max_age = _toolkit_config("fallback-mode", {"state_max_age_s": 600})["state_max_age_s"]
+        if not isinstance(written, (int, float)) or abs(time.time() - written) > max_age:
+            return False
+        if state.get("mode") == "fallback":
+            return True
+        forced = state.get("forced")
+        return bool(isinstance(forced, dict) and not forced.get("session") and forced.get("until", 0) > time.time())
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def fallback_action(r, active=None):
+    """plan | fallback | wait. The optional piece is never consulted when its script is absent."""
+    if not os.path.isfile(FALLBACK_SCRIPT):
+        return "plan"
+    if r.get("fallback") == "kimi":
+        return "fallback"
+    active = fallback_mode() if active is None else active
+    if not active:
+        return "plan"
+    allow, _ = permissions_for(r)
+    connector = any(isinstance(tool, str) and tool.startswith("mcp__claude_ai_") for tool in allow)
+    return "wait" if r.get("fallback") == "wait" or r.get("chrome") or connector else "fallback"
 
 
 # ---------------------------------------------------------------- time helpers
@@ -589,18 +626,42 @@ def cmd_tick(args):
     check_token_expiry()
     if not due:
         return 0
-    paused = usage_paused_until(now)
-    if paused:
-        print(f"routines: {len(due)} due, paused by the usage limit until {paused:%H:%M}")
-        return 0
-    if not api_reachable():
-        print(f"routines: {len(due)} due, waiting for the network ({API_HOST} unreachable)")
-        return 0
-    if not auth_ok():
-        alert_auth("logout", "Rutinas paradas: Claude no tiene sesión", f"{len(due)} rutina(s) esperando. {LOGIN_FIX}")
-        return 0
-    clear_auth_alert("logout")
+    active_fallback = fallback_mode()
+    ready = []
     for r, st, occ in due:
+        action = fallback_action(r, active_fallback)
+        if action == "wait":
+            st["waiting_fallback"] = iso(occ)
+            save_state(r["id"], st)
+            print(f"routines: {r['id']} waiting_fallback (scheduled {iso(occ)})")
+        else:
+            ready.append((r, st, occ))
+    if not ready:
+        return 0
+    # Machine-wide fallback puts every ready routine on the launcher. Outside it, only explicitly forced routines
+    # bypass plan checks: plan routines in the same tick stay due when usage, connectivity or login is unavailable.
+    forced_ready = [entry for entry in ready if entry[0].get("fallback") == "kimi"]
+    plan_ready = [entry for entry in ready if entry[0].get("fallback") != "kimi"]
+    if not active_fallback and plan_ready:
+        blocked = False
+        paused = usage_paused_until(now)
+        if paused:
+            print(f"routines: {len(plan_ready)} due, paused by the usage limit until {paused:%H:%M}")
+            blocked = True
+        elif not api_reachable():
+            print(f"routines: {len(plan_ready)} due, waiting for the network ({API_HOST} unreachable)")
+            blocked = True
+        elif not auth_ok():
+            alert_auth("logout", "Rutinas paradas: Claude no tiene sesión",
+                       f"{len(plan_ready)} rutina(s) esperando. {LOGIN_FIX}")
+            blocked = True
+        else:
+            clear_auth_alert("logout")
+        if blocked:
+            ready = forced_ready
+            if not ready:
+                return 0
+    for r, st, occ in ready:
         unit = "routine-" + re.sub(r"[^A-Za-z0-9_.-]", "-", r["id"])
         cmd = ["systemd-run", "--user", "--collect", "--quiet", f"--unit={unit}",
                f"--description=Claude routine {r['id']}", "--setenv=HOME=" + HOME,
@@ -610,6 +671,7 @@ def cmd_tick(args):
         if res.returncode != 0:
             print(f"routines: could not start {r['id']}: {res.stderr.strip()}", file=sys.stderr)
             continue
+        st.pop("waiting_fallback", None)
         st["previous_scheduled_for"] = st.get("last_scheduled_for")
         st["last_scheduled_for"] = iso(occ)
         st["last_started_at"] = iso(now_local())
@@ -824,8 +886,8 @@ def run_precheck(r, scheduled_for, test):
     return "fail", res.stdout, f"precheck exit {res.returncode}: {tail}"
 
 
-def claude_command(r, allow, deny):
-    cmd = ["claude", "-p", "--permission-mode", "dontAsk", "--output-format", "text",
+def claude_command(r, allow, deny, use_fallback=False):
+    cmd = [FALLBACK_LAUNCHER if use_fallback else "claude", "-p", "--permission-mode", "dontAsk", "--output-format", "text",
            "--allowedTools", ",".join(allow), "--disallowedTools", ",".join(deny)]
     if r.get("model"):
         cmd += ["--model", str(r["model"])]
@@ -841,6 +903,15 @@ def claude_command(r, allow, deny):
 def cmd_run(args):
     reg = load_registry()
     r = find(reg, args.id)
+    action = fallback_action(r)
+    if action == "wait":
+        if not args.test:
+            st = load_state(r["id"])
+            st["waiting_fallback"] = args.scheduled_for or iso(now_local())
+            save_state(r["id"], st)
+        print(f"routines: {r['id']} waiting_fallback")
+        return 0
+    use_fallback = action == "fallback"
     os.makedirs(LOCK_DIR, exist_ok=True)
     # Overlap lock: held (open file + flock) until this process ends, so a second run of the same routine
     # (a manual one, or a tick while the previous occurrence is still going) skips without notifying.
@@ -872,6 +943,7 @@ def cmd_run(args):
                 st.update({"last_run_at": iso(started), "last_exit": 0, "last_result": result})
                 st.pop("waiting_network", None)
                 st.pop("waiting_usage", None)
+                st.pop("waiting_fallback", None)
                 st.pop("failure_notified_at", None)
                 if r.get("at"):
                     st["done"] = True
@@ -892,8 +964,8 @@ def cmd_run(args):
         if precheck_out.strip():
             prompt += "\n\n=== PRECHECK ===\n" + precheck_out
     allow, deny = permissions_for(r)
-    cmd = claude_command(r, allow, deny)
-    env = claude_env()
+    cmd = claude_command(r, allow, deny, use_fallback=use_fallback)
+    env = claude_env(use_token=not use_fallback)
     env["ROUTINE_ID"] = r["id"]
     # A routine that waits on a long command (a full test suite through heavy-job) needs Bash calls longer than
     # the CLI's 10-minute cap; claude reads that cap from BASH_MAX_TIMEOUT_MS.
@@ -931,15 +1003,17 @@ def cmd_run(args):
                 break
             retries.append(f"{now_local().strftime('%H:%M')} {(out or err).strip()[:120]}")
     # A failed precheck's stderr is the script's, not Claude's: never read it as an auth or network problem.
-    no_credentials = precheck_failed is None and auth_rejected(code, out, err)
+    no_credentials = not use_fallback and precheck_failed is None and auth_rejected(code, out, err)
     offline = precheck_failed is None and api_unreachable(code, out, err)
-    limited = precheck_failed is None and not offline and usage_limited(code, out, err)
+    limited = not use_fallback and precheck_failed is None and not offline and usage_limited(code, out, err)
     give_back = (offline or limited) and bool(args.scheduled_for) and not args.test
     resets = usage_resets_at(f"{out}\n{err}", now_local()) if limited else None
     failed = not (offline or limited or no_credentials) and code != 0
     with open(report, "w") as fh:
         fh.write(f"# {r['id']} — {iso(started)}{' (prueba)' if args.test else ''}\n\n")
         fh.write(f"- Exit: {code}\n- Prevista: {args.scheduled_for or 'manual'}\n")
+        if use_fallback:
+            fh.write("- Model: fallback provider through claude-fallback; no plan OAuth token was supplied.\n")
         if precheck_failed is not None:
             fh.write("- El precheck falló: no se llamó a Claude.\n")
         for name in unknown_profiles(r):
@@ -970,6 +1044,7 @@ def cmd_run(args):
         st.pop("last_result", None)
         st.pop("waiting_network", None)
         st.pop("waiting_usage", None)
+        st.pop("waiting_fallback", None)
         if give_back and st.get("last_scheduled_for") == args.scheduled_for:
             st["last_scheduled_for"] = st.get("previous_scheduled_for")
             st["waiting_usage" if limited else "waiting_network"] = args.scheduled_for
@@ -982,7 +1057,7 @@ def cmd_run(args):
         elif code == 0:
             st.pop("failure_notified_at", None)
         save_state(r["id"], st)
-        if code == 0:
+        if code == 0 and not use_fallback:
             clear_usage_pause()
         if offline:
             pass   # nothing the developer can fix from a notification; the run is retried with the network
@@ -1028,6 +1103,8 @@ def cmd_import(args):
             r = {"id": t["id"], "enabled": bool(t.get("enabled")), "cwd": t.get("cwd") or HOME,
                  "prompt_file": t.get("filePath") or os.path.join(PROMPTS, t["id"], "SKILL.md"),
                  "source": f"desktop-app account {account}"}
+            if t.get("fallback") in ("kimi", "wait"):
+                r["fallback"] = t["fallback"]
             if t.get("cronExpression"):
                 r["cron"] = t["cronExpression"]
             elif t.get("fireAt"):
@@ -1069,7 +1146,7 @@ def cmd_add(args):
          "profiles": args.profile or []}
     for field, value in (("model", args.model), ("effort", args.effort), ("timeout_min", args.timeout_min),
                          ("precheck", args.precheck), ("add_dirs", args.add_dir),
-                         ("bash_timeout_min", args.bash_timeout_min)):
+                         ("bash_timeout_min", args.bash_timeout_min), ("fallback", args.fallback)):
         if value:
             r[field] = value
     if args.cron:
@@ -1133,8 +1210,9 @@ def cmd_list(args):
             nxt = next_occurrence(r["cron"], now).strftime("%Y-%m-%d %H:%M") if r["enabled"] else "-"
         last = (st.get("last_run_at") or "-")[:16].replace("T", " ")
         exit_text = ("sin red" if st.get("waiting_network") else "sin uso" if st.get("waiting_usage")
-                     else str(st.get("last_exit", "-")))
-        if st.get("last_result", "").startswith("skipped") and not (st.get("waiting_network") or st.get("waiting_usage")):
+                     else "reserva" if st.get("waiting_fallback") else str(st.get("last_exit", "-")))
+        if st.get("last_result", "").startswith("skipped") and not (st.get("waiting_network") or st.get("waiting_usage")
+                                                                 or st.get("waiting_fallback")):
             exit_text = "omitida"   # the precheck found nothing to do
         rows.append((r["id"], "sí" if r["enabled"] else "no", when, nxt, last, exit_text))
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
@@ -1184,6 +1262,8 @@ def main():
     p.add_argument("--add-dir", action="append", help="extra directory for `claude --add-dir` (repeatable)")
     p.add_argument("--bash-timeout-min", type=int,
                    help="let one Bash call of the run last up to N minutes (BASH_MAX_TIMEOUT_MS; the CLI caps at 10)")
+    p.add_argument("--fallback", choices=("kimi", "wait"),
+                   help="kimi always uses the fallback launcher; wait holds the routine during fallback mode")
     args = ap.parse_args()
     handlers = {
         "import": cmd_import, "list": cmd_list, "status": cmd_list, "tick": cmd_tick, "run": cmd_run,

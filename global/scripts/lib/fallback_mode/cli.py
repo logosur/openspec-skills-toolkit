@@ -1,0 +1,397 @@
+"""Command line of fallback-mode (design D3, D4, D11)."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+from . import config as C
+from . import sandbox as B
+from . import decide as D
+from . import notify as N
+from . import paths, provider, reader, runs
+from . import state as S
+
+OK, FAILED, USAGE, REFUSED = 0, 1, 2, 3
+MAX_FORCE_S = 30 * 60
+TIMER = 'fallback-mode.timer'
+LAUNCHER = 'claude-fallback'
+
+
+def stamp(epoch_s) -> str:
+    if not isinstance(epoch_s, (int, float)) or isinstance(epoch_s, bool):
+        return '?'
+    return datetime.fromtimestamp(epoch_s, timezone.utc).strftime('%Y-%m-%dT%H:%MZ')
+
+
+def runs_queued() -> bool:
+    """Whether fallback runs wait in the queue. The provider is then probed in anthropic mode too, so a run added
+    with --now finds it awake."""
+    return runs.queued()
+
+
+# ------------------------------------------------------------------ tick
+
+def cmd_tick(args, cfg, now):
+    try:
+        with S.locked():
+            stored, _ = S.read_raw()
+            if not C.active(cfg):
+                if not S.usable(stored, now, cfg['state_max_age_s']):
+                    stored = None
+                decision = D.decide({}, None, stored, cfg, now)
+                reading = {}
+            else:
+                reading = reader.read(cfg, now, fresh=args.fresh)
+                # A tick re-evaluates an old episode from a trusted reading; an unknown reading must not revive it.
+                if (stored is not None and not S.usable(stored, now, cfg['state_max_age_s'])
+                        and not reading.get('trusted')):
+                    stored = None
+                decision = D.decide(reading, reading.get('refusal'), stored, cfg, now)
+
+            prev = stored or {}
+            provider_ok = prev.get('provider_ok')
+            notified = prev.get('provider_notified_episode')
+            change = None
+            watching = C.active(cfg) and (decision['mode'] == 'fallback' or S.forced_in_force(decision, now)
+                                          or runs_queued())
+            if watching and not prev.get('provider_credit_refused'):
+                provider_ok = provider.check(cfg)['ok']
+                change = provider.change(prev.get('provider_ok'), provider_ok, decision['episode'], notified)
+                if change == 'down':
+                    notified = decision['episode']
+            elif prev.get('provider_credit_refused'):
+                provider_ok = False
+
+            new = dict(decision, provider_ok=provider_ok, provider_notified_episode=notified,
+                       provider_credit_refused=bool(prev.get('provider_credit_refused')))
+            S.write(new, now)
+            S.sync_flag(new, now)
+    except OSError as exc:
+        print(f'fallback-mode: cannot write the state: {exc}', file=sys.stderr)
+        return FAILED
+    if decision['event']:
+        N.announce(decision['event'], now, decision['episode'], decision['reason'])
+    if change == 'down':
+        N.announce('provider-down', now, decision['episode'])
+    elif change == 'up':
+        S.log_flip(now, 'provider-up', decision['episode'], 'the provider answers again')
+    if C.active(cfg):
+        try:
+            runs.dispatch(cfg, now, args.script)
+        except (OSError, runs.RunError) as exc:
+            print(f'fallback-mode: cannot dispatch runs: {exc}', file=sys.stderr)
+            return FAILED
+    print(status_line(status_data(cfg, now)))
+    return OK
+
+
+# ------------------------------------------------------------------ status
+
+def status_data(cfg: dict, now: float) -> dict:
+    st = S.read(now, cfg['state_max_age_s'])
+    active = C.active(cfg)
+    reading_at = st.get('reading_at')
+    return {
+        'mode': st['mode'], 'enabled': bool(cfg['enabled']), 'model_configured': C.model_set(cfg),
+        'active': active, 'episode': st.get('episode', 0), 'since': st.get('since'), 'reason': st.get('reason'),
+        'unusable': st.get('unusable'), 'state_age_s': st.get('age'), 'stored_mode': st.get('stored_mode'),
+        'reading_trusted': st.get('trusted'), 'reading_at': reading_at, 'problem': st.get('problem'),
+        'provider_ok': st.get('provider_ok'), 'forced': st.get('forced') if S.forced_in_force(st, now) else None,
+        'in_fallback': S.in_fallback(st, now), 'launcher_error': B.error(),
+    }
+
+
+def status_line(s: dict) -> str:
+    if not s['active']:
+        return ('fallback-mode: anthropic, disabled (the config piece has enabled false or no provider model)'
+                if s['unusable'] in (None, 'missing') else
+                f'fallback-mode: anthropic, disabled ({s["unusable"]} state; the config piece has enabled false '
+                'or no provider model)')
+    if s['unusable'] == 'missing':
+        return 'fallback-mode: anthropic (no state yet: run `fallback-mode tick` or install the timer)'
+    if s['unusable'] == 'corrupt':
+        return 'fallback-mode: anthropic (the state file is corrupt; the next tick rewrites it)'
+    if s['unusable'] == 'stale':
+        age = s['state_age_s']
+        return (f'fallback-mode: anthropic (the state is stale: written {int(age // 60) if age is not None else "?"}'
+                f' min ago, the timer may be stopped; it said {s["stored_mode"]})')
+    parts = []
+    if s['mode'] == 'fallback':
+        parts.append(f'fallback since {stamp(s["since"])} (episode {s["episode"]}): {N.reason_text(s["reason"])}')
+    else:
+        parts.append('anthropic' + (f' (episode {s["episode"]} ended)' if s['episode'] else ''))
+    if s['reading_trusted']:
+        parts.append(f'reading trusted at {stamp(s["reading_at"])}')
+    else:
+        why = s['problem'] and reader.PROBLEMS.get(s['problem'], s['problem'])
+        parts.append(f'reading unknown since {stamp(s["reading_at"]) if s["reading_at"] else "ever"}'
+                     + (f' ({why})' if why else ''))
+    if s['provider_ok'] is not None:
+        parts.append('provider ' + ('ok' if s['provider_ok'] else 'NOT answering'))
+    if s['forced']:
+        scope = f', session {s["forced"]["session"]}' if s['forced'].get('session') else ''
+        parts.append(f'forced until {stamp(s["forced"]["until"])}{scope}')
+    return 'fallback-mode: ' + '; '.join(parts)
+
+
+def cmd_status(args, cfg, now):
+    s = status_data(cfg, now)
+    line = status_line(s)
+    if s['launcher_error']:
+        line += f'; sandbox launcher refused: {s["launcher_error"]}'
+    print(json.dumps(s, indent=2, sort_keys=True) if args.json else line)
+    return OK
+
+
+# ------------------------------------------------------------------ doctor
+
+def systemctl(*argv):
+    try:
+        return subprocess.run(['systemctl', '--user', *argv], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def cmd_doctor(args, cfg, now):
+    if not C.active(cfg):
+        print('fallback-mode: disabled (enabled is false or no provider model): nothing to check')
+        return OK
+    problems = []
+
+    def report(ok, text, fails=True):
+        print(('ok    ' if ok else ('FAIL  ' if fails else 'warn  ')) + text)
+        if not ok and fails:
+            problems.append(text)
+
+    report(os.path.isfile(reader.account_switch_path()), 'accounts module (account-switch script) present')
+    st = S.read(now, cfg['state_max_age_s'])
+    if st['unusable'] is None:
+        report(True, f'state fresh (written {int(st["age"])} s ago)')
+    elif st['unusable'] == 'stale':
+        report(False, f'state is stale (written {int((st["age"] or 0) // 60)} min ago): the timer is stopped or failing')
+    else:
+        report(False, f'state is {st["unusable"]}: run `fallback-mode tick`')
+    res = systemctl('is-active', TIMER)
+    report(bool(res and res.stdout.strip() == 'active'), f'timer {TIMER} active')
+    answering = provider.probe(cfg['provider']['health_url'])
+    needed = st.get('mode') == 'fallback' or runs_queued()
+    report(answering, 'provider answers its health URL' + ('' if answering or needed else
+                                                          ' (asleep: the launcher starts it when needed)'),
+           fails=needed)
+    report(os.path.isfile(os.path.join(paths.claude_dir(), 'scripts', LAUNCHER)), f'launcher scripts/{LAUNCHER} installed')
+    print('fallback-mode doctor: ' + ('all good' if not problems else f'{len(problems)} problem(s)'))
+    return OK if not problems else FAILED
+
+
+# ------------------------------------------------------------------ force
+
+def parse_duration(text: str):
+    m = re.fullmatch(r'(\d+)\s*([smh]?)', text.strip())
+    return int(m.group(1)) * {'': 1, 's': 1, 'm': 60, 'h': 3600}[m.group(2)] if m else None
+
+
+def cmd_force(args, cfg, now):
+    try:
+        with S.locked():
+            stored = S.fresh_raw(now, cfg['state_max_age_s'])
+            st = D.base_state(stored)
+            if args.action == 'off':
+                if stored is None:
+                    print('fallback-mode: nothing was forced')
+                    return OK
+                st['forced'] = None
+                msg = 'fallback-mode: force ended'
+            else:
+                seconds = parse_duration(args.duration or '')
+                if not seconds or seconds > MAX_FORCE_S:
+                    print('fallback-mode: --for must be a duration of at most 30 minutes (for example 5m)',
+                          file=sys.stderr)
+                    return USAGE
+                if not C.active(cfg):
+                    print('fallback-mode: the module is disabled (enabled false or no provider model): nothing to force',
+                          file=sys.stderr)
+                    return REFUSED
+                st['forced'] = {'until': now + seconds, 'session': args.session or None, 'set_at': now}
+                msg = (f'fallback-mode: forced fallback until {stamp(now + seconds)}'
+                       + (f' for session {args.session}' if args.session else ''))
+            new = dict(stored or {}, **{k: st[k] for k in ('mode', 'episode', 'since', 'reason', 'entered_key',
+                                                          'reading_at', 'forced')})
+            S.write(new, now)
+            S.sync_flag(new, now)
+    except OSError as exc:
+        print(f'fallback-mode: cannot write the state: {exc}', file=sys.stderr)
+        return FAILED
+    print(msg)
+    return OK
+
+
+# ------------------------------------------------------------------ install
+
+def cmd_install(args, cfg, now):
+    from . import install
+    return install.run(args.command, cfg, args.script, now, print_only=getattr(args, 'print_only', False))
+
+
+# ------------------------------------------------------------------ fallback runs
+
+def prepare_immediate_run(cfg, now):
+    """An --now run does not wait for the timer: probe once, persist the health and let dispatch start it at once."""
+    with S.locked():
+        stored = S.fresh_raw(now, cfg['state_max_age_s'])
+        if stored and stored.get('provider_credit_refused'):
+            return
+        new = dict(stored or D.base_state(None))
+        provider_ok = provider.check(cfg)['ok']
+        episode = new.get('episode', 0)
+        change = provider.change(new.get('provider_ok'), provider_ok, episode, new.get('provider_notified_episode'))
+        new.update(provider_ok=provider_ok)
+        if change == 'down':
+            new['provider_notified_episode'] = episode
+        S.write(new, now)
+        S.sync_flag(new, now)
+    if change == 'down':
+        N.announce('provider-down', now, episode)
+
+
+def cmd_run(args, cfg, now):
+    try:
+        if args.run_command == 'add':
+            data = runs.add(args.cwd, args.brief_file, args.check, args.label or '', args.now, cfg, now)
+            print(data['id'])
+            if args.now:
+                if not C.active(cfg):
+                    print('fallback-mode: --now needs an enabled module and a configured model', file=sys.stderr)
+                    return REFUSED
+                prepare_immediate_run(cfg, now)
+                runs.dispatch(cfg, now, args.script)
+            return OK
+        if args.run_command == 'list':
+            project = runs.project_of(args.project) if args.project else None
+            rows = [runs.summary(row) for row in runs.all_runs() if project is None or row.get('project') == project]
+            if args.json:
+                print(json.dumps(rows, indent=2, sort_keys=True))
+            else:
+                for row in rows:
+                    print(' '.join(str(row.get(key) or '-') for key in ('id', 'status', 'project', 'branch', 'label')))
+            return OK
+        if args.run_command == 'cancel':
+            data = runs.cancel(args.id, now)
+            print(f'{data["id"]} cancelled')
+            return OK
+        if args.run_command == 'logs':
+            sys.stdout.write(runs.logs(args.id))
+            return OK
+        if args.run_command == 'result':
+            result = runs.result(args.id)
+            if args.json:
+                print(json.dumps(result, indent=2, sort_keys=True))
+            else:
+                print(f'{args.id} {result.get("outcome")}' +
+                      (f': {result["reason"]}' if result.get('reason') else ''))
+            return OK
+        if args.run_command == 'stop':
+            data = runs.stop(args.id, now)
+            print(f'{data["id"]} {data["status"]}')
+            return OK
+        if args.run_command == 'wait':
+            deadline = time.monotonic() + args.timeout if args.timeout is not None else None
+            try:
+                poll = max(0.01, float(os.environ.get('FALLBACK_MODE_RUN_POLL_S', '0.2')))
+            except ValueError:
+                poll = 0.2
+            while True:
+                data = runs.load(args.id)
+                outcome = data.get('status')
+                if outcome in runs.FINISHED:
+                    print(f'{args.id} {outcome}' + (f': {data["reason"]}' if data.get('reason') else ''))
+                    return OK if outcome == 'done' else FAILED
+                if deadline is not None and time.monotonic() >= deadline:
+                    print(f'{args.id} still {outcome}')
+                    return 124
+                time.sleep(poll)
+        print(f'fallback-mode: run {args.run_command} is not implemented yet', file=sys.stderr)
+        return USAGE
+    except runs.RunError as exc:
+        print(str(exc), file=sys.stderr)
+        return exc.code
+
+
+def cmd_internal_run(args, cfg, now):
+    from . import runner
+    result = runner.execute(args.id, cfg, now)
+    outcome = result.get('outcome') or result.get('status')
+    print(f'{args.id} {outcome}')
+    return OK if outcome == 'done' else FAILED
+
+
+# ------------------------------------------------------------------ parser
+
+def build_parser():
+    p = argparse.ArgumentParser(prog='fallback-mode', description='Move automatic model work to a fallback provider while the plan\'s usage is nearly spent.',
+                                epilog='See the header of the script for the settings and the exit codes.')
+    p.add_argument('--now', dest='clock', help='simulated clock: epoch seconds or an ISO timestamp')
+    sub = p.add_subparsers(dest='command', required=True, metavar='COMMAND')
+    t = sub.add_parser('tick', help='read usage, decide the mode, write the state file (what the timer runs)')
+    t.add_argument('--fresh', action='store_true', help='ignore the usage cache age')
+    t.set_defaults(func=cmd_tick)
+    s = sub.add_parser('status', help='one line: the mode, why, since when, reading and provider')
+    s.add_argument('--json', action='store_true')
+    s.set_defaults(func=cmd_status)
+    sub.add_parser('doctor', help='check config, accounts module, state age, timer, provider and launcher'
+                   ).set_defaults(func=cmd_doctor)
+    f = sub.add_parser('force', help='force the fallback mode for a live check (at most 30 minutes), or end it')
+    f.add_argument('action', choices=['on', 'off'])
+    f.add_argument('--for', dest='duration', help='how long, for example 5m (at most 30m); required with `on`')
+    f.add_argument('--session', help='act only for this session id')
+    f.set_defaults(func=cmd_force)
+    i = sub.add_parser('install', help='write the user service and timer and link the names in bin_links')
+    i.add_argument('--print', dest='print_only', action='store_true', help='show everything and write nothing')
+    i.set_defaults(func=cmd_install)
+    sub.add_parser('uninstall', help='remove only what install recorded').set_defaults(func=cmd_install)
+    internal = sub.add_parser('_run', help=argparse.SUPPRESS)
+    internal.add_argument('id')
+    internal.set_defaults(func=cmd_internal_run)
+    r = sub.add_parser('run', help='queue, inspect and control detached fallback-model runs')
+    rs = r.add_subparsers(dest='run_command', required=True, metavar='ACTION')
+    a = rs.add_parser('add', help='queue a brief in a linked git worktree')
+    a.add_argument('--cwd', required=True, help='linked worktree (or a directory inside it)')
+    a.add_argument('--brief-file', required=True, help='brief to copy into the private run folder')
+    a.add_argument('--check', required=True, help='shell command the runner executes after the model exits')
+    a.add_argument('--label', help='short human-readable label')
+    a.add_argument('--now', action='store_true', help='start even outside fallback mode, as soon as the provider answers')
+    l = rs.add_parser('list', help='list runs without reading their briefs or check commands')
+    l.add_argument('--project', help='only runs of the project containing this directory')
+    l.add_argument('--json', action='store_true')
+    c = rs.add_parser('cancel', help='cancel a pending run')
+    c.add_argument('id')
+    w = rs.add_parser('wait', help='wait for a run; 0 done, 1 unsuccessful, 124 timeout')
+    w.add_argument('id')
+    w.add_argument('--timeout', type=float, help='maximum seconds to wait')
+    for name, help_text in (('logs', 'print a run\'s combined model and check output'),
+                            ('result', 'print a run\'s current or finished result'),
+                            ('stop', 'stop only this run\'s unique systemd user unit')):
+        command = rs.add_parser(name, help=help_text)
+        command.add_argument('id')
+        if name == 'result':
+            command.add_argument('--json', action='store_true')
+    r.set_defaults(func=cmd_run)
+    return p
+
+
+def main(argv, script):
+    args = build_parser().parse_args(argv)
+    args.script = script
+    if args.clock:
+        os.environ['FALLBACK_MODE_NOW'] = args.clock
+    now = paths.now()
+    try:
+        cfg = C.load()
+    except Exception:   # a config that cannot be read never breaks the command: the defaults apply
+        cfg = {k: C._copy(v) for k, v in C.DEFAULTS.items()}
+    return args.func(args, cfg, now)

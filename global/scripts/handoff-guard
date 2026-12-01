@@ -16,6 +16,7 @@ Hooked events
   SessionStart              remembers when the session (re)loaded the rules.
   Stop                      (a) blocks once per text a final message that hands work back;
                             (b) blocks once per change when a watched rule changed after the session saw it.
+                            Every Stop passes during machine-wide fallback mode (a session-scoped force is ignored).
   PreToolUse AskUserQuestion / mcp__ccd_turn__wrap_up
                             denies once per content a dialog whose questions hand work back.
 
@@ -123,6 +124,30 @@ def disabled():
     if (os.environ.get('HANDOFF_GUARD') or '').strip().lower() == 'off':
         return True
     return os.path.exists(os.path.join(state_home(), 'disabled'))
+
+
+def fallback_mode(now=None):
+    """Machine-wide fallback only; absence and unusable optional state preserve the ordinary Stop decisions."""
+    script = os.path.join(os.path.expanduser('~/.claude'), 'scripts', 'fallback-mode')
+    if not os.path.isfile(script):
+        return False
+    now = time.time() if now is None else now
+    root = os.environ.get('FALLBACK_MODE_HOME') or os.path.expanduser('~/.claude/state/fallback-mode')
+    try:
+        with open(os.path.join(root, 'state.json')) as fh:
+            state = json.load(fh)
+        written = state['written_at']
+        max_age = _toolkit_config('fallback-mode', {'state_max_age_s': 600})['state_max_age_s']
+        if not isinstance(written, (int, float)) or isinstance(written, bool) or abs(now - written) > max_age:
+            return False
+        if state.get('mode') == 'fallback':
+            return True
+        forced = state.get('forced')
+        return bool(isinstance(forced, dict) and not forced.get('session')
+                    and isinstance(forced.get('until'), (int, float)) and not isinstance(forced.get('until'), bool)
+                    and forced['until'] > now)
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
 
 
 def append_log(name, text):
@@ -533,6 +558,8 @@ def changed_rules(seen, loaded_at):
 
 
 def on_stop(payload):
+    if fallback_mode():
+        return ''
     if payload.get('stop_hook_active'):
         return ''
     session = payload.get('session_id')
