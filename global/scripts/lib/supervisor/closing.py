@@ -53,7 +53,7 @@ def closer_attending(owner):
     if not closer:
         return False
     try:
-        for row in census.collect_sessions(projects.resolve(owner.get('checkout')), False, {}):
+        for row in census.collect_sessions(projects.project_of_lock(owner), False, {}):
             if closer in (row['id'], row.get('cli')):
                 return bool(row.get('live'))
     except Exception:
@@ -87,7 +87,7 @@ def closer_pending(project, owner):
 def cmd_wait_closer(args):
     """The closing session's watcher: exits with the finished sessions of the project (each announced once every
     CLOSER_REANNOUNCE_S while still open), or TIMEOUT. Sleeps while the project is paused."""
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     deadline = time.monotonic() + args.timeout
     while True:
         with lock_mod.Store() as store:
@@ -130,7 +130,7 @@ def closer_stop(closer, owner, payload):
     stamp = os.path.join(util.home(), 'closable', (owner.get('key') or 'lock') + '.closer-blocked')
     if time.time() - util.file_mtime(stamp) < CLOSER_BLOCK_EVERY_S:
         return ''
-    pending = closer_pending(projects.resolve(owner.get('checkout')), owner)
+    pending = closer_pending(projects.project_of_lock(owner), owner)
     if not pending:
         return ''
     os.makedirs(os.path.dirname(stamp), exist_ok=True)

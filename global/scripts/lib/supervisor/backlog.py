@@ -366,7 +366,7 @@ def idle_block(owner, local, payload):
         work, _ = backlog_state(owner.get('key'), owner.get('checkout'))
         if not work:
             return ''
-        project = projects.resolve(owner.get('checkout'))
+        project = projects.project_of_lock(owner)
         mine = {local, owner.get('session_id')}
         for row in census.collect_sessions(project, False, {}):
             if row['id'] in mine or row.get('cli') in mine or closing.is_helper_row(row, owner):

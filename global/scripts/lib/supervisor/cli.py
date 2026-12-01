@@ -4,7 +4,7 @@ import sys
 
 from . import (
     backlog, census, closable, closing, cloud, hook as hook_mod,
-    lint, lock as lock_mod, projects, revival, settings, titles, usage_role, watch,
+    lint, lock as lock_mod, projects, revival, settings, subprojects, titles, usage_role, watch,
     watchdog, workmode,
 )
 
@@ -53,16 +53,18 @@ def build_parser():
     p.add_argument('--verdict')
     p.add_argument('--force-close', metavar='REASON')
     p.add_argument('--open-ok', metavar='REASON', help='release although other sessions of the project are still open')
-    p = add('open', lock_mod.cmd_open, json_out=True)
+    p = add('assign', subprojects.cmd_assign, session=True)
+    p.add_argument('--subproject', metavar='ID', required=True, help='a declared subproject id, or main')
+    p = add('open', lock_mod.cmd_open, json_out=True, scoped=True)
     p.add_argument('--session', help='the session that asks, as `status` takes it; the list is the same, because '
                    'the supervisor, its questions session and its closing session are always left out')
-    add('closable', closable.cmd_closable, json_out=True)
+    add('closable', closable.cmd_closable, json_out=True, scoped=True)
     p = add('hold', closable.cmd_hold, session=True, scoped=True)
     p.add_argument('--target', required=True, metavar='LOCAL_ID', help='the finished session to leave open for now')
     p.add_argument('--reason', help='the written rule or fact that forbids closing it now')
     p.add_argument('--hours', type=float, default=closable.HOLD_DEFAULT_H, help=f'expiry, at most {closable.HOLD_MAX_H}')
     p.add_argument('--clear', action='store_true', help='drop the hold')
-    add('cloud', cloud.cmd_cloud, json_out=True)
+    add('cloud', cloud.cmd_cloud, json_out=True, scoped=True)
     p = add('cloud-archive', cloud.cmd_cloud_archive, session=True, scoped=True)
     p.add_argument('--target', required=True, metavar='CLOUD_ID', help='cse_… or session_… of a cloud session of the project')
     p.add_argument('--reason', help='what was checked: its branch pushed or merged, the project no longer needs it')
@@ -81,7 +83,7 @@ def build_parser():
                    help=f'expiry: {backlog.BACKLOG_PARK_H} by default, {backlog.BACKLOG_PARK_MAX_H} for limite-duro and protegido (the maximum)')
     p.add_argument('--unpark', metavar='CHANGE')
     add('skill-lint', lint.cmd_skill_lint, directory=False)
-    p = add('wait-closer', closing.cmd_wait_closer, session=True)
+    p = add('wait-closer', closing.cmd_wait_closer, session=True, scoped=True)
     p.add_argument('--timeout', type=float, default=1800)
     p.add_argument('--interval', type=float, default=closing.CLOSER_POLL_S)
     p = add('mode', workmode.cmd_mode)
@@ -97,8 +99,10 @@ def build_parser():
     g.add_argument('--release', action='store_true', help='drop the role (the holder only)')
     p.add_argument('--from', dest='from_id', help='with --claim: the stale holder to take the role over from')
     p.add_argument('--title')
-    p = add('sessions', census.cmd_sessions, json_out=True)
+    p = add('sessions', census.cmd_sessions, json_out=True, scoped=True)
     p.add_argument('--all', action='store_true', help='also list CLI-only records whose process is dead')
+    p.add_argument('--all-subprojects', action='store_true',
+                   help='the sessions of every scope of the repository, each naming its subproject (a diagnostic view)')
     p = add('wait', watch.cmd_wait, scoped=True)
     p.add_argument('--owner', help='local id of the supervisor: excluded, and its lock heartbeat is refreshed')
     p.add_argument('--exclude', action='append', default=[])

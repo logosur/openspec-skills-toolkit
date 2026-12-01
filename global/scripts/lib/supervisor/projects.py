@@ -108,6 +108,20 @@ def resolve_supervision(directory, subproject=None, session=None):
     return scoped
 
 
+def project_of_lock(owner):
+    """The scoped project view of a lock record: its checkout and the scope the lock was taken for.
+
+    A legacy record with no scope field is main. A scope that is no longer declared falls back to main, like any
+    resolver failure (it never grants another supervisor)."""
+    checkout = owner.get('checkout')
+    try:
+        return resolve_supervision(checkout, owner.get('subproject') or 'main')
+    except SystemExit as exit_:
+        if exit_.code != 2:
+            raise
+        return resolve_supervision(checkout, 'main')
+
+
 # ---------------------------------------------------------------- subcommands
 
 def cmd_project(args):
