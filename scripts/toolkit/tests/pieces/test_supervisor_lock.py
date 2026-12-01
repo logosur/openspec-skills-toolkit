@@ -1893,6 +1893,321 @@ print(json.dumps({k: v[0] for k, _, v in revival.stalled_supervisors(revival.STA
         self.assertEqual((r.returncode, r.stdout), (0, ''))
 
 
+class SubprojectBase(Base):
+    """Synthetic repositories and isolated config for the subproject unit tests."""
+
+    def configure(self, subprojects):
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            json.dump({'subprojects': subprojects}, fh)
+
+    def module_run(self, body):
+        return subprocess.run([sys.executable, '-c', LOADER + body, ENTRY], capture_output=True, text=True,
+                              env=self.env, timeout=60, cwd=self.tmp)
+
+    @staticmethod
+    def declaration(paths=None, **extra):
+        return dict(paths=['app'] if paths is None else paths, **extra)
+
+    def base_project(self, directory):
+        r = self.run_cli('project', '--dir', directory, '--json')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def assign(self, repo, session, subproject):
+        base_key = self.base_project(repo)['key']
+        directory = os.path.join(self.home, '.claude', 'supervisor', 'assignments')
+        os.makedirs(directory, exist_ok=True)
+        with open(os.path.join(directory, base_key + '.json'), 'w') as fh:
+            json.dump({session: subproject}, fh)
+
+
+class SubprojectConfigTest(SubprojectBase):
+    def test_shipped_defaults_are_an_empty_map(self):
+        with open(REPO_ROOT / 'global/config/supervision.json', encoding='utf-8') as fh:
+            shipped = json.load(fh)
+        self.assertEqual(shipped.get('subprojects'), {})
+        out = self.python(LOADER + '''
+import json
+s = load('supervisor_lock')._module('settings')
+print(json.dumps({'default': s.DEFAULTS['subprojects'], 'loaded': s.CONFIG['subprojects']}))
+''')
+        self.assertEqual(json.loads(out), {'default': {}, 'loaded': {}})
+
+    def test_valid_declarations_load_with_default_labels(self):
+        repo = self.repo('demo-repo')
+        self.configure({'demo-repo': {
+            'app-web': self.declaration(['app', 'web'], branch_prefixes=['app-web/'], changes=['app-web-*'],
+                                        label='App and web'),
+            'marketing': self.declaration(['marketing']),
+        }})
+        r = self.module_run(f'''
+import json
+lock = load('supervisor_lock')
+p = lock._module('projects').resolve({repo!r})
+print(json.dumps(lock._module('subprojects').declarations(p), sort_keys=True))
+''')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr, '')
+        got = json.loads(r.stdout)
+        self.assertEqual(list(got), ['app-web', 'marketing'])
+        self.assertEqual(got['app-web']['label'], 'App and web')
+        self.assertEqual(got['marketing']['label'], 'marketing')
+
+    def test_every_malformed_project_entry_warns_once_and_grants_only_main(self):
+        repo = self.repo('demo-repo')
+        malformed = [
+            [],
+            {'Bad-Id': self.declaration()},
+            {'main': self.declaration()},
+            {'app-web': {}},
+            {'app-web': self.declaration('app')},
+            {'app-web': self.declaration([])},
+            {'app-web': self.declaration(['app'], branch_prefixes='app-web/')},
+            {'app-web': self.declaration(['app'], changes=[3])},
+            {'app-web': self.declaration(['app'], label='')},
+        ]
+        for entry in malformed:
+            with self.subTest(entry=entry):
+                self.configure({'demo-repo': entry})
+                r = self.module_run(f'''
+import json
+lock = load('supervisor_lock')
+p = lock._module('projects').resolve({repo!r})
+print(json.dumps(lock._module('subprojects').declarations(p)))
+''')
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(json.loads(r.stdout), {})
+                self.assertEqual(len(r.stderr.splitlines()), 1, r.stderr)
+                self.assertIn('demo-repo', r.stderr)
+
+    def test_a_mistyped_subprojects_root_is_inert_without_an_entry_warning(self):
+        repo = self.repo('demo-repo')
+        self.configure([])
+        r = self.module_run(f'''
+import json
+lock = load('supervisor_lock')
+p = lock._module('projects').resolve({repo!r})
+print(json.dumps(lock._module('subprojects').declarations(p)))
+''')
+        self.assertEqual((r.returncode, json.loads(r.stdout), r.stderr), (0, {}, ''))
+
+
+class SubprojectValidationTest(SubprojectBase):
+    def selected(self, directory):
+        return self.module_run(f'''
+import json
+lock = load('supervisor_lock')
+p = lock._module('projects').resolve({directory!r})
+print(json.dumps(lock._module('subprojects').declarations(p), sort_keys=True))
+''')
+
+    def worktree(self, repo, name='demo-repo-wt', branch='app-web/launch'):
+        path = os.path.join(self.tmp, name)
+        subprocess.run(['git', '-C', repo, 'worktree', 'add', '-q', '-b', branch, path],
+                       check=True, capture_output=True, env=self.env)
+        return os.path.realpath(path)
+
+    def test_repository_and_worktree_names_select_the_same_entry(self):
+        repo = self.repo('demo-repo')
+        worktree = self.worktree(repo)
+        for selector in ('demo-repo', ' demo-repo-wt '):
+            self.configure({selector: {'app-web': self.declaration()}})
+            for directory in (repo, worktree):
+                with self.subTest(selector=selector, directory=directory):
+                    r = self.selected(directory)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual(list(json.loads(r.stdout)), ['app-web'])
+                    self.assertEqual(r.stderr, '')
+
+    def test_real_path_selects_from_a_subdirectory_and_linked_worktree(self):
+        repo = self.repo('demo-repo')
+        worktree = self.worktree(repo)
+        subdirectory = self.mkdir('demo-repo/app/ui')
+        self.configure({os.path.realpath(repo): {'app-web': self.declaration(['app'])}})
+        for directory in (subdirectory, worktree):
+            with self.subTest(directory=directory):
+                r = self.selected(directory)
+                self.assertEqual(list(json.loads(r.stdout)), ['app-web'], r.stderr)
+
+    def test_foreign_and_glob_selectors_are_inert_and_silent(self):
+        repo = self.repo('demo-repo')
+        self.configure({
+            'other-repo': {'Bad-Id': self.declaration()},
+            'demo-*': {'marketing': self.declaration(['marketing'])},
+        })
+        r = self.selected(repo)
+        self.assertEqual((r.returncode, json.loads(r.stdout), r.stderr), (0, {}, ''))
+
+    def test_absolute_dotdot_symlink_escape_and_nested_paths_invalidate_the_entry(self):
+        repo = self.repo('demo-repo')
+        outside = self.mkdir('outside')
+        os.symlink(outside, os.path.join(repo, 'escape'))
+        entries = [
+            {'app-web': self.declaration([os.path.join(repo, 'app')])},
+            {'app-web': self.declaration(['app/../..'])},
+            {'app-web': self.declaration(['escape'])},
+            {'app-web': self.declaration(['app']), 'marketing': self.declaration(['app/web'])},
+        ]
+        for entry in entries:
+            with self.subTest(entry=entry):
+                self.configure({'demo-repo': entry})
+                r = self.selected(repo)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(json.loads(r.stdout), {})
+                self.assertEqual(len(r.stderr.splitlines()), 1, r.stderr)
+
+    def test_lexical_paths_are_normalized_before_real_path_validation(self):
+        repo = self.repo('demo-repo')
+        self.configure({'demo-repo': {'app-web': self.declaration(['app/./ui', 'web/'])}})
+        r = self.selected(repo)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)['app-web']['paths'], ['app/ui', 'web'])
+
+
+class SubprojectResolutionTest(SubprojectBase):
+    def membership(self, repo, session, cwd):
+        return self.module_run(f'''
+import json
+lock = load('supervisor_lock')
+p = lock._module('projects').resolve({repo!r})
+s = lock._module('subprojects')
+try:
+    print(json.dumps(s.session_subproject(p, {session!r}, {cwd!r})))
+except ValueError as exc:
+    print(json.dumps({{'rejected': str(exc)}}))
+''')
+
+    def test_pure_membership_precedence_and_main_fallback(self):
+        r = self.module_run('''
+import json
+s = load('supervisor_lock')._module('subprojects')
+d = {'app-web': {'paths': ['app'], 'branch_prefixes': ['app-web/']},
+     'marketing': {'paths': ['marketing'], 'branch_prefixes': ['marketing/']}}
+cases = [
+    ('app/ui', 'marketing/launch', None),
+    ('docs', 'marketing/launch', None),
+    ('marketing/site', 'app-web/launch', None),
+    ('docs', 'main', None),
+    ('app/ui', 'app-web/launch', None),
+    ('marketing/site', 'marketing/launch', 'app-web'),
+    ('app/ui', 'app-web/launch', 'main'),
+    ('../app', 'app-web/launch', None),
+]
+print(json.dumps([s.resolve_membership(d, relative, branch, explicit) for relative, branch, explicit in cases]))
+''')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout), ['app-web', 'marketing', 'marketing', None, 'app-web',
+                                                'app-web', None, 'app-web'])
+
+    def test_linked_worktree_uses_its_own_directory_and_branch(self):
+        repo = self.repo('demo-repo')
+        worktree = SubprojectValidationTest.worktree(self, repo, name='marketing-wt', branch='marketing/launch')
+        self.configure({'demo-repo': {
+            'app-web': self.declaration(['app'], branch_prefixes=['app-web/']),
+            'marketing': self.declaration(['marketing'], branch_prefixes=['marketing/']),
+        }})
+        r = self.membership(repo, 'local_branch', worktree)
+        self.assertEqual(json.loads(r.stdout), 'marketing', r.stderr)
+        app_dir = self.mkdir('marketing-wt/app/ui')
+        r = self.membership(repo, 'local_directory', app_dir)
+        self.assertEqual(json.loads(r.stdout), 'app-web', r.stderr)
+
+    def test_explicit_assignment_wins_over_directory_and_branch(self):
+        repo = self.repo('demo-repo')
+        worktree = SubprojectValidationTest.worktree(self, repo, name='marketing-wt', branch='marketing/launch')
+        cwd = self.mkdir('marketing-wt/marketing/site')
+        self.configure({'demo-repo': {
+            'app-web': self.declaration(['app']),
+            'marketing': self.declaration(['marketing'], branch_prefixes=['marketing/']),
+        }})
+        self.assign(repo, 'local_explicit', 'app-web')
+        r = self.membership(repo, 'local_explicit', cwd)
+        self.assertEqual(json.loads(r.stdout), 'app-web', r.stderr)
+
+    def test_explicit_main_survives_a_configuration_change_without_a_rewrite(self):
+        repo = self.repo('demo-repo')
+        app = self.mkdir('demo-repo/app/ui')
+        self.assign(repo, 'local_stable', 'main')
+        path = os.path.join(self.home, '.claude', 'supervisor', 'assignments', self.base_project(repo)['key'] + '.json')
+        with open(path) as fh:
+            before = fh.read()
+        self.configure({})
+        self.assertIsNone(json.loads(self.membership(repo, 'local_stable', app).stdout))
+        self.configure({'demo-repo': {'app-web': self.declaration(['app'])}})
+        r = self.membership(repo, 'local_stable', app)
+        self.assertIsNone(json.loads(r.stdout), r.stderr)
+        with open(path) as fh:
+            self.assertEqual(fh.read(), before)
+
+    def test_a_session_from_another_repository_is_rejected(self):
+        repo = self.repo('demo-repo')
+        other = self.repo('other-repo')
+        self.configure({'demo-repo': {'app-web': self.declaration()}})
+        self.assign(other, 'local_foreign', 'app-web')
+        r = self.membership(repo, 'local_foreign', other)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('outside', json.loads(r.stdout)['rejected'])
+
+
+class SubprojectCompatibilityTest(SubprojectBase):
+    def test_unknown_id_lists_main_and_valid_ids_without_writing_state(self):
+        repo = self.repo('demo-repo')
+        self.configure({'demo-repo': {
+            'app-web': self.declaration(['app']),
+            'marketing': self.declaration(['marketing']),
+        }})
+        r = self.run_cli('acquire', '--dir', repo, '--session', 'local_unknown', '--subproject', 'unknown')
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        for scope in ('main', 'app-web', 'marketing'):
+            self.assertIn(scope, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.home, '.claude', 'supervisor', 'locks')))
+
+    def test_legacy_project_status_list_and_sessions_keep_their_output_shapes(self):
+        repo = self.repo('demo-repo')
+        # Deliberately no subprojects key: this is the pre-change fixture, not merely an empty declared map.
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            fh.write('{}')
+        project = self.run_cli('project', '--dir', repo, '--json')
+        project_data = json.loads(project.stdout)
+        self.assertEqual(set(project_data), {'kind', 'key', 'name', 'checkout', 'common_dir', 'registry_dir'})
+        key = project_data['key']
+        text = self.run_cli('project', '--dir', repo)
+        self.assertEqual(text.stdout.splitlines(), [
+            f'kind=git', f'key={key}', 'name=demo-repo', f'checkout={repo}',
+            f'common_dir={os.path.join(repo, ".git")}', f'registry_dir={os.path.join(repo, ".claude/context/supervisor")}',
+        ])
+        acquired = self.run_cli('acquire', '--dir', repo, '--session', 'local_main')
+        self.assertEqual(acquired.stdout, f'ACQUIRED {key}\n')
+        owner_fields = {'key', 'project', 'checkout', 'common_dir', 'session_id', 'title', 'host', 'registry', 'state',
+                        'phase', 'round', 'started', 'heartbeat'}
+        status = json.loads(self.run_cli('status', '--dir', repo, '--session', 'local_main', '--json').stdout)
+        self.assertEqual(set(status), owner_fields | {'status', 'heartbeat_age_s'})
+        self.assertNotIn('subproject', status)
+        listed = json.loads(self.run_cli('list', '--json').stdout)
+        self.assertEqual(set(listed), {'locks', 'legacy', 'usage_role'})
+        self.assertEqual(set(listed['locks'][0]), owner_fields | {'status', 'heartbeat_age_s'})
+        self.assertNotIn('subproject', listed['locks'][0])
+        status_text = self.run_cli('status', '--dir', repo, '--session', 'local_main').stdout
+        self.assertRegex(status_text, rf'^MINE {re.escape(key)} session=local_main state=running phase=- round=0 '
+                                      rf'heartbeat_age_s=\d+ title=Supervisora de demo-repo SIN SESIÓN DE PREGUNTAS\n$')
+
+        app_dir = self.mkdir('app/a/b')
+        with open(os.path.join(app_dir, 'local_worker.json'), 'w') as fh:
+            json.dump({'sessionId': 'local_worker', 'cwd': repo, 'title': 'demo-repo · Worker',
+                       'lastActivityAt': 1000}, fh)
+        app_glob = os.path.join(self.tmp, 'app', '*', '*', 'local_*.json')
+        sessions = self.run_cli('sessions', '--dir', repo, '--json', env={'SUPERVISOR_APP_SESSIONS_GLOB': app_glob})
+        rows = json.loads(sessions.stdout)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(set(rows[0]), {'id', 'live', 'status', 'model', 'effort', 'mode', 'cwd', 'title', 'cli',
+                                       'awaiting', 'crashes', 'turns', 'app', 'transcript', 'idle_s'})
+        self.assertNotIn('subproject', rows[0])
+        line = self.run_cli('sessions', '--dir', repo, env={'SUPERVISOR_APP_SESSIONS_GLOB': app_glob}).stdout
+        self.assertRegex(line, r'^local_worker \| live=no \| status=- \| model=- \| effort=- \| mode=- \| idle_s=\d+ '
+                               r'\| awaiting=no \| crashes=0 \| turns=- \| ' + re.escape(repo) +
+                               r' \| demo-repo · Worker\n$')
+
+
 class SelfTestTest(Base):
     def test_the_self_test_refuses_paths_outside_its_sandbox(self):
         sandbox = self.mkdir('sandbox')

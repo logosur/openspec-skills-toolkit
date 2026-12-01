@@ -8,22 +8,22 @@ integrate or fallback hand-off outside the isolated tests until section 8.
 
 ## 1. Config and subproject resolution (pure functions and their tests)
 
-- [ ] 1.1 Add `subprojects: {}` to `global/config/supervision.json` and `settings.DEFAULTS`; create
+- [x] 1.1 Add `subprojects: {}` to `global/config/supervision.json` and `settings.DEFAULTS`; create
       `global/scripts/lib/supervisor/subprojects.py` with declaration loading, id/path/optional-field validation and
       one-warning fail-safe behavior. Keep `projects.resolve()` unchanged.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectConfigTest` proves shipped
       defaults equal `{}`, valid declarations load, and every malformed entry leaves only main with one warning.
-- [ ] 1.2 Implement exact selector matching with `project_names` and `project_dir_matcher`, normalized lexical/real path
+- [x] 1.2 Implement exact selector matching with `project_names` and `project_dir_matcher`, normalized lexical/real path
       validation, cross-subproject overlap rejection and default labels. Cover the single-selector contract; if several
       selectors match, stop at design open question 1 rather than inventing merge precedence.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectValidationTest` covers
       repository/worktree names, real paths, foreign selectors, absolute paths, `..`, symlink escape and nested paths.
-- [ ] 1.3 Implement pure `resolve_membership`, the I/O wrapper `session_subproject`, checkout-relative paths and branch
+- [x] 1.3 Implement pure `resolve_membership`, the I/O wrapper `session_subproject`, checkout-relative paths and branch
       lookup through the existing git helpers. Add explicit-assignment precedence, outside-repository rejection and no
       automatic assignment rewrite.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectResolutionTest` covers
       directory, linked-worktree branch, explicit-over-both, main fallback and configuration-change scenarios.
-- [ ] 1.4 Add shared scope-option validation and legacy-output fixtures for no `subprojects` key. Unknown ids exit 2 and
+- [x] 1.4 Add shared scope-option validation and legacy-output fixtures for no `subprojects` key. Unknown ids exit 2 and
       list `main` plus valid ids without writing state; existing project/status/list/sessions JSON keys and text fields
       remain exact with empty configuration.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectCompatibilityTest` passes,
