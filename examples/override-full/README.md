@@ -38,7 +38,7 @@ cp -r examples/override-full ~/.config/claude-toolkit      # or merge it into th
 ```
 
 Read what the opt-in modules change before you do: `sessions` makes the sessions you start from the desktop app
-run without permission prompts, `supervision` lets one supervisor session per project order the others and
+run without permission prompts, `supervision` lets one supervisor session per project (or per declared subproject) order the others and
 answers their questions with a decision panel, and `heavy-jobs` denies heavy commands (suites, builds, installs,
 emulators) that are not launched through its semaphore. `accounts` installs the session sync between Claude
 accounts and `account-switch`, which resumes the sessions a switch left stopped; they only run once you start
@@ -52,13 +52,24 @@ its timer. `access` installs `mailbox` and `stores`, which do nothing until a se
 |---|---|
 | `override.yaml` | all eleven modules: `openspec`, `core`, `devtools`, `sessions`, `supervision`, `heavy-jobs`, `accounts`, `routines`, `access`, `usage`, `provider-fallback` |
 | `config/fallback-mode.json` | `provider-fallback` enabled with a placeholder model and loopback provider addresses; no real provider, account or credential |
-| `config/supervision.json` | the four message exceptions (`account_switch`, `project_resume`, `skill_reload`, `supervisor_revive`), and `~/.claude` as the folder whose sessions may send a skill reload or a revive |
+| `config/supervision.json` | the four message exceptions (`account_switch`, `project_resume`, `skill_reload`, `supervisor_revive`), `~/.claude` as the folder whose sessions may send a skill reload or a revive, and one synthetic `subprojects` entry for a repository called `demo-repo` (see below) |
 | `config/heavy-job.json` | two slots for compiling and tests; set what your machine can take |
 | `config/worktree-location.json`, `config/test-account.json` | the worktree root and the notes folder test users must never be written to |
 | `config/mailbox.json`, `config/stores.json` | example accounts and apps for the `access` module, on reserved example domains: replace them with yours, or delete the two files to install it empty |
 | `files/rules/my-team-conventions.md` | a rule of your own, added next to the toolkit's |
 | `files/scripts/my-stop-notifier` + `hooks/personal.json` | a script of your own and the hook that runs it |
 | `append/rules/worktrees-ubicacion.md` | text appended to a toolkit rule |
+
+## More than one supervisor in one repository
+
+The `subprojects` entry in `config/supervision.json` is a synthetic example: it only matters for a repository named
+`demo-repo`, which nobody has, so it changes nothing as it stands. It shows the shape. Replace `demo-repo` with the
+name (or real path) of one of your repositories and the ids, paths, branch prefixes and `changes` globs with its own;
+each id in the map gets its own supervisor next to the implicit `main` one, so N declarations allow N+1 supervisors in
+that repository, never two for the same subproject. Real declarations belong in your private override, not in a
+repository you publish. A declaration that is malformed, overlaps another one or matches ambiguously is ignored whole,
+with one warning, and only `main` remains. The shipped default is an empty map: with no declarations there is one
+supervisor per repository, exactly as before.
 
 ## Switches that grant authority stay off
 
