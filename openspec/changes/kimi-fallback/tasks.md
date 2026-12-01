@@ -271,3 +271,38 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       PASS/FAIL with its output line in the machine's decision log; any FAIL is fixed before the module stays enabled.
 - [ ] 9.4 Notes: the decision (D5, D6) and the live check in the vault's project notes; the earlier decision about
       the app stays and is linked.
+
+## 10. Refusal evidence fix
+
+- [x] 10.1 D35 entry: `global/scripts/lib/fallback_mode/refusal.py` and `reader.refusal_state`/`read()` keep a refusal
+      only with evidence (reset ahead, no answered desktop turn after it, newer than account-switch's last recorded
+      switch, unanswered for `refusal_grace_s`) and report `refusal_answered`; new config key `refusal_grace_s` (300) in
+      `config.py` (positive check) and `global/config/fallback-mode.json`. Check: `RefusalEvidenceReaderTests`.
+- [x] 10.2 `decide()` leaves a refusal-entered episode with reason `refusal_cleared` when no refusal counts and no
+      trusted reading is over the threshold, after `min_dwell_s` or at once on an answered turn; other branches are
+      unchanged. Check: the `test_decide_refusal_episode_*` tests and `RefusalEvidenceTickTests`.
+- [x] 10.3 `runs.cancel_ordinary_pending` and `cmd_tick`: a tick that ends in `anthropic` (no forced fallback) cancels
+      pending non-immediate runs with `mode_not_fallback`; one exit-procedure line in
+      `global/skills/supervisa-sesiones/reference/modo-reserva.md`. Check: `RunEpisodeTests`.
+- [x] 10.4 Tests with synthetic transcripts in a temporary HOME for each rule, and the repository gates. Check:
+      `python3 -m unittest scripts.toolkit.tests.pieces.test_fallback_mode` exits 0; `python3 -m unittest
+      scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py`, `openspec validate kimi-fallback
+      --strict` and `python3 scripts/privacy-check.py --staged` exit 0.
+- [x] 10.5 The launcher no longer emits `Write(...)` deny rules (the CLI ignores them and warns on every launch; the
+      `Edit(...)` rule already covers writes). Check: no generated deny rule starts with `Write(`.
+
+## 11. App usage history source
+
+- [x] 11.1 D36: `global/scripts/lib/fallback_mode/app_history.py` and `reader.read()` take the newest sample of the
+      app's organisation from `plan-usage-history.json` when the CLI is in another organisation (`fh` to `five_hour`,
+      `sd` to `seven_day`, `xu` ignored); config keys `app_usage_history_path` and `app_usage_max_age_s` in
+      `config.py`, `global/config/fallback-mode.json` and the validation. Check: `AppHistoryReaderTests`.
+- [x] 11.2 `decide()` counts a window without a reset time as live and uses the reading's own `max_age_s`; the state
+      carries `reading_source` and `reading_summary`. Check: the `test_decide_*` tests of D36 and
+      `AppHistoryTickTests` (entry at 85, exit below the exit threshold after `min_dwell_s`).
+- [x] 11.3 `status` names the source, the top window and the age; `doctor` reports the source as readable and fresh,
+      or a warning when absent or stale. Check: `test_status_names_the_source_of_the_reading` and
+      `test_doctor_reports_the_source_and_never_fails_on_its_absence`.
+- [x] 11.4 Repository gates. Check: the whole test file, `python3 -m unittest scripts/test_validate_toolkit.py`,
+      `python3 scripts/validate-toolkit.py`, `openspec validate kimi-fallback --strict` and
+      `python3 scripts/privacy-check.py --staged` exit 0.

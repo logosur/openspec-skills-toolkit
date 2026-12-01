@@ -41,7 +41,7 @@ transient user unit named `fallback-run-<id>`.
 
 - **GIVEN** mode `anthropic` and a pending run without `--now`
 - **WHEN** tick runs
-- **THEN** it stays `pending`
+- **THEN** it does not start and is cancelled (see "Pending runs end with the mode")
 
 ### Requirement: A run gets a preamble and a time limit
 
@@ -100,13 +100,28 @@ drop a pending run.
 - **WHEN** `run wait ID --timeout 1` runs
 - **THEN** it exits 124 and the run keeps running
 
-### Requirement: The end of an episode leaves runs to the supervisor
+### Requirement: Pending runs end with the mode
 
-When the mode returns to `anthropic`, running runs SHALL finish; pending runs SHALL stay `pending`, listed by
-`FALLBACK_END` and `run list`; nothing SHALL be merged or deployed by the runner.
+When the mode is `anthropic` and no forced fallback is in force, every tick of an enabled module SHALL cancel each
+`pending` run that is not `immediate` with reason `mode_not_fallback`, through the same cancel path and run lock as
+`run cancel`, and record one `run-cancelled` line per run in the flips log. Running runs SHALL finish and `immediate`
+runs SHALL be left alone. Nothing SHALL be merged or deployed by the runner. The work of a cancelled run goes back to
+the plan's sessions.
 
 #### Scenario: Mode ends with a pending run
 
 - **GIVEN** one running and one pending run of a project, and the mode flips to `anthropic`
 - **WHEN** tick runs
-- **THEN** the running one continues, the pending one stays `pending`
+- **THEN** the running one continues, the pending one is `cancelled` with reason `mode_not_fallback` and a result file
+
+#### Scenario: Stale runs from an earlier episode
+
+- **GIVEN** mode `anthropic` and several pending runs left from an earlier episode, with an immediate one among them
+- **WHEN** the first tick after the module is installed runs
+- **THEN** every ordinary one is `cancelled` and the immediate one is not
+
+#### Scenario: Forced fallback keeps them
+
+- **GIVEN** mode `anthropic` with a forced fallback in force and a pending run
+- **WHEN** tick runs
+- **THEN** the run is not cancelled
