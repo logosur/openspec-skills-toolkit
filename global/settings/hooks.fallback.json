@@ -21,5 +21,17 @@
         }
       ]
     }
+  ],
+  "PostToolUse": [
+    {
+      "matcher": "mcp__ccd_session_mgmt__get_usage",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "[ -e \"$HOME/.claude/hooks/fallback-usage-capture\" ] && exec python3 \"$HOME/.claude/hooks/fallback-usage-capture\"; exit 0",
+          "timeout": 5
+        }
+      ]
+    }
   ]
 }
