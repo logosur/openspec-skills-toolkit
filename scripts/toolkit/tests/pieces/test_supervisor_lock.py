@@ -2973,6 +2973,516 @@ class SubprojectCloudTest(SubprojectSessionsBase):
             self.assertEqual(json.load(fh).get('archived'), ['cse_MKT'])
 
 
+class SubprojectTitleBase(SubprojectSessionsBase):
+    """A repository with `app-web` (label `App and web`) and `marketing` (no label) declared, and helpers to hold locks."""
+
+    def setUp(self):
+        super().setUp()
+        self.configure({'demo-repo': {
+            'app-web': self.declaration(['app'], label='App and web', branch_prefixes=['app-web/']),
+            'marketing': self.declaration(['marketing'], branch_prefixes=['marketing/']),
+        }})
+
+    def lock_record(self, scope):
+        return self.scoped_record(scope)
+
+    def take(self, scope, sup, box=None, closer=None):
+        r = self.acquire(scope, sup)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = ['beat', '--dir', self.repo_path, '--session', sup, '--subproject', scope]
+        if box:
+            args += ['--mailbox', box]
+        if closer:
+            args += ['--closer', closer]
+        r = self.run_cli(*args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def write_record(self, local, title):
+        folder = self.mkdir(os.path.join('app-sessions', 'acct', 'org'))
+        with open(os.path.join(folder, local + '.json'), 'w') as fh:
+            json.dump({'sessionId': local, 'title': title, 'cwd': self.repo_path, 'lastActivityAt': 5,
+                       'bridgeSessionIds': []}, fh)
+
+    def lock_path(self, scope):
+        key = self.base['key'] + ('' if scope == 'main' else '--' + scope)
+        return os.path.join(self.home, '.claude', 'supervisor', 'locks', key + '.json')
+
+
+class SubprojectTitleTest(SubprojectTitleBase):
+    """Titles of a declared subproject: the existing templates with `<project> · <label>` as the project."""
+
+    def test_main_titles_are_exactly_the_unscoped_ones(self):
+        out = self.python(LOADER + """
+settings = load('supervisor_lock')._module('settings')
+print(settings.supervisor_title('demo-repo'), settings.questions_title('demo-repo'),
+      settings.closer_title('demo-repo'), settings.worker_title('demo-repo', 'x'), sep='|')
+print(settings.supervisor_title('demo-repo', None), settings.questions_title('demo-repo', None),
+      settings.closer_title('demo-repo', None), settings.worker_title('demo-repo', 'x', None), sep='|')
+""")
+        plain, none = out.splitlines()
+        self.assertEqual(plain, none)
+        self.assertEqual(plain.split('|')[0], 'Supervisora de demo-repo')
+        self.take('main', 'local_main_sup', 'local_main_box', 'local_main_closer')
+        self.assertEqual(self.lock_record('main')['title'], 'Supervisora de demo-repo')
+
+    def test_a_label_renders_into_every_template_and_keeps_the_task(self):
+        out = self.python(LOADER + """
+settings = load('supervisor_lock')._module('settings')
+print(settings.supervisor_title('demo-repo', 'App and web'))
+print(settings.questions_title('demo-repo', 'App and web'))
+print(settings.closer_title('demo-repo', 'App and web'))
+print(settings.worker_title('demo-repo', 'tests', 'App and web'))
+""").splitlines()
+        self.assertEqual(out, ['Supervisora de demo-repo \u00b7 App and web',
+                               'Sesi\u00f3n de preguntas de demo-repo \u00b7 App and web',
+                               'Cierre de sesiones de demo-repo \u00b7 App and web',
+                               'demo-repo \u00b7 App and web \u00b7 tests'])
+
+    def test_a_lock_takes_the_label_or_the_id_of_its_scope(self):
+        self.take('app-web', 'local_web_sup')
+        self.take('marketing', 'local_mkt_sup')
+        self.assertEqual(self.lock_record('app-web')['title'], 'Supervisora de demo-repo \u00b7 App and web')
+        self.assertEqual(self.lock_record('marketing')['title'], 'Supervisora de demo-repo \u00b7 marketing')
+
+    def titles(self, *args):
+        r = self.run_cli('titles', *args)
+        self.assertNotIn('Traceback', r.stderr)
+        return r
+
+    def test_titles_expects_each_role_with_the_scoped_project(self):
+        self.take('app-web', 'local_web_sup', 'local_web_box', 'local_web_closer')
+        self.take('marketing', 'local_mkt_sup', 'local_mkt_box', 'local_mkt_closer')
+        self.take('main', 'local_main_sup', 'local_main_box', 'local_main_closer')
+        for local in ('local_web_sup', 'local_web_box', 'local_web_closer', 'local_mkt_sup', 'local_mkt_box',
+                      'local_mkt_closer', 'local_main_sup', 'local_main_box', 'local_main_closer'):
+            self.write_record(local, 'stale')
+        self.env['SUPERVISOR_CLOUD_TESTS'] = CLOUD_TESTS
+        self.env['CLOUD_TESTS_API_FAKE'] = os.path.join(self.tmp, 'api.json')
+        with open(os.path.join(self.tmp, 'api.json'), 'w') as fh:
+            json.dump({'sessions': []}, fh)
+        r = self.titles()
+        renames = sorted(ln for ln in r.stdout.splitlines() if ln.startswith('RENAME'))
+        self.assertEqual(renames, sorted([
+            'RENAME local_web_sup supervisor \u00abstale\u00bb -> \u00abSupervisora de demo-repo \u00b7 App and web\u00bb',
+            'RENAME local_web_box questions \u00abstale\u00bb -> \u00abSesi\u00f3n de preguntas de demo-repo \u00b7 App and web\u00bb',
+            'RENAME local_web_closer closer \u00abstale\u00bb -> \u00abCierre de sesiones de demo-repo \u00b7 App and web\u00bb',
+            'RENAME local_mkt_sup supervisor \u00abstale\u00bb -> \u00abSupervisora de demo-repo \u00b7 marketing\u00bb',
+            'RENAME local_mkt_box questions \u00abstale\u00bb -> \u00abSesi\u00f3n de preguntas de demo-repo \u00b7 marketing\u00bb',
+            'RENAME local_mkt_closer closer \u00abstale\u00bb -> \u00abCierre de sesiones de demo-repo \u00b7 marketing\u00bb',
+            'RENAME local_main_sup supervisor \u00abstale\u00bb -> \u00abSupervisora de demo-repo\u00bb',
+            'RENAME local_main_box questions \u00abstale\u00bb -> \u00abSesi\u00f3n de preguntas de demo-repo\u00bb',
+            'RENAME local_main_closer closer \u00abstale\u00bb -> \u00abCierre de sesiones de demo-repo\u00bb',
+        ]))
+
+    def test_a_stale_lock_title_is_repaired_with_the_scoped_title(self):
+        self.take('app-web', 'local_web_sup')
+        self.take('marketing', 'local_mkt_sup')
+        for scope in ('app-web', 'marketing'):
+            record = self.lock_record(scope)
+            record['title'] = 'Old title'
+            self.write_scoped_record(scope, record)
+        self.env['SUPERVISOR_CLOUD_TESTS'] = CLOUD_TESTS
+        self.env['CLOUD_TESTS_API_FAKE'] = os.path.join(self.tmp, 'api.json')
+        with open(os.path.join(self.tmp, 'api.json'), 'w') as fh:
+            json.dump({'sessions': []}, fh)
+        r = self.titles()
+        self.assertIn('\u00abOld title\u00bb -> \u00abSupervisora de demo-repo \u00b7 App and web\u00bb', r.stdout)
+        self.titles('--fix')
+        self.assertEqual(self.lock_record('app-web')['title'], 'Supervisora de demo-repo \u00b7 App and web')
+        self.assertEqual(self.lock_record('marketing')['title'], 'Supervisora de demo-repo \u00b7 marketing')
+        self.assertNotIn('LOCK ', self.titles().stdout)
+
+    def test_the_label_follows_the_declaration_and_falls_back_to_the_id(self):
+        self.take('app-web', 'local_web_sup')
+        self.configure({'demo-repo': {'app-web': self.declaration(['app'], label='Web app')}})
+        out = self.python(LOADER + f"""
+m = load('supervisor_lock')._module('titles')
+import json
+print(json.dumps(m.expected_titles(json.load(open({self.lock_path('app-web')!r})))))
+""")
+        self.assertIn('demo-repo \u00b7 Web app', json.loads(out)[0][2])
+        self.configure({'demo-repo': {'marketing': self.declaration(['marketing'])}})
+        out = self.python(LOADER + f"""
+m = load('supervisor_lock')._module('titles')
+import json
+print(json.dumps(m.expected_titles(json.load(open({self.lock_path('app-web')!r})))))
+""")
+        self.assertIn('demo-repo \u00b7 app-web', json.loads(out)[0][2])
+
+
+class SubprojectRoleTest(SubprojectTitleBase):
+    """Title-based role recognition compares the exact scope of a title, never a prefix or a substring."""
+
+    PRELUDE = """
+import json
+lock = load('supervisor_lock')
+mod = lock._module
+sr, cl = mod('session_roles'), mod('closing')
+def owner(path):
+    with open(path) as fh:
+        return json.load(fh)
+"""
+
+    LABELS = "{'app-web': 'App and web', 'marketing': 'marketing'}"
+
+    def call(self, body):
+        return json.loads(self.python(LOADER + self.PRELUDE + body))
+
+    def test_a_title_scope_is_main_or_exactly_one_declared_label(self):
+        got = self.call(f"""
+labels = {self.LABELS}
+titles = ['Sesión de preguntas de demo-repo', 'Sesión de preguntas de demo-repo · App and web',
+          'Sesión de preguntas de demo-repo · marketing', 'Sesión de preguntas de otro-proyecto',
+          'sesion de preguntas de DEMO-REPO · app and web']
+print(json.dumps([sr.title_scope(t, 'demo-repo', labels) for t in titles]))
+""")
+        self.assertEqual(got, ['main', 'app-web', 'marketing', None, 'app-web'])
+
+    def test_title_names_project_keeps_its_whole_word_rule_unless_a_scope_is_asked(self):
+        got = self.call(f"""
+labels = {self.LABELS}
+main, web = 'Cierre de sesiones de demo-repo', 'Cierre de sesiones de demo-repo · App and web'
+print(json.dumps([sr.title_names_project(main, 'demo-repo'), sr.title_names_project(web, 'demo-repo'),
+                  sr.title_names_project(web, 'demo-repo', 'main', labels), sr.title_names_project(main, 'demo-repo', 'main', labels),
+                  sr.title_names_project(web, 'demo-repo', 'app-web', labels), sr.title_names_project(main, 'demo-repo', 'app-web', labels),
+                  sr.title_names_project(web, 'demo-repo', 'marketing', labels)]))
+""")
+        self.assertEqual(got, [True, True, False, True, True, False, False])
+
+    def rows(self, scope):
+        """What each scope's title-recognizers answer for the six titles, as {title scope: [mailbox, closer]}."""
+        out = {}
+        for title_scope, label in (('main', None), ('app-web', 'App and web'), ('marketing', 'marketing')):
+            suffix = '' if label is None else ' · ' + label
+            out[title_scope] = ('Sesión de preguntas de demo-repo' + suffix, 'Cierre de sesiones de demo-repo' + suffix)
+        return out
+
+    def test_mailbox_and_closer_rows_match_only_their_own_scope(self):
+        self.take('main', 'local_main_sup')
+        self.take('app-web', 'local_web_sup')
+        self.take('marketing', 'local_mkt_sup')
+        paths = {scope: self.lock_path(scope) for scope in ('main', 'app-web', 'marketing')}
+        titles = self.rows(None)
+        got = self.call(f"""
+paths, titles = {paths!r}, {titles!r}
+out = {{}}
+for lock_scope, path in paths.items():
+    o = owner(path)
+    for title_scope, (box, closer) in titles.items():
+        out[lock_scope + '|' + title_scope] = [cl.is_mailbox_row({{'id': 'x', 'cli': None, 'title': box}}, o),
+                                                cl.is_closer_row({{'id': 'x', 'cli': None, 'title': closer}}, o),
+                                                cl.is_mailbox_row({{'id': 'x', 'cli': None, 'title': closer}}, o),
+                                                cl.is_closer_row({{'id': 'x', 'cli': None, 'title': box}}, o)]
+print(json.dumps(out))
+""")
+        for lock_scope in paths:
+            for title_scope in titles:
+                with self.subTest(lock=lock_scope, title=title_scope):
+                    same = lock_scope == title_scope
+                    self.assertEqual(got[f'{lock_scope}|{title_scope}'], [same, same, False, False])
+
+    def test_registered_helpers_win_over_a_stale_title_and_no_other_lock_claims_them(self):
+        self.take('app-web', 'local_web_sup', 'local_web_box', 'local_web_closer')
+        self.take('marketing', 'local_mkt_sup', 'local_mkt_box', 'local_mkt_closer')
+        got = self.call(f"""
+web, mkt = owner({self.lock_path('app-web')!r}), owner({self.lock_path('marketing')!r})
+row = lambda i: {{'id': i, 'cli': None, 'title': 'untitled'}}
+print(json.dumps([cl.is_mailbox_row(row('local_web_box'), web), cl.is_mailbox_row(row('local_web_box'), mkt),
+                  cl.is_closer_row(row('local_web_closer'), web), cl.is_closer_row(row('local_web_closer'), mkt),
+                  cl.is_helper_row(row('local_mkt_box'), mkt), cl.is_helper_row(row('local_mkt_box'), web)]))
+""")
+        self.assertEqual(got, [True, False, True, False, True, False])
+
+    def test_a_title_that_does_not_name_the_project_keeps_the_old_match(self):
+        self.take('app-web', 'local_web_sup')
+        got = self.call(f"""
+web = owner({self.lock_path('app-web')!r})
+print(json.dumps([cl.is_mailbox_row({{'id': 'x', 'cli': None, 'title': 'Sesión de preguntas'}}, web),
+                  cl.is_closer_row({{'id': 'x', 'cli': None, 'title': 'Cierre de sesiones de otro'}}, web),
+                  cl.is_mailbox_row({{'id': 'x', 'cli': None, 'title': 'Trabajo normal'}}, web)]))
+""")
+        self.assertEqual(got, [True, True, False])
+
+    def test_the_title_of_a_session_counts_only_for_the_lock_that_session_belongs_to(self):
+        self.take('main', 'local_main_sup')
+        self.take('app-web', 'local_web_sup')
+        self.session('local_q_web', title='Sesión de preguntas de demo-repo · App and web', cli='cli_q_web')
+        self.session('local_q_main', title='Sesión de preguntas de demo-repo', cli='cli_q_main')
+        root = self.repo_path
+        body = f"""
+locks = mod('lock').read_locks()
+print(json.dumps([sr.is_mailbox_session('cli_q_web', locks, {root!r}), sr.is_mailbox_session('cli_q_main', locks, {root!r})]))
+"""
+        # both sit at the repository root, so D3 puts both in main: only the main-titled one is main's questions session
+        self.assertEqual(self.call(body), [False, True])
+        r = self.run_cli('assign', '--dir', self.repo_path, '--session', 'local_q_web', '--subproject', 'app-web')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.run_cli('assign', '--dir', self.repo_path, '--session', 'local_q_main', '--subproject', 'app-web')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.call(body), [True, False])
+
+
+    def test_the_no_mailbox_hint_offers_only_a_questions_session_of_its_own_scope(self):
+        self.take('app-web', 'local_web_sup')
+        path = self.lock_path('app-web')
+        with open(path) as fh:
+            record = json.load(fh)
+        record['started'] = '2020-01-01T00:00:00Z'
+        with open(path, 'w') as fh:
+            json.dump(record, fh)
+        self.write_record('local_q_mkt', 'Sesi\u00f3n de preguntas de demo-repo \u00b7 marketing')
+        self.write_record('local_q_main', 'Sesi\u00f3n de preguntas de demo-repo')
+        body = f"""
+o = owner({path!r})
+print(json.dumps(mod('lock').no_mailbox_hint(mod('projects').project_of_lock(o), o)))
+"""
+        hint = self.call(body)
+        self.assertIn('Sesi\u00f3n de preguntas de demo-repo \u00b7 App and web', hint)   # nothing of its own to adopt
+        self.assertNotIn('local_q_mkt', hint)
+        self.assertNotIn('local_q_main', hint)
+        self.write_record('local_q_web', 'Sesi\u00f3n de preguntas de demo-repo \u00b7 App and web')
+        hint = self.call(body)
+        self.assertIn('local_q_web', hint)
+        self.assertNotIn('local_q_mkt', hint)
+
+
+class SubprojectGateTest(SubprojectTitleBase):
+    """Gates select the lock of the session's own scope and never a sibling's."""
+
+    def setUp(self):
+        super().setUp()
+        self.owners = {}
+        for scope in ('main', 'app-web', 'marketing'):
+            self.take(scope, 'local_own_' + scope.replace('-', '_'))
+            cwd = {'main': self.repo_path, 'app-web': os.path.join(self.repo_path, 'app'),
+                   'marketing': os.path.join(self.repo_path, 'marketing')}[scope]
+            self.session('local_own_' + scope.replace('-', '_'), cwd, status='busy', updated=2 ** 42)
+        self.session('local_web', os.path.join(self.repo_path, 'app'))
+        self.session('local_mkt', os.path.join(self.repo_path, 'marketing'))
+        self.session('local_root')
+
+    def call(self, body):
+        return json.loads(self.python(LOADER + f"""
+import json
+lock = load('supervisor_lock')
+mod = lock._module
+sr, lk = mod('session_roles'), mod('lock')
+def key_of(found):
+    return found.get('key') if isinstance(found, dict) else None
+""" + body))
+
+    def role(self, cli, cwd, only=None):
+        """(role, key of the selected lock) for a CLI session, with only the locks of `only` alive when given."""
+        sub = ''
+        if only is not None:
+            sub = f"""
+import os
+for scope in ('main', 'app-web', 'marketing'):
+    if scope not in {only!r} and os.path.exists(os.path.join({os.path.join(self.home, '.claude', 'supervisor', 'locks')!r}, {self.base['key']!r} + ('' if scope == 'main' else '--' + scope) + '.json')):
+        os.remove(os.path.join({os.path.join(self.home, '.claude', 'supervisor', 'locks')!r}, {self.base['key']!r} + ('' if scope == 'main' else '--' + scope) + '.json'))
+"""
+        got = self.call(sub + f"""
+role, found = sr.session_role({cli!r}, {cwd!r})
+print(json.dumps([role, key_of(found)]))
+""")
+        return got[0], (got[1] or '').replace(self.base['key'], 'K')
+
+    def test_each_session_selects_the_lock_of_its_own_scope(self):
+        app, mkt = os.path.join(self.repo_path, 'app'), os.path.join(self.repo_path, 'marketing')
+        self.assertEqual(self.role('cli_local_web', app), ('supervised', 'K--app-web'))
+        self.assertEqual(self.role('cli_local_mkt', mkt), ('supervised', 'K--marketing'))
+        self.assertEqual(self.role('cli_local_root', self.repo_path), ('supervised', 'K'))
+        self.assertEqual(self.role('cli_local_own_marketing', mkt), ('owner', 'K--marketing'))
+
+    def test_an_assignment_made_by_local_id_is_honored_for_the_cli_id(self):
+        r = self.run_cli('assign', '--dir', self.repo_path, '--session', 'local_root', '--subproject', 'marketing')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.role('cli_local_root', self.repo_path), ('supervised', 'K--marketing'))
+
+    def test_a_sibling_lock_alone_does_not_supervise_main(self):
+        self.assertEqual(self.role('cli_local_root', self.repo_path, only=['app-web']), ('free', ''))
+        self.assertEqual(self.role('cli_local_web', os.path.join(self.repo_path, 'app'), only=['app-web']),
+                         ('supervised', 'K--app-web'))
+        self.assertEqual(self.role('cli_local_mkt', os.path.join(self.repo_path, 'marketing'), only=['app-web']),
+                         ('free', ''))
+
+    def test_lock_containing_resolves_the_scope_from_the_session(self):
+        got = self.call(f"""
+locks = lk.all_lock_files()
+cases = [('cli_local_web', {os.path.join(self.repo_path, 'app')!r}), ('cli_local_mkt', {os.path.join(self.repo_path, 'marketing')!r}),
+         ('cli_local_root', {self.repo_path!r}), (None, {os.path.join(self.repo_path, 'app')!r}), (None, {self.repo_path!r})]
+print(json.dumps([key_of(lk.lock_containing(cwd, locks, session)) for session, cwd in cases]))
+""")
+        base = self.base['key']
+        self.assertEqual(got, [base + '--app-web', base + '--marketing', base, base + '--app-web', base])
+
+    def ask(self, cli, cwd):
+        payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion', 'session_id': cli, 'cwd': cwd,
+                   'tool_input': {'questions': []}}
+        out = self.python(LOADER + f"""
+lock = load('supervisor_lock')
+print(lock._module('hook').hook_decide({json.dumps(payload)!r}))
+""")
+        return json.loads(out)['hookSpecificOutput']['permissionDecisionReason'] if out.strip() else ''
+
+    def test_the_ask_gate_names_the_session_own_supervisor(self):
+        reason = self.ask('cli_local_web', os.path.join(self.repo_path, 'app'))
+        self.assertIn('Supervisora de demo-repo · App and web', reason)
+        self.assertNotIn('· marketing', reason)
+        reason = self.ask('cli_local_mkt', os.path.join(self.repo_path, 'marketing'))
+        self.assertIn('Supervisora de demo-repo · marketing', reason)
+        self.assertNotIn('App and web', reason)
+        reason = self.ask('cli_local_own_app_web', os.path.join(self.repo_path, 'app'))
+        self.assertIn('cerrojo ' + self.base['key'] + '--app-web', reason)
+
+    def stop(self, scope):
+        owner = 'local_own_' + scope.replace('-', '_')
+        payload = {'hook_event_name': 'Stop', 'session_id': 'cli_' + owner, 'cwd': self.repo_path,
+                   'background_tasks': [{'status': 'running', 'command': f'supervisor-lock wait --owner {owner}'}]}
+        out = self.python(LOADER + f"""
+lock = load('supervisor_lock')
+print(lock._module('hook').hook_decide({json.dumps(payload)!r}))
+""")
+        return json.loads(out).get('reason', '') if out.strip() else ''
+
+    def test_an_owner_stop_only_sees_the_work_of_its_own_scope(self):
+        for scope in ('app-web', 'marketing'):   # the watcher writes each lock's cache of finished sessions
+            r = self.run_cli('wait', '--dir', self.repo_path, '--owner', 'local_own_' + scope.replace('-', '_'),
+                             '--timeout', '1', '--interval', '0.2', '--all-idle-after', '0', '--subproject', scope)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        web, marketing = self.stop('app-web'), self.stop('marketing')
+        self.assertIn('local_web', web)
+        self.assertNotIn('local_mkt', web)
+        self.assertIn('local_mkt', marketing)
+        self.assertNotIn('local_web', marketing)
+
+    def test_the_remote_copies_of_other_scopes_are_left_alone(self):
+        self.env['SUPERVISOR_CLOUD_TESTS'] = CLOUD_TESTS
+        got = self.call(f"""
+titles = mod('titles')
+web = [l for l in lk.all_lock_files() if l.get('subproject') == 'app-web'][0]
+rows = [{{'id': 'cse_web', 'kind': 'bridge', 'status': 'active'}}, {{'id': 'cse_mkt', 'kind': 'bridge', 'status': 'active'}}]
+records = {{'local_web': {{'title': 'Worker web', 'cwd': {os.path.join(self.repo_path, 'app')!r}, 'bridgeSessionIds': ['cse_web']}},
+           'local_mkt': {{'title': 'Worker marketing', 'cwd': {os.path.join(self.repo_path, 'marketing')!r}, 'bridgeSessionIds': ['cse_mkt']}}}}
+print(json.dumps([row['id'] for row, _ in titles.remote_plan(rows, records, web)]))
+""")
+        self.assertEqual(got, ['cse_web'])
+
+
+class SubprojectQuestionsWakeTest(SubprojectTitleBase):
+    """ASKDUE and ANSWERED read only the queue scope of the lock they are computed for, and are announced per scoped key."""
+
+    def setUp(self):
+        super().setUp()
+        self.env.update(ASK_QUEUE_BIN=ASK_QUEUE, SUPERVISOR_NUDGE='', SUPERVISOR_NOTIFY='')
+        self.dirs = {'main': self.repo_path, 'app-web': os.path.join(self.repo_path, 'app'),
+                     'marketing': os.path.join(self.repo_path, 'marketing')}
+
+    def queue(self, *args):
+        r = subprocess.run([sys.executable, ASK_QUEUE, *args], capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def add(self, scope, question, *extra):
+        return self.queue('add', '--project', self.dirs[scope], '--question', question, '--default', 'Esperar',
+                          '--why', 'solo lo sabe el desarrollador', '--blocks', 'la tarea ordenada', *extra)
+
+    def call(self, body):
+        return json.loads(self.python(LOADER + """
+import json, time
+lock = load('supervisor_lock')
+mod = lock._module
+askdue, qw, projects = mod('askdue'), mod('questions_wake'), mod('projects')
+view = lambda scope: projects.resolve_supervision(%r, scope)
+""" % self.repo_path + body))
+
+    def test_a_due_entry_of_another_scope_is_not_an_askdue_for_this_lock(self):
+        web = self.add('app-web', 'web order', '--order', 'ya')
+        mkt = self.add('marketing', 'marketing order', '--order', 'ya')
+        got = self.call("""
+out = {}
+for scope in ('main', 'app-web', 'marketing'):
+    out[scope] = [askdue.askdue_events(view(scope), now=1000.0), askdue.askdue_line(view(scope))]
+print(json.dumps(out))
+""")
+        self.assertEqual(got['main'], [[], None])
+        self.assertEqual(len(got['app-web'][0]), 1)
+        self.assertTrue(got['app-web'][0][0].startswith(f'ASKDUE 1 {web} '), got['app-web'])
+        self.assertTrue(got['marketing'][0][0].startswith(f'ASKDUE 1 {mkt} '), got['marketing'])
+        self.assertIn('--subproject app-web', got['app-web'][1])
+        self.assertNotIn(mkt, got['app-web'][1])
+        announced = os.path.join(self.home, '.claude', 'supervisor', 'announced')
+        key = self.base['key']
+        self.assertTrue(os.path.isfile(os.path.join(announced, key + '--app-web.askdue.json')))
+        self.assertTrue(os.path.isfile(os.path.join(announced, key + '--marketing.askdue.json')))
+        self.assertFalse(os.path.exists(os.path.join(announced, key + '.askdue.json')))
+
+    def test_a_main_due_entry_is_main_only_and_an_unscoped_project_reads_its_whole_queue(self):
+        main = self.add('main', 'main order', '--order', 'ya')
+        self.add('app-web', 'web order', '--order', 'ya')
+        got = self.call("""
+print(json.dumps([[l.split()[2] for l in askdue.askdue_events(view('main'), now=1000.0)],
+                  askdue.askdue_events(view('app-web'), now=1000.0)[0].split()[2]]))
+""")
+        self.assertEqual(got[0], [main])
+        self.configure({})
+        got = self.call("""
+line = askdue.askdue_line(projects.resolve(%r))
+print(json.dumps([line.split()[1], '--subproject' in line]))
+""" % self.repo_path)
+        self.assertEqual(got, ['2', False])
+
+    def test_answers_wake_only_their_own_scope_and_are_recorded_under_its_key(self):
+        web = self.add('app-web', 'web question')
+        mkt = self.add('marketing', 'marketing question')
+        main = self.add('main', 'main question')
+        for qid in (web, mkt, main):
+            self.queue('answer', qid, '--text', 'Sí')
+        got = self.call("""
+out = {}
+for scope in ('main', 'app-web', 'marketing'):
+    project = view(scope)
+    source = qw.queue_source(project)
+    line = qw.answered_line(project['key'], None, {}, source, time.time())
+    out[scope] = [sorted(qw.recent_answers(source, time.time())), line, source[2]]
+print(json.dumps(out))
+""")
+        self.assertEqual(got['app-web'][0], [web])   # what recent_answers lists, announced or not, is the scope's own
+        for scope, qid in (('main', main), ('app-web', web), ('marketing', mkt)):
+            with self.subTest(scope=scope):
+                self.assertIn(qid, got[scope][1] or '')
+                for other in (main, web, mkt):
+                    if other != qid:
+                        self.assertNotIn(other, got[scope][1])
+                self.assertEqual(got[scope][2], scope)
+                path = os.path.join(self.home, '.claude', 'supervisor', 'announced',
+                                    self.base['key'] + ('' if scope == 'main' else '--' + scope) + '.answered.json')
+                with open(path) as fh:
+                    self.assertEqual(sorted(json.load(fh)), [qid])
+
+    def test_an_unreadable_scoped_queue_announces_nothing_and_never_widens_the_scope(self):
+        web = self.add('app-web', 'web order', '--order', 'ya')
+        self.queue('answer', web, '--text', 'Sí')
+        folder = os.path.join(self.home, '.claude', 'state', 'ask-queue')
+        path = os.path.join(folder, [n for n in os.listdir(folder) if n.endswith('.jsonl')][0])
+        with open(path, 'w') as fh:
+            fh.write('garbage\n[1]\n')   # no readable entry is left
+        got = self.call("""
+out = {}
+for scope in ('main', 'marketing'):
+    project = view(scope)
+    out[scope] = [askdue.askdue_events(project, now=1000.0), sorted(qw.recent_answers(qw.queue_source(project), time.time()))]
+print(json.dumps(out))
+""")
+        self.assertEqual(got, {'main': [[], []], 'marketing': [[], []]})
+        self.env['ASK_QUEUE_BIN'] = os.path.join(self.tmp, 'no-ask-queue')
+        got = self.call("""
+project = view('marketing')
+print(json.dumps([askdue.askdue_state(project), qw.queue_source(project)[0], qw.recent_answers(qw.queue_source(project), 0)]))
+""")
+        self.assertEqual(got, [None, None, {}])
+
+
 class SelfTestTest(Base):
     def test_the_self_test_refuses_paths_outside_its_sandbox(self):
         sandbox = self.mkdir('sandbox')

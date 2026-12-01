@@ -4,7 +4,7 @@ import os
 import time
 from datetime import datetime
 
-from . import census, cloud, lock as lock_mod, providers, revival, settings, titles, transcripts, util
+from . import census, cloud, lock as lock_mod, providers, revival, settings, subprojects, titles, transcripts, util
 
 
 def stale_reason(rec, now, window):
@@ -84,7 +84,7 @@ def warn_no_mailbox(flagged, every):
                 continue
             title, project = owner.get('title') or owner.get('session_id'), owner.get('project') or key
             text = (f'La supervisión «{title}» lleva en marcha sin sesión de preguntas: al acabar no tendrá dónde '
-                    f'presentarte la tanda final. Que abra «{settings.questions_title(project)}» y la registre '
+                    f'presentarte la tanda final. Que abra «{settings.questions_title(project, subprojects.lock_label(owner))}» y la registre '
                     f'con `supervisor-lock beat --mailbox`.')
             if not providers.notify(f'Supervisión sin sesión de preguntas: {project}', text):
                 continue

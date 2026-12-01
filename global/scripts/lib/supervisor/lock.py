@@ -69,7 +69,7 @@ def new_owner(project, args, **extra):
     owner = {
         'key': project['key'], 'project': project['name'], 'checkout': project['checkout'],
         'common_dir': project['common_dir'], 'session_id': args.session,
-        'title': args.title or settings.supervisor_title(project['name']),
+        'title': args.title or settings.supervisor_title(project['name'], subprojects.scope_label(project)),
         'host': socket.gethostname(), 'registry': args.registry or project['registry_dir'],
         'state': 'running', 'phase': '', 'round': 0, 'started': stamp, 'heartbeat': stamp,
     }
@@ -374,6 +374,8 @@ def no_mailbox_hint(project, owner):
             continue
         if not any(util.fold_text(m) in util.fold_text(title) for m in session_roles.ASK_GATE_MAILBOX_TITLES):
             continue
+        if not session_roles.title_in_lock_scope(title, owner):   # another subproject's questions session is not ours
+            continue
         real = os.path.realpath(cwd)
         if root and (real == root or real.startswith(root + os.sep)):
             found.append((rec.get('lastActivityAt') or 0, rec['sessionId'], title))
@@ -384,7 +386,7 @@ def no_mailbox_hint(project, owner):
                 f'regístrala ahora con `{register.replace("<local_id>", local_id)}`; la tanda final se le presenta ahí, '
                 f'cuando toque.')
     return (f'{NO_MAILBOX_FLAG}: la tanda final no tiene dónde abrirse. Abre la sesión '
-            f'«{settings.questions_title(project.get("name"))}» (F0b) y regístrala con `{register}`.')
+            f'«{settings.questions_title(project.get("name"), subprojects.scope_label(project))}» (F0b) y regístrala con `{register}`.')
 
 
 def cmd_open(args):
@@ -549,8 +551,12 @@ def all_lock_files():
                               for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json')))) if isinstance(lock, dict)]
 
 
-def lock_containing(cwd, locks):
+def lock_containing(cwd, locks, session=None):
     """The most specific lock whose project contains `cwd`, else None (the logic of collect_sessions).
+
+    When several locks of one repository tie (the scopes of declared subprojects), the session's own D3 scope picks
+    among them (`session` gives its explicit assignment or registered helper role, `cwd` its directory and branch): a
+    sibling lock alone never supervises it, so a session of a scope nobody holds gets None.
 
     A git lock matches when the git common dir of `cwd` is its own (so a worktree counts). A workspace lock (no git
     common dir) matches when `cwd` is inside its checkout, or when the common dir of `cwd` is (a nested repo or a
@@ -559,7 +565,7 @@ def lock_containing(cwd, locks):
         return None
     real = os.path.realpath(cwd)
     common = projects.common_dir_of(cwd)
-    best, rank = None, None
+    best, rank, tied = None, None, []
     for lock in locks:
         checkout = lock.get('checkout') if isinstance(lock.get('checkout'), str) else None
         if lock.get('common_dir'):
@@ -571,7 +577,7 @@ def lock_containing(cwd, locks):
                 # an old lock file without checkout/common_dir: only its key says which project it is (the old rule)
                 try:
                     if lock.get('key') and lock['key'] == projects.resolve(cwd)['key'] and (rank is None or (1, 0) > rank):
-                        best, rank = lock, (1, 0)
+                        best, rank, tied = lock, (1, 0), [lock]
                 except SystemExit:
                     pass
                 continue
@@ -581,8 +587,18 @@ def lock_containing(cwd, locks):
                 continue
             found = (0, len(root))
         if rank is None or found > rank:
-            best, rank = lock, found
-    return best
+            best, rank, tied = lock, found, [lock]
+        elif found == rank:
+            tied.append(lock)
+    if best is None or not any('subproject' in lock for lock in tied):
+        return best
+    # scoped locks: the scope is the session's, never the first lock that happens to match the repository
+    try:
+        view = projects.resolve_supervision(cwd, None, session)
+    except SystemExit:
+        return None
+    wanted = view.get('subproject') if 'subproject' in view else None
+    return next((lock for lock in tied if subproject_of(lock) == wanted), None)
 
 
 def lock_still_supervises(lock):

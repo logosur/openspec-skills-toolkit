@@ -227,6 +227,44 @@ def local_owner_of(session, locks):
     return None
 
 
+def session_aliases(session):
+    """Every id one session answers to: `session` (its app `local_...` id or a CLI session id) first, then the other
+    forms the CLI and app records give it. Gates receive CLI ids while assignments and lock helpers are keyed by local
+    ids, so a scope lookup tries all of them. Never raises: an unreadable record just contributes no alias."""
+    aliases = [session] if isinstance(session, str) and session else []
+    if not aliases:
+        return aliases
+
+    def add(value):
+        if isinstance(value, str) and value and value not in aliases:
+            aliases.append(value)
+    try:
+        for rec in read_json_files(os.path.join(cli_dir(), '*.json')):
+            if rec.get('sessionId') == session:
+                add(rec.get('hostSessionId'))
+            elif rec.get('hostSessionId') == session:
+                add(rec.get('sessionId'))
+        app_base = os.path.dirname(app_glob())
+        if str(session).startswith('local_'):
+            for rec in read_json_files(os.path.join(app_base, glob.escape(session) + '.json')):
+                add(rec.get('cliSessionId'))
+        else:
+            for path in glob.glob(app_glob()):
+                try:
+                    with open(path) as fh:
+                        text = fh.read()
+                    if session not in text:
+                        continue
+                    rec = json.loads(text)
+                except (OSError, ValueError):
+                    continue
+                if isinstance(rec, dict) and rec.get('cliSessionId') == session:
+                    add(rec.get('sessionId'))
+    except Exception:
+        pass
+    return aliases
+
+
 def transcripts_of(session):
     """Main transcripts of the session `session` (its app `local_…` id, or a CLI session id), without duplicates.
 
