@@ -112,6 +112,47 @@ A counted window without a reset time SHALL count as live, for entering and for 
 - **WHEN** the decision runs
 - **THEN** it is fresh, and the same reading without `max_age_s` is not
 
+### Requirement: Live usage captured from the app's get_usage calls
+
+A `PostToolUse` hook for `mcp__ccd_session_mgmt__get_usage` SHALL capture the two counted windows and reset times into
+a private atomic reading tagged by the app's organisation hash, even when disabled. With the CLI in another
+organisation, the newer fresh capture or history reading SHALL win, using `app_usage_max_age_s`; other organisations
+are ignored. The hook SHALL use no network, print nothing and always exit 0.
+
+#### Scenario: A get_usage payload is captured while the module is disabled
+
+- **GIVEN** config `enabled` false and a `get_usage` PostToolUse payload with `5-hour limit` at 41 and `Weekly · all
+  models` at 42, each with a reset time
+- **WHEN** the capture hook runs
+- **THEN** the capture file contains `five_hour` 41 and `seven_day` 42 with those reset times, and the hook exits 0
+  without stdout
+
+#### Scenario: The newer fresh app source wins
+
+- **GIVEN** the CLI in another organisation, a captured reading 100 seconds old and an app-history reading 200 seconds
+  old
+- **WHEN** the reader runs
+- **THEN** it uses the captured reading with source `app-get-usage`; if the history reading is newer, it uses
+  `app-history` instead
+
+#### Scenario: A stale capture does not hide fresh history
+
+- **GIVEN** a capture 1201 seconds old and a fresh app-history sample of the app's organisation
+- **WHEN** the reader runs
+- **THEN** the capture is ignored and the history reading is used
+
+#### Scenario: A capture of another organisation is not trusted
+
+- **GIVEN** a fresh capture tagged with an organisation other than the app's and no fresh app-history reading
+- **WHEN** the reader runs
+- **THEN** there is no trusted reading and the problem is `org-mismatch`
+
+#### Scenario: Malformed hook input never blocks the tool
+
+- **GIVEN** malformed JSON on the capture hook's stdin
+- **WHEN** the hook runs after `get_usage`
+- **THEN** it writes nothing, prints nothing and exits 0 without retrying or making a network call
+
 ### Requirement: Status and doctor name the source
 
 `status` SHALL say which source the reading came from, its highest counted window and its age (for example "reading 75
@@ -346,7 +387,9 @@ reason `disabled` and touch nothing else.
 
 `fallback-mode force on --for DURATION [--session ID]` SHALL set a forced `fallback` that ends by itself after
 `DURATION` (at most 30 minutes); with `--session` the gates SHALL act only for that session and routines,
-`session-nudge` and `cloud-tests` SHALL ignore the forced mode. `force off` SHALL end it at once.
+`session-nudge` and `cloud-tests` SHALL ignore the forced mode. The id is the CLI session UUID from the hook input;
+`force on --session` SHALL refuse a desktop app id starting with `local_` with exit 2 and an error naming the CLI
+session id. `force off` SHALL end it at once.
 
 #### Scenario: Forced mode expires
 
@@ -358,6 +401,12 @@ reason `disabled` and touch nothing else.
 
 - **WHEN** `force on --for 2h` runs
 - **THEN** it exits 2 and changes nothing
+
+#### Scenario: A desktop session id is refused
+
+- **GIVEN** a desktop app session id starting with `local_`
+- **WHEN** `force on --for 5m --session <that id>` runs
+- **THEN** it exits 2, asks for the CLI session id and changes nothing
 
 ### Requirement: Timer and links are installed only on request
 

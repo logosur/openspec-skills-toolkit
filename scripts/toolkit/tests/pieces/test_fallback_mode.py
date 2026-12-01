@@ -8,6 +8,7 @@ Every test works in a temporary HOME. The state directory (FALLBACK_MODE_HOME), 
 and `systemctl`, `routines` and `notify-send` are stubs found through PATH. The real home, the real provider and the
 real usage endpoint are never touched. All values are synthetic.
 """
+import copy
 import json
 import os
 import shutil
@@ -118,7 +119,7 @@ def capped(utilization, limit=100):
 
 
 def cfg_of(**over):
-    cfg = C.load()
+    cfg = copy.deepcopy(C.DEFAULTS)
     cfg.update(enabled=True)
     cfg['provider'] = dict(cfg['provider'], model='m:cloud')
     cfg.update(over)
@@ -253,13 +254,13 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(out['mode'], 'fallback')
 
     def test_decide_disabled_module_stays_anthropic_with_its_reason(self):
-        out = self.decide(reading_of(usage_answer(five=99)), cfg=C.load())   # shipped defaults
+        out = self.decide(reading_of(usage_answer(five=99)), cfg=copy.deepcopy(C.DEFAULTS))   # shipped defaults
         self.assertEqual((out['mode'], out['event'], out['reason']), ('anthropic', None, {'kind': 'disabled'}))
-        no_model = cfg_of(provider=dict(C.load()['provider'], model=''))
+        no_model = cfg_of(provider=dict(copy.deepcopy(C.DEFAULTS)['provider'], model=''))
         self.assertEqual(self.decide(reading_of(usage_answer(five=99)), cfg=no_model)['mode'], 'anthropic')
 
     def test_decide_disabling_while_in_fallback_leaves_it(self):
-        out = self.decide(reading_of(usage_answer(five=99)), fallback_state(), cfg=C.load())
+        out = self.decide(reading_of(usage_answer(five=99)), fallback_state(), cfg=copy.deepcopy(C.DEFAULTS))
         self.assertEqual((out['mode'], out['event']), ('anthropic', 'exit'))
 
     def test_decide_forced_mode_is_carried_until_it_expires_and_never_decides(self):
@@ -1005,6 +1006,14 @@ class CliTests(CliBase):
         self.assertEqual(self.run_cli('force', 'on').returncode, 2)
         self.assertFalse(os.path.exists(self.state_dir))
         self.assertEqual(self.run_cli('force', 'on', '--for', '30m').returncode, 0)
+
+    def test_cli_force_on_rejects_a_desktop_local_session_id(self):
+        self.enable()
+        out = self.run_cli('force', 'on', '--for', '5m', '--session', 'local_synthetic')
+        self.assertEqual(out.returncode, 2)
+        self.assertIn('CLI session id', out.stderr)
+        self.assertIn('local_', out.stderr)
+        self.assertFalse(os.path.exists(self.state_dir))
 
     def test_cli_force_is_refused_while_the_module_is_disabled(self):
         out = self.run_cli('force', 'on', '--for', '5m')
@@ -3240,6 +3249,44 @@ class SessionUsageCaptureTests(SessionUsageBase):
         self.assertIsNone(self.stored()['key'])
         self.assertEqual(U.inspect(cfg_of(), None, NOW)['status'], 'fresh')
         self.assertEqual(U.inspect(cfg_of(), H_ORG, NOW)['status'], 'other-org')
+
+
+class SessionUsageHookTests(SessionUsageBase):
+    hook = str(REPO_ROOT / 'global/hooks/fallback-usage-capture')
+
+    def run_hook(self, raw):
+        return subprocess.run([sys.executable, self.hook], input=raw, capture_output=True, text=True,
+                              env=self.env(), timeout=5)
+
+    def test_hook_captures_with_the_module_disabled_and_garbage_is_a_noop(self):
+        self.set_config({'enabled': False})
+        payload = {'hook_event_name': 'PostToolUse', 'session_id': '00000000-0000-0000-0000-000000000000',
+                   'tool_name': 'mcp__ccd_session_mgmt__get_usage', 'tool_response': self.answer(fh=41, sd=42)}
+        before = time.time()
+        out = self.run_hook(json.dumps(payload))
+        after = time.time()
+        self.assertEqual((out.returncode, out.stdout, out.stderr), (0, '', ''))
+        stored = self.stored()
+        self.assertEqual(stored['usage']['five_hour'],
+                         {'utilization': 41.0, 'resets_at': iso(NOW + 2 * H)})
+        self.assertEqual(stored['usage']['seven_day'],
+                         {'utilization': 42.0, 'resets_at': iso(NOW + 3 * 24 * H)})
+        self.assertTrue(before <= stored['t'] <= after)
+
+        previous = slurp(paths.session_usage_path())
+        out = self.run_hook('{not json')
+        self.assertEqual((out.returncode, out.stdout, out.stderr), (0, '', ''))
+        self.assertEqual(slurp(paths.session_usage_path()), previous)
+
+    def test_hook_registration_matches_get_usage_and_is_guarded_by_the_installed_file(self):
+        fragment = json.loads((REPO_ROOT / 'global/settings/hooks.fallback.json').read_text())
+        entries = fragment['PostToolUse']
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]['matcher'], 'mcp__ccd_session_mgmt__get_usage')
+        hook = entries[0]['hooks'][0]
+        self.assertEqual(hook['timeout'], 5)
+        self.assertEqual(hook['command'], '[ -e "$HOME/.claude/hooks/fallback-usage-capture" ] && '
+                                          'exec python3 "$HOME/.claude/hooks/fallback-usage-capture"; exit 0')
 
 
 class SessionUsageInspectTests(SessionUsageBase):
