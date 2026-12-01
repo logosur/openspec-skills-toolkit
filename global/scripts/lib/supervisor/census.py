@@ -4,7 +4,7 @@ import json
 import os
 from datetime import datetime
 
-from . import projects, settings, transcripts, usage_role, util
+from . import projects, settings, subprojects, transcripts, usage_role, util
 
 
 def open_sessions(project, owner, rows=None):
@@ -86,8 +86,12 @@ def pid_alive(pid):
     return isinstance(pid, int) and os.path.exists(f'/proc/{pid}')
 
 
-def collect_sessions(project, include_all, cache):
-    """Rows for the Claude sessions of a project. `cache` maps cwd -> git common dir across calls."""
+def collect_sessions(project, include_all, cache, all_scopes=False):
+    """Rows for the Claude sessions of a project. `cache` maps cwd -> git common dir across calls.
+
+    A project resolved with declared subprojects (it carries a `subproject` key) keeps only the sessions of its own
+    scope, and every row names that scope in `subproject` (null for main). `all_scopes` disables only that filter:
+    the rows of every scope of the repository, each naming its own."""
 
     root = project['checkout']
 
@@ -149,9 +153,15 @@ def collect_sessions(project, include_all, cache):
                      stamp=max(entry['stamp'], util.num(rec.get('lastActivityAt')) or 0))
     now_ms = datetime.now().timestamp() * 1000
     rows = []
+    scoped = 'subproject' in project
+    scope_of = subprojects.scope_resolver(project) if scoped else None
     for entry in found.values():
         if not include_all and not entry['app'] and not entry['live']:
             continue  # stale pid file of a dead process with no app record
+        if scoped:
+            entry['subproject'] = scope_of(entry)
+            if not all_scopes and entry['subproject'] != project['subproject']:
+                continue
         newest = entry.pop('stamp') / 1000
         entry.pop('mode_stamp', None)
         entry.setdefault('mode', None)
@@ -163,9 +173,9 @@ def collect_sessions(project, include_all, cache):
     return sorted(rows, key=lambda r: (not r['live'], r['id']))
 
 
-def session_line(r):
-    return ' | '.join([
-        r['id'], f'live={"yes" if r["live"] else "no"}', f'status={r["status"] or "-"}',
+def session_line(r, with_scope=False):
+    return ' | '.join(([r['id'], f'subproject={r.get("subproject") or "main"}'] if with_scope else [r['id']]) + [
+        f'live={"yes" if r["live"] else "no"}', f'status={r["status"] or "-"}',
         f'model={r.get("model") or "-"}', f'effort={r.get("effort") or "-"}', f'mode={r.get("mode") or "-"}',
         f'idle_s={"-" if r["idle_s"] is None else r["idle_s"]}', f'awaiting={"yes" if r["awaiting"] else "no"}',
         f'crashes={r["crashes"]}', f'turns={"-" if r["turns"] is None else r["turns"]}',
@@ -173,14 +183,34 @@ def session_line(r):
 
 
 def cmd_sessions(args):
-    project = projects.resolve(args.dir)
-    rows = collect_sessions(project, args.all, {})
+    everything = bool(getattr(args, 'all_subprojects', False))
+    if everything and getattr(args, 'subproject', None) is not None:
+        util.die('--all-subprojects lists every scope: do not combine it with --subproject', 2)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None))
+    rows = collect_sessions(project, args.all, {}, all_scopes=everything)
+    if everything:
+        rows = one_row_per_session(rows)
     if args.json:
         print(json.dumps(rows, indent=2))
         return 0
     for r in rows:
-        print(session_line(r))
+        print(session_line(r, with_scope=everything and 'subproject' in r))
     return 0
+
+
+def one_row_per_session(rows):
+    """Rows without a repeated session: one that appears under its local id and under its CLI id is listed once, with
+    the record that has the app's data."""
+    seen, out = {}, []
+    for r in rows:
+        key = r.get('cli') or r['id']
+        if key in seen:
+            if r.get('app') and not out[seen[key]].get('app'):
+                out[seen[key]] = r
+            continue
+        seen[key] = len(out)
+        out.append(r)
+    return out
 
 
 def local_owner_of(session, locks):

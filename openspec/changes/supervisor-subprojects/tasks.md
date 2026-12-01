@@ -57,24 +57,24 @@ integrate or fallback hand-off outside the isolated tests until section 8.
 
 ## 3. Census and membership (`assign`, `sessions`, `open`, `closable`, the closer)
 
-- [ ] 3.1 Implement atomic per-`base_key` assignments, `assign --session --subproject`, local/CLI id lookup and implicit
+- [x] 3.1 Implement atomic per-`base_key` assignments, `assign --session --subproject`, local/CLI id lookup and implicit
       mailbox/closer assignment in `cmd_beat`. Document that a later explicit assign is deliberate, never automatic.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectAssignTest` covers root
       workers, both id forms, invalid targets, repository isolation and implicit helper registration.
-- [ ] 3.2 Filter `collect_sessions`, `open_sessions`, `open` and normal `sessions` by D3; add
+- [x] 3.2 Filter `collect_sessions`, `open_sessions`, `open` and normal `sessions` by D3; add
       `sessions --all-subprojects` with one scope column/field and no duplicate local/CLI rows. Keep legacy output exact
       when no valid declarations exist.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectCensusTest` proves app-web
       is absent from marketing, main excludes both, and the aggregate view lists each scope once.
-- [ ] 3.3 Scope `closable_report`, holds/caches, `cmd_closable`, `cmd_release`, closer helper recognition,
+- [x] 3.3 Scope `closable_report`, holds/caches, `cmd_closable`, `cmd_release`, closer helper recognition,
       `closer_attending`, `closer_pending`, `wait-closer` and `closer_stop`.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectClosingTest` proves B's
       closer cannot see/close A's worker, root-running closers find their registered lock, and caches/holds use scoped keys.
-- [ ] 3.4 Scope watcher session events, ALLIDLE, closable/cut signals, wake journals and heavy-job observations through D3;
+- [x] 3.4 Scope watcher session events, ALLIDLE, closable/cut signals, wake journals and heavy-job observations through D3;
       leave heavy-job slots and scheduling untouched.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectWatchTest` proves another
       scope's NEW/busy/idle activity does not leak, ALLIDLE is independent, and queued job events filter by recorded cwd.
-- [ ] 3.5 Scope cloud listing, snapshots, holds and `cloud_owned_target`: explicit assignment, then advertised branch
+- [x] 3.5 Scope cloud listing, snapshots, holds and `cloud_owned_target`: explicit assignment, then advertised branch
       prefix, then main; reject cross-scope send/archive and never infer ownership from a title.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectCloudTest` covers assigned,
       branch-matched and main-fallback cloud sessions plus cross-scope action refusal.
