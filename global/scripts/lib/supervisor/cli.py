@@ -3,7 +3,7 @@ import argparse
 import sys
 
 from . import (
-    backlog, census, closable, closing, cloud, hook as hook_mod,
+    backlog, census, closable, closing, cloud, hook as hook_mod, integration,
     lint, lock as lock_mod, projects, revival, settings, subprojects, titles, usage_role, watch,
     watchdog, workmode,
 )
@@ -75,7 +75,7 @@ def build_parser():
     p.add_argument('--text', required=True)
     p = add('status', lock_mod.cmd_status, json_out=True, scoped=True)
     p.add_argument('--session', help='the session that asks: its own live lock reads MINE instead of HELD')
-    p = add('backlog', backlog.cmd_backlog, json_out=True)
+    p = add('backlog', backlog.cmd_backlog, json_out=True, scoped=True)
     p.add_argument('--session', help='local id of the supervisor (required with --park / --unpark)')
     p.add_argument('--park', metavar='CHANGE', help='a change with open tasks that no session can finish now')
     p.add_argument('--as', dest='kind', choices=backlog.BACKLOG_KINDS)
@@ -83,6 +83,13 @@ def build_parser():
     p.add_argument('--hours', type=float, default=None,
                    help=f'expiry: {backlog.BACKLOG_PARK_H} by default, {backlog.BACKLOG_PARK_MAX_H} for limite-duro and protegido (the maximum)')
     p.add_argument('--unpark', metavar='CHANGE')
+    p = add('integrate', integration.cmd_integrate, session=True, scoped=True)
+    p.add_argument('--timeout', type=float, default=integration.INTEGRATE_TIMEOUT_S,
+                   help='seconds to wait for the repository integration lock (exit %d if it stays busy)' % integration.TIMED_OUT)
+    p.add_argument('command', nargs=argparse.REMAINDER,
+                   help='after `--`: the already authorized command, run from --dir (the invocation worktree, which '
+                        'must belong to your subproject) under the integration lock shared by the repository; its exit '
+                        'status is returned. Holding the lock authorizes nothing')
     add('skill-lint', lint.cmd_skill_lint, directory=False)
     p = add('wait-closer', closing.cmd_wait_closer, session=True, scoped=True)
     p.add_argument('--timeout', type=float, default=1800)
