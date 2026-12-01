@@ -200,6 +200,14 @@ def cmd_doctor(args, cfg, now):
                'no-sample': 'no sample for the app\'s organisation',
                'no-org': 'the app\'s organisation is unknown'}[history['status']]
         report(history['status'] == 'fresh', 'app usage history source: ' + how, fails=False)
+    live = reader.session_usage_status(cfg, now)
+    age = live['age_s']
+    how = {'fresh': f'readable and fresh ({int(age // 60)} min old)' if age is not None else 'readable and fresh',
+           'stale': f'readable but stale ({int(age // 60)} min old)' if age is not None else 'readable but stale',
+           'absent': 'file not found (no get_usage call has been captured yet)',
+           'unreadable': 'file not readable as a get_usage capture',
+           'other-org': 'the capture belongs to another organisation'}[live['status']]
+    report(live['status'] == 'fresh', 'app get_usage source: ' + how, fails=False)
     st = S.read(now, cfg['state_max_age_s'])
     if st['unusable'] is None:
         report(True, f'state fresh (written {int(st["age"])} s ago)')
@@ -227,6 +235,10 @@ def parse_duration(text: str):
 
 
 def cmd_force(args, cfg, now):
+    if args.action == 'on' and (args.session or '').startswith('local_'):
+        print('fallback-mode: --session needs the CLI session id (a UUID) from the hook input, not the desktop app '
+              'local_ id; pass the CLI session id', file=sys.stderr)
+        return USAGE
     try:
         with S.locked():
             stored = S.fresh_raw(now, cfg['state_max_age_s'])
@@ -378,7 +390,7 @@ def build_parser():
     f = sub.add_parser('force', help='force the fallback mode for a live check (at most 30 minutes), or end it')
     f.add_argument('action', choices=['on', 'off'])
     f.add_argument('--for', dest='duration', help='how long, for example 5m (at most 30m); required with `on`')
-    f.add_argument('--session', help='act only for this session id')
+    f.add_argument('--session', help='act only for this CLI session id (a UUID, not the desktop app local_ id)')
     f.set_defaults(func=cmd_force)
     i = sub.add_parser('install', help='write the user service and timer and link the names in bin_links')
     i.add_argument('--print', dest='print_only', action='store_true', help='show everything and write nothing')

@@ -24,8 +24,9 @@ notes:
     everything and writes nothing) writes the user service and timer and links the names in bin_links; `uninstall`
     removes only what it recorded.
   - >-
-    Usage is read only through the accounts module's account-switch script and its shared cache; without it the mode
-    stays anthropic and `status` says so. Nothing here switches the desktop app.
+    Usage is read through the accounts module's account-switch script and its shared cache, the desktop app's
+    plan-usage-history.json, and get_usage calls captured by fallback-usage-capture; without a trusted reading the
+    mode stays anthropic and `status` says so. Nothing here switches the desktop app.
   - Content sent in fallback mode leaves the machine for the provider's servers.
 # Named by these pieces and installed by other modules: optional, every caller works without them.
 project_provided:
@@ -37,6 +38,7 @@ files:
   - {src: global/scripts/claude-desktop-provider, dest: scripts/claude-desktop-provider, mode: "0755"}
   - {src: global/scripts/lib/fallback_mode/, dest: scripts/lib/fallback_mode/}
   - {src: global/hooks/fallback-gate, dest: hooks/fallback-gate, mode: "0755"}
+  - {src: global/hooks/fallback-usage-capture, dest: hooks/fallback-usage-capture, mode: "0755"}
   - {src: global/rules/proveedor-de-reserva.md, dest: rules/proveedor-de-reserva.md}
 config: [fallback-mode]
 hooks: [global/settings/hooks.fallback.json]
