@@ -13,6 +13,9 @@ optional:
   binaries:
     pgrep: process-kill-gate evaluates kill patterns with it (procps)
     ddev: worktree placement inside DDEV projects
+# Named by these pieces and installed by other modules: optional, every caller works without them.
+project_provided:
+  - rules/proveedor-de-reserva.md
 files:
   - {src: global/CLAUDE.md, dest: CLAUDE.md, merge: block}
   - {src: global/scripts/lib/toolkit_config.py, dest: scripts/lib/toolkit_config.py, mode: "0755"}

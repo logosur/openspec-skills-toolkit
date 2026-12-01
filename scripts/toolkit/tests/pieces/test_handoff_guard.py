@@ -47,7 +47,7 @@ class Sandbox(unittest.TestCase):
             os.makedirs(d)
         self.env = dict(os.environ, HOME=self.home, HANDOFF_GUARD_HOME=self.state, HANDOFF_GUARD_RULES_DIR=self.rules,
                         HANDOFF_GUARD_APP_GLOB=os.path.join(self.app, '*', '*', 'local_*.json'),
-                        CLAUDE_TOOLKIT_CONFIG_DIR=self.cfg)
+                        CLAUDE_TOOLKIT_CONFIG_DIR=self.cfg, FALLBACK_MODE_HOME=os.path.join(self.tmp, 'fallback-state'))
         self.env.pop('HANDOFF_GUARD', None)
         patcher = mock.patch.dict(os.environ, self.env)
         patcher.start()
@@ -357,6 +357,38 @@ class DialogTests(Sandbox):
         out = mod.hook_decide(json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'session_id': 's',
                                           'tool_input': {'command': 'echo queda para ti'}}))
         self.assertEqual(out, '')
+
+
+class FallbackTests(Sandbox):
+    def write_fallback(self, state):
+        script = os.path.join(self.home, '.claude', 'scripts', 'fallback-mode')
+        os.makedirs(os.path.dirname(script), exist_ok=True)
+        with open(script, 'w') as fh:
+            fh.write('# test double: only its presence matters\n')
+        root = os.environ['FALLBACK_MODE_HOME']
+        os.makedirs(root, exist_ok=True)
+        with open(os.path.join(root, 'state.json'), 'w') as fh:
+            json.dump({'mode': 'fallback', 'episode': 4, 'written_at': time.time(), **state}, fh)
+
+    def test_fallback_lets_every_stop_pass_without_writing_state(self):
+        self.write_fallback({})
+        mod = self.module()
+        sid = self.session()  # no SessionStart: a changed rule would otherwise be evaluated too
+        self.touch_rule('despliegue-y-limites-duros.md', time.time() + 5)
+        self.assertEqual(self.stop(mod, sid, HANDS_BACK), '')
+        self.assertFalse(os.path.exists(mod.seen_path(sid)))
+        self.assertFalse(os.path.exists(os.path.join(self.state, 'decisions.log')))
+        self.assertTrue(self.denied(self.ask(mod, sid, DialogTests.PHOTO)), 'fallback changed a non-Stop event')
+
+    def test_fallback_scoped_force_and_unusable_state_keep_the_old_stop_behavior(self):
+        self.write_fallback({'mode': 'anthropic', 'forced': {'session': 'sess-other', 'until': time.time() + 300}})
+        mod = self.module()
+        self.assertTrue(self.blocked(self.stop(mod, 'sess-scoped-test', HANDS_BACK)))
+        self.write_fallback({'written_at': time.time() - 3600})
+        self.assertFalse(mod.fallback_mode())
+        with open(os.path.join(os.environ['FALLBACK_MODE_HOME'], 'state.json'), 'w') as fh:
+            fh.write('{broken')
+        self.assertFalse(mod.fallback_mode())
 
 
 class ConfigTests(Sandbox):

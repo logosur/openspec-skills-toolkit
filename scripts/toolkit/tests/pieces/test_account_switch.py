@@ -1562,8 +1562,8 @@ class ModuleTest(unittest.TestCase):
         with open(os.path.join(self.state, 'event.json')) as fh:
             return json.load(fh)
 
-    def on_switch(self, limits, logins=()):
-        """Run cmd_on_switch with `limits` as the successive answers of account_limit; (notifications, systemd-run
+    def on_switch(self, limits, logins=(), run=None, arm=None):
+        """Run cmd_on_switch with `limits` as the successive answers of account_limit; (notifications, subprocess
         argument lists)."""
         notes, scheduled = [], []
         self.mod.notify = lambda title, text, urgency="normal": notes.append((title, text, urgency))
@@ -1571,11 +1571,43 @@ class ModuleTest(unittest.TestCase):
         self.mod.plan_warning = lambda: ""
         self.mod.missing_connectors = lambda org: None
         self.mod.account_limit = mock.Mock(side_effect=list(limits))
-        self.mod.cmd_arm = lambda args: 0
+        self.mod.cmd_arm = arm or (lambda args: 0)
         with mock.patch.object(self.mod.time, 'sleep'), mock.patch.object(self.mod.shutil, 'which', return_value=None), \
-                mock.patch.object(self.mod.subprocess, 'run', side_effect=lambda cmd, **kw: scheduled.append(cmd)):
+                mock.patch.object(self.mod.subprocess, 'run',
+                                  side_effect=run or (lambda cmd, **kw: scheduled.append(cmd))):
             self.assertEqual(self.mod.cmd_on_switch(mock.Mock()), 0)
         return notes, scheduled
+
+    def test_on_switch_runs_fallback_tick_fresh_before_arming_resume(self):
+        self.write_event()
+        script = os.path.join(self.tmp, 'fallback-mode')
+        log = os.path.join(self.tmp, 'fallback-calls')
+        with open(script, 'w') as fh:
+            fh.write('import sys\nwith open(%r, "a") as log:\n    log.write(" ".join(sys.argv[1:]) + "\\n")\n' % log)
+        real_run = subprocess.run
+        order = []
+
+        def run(cmd, **kwargs):
+            if len(cmd) > 1 and cmd[1] == script:
+                order.append('fallback')
+                result = real_run(cmd, **kwargs)
+                self.assertEqual(result.returncode, 0)
+                return result
+            return None
+
+        with mock.patch.object(self.mod, 'FALLBACK_SCRIPT', script, create=True):
+            self.on_switch([None, None], run=run, arm=lambda args: order.append('arm') or 0)
+        self.assertEqual(order, ['fallback', 'arm'])
+        with open(log) as fh:
+            self.assertEqual(fh.read().splitlines(), ['tick --fresh'])
+
+    def test_on_switch_without_fallback_script_still_arms_resume(self):
+        self.write_event()
+        armed = []
+        with mock.patch.object(self.mod, 'FALLBACK_SCRIPT', os.path.join(self.tmp, 'missing'), create=True):
+            _, scheduled = self.on_switch([None, None], arm=lambda args: armed.append(True) or 0)
+        self.assertEqual(armed, [True])
+        self.assertEqual(scheduled, [])
 
     def test_on_switch_with_the_new_account_out_of_usage_says_so_first_and_schedules_the_check(self):
         until = time.time() + 3 * 3600

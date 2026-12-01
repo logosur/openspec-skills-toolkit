@@ -50,11 +50,12 @@ Configuration (checked, a missing or wrong value keeps the default; see global/c
   piece `session-nudge`: `handoff_text` (the handoff nudge; `{what}` is what was handed back, `{rule}` the path of the
   deploy rule).
 Optional siblings (absent: that part is skipped, nothing crashes): handoff-guard, ask-queue, account-switch,
-project-pause.
+project-pause, fallback-mode (while machine-wide fallback is active, `stuck --send` prints HELD fallback and sends
+nothing; a session-scoped force is ignored).
 
 Environment overrides (tests): SESSION_NUDGE_HOME, SESSION_NUDGE_SESSIONS_DIR, SESSION_NUDGE_APP_GLOB,
 SESSION_NUDGE_PROJECTS_DIR, SESSION_NUDGE_HANDOFF_GUARD, SESSION_NUDGE_ASK_QUEUE, SESSION_NUDGE_VERIFY_S,
-SESSION_NUDGE_ACCOUNT_SWITCH, PROJECT_PAUSE_BIN.
+SESSION_NUDGE_ACCOUNT_SWITCH, SESSION_NUDGE_FALLBACK_MODE, PROJECT_PAUSE_BIN.
 Exit codes: 0 ok, 1 not delivered (send), 2 usage / unknown target.
 """
 import argparse
@@ -151,6 +152,30 @@ def handoff_text(what):
 
 def home():
     return os.path.expanduser(os.environ.get('SESSION_NUDGE_HOME', '~/.claude/state/session-nudge'))
+
+
+def fallback_mode(now=None):
+    """Machine-wide fallback only; absent, stale or unreadable optional state leaves nudges unchanged."""
+    default = os.path.join(os.path.expanduser('~/.claude'), 'scripts', 'fallback-mode')
+    script = os.path.expanduser(os.environ.get('SESSION_NUDGE_FALLBACK_MODE', default))
+    if not os.path.isfile(script):
+        return False
+    now = time.time() if now is None else now
+    root = os.environ.get('FALLBACK_MODE_HOME') or os.path.expanduser('~/.claude/state/fallback-mode')
+    try:
+        with open(os.path.join(root, 'state.json')) as fh:
+            state = json.load(fh)
+        written = state['written_at']
+        max_age = _toolkit_config('fallback-mode', {'state_max_age_s': 600})['state_max_age_s']
+        if not isinstance(written, (int, float)) or isinstance(written, bool) or abs(now - written) > max_age:
+            return False
+        if state.get('mode') == 'fallback':
+            return True
+        forced = state.get('forced')
+        return bool(isinstance(forced, dict) and not forced.get('session')
+                    and isinstance(forced.get('until'), (int, float)) and forced['until'] > now)
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
 
 
 def sessions_dir():
@@ -781,6 +806,19 @@ def action_of(cand):
 
 def cmd_stuck(args):
     now = time.time()
+    if args.send and fallback_mode(now):
+        # Detection is read-only; no socket, ask-queue, state or log write happens during the machine-wide hold.
+        cands = find_stuck(args.min_minutes, now)
+        if args.json:
+            print(json.dumps([{'kind': c['kind'], 'session': c['cli'], 'local_id': c['local'], 'pid': c['reg']['pid'],
+                               'name': c['name'], 'age_s': int(c['age']), 'ready': c['ready'], 'due': False,
+                               'early': bool(c.get('early')), 'sent': False, 'held': True,
+                               'held_reason': 'fallback'} for c in cands], indent=1))
+        else:
+            for cand in cands:
+                print(f'HELD fallback {describe(cand)}')
+            print('nudged 0 session(s), 0 held')
+        return 0
     done = []     # keys acted on and confirmed (nudged and seen in the transcript, or queued)
     nudged = []   # keys of the confirmed nudges
     held = []     # keys the socket accepted but the transcript never showed

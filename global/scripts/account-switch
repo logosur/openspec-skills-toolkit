@@ -105,6 +105,7 @@ APP_SESSIONS = os.environ.get("ACCOUNT_SWITCH_APP_SESSIONS") or os.path.join(HOM
 TASK_ID = "account-switch-resume"
 TASK_FILE = os.environ.get("ACCOUNT_SWITCH_TASK_FILE") or os.path.join(HOME, ".claude", "scheduled-tasks", TASK_ID,
                                                                          "SKILL.md")
+FALLBACK_SCRIPT = os.path.join(os.path.expanduser("~/.claude"), "scripts", "fallback-mode")
 TASK_NAME = _MACHINE["task_name"]   # the app's title for the task and for its runs
 TASK_CWD = os.path.expanduser(_MACHINE["task_cwd"])   # the folder the resume task's session runs in
 TOKEN_MARGIN = 2 * 60   # a CLI token expiring within this is refreshed before it is used
@@ -866,6 +867,12 @@ def cmd_on_switch(args):
     if need and shutil.which("gnome-terminal"):
         subprocess.run(["gnome-terminal", "--geometry=160x40", "--title=Claude: iniciar sesión en la cuenta nueva",
                         "--", sys.executable, SELF, "login", "--org", org], env=desktop_env(), check=False, timeout=30)
+    if os.path.isfile(FALLBACK_SCRIPT):
+        try:
+            subprocess.run([sys.executable, FALLBACK_SCRIPT, "tick", "--fresh"], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False, timeout=120)
+        except (OSError, subprocess.SubprocessError):
+            pass   # the optional refresh must never prevent the resume task from being armed
     time.sleep(ARM_DELAY)
     cmd_arm(args)
     # If nothing took the event (the task did not fire, no session started), say so instead of staying silent.
