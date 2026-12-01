@@ -284,6 +284,19 @@ Moved into the core by the gap review: schedules (D7), the what-if simulator (D1
   - The developer sets the threshold for the share of unclassified wakes, because the written one (one in ten, "no turn" included) cannot clear on this system. Until he does, the decision stays open on row 1 and nothing else is built.
   - **A reading, not a decision.** If the "no turn" wakes were left out of the share (they started no turn, so they cost nothing and the rule's saving does not move), row 1 would clear and the figures would give: the rule is **not safe** (5.38 needed per 100 classified soft wakes, 5.81 per 100 slept, against 1; even counting every "no turn" wake as soft and not needed it is 4.2), so row 3 does not apply; and the saving **at the central weights is 3.9 %, under the 5 % line**, which is row 2 (no-go, too small). At the upper end of the range (5.8 %) or raw (9.6 %) the saving would be above the line and the row would be 4. The first record had the central saving at 5.6 %, above the line; the weights decide, as G-101 said. Row 4 would still wait on task 6.6, which needs task 1.2 (the gateway installed and a member connected by the developer); nothing of it is built before then. On row 2 the developer is also asked whether he wants the pool for the digest task kinds alone (task 6.3).
   - **Baseline of task 7.4, taken again** (as in the first record, it lives in the report, `evidence/what-if-2.md`, "The baseline task 7.4 will be compared with"): per supervisor-hour, 1.37 wakes, 0.49 classified soft wakes, 5.49 M main-model tokens raw and 0.360 M in cache-write tokens at the central weights; the share of the flow spent in soft wakes is 10.4 % raw and 4.2 % central. It replaces the thin baseline of the first record.
+- **Stage 0, third record (2026-12-01, task 6.5): row 2, no-go, too small.** Asked whether the wakes in which the supervisor never started a turn count toward the "at most one in ten unclassified" threshold, the developer answered: **"leave them out"**. Tasks 6.2 and 6.3 were run again on the second record's exact window (`2026-11-27T08:00:00Z` to `2026-11-29T15:16:00Z`) with the simulator's new `--exclude-no-turn` option and the central weights.
+
+| | Third record, with the developer's setting |
+|---|---|
+| Classified soft wakes | 186 |
+| Unclassified, excluding wakes without a turn | 13 of 199, 6.53 % |
+| Excluded wakes without a turn, reported apart | 50 |
+| Needed, per 100 classified soft wakes | 10, 5.38 |
+| The rule's saving over the flow, at most, central weights | 5,352,511 of 136,748,840 weighted tokens, **3.91 %** |
+| Row | **2: no-go, too small** |
+
+  - Both data thresholds now pass: there are at least 100 classified soft wakes and no more than one unclassified wake in ten. The central weights decide (G-101), and the saving is under 5 %, so row 2 applies before the safety rows. The fixed rule is not proposed. The measured needed rate, 5.38 per 100, is also above row 3's limit.
+  - Tasks 5.2–5.6, the shadow test of 6.6 and group 7 are closed as not built. The developer's answer did not request the pool for the digest task kinds alone, so groups 2–4 and task 5.7 remain unchanged and unbuilt.
 - The thresholds are provisional defaults; the developer can set others in writing when he reads the report.
 - **Limit of the method, stated:** "needed" is read from what the supervisor did, so a wake where it should have acted and did not counts as not needed.
 - **Removal after rollout (task 7.4):** after 7 days in `auto`, the pool's triage is switched off and the change says so plainly if any of these holds: weighted leverage under 10; more than one miss per 100 honoured sleeps; a measured saving under 3 % of the supervisors' weighted flow. Without cache weights the comparison uses raw tokens, says so, and leaves the leverage test out (G-88).
