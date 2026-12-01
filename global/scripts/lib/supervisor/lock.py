@@ -126,7 +126,7 @@ def cmd_acquire(args):
     refused = refuse_title(args.title)
     if refused:
         return refused
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     with Store() as store:
         owner = store.read(project['key'])
         if owner is None:
