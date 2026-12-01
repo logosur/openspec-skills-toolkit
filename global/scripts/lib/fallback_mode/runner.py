@@ -1,0 +1,216 @@
+"""Execution of one detached fallback run (design D9). This code never merges, integrates or deploys."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+
+from . import notify as N
+from . import config as C
+from . import paths, provider, runs
+from . import state as S
+
+PREAMBLE = """You are one detached fallback-model run. Work only in the supplied git worktree and only on its brief.
+You must not merge or integrate branches, deploy, answer queued questions, pause projects, change their priorities,
+read credentials or secret files, or use a test-account store. You may commit and push only your own current feature
+branch; never a protected branch. Stop and report a decision that the available documents do not settle instead of
+guessing. Run no integration or deployment after your check.
+End your answer with exactly RESULT: done when the brief and its check are complete, or RESULT: blocked <why> when a
+documented decision or a hard limit prevents completion.
+
+The brief follows below.
+"""
+
+
+def launcher_path() -> str:
+    return os.path.join(paths.claude_dir(), 'scripts', 'claude-fallback')
+
+
+def _text(value) -> str:
+    if isinstance(value, bytes):
+        return value.decode(errors='replace')
+    return value or ''
+
+
+def result_line(output: str) -> str | None:
+    matches = re.findall(r'(?m)^RESULT:[ \t]*(done|blocked[^\n]*?)[ \t]*$', output)
+    return matches[-1] if matches else None
+
+
+def structured_errors(text: str) -> list[dict]:
+    """Structured CLI error objects, never arbitrary JSON snippets embedded in prose."""
+    try:
+        documents = [json.loads(text)]
+    except (ValueError, TypeError):
+        documents = []
+        for line in text.splitlines():
+            try:
+                documents.append(json.loads(line))
+            except ValueError:
+                pass
+    errors = []
+    for document in documents:
+        if not isinstance(document, dict):
+            continue
+        error = document.get('error')
+        if isinstance(error, dict):
+            errors.append(error)
+        elif isinstance(error, str):
+            errors.append({'message': error})
+        elif document.get('is_error') is True or document.get('type') == 'error':
+            errors.append(document)
+    return errors
+
+
+def credit_refused(error_output: str, cfg: dict) -> bool:
+    """Match a configured status only in provider/CLI error text, never in the model's ordinary output."""
+    pattern = cfg['provider']['credit_refusal_pattern']
+    statuses = {str(code) for code in pattern['statuses']}
+    if not statuses:
+        return False
+    codes = '|'.join(re.escape(code) for code in sorted(statuses))
+    status = re.compile(rf'(?<![\w])(?:HTTP(?:/\d+(?:\.\d+)?)?\s+(?:status\s+)?|'
+                        rf'status(?:\s+code)?["\']?\s*[:=]?\s*)(?:{codes})(?!\d)', re.IGNORECASE)
+    api_error = re.compile(rf'\bAPI\s+Error\s*:\s*(?:{codes})(?!\d)', re.IGNORECASE)
+    matched = []
+    for line in error_output.splitlines():
+        provider_error = re.search(r'\bprovider\b|\bAPI\s+Error\b|^\s*Error\b', line, re.IGNORECASE)
+        if provider_error and (status.search(line) or api_error.search(line)):
+            matched.append(line)
+    for error in structured_errors(error_output):
+        text = json.dumps(error, ensure_ascii=False)
+        field_seen = any(str(error.get(key)) in statuses for key in ('status', 'status_code', 'statusCode', 'code'))
+        if field_seen or status.search(text) or api_error.search(text):
+            matched.append(text)
+    body = pattern.get('body_regex') or ''
+    for text in matched:
+        try:
+            if not body or re.search(body, text, re.IGNORECASE):
+                return True
+        except re.error:
+            return True
+    return False
+
+
+def timeout_seconds(cfg: dict) -> float:
+    override = os.environ.get('FALLBACK_MODE_RUN_TIMEOUT_S')
+    if override:
+        try:
+            value = float(override)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+    return cfg['runs']['timeout_min'] * 60
+
+
+def check_command(run_id: str, command: str) -> list[str]:
+    """The shell check itself, or the same check admitted by heavy-job when its classifier calls it heavy."""
+    heavy = shutil.which('heavy-job')
+    if heavy:
+        try:
+            classified = subprocess.run([heavy, 'classify', '--', command], capture_output=True, text=True, timeout=30)
+            if classified.returncode == 0:
+                return [heavy, 'run', '--kind', 'gate', '--label', f'fallback run {run_id} check',
+                        '--', 'sh', '-c', command]
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return ['sh', '-c', command]
+
+
+def mark_credit_refused(run: dict, now: float, cfg: dict | None = None) -> None:
+    """Latch credit refusal without reviving stale state or its active flag."""
+    cfg = cfg or C.load()
+    with S.locked():
+        stored = S.fresh_raw(now, cfg['state_max_age_s'])
+        previous = stored or {'mode': 'anthropic', 'episode': 0}
+        episode = previous.get('episode', 0)
+        change = provider.change(previous.get('provider_ok'), False, episode, previous.get('provider_notified_episode'))
+        previous.update(provider_ok=False, provider_credit_refused=True)
+        if change == 'down':
+            previous['provider_notified_episode'] = episode
+        S.write(previous, now)
+        S.sync_flag(previous, now)
+    if change == 'down':
+        N.announce('provider-down', now, episode)
+
+
+def execute(run_id: str, cfg: dict, now: float) -> dict:
+    """Run the model and its check, then atomically record both. The only git writes are the model's own commits in its
+    feature worktree; the runner itself reads the before/after heads and their new-commit list."""
+    data = runs.load(run_id)
+    if data.get('status') not in ('pending', 'running'):
+        return data
+    base = runs.run_dir(run_id)
+    data.update(status='running', started_at=data.get('started_at') or now, runner_pid=os.getpid(), reason=None)
+    runs.write_json(runs.metadata_path(run_id), data)
+    with open(os.path.join(base, 'brief.md')) as fh:
+        prompt = PREAMBLE + fh.read()
+    model_output = ''
+    provider_error = ''
+    model_exit = 1
+    reason = None
+    try:
+        completed = subprocess.run([launcher_path(), '-p', '--permission-mode', 'bypassPermissions'],
+                                   cwd=data['cwd'], input=prompt, capture_output=True, text=True,
+                                   timeout=timeout_seconds(cfg))
+        model_exit = completed.returncode
+        provider_error = _text(completed.stderr)
+        model_output = _text(completed.stdout) + provider_error
+    except subprocess.TimeoutExpired as exc:
+        model_exit = 124
+        reason = 'timeout'
+        provider_error = _text(exc.stderr)
+        model_output = _text(exc.stdout) + provider_error + '\nrunner: model timeout\n'
+    except OSError as exc:
+        model_exit = 127
+        reason = 'launcher_error'
+        model_output = f'runner: cannot execute the launcher: {exc}\n'
+
+    line = result_line(model_output)
+    try:
+        checked = subprocess.run(check_command(run_id, data['check']), cwd=data['cwd'], capture_output=True, text=True)
+        check_exit = checked.returncode
+        check_output = _text(checked.stdout) + _text(checked.stderr)
+    except OSError as exc:
+        check_exit = 127
+        check_output = f'runner: cannot execute the check: {exc}\n'
+    with open(os.path.join(base, 'output.log'), 'w') as fh:
+        fh.write(model_output)
+        if check_output:
+            fh.write('\n--- check ---\n' + check_output)
+    os.chmod(os.path.join(base, 'output.log'), 0o600)
+
+    refused = credit_refused(provider_error, cfg)
+    if refused:
+        outcome, reason = 'failed', 'credit_refused'
+    elif reason == 'timeout':
+        outcome = 'failed'
+    elif line and line.startswith('blocked'):
+        outcome, reason = 'blocked', line[len('blocked'):].strip() or 'model blocked'
+    elif model_exit == 0 and line == 'done' and check_exit == 0:
+        outcome, reason = 'done', None
+    else:
+        outcome = 'failed'
+        if reason is None:
+            reason = 'check_failed' if check_exit else 'model_failed' if model_exit else 'missing_result'
+
+    try:
+        head_after = runs.git(data['cwd'], 'rev-parse', 'HEAD')
+        new_commits = runs.git(data['cwd'], 'log', '--format=%H', '--reverse',
+                               f'{data["head_before"]}..{head_after}').splitlines()
+    except runs.RunError:
+        head_after, new_commits = None, []
+    result = {'id': run_id, 'outcome': outcome, 'reason': reason, 'model_exit': model_exit,
+              'result_line': 'RESULT: ' + line if line else None, 'branch': data['branch'],
+              'head_before': data['head_before'], 'head_after': head_after, 'new_commits': new_commits,
+              'check_exit': check_exit, 'output': check_output[-2000:], 'model_output': model_output[-2000:],
+              'started_at': data['started_at'], 'ended_at': now}
+    data.update(status=outcome, outcome=outcome, reason=reason, ended_at=now, runner_pid=None)
+    runs.write_json(os.path.join(base, 'result.json'), result)
+    runs.write_json(runs.metadata_path(run_id), data)
+    if refused:
+        mark_credit_refused(data, now, cfg)
+    return result

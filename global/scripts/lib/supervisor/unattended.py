@@ -49,7 +49,7 @@ def unattended_supervisors(now=None):
     for p in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
         key = os.path.basename(p)[:-5]
         owner = store.read(key)
-        if not owner or owner.get('session_id') not in live or providers.pause_of(owner.get('checkout')):
+        if not owner or owner.get('session_id') not in live or (providers.pause_of(owner.get('checkout')) or providers.fallback_of()):
             continue
         cloud.refresh_cloud_snapshot(owner)
         items = unattended_items(key, owner, now)

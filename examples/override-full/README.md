@@ -50,7 +50,8 @@ its timer. `access` installs `mailbox` and `stores`, which do nothing until a se
 
 | Path | Effect |
 |---|---|
-| `override.yaml` | all ten modules: `openspec`, `core`, `devtools`, `sessions`, `supervision`, `heavy-jobs`, `accounts`, `routines`, `access`, `usage` |
+| `override.yaml` | all eleven modules: `openspec`, `core`, `devtools`, `sessions`, `supervision`, `heavy-jobs`, `accounts`, `routines`, `access`, `usage`, `provider-fallback` |
+| `config/fallback-mode.json` | `provider-fallback` enabled with a placeholder model and loopback provider addresses; no real provider, account or credential |
 | `config/supervision.json` | the four message exceptions (`account_switch`, `project_resume`, `skill_reload`, `supervisor_revive`), and `~/.claude` as the folder whose sessions may send a skill reload or a revive |
 | `config/heavy-job.json` | two slots for compiling and tests; set what your machine can take |
 | `config/worktree-location.json`, `config/test-account.json` | the worktree root and the notes folder test users must never be written to |

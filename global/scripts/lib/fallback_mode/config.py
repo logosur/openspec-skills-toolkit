@@ -1,0 +1,146 @@
+"""The `fallback-mode` config piece: generic defaults and shape checks (design D2-D11).
+
+Top-level keys go through `toolkit_config.load_checked` (a value of the wrong shape keeps the default). That helper
+checks only the top-level type, so the nested objects (`provider`, `runs`, `desktop`) are checked here entry by entry.
+The defaults are generic and inert: `enabled` is false and the model is empty; machine values come from the override.
+"""
+from __future__ import annotations
+
+try:
+    from toolkit_config import load_checked as _load_checked
+except ImportError:  # no helper, or one older than load_checked: the code's defaults
+    def _load_checked(piece, defaults):
+        return dict(defaults)
+
+PIECE = 'fallback-mode'
+
+DEFAULTS = {
+    'enabled': False,
+    'threshold_pct': 85,
+    'exit_margin_pct': 10,
+    'min_dwell_s': 600,
+    'tick_interval_s': 120,
+    'state_max_age_s': 600,
+    'refusal_lookback_s': 6 * 3600,
+    'windows': ['five_hour', 'seven_day'],
+    'provider': {
+        'base_url': 'http://127.0.0.1:11434',
+        'auth_token': 'placeholder',
+        'model': '',
+        'health_url': 'http://127.0.0.1:11434/api/version',
+        'service': 'ollama.service',
+        'start_wait_s': 4,
+        # How the provider's refusal for lack of credit looks: an HTTP status in `statuses`, and, when
+        # `body_regex` is not empty, a body that matches it. 402 is provisional (evidence/probes.md, 0.4).
+        'credit_refusal_pattern': {'statuses': [402], 'body_regex': ''},
+    },
+    'env_keep': ['HOME', 'USER', 'LOGNAME', 'PATH', 'SHELL', 'LANG', 'LC_*', 'TERM', 'COLORTERM', 'TMPDIR', 'XDG_*',
+                 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS', 'SSH_AUTH_SOCK',
+                 'HEAVY_JOB_ID', 'CLAUDE_TOOLKIT_CONFIG_DIR', 'FALLBACK_MODE_*'],
+    'sandbox': {
+        'deny_read': ['~/.claude/.credentials.json', '~/.config/test-accounts', '~/.claude/state/ask-queue'],
+        'other_checkouts': [],
+        'network_allowed_domains': [],
+    },
+    'deny_tools': ['Read(**/.env)', 'Read(**/.env.*)', 'Read(**/*.pem)', 'Read(**/*.key)', 'Read(**/.ssh/**)',
+                   'Read(**/.aws/**)', 'Read(**/.netrc)', 'Read(**/.credentials.json)'],
+    'secret_patterns': ['(^|/)\\.env(\\.[^/]*)?$', '\\.pem$', '\\.key$', '(^|/)\\.ssh(/|$)', '(^|/)\\.aws(/|$)',
+                        '(^|/)\\.netrc$', '(^|/)\\.credentials\\.json$'],
+    'protected_branches': ['main', 'master', 'develop', 'production'],
+    'command_allowlist': ['cat', 'git', 'grep', 'head', 'ls', 'openspec', 'printf', 'python3', 'rg', 'tail', 'wc'],
+    'git_subcommand_allowlist': ['add', 'branch', 'cherry-pick', 'commit', 'diff', 'log', 'merge', 'push', 'rebase',
+                                 'rev-parse', 'show', 'status'],
+    'deploy_patterns': ['make deploy', 'terraform apply', 'kubectl apply', 'helm upgrade'],
+    'held_prompt_prefixes': [],
+    'handoff_max_calls': 25,
+    'deploy_lock_paths': [],
+    'runs': {'max_parallel': 2, 'timeout_min': 240},
+    'excluded_projects': [],
+    'bin_dir': '~/.local/bin',
+    'bin_links': [],
+    'desktop': {
+        'app_bin': '',
+        'config_1p': '~/.config/Claude/claude_desktop_config.json',
+        'config_3p': '~/.config/Claude-3p/claude_desktop_config.json',
+        'config_library': '~/.config/Claude-3p/configLibrary',
+        'process_pattern': '',
+    },
+}
+
+# Keys whose value must be above zero: a zero would stop the timer, empty every window or cap nothing.
+POSITIVE = ('threshold_pct', 'min_dwell_s', 'tick_interval_s', 'state_max_age_s', 'refusal_lookback_s',
+            'handoff_max_calls')
+NESTED_POSITIVE = {'provider': ('start_wait_s',), 'runs': ('max_parallel', 'timeout_min')}
+
+
+def _number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
+
+
+def _entry_ok(value, default) -> bool:
+    if isinstance(default, bool):
+        return isinstance(value, bool)
+    if isinstance(default, (int, float)):
+        return _number(value)
+    if isinstance(default, str):   # strings may be empty here (a model, a pattern); only the type is checked
+        return isinstance(value, str)
+    if isinstance(default, list):
+        return isinstance(value, list) and all(isinstance(v, (str, int)) and not isinstance(v, bool) and
+                                               (not isinstance(v, str) or v.strip()) for v in value) \
+            and (not default or all(type(v) is type(default[0]) for v in value))
+    return False
+
+
+def _nested(value, default: dict, positive=()) -> dict:
+    """`value` merged over `default` entry by entry: an entry of the wrong shape keeps the default."""
+    if not isinstance(value, dict):
+        return _copy(default)
+    out = {}
+    for key, dflt in default.items():
+        got = value.get(key, dflt)
+        if isinstance(dflt, dict):
+            out[key] = _nested(got, dflt)
+        elif _entry_ok(got, dflt) and not (key in positive and not got):
+            out[key] = list(got) if isinstance(got, list) else got
+        else:
+            out[key] = _copy(dflt)
+    return out
+
+
+def _copy(value):
+    if isinstance(value, dict):
+        return {k: _copy(v) for k, v in value.items()}
+    return list(value) if isinstance(value, list) else value
+
+
+def load() -> dict:
+    """The effective config: shipped defaults overlaid by the machine's piece, every value checked."""
+    flat = {k: v for k, v in DEFAULTS.items() if not isinstance(v, dict)}
+    cfg = _load_checked(PIECE, flat)
+    for key in POSITIVE:
+        if not cfg[key]:
+            cfg[key] = DEFAULTS[key]
+    nested = _raw_nested()
+    for key, default in DEFAULTS.items():
+        if isinstance(default, dict):
+            cfg[key] = _nested(nested.get(key), default, NESTED_POSITIVE.get(key, ()))
+    cfg['windows'] = cfg['windows'] or list(DEFAULTS['windows'])
+    return {key: _copy(cfg[key]) for key in DEFAULTS}
+
+
+def _raw_nested() -> dict:
+    """The nested objects as the machine's file has them (load_checked drops them: it only knows flat shapes)."""
+    try:
+        from toolkit_config import load as raw_load
+        return raw_load(PIECE) or {}
+    except ImportError:
+        return {}
+
+
+def model_set(cfg: dict) -> bool:
+    return bool((cfg.get('provider') or {}).get('model', '').strip())
+
+
+def active(cfg: dict) -> bool:
+    """The module does something only when enabled and a model is configured."""
+    return bool(cfg.get('enabled')) and model_set(cfg)

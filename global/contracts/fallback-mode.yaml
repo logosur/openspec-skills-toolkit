@@ -1,0 +1,39 @@
+piece: fallback-mode
+dest: scripts/fallback-mode
+kind: cli
+probes:
+  - name: help lists the subcommands
+    args: [--help]
+    exit: [0]
+    stdout: any
+    contains: "uninstall"
+  - name: status without a state is anthropic and writes nothing
+    args: [status]
+    exit: [0]
+    stdout: any
+    contains: "anthropic"
+  - name: status --json is JSON
+    args: [status, --json]
+    exit: [0]
+    stdout: json
+  - name: install --print shows the timer and writes nothing
+    args: [install, --print]
+    exit: [0]
+    stdout: any
+    contains: "OnUnitActiveSec="
+  - name: a forced fallback longer than the limit is refused
+    args: [force, on, --for, 2h]
+    exit: [2]
+    stdout: empty
+  - name: a corrupt config falls back to disabled and tick says so
+    args: [tick]
+    corrupt_config: true
+    exit: [0]
+    stdout: any
+    contains: "disabled"
+  - name: a corrupt config gives the defaults
+    args: [status]
+    corrupt_config: true
+    exit: [0]
+    stdout: any
+    contains: "anthropic"
