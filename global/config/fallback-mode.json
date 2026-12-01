@@ -6,6 +6,9 @@
   "tick_interval_s": 120,
   "state_max_age_s": 600,
   "refusal_lookback_s": 21600,
+  "refusal_grace_s": 300,
+  "app_usage_history_path": "~/.config/Claude/plan-usage-history.json",
+  "app_usage_max_age_s": 1200,
   "windows": [
     "five_hour",
     "seven_day"
