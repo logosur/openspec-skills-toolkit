@@ -290,3 +290,19 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       --strict` and `python3 scripts/privacy-check.py --staged` exit 0.
 - [x] 10.5 The launcher no longer emits `Write(...)` deny rules (the CLI ignores them and warns on every launch; the
       `Edit(...)` rule already covers writes). Check: no generated deny rule starts with `Write(`.
+
+## 11. App usage history source
+
+- [x] 11.1 D36: `global/scripts/lib/fallback_mode/app_history.py` and `reader.read()` take the newest sample of the
+      app's organisation from `plan-usage-history.json` when the CLI is in another organisation (`fh` to `five_hour`,
+      `sd` to `seven_day`, `xu` ignored); config keys `app_usage_history_path` and `app_usage_max_age_s` in
+      `config.py`, `global/config/fallback-mode.json` and the validation. Check: `AppHistoryReaderTests`.
+- [x] 11.2 `decide()` counts a window without a reset time as live and uses the reading's own `max_age_s`; the state
+      carries `reading_source` and `reading_summary`. Check: the `test_decide_*` tests of D36 and
+      `AppHistoryTickTests` (entry at 85, exit below the exit threshold after `min_dwell_s`).
+- [x] 11.3 `status` names the source, the top window and the age; `doctor` reports the source as readable and fresh,
+      or a warning when absent or stale. Check: `test_status_names_the_source_of_the_reading` and
+      `test_doctor_reports_the_source_and_never_fails_on_its_absence`.
+- [x] 11.4 Repository gates. Check: the whole test file, `python3 -m unittest scripts/test_validate_toolkit.py`,
+      `python3 scripts/validate-toolkit.py`, `openspec validate kimi-fallback --strict` and
+      `python3 scripts/privacy-check.py --staged` exit 0.
