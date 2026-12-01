@@ -8,6 +8,10 @@ probes:
     args: [--help]
     exit: [0]
     contains: self-test
+  - name: the help lists the subproject commands
+    args: [--help]
+    exit: [0]
+    contains: assign
   - name: with no state, list prints an empty census
     args: [list, --json]
     exit: [0]
@@ -57,3 +61,54 @@ probes:
     args: [integrate, --session, probe]
     exit: [2]
     stdout: empty
+# Subprojects (several supervisors in one repository). These probes run in a throwaway git repository called
+# demo-repo, inside the probe sandbox, with no variable that could point at machine state, and share its state, so
+# they run in this order.
+  - name: with no declarations only main is a valid scope
+    repo: demo-repo
+    args: [acquire, --session, probe-none, --subproject, app-web]
+    exit: [2]
+    stdout: empty
+    stderr_contains: 'valid scopes: main'
+  - name: an unknown scope exits 2 and lists main and the declared ids
+    repo: demo-repo
+    config_json: &declared
+      subprojects:
+        demo-repo:
+          app-web: {paths: [app, web], branch_prefixes: ['app-web/'], changes: ['app-web-*'], label: App and web}
+          marketing: {paths: [marketing]}
+    args: [acquire, --session, probe-main, --subproject, unknown]
+    exit: [2]
+    stdout: empty
+    stderr_contains: 'valid scopes: main, app-web, marketing'
+  - name: the first supervisor of a scope acquires its own lock
+    repo: demo-repo
+    config_json: *declared
+    args: [acquire, --session, probe-app, --subproject, app-web]
+    exit: [0]
+    contains: ACQUIRED
+  - name: a second supervisor of the same scope gets HELD with the scoped key
+    repo: demo-repo
+    config_json: *declared
+    args: [acquire, --session, probe-app-two, --subproject, app-web]
+    exit: [3]
+    contains: [HELD, '--app-web']
+  - name: another scope and main acquire beside it
+    repo: demo-repo
+    config_json: *declared
+    args: [acquire, --session, probe-mkt, --subproject, marketing]
+    exit: [0]
+    contains: [ACQUIRED, '--marketing']
+  - name: main still acquires its own unscoped lock
+    repo: demo-repo
+    config_json: *declared
+    args: [acquire, --session, probe-main, --subproject, main]
+    exit: [0]
+    contains: ACQUIRED
+  - name: list shows the three locks of the repository
+    repo: demo-repo
+    config_json: *declared
+    args: [list, --json]
+    exit: [0]
+    stdout: json
+    contains: ['"subproject": "app-web"', '"subproject": "marketing"', '"session_id": "probe-main"']

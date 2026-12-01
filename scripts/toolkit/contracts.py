@@ -12,12 +12,17 @@ global/contracts/<piece>.yaml:
       stdin_raw: "text"        # or raw text written to stdin
       env: {KEY: value}        # extra environment
       corrupt_config: true     # point CLAUDE_TOOLKIT_CONFIG_DIR at a corrupt config
+      repo: demo-repo          # run inside a throwaway git repository of this name (kept across the probes of one
+                               # contract, so a later probe sees what an earlier one wrote), with an empty toolkit config
+      config_json: {...}       # with `repo`: the content of the piece's own config file for this probe
       exit: [0]
       stdout: empty | json | empty-or-json | any
-      contains: text           # optional substring of stdout
+      contains: text           # optional substring of stdout (or a list of them: all must occur)
+      stderr_contains: text    # optional substring of stderr
 
 Pieces are executed only inside a sandbox HOME (paths.is_sandbox): they resolve ~/.claude
-through HOME, so running them against a real HOME would touch real state.
+through HOME, so running them against a real HOME would touch real state. Probes also drop every variable that could
+point a piece at state outside it (STATE_VARIABLES): what a probe needs, it sets in `env`.
 """
 from __future__ import annotations
 
@@ -35,6 +40,11 @@ import yaml
 from .paths import REPO_ROOT, is_sandbox
 
 CONTRACTS_DIR = REPO_ROOT / 'global' / 'contracts'
+
+
+# Variables that can point a piece at the machine's own state: a probe never inherits them (it sets what it needs in `env`).
+STATE_VARIABLES = ('SUPERVISOR_', 'ASK_GATE', 'ASK_QUEUE', 'CLOUD_TESTS_', 'ACCOUNT_SWITCH', 'PROJECT_PAUSE',
+                   'CROSS_PROJECT_GATE_', 'CLAUDE_TOOLKIT_', 'CLAUDE_CODE_', 'CLAUDE_CONFIG_DIR', 'FALLBACK_', 'XDG_')
 
 
 @dataclass
@@ -80,12 +90,23 @@ def _stdout_ok(kind: str, out: str) -> bool:
         return False
 
 
+def _repo(parent: Path, name: str) -> Path:
+    """A git repository called NAME under PARENT, created on first use (no commit needed: nothing here commits)."""
+    path = parent / name
+    if not path.is_dir():
+        path.mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q', str(path)], check=True, capture_output=True,
+                       env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull))
+    return path
+
+
 def run_probes(target: Path, only_sources: set[str] | None = None, manifest: dict | None = None) -> tuple[int, list[Failure]]:
     if not is_sandbox(target):
         raise RuntimeError(f'refusing to execute pieces: HOME is not a sandbox or {target} is not $HOME/.claude')
     files = (manifest or {}).get('files', {})
     failures, ran = [], 0
     corrupt = Path(tempfile.mkdtemp(prefix='toolkit-corrupt-config-'))
+    scratch = Path(tempfile.mkdtemp(prefix='toolkit-contract-'))
     try:
         for contract in load_all():
             dest = contract['dest']
@@ -97,16 +118,28 @@ def run_probes(target: Path, only_sources: set[str] | None = None, manifest: dic
             for name in os.listdir(corrupt):
                 os.unlink(corrupt / name)
             (corrupt / f'{contract.get("config", contract["piece"])}.json').write_text('{not json')
+            repos = scratch / contract['piece']
             for probe in contract.get('probes') or []:
                 ran += 1
-                env = dict(os.environ, **{k: str(v) for k, v in (probe.get('env') or {}).items()})
+                base = {k: v for k, v in os.environ.items() if not k.startswith(STATE_VARIABLES)}
+                cwd = Path(os.environ['HOME'])
+                if probe.get('repo'):
+                    cwd = _repo(repos, probe['repo'])
+                env = dict(base, **{k: str(v) for k, v in (probe.get('env') or {}).items()})
+                if probe.get('repo'):
+                    config = repos / 'config'
+                    shutil.rmtree(config, ignore_errors=True)
+                    config.mkdir(parents=True)
+                    if probe.get('config_json') is not None:
+                        (config / f'{contract.get("config", contract["piece"])}.json').write_text(json.dumps(probe['config_json']))
+                    env.update(CLAUDE_TOOLKIT_CONFIG_DIR=str(config), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
                 if probe.get('corrupt_config'):
                     env['CLAUDE_TOOLKIT_CONFIG_DIR'] = str(corrupt)
                 stdin = probe['stdin_raw'] if 'stdin_raw' in probe else (json.dumps(probe['stdin']) if 'stdin' in probe else '')
                 try:
                     r = subprocess.run(_argv(path) + [str(a) for a in probe.get('args') or []], input=stdin,
                                        capture_output=True, text=True, env=env, timeout=probe.get('timeout', 30),
-                                       cwd=str(Path(env['HOME'])))
+                                       cwd=str(cwd))
                 except subprocess.TimeoutExpired:
                     failures.append(Failure(contract['piece'], probe['name'], 'timed out'))
                     continue
@@ -115,10 +148,17 @@ def run_probes(target: Path, only_sources: set[str] | None = None, manifest: dic
                                             f'exit {r.returncode} not in {probe.get("exit", [0])}; {r.stderr.strip()[:200]}'))
                 elif not _stdout_ok(probe.get('stdout', 'any'), r.stdout):
                     failures.append(Failure(contract['piece'], probe['name'], f'stdout is not {probe.get("stdout")}: {r.stdout.strip()[:200]!r}'))
-                elif probe.get('contains') and probe['contains'] not in r.stdout:
-                    failures.append(Failure(contract['piece'], probe['name'], f'stdout lacks {probe["contains"]!r}'))
+                else:
+                    wanted = probe.get('contains') or []
+                    missing = [t for t in ([wanted] if isinstance(wanted, str) else wanted) if t not in r.stdout]
+                    if missing:
+                        failures.append(Failure(contract['piece'], probe['name'], f'stdout lacks {missing[0]!r}'))
+                    elif probe.get('stderr_contains') and probe['stderr_contains'] not in r.stderr:
+                        failures.append(Failure(contract['piece'], probe['name'],
+                                                f'stderr lacks {probe["stderr_contains"]!r}: {r.stderr.strip()[:200]!r}'))
     finally:
         shutil.rmtree(corrupt, ignore_errors=True)
+        shutil.rmtree(scratch, ignore_errors=True)
     return ran, failures
 
 

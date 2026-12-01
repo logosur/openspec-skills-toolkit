@@ -1,4 +1,19 @@
 {
   "message_exceptions": ["account_switch", "project_resume", "skill_reload", "supervisor_revive"],
-  "config_session_dirs": ["~/.claude"]
+  "config_session_dirs": ["~/.claude"],
+  "subprojects": {
+    "demo-repo": {
+      "app-web": {
+        "paths": ["app", "web"],
+        "branch_prefixes": ["app-web/"],
+        "changes": ["app-web-*"],
+        "label": "App and web"
+      },
+      "marketing": {
+        "paths": ["marketing"],
+        "branch_prefixes": ["marketing/"],
+        "changes": ["marketing-*"]
+      }
+    }
+  }
 }
