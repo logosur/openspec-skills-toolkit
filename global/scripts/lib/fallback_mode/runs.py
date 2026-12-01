@@ -202,15 +202,32 @@ def add(cwd: str, brief_file: str, check: str, label: str, immediate: bool, cfg:
     return data
 
 
+def _cancelled(run_id: str, data: dict, now: float, reason: str) -> dict:
+    """Mark a pending run (already loaded under the lock) cancelled and record its result."""
+    data.update(status='cancelled', ended_at=now, reason=reason)
+    write_json(metadata_path(run_id), data)
+    write_json(os.path.join(run_dir(run_id), 'result.json'), {'outcome': 'cancelled', 'reason': reason})
+    return data
+
+
 def cancel(run_id: str, now: float) -> dict:
     with locked():
         data = load(run_id)
         if data.get('status') != 'pending':
             raise RunError(f'fallback-mode: only a pending run can be cancelled ({run_id} is {data.get("status")})')
-        data.update(status='cancelled', ended_at=now, reason='cancelled')
-        write_json(metadata_path(run_id), data)
-        write_json(os.path.join(run_dir(run_id), 'result.json'), {'outcome': 'cancelled', 'reason': 'cancelled'})
-    return data
+        return _cancelled(run_id, data, now, 'cancelled')
+
+
+def cancel_ordinary_pending(now: float, reason: str = 'mode_not_fallback') -> list[str]:
+    """Cancel every pending run that is not `immediate` (design D35): outside fallback an ordinary run has no mode to
+    wait for, and its brief goes stale. Running runs and `--now` runs are left alone. Returns the cancelled ids."""
+    cancelled = []
+    with locked():
+        for row in all_runs():
+            if row.get('status') == 'pending' and not row.get('immediate'):
+                _cancelled(row['id'], row, now, reason)
+                cancelled.append(row['id'])
+    return cancelled
 
 
 def dispatch(cfg: dict, now: float, script: str) -> list[str]:

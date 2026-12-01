@@ -105,7 +105,8 @@ APP_SESSIONS = os.environ.get("ACCOUNT_SWITCH_APP_SESSIONS") or os.path.join(HOM
 TASK_ID = "account-switch-resume"
 TASK_FILE = os.environ.get("ACCOUNT_SWITCH_TASK_FILE") or os.path.join(HOME, ".claude", "scheduled-tasks", TASK_ID,
                                                                          "SKILL.md")
-FALLBACK_SCRIPT = os.path.join(os.path.expanduser("~/.claude"), "scripts", "fallback-mode")
+FALLBACK_SCRIPT = os.environ.get("ACCOUNT_SWITCH_FALLBACK_SCRIPT") or os.path.join(HOME, ".claude", "scripts",
+                                                                                   "fallback-mode")
 TASK_NAME = _MACHINE["task_name"]   # the app's title for the task and for its runs
 TASK_CWD = os.path.expanduser(_MACHINE["task_cwd"])   # the folder the resume task's session runs in
 TOKEN_MARGIN = 2 * 60   # a CLI token expiring within this is refreshed before it is used

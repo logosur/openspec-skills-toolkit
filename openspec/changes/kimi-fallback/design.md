@@ -156,8 +156,8 @@ A stale flag costs one Python start and then fails open (D4).
 A desktop `Bash` call is capped near 10 minutes, so a run is detached (transient user unit `fallback-run-<id>`), with
 a result file and `wait`, like `heavy-job --detach`. Sequential per project (later briefs build on earlier ones), at
 most `max_parallel` (default 2) machine-wide, one active run per worktree. Runs start only in fallback mode, or with
-`--now`. When the mode ends, running runs finish (prepaid), pending ones stay listed for the supervisor in
-`FALLBACK_END`. A run's check command is run by the runner after the model exits, through `heavy-job run` when
+`--now`. When the mode ends, running runs finish (prepaid) and pending ordinary ones are cancelled (D35); `FALLBACK_END` lists
+the outcomes. A run's check command is run by the runner after the model exits, through `heavy-job run` when
 `heavy-job classify` says it is heavy.
 
 ## D10. Safety and privacy
@@ -222,9 +222,10 @@ D13's operating-system sandbox covers Bash, but the CLI's file tools use permiss
 `permissions.additionalDirectories` entry from user settings. Probe 0.7 found that an empty array in `--settings` does
 not replace those inherited entries. The launcher therefore reads the user-settings list and adds every inherited
 directory to the configured `sandbox.deny_read` and `sandbox.other_checkouts` paths when building file-tool denies.
-Each path gets exact and recursive `Read`, `Edit` and `Write` rules using the CLI's `//<absolute-path>` spelling. An
+Each path gets exact and recursive `Read` and `Edit` rules using the CLI's `//<absolute-path>` spelling. An
 absolute rule with only one leading slash does not match. `Write(...)` alone did not deny the Write tool; the `Edit(...)`
-rule did, including in bypass mode, so all three rules are emitted rather than relying on the Write spelling.
+rule did, including in bypass mode, so only `Read` and `Edit` rules are emitted: the CLI ignores `Write(...)` rules
+and prints a warning on every launch (fixed after the first merge).
 
 `permissions.blockWritesOutsideWorkingDirectories` is required, the working directory remains the run directory, and
 the private temporary directory is supplied as this launch's additional directory so file tools may write there. The
@@ -232,6 +233,50 @@ probe observed outside writes denied and working/temporary writes allowed, also 
 inherited directories, which remain additional directories because settings merge. Caller settings are still stripped,
 so they cannot weaken these keys. The installed CLI can enforce the boundary; no inherited-directory launch refusal is
 needed. Evidence: probe 0.7.
+
+## D35. A refusal counts only with evidence that it still holds
+
+Context: on a machine whose CLI is logged into another organisation than the app, there is never a trusted reading, so
+the refusal path was the only way in, and `decide()` left a fallback episode only on a trusted reading. A scheduled task
+of the app that starts on the previous, exhausted account has its first turn refused (`usage_limit_reached`, synthetic
+assistant entry); a minute later account-switch resumes it and its turns answer on the current account. The first tick
+entered an episode for a refusal that was already over, and no refusal-entered episode could ever leave. Runs queued
+during that episode would have started, with stale briefs, in the next real one.
+
+The rule: `refusal.py` keeps the newest refused desktop-app turn only while its reset is ahead, no later desktop-app
+turn answered (real model, no `apiError`), it is not older than account-switch's recorded last switch (`since` in its
+state file), and it has stayed unanswered for `refusal_grace_s` (300, more than two ticks). `transcript_limit` stays as
+the cheap gate and is not changed (`account_limit` shares it); the check reads only transcripts modified since the
+refusal and their last 256 KB. `decide()` leaves an episode a refusal started when no refusal counts and no trusted
+reading is over the threshold (`refusal_cleared`), after `min_dwell_s`, or at once when an answered turn followed the
+refusal. Every tick that ends in `anthropic` (no forced fallback in force) cancels pending non-immediate runs with
+reason `mode_not_fallback`.
+
+Why: the evidence is what the transcripts already say, so no new source is needed, and an answered turn is direct proof
+the app works, which a missing reading cannot be. Cancelling pending runs when the mode ends keeps stale briefs out of
+the next episode; their work goes back to the plan's sessions.
+
+## D36. The app's usage history is a reading source when the CLI is in another organisation
+
+Context: on a machine whose CLI is logged into another organisation than the app, `usage()` answers for the wrong
+account, so no reading was ever trusted and the 85 % threshold could not fire (D35 only fixed the refusal path). The
+desktop app keeps `plan-usage-history.json`: samples about every 15 minutes, each `{t: epoch ms, org, u: {fh, sd, xu}}`
+with `fh` the five-hour percent, `sd` the seven-day percent and `xu` the extra-usage percent. The newest sample of the
+app's organisation matched the app's real usage when checked.
+
+The rule: when the CLI's organisation equals the app's, the CLI answer stays (today's trusted path). Otherwise the
+reader takes the newest sample whose `org` equals the app's organisation in account-switch's state, if it is at most
+`app_usage_max_age_s` (1200 s, samples arrive about every 900 s) old. `fh` becomes `five_hour.utilization` and `sd`
+`seven_day.utilization`, with no reset time. The reading is trusted, `source` is `app-history`, `at` is the sample time,
+`key` is a short sha256 prefix of the organisation (never the id) and `max_age_s` replaces the 600 s freshness limit in
+`decide()`. A counted window without a reset time counts as live (a window the answer lacks still counts as 0). `xu` is
+ignored: the history gives no budget cap, so an account with room in a capped extra budget can enter fallback at 85 %
+where the CLI path would not; that errs towards moving work off the plan. The source is read-only, never raises and
+never logs an organisation id; an empty `app_usage_history_path` turns it off, and a missing file on another machine is
+ignored. `status` names the source and `doctor` reports it as a warning at most.
+
+Why: it is the only trusted usage on this machine, it is written by the app itself for its own account, and it needs
+no token or network call.
 
 ## Alternatives rejected
 
