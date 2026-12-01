@@ -96,9 +96,10 @@ def _inherited_additional_directories() -> list[str]:
 
 
 def _file_tool_denies(paths: list[str]) -> list[str]:
-    """Absolute permission rules need a second leading slash; Edit denies also govern Write (probe 0.7)."""
+    """Absolute permission rules need a second leading slash; Edit denies also govern Write (probe 0.7), and the CLI
+    ignores `Write(...)` rules (it warns on every launch), so none is emitted."""
     return [f'{tool}(/{path}{suffix})'
-            for path in paths for tool in ('Read', 'Edit', 'Write') for suffix in ('', '/**')]
+            for path in paths for tool in ('Read', 'Edit') for suffix in ('', '/**')]
 
 
 def _host(url: str) -> str:
