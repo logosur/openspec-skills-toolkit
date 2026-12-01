@@ -11,7 +11,7 @@ import json
 import os
 import tempfile
 
-from . import paths
+from . import paths, refusal as refusal_evidence
 
 ORG_CACHE_TTL_S = 3600   # the CLI's organisation changes only with a login: asking Claude every tick would be waste
 
@@ -82,21 +82,22 @@ def cli_org(acct, now: float):
     return org
 
 
+def refusal_state(acct, cfg: dict, now: float) -> dict:
+    """{refusal, answered} of the app's refused turns (see refusal.py): a refusal counts only with evidence that it
+    still holds, and `answered` says an answered desktop turn came after the newest one."""
+    return refusal_evidence.inspect(acct, cfg, now)
+
+
 def refusal_of(acct, cfg: dict, now: float):
-    """{until, what} of a refused turn of the app's account whose reset is still ahead, or None."""
-    try:
-        found = acct.transcript_limit(now - cfg['refusal_lookback_s'])
-    except Exception:
-        return None
-    if isinstance(found, dict) and isinstance(found.get('until'), (int, float)) and found['until'] > now:
-        return {'until': found['until'], 'what': str(found.get('what') or 'five_hour')}
-    return None
+    """{until, what} of a refused turn of the app's account that still holds, or None."""
+    return refusal_state(acct, cfg, now)['refusal']
 
 
 def read(cfg: dict, now: float, fresh: bool = False) -> dict:
-    """What there is to know about usage now: {usage, trusted, key, at, problem, refusal}. Never raises.
+    """What there is to know about usage now: {usage, trusted, key, at, problem, refusal, refusal_answered}. Never raises.
     `fresh` ignores the cache's age (right after an account switch the answer must be the new account's)."""
-    result = {'usage': None, 'trusted': False, 'key': None, 'at': None, 'problem': None, 'refusal': None}
+    result = {'usage': None, 'trusted': False, 'key': None, 'at': None, 'problem': None, 'refusal': None,
+              'refusal_answered': False}
     path = account_switch_path()
     if not os.path.isfile(path):
         result['problem'] = 'accounts-missing'
@@ -104,7 +105,8 @@ def read(cfg: dict, now: float, fresh: bool = False) -> dict:
     try:
         acct = load_account_switch(path)
         app_org = (acct.load(acct.STATE, {}) or {}).get('org')
-        result['refusal'] = refusal_of(acct, cfg, now)
+        found = refusal_state(acct, cfg, now)
+        result['refusal'], result['refusal_answered'] = found['refusal'], found['answered']
         if not app_org or cli_org(acct, now) != app_org:
             result['problem'] = 'org-mismatch'
             return result

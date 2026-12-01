@@ -4,7 +4,7 @@
 
 `fallback-mode tick` SHALL set the mode to `fallback` when a trusted reading at most 600 seconds old shows any window
 named in config `windows` (default `five_hour`, `seven_day`) with `utilization >= threshold_pct` (default 85) and a
-`resets_at` in the future, or when a refused turn of the app's account has its reset ahead.
+`resets_at` in the future, or when a refused turn of the app's account counts under "A refusal counts only with evidence that it still holds".
 
 #### Scenario: Five-hour window crosses the threshold
 
@@ -108,6 +108,72 @@ window below `threshold_pct - exit_margin_pct` (default margin 10), no refusal i
   more than `min_dwell_s` after entering
 - **WHEN** `fallback-mode tick --fresh` runs
 - **THEN** the mode is `anthropic`
+
+### Requirement: A refusal counts only with evidence that it still holds
+
+The reader SHALL pass the newest refused desktop-app turn of the lookback window to the decision only while its reset
+is ahead, no later desktop-app turn answered (a real model, no `apiError`), it postdates the last account switch
+account-switch recorded, and it has stayed unanswered for `refusal_grace_s` (default 300). It SHALL read only
+transcripts modified since the refusal, and their last 256 KB.
+
+#### Scenario: A refusal followed by an answered turn
+
+- **GIVEN** a desktop-app turn refused with its reset ahead, and a later desktop-app turn with a real model and no error
+- **WHEN** tick runs in mode `anthropic`
+- **THEN** the mode stays `anthropic` and the reading says the refusal was answered
+
+#### Scenario: A refusal inside the grace
+
+- **GIVEN** a refused turn 100 seconds old, its reset ahead, nothing after it, and `refusal_grace_s` 300
+- **WHEN** tick runs
+- **THEN** the mode stays `anthropic`
+- **AND** a tick 200 seconds later enters `fallback` with reason `refusal`
+
+#### Scenario: A refusal older than the last account switch
+
+- **GIVEN** a refused turn with its reset ahead and an account-switch state whose `since` is later than the turn
+- **WHEN** tick runs
+- **THEN** the mode stays `anthropic`
+
+#### Scenario: Turns that are not answers
+
+- **GIVEN** a refused turn and, after it, only turns that are synthetic, carry an `apiError` or come from another
+  entrypoint
+- **WHEN** tick runs after the grace
+- **THEN** the refusal counts
+
+### Requirement: An episode a refusal started can end without a trusted reading
+
+In `fallback` with reason `refusal`, tick SHALL return to `anthropic` with reason `refusal_cleared` when no refusal
+counts any more and no trusted reading puts a counted window at or over `threshold_pct`, once `min_dwell_s` have passed
+since entering. When an answered desktop turn followed the refusal, it SHALL leave at once, as a new account does. A
+trusted reading under the ordinary exit rule still ends the episode as before, and episodes started by a window keep
+the ordinary rule only.
+
+#### Scenario: An answered turn after the refusal
+
+- **GIVEN** mode `fallback` entered 30 seconds ago with reason `refusal`, an untrusted reading, and an answered turn after the refusal
+- **WHEN** tick runs
+- **THEN** the mode is `anthropic` with reason `refusal_cleared`
+
+#### Scenario: The reset passes with no answer
+
+- **GIVEN** mode `fallback` with reason `refusal`, an untrusted reading and a refusal whose reset has passed
+- **WHEN** tick runs before `min_dwell_s` have passed
+- **THEN** the mode stays `fallback`
+- **AND** the first tick after `min_dwell_s` leaves with reason `refusal_cleared`
+
+#### Scenario: A trusted reading over the threshold
+
+- **GIVEN** mode `fallback` with reason `refusal`, the refusal cleared, and a trusted reading with `five_hour` at 90
+- **WHEN** tick runs
+- **THEN** the mode stays `fallback`
+
+#### Scenario: A window episode is unchanged
+
+- **GIVEN** mode `fallback` with reason `five_hour` and an untrusted reading
+- **WHEN** tick runs
+- **THEN** the mode stays `fallback`
 
 ### Requirement: A new account skips the dwell
 

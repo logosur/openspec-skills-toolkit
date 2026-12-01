@@ -2,10 +2,12 @@
 (design D2 and D3). It touches no file, no network and no clock of its own, so every scenario of the spec runs on
 synthetic values.
 
-reading  {'usage': dict|None, 'trusted': bool, 'key': str|None, 'at': epoch|None, 'problem': str|None}
+reading  {'usage': dict|None, 'trusted': bool, 'key': str|None, 'at': epoch|None, 'problem': str|None,
+          'refusal_answered': bool}
          what reader.read() found; `usage` is the usage answer, `trusted` says it is the app's account, `key` is the
          account's usage-cache key (never a token), `problem` says why there is no trusted reading.
-refusal  {'until': epoch, 'what': str} for a refused turn of the app's account, or None.
+refusal  {'until': epoch, 'what': str} for a refused turn of the app's account that still holds (refusal.py), or None.
+         `reading['refusal_answered']` says an answered desktop turn came after the newest refused one.
 state    the stored state (missing or corrupt reads as anthropic).
 """
 from __future__ import annotations
@@ -130,13 +132,27 @@ def decide(reading, refusal, state, cfg, now) -> dict:
             out.update(mode='fallback', episode=st['episode'] + 1, since=now, reason=why, entered_key=key,
                        event='enter')
         else:
-            out['reason'] = out['reason'] if st['reason'] and st['reason'].get('kind') == 'recovered' else None
+            kept = ('recovered', 'refusal_cleared')
+            out['reason'] = out['reason'] if st['reason'] and st['reason'].get('kind') in kept else None
         return out
 
     # In fallback. Staying is the default: an unknown or untrusted reading never changes the mode.
-    if why or not trusted or not recovered(usage, cfg, now):
+    if why:
         return out
     since = number(st['since'], now)
+    if isinstance(st['reason'], dict) and st['reason'].get('kind') == 'refusal':
+        if trusted and recovered(usage, cfg, now):
+            pass   # the readings alone end it, by the ordinary rule below
+        else:
+            # An episode a refusal started can end without a trusted reading (on a machine whose CLI is logged into
+            # another organisation there never is one), unless a trusted reading still puts a window over the
+            # threshold. An answered turn after the refusal is the evidence it is over and skips the dwell (D35).
+            over = trusted and entering(usage, cfg, now) is not None
+            if not over and (now - since >= cfg['min_dwell_s'] or reading.get('refusal_answered')):
+                out.update(mode='anthropic', reason={'kind': 'refusal_cleared'}, entered_key=None, event='exit')
+            return out
+    if not trusted or not recovered(usage, cfg, now):
+        return out
     new_account = key is not None and st['entered_key'] is not None and key != st['entered_key']
     if now - since >= cfg['min_dwell_s'] or new_account:
         out.update(mode='anthropic', reason={'kind': 'recovered'}, entered_key=None, event='exit')

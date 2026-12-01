@@ -271,3 +271,20 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       PASS/FAIL with its output line in the machine's decision log; any FAIL is fixed before the module stays enabled.
 - [ ] 9.4 Notes: the decision (D5, D6) and the live check in the vault's project notes; the earlier decision about
       the app stays and is linked.
+
+## 10. Refusal evidence fix
+
+- [x] 10.1 D35 entry: `global/scripts/lib/fallback_mode/refusal.py` and `reader.refusal_state`/`read()` keep a refusal
+      only with evidence (reset ahead, no answered desktop turn after it, newer than account-switch's last recorded
+      switch, unanswered for `refusal_grace_s`) and report `refusal_answered`; new config key `refusal_grace_s` (300) in
+      `config.py` (positive check) and `global/config/fallback-mode.json`. Check: `RefusalEvidenceReaderTests`.
+- [x] 10.2 `decide()` leaves a refusal-entered episode with reason `refusal_cleared` when no refusal counts and no
+      trusted reading is over the threshold, after `min_dwell_s` or at once on an answered turn; other branches are
+      unchanged. Check: the `test_decide_refusal_episode_*` tests and `RefusalEvidenceTickTests`.
+- [x] 10.3 `runs.cancel_ordinary_pending` and `cmd_tick`: a tick that ends in `anthropic` (no forced fallback) cancels
+      pending non-immediate runs with `mode_not_fallback`; one exit-procedure line in
+      `global/skills/supervisa-sesiones/reference/modo-reserva.md`. Check: `RunEpisodeTests`.
+- [x] 10.4 Tests with synthetic transcripts in a temporary HOME for each rule, and the repository gates. Check:
+      `python3 -m unittest scripts.toolkit.tests.pieces.test_fallback_mode` exits 0; `python3 -m unittest
+      scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py`, `openspec validate kimi-fallback
+      --strict` and `python3 scripts/privacy-check.py --staged` exit 0.
