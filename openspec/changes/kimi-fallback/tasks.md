@@ -257,11 +257,11 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 
 ## 9. Machine side (the supervisor, after merge; outside the repository)
 
-- [ ] 9.1 Override config `fallback-mode.json`: `enabled` true, the developer's chosen model, `bin_links` with the
+- [x] 9.1 Override config `fallback-mode.json`: `enabled` true, the developer's chosen model, `bin_links` with the
       current launcher names (`claude-ollama` kept as an alias), `held_prompt_prefixes` from 0.3, `deploy_patterns` and `deploy_lock_paths` from
       the machine's deploy gate, `excluded_projects` from the projects whose rules keep data local or mark production as
       real. Check: `fallback-mode status` reads them.
-- [ ] 9.2 `./install.sh install` with the module added to the override, then `fallback-mode install`: the old
+- [x] 9.2 `./install.sh install` with the module added to the override, then `fallback-mode install`: the old
       launchers in `bin_dir` are renamed with `.bak-<date>` and replaced by links. Check: `fallback-mode doctor` exits
       0 and `claude-ollama -p "reply OK"` answers through the link.
 - [ ] 9.3 Live check, bounded: `force on --for 5m --session <own id>`; `doctor`; `claude-fallback -p 'Answer only OK'
@@ -269,7 +269,8 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
       session is denied with the run command; one `run add --now` with a trivial brief in a scratch worktree ends
       `done`; `force off`; `status` is `anthropic` and the next `Agent` call is not denied. Check: each step recorded
       PASS/FAIL with its output line in the machine's decision log; any FAIL is fixed before the module stays enabled.
-- [ ] 9.4 Notes: the decision (D5, D6) and the live check in the vault's project notes; the earlier decision about
+      Steps up to `force off` passed on 2026-12-01; the exit check waits for the first real episode to end.
+- [x] 9.4 Notes: the decision (D5, D6) and the live check in the vault's project notes; the earlier decision about
       the app stays and is linked.
 
 ## 10. Refusal evidence fix
@@ -306,3 +307,20 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 - [x] 11.4 Repository gates. Check: the whole test file, `python3 -m unittest scripts/test_validate_toolkit.py`,
       `python3 scripts/validate-toolkit.py`, `openspec validate kimi-fallback --strict` and
       `python3 scripts/privacy-check.py --staged` exit 0.
+
+## 12. Live usage from get_usage (D37)
+
+- [x] 12.1 Part A: `session_usage.capture()` parses the app's `get_usage` response shapes into a private atomic
+      capture; `reader.read()` uses the newer fresh app source when the CLI is in another organisation, and `status`
+      and `doctor` expose the source. Check: `SessionUsageCaptureTests`, `SessionUsageInspectTests`,
+      `SessionUsageReaderTests` and `SessionUsageDoctorTests`.
+- [x] 12.2 Part B: the executable `fallback-usage-capture` PostToolUse hook captures even with the module disabled,
+      always exits 0 without output; register its exact matcher in `hooks.fallback.json`, install it from the module
+      with mode 0755 and add its contract and usage-source note. Check: `SessionUsageHookTests` runs it as a
+      subprocess with a valid payload and garbage stdin in a temporary HOME; config-default tests use deep copies of
+      `C.DEFAULTS` instead of the machine override.
+- [x] 12.3 `force on --session` rejects a desktop `local_` id with exit 2 and asks for the CLI session UUID from the
+      hook input. Check: `test_cli_force_on_rejects_a_desktop_local_session_id` and its spec scenario.
+- [x] 12.4 D37 requirement, design and tasks, the supervisor's mode-reserve reference, and the module documentation.
+      Check: the requested focused test files, catalog validator, `openspec validate kimi-fallback --strict` and
+      privacy check pass.

@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Fallback-mode PostToolUse capture of the app session's live `get_usage` answer (design D37).
+
+The response is kept as a small, private usage reading for `fallback-mode`. Malformed input, unusable config and all
+other errors fail open with exit 0 and no output. Capture runs whether the module is enabled or not. No network is used.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+
+ENTRY = os.path.realpath(__file__)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(ENTRY)), 'scripts', 'lib'))
+
+from fallback_mode import config as C  # noqa: E402
+from fallback_mode import session_usage  # noqa: E402
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+        session_usage.capture(payload, C.load(), time.time())
+    except Exception:
+        pass
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
