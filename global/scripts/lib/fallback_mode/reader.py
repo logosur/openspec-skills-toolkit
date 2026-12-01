@@ -11,7 +11,7 @@ import json
 import os
 import tempfile
 
-from . import paths, refusal as refusal_evidence
+from . import app_history, paths, refusal as refusal_evidence
 
 ORG_CACHE_TTL_S = 3600   # the CLI's organisation changes only with a login: asking Claude every tick would be waste
 
@@ -93,11 +93,25 @@ def refusal_of(acct, cfg: dict, now: float):
     return refusal_state(acct, cfg, now)['refusal']
 
 
+def app_history_status(cfg: dict, now: float) -> dict:
+    """What `doctor` reports about the app-history source: {status, age_s}; see app_history.inspect. Never raises."""
+    path = account_switch_path()
+    org = None
+    if os.path.isfile(path):
+        try:
+            acct = load_account_switch(path)
+            org = (acct.load(acct.STATE, {}) or {}).get('org')
+        except Exception:
+            org = None
+    found = app_history.inspect(cfg, org, now)
+    return {'status': found['status'], 'age_s': found['age_s']}
+
+
 def read(cfg: dict, now: float, fresh: bool = False) -> dict:
     """What there is to know about usage now: {usage, trusted, key, at, problem, refusal, refusal_answered}. Never raises.
     `fresh` ignores the cache's age (right after an account switch the answer must be the new account's)."""
     result = {'usage': None, 'trusted': False, 'key': None, 'at': None, 'problem': None, 'refusal': None,
-              'refusal_answered': False}
+              'refusal_answered': False, 'source': None, 'max_age_s': None}
     path = account_switch_path()
     if not os.path.isfile(path):
         result['problem'] = 'accounts-missing'
@@ -108,6 +122,11 @@ def read(cfg: dict, now: float, fresh: bool = False) -> dict:
         found = refusal_state(acct, cfg, now)
         result['refusal'], result['refusal_answered'] = found['refusal'], found['answered']
         if not app_org or cli_org(acct, now) != app_org:
+            # The usage endpoint answers for the CLI's account. The app's own usage history says the app's (D36).
+            found = app_history.inspect(cfg, app_org, now)['reading']
+            if found:
+                result.update(found)
+                return result
             result['problem'] = 'org-mismatch'
             return result
         saved = getattr(acct, 'USAGE_FRESH', None)
@@ -124,5 +143,5 @@ def read(cfg: dict, now: float, fresh: bool = False) -> dict:
     if not isinstance(data, dict):
         result['problem'] = 'no-reading'
         return result
-    result.update(usage=data, trusted=True, key=_cache_key(acct) or _token_key(acct), at=now)
+    result.update(usage=data, trusted=True, key=_cache_key(acct) or _token_key(acct), at=now, source='cli')
     return result
