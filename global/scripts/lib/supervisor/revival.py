@@ -7,7 +7,7 @@ import os
 import sys
 import time
 
-from . import census, lock as lock_mod, providers, settings, unattended, util
+from . import census, lock as lock_mod, providers, settings, subprojects, unattended, util
 
 
 # ---------------------------------------------------------------- revive
@@ -83,13 +83,26 @@ def dead_supervisors(dead_after):
     return out
 
 
+def scope_note(owner):
+    """One sentence naming the subproject lock a wake-up is for, so a supervisor of one scope never answers for another;
+    empty for main and for a repository without subprojects (the text is then exactly the legacy one)."""
+    if not owner.get('subproject'):
+        return ''
+    return f' Tu cerrojo es el de «{subprojects.lock_project_name(owner)}»: solo supervisas ese ámbito.'
+
+
+def rearm(owner):
+    """The watcher command a woken supervisor rearms: its own scope's, `--subproject` included for a subproject lock."""
+    return f'`supervisor-lock wait{subprojects.watcher_flag(owner)}`'
+
+
 def revive_text(owner):
     since = util.clock(owner.get('heartbeat'))
     return (f'{REVIVE_MARKER} Tu proceso murió hacia las {since} (un reinicio de la app u otro corte) y nadie te '
-            'despertó. Te despierta la tarea programada de reanimación, no el desarrollador.\n\n'
+            f'despertó.{scope_note(owner)} Te despierta la tarea programada de reanimación, no el desarrollador.\n\n'
             'Antes de seguir: haz el censo de F1 (pudiste morir a mitad de un merge, un deploy o un test), mira '
             'get_usage antes de dar por vigente un límite de uso que anotaste (la cuenta pudo cambiar), vuelve a '
-            'armar tu vigilante (`supervisor-lock wait`) y sigue tu ciclo desde donde lo dejaste, sin repetir lo hecho.')
+            f'armar tu vigilante ({rearm(owner)}) y sigue tu ciclo desde donde lo dejaste, sin repetir lo hecho.')
 
 
 def stalled_supervisors(stalled_after, now=None):
@@ -154,11 +167,11 @@ def stalled_text(owner, reason, ts, detail):
             'idle': f'terminaste un turno hacia las {since} sin dejar armado tu vigilante',
             }.get(reason, f'no das señales desde las {since}')
     return (f'{REVIVE_MARKER} No es que tu proceso muriera: sigue vivo, pero {what}, y llevas {quiet} min sin atender '
-            f'la supervisión de {owner.get("project")} (fase {owner.get("phase") or "-"}). La cuenta tiene uso ahora. Te '
-            'despierta la tarea programada de reanimación, no el desarrollador.\n\n'
+            f'la supervisión de {subprojects.lock_project_name(owner)} (fase {owner.get("phase") or "-"}). La cuenta tiene '
+            'uso ahora. Te despierta la tarea programada de reanimación, no el desarrollador.\n\n'
             'Antes de seguir: haz el censo de F1 (el corte pudo dejar a medias un merge, un deploy o un test), mira '
             'get_usage antes de dar por vigente un límite de uso que anotaste (la cuenta pudo cambiar), vuelve a '
-            'armar tu vigilante (`supervisor-lock wait`) y sigue tu ciclo desde donde lo dejaste, sin repetir lo hecho.')
+            f'armar tu vigilante ({rearm(owner)}) y sigue tu ciclo desde donde lo dejaste, sin repetir lo hecho.')
 
 
 def paused_limit_supervisors():
@@ -184,10 +197,10 @@ def paused_limit_text(owner):
     since = util.clock(owner.get('paused_at') or owner.get('heartbeat'))
     sid = owner.get('session_id')
     return (f'{REVIVE_MARKER} La cuenta tiene uso ahora (lo dice el uso real, no la hora del límite que anotaste) y tu '
-            f'cerrojo de {owner.get("project")} sigue en pausa por el límite de uso desde las {since}. El límite de uso '
-            'no es motivo de pausa. Te despierta la tarea programada de reanimación, no el desarrollador.\n\n'
+            f'cerrojo de {subprojects.lock_project_name(owner)} sigue en pausa por el límite de uso desde las {since}. El '
+            'límite de uso no es motivo de pausa. Te despierta la tarea programada de reanimación, no el desarrollador.\n\n'
             f'Ahora: mira get_usage, ejecuta `supervisor-lock beat --session {sid} --state running`, haz el censo de F1, '
-            'vuelve a armar tu vigilante (`supervisor-lock wait`) y sigue tu ciclo desde donde lo dejaste, sin repetir '
+            f'vuelve a armar tu vigilante ({rearm(owner)}) y sigue tu ciclo desde donde lo dejaste, sin repetir '
             'lo hecho. Si lo único que queda espera a un tercero, dilo con '
             '`--state paused --third-party "<qué espera y de quién>"`.')
 
@@ -247,7 +260,7 @@ def cmd_revive(args):
                     entry['attempts'] += 1
                     entry['planned_at'] = now
                     entry.pop('delivery', None)
-                    targets.append({'session_id': owner['session_id'], 'project': owner.get('project') or key,
+                    targets.append({'session_id': owner['session_id'], 'project': subprojects.lock_project_name(owner, key),
                                     'key': key, 'reason': 'dead', 'dead_since': util.clock(owner.get('heartbeat')),
                                     'attempt': entry['attempts'], 'message': revive_text(owner)})
                     util.hook_log('revive.log', f'PLAN {key} {owner["session_id"]} attempt={entry["attempts"]}')
@@ -281,7 +294,7 @@ def cmd_revive(args):
                         entry['attempts'] += 1
                         entry['planned_at'] = now
                         entry.pop('delivery', None)
-                        targets.append({'session_id': owner['session_id'], 'project': owner.get('project') or key,
+                        targets.append({'session_id': owner['session_id'], 'project': subprojects.lock_project_name(owner, key),
                                         'key': key, 'reason': 'stalled', 'cause': reason,
                                         'quiet_since': util.clock(owner.get('heartbeat')), 'attempt': entry['attempts'],
                                         'message': stalled_text(owner, reason, ts, detail)})
@@ -319,7 +332,7 @@ def cmd_revive(args):
                         entry['attempts'] += 1
                         entry['planned_at'] = now
                         entry.pop('delivery', None)
-                        targets.append({'session_id': owner['session_id'], 'project': owner.get('project') or key,
+                        targets.append({'session_id': owner['session_id'], 'project': subprojects.lock_project_name(owner, key),
                                         'key': key, 'reason': 'paused-limit', 'cause': 'limit',
                                         'paused_since': util.clock(owner.get('paused_at') or owner.get('heartbeat')),
                                         'attempt': entry['attempts'], 'message': paused_limit_text(owner)})
@@ -358,7 +371,7 @@ def cmd_revive(args):
                     entry['attempts'] += 1
                     entry['planned_at'] = now
                     entry.pop('delivery', None)
-                    targets.append({'session_id': owner['session_id'], 'project': owner.get('project') or key,
+                    targets.append({'session_id': owner['session_id'], 'project': subprojects.lock_project_name(owner, key),
                                     'key': key, 'reason': 'unattended', 'items': len(ids),
                                     'attempt': entry['attempts'],
                                     'message': unattended.unattended_text(owner, items, entry['attempts'])})
