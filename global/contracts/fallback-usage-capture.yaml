@@ -1,0 +1,18 @@
+piece: fallback-usage-capture
+dest: hooks/fallback-usage-capture
+kind: hook
+event: PostToolUse
+config: fallback-mode
+probes:
+  - name: an answer without counted windows is ignored without output
+    stdin:
+      hook_event_name: PostToolUse
+      session_id: 00000000-0000-0000-0000-000000000000
+      tool_name: mcp__ccd_session_mgmt__get_usage
+      tool_response: {plan: {status: ok, windows: []}}
+    exit: [0]
+    stdout: empty
+  - name: malformed input fails open without output
+    stdin_raw: "{not json"
+    exit: [0]
+    stdout: empty

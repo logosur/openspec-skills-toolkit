@@ -13,6 +13,8 @@
 - **Sale** cuando las dos ventanas llevan 10 minutos por debajo del 75 % (normalmente, al renovarse la ventana).
 - **Se mira** en cada ronda (F1 y cada tick de F4) y justo antes de lanzar un subagente o una sesión, siempre con
   `get_usage`, nunca con una hora anotada.
+- **Se actualiza** también con cada llamada a `get_usage`, que alimenta la lectura del módulo: la comprobación de la
+  supervisora en cada ronda la mantiene al día.
 
 ## Entrada y salida automáticas
 
