@@ -290,9 +290,11 @@ class SeededCase(unittest.TestCase):
         self.assertEqual((a['wakes'], a['hard'], a['soft_idle'], a['soft_timeout'], a['unclassified']), (16, 3, 9, 1, 3))
         self.assertEqual((b['wakes'], b['hard'], b['soft_idle'], b['soft_timeout'], b['unclassified']), (8, 0, 7, 1, 0))
         self.assertEqual(res['wakes'], {'total': 24, 'hard': 3, 'soft_idle': 16, 'soft_timeout': 2, 'unclassified': 3,
+                                        'no_turn_excluded': 0,
                                         'hard_reasons': {'guard': 1, 'event': 2, 'watcher stopped': 0},
                                         'unclassified_reasons': {'compaction in turn': 1, 'no output': 1,
                                                                  'turn not ended': 1}})
+        self.assertFalse(res['exclude_no_turn'])
         self.assertEqual(res['soft']['classified'], 18)
         self.assertEqual(res['soft']['needed'], 6)
         self.assertEqual(res['soft']['not_needed'], 12)
@@ -922,6 +924,42 @@ class JournalCase(unittest.TestCase):
         self.assertEqual(res['decision']['row'], 1)
         text = simulate.render_markdown(res)
         self.assertIn('Unclassified, by reason: no turn 1.', text)
+
+    def test_exclude_no_turn_reports_those_wakes_apart(self):
+        b, arm = self.builder()
+        b.at(BASE + 600)
+        arm = b.wake(arm, self.task(), ONE_IDLE)
+        b.at(BASE + 1200)
+        b.bare_wake(arm, self.task(), write_output_file=ONE_IDLE)
+        b.write()
+        parsed = simulate.parse_transcript(b.path)
+        original = simulate.summarize([parsed], None)
+        self.assertEqual((original['soft']['classified'], original['wakes']['unclassified'],
+                          original['wakes']['no_turn_excluded']), (1, 1, 0))
+        self.assertEqual(original['rates']['unclassified_share_pct'], 50.0)
+
+        out = os.path.join(self.tmp, 'figures.json')
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = simulate.main(['--projects-dir', os.path.join(self.tmp, 'projects'), '--journal-dir',
+                                  os.path.join(self.tmp, 'no-journal'), '--exclude-no-turn', '--json', out])
+        self.assertEqual(code, 0)
+        with open(out, encoding='utf-8') as fh:
+            figures = json.load(fh)
+        self.assertTrue(figures['exclude_no_turn'])
+        self.assertEqual(figures['wakes']['total'], 2)
+        self.assertEqual((figures['soft']['classified'], figures['wakes']['unclassified'],
+                          figures['wakes']['no_turn_excluded']), (1, 0, 1))
+        self.assertEqual(figures['wakes']['unclassified_reasons'], {})
+        self.assertEqual(figures['rates']['unclassified_share_pct'], 0.0)
+        self.assertEqual(figures['supervisors'][0]['unclassified'], 0)
+        self.assertEqual(figures['supervisors'][0]['no_turn_excluded'], 1)
+        # Excluding the no-turn wake from the counts does not make it a soft wake the rule could sleep.
+        self.assertEqual(figures['rule_b']['slept'], original['rule_b']['slept'])
+        report = buf.getvalue()
+        self.assertIn('excluded, no turn | 1', report)
+        self.assertIn('Excluded wakes that started no turn: 1.', report)
+        self.assertIn('Unclassified share: 0.0 %', report)
 
     # -- (h) nothing from the journal is printed
     def test_report_and_json_hold_only_the_count_of_journal_wakes(self):

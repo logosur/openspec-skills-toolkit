@@ -29,8 +29,9 @@ Definitions used here (all from D15 unless noted):
   watcher was stopped or died and never finished, so no triage could have slept it; with status `completed` or
   unknown it stays unclassified.
 * No turn: a soft wake whose turn holds no main-model (assistant) message of its own is unclassified, reason "no
-  turn": it started nothing a rule could have saved, and it says nothing about whether the wake was needed. Hard wakes
-  keep their reasons whether or not they started a turn.
+  turn": it started nothing a rule could have saved, and it says nothing about whether the wake was needed. With
+  `--exclude-no-turn`, these wakes are reported separately and excluded from both the classified and unclassified
+  counts, as the developer decided on 2026-12-01. Hard wakes keep their reasons whether or not they started a turn.
 * Needed: any tool_use of the closed list (message, session start/stop/archive, git write, deploy, panel, question)
   anywhere in the turn of a soft wake, main transcript only.
 * Rule B: per supervisor, in time order, sleep every classified soft wake while fewer than 4 sleeps in a row were made
@@ -584,10 +585,11 @@ def _tool_label(name):
     return 'mcp__*__' + name.split('__')[-1] if name.startswith('mcp__') else name
 
 
-def analyze(projects_dir, since=None, until=None, weights=None, journal=None):
+def analyze(projects_dir, since=None, until=None, weights=None, journal=None, exclude_no_turn=False):
     """Parse every supervisor transcript of the projects directory and return the report figures (no ids, no paths).
 
-    `journal` is a load_journal() result or the directory to load it from; None uses no journal.
+    `journal` is a load_journal() result or the directory to load it from; None uses no journal. With
+    `exclude_no_turn`, soft wakes that started no turn are reported separately and left out of the decision counts.
     """
     if isinstance(journal, (str, os.PathLike)):
         journal = load_journal(journal)
@@ -607,10 +609,10 @@ def analyze(projects_dir, since=None, until=None, weights=None, journal=None):
             parsed['_order'] = (parsed['first_arming'] or 0, hashlib.sha256(path.encode()).hexdigest())
             found.append(parsed)
     found.sort(key=lambda p: p['_order'])
-    return summarize(found, weights, since_n, until_n)
+    return summarize(found, weights, since_n, until_n, exclude_no_turn)
 
 
-def summarize(parsed, weights, since=None, until=None):
+def summarize(parsed, weights, since=None, until=None, exclude_no_turn=False):
     """Classify the wakes of parsed supervisor transcripts, simulate rule B and decide."""
     by_kind = {k: dict.fromkeys(CLASSES, 0) for k in (*KIND_ORDER, 'other')}
     wake_counts = Counter()
@@ -630,6 +632,7 @@ def summarize(parsed, weights, since=None, until=None):
     firsts, lasts = [], []
     for number, sup in enumerate(parsed, 1):
         wakes = Counter()
+        excluded_no_turn = 0
         for turn in sup['turns']:
             if turn['kind'] == 'wake':
                 info = classify_wake(turn)
@@ -641,6 +644,8 @@ def summarize(parsed, weights, since=None, until=None):
                 _add(by_kind[info['kind']], turn['usage'])
                 if info['kind'] == 'unclassified':
                     reasons[info['reason']] += 1
+                    if exclude_no_turn and info['reason'] == 'no turn':
+                        excluded_no_turn += 1
                 elif info['kind'] == 'hard':
                     hard_reasons[info['reason']] += 1
                 if info['kind'] in SOFT_KINDS:
@@ -666,11 +671,17 @@ def summarize(parsed, weights, since=None, until=None):
             lasts.append(sup['last_ts'])
         hours = (sup['last_ts'] - sup['first_ts']) / 3600 if sup['first_ts'] is not None else 0.0
         supervisors.append({'label': f'S{number}', 'hours': round(hours, 2), 'wakes': sum(wakes.values()),
-                            **{k: wakes[k] for k in KIND_ORDER}, 'slept_by_rule_b': len(slept)})
+                            **{k: wakes[k] for k in KIND_ORDER if k != 'unclassified'},
+                            'unclassified': wakes['unclassified'] - excluded_no_turn,
+                            'no_turn_excluded': excluded_no_turn, 'slept_by_rule_b': len(slept)})
         wake_counts.update(wakes)
 
     classified_soft = wake_counts['soft_idle'] + wake_counts['soft_timeout']
-    unclassified = wake_counts['unclassified']
+    no_turn_excluded = reasons['no turn'] if exclude_no_turn else 0
+    unclassified = wake_counts['unclassified'] - no_turn_excluded
+    unclassified_reasons = Counter(reasons)
+    if exclude_no_turn:
+        unclassified_reasons.pop('no turn', None)
     flow_cost = _cost(flow, weights)
     saving = _cost(slept_cost, weights)
     flow_metric, saving_metric = _metric(flow_cost), _metric(saving)
@@ -682,12 +693,14 @@ def summarize(parsed, weights, since=None, until=None):
                    'last_record': _iso(max(lasts)) if lasts else None},
         'weights': list(weights) if weights else None,
         'basis': 'weighted' if weights else 'raw',
+        'exclude_no_turn': exclude_no_turn,
         'supervisors': supervisors,
         'wakes_from_journal': from_journal,
         'hours_total': round(sum(s['hours'] for s in supervisors), 2),
-        'wakes': {'total': sum(wake_counts.values()), **{k: wake_counts[k] for k in KIND_ORDER},
+        'wakes': {'total': sum(wake_counts.values()), **{k: wake_counts[k] for k in KIND_ORDER if k != 'unclassified'},
+                  'unclassified': unclassified, 'no_turn_excluded': no_turn_excluded,
                   'hard_reasons': {r: hard_reasons[r] for r in HARD_REASONS},
-                  'unclassified_reasons': dict(sorted(reasons.items()))},
+                  'unclassified_reasons': dict(sorted(unclassified_reasons.items()))},
         'soft': {'classified': classified_soft, 'needed': needed_total, 'not_needed': classified_soft - needed_total,
                  'criteria': {c: criteria_seen[c] for c in CRITERIA}},
         'cost': {'flow': flow_cost, 'by_kind': {k: _cost(v, weights) for k, v in by_kind.items()}},
@@ -743,16 +756,32 @@ def render_markdown(res):
             f'- Requested: since {w["since"] or "no limit"}, until {w["until"] or "no limit"} (UTC).',
             f'- Observed records: {w["first_record"] or "none"} to {w["last_record"] or "none"}.',
             f'- Supervisor transcripts: {len(res["supervisors"])}, {res["hours_total"]} hours observed in total.', '']
-    out += _table(['Supervisor', 'Hours observed', 'Wakes', 'Hard', 'Soft idle to busy', 'Soft timeout',
-                   'Unclassified', 'Slept by rule B'],
-                  [[s['label'], s['hours'], s['wakes'], s['hard'], s['soft_idle'], s['soft_timeout'],
-                    s['unclassified'], s['slept_by_rule_b']] for s in res['supervisors']])
+    supervisor_header = ['Supervisor', 'Hours observed', 'Wakes', 'Hard', 'Soft idle to busy', 'Soft timeout',
+                         'Unclassified']
+    supervisor_rows = [[s['label'], s['hours'], s['wakes'], s['hard'], s['soft_idle'], s['soft_timeout'],
+                        s['unclassified']] for s in res['supervisors']]
+    if res['exclude_no_turn']:
+        supervisor_header.append('Excluded: no turn')
+        for row, supervisor in zip(supervisor_rows, res['supervisors']):
+            row.append(supervisor['no_turn_excluded'])
+    supervisor_header.append('Slept by rule B')
+    for row, supervisor in zip(supervisor_rows, res['supervisors']):
+        row.append(supervisor['slept_by_rule_b'])
+    out += _table(supervisor_header, supervisor_rows)
     wk = res['wakes']
     out += ['', '## Wakes by kind', '', f'Total wakes: {wk["total"]}.', '']
-    out += _table(['Kind', 'Wakes'], [[KIND_LABEL[k], wk[k]] for k in KIND_ORDER])
+    kind_rows = [[KIND_LABEL[k], wk[k]] for k in KIND_ORDER]
+    if res['exclude_no_turn']:
+        kind_rows.append(['excluded, no turn', wk['no_turn_excluded']])
+    out += _table(['Kind', 'Wakes'], kind_rows)
+    no_turn_rule = ('counted separately and excluded from both the classified and unclassified counts'
+                    if res['exclude_no_turn'] else 'unclassified (reason "no turn")')
     out += ['', 'Events are read from the transcript, else from the temporary output file, else from the durable watcher '
-            'journal. A soft wake that started no turn of its own is unclassified (reason "no turn").',
+            f'journal. A soft wake that started no turn of its own is {no_turn_rule}.',
             '', f'Wakes whose events were read from the journal: {res["wakes_from_journal"]}.']
+    if res['exclude_no_turn']:
+        out += ['', f'Excluded wakes that started no turn: {wk["no_turn_excluded"]}. They started no main-model turn '
+                'and are outside both the classified and unclassified counts.']
     out += ['', 'Hard, by reason: ' + ', '.join(f'{r} {n}' for r, n in wk['hard_reasons'].items()) + '.']
     if wk['unclassified_reasons']:
         out += ['', 'Unclassified, by reason: ' + ', '.join(f'{r} {n}' for r, n in wk['unclassified_reasons'].items())
@@ -823,10 +852,13 @@ def main(argv=None):
     parser.add_argument('--journal-dir', default=default_journal_dir(),
                         help='folder of the watcher journal files (*.jsonl); default <supervisor home>/wakes')
     parser.add_argument('--weights', type=_parse_weights, help='FRESH,CACHE_READ,CACHE_WRITE,OUTPUT')
+    parser.add_argument('--exclude-no-turn', action='store_true',
+                        help='report soft wakes that started no turn separately, outside classified and unclassified counts')
     parser.add_argument('--json', metavar='FILE', help='also write the figures as JSON')
     args = parser.parse_args(argv)
     try:
-        res = analyze(args.projects_dir, args.since, args.until, args.weights, args.journal_dir)
+        res = analyze(args.projects_dir, args.since, args.until, args.weights, args.journal_dir,
+                      exclude_no_turn=args.exclude_no_turn)
     except ValueError as err:
         parser.error(str(err))
     sys.stdout.write(render_markdown(res))
