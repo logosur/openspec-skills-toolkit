@@ -278,6 +278,21 @@ ignored. `status` names the source and `doctor` reports it as a warning at most.
 Why: it is the only trusted usage on this machine, it is written by the app itself for its own account, and it needs
 no token or network call.
 
+## D37. Live usage captured from the app's get_usage calls
+
+Context: the app-history samples of D36 are irregular, so they leave gaps in the reading even when a desktop session
+has just answered with its current usage.
+
+The rule: a `PostToolUse` hook captures `get_usage` responses, keeping only the two organisation-wide counted windows
+and their reset times in a private, atomic capture file tagged with a hash of the app's organisation. Capture also runs
+while the module is disabled, so `status` can show the reading. When the CLI is in another organisation, the newer of
+the fresh capture and the fresh history sample wins; both share `app_usage_max_age_s`, and another organisation's
+capture is ignored. The hook makes no network call, emits no output and exits 0 on every input. `force on --session`
+accepts the CLI session UUID compared by the hooks, not the desktop app's `local_…` id.
+
+Why a PostToolUse hook: supervisors already call `get_usage` every round, and the answer is usage of the app's own
+account. Capturing that existing answer keeps the reading current without another API call.
+
 ## Alternatives rejected
 
 - **Arm the app switch for the next quit / switch while no turn runs:** D6.
