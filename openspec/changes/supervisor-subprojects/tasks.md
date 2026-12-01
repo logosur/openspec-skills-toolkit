@@ -31,25 +31,25 @@ integrate or fallback hand-off outside the isolated tests until section 8.
 
 ## 2. Lock per subproject (`acquire`, `status`, `list`, `beat`, `release`, `project`, registry directory)
 
-- [ ] 2.1 Add `projects.resolve_supervision()` with `base_key`, scoped `key`, null/id `subproject` and scoped registry;
+- [x] 2.1 Add `projects.resolve_supervision()` with `base_key`, scoped `key`, null/id `subproject` and scoped registry;
       extend `cli.build_parser` and the entry-point exports without changing the original `resolve()` result.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectLockKeyTest` proves main
       key/path equality, `<base>--app-web`, null main records and legacy records read as main.
-- [ ] 2.2 Scope `Store` use, `new_owner`, `cmd_acquire` and `cmd_reclaim`; only the same live scope returns HELD, and
+- [x] 2.2 Scope `Store` use, `new_owner`, `cmd_acquire` and `cmd_reclaim`; only the same live scope returns HELD, and
       resume/reclaim cannot cross scopes. Keep TTL, exit codes and explicit-title behavior unchanged.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectAcquireTest` acquires three
       locks for two declarations, gets HELD/3 for a second app-web owner, and tests independent staleness and reclaim.
-- [ ] 2.3 Scope `status`, `list`, `beat`, `beat_owner`, `release`, `project`, `hold` and cloud ownership commands; helper
+- [x] 2.3 Scope `status`, `list`, `beat`, `beat_owner`, `release`, `project`, `hold` and cloud ownership commands; helper
       registration resolves its registered lock before a root-directory fallback. Preserve per-owner authorization and
       closed-history behavior.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectLockCommandsTest` proves a
       beat changes only its lock, siblings cannot release/reclaim it, list retains all three, and release ignores busy
       sessions of another scope.
-- [ ] 2.4 Make `registry-dir`, default registry selection, registry size warnings and release history use the scoped lock;
+- [x] 2.4 Make `registry-dir`, default registry selection, registry size warnings and release history use the scoped lock;
       main keeps today's directory, declared ids use their child directory, custom registries remain explicit.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectRegistryTest` verifies all
       three paths, non-overwriting registry selection and separately keyed release entries.
-- [ ] 2.5 Add an end-to-end temporary-HOME selftest sequence for three live locks, same-scope HELD, legacy main and
+- [x] 2.5 Add an end-to-end temporary-HOME selftest sequence for three live locks, same-scope HELD, legacy main and
       unknown-id refusal, without touching installed state.
       Check: `python3 global/scripts/supervisor-lock self-test` exits 0 and its output includes the new named
       `subprojects: three locks`, `subprojects: same scope HELD` and `subprojects: legacy main` assertions.

@@ -258,7 +258,7 @@ def write_cloud_rows(key, rows):
 
 def cloud_owned_target(args):
     """(project, row) when --session owns the lock and --target is an active cloud session of the project; dies else."""
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     owner = lock_mod.Store().read(project['key'])
     if owner is None or owner.get('session_id') != args.session:
         sys.exit(lock_mod.not_owner(project['key']))

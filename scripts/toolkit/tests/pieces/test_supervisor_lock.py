@@ -23,7 +23,8 @@ SKILL = REPO_ROOT / 'global/skills/supervisa-sesiones/SKILL.md'
 SUBCOMMANDS = ('project', 'registry-dir', 'acquire', 'reclaim', 'beat', 'release', 'open', 'closable', 'hold', 'cloud',
                'cloud-archive', 'cloud-send', 'status', 'backlog', 'skill-lint', 'wait-closer', 'mode', 'list',
                'usage-role', 'sessions', 'wait', 'watchdog', 'titles', 'revive', 'hook', 'self-test')
-EXPORTS = ('cli_dir', 'collect_sessions', 'pid_alive', 'read_json_files', 'read_locks', 'resolve', 'git', 'span',
+EXPORTS = ('cli_dir', 'collect_sessions', 'pid_alive', 'read_json_files', 'read_locks', 'resolve', 'resolve_supervision',
+           'git', 'span',
            'ASK_GATE_MAILBOX_TITLES', 'NOT_HUMAN_PREFIXES', 'app_glob', 'fold_text', 'session_role',
            'title_names_project', 'session_files', 'last_human_input')
 SCRUB_PREFIXES = ('SUPERVISOR_', 'ASK_GATE', 'ASK_QUEUE', 'CLOUD_TESTS_', 'ACCOUNT_SWITCH', 'PROJECT_PAUSE',
@@ -2063,6 +2064,13 @@ print(json.dumps(lock._module('subprojects').declarations(p), sort_keys=True))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)['app-web']['paths'], ['app/ui', 'web'])
 
+    def test_nested_paths_of_the_same_subproject_do_not_cross_scopes(self):
+        repo = self.repo('demo-repo')
+        self.configure({'demo-repo': {'app-web': self.declaration(['app', 'app/web'])}})
+        r = self.selected(repo)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)['app-web']['paths'], ['app', 'app/web'])
+
 
 class SubprojectResolutionTest(SubprojectBase):
     def membership(self, repo, session, cwd):
@@ -2208,6 +2216,320 @@ class SubprojectCompatibilityTest(SubprojectBase):
                                r' \| demo-repo · Worker\n$')
 
 
+class SubprojectLockKeyTest(SubprojectBase):
+    def configure_two(self):
+        self.configure({'demo-repo': {
+            'app-web': self.declaration(['app']),
+            'marketing': self.declaration(['marketing']),
+        }})
+
+    def test_main_key_and_path_are_legacy_and_subproject_keys_are_scoped(self):
+        repo = self.repo('demo-repo')
+        legacy = self.base_project(repo)
+        self.configure_two()
+        main = json.loads(self.run_cli('project', '--dir', repo, '--subproject', 'main', '--json').stdout)
+        app = json.loads(self.run_cli('project', '--dir', repo, '--subproject', 'app-web', '--json').stdout)
+        self.assertEqual({field: main[field] for field in legacy}, legacy)
+        self.assertEqual(main['base_key'], legacy['key'])
+        self.assertIsNone(main['subproject'])
+        self.assertEqual(app['base_key'], legacy['key'])
+        self.assertEqual(app['key'], legacy['key'] + '--app-web')
+        self.assertEqual(app['subproject'], 'app-web')
+        self.assertEqual(app['registry_dir'], os.path.join(legacy['registry_dir'], 'app-web'))
+        self.assertEqual(main['registry_dir'], legacy['registry_dir'])
+
+    def test_new_main_and_subproject_records_use_null_or_id_and_legacy_paths(self):
+        repo = self.repo('demo-repo')
+        self.configure_two()
+        legacy = self.base_project(repo)
+        key = legacy['key']
+        for scope in ('main', 'app-web'):
+            r = self.run_cli('acquire', '--dir', repo, '--session', 'local_' + scope, '--subproject', scope)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        locks = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        with open(os.path.join(locks, key + '.json')) as fh:
+            main = json.load(fh)
+        with open(os.path.join(locks, key + '--app-web.json')) as fh:
+            app = json.load(fh)
+        self.assertIsNone(main['subproject'])
+        self.assertEqual(app['subproject'], 'app-web')
+        self.assertEqual(main['registry'], legacy['registry_dir'])
+        self.assertEqual(app['registry'], os.path.join(main['registry'], 'app-web'))
+
+    def test_a_record_without_subproject_reads_as_main(self):
+        r = self.module_run('''
+import json
+lock = load('supervisor_lock')
+print(json.dumps([lock._module('lock').subproject_of({}), lock._module('lock').subproject_of({'subproject': 'app-web'})]))
+''')
+        self.assertEqual(json.loads(r.stdout), [None, 'app-web'], r.stderr)
+
+    def test_a_legacy_main_record_is_exposed_as_main_when_declarations_appear(self):
+        repo = self.repo('demo-repo')
+        key = self.base_project(repo)['key']
+        acquired = self.run_cli('acquire', '--dir', repo, '--session', 'local_legacy')
+        self.assertEqual(acquired.returncode, 0, acquired.stderr)
+        self.configure_two()
+        listed = json.loads(self.run_cli('list', '--json').stdout)
+        self.assertEqual(listed['locks'][0]['key'], key)
+        self.assertIsNone(listed['locks'][0]['subproject'])
+
+    def test_scope_options_and_resolve_supervision_are_exported(self):
+        for command in ('project', 'registry-dir', 'acquire', 'reclaim', 'beat', 'release', 'status', 'list', 'hold',
+                        'cloud-archive', 'cloud-send'):
+            with self.subTest(command=command):
+                self.assertIn('--subproject', self.run_cli(command, '--help').stdout)
+        out = self.python(LOADER + '''
+import json
+lock = load('supervisor_lock')
+print(json.dumps(callable(lock.resolve_supervision)))
+''')
+        self.assertIs(json.loads(out), True)
+
+
+class SubprojectAcquireBase(SubprojectBase):
+    def setUp(self):
+        super().setUp()
+        self.repo_path = self.repo('demo-repo')
+        self.base = self.base_project(self.repo_path)
+        self.configure({'demo-repo': {
+            'app-web': self.declaration(['app']),
+            'marketing': self.declaration(['marketing']),
+        }})
+
+    def acquire(self, scope, session, directory=None):
+        return self.run_cli('acquire', '--dir', directory or self.repo_path, '--session', session,
+                            '--subproject', scope)
+
+    def scoped_record(self, scope):
+        key = self.base['key'] + ('' if scope == 'main' else '--' + scope)
+        with open(os.path.join(self.home, '.claude', 'supervisor', 'locks', key + '.json')) as fh:
+            return json.load(fh)
+
+    def write_scoped_record(self, scope, record):
+        key = self.base['key'] + ('' if scope == 'main' else '--' + scope)
+        with open(os.path.join(self.home, '.claude', 'supervisor', 'locks', key + '.json'), 'w') as fh:
+            json.dump(record, fh)
+
+    def acquire_all(self):
+        for scope in ('main', 'app-web', 'marketing'):
+            r = self.acquire(scope, 'local_' + scope)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+class SubprojectAcquireTest(SubprojectAcquireBase):
+    def test_two_declarations_allow_three_locks_and_same_scope_held(self):
+        for scope in ('main', 'app-web', 'marketing'):
+            r = self.acquire(scope, 'local_' + scope)
+            expected = self.base['key'] + ('' if scope == 'main' else '--' + scope)
+            self.assertEqual((r.returncode, r.stdout), (0, f'ACQUIRED {expected}\n'), r.stderr)
+        before_main = self.scoped_record('main')
+        before_marketing = self.scoped_record('marketing')
+        held = self.acquire('app-web', 'local_second_app')
+        self.assertEqual(held.returncode, 3)
+        self.assertTrue(held.stdout.startswith('HELD ' + self.base['key'] + '--app-web\n'), held.stdout)
+        self.assertEqual(self.scoped_record('main'), before_main)
+        self.assertEqual(self.scoped_record('marketing'), before_marketing)
+
+    def test_resume_uses_the_registered_scope_before_the_directory(self):
+        self.acquire('main', 'local_main')
+        self.acquire('app-web', 'local_app')
+        app_dir = self.mkdir('demo-repo/app')
+        before_main = self.scoped_record('main')
+        resumed = self.run_cli('acquire', '--dir', app_dir, '--session', 'local_app')
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertEqual(resumed.stdout, 'RESUMED ' + self.base['key'] + '--app-web\n')
+        self.assertEqual(self.scoped_record('main'), before_main)
+
+    def test_staleness_and_reclaim_are_independent_per_scope(self):
+        self.acquire('main', 'local_main')
+        self.acquire('app-web', 'local_app')
+        stale = self.scoped_record('app-web')
+        stale['heartbeat'] = datetime.fromtimestamp(datetime.now().timestamp() - 3600).astimezone().isoformat(timespec='seconds')
+        self.write_scoped_record('app-web', stale)
+        before_main = self.scoped_record('main')
+        app_second = self.acquire('app-web', 'local_second')
+        main_second = self.acquire('main', 'local_second')
+        self.assertEqual(app_second.returncode, 4)
+        self.assertTrue(app_second.stdout.startswith('STALE ' + self.base['key'] + '--app-web\n'))
+        self.assertEqual(main_second.returncode, 3)
+        wrong = self.run_cli('reclaim', '--dir', self.repo_path, '--session', 'local_second', '--from', 'local_main',
+                             '--subproject', 'app-web')
+        self.assertEqual(wrong.returncode, 3)
+        self.assertTrue(wrong.stdout.startswith('HELD ' + self.base['key'] + '--app-web\n'))
+        self.assertEqual(self.scoped_record('app-web'), stale)
+        reclaimed = self.run_cli('reclaim', '--dir', self.repo_path, '--session', 'local_second', '--from', 'local_app',
+                                 '--subproject', 'app-web')
+        self.assertEqual(reclaimed.returncode, 0, reclaimed.stderr)
+        self.assertEqual(self.scoped_record('app-web')['session_id'], 'local_second')
+        self.assertEqual(self.scoped_record('main'), before_main)
+
+
+class SubprojectLockCommandsTest(SubprojectAcquireBase):
+    def test_beat_and_status_touch_only_the_selected_scope(self):
+        self.acquire_all()
+        before_main = self.scoped_record('main')
+        before_app = self.scoped_record('app-web')
+        old_marketing = self.scoped_record('marketing')
+        old_marketing['heartbeat'] = datetime.fromtimestamp(datetime.now().timestamp() - 60).astimezone().isoformat(timespec='seconds')
+        self.write_scoped_record('marketing', old_marketing)
+        beat = self.run_cli('beat', '--dir', self.repo_path, '--session', 'local_marketing', '--subproject', 'marketing',
+                            '--phase', 'verification', '--round', '4')
+        self.assertEqual(beat.returncode, 0, beat.stderr)
+        self.assertEqual(beat.stdout, 'BEAT ' + self.base['key'] + '--marketing\n')
+        after = self.scoped_record('marketing')
+        self.assertEqual((after['phase'], after['round']), ('verification', 4))
+        self.assertNotEqual(after['heartbeat'], old_marketing['heartbeat'])
+        self.assertEqual(self.scoped_record('main'), before_main)
+        self.assertEqual(self.scoped_record('app-web'), before_app)
+        status = self.run_cli('status', '--dir', self.repo_path, '--session', 'local_app-web', '--subproject', 'app-web',
+                              '--json')
+        data = json.loads(status.stdout)
+        self.assertEqual((data['key'], data['subproject'], data['status']),
+                         (self.base['key'] + '--app-web', 'app-web', 'HELD'))
+        self.assertTrue(self.run_cli('status', '--dir', self.repo_path, '--session', 'local_app-web', '--subproject',
+                                     'app-web').stdout.startswith('MINE ' + self.base['key'] + '--app-web'))
+        self.assertTrue(self.run_cli('status', '--dir', self.repo_path, '--session', 'local_main', '--subproject',
+                                     'app-web').stdout.startswith('HELD ' + self.base['key'] + '--app-web'))
+
+    def test_beat_owner_uses_the_scoped_project_key(self):
+        self.acquire_all()
+        before_app = self.scoped_record('app-web')
+        marketing = self.scoped_record('marketing')
+        marketing['heartbeat'] = datetime.fromtimestamp(datetime.now().timestamp() - 120).astimezone().isoformat(timespec='seconds')
+        self.write_scoped_record('marketing', marketing)
+        r = self.module_run(f'''
+lock = load('supervisor_lock')
+p = lock._module('projects').resolve_supervision({self.repo_path!r}, 'marketing', 'local_marketing')
+lock._module('lock').beat_owner(p, 'local_marketing')
+''')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotEqual(self.scoped_record('marketing')['heartbeat'], marketing['heartbeat'])
+        self.assertEqual(self.scoped_record('app-web'), before_app)
+
+    def test_list_retains_all_scopes_and_a_sibling_cannot_release_or_reclaim(self):
+        self.acquire_all()
+        listed = json.loads(self.run_cli('list', '--json').stdout)
+        self.assertEqual(len(listed['locks']), 3)
+        self.assertEqual({row['key']: row['subproject'] for row in listed['locks']}, {
+            self.base['key']: None,
+            self.base['key'] + '--app-web': 'app-web',
+            self.base['key'] + '--marketing': 'marketing',
+        })
+        before = self.scoped_record('app-web')
+        released = self.run_cli('release', '--dir', self.repo_path, '--session', 'local_main', '--subproject', 'app-web')
+        self.assertEqual(released.returncode, 5)
+        self.assertIn('NOT OWNER ' + self.base['key'] + '--app-web', released.stderr)
+        reclaimed = self.run_cli('reclaim', '--dir', self.repo_path, '--session', 'local_main', '--from', 'local_main',
+                                 '--subproject', 'app-web')
+        self.assertEqual(reclaimed.returncode, 3)
+        self.assertEqual(self.scoped_record('app-web'), before)
+
+    def test_release_ignores_busy_sessions_of_another_scope_but_not_its_own(self):
+        self.acquire('main', 'local_main')
+        self.acquire('app-web', 'local_app-web')
+        cli = self.mkdir('cli-sessions')
+        self.env['SUPERVISOR_SESSIONS_DIR'] = cli
+        app_dir = self.mkdir('demo-repo/app')
+        record = {'sessionId': 'cli_busy', 'hostSessionId': 'local_busy', 'name': 'demo-repo · Busy', 'cwd': app_dir,
+                  'pid': os.getpid(), 'status': 'busy', 'updatedAt': 1000}
+        with open(os.path.join(cli, 'cli_busy.json'), 'w') as fh:
+            json.dump(record, fh)
+        released = self.run_cli('release', '--dir', self.repo_path, '--session', 'local_main', '--subproject', 'main')
+        self.assertEqual(released.returncode, 0, released.stdout + released.stderr)
+        self.assertEqual(self.scoped_record('app-web')['session_id'], 'local_app-web')
+        self.acquire('main', 'local_main')
+        record['cwd'] = self.repo_path
+        with open(os.path.join(cli, 'cli_busy.json'), 'w') as fh:
+            json.dump(record, fh)
+        refused = self.run_cli('release', '--dir', self.repo_path, '--session', 'local_main', '--subproject', 'main')
+        self.assertEqual(refused.returncode, 6)
+        self.assertIn('OPEN WORK local_busy status=busy', refused.stdout)
+
+    def test_registered_closer_and_cloud_commands_resolve_the_scoped_lock(self):
+        self.acquire('main', 'local_main')
+        self.acquire('app-web', 'local_app-web')
+        beat = self.run_cli('beat', '--dir', self.repo_path, '--session', 'local_app-web', '--closer', 'local_app_closer')
+        self.assertEqual(beat.returncode, 0, beat.stderr)
+        held = self.run_cli('hold', '--dir', self.repo_path, '--session', 'local_app_closer', '--target', 'local_done',
+                            '--reason', 'A documented rule keeps this synthetic session open')
+        self.assertEqual(held.returncode, 0, held.stderr)
+        scoped_hold = os.path.join(self.home, '.claude', 'supervisor', 'holds', self.base['key'] + '--app-web.json')
+        main_hold = os.path.join(self.home, '.claude', 'supervisor', 'holds', self.base['key'] + '.json')
+        self.assertTrue(os.path.isfile(scoped_hold))
+        self.assertFalse(os.path.exists(main_hold))
+        cloud = self.run_cli('cloud-send', '--dir', self.repo_path, '--session', 'local_main', '--subproject', 'app-web',
+                             '--target', 'cse_synthetic', '--text', 'hello')
+        self.assertEqual(cloud.returncode, 5)
+        self.assertIn('NOT OWNER ' + self.base['key'] + '--app-web', cloud.stderr)
+
+
+class SubprojectRegistryTest(SubprojectAcquireBase):
+    def test_registry_dir_and_defaults_have_three_non_overwriting_paths(self):
+        paths = {}
+        for scope in ('main', 'app-web', 'marketing'):
+            r = self.run_cli('registry-dir', '--dir', self.repo_path, '--subproject', scope)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            paths[scope] = r.stdout.strip()
+        self.assertEqual(paths['main'], self.base['registry_dir'])
+        self.assertEqual(paths['app-web'], os.path.join(self.base['registry_dir'], 'app-web'))
+        self.assertEqual(paths['marketing'], os.path.join(self.base['registry_dir'], 'marketing'))
+        self.acquire_all()
+        for scope, path in paths.items():
+            self.assertEqual(self.scoped_record(scope)['registry'], path)
+            with open(os.path.join(path, 'SUPERVISOR-current.md'), 'w') as fh:
+                fh.write('state of ' + scope)
+        for scope, path in paths.items():
+            with open(os.path.join(path, 'SUPERVISOR-current.md')) as fh:
+                self.assertEqual(fh.read(), 'state of ' + scope)
+
+    def test_custom_registry_stays_explicit_and_size_warning_uses_its_scope(self):
+        custom = self.mkdir('custom-registry')
+        acquired = self.run_cli('acquire', '--dir', self.repo_path, '--session', 'local_app-web', '--subproject', 'app-web',
+                                '--registry', custom)
+        self.assertEqual(acquired.returncode, 0, acquired.stderr)
+        resumed = self.run_cli('acquire', '--dir', self.repo_path, '--session', 'local_app-web', '--subproject', 'app-web')
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertEqual(self.scoped_record('app-web')['registry'], custom)
+        registry_file = os.path.join(custom, 'SUPERVISOR-live.md')
+        with open(registry_file, 'w') as fh:
+            fh.write('x' * 100)
+        r = self.module_run(f'''
+import json
+lock = load('supervisor_lock')
+p = lock._module('projects').resolve_supervision({self.repo_path!r}, 'app-web', 'local_app-web')
+w = lock._module('watch')
+print(json.dumps([w.registry_big_line(p, 'local_app-web', 10), w.registry_big_line(p, 'local_main', 10)]))
+''')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        warning, wrong_owner = json.loads(r.stdout)
+        self.assertIn(registry_file, warning)
+        self.assertIsNone(wrong_owner)
+        self.assertIn('--subproject', self.run_cli('wait', '--help').stdout)
+
+    def test_release_history_and_mailboxes_are_keyed_separately(self):
+        self.acquire('main', 'local_main')
+        self.acquire('app-web', 'local_app-web')
+        for scope, mailbox in (('main', 'local_main_box'), ('app-web', 'local_app_box')):
+            beat = self.run_cli('beat', '--dir', self.repo_path, '--session', 'local_' + scope,
+                                '--subproject', scope, '--mailbox', mailbox)
+            self.assertEqual(beat.returncode, 0, beat.stderr)
+            released = self.run_cli('release', '--dir', self.repo_path, '--session', 'local_' + scope,
+                                    '--subproject', scope, '--verdict', 'done')
+            self.assertEqual(released.returncode, 0, released.stderr)
+        entries = {}
+        for scope in ('main', 'app-web'):
+            key = self.base['key'] + ('' if scope == 'main' else '--' + scope)
+            with open(os.path.join(self.home, '.claude', 'supervisor', 'closed', key + '.json')) as fh:
+                rows = [json.loads(line) for line in fh]
+            self.assertEqual(len(rows), 1)
+            entries[scope] = rows[0]
+            self.assertEqual(rows[0]['key'], key)
+        self.assertIsNone(entries['main']['subproject'])
+        self.assertEqual(entries['main']['mailbox'], 'local_main_box')
+        self.assertEqual(entries['app-web']['subproject'], 'app-web')
+        self.assertEqual(entries['app-web']['mailbox'], 'local_app_box')
+
+
 class SelfTestTest(Base):
     def test_the_self_test_refuses_paths_outside_its_sandbox(self):
         sandbox = self.mkdir('sandbox')
@@ -2240,7 +2562,9 @@ class SelfTestTest(Base):
         self.assertEqual(failed, [], r.stdout[-3000:] + r.stderr[-2000:])
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
         checks = sum(1 for line in r.stdout.splitlines() if line.startswith('ok '))
-        self.assertGreaterEqual(checks, 580 if SKILL.is_file() else 579)
+        self.assertGreaterEqual(checks, 583 if SKILL.is_file() else 582)
+        for name in ('subprojects: three locks', 'subprojects: same scope HELD', 'subprojects: legacy main'):
+            self.assertIn('ok ' + name + '\n', r.stdout)
         self.assertTrue(r.stdout.rstrip().endswith('ok: 0 failed'))
         self.assertFalse(os.listdir(self.env['TMPDIR']), 'the self-test left files in the temp dir')
 

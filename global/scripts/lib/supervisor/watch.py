@@ -64,7 +64,8 @@ def cmd_wait(args):
         finished = True
         if args.owner:
             try:
-                line = registry_big_line(projects.resolve(args.dir), args.owner, args.registry_max)
+                line = registry_big_line(projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.owner),
+                                         args.owner, args.registry_max)
             except Exception:
                 line = None  # advisory only: never changes how wait ends
             if line:

@@ -111,17 +111,21 @@ def resolve_supervision(directory, subproject=None, session=None):
 # ---------------------------------------------------------------- subcommands
 
 def cmd_project(args):
-    project = resolve(args.dir)
+    project = resolve_supervision(args.dir, getattr(args, 'subproject', None))
     if args.json:
         print(json.dumps(project, indent=2, sort_keys=True))
     else:
-        for field in ('kind', 'key', 'name', 'checkout', 'common_dir', 'registry_dir'):
+        fields = ['kind', 'key']
+        if 'subproject' in project:
+            fields.extend(('base_key', 'subproject'))
+        fields.extend(('name', 'checkout', 'common_dir', 'registry_dir'))
+        for field in fields:
             print(f'{field}={project[field] if project[field] is not None else "-"}')
     return 0
 
 
 def cmd_registry_dir(args):
-    project = resolve(args.dir)
+    project = resolve_supervision(args.dir, getattr(args, 'subproject', None))
     os.makedirs(project['registry_dir'], exist_ok=True)
     if project['kind'] == 'workspace':
         print(f'supervisor-lock: {project["checkout"]} is a workspace (not a git repo): nothing to git-exclude',

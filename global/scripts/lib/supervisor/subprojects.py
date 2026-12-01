@@ -81,7 +81,10 @@ def _validate(project, raw):
             raise ValueError(f'{subproject_id} label must be a non-empty string')
         for path in paths:
             for other_id, other in claimed:
-                if path == other or path.startswith(other.rstrip(os.sep) + os.sep) or other.startswith(path.rstrip(os.sep) + os.sep):
+                if other_id != subproject_id and (
+                        path == other or path == '.' or other == '.'
+                        or path.startswith(other.rstrip(os.sep) + os.sep)
+                        or other.startswith(path.rstrip(os.sep) + os.sep)):
                     raise ValueError(f'paths of {subproject_id} and {other_id} overlap')
             claimed.append((subproject_id, path))
         validated[subproject_id] = {

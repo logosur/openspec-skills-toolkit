@@ -20,7 +20,7 @@ EXPORTS = {
     'census': ('app_glob', 'cli_dir', 'collect_sessions', 'pid_alive', 'read_json_files'),
     'human_turns': ('NOT_HUMAN_PREFIXES', 'last_human_input'),
     'lock': ('read_locks',),
-    'projects': ('git', 'resolve'),
+    'projects': ('git', 'resolve', 'resolve_supervision'),
     'session_roles': ('ASK_GATE_MAILBOX_TITLES', 'session_role', 'title_names_project'),
     'transcripts': ('session_files',),
     'util': ('fold_text', 'span'),
