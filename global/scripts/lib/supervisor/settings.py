@@ -48,6 +48,7 @@ DEFAULTS = {
     'excluded_projects': [],
     'archive_preauthorised': False,
     'decision_criterion': 'la opción mejor fundada en lo documentado (ante la duda, la más reversible)',
+    'subprojects': {},
 }
 CONFIG = _load_config('supervision', DEFAULTS)
 

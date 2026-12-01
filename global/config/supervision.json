@@ -54,5 +54,6 @@
   "deploy_preauthorised": false,
   "excluded_projects": [],
   "archive_preauthorised": false,
-  "decision_criterion": "la opción mejor fundada en lo documentado (ante la duda, la más reversible)"
+  "decision_criterion": "la opción mejor fundada en lo documentado (ante la duda, la más reversible)",
+  "subprojects": {}
 }
