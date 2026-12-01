@@ -7,7 +7,7 @@ import shlex
 import subprocess
 import time
 
-from . import projects, util
+from . import projects, settings, util
 
 
 USAGE_CACHE_S = 120          # account_has_usage() asks the network at most this often
@@ -83,6 +83,54 @@ def pause_of(path):
         return _PAUSE[0].paused_marker(path)
     except Exception:
         return None
+
+
+def fallback_installed():
+    """Whether the optional fallback integration is installed, without importing or executing it."""
+    default = os.path.join(os.path.expanduser('~/.claude'), 'scripts', 'fallback-mode')
+    path = os.path.expanduser(os.environ.get('SUPERVISOR_FALLBACK_MODE', default))
+    return os.path.isfile(path)
+
+
+def fallback_state(now=None):
+    """Fresh fallback state, or None when the optional script is absent. Unusable state reads as anthropic.
+
+    Unlike fallback_of(), this also returns the anthropic state: the watcher needs it to close an episode it announced.
+    """
+    if not fallback_installed():
+        return None
+    now = time.time() if now is None else now
+    root = os.environ.get('FALLBACK_MODE_HOME') or os.path.expanduser('~/.claude/state/fallback-mode')
+    try:
+        with open(os.path.join(root, 'state.json')) as fh:
+            state = json.load(fh)
+        if not isinstance(state, dict):
+            raise ValueError('state is not an object')
+    except (OSError, ValueError):
+        return {'mode': 'anthropic', 'episode': 0, 'unusable': 'corrupt'}
+    written = state.get('written_at')
+    max_age = settings._load_config('fallback-mode', {'state_max_age_s': 600})['state_max_age_s']
+    if not isinstance(written, (int, float)) or isinstance(written, bool) or abs(now - written) > max_age:
+        return dict(state, mode='anthropic', unusable='stale')
+    if state.get('mode') not in ('anthropic', 'fallback'):
+        return dict(state, mode='anthropic', unusable='corrupt')
+    return dict(state, unusable=None)
+
+
+def fallback_of(now=None):
+    """The active machine-wide fallback state, or None. A force scoped to one session never affects supervision."""
+    state = fallback_state(now)
+    if not state:
+        return None
+    if state.get('mode') == 'fallback':
+        return state
+    now = time.time() if now is None else now
+    forced = state.get('forced')
+    if isinstance(forced, dict) and not forced.get('session') \
+            and isinstance(forced.get('until'), (int, float)) and not isinstance(forced.get('until'), bool) \
+            and forced['until'] > now:
+        return state
+    return None
 
 
 def heavy_job_busy(project):

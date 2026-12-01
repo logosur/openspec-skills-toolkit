@@ -1,0 +1,787 @@
+#!/usr/bin/env python3
+"""Fallback-mode UserPromptSubmit and PreToolUse hook (design D5, D7, D8 and D10).
+
+A fallback process is recognised only by CLAUDE_FALLBACK_RUN=1, never by the inherited entrypoint. Automated prompts
+to desktop sessions are held and journaled; typed prompts pass with a short hand-off note and a fresh tool budget.
+Errors, malformed input and unusable state fail open with no stdout and a line in the gate's error log. No network is
+used. Secret-path matching is best effort, not a security boundary.
+"""
+from __future__ import annotations
+
+import fcntl
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import traceback
+from contextlib import contextmanager
+from datetime import datetime, timezone
+
+ENTRY = os.path.realpath(__file__)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(ENTRY)), 'scripts', 'lib'))
+
+from fallback_mode import config as C  # noqa: E402
+from fallback_mode import paths  # noqa: E402
+from fallback_mode import state as S  # noqa: E402
+from toolkit_config import load_checked  # noqa: E402
+
+NOT_HUMAN_PREFIXES = (
+    'This session is being continued from a previous conversation', 'Background (from the session',
+    '<task-notification', '<agent-message', '[Subagent hand-back]', '<local-command',
+    'Another Claude session sent a message', '<side-sessions-event', '<ci-monitor-event', '<cross-session-message',
+    '[SYSTEM NOTIFICATION',
+)
+WATCH_MARKER = re.compile(r'\b(FALLBACK(?:_END)?)\s+(\d+)\b')
+TYPED_CONTEXT = (
+    'Fallback mode is active because the plan is nearly spent. Keep this turn short and put remaining work in '
+    'fallback-model runs with `fallback-mode run add`; do not use the advisor or create new sessions.'
+)
+SESSION_TOOLS = {
+    'Agent', 'Task', 'mcp__ccd_session__start_session', 'mcp__ccd_session__spawn_task',
+    'mcp__ccd_session__hand_off_to_session',
+}
+NOTICE = (
+    'Fallback mode is active. Put remaining work in `fallback-mode run add` briefs and end the turn; '
+    'do not start subagents or new desktop sessions.'
+)
+
+
+def log_text(text):
+    try:
+        os.makedirs(paths.state_dir(), exist_ok=True)
+        with open(os.path.join(paths.state_dir(), 'errors.log'), 'a') as fh:
+            fh.write(datetime.now(timezone.utc).isoformat(timespec='seconds') + ' ' + text.rstrip() + '\n')
+    except OSError:
+        pass
+
+
+def log_exception():
+    log_text(traceback.format_exc())
+
+
+def emit(data):
+    json.dump(data, sys.stdout, ensure_ascii=False)
+
+
+def deny(reason):
+    emit({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                 'permissionDecisionReason': reason}})
+
+
+def block(reason):
+    emit({'decision': 'block', 'reason': reason})
+
+
+def account_marker():
+    cfg = load_checked('supervision', {'account_switch_marker': '[cambio de cuenta]'})
+    return cfg['account_switch_marker']
+
+
+def is_human(payload, account):
+    prompt = payload.get('prompt')
+    if not isinstance(prompt, str):
+        raise ValueError('UserPromptSubmit prompt is not a string')
+    if not prompt.strip():
+        return False
+    origin = payload.get('origin')
+    kind = origin.get('kind') if isinstance(origin, dict) else origin
+    if isinstance(kind, str) and kind and kind not in ('human', 'humanTurn'):
+        return False
+    return not prompt.lstrip().startswith((*NOT_HUMAN_PREFIXES, account))
+
+
+def session_name(session):
+    safe = re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', session or '')
+    return safe.group(0) if safe else hashlib.sha256((session or 'unknown').encode()).hexdigest()[:32]
+
+
+@contextmanager
+def session_record(session, episode):
+    """One locked per-session record; a new episode starts with no notice, calls or watcher markers."""
+    directory = os.path.join(paths.state_dir(), 'sessions')
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    path = os.path.join(directory, session_name(session) + '.json')
+    with open(path + '.lock', 'a+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            try:
+                with open(path) as fh:
+                    record = json.load(fh)
+                if not isinstance(record, dict):
+                    raise ValueError('session record is not an object')
+            except FileNotFoundError:
+                record = None
+            if not record or record.get('episode') != episode:
+                record = {'episode': episode, 'noticed': False, 'calls': 0, 'markers': []}
+            yield record
+            fd, temporary = tempfile.mkstemp(dir=directory, prefix='.session-', suffix='.tmp')
+            try:
+                os.chmod(temporary, 0o600)
+                with os.fdopen(fd, 'w') as fh:
+                    json.dump(record, fh, sort_keys=True)
+                    fh.write('\n')
+                os.replace(temporary, path)
+            except BaseException:
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+                raise
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def journal(payload, episode, now):
+    prompt = ' '.join(payload['prompt'].split())[:240]
+    row = {'session_id': payload.get('session_id') or 'unknown',
+           'time': datetime.fromtimestamp(now, timezone.utc).isoformat(timespec='seconds'), 'prompt': prompt}
+    os.makedirs(paths.state_dir(), exist_ok=True)
+    with open(os.path.join(paths.state_dir(), f'held-{episode}.jsonl'), 'a') as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + '\n')
+
+
+def prompt_decision(payload, cfg, current, now):
+    if os.environ.get('CLAUDE_FALLBACK_RUN') == '1':
+        return
+    prompt = payload.get('prompt')
+    if not isinstance(prompt, str):
+        raise ValueError('UserPromptSubmit prompt is not a string')
+    session = payload.get('session_id') or 'unknown'
+    episode = current.get('episode', 0)
+    stripped = prompt.lstrip()
+    account = account_marker()
+    if account and stripped.startswith(account):
+        return
+    watcher = WATCH_MARKER.search(prompt)
+    if watcher:
+        marker = watcher.group(1)
+        try:
+            marker_episode = int(watcher.group(2))
+        except ValueError:
+            marker_episode = None
+        if marker_episode == episode:
+            with session_record(session, episode) as record:
+                markers = record.setdefault('markers', [])
+                if marker not in markers:
+                    markers.append(marker)
+                    return
+    if any(stripped.startswith(prefix) for prefix in cfg['held_prompt_prefixes']) or not is_human(payload, account):
+        journal(payload, episode, now)
+        block(f'Fallback mode is active (episode {episode}): this automated prompt is held; queue work with '
+              '`fallback-mode run add` and let the session end its turn.')
+        return
+    with session_record(session, episode) as record:
+        record.update(noticed=True, calls=0)
+    emit({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': TYPED_CONTEXT}})
+
+
+def allowed_after_cap(tool, tool_input):
+    if tool.startswith('mcp__ccd_turn__') or tool in ('mcp__ccd_session_mgmt__stop_session', 'stop_session'):
+        return True
+    if tool != 'Bash':
+        return False
+    command = tool_input.get('command')
+    # Quotes group arguments; every operator that can substitute, redirect, expand or join another command is refused.
+    if not isinstance(command, str) or re.search(r'[;&|\n`$<>()\[\]*?{}~#]', command):
+        return False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    if not words:
+        return False
+    name = os.path.basename(words[0])
+    if name not in ('fallback-mode', 'supervisor-lock'):
+        return False
+    found = shutil.which(words[0])
+    if not found:
+        return False
+    installed = os.path.realpath(os.path.join(paths.claude_dir(), 'scripts', name))
+    return os.path.realpath(found) == installed
+
+
+def git_dir(cwd):
+    """The git administrative directory of a checkout or linked worktree, found without a subprocess."""
+    current = os.path.realpath(cwd or os.getcwd())
+    while True:
+        marker = os.path.join(current, '.git')
+        if os.path.isdir(marker):
+            return marker
+        if os.path.isfile(marker):
+            with open(marker) as fh:
+                text = fh.read().strip()
+            if not text.startswith('gitdir:'):
+                raise ValueError('invalid .git file')
+            return os.path.realpath(os.path.join(current, text[len('gitdir:'):].strip()))
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
+
+
+def git_operation_in_progress(cwd):
+    directory = git_dir(cwd)
+    if not directory:
+        return False
+    return any(os.path.exists(os.path.join(directory, name))
+               for name in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'rebase-merge', 'rebase-apply'))
+
+
+def process_parent(pid):
+    with open(f'/proc/{pid}/stat') as fh:
+        text = fh.read()
+    # The command between the outer parentheses can contain spaces; the first field after them is state, then ppid.
+    fields = text[text.rfind(')') + 1:].split()
+    if len(fields) < 2:
+        raise ValueError('short process stat')
+    return int(fields[1])
+
+
+def descendant_of(pid, ancestor):
+    """True when pid is the session CLI itself or one of its descendants, following /proc parent links."""
+    seen = set()
+    for _ in range(128):
+        if pid == ancestor:
+            return True
+        if pid <= 1 or pid in seen:
+            return False
+        seen.add(pid)
+        pid = process_parent(pid)
+    return False
+
+
+def lock_identity(path):
+    stat_ = os.stat(path)
+    return os.major(stat_.st_dev), os.minor(stat_.st_dev), stat_.st_ino
+
+
+def deploy_lock_held(cfg, cli_pid):
+    """Match configured locks by device and inode in /proc/locks, then require a descendant of this session's CLI."""
+    wanted = {}
+    for path in cfg['deploy_lock_paths']:
+        try:
+            wanted[lock_identity(os.path.expanduser(path))] = path
+        except FileNotFoundError:
+            pass
+    if not wanted:
+        return False
+    locks_file = os.environ.get('FALLBACK_GATE_PROC_LOCKS', '/proc/locks')
+    with open(locks_file) as fh:
+        lines = fh.readlines()
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 6:
+            continue
+        try:
+            pid = int(fields[4])
+            device, inode = fields[5].rsplit(':', 1)
+            major, minor = (int(part, 16) for part in device.split(':', 1))
+            identity = major, minor, int(inode)
+        except (ValueError, IndexError):
+            continue
+        if identity in wanted and descendant_of(pid, cli_pid):
+            return True
+    return False
+
+
+def operation_in_progress(payload, cfg):
+    return git_operation_in_progress(payload.get('cwd') or os.getcwd()) or deploy_lock_held(cfg, os.getppid())
+
+
+def desktop_decision(payload, cfg, current):
+    """The one-time mid-turn notice, fixed refusals and the per-episode hand-off budget."""
+    tool = payload.get('tool_name')
+    if not isinstance(tool, str):
+        raise ValueError('PreToolUse tool_name is not a string')
+    tool_input = payload.get('tool_input')
+    if not isinstance(tool_input, dict):
+        raise ValueError('PreToolUse tool_input is not an object')
+    session = payload.get('session_id') or 'unknown'
+    episode = current.get('episode', 0)
+    if operation_in_progress(payload, cfg):
+        if tool in SESSION_TOOLS:
+            deny('Fallback mode still forbids new subagents and app sessions during an in-progress operation; use '
+                 '`fallback-mode run add` after the merge, rebase, cherry-pick or deploy safeguards finish.')
+        return
+    with session_record(session, episode) as record:
+        if not record.get('noticed'):
+            record.update(noticed=True, calls=0)
+            reason = NOTICE
+            if tool in SESSION_TOOLS:
+                reason += ' Use `fallback-mode run add` instead of this subagent or session tool.'
+            deny(reason)
+            return
+        if record.get('calls', 0) >= cfg['handoff_max_calls']:
+            if allowed_after_cap(tool, tool_input):
+                return
+            reason = f'Fallback hand-off budget is spent ({cfg["handoff_max_calls"]} calls): end the turn.'
+            if tool in SESSION_TOOLS:
+                reason += ' Use `fallback-mode run add` for remaining work.'
+            deny(reason)
+            return
+        record['calls'] = record.get('calls', 0) + 1
+        if tool in SESSION_TOOLS:
+            deny('Fallback mode does not start subagents or app sessions on the plan; use '
+                 '`fallback-mode run add --cwd <worktree> --brief-file <brief> --check <command>` instead.')
+            return
+
+
+def secret_values(tool, tool_input):
+    if tool == 'Bash':
+        value = tool_input.get('command')
+        return [value] if isinstance(value, str) else []
+    values = []
+    for key in ('file_path', 'path', 'glob', 'pattern'):
+        value = tool_input.get(key)
+        if isinstance(value, str):
+            values.append(value)
+    return values
+
+
+def secret_hit(values, cfg):
+    """Best-effort path matching: configured regular expressions plus the inside of deny_tools specifications."""
+    for pattern in cfg['secret_patterns']:
+        if any(re.search(pattern, value) for value in values):
+            return True
+    for specification in cfg['deny_tools']:
+        match = re.match(r'^[A-Za-z]+\((.*)\)$', specification)
+        pattern = match.group(1) if match else specification
+        alternatives = [pattern]
+        if pattern.startswith('**/'):
+            alternatives.append(pattern[3:])
+        for value in values:
+            try:
+                words = shlex.split(value)
+            except ValueError:
+                words = [value]
+            for text in [value, *words]:
+                if any(fnmatch.fnmatchcase(text, candidate) for candidate in alternatives):
+                    return True
+    return False
+
+
+INTERPRETER_FLAGS = {
+    'python': {'-c'}, 'python3': {'-c'}, 'sh': {'-c'}, 'bash': {'-c'}, 'perl': {'-e'}, 'node': {'-e'},
+}
+
+
+def interpreter_one_liner(command):
+    """Whether any tokenized shell segment is an interpreter with inline source."""
+    try:
+        segments = shell_segments(command)
+    except (ValueError, TypeError):
+        return False
+    for words in segments:
+        for index, word in enumerate(words[:-1]):
+            if words[index + 1] in INTERPRETER_FLAGS.get(os.path.basename(word), set()):
+                return True
+    return False
+
+
+def question_queue_hit(values, cwd):
+    """Whether a call invokes ask-queue or names its default or explicitly configured storage."""
+    root = os.path.realpath(os.path.expanduser(os.environ.get('ASK_QUEUE_DIR', '~/.claude/state/ask-queue')))
+    for value in values:
+        if re.search(r'(?:^|[/\s])ask-queue(?=$|[/\s])', value):
+            return True
+        if interpreter_one_liner(value) and root in value:
+            return True   # a path embedded in interpreter source is not a standalone shell word
+        try:
+            words = shlex.split(value)
+        except ValueError:
+            words = [value]
+        if any(os.path.basename(word) == 'ask-queue' for word in words):
+            return True
+        for word in words:
+            path = os.path.expanduser(word)
+            if not os.path.isabs(path):
+                path = os.path.join(cwd or os.getcwd(), path)
+            path = os.path.realpath(path)
+            if path == root or path.startswith(root + os.sep):
+                return True
+    return False
+
+
+def current_branch(cwd):
+    """The only subprocess this gate may run: read git's current branch for a protected-branch decision."""
+    done = subprocess.run(['git', '-C', cwd or os.getcwd(), 'branch', '--show-current'],
+                          capture_output=True, text=True, timeout=5)
+    if done.returncode:
+        raise RuntimeError('cannot read the current git branch: ' + done.stderr.strip()[:160])
+    return done.stdout.strip()
+
+
+def normal_branch(ref):
+    return ref[len('refs/heads/'):] if ref.startswith('refs/heads/') else ref
+
+
+class GitTargetUnknown(ValueError):
+    """The gate cannot prove which branch a git operation touches."""
+
+
+def push_refs(words, cwd):
+    """Destination branches of one git-push command; ambiguous bulk pushes and refspecs raise GitTargetUnknown."""
+    positionals = []
+    takes_value = {'--repo', '--exec', '--receive-pack', '-o', '--push-option'}
+    repo_option = False
+    options = True
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if options and word == '--':
+            options = False
+            index += 1
+            continue
+        if options and word in ('--all', '--mirror'):
+            raise GitTargetUnknown(f'{word} pushes refs beyond the current branch')
+        if options and word in takes_value:
+            if index + 1 >= len(words):
+                raise GitTargetUnknown(f'{word} has no value')
+            repo_option = repo_option or word == '--repo'
+            index += 2
+            continue
+        if options and word.startswith('--repo='):
+            if not word.split('=', 1)[1]:
+                raise GitTargetUnknown('--repo has no value')
+            repo_option = True
+            index += 1
+            continue
+        if options and word.startswith('-'):
+            index += 1
+            continue
+        positionals.append(word)
+        index += 1
+    # Without --repo the first positional is the remote; with it every positional is a refspec.
+    refs = positionals if repo_option else positionals[1:]
+    if not refs:
+        raise GitTargetUnknown('push has no explicit refspec; configured push defaults could include protected branches')
+    destinations = []
+    for ref in refs:
+        candidate = ref[1:] if ref.startswith('+') else ref
+        if not candidate or candidate.startswith('^') or candidate.count(':') > 1:
+            raise GitTargetUnknown(f'cannot parse refspec {ref!r}')
+        destination = candidate.split(':', 1)[1] if ':' in candidate else candidate
+        if not destination or any(char in destination for char in '*?['):
+            raise GitTargetUnknown(f'cannot determine the destination of refspec {ref!r}')
+        if destination == 'HEAD':
+            destination = current_branch(cwd)
+        destinations.append(normal_branch(destination))
+    return destinations
+
+
+def raw_shell_segments(command):
+    """Split unquoted shell operators while retaining the original spelling of every word."""
+    segments, current = [], []
+    quote = None
+    escaped = False
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if escaped:
+            current.append(char)
+            escaped = False
+        elif char == '\\' and quote != "'":
+            current.append(char)
+            escaped = True
+        elif quote:
+            current.append(char)
+            if char == quote:
+                quote = None
+        elif char in "'\"":
+            current.append(char)
+            quote = char
+        elif char in '\n;':
+            segments.append(''.join(current))
+            current = []
+        elif char == '|':
+            if index + 1 < len(command) and command[index + 1] == '|':
+                index += 1
+            segments.append(''.join(current))
+            current = []
+        elif char == '&' and index + 1 < len(command) and command[index + 1] == '&':
+            index += 1
+            segments.append(''.join(current))
+            current = []
+        else:
+            current.append(char)
+        index += 1
+    if quote or escaped:
+        raise ValueError('unterminated quote or escape')
+    segments.append(''.join(current))
+    return segments
+
+
+def segment_words(segment):
+    lexer = shlex.shlex(segment, posix=True, punctuation_chars='<>')
+    lexer.whitespace_split = True
+    return list(lexer)
+
+
+def shell_segments(command):
+    segments = []
+    for raw in raw_shell_segments(command):
+        words = segment_words(raw)
+        if words:
+            segments.append(words)
+    return segments
+
+
+def path_inside(path, directories, cwd):
+    """Resolve a shell path without requiring it to exist and check its approved roots."""
+    path = os.path.expanduser(path)
+    if not os.path.isabs(path):
+        if cwd is None:
+            return False
+        path = os.path.join(cwd, path)
+    path = os.path.realpath(path)
+    return any(path == root or path.startswith(root + os.sep) for root in directories if root)
+
+
+def command_allowlist_violation(command, cwd, cfg):
+    """Return the first offending word, or None when every segment has an allowed, understood form."""
+    for character in ('$', '`'):
+        if character in command:
+            return character
+    for construct in ('<(', '>(', '<<'):
+        if construct in command:
+            return construct
+    if '&' in command.replace('&&', ''):
+        return '&'
+    cwd = os.path.realpath(cwd or os.getcwd())
+    temporary = [os.path.realpath(tempfile.gettempdir())]
+    if os.environ.get('TMPDIR'):
+        temporary.append(os.path.realpath(os.path.expanduser(os.environ['TMPDIR'])))
+    prefixes = {'command', 'builtin', 'exec', 'eval', 'env', 'nohup', 'sudo', 'time', 'xargs'}
+    for raw in raw_shell_segments(command):
+        match = re.match(r'[ \t]*([^\s<>]+)', raw)
+        first = match.group(1) if match else raw.strip()
+        if not first:
+            return '(empty segment)'
+        if any(character in first for character in "'\"\\"):
+            return first
+        if first in prefixes or re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', first):
+            return first
+        if first == 'cd' or first not in cfg['command_allowlist']:
+            return first
+        words = segment_words(raw)
+        cleaned = []
+        index = 0
+        while index < len(words):
+            word = words[index]
+            if word and all(character in '<>' for character in word):
+                if word not in ('<', '>', '>>') or index + 1 >= len(words):
+                    return word
+                target = words[index + 1]
+                if all(character in '<>' for character in target) or \
+                        not path_inside(target, [cwd, *temporary], cwd):
+                    return target
+                index += 2
+                continue
+            cleaned.append(word)
+            index += 1
+        if not cleaned or cleaned[0] != first:
+            return first
+        if first in INTERPRETER_FLAGS:
+            for word in cleaned[1:]:
+                if word.startswith(('-c', '-e')):
+                    return word
+            if len(cleaned) >= 3 and cleaned[1:3] == ['-m', 'unittest']:
+                continue
+            if len(cleaned) < 2 or cleaned[1].startswith('-') or not path_inside(cleaned[1], [cwd], cwd):
+                return cleaned[1] if len(cleaned) > 1 else first
+        if first == 'git':
+            try:
+                operation, _, _ = git_arguments(cleaned, cwd)
+            except GitTargetUnknown:
+                continue   # the existing Git layer below reports its more specific denial
+            if operation is None or operation not in cfg['git_subcommand_allowlist']:
+                return operation or first
+    return None
+
+
+def resolve_checkout(cwd, directory):
+    """Resolve one -C or cd directory, or reject it when the effective checkout cannot be established."""
+    if not directory or directory == '-':
+        raise GitTargetUnknown(f'cannot resolve directory {directory!r}')
+    path = os.path.expanduser(directory)
+    if not os.path.isabs(path):
+        if cwd is None:
+            raise GitTargetUnknown(f'cannot resolve relative directory {directory!r} without a base directory')
+        path = os.path.join(cwd, path)
+    path = os.path.realpath(path)
+    if not os.path.isdir(path):
+        raise GitTargetUnknown(f'directory {directory!r} is not usable')
+    return path
+
+
+def git_arguments(words, cwd):
+    """(operation, remaining words, effective cwd) for git in one shell segment, or (None, [], cwd)."""
+    try:
+        start = next(i for i, word in enumerate(words) if os.path.basename(word) == 'git') + 1
+    except StopIteration:
+        return None, [], cwd
+    if any(re.match(r'^GIT_[A-Za-z0-9_]+=', word) for word in words[:start - 1]):
+        raise GitTargetUnknown('GIT_* environment assignments redirect the repository or its configuration')
+    takes_value = {'-C', '--namespace', '--exec-path'}
+    while start < len(words) and words[start].startswith('-'):
+        word = words[start]
+        if word == '-c' or (word.startswith('-c') and word != '--'):
+            raise GitTargetUnknown('git -c can change push defaults and repository behaviour')
+        if word in ('--git-dir', '--work-tree', '--namespace') or \
+                any(word.startswith(option + '=') for option in ('--git-dir', '--work-tree', '--namespace')):
+            raise GitTargetUnknown(f'{word} makes the effective checkout ambiguous')
+        if word == '-C':
+            if start + 1 >= len(words):
+                raise GitTargetUnknown('-C has no directory')
+            cwd = resolve_checkout(cwd, words[start + 1])
+            start += 2
+            continue
+        if word.startswith('-C') and len(word) > 2:
+            cwd = resolve_checkout(cwd, word[2:])
+            start += 1
+            continue
+        if word in takes_value:
+            if start + 1 >= len(words):
+                raise GitTargetUnknown(f'{word} has no value')
+            start += 2
+        else:
+            start += 1
+    if start >= len(words):
+        return None, [], cwd
+    return words[start], words[start + 1:], cwd
+
+
+def fallback_process_decision(payload, cfg):
+    """Safety rules that apply in a marked fallback process in either machine mode."""
+    tool = payload.get('tool_name')
+    tool_input = payload.get('tool_input')
+    if not isinstance(tool, str) or not isinstance(tool_input, dict):
+        raise ValueError('malformed PreToolUse payload')
+    values = secret_values(tool, tool_input)
+    if tool in ('Read', 'Grep', 'Glob', 'Bash') and secret_hit(values, cfg):
+        deny('fallback-gate: this call matches a configured secret path; fallback processes may not read secrets '
+             '(best-effort pattern check).')
+        return
+    if question_queue_hit(values, payload.get('cwd') or os.getcwd()):
+        deny('fallback-gate: fallback processes may not use ask-queue, answer questions, or read or write the '
+             'question queue directly.')
+        return
+    if tool != 'Bash':
+        return
+    command = tool_input.get('command')
+    if not isinstance(command, str):
+        raise ValueError('Bash command is not a string')
+    try:
+        segments = shell_segments(command)
+    except ValueError as exc:
+        deny(f'fallback-gate: cannot tokenize this command safely ({exc}); an uncertain command is forbidden.')
+        return
+    normalized = '\n'.join(' '.join(segment) for segment in segments)
+    if any(os.path.basename(word) == 'test-account' for segment in segments for word in segment):
+        deny('fallback-gate: fallback processes may not call the test-account store.')
+        return
+    for pattern in cfg['deploy_patterns']:
+        if re.search(pattern, normalized):
+            deny(f'fallback-gate: deploys are forbidden in fallback processes (matched {pattern!r}); '
+                 'leave the deploy to the supervisor after the episode.')
+            return
+    for segment in segments:
+        names = [os.path.basename(word) for word in segment]
+        if 'project-pause' in names:
+            action = next((word for word in segment if word in ('pause', 'resume')), None)
+            if action:
+                deny(f'fallback-gate: fallback processes may not {action} a project.')
+                return
+        if 'heavy-job' in names and ('priority' in segment or '--priority-order' in segment
+                                     or any(word.startswith('--priority-order=') for word in segment)):
+            deny('fallback-gate: fallback processes may not change heavy-job priority.')
+            return
+    effective_cwd = payload.get('cwd') or os.getcwd()
+    for segment in segments:
+        if segment and os.path.basename(segment[0]) == 'cd':
+            arguments = segment[1:]
+            if arguments and arguments[0] == '--':
+                arguments = arguments[1:]
+            try:
+                if len(arguments) != 1:
+                    raise GitTargetUnknown('cd does not name exactly one directory')
+                effective_cwd = resolve_checkout(effective_cwd, arguments[0])
+            except GitTargetUnknown:
+                effective_cwd = None
+            continue
+        try:
+            operation, words, command_cwd = git_arguments(segment, effective_cwd)
+            if operation in ('switch', 'checkout', 'worktree'):
+                deny(f'fallback-gate: git {operation} can change the effective checkout; fallback runs stay in their '
+                     'own worktree and on their own branch.')
+                return
+            if operation in ('merge', 'rebase', 'push') and command_cwd is None:
+                raise GitTargetUnknown('an earlier cd did not resolve to a usable directory')
+            if operation == 'merge' or operation == 'rebase':
+                branch = current_branch(command_cwd)
+                if branch in cfg['protected_branches']:
+                    deny(f'fallback-gate: git {operation} is forbidden while protected branch {branch!r} is current; '
+                         'integration waits for the supervisor.')
+                    return
+            elif operation == 'push':
+                branches = push_refs(words, command_cwd)
+                protected = [branch for branch in branches if branch in cfg['protected_branches']]
+                if protected:
+                    deny(f'fallback-gate: pushing protected branch {protected[0]!r} is forbidden; push only the '
+                         'run\'s own feature branch.')
+                    return
+        except GitTargetUnknown as exc:
+            deny(f'fallback-gate: cannot determine which protected branch this git command touches ({exc}); '
+                 'an ambiguous operation is forbidden in a fallback process.')
+            return
+    try:
+        offending = command_allowlist_violation(command, payload.get('cwd') or os.getcwd(), cfg)
+    except ValueError as exc:
+        deny(f'fallback-gate: cannot tokenize this command safely ({exc}); an uncertain command is forbidden.')
+        return
+    if offending is not None:
+        deny(f'fallback-gate: fallback: command form not on the allow-list; offending word {offending!r}.')
+        return
+
+
+def usable_fallback(current, now, session=None):
+    if current.get('unusable') is not None:
+        log_text('fallback-gate: state is ' + str(current.get('unusable')) + '; failing open')
+        return False
+    return S.in_fallback(current, now, session)
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+        if not isinstance(payload, dict):
+            raise ValueError('hook payload is not an object')
+        event = payload.get('hook_event_name')
+        if event not in ('UserPromptSubmit', 'PreToolUse'):
+            return
+        if event == 'PreToolUse' and os.environ.get('CLAUDE_FALLBACK_RUN') == '1':
+            fallback_process_decision(payload, C.load())
+            return
+        cfg = C.load()
+        now = paths.now()
+        current = S.read(now, cfg['state_max_age_s'])
+        session = payload.get('session_id') or 'unknown'
+        if not usable_fallback(current, now, session):
+            return
+        if event == 'UserPromptSubmit':
+            prompt_decision(payload, cfg, current, now)
+        else:
+            desktop_decision(payload, cfg, current)
+    except Exception:
+        log_exception()
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

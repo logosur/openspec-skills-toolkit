@@ -1,0 +1,14 @@
+piece: fallback-gate
+dest: hooks/fallback-gate
+kind: hook
+event: UserPromptSubmit
+config: fallback-mode
+probes:
+  - name: no state fails open without output
+    stdin: {hook_event_name: UserPromptSubmit, prompt: hello, session_id: probe, origin: {kind: human}}
+    exit: [0]
+    stdout: empty
+  - name: malformed input fails open without output
+    stdin_raw: "{not json"
+    exit: [0]
+    stdout: empty
