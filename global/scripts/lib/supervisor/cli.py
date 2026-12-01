@@ -28,7 +28,8 @@ def build_parser():
         p.set_defaults(func=func)
         return p
 
-    add('project', projects.cmd_project, json_out=True, scoped=True)
+    p = add('project', projects.cmd_project, json_out=True, scoped=True)
+    p.add_argument('--session', help='resolve the subproject this session belongs to (D3) when none is named')
     add('registry-dir', projects.cmd_registry_dir, scoped=True)
     for name, func in (('acquire', lock_mod.cmd_acquire), ('reclaim', lock_mod.cmd_reclaim)):
         p = add(name, func, session=True, scoped=True)

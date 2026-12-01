@@ -1041,5 +1041,207 @@ class BlockingDueTest(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(qid, json.loads(r.stdout)['hookSpecificOutput']['additionalContext'])
 
+class SubprojectBase(Base):
+    """A repository `demo-repo` declaring `app-web` (app/) and `marketing` (marketing/) in the supervision config."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.make_repo('demo-repo')
+        for name in ('app', 'marketing'):
+            os.makedirs(os.path.join(self.repo, name))
+        self.declare({'demo-repo': {'app-web': {'paths': ['app']}, 'marketing': {'paths': ['marketing']}}})
+        self.web, self.marketing = os.path.join(self.repo, 'app'), os.path.join(self.repo, 'marketing')
+
+    def declare(self, subprojects):
+        with open(os.path.join(self.env['CLAUDE_TOOLKIT_CONFIG_DIR'], 'supervision.json'), 'w') as fh:
+            json.dump({'subprojects': subprojects}, fh)
+
+    def queue_file(self):
+        (path,) = [os.path.join(self.state, n) for n in os.listdir(self.state) if n.endswith('.jsonl')]
+        return path
+
+    def scopes(self, *args):
+        """{question: subproject} of the items a listing returns."""
+        return {i['question']: i.get('subproject', 'MISSING') for i in self.listing(*args)}
+
+    def three(self):
+        """One question of each scope: registered from the directory of its subproject."""
+        ids = {}
+        ids['main'] = self.add(self.repo, 'main question')
+        ids['app-web'] = self.add(self.web, 'web question')
+        ids['marketing'] = self.add(self.marketing, 'marketing question')
+        return ids
+
+
+class SubprojectQueueTest(SubprojectBase):
+    def test_registration_records_the_scope_of_the_registering_session(self):
+        self.three()
+        self.assertEqual(self.scopes('--project', self.repo),
+                         {'main question': None, 'web question': 'app-web', 'marketing question': 'marketing'})
+
+    def test_an_assignment_decides_the_scope_before_the_directory(self):
+        r = subprocess.run([sys.executable, LOCK_SCRIPT, 'project', '--dir', self.repo, '--json'], capture_output=True,
+                           text=True, env=self.env)
+        key = json.loads(r.stdout)['key']
+        os.makedirs(os.path.join(self.lock_home, 'assignments'))
+        with open(os.path.join(self.lock_home, 'assignments', key + '.json'), 'w') as fh:
+            json.dump({'local_assigned': 'marketing'}, fh)
+        self.add(self.repo, 'assigned question', session='local_assigned')
+        self.assertEqual(self.scopes('--project', self.repo), {'assigned question': 'marketing'})
+
+    def test_an_unscoped_listing_returns_everything_with_the_field_and_a_scoped_one_only_its_scope(self):
+        self.three()
+        self.assertEqual(len(self.listing('--project', self.repo)), 3)
+        self.assertEqual(self.scopes('--project', self.repo, '--subproject', 'app-web'), {'web question': 'app-web'})
+        self.assertEqual(self.scopes('--project', self.repo, '--subproject', 'marketing'),
+                         {'marketing question': 'marketing'})
+        self.assertEqual(self.scopes('--project', self.repo, '--subproject', 'main'), {'main question': None})
+        self.assertEqual(self.scopes('--project', self.repo, '--subproject', 'main', '--open'), {'main question': None})
+
+    def test_a_scope_needs_its_project(self):
+        r = self.run_cli('list', '--subproject', 'app-web')
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('--subproject needs --project', r.stderr)
+
+    def test_the_same_question_in_two_scopes_is_two_items(self):
+        first = self.add(self.web, 'shared question')
+        second = self.add(self.marketing, 'shared question')
+        again = self.add(self.web, 'shared question')
+        self.assertNotEqual(first, second)
+        self.assertEqual(first, again)
+        self.assertEqual(len(self.listing('--project', self.repo)), 2)
+
+    def test_old_entries_without_the_field_belong_to_main_and_are_never_rewritten(self):
+        # a queue file is found by its project: register once, then add an old-format line next to it
+        self.add(self.repo, 'registered later')
+        path = self.queue_file()
+        old = {'id': 'q-old', 'ts': '2026-01-01T00:00:00+00:00', 'project': self.repo, 'question': 'old question',
+               'default': 'd', 'why': 'w', 'blocks': 'nada', 'status': 'open', 'answer': None}
+        with open(path, 'a') as fh:
+            fh.write(json.dumps(old) + '\n')
+        with open(path, 'rb') as fh:
+            before = fh.read()
+        self.assertIn('old question', self.scopes('--project', self.repo, '--subproject', 'main'))
+        self.assertNotIn('old question', self.scopes('--project', self.repo, '--subproject', 'app-web'))
+        self.assertIn('old question', self.scopes('--project', self.repo))
+        with open(path, 'rb') as fh:
+            self.assertEqual(fh.read(), before)
+
+    def due_ids(self, *args):
+        r = self.run_cli('list', '--due', '--json', '--project', self.repo, *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return sorted(i['question'] for i in json.loads(r.stdout))
+
+    def test_due_and_asked_paths_cannot_cross_scopes(self):
+        marketing = self.add(self.marketing, 'marketing order', order='hazlo')
+        web = self.add(self.web, 'web order', order='hazlo ya')
+        self.assertEqual(self.due_ids('--subproject', 'app-web'), ['web order'])
+        self.assertEqual(self.due_ids('--subproject', 'marketing'), ['marketing order'])
+        self.assertEqual(self.due_ids(), ['marketing order', 'web order'])
+        out = self.run_cli('list', '--due', '--project', self.repo, '--subproject', 'app-web').stdout
+        self.assertNotIn('marketing order', out)
+        r = self.run_cli('asked', marketing, '--subproject', 'app-web', '--to', 'local_box')
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('another subproject', r.stderr)
+        self.assertEqual(self.run_cli('pending', marketing).stdout.strip(), f'{marketing}\topen')
+        self.assertEqual(self.run_cli('pending', marketing, '--subproject', 'app-web').stdout.strip(),
+                         f'{marketing}\tother-subproject')
+        for command in (('answer', marketing, '--text', 'x'), ('close', marketing)):
+            r = self.run_cli(*command, '--subproject', 'app-web')
+            self.assertEqual(r.returncode, 2, command)
+        self.assertEqual(self.run_cli('pending', marketing).stdout.strip(), f'{marketing}\topen')
+        ok = self.run_cli('asked', marketing, '--subproject', 'marketing', '--to', 'local_box')
+        self.assertEqual((ok.returncode, ok.stdout.strip()), (0, f'{marketing} asked'))
+        self.assertIn(web, [i['id'] for i in self.listing('--project', self.repo, '--subproject', 'app-web')])
+
+    def test_an_unreadable_scoped_queue_never_lists_the_other_scopes(self):
+        self.three()
+        path = self.queue_file()
+        with open(path) as fh:
+            lines = fh.read()
+        with open(path, 'w') as fh:
+            fh.write('not json\n[1, 2]\n')
+        self.assertEqual(self.listing('--project', self.repo, '--subproject', 'app-web'), [])
+        os.remove(path)
+        os.mkdir(path)   # a queue that cannot be opened at all
+        r = self.run_cli('list', '--project', self.repo, '--subproject', 'app-web', '--json')
+        self.assertEqual((r.returncode, json.loads(r.stdout)), (0, []))
+        os.rmdir(path)
+        with open(path, 'w') as fh:
+            fh.write(lines)
+
+    def test_without_declared_subprojects_an_item_is_stored_exactly_as_before(self):
+        self.declare({})
+        qid = self.add(self.web, 'plain question')
+        (item,) = self.listing('--project', self.repo)
+        self.assertEqual(item['id'], qid)
+        self.assertNotIn('subproject', item)
+        self.assertEqual(self.scopes('--project', self.repo, '--subproject', 'main'), {'plain question': 'MISSING'})
+
+
+class SubprojectPromptTest(SubprojectBase):
+    """The prompt hook shows a session only the items of its own scope; a questions session is named for its scope."""
+    app_record = AskQueuePromptHookTest.app_record
+    human = AskQueuePromptHookTest.human
+    hook = AskQueuePromptHookTest.hook
+    log_lines = AskQueuePromptHookTest.log_lines
+    session_record = AskQueuePromptHookTest.session_record
+
+    def setUp(self):
+        super().setUp()
+        self.declare({'demo-repo': {'app-web': {'paths': ['app'], 'label': 'App and web'},
+                                    'marketing': {'paths': ['marketing']}}})
+        self.sessions = self.mkdir('sessions')
+        self.env.update(SUPERVISOR_SESSIONS_DIR=self.sessions,
+                        SUPERVISOR_APP_SESSIONS_GLOB=os.path.join(self.tmp, 'app', '*', '*', 'local_*.json'),
+                        SUPERVISOR_PROJECTS_DIR=self.mkdir('projects'))
+        self.env['CLAUDE_CODE_SESSION_ID'] = 'cli-human'
+        self.ids = self.three()
+
+    def shown(self, cwd, session, title, local=None):
+        """The question texts the hook injects into a questions session titled `title`."""
+        self.app_record(local or 'local_' + session, session, cwd, title)
+        out = self.hook(cwd, self.human(cwd, session=session)).stdout
+        context = json.loads(out)['hookSpecificOutput']['additionalContext'] if out.strip() else ''
+        return sorted(q for q in ('main question', 'web question', 'marketing question') if q in context)
+
+    def test_a_questions_session_gets_only_the_items_of_the_scope_its_title_names(self):
+        self.assertEqual(self.shown(self.repo, 'cli-q-mkt', 'Sesi\u00f3n de preguntas de demo-repo \u00b7 marketing'),
+                         ['marketing question'])
+        self.assertEqual(self.shown(self.repo, 'cli-q-web', 'Sesi\u00f3n de preguntas de demo-repo \u00b7 App and web'),
+                         ['web question'])
+        self.assertEqual(self.shown(self.repo, 'cli-q-main', 'Sesi\u00f3n de preguntas de demo-repo'), ['main question'])
+        self.assertEqual([l[2] for l in self.log_lines()], ['inject-questions:1'] * 3)
+
+    def test_no_item_of_another_scope_is_mentioned_at_all(self):
+        self.app_record('local_q_mkt', 'cli-q-mkt', self.repo, 'Sesi\u00f3n de preguntas de demo-repo \u00b7 marketing')
+        out = self.hook(self.repo, self.human(self.repo, session='cli-q-mkt')).stdout
+        context = json.loads(out)['hookSpecificOutput']['additionalContext']
+        for other in ('web question', 'main question', self.ids['app-web'], self.ids['main']):
+            self.assertNotIn(other, context)
+        self.assertIn(self.ids['marketing'], context)
+
+    def test_an_own_item_is_shown_only_inside_its_scope(self):
+        mine = self.add(self.web, 'own web question', session='cli-worker')
+        self.app_record('local_worker', 'cli-worker', self.web, 'trabajo')
+        # the same session working in another scope is not shown its web item (asked first: a shown item is remembered)
+        out = self.hook(self.marketing, self.human(self.marketing, session='cli-worker')).stdout
+        self.assertNotIn(mine, out)
+        out = self.hook(self.web, self.human(self.web, session='cli-worker')).stdout
+        self.assertIn(mine, out)
+        self.assertEqual([l[2] for l in self.log_lines()][-1], 'inject-own:1')
+
+    def test_a_scope_that_cannot_be_resolved_shows_nothing(self):
+        self.env['SUPERVISOR_LOCK_BIN'] = os.path.join(self.tmp, 'missing-supervisor-lock')
+        self.app_record('local_q_mkt', 'cli-q-mkt', self.repo, 'Sesi\u00f3n de preguntas de demo-repo \u00b7 marketing')
+        out = self.hook(self.repo, self.human(self.repo, session='cli-q-mkt')).stdout
+        self.assertEqual(out.strip(), '')
+
+    def test_an_unscoped_repository_still_gets_the_whole_queue(self):
+        self.declare({})
+        out = self.shown(self.repo, 'cli-q', 'Sesi\u00f3n de preguntas de demo-repo')
+        self.assertEqual(out, ['main question', 'marketing question', 'web question'])
+
+
 if __name__ == '__main__':
     unittest.main()
