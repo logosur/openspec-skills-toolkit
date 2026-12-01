@@ -115,7 +115,7 @@ def closable_report(project, owner, rows=None, kids=None, now=None):
 
 
 def cmd_closable(args):
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None))
     with lock_mod.Store() as store:
         owner = store.read(project['key'])
     candidates, held, working, cut = closable_report(project, owner)

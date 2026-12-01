@@ -1,4 +1,6 @@
 """Declared subprojects: exact selection, validation and deterministic membership."""
+import fcntl
+import json
 import os
 import re
 import sys
@@ -151,14 +153,14 @@ def resolve_membership(declaration, relative_directory, branch, explicit_assignm
     return None
 
 
-def session_subproject(project, session, cwd):
-    """Resolve one session through its own checkout; reject directories belonging to another repository."""
+def _locate(project, cwd):
+    """(relative directory inside its own checkout/worktree, branch) of a directory of this repository.
+
+    Raises ValueError for a directory that is not inside the repository."""
     from . import projects  # local: projects resolves scopes through this module
 
     if not isinstance(cwd, str) or not cwd or not os.path.isdir(cwd) or not projects.project_dir_matcher(project)(cwd):
         raise ValueError(f'session directory is outside the repository: {cwd!r}')
-    declaration = declarations(project)
-    explicit = read_assignment(project, session)
     top = projects.git(['rev-parse', '--show-toplevel'], cwd)
     if top is None:
         if project.get('kind') != 'workspace':
@@ -166,4 +168,140 @@ def session_subproject(project, session, cwd):
         top = project['checkout']
     relative = os.path.relpath(os.path.realpath(cwd), os.path.realpath(top))
     branch = projects.git(['branch', '--show-current'], cwd) or ''
-    return resolve_membership(declaration, relative, branch, explicit)
+    return relative, branch
+
+
+def session_subproject(project, session, cwd):
+    """Resolve one session through its own checkout; reject directories belonging to another repository."""
+    relative, branch = _locate(project, cwd)
+    return resolve_membership(declarations(project), relative, branch, read_assignment(project, session))
+
+
+def _read_assignments(project):
+    data = util.read_json(assignments_path(project), {})
+    return data if isinstance(data, dict) else {}
+
+
+def scope_resolver(project):
+    """A function row -> declared id or None (main), for census rows of this repository.
+
+    Declarations and assignments are read once, and each directory is located once. A row is matched by its local id
+    and by its CLI id; a directory the repository does not own resolves to main."""
+    declared = declarations(project)
+    assigned = _read_assignments(project)
+    located = {}
+
+    def resolve(row):
+        explicit = next((assigned[i] for i in (row.get('id'), row.get('cli'))
+                         if i and isinstance(assigned.get(i), str)), None)
+        cwd = row.get('cwd')
+        if cwd not in located:
+            try:
+                located[cwd] = _locate(project, cwd)
+            except ValueError:
+                located[cwd] = (None, '')
+        relative, branch = located[cwd]
+        return resolve_membership(declared, relative, branch, explicit)
+    return resolve
+
+
+def cwd_scope_fn(project):
+    """A function cwd -> True when the directory belongs to the project's own scope.
+
+    Without a scoped project every directory does. Used for facts that carry only a working directory (a queued
+    job): no assignment exists for them, so only directory and branch decide."""
+    if 'subproject' not in project:
+        return lambda cwd: True
+    declared = declarations(project)
+    own = project['subproject']
+
+    def inside(cwd):
+        try:
+            relative, branch = _locate(project, cwd)
+        except ValueError:
+            return own is None
+        return resolve_membership(declared, relative, branch, None) == own
+    return inside
+
+
+def cloud_scope_fn(project, sid_key):
+    """A function cloud session -> declared id or None (main).
+
+    A cloud session has no local directory: an explicit assignment (matched by session key, so `cse_…` and `session_…`
+    are the same session) wins, then the first of its advertised branches that starts with a declared prefix, then
+    main. Ownership is never inferred from its title."""
+    declared = declarations(project)
+    assigned = {sid_key(k): v for k, v in _read_assignments(project).items() if isinstance(v, str)}
+
+    def resolve(session):
+        explicit = assigned.get(sid_key(session.get('id')))
+        if explicit is not None:
+            return resolve_membership(declared, None, None, explicit)
+        for branch in session.get('branches') or []:
+            found = resolve_membership(declared, None, branch, None)
+            if found is not None:
+                return found
+        return None
+    return resolve
+
+
+# ---------------------------------------------------------------- explicit assignments
+
+def write_assignments(project, ids, value):
+    """Record `value` (`main` or a declared id) for every id, atomically, in the repository's assignment file.
+
+    The file is shared by all scopes of one repository and written under an exclusive lock, so two scopes assigning
+    at once never lose each other's entries."""
+    ids = [session for session in ids if session]
+    if not ids:
+        return
+    path = assignments_path(project)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + '.lock', 'a+') as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        data = _read_assignments(project)
+        for session in ids:
+            if session:
+                data[session] = value
+        tmp = f'{path}.{os.getpid()}.tmp'
+        with open(tmp, 'w') as fh:
+            json.dump(data, fh, indent=2, sort_keys=True)
+            fh.write('\n')
+        os.replace(tmp, path)
+
+
+def assign_session(project, session, value):
+    """Deliberately assign one session. Returns the ids recorded (its local id and its CLI id when both are known)."""
+    from . import census  # local: census filters rows through this module
+
+    declared = declarations(project)
+    if value != 'main' and value not in declared:
+        choices = ', '.join(['main', *sorted(declared)])
+        util.die(f'UNKNOWN SUBPROJECT {value}; valid scopes: {choices}', 2)
+    ids = [session]
+    cloud = session.startswith(('cse_', 'session_'))
+    if not cloud:
+        for row in census.collect_sessions(project, True, {}, all_scopes=True):
+            if session in (row['id'], row.get('cli')):
+                ids = [i for i in dict.fromkeys((row['id'], row.get('cli'), session)) if i]
+                break
+        else:
+            util.die(f'{session} is not a session of {project["name"]}: assign accepts the local id or the CLI id '
+                     f'of a session of this repository, or the id of one of its cloud sessions', 2)
+    write_assignments(project, ids, value)
+    return ids
+
+
+def cmd_assign(args):
+    """`assign --session ID --subproject <id|main>`: the deliberate assignment of one session of the repository.
+
+    An explicit assignment outranks directory and branch and is never rewritten by a watcher: a later `assign` is the
+    only way it changes (registering a helper with `beat --mailbox` or `--closer` assigns it implicitly)."""
+    from . import projects
+
+    project = projects.resolve(args.dir)
+    if not declarations(project):
+        util.die(f'{project["name"]} declares no subprojects: there is nothing to assign (valid scopes: main)', 2)
+    ids = assign_session(project, args.session, args.subproject)
+    print(f'ASSIGNED {args.session} -> {args.subproject} ({project["key"]}; recorded as {", ".join(ids)})')
+    return 0
