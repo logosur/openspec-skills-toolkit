@@ -8,7 +8,7 @@ import traceback
 from . import (
     askdue, backlog, census, closable, cloud, human_turns, interrupted,
     lint, lock as lock_mod, machine_queue, projects, providers, questions_wake,
-    transcripts, settings, util, verdicts, wakes,
+    subprojects, transcripts, settings, util, verdicts, wakes,
 )
 
 
@@ -119,10 +119,14 @@ def fallback_end_details(project, episode):
     except OSError:
         names = []
     checkout = os.path.realpath(project['checkout'])
+    own_run = subprojects.worktree_scope_fn(project)   # a lock reports only the runs of its own scope (D3)
+    own_session = subprojects.held_scope_fn(project)
     for run_id in names:
         meta = util.read_json(os.path.join(root, 'runs', run_id, 'run.json'), {})
         if not isinstance(meta, dict) or not meta.get('project') \
                 or os.path.realpath(str(meta['project'])) != checkout:
+            continue
+        if 'subproject' in project and not own_run(meta.get('cwd'), meta.get('branch')):
             continue
         status = meta.get('status')
         if status != 'pending' and status not in ('done', 'failed', 'blocked', 'stopped', 'cancelled'):
@@ -140,7 +144,7 @@ def fallback_end_details(project, episode):
                     continue
                 if isinstance(row, dict):
                     session = row.get('session_id') or row.get('session') or row.get('local')
-                    if session:
+                    if session and own_session(str(session)):
                         held.add(str(session))
     except OSError:
         pass

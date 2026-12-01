@@ -356,6 +356,95 @@ class CycleTests(Sandbox):
         self.assertIn('freed ~0 MB', done.stdout)
 
 
+class SubprojectPauseTest(Sandbox):
+    """A pause covers the whole repository (D8): every scoped lock is one supervisor, none is dropped or merged
+    (supervisor-subprojects, task 6.3)."""
+
+    def lock_file(self, key, session, mailbox, **extra):
+        folder = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, key + '.json'), 'w') as fh:
+            json.dump(dict({'key': key, 'session_id': session, 'mailbox': mailbox, 'state': 'running'}, **extra), fh)
+
+    def three_locks(self, repo):
+        base = self.module().resolve(repo)['key']
+        self.lock_file(base, 'local_main', 'local_main_box', subproject=None)
+        self.lock_file(f'{base}--app-web', 'local_web', 'local_web_box', subproject='app-web')
+        self.lock_file(f'{base}--marketing', 'local_mkt', 'local_mkt_box', subproject='marketing')
+        self.lock_file('sibling-repo-0000', 'local_other', 'local_other_box', subproject=None)
+        return base
+
+    def paused(self, repo):
+        self.assertEqual(self.run_cli('pause', repo, '--order', 'test order').returncode, 0)
+        (key, data), = json.loads(self.run_cli('status', '--json').stdout).items()
+        return key, data
+
+    def test_a_pause_records_every_lock_of_the_repository_and_no_other(self):
+        repo = self.repo('demo-repo')
+        self.three_locks(repo)
+        key, _ = self.paused(repo)
+        with open(os.path.join(self.state, key + '.json')) as fh:
+            marker = json.load(fh)
+        self.assertEqual({row['session']: row.get('subproject', 'none') for row in marker['supervisors']},
+                         {'local_main': None, 'local_web': 'app-web', 'local_mkt': 'marketing'})
+        self.assertEqual({row['session']: row['mailbox'] for row in marker['supervisors']},
+                         {'local_main': 'local_main_box', 'local_web': 'local_web_box', 'local_mkt': 'local_mkt_box'})
+        self.assertEqual(marker['supervisor']['session'], 'local_main')   # the legacy field stays main's
+
+    def test_a_pause_with_no_scoped_locks_writes_the_legacy_shape_plus_its_list(self):
+        repo = self.repo('demo-repo')
+        key = self.module().resolve(repo)['key']
+        self.lock_file(key, 'local_main', 'local_main_box')   # a lock with no scope field at all
+        key, _ = self.paused(repo)
+        with open(os.path.join(self.state, key + '.json')) as fh:
+            marker = json.load(fh)
+        self.assertEqual(marker['supervisor'], marker['supervisors'][0])
+        self.assertEqual(len(marker['supervisors']), 1)
+        self.assertNotIn('subproject', marker['supervisor'])
+
+    def test_resume_wakes_every_supervisor_of_the_repository(self):
+        repo = self.repo('demo-repo')
+        self.three_locks(repo)
+        key, data = self.paused(repo)
+        self.assertEqual(sorted(data['wake']), ['local_main', 'local_mkt', 'local_web'])
+        done = self.run_cli('resume', repo)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('wake=3', done.stdout)
+        with open(os.path.join(self.state, f'resume-{key}.json')) as fh:
+            event = json.load(fh)
+        self.assertEqual(sorted(w['session'] for w in event['wake']), ['local_main', 'local_mkt', 'local_web'])
+        self.assertTrue(all(w['text'].startswith('[reanudar proyecto]') for w in event['wake']))
+        self.assertNotIn('local_other', done.stdout)
+
+    def test_free_keeps_the_owner_and_questions_session_of_every_lock(self):
+        repo = self.repo('demo-repo')
+        self.three_locks(repo)
+        self.paused(repo)
+        sessions = os.path.join(self.tmp, 'cli-sessions')
+        os.makedirs(sessions)
+        for host in ('local_main', 'local_main_box', 'local_web', 'local_web_box', 'local_mkt', 'local_mkt_box',
+                     'local_plain'):
+            with open(os.path.join(sessions, host + '.json'), 'w') as fh:
+                json.dump({'pid': os.getpid(), 'entrypoint': 'claude-desktop', 'cwd': repo, 'hostSessionId': host,
+                           'status': 'idle'}, fh)
+        done = self.run_cli('free', '--dry-run', env=dict(self.env, SUPERVISOR_SESSIONS_DIR=sessions))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for kept in ('local_main', 'local_main_box', 'local_web', 'local_web_box', 'local_mkt', 'local_mkt_box'):
+            self.assertIn(f'KEEP {kept} (supervisor or its questions session)', done.stdout)
+        self.assertIn('WOULD-STOP local_plain', done.stdout)
+
+    def test_a_marker_written_before_subprojects_is_read_as_the_main_supervisor(self):
+        mod = self.module()
+        legacy = {'sessions': [], 'blocked': [], 'supervisor': {'session': 'local_main', 'mailbox': 'local_main_box'}}
+        self.assertEqual(mod.supervisors_of(legacy), [legacy['supervisor']])
+        self.assertEqual(mod.to_wake(legacy), ['local_main'])
+        self.assertEqual(mod.supervisors_of({'sessions': [], 'supervisor': None}), [])
+        self.assertEqual(mod.to_wake({'sessions': [], 'supervisor': None}), [])
+        # the list wins when both are present
+        both = dict(legacy, supervisors=[{'session': 'local_web'}, {'session': 'local_mkt'}])
+        self.assertEqual(mod.to_wake(both), ['local_web', 'local_mkt'])
+
+
 class SelfTestTests(Sandbox):
     def test_the_builtin_self_test_passes(self):
         done = self.run_cli('self-test')

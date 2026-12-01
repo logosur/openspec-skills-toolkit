@@ -1215,6 +1215,62 @@ class TestCommandLine(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
 
+class SubprojectNudgeTest(NudgeTestCase):
+    """Two supervisors of one repository (one per declared subproject) are two candidates for the nudge, each with its own
+    cooldown, and the questions-session exclusion goes by the mailbox title, never by the scope word (supervisor-subprojects,
+    task 6.5). Nothing here changes a nudge timing."""
+
+    def stopped_owner(self, name):
+        past = datetime.fromtimestamp(time.time() - 3600, PARIS)
+        text = f"You've hit your session limit · resets {past.strftime('%-I:%M%p').lower()} (Europe/Paris)"
+        return self.session(status='idle', name=name, records=self.limit_records(text, hours_ago=3))
+
+    def rows(self):
+        code, out, _ = self.run_cli('stuck', '--json')
+        self.assertEqual(code, 0)
+        return json.loads(out)
+
+    def test_two_stopped_owners_of_different_scopes_both_survive(self):
+        web = self.stopped_owner('Supervisión de demo-repo · app-web')
+        mkt = self.stopped_owner('Supervisión de demo-repo · marketing')
+        rows = self.rows()
+        self.assertEqual(sorted((r['kind'], r['session'], r['ready']) for r in rows),
+                         sorted([('LIMIT', web['cli'], True), ('LIMIT', mkt['cli'], True)]))
+
+    def test_each_owner_is_nudged_and_keeps_its_own_cooldown(self):
+        web = self.session(records=self.ask_records(30), name='Supervisión de demo-repo · app-web')
+        mkt = self.session(records=self.ask_records(30), name='Supervisión de demo-repo · marketing')
+        _, out, _ = self.run_cli('stuck', '--send')
+        self.assertIn('nudged 2 session(s)', out)
+        time.sleep(0.15)
+        self.assertEqual((len(web['inbox'].received), len(mkt['inbox'].received)), (1, 1))
+        # only app-web's entry is old enough to be sent again: marketing's cooldown is its own
+        state_path = os.path.join(self.dirs['home'], 'state.json')
+        with open(state_path) as fh:
+            state = json.load(fh)
+        state = {k: (v - N.QUESTION_EVERY - 1 if web['cli'] in k else v) for k, v in state.items()}
+        with open(state_path, 'w') as fh:
+            json.dump(state, fh)
+        self.run_cli('stuck', '--send')
+        time.sleep(0.15)
+        self.assertEqual((len(web['inbox'].received), len(mkt['inbox'].received)), (2, 1))
+
+    def test_a_scoped_mailbox_is_excluded_but_a_worker_of_another_scope_is_not(self):
+        self.session(records=self.ask_records(60), name='Preguntas de la supervisión de demo-repo · app-web')
+        self.session(records=self.ask_records(60), name='Preguntas de la supervisión de demo-repo · marketing')
+        worker = self.session(records=self.ask_records(60), name='demo-repo · marketing: preguntas de la landing')
+        other = self.session(records=self.ask_records(60), name='demo-repo · app-web: formulario de alta')
+        rows = self.rows()
+        self.assertEqual(sorted(r['session'] for r in rows), sorted([worker['cli'], other['cli']]))
+
+    def test_a_scoped_mailbox_title_is_recognized_whatever_its_scope_label(self):
+        for name in ('Preguntas de la supervisión de demo-repo', 'Preguntas de la supervisión de demo-repo · app-web',
+                     'Preguntas de la supervisión de demo-repo · marketing'):
+            self.assertTrue(N.is_questions_session(name), name)
+        for name in ('demo-repo · app-web: preguntas de la landing', 'Supervisión de demo-repo · marketing'):
+            self.assertFalse(N.is_questions_session(name), name)
+
+
 class TestScan(NudgeTestCase):
     def test_scan_lists_every_kind_and_writes_nothing(self):
         self.fake_handoff_guard()
