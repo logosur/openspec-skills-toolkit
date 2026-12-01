@@ -315,6 +315,10 @@ def cmd_beat(args):
                           f'se anota sin comprobar que la skill se cargó.', file=sys.stderr)
         store.write(project['key'], owner)
         print(f'BEAT {project["key"]}')
+    if 'subproject' in project and (args.mailbox or getattr(args, 'closer', None)):
+        # registering a helper is the owner's deliberate act: the helper belongs to this lock's scope
+        subprojects.write_assignments(project, [args.mailbox, getattr(args, 'closer', None)],
+                                      project['subproject'] or 'main')
     if refused_pause:
         util.hook_log('hook.log', f'{project["key"]} {args.session} paused beat refused: the account has usage')
         print(pause_refusal(project['key'], owner), file=sys.stderr)  # stdout goes to /dev/null
@@ -384,7 +388,7 @@ def no_mailbox_hint(project, owner):
 
 
 def cmd_open(args):
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), getattr(args, 'session', None))
     with Store() as store:
         owner = store.read(project['key'])
     rows = census.open_sessions(project, owner)
@@ -414,15 +418,6 @@ def cmd_release(args):
             print(f'supervisor-lock: warning: could not read the session census ({exc!r}); releasing without the checks',
                   file=sys.stderr)
             rows = []
-        if 'subproject' in project:
-            own_rows = []
-            for row in rows:
-                try:
-                    if subprojects.session_subproject(project, row['id'], row.get('cwd')) == project['subproject']:
-                        own_rows.append(row)
-                except ValueError:
-                    continue
-            rows = own_rows
         # the questions session is expected to be busy presenting the final batch when the supervisor lets go
         busy = [r for r in rows
                 if r['live'] and r['status'] == 'busy' and r['id'] != args.session and r['id'] != owner.get('mailbox')]

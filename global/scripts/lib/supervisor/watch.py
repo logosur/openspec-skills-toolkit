@@ -48,7 +48,8 @@ def emit(line):
 def journal_wake(args, started):
     """Append this wake to the journal of the project's lock. Never changes how wait ends."""
     try:
-        wakes.record(projects.resolve(args.dir)['key'], args.owner, started, time.time(), PRINTED)
+        wakes.record(projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.owner)['key'],
+                     args.owner, started, time.time(), PRINTED)
     except Exception:
         util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
 
@@ -245,7 +246,7 @@ def allidle_line(key, rows, now, base_s, cap_s, started, blocked=None):
 
 def wait_events(args):
     """Block until something worth waking the supervisor happens; print one line per event."""
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.owner)
     if hold_while_paused(project, args.interval):
         return 0
     if hold_while_fallback(project, args.interval):
