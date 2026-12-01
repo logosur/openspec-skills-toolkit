@@ -65,6 +65,49 @@ def resolve(directory):
     util.die(f'NOT A GIT REPOSITORY: {directory}')
 
 
+def _registered_subproject(project, session):
+    """The scope whose live record names this owner/helper, else None; consulted only with valid declarations."""
+    if not session:
+        return None
+    from . import lock as lock_mod  # local: lock imports this module
+
+    for owner in lock_mod.all_lock_files():
+        if owner.get('common_dir') != project.get('common_dir') or owner.get('checkout') != project.get('checkout'):
+            continue
+        if session in (owner.get('session_id'), owner.get('mailbox'), owner.get('closer')):
+            return owner.get('subproject') or 'main'
+    return None
+
+
+def resolve_supervision(directory, subproject=None, session=None):
+    """Resolve the repository and its selected supervision scope without changing the legacy resolve() result."""
+    from . import subprojects  # local: the resolver calls back into this module's git helpers
+
+    project = resolve(directory)
+    declared = subprojects.declarations(project)
+    if subproject is not None and subproject != 'main' and subproject not in declared:
+        choices = ', '.join(['main', *sorted(declared)])
+        util.die(f'UNKNOWN SUBPROJECT {subproject}; valid scopes: {choices}', 2)
+    if not declared:
+        return project
+    if subproject is not None:
+        selected = None if subproject == 'main' else subproject
+    else:
+        assigned = subprojects.read_assignment(project, session)
+        registered = _registered_subproject(project, session) if assigned is None else None
+        if assigned is not None:
+            selected = assigned if assigned in declared and assigned != 'main' else None
+        elif registered is not None:
+            selected = registered if registered in declared and registered != 'main' else None
+        else:
+            selected = subprojects.session_subproject(project, session, directory or os.getcwd())
+    scoped = dict(project, base_key=project['key'], subproject=selected)
+    if selected is not None:
+        scoped['key'] = f'{project["key"]}--{selected}'
+        scoped['registry_dir'] = os.path.join(project['registry_dir'], selected)
+    return scoped
+
+
 # ---------------------------------------------------------------- subcommands
 
 def cmd_project(args):

@@ -30,6 +30,8 @@ def build_parser():
     add('registry-dir', projects.cmd_registry_dir)
     for name, func in (('acquire', lock_mod.cmd_acquire), ('reclaim', lock_mod.cmd_reclaim)):
         p = add(name, func, session=True)
+        if name == 'acquire':
+            p.add_argument('--subproject', metavar='ID', help='a declared subproject id, or main')
         p.add_argument('--title', help='defaults to the supervisor title of the project (config `supervisor_session_title`)')
         p.add_argument('--registry')
         if name == 'reclaim':
