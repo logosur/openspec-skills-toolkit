@@ -421,7 +421,7 @@ def wait_events(args):
             polled['backlog'] = time.monotonic()
             try:
                 if not providers.pause_of(project.get('checkout')):
-                    work, _ = backlog.backlog_state(project['key'], project['checkout'])
+                    work, _ = backlog.backlog_state(project['key'], project['checkout'], project=project)
                     out += cloud.announce_once(project['key'], 'backlog',
                                          [(f'{w["id"]}:{w["digest"]}', f'BACKLOG {w["id"]} open={w["open"]} «{w["first"]}»')
                                           for w in work], backlog.BACKLOG_REANNOUNCE_S)
