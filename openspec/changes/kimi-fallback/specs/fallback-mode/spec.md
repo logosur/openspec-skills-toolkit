@@ -4,7 +4,7 @@
 
 `fallback-mode tick` SHALL set the mode to `fallback` when a trusted reading at most 600 seconds old shows any window
 named in config `windows` (default `five_hour`, `seven_day`) with `utilization >= threshold_pct` (default 85) and a
-`resets_at` in the future, or when a refused turn of the app's account has its reset ahead.
+`resets_at` in the future, or when a refused turn of the app's account counts under "A refusal counts only with evidence that it still holds".
 
 #### Scenario: Five-hour window crosses the threshold
 
@@ -26,9 +26,10 @@ named in config `windows` (default `five_hour`, `seven_day`) with `utilization >
 
 ### Requirement: Readings come from the shared cache and are trusted only for the app's account
 
-Usage SHALL be read only through `account-switch`'s `usage()` and its shared cache, loaded as a module from a path that
-`FALLBACK_MODE_ACCOUNT_SWITCH` can override. A reading SHALL be trusted only when the app's organisation recorded by
-`account-switch` equals the CLI's organisation. Without `account-switch` the mode SHALL stay `anthropic`.
+Usage SHALL be read through `account-switch`'s `usage()` and its shared cache, loaded as a module from a path that
+`FALLBACK_MODE_ACCOUNT_SWITCH` can override. That answer SHALL be trusted only when the app's organisation recorded by
+`account-switch` equals the CLI's organisation; otherwise only the app's usage history can give a trusted reading. Without
+`account-switch` the mode SHALL stay `anthropic`.
 
 #### Scenario: Accounts module missing
 
@@ -38,7 +39,8 @@ Usage SHALL be read only through `account-switch`'s `usage()` and its shared cac
 
 #### Scenario: Organisations differ
 
-- **GIVEN** the app's organisation differs from the CLI's and the reading shows `five_hour` 99
+- **GIVEN** the app's organisation differs from the CLI's, the CLI's reading shows `five_hour` 99 and the app's usage
+  history has no fresh sample
 - **WHEN** tick runs
 - **THEN** the mode stays `anthropic` and `status` says usage is not measurable below 100 %
 
@@ -47,6 +49,86 @@ Usage SHALL be read only through `account-switch`'s `usage()` and its shared cac
 - **GIVEN** organisations differ and a desktop transcript has a `usage_limit_reached` refusal whose reset is ahead
 - **WHEN** tick runs
 - **THEN** the mode is `fallback` with reason `refusal`
+
+### Requirement: The app's own usage history is a reading source when the CLI is in another organisation
+
+The reader SHALL keep the CLI's usage answer when the CLI's organisation equals the app's. Otherwise it SHALL read
+`app_usage_history_path` (default the desktop app's `plan-usage-history.json`; empty disables it) and take the newest
+sample whose `org` equals the app's organisation in account-switch's state. The sample counts only if its age (`t` is
+epoch milliseconds) is at most `app_usage_max_age_s` (default 1200). A missing, corrupt or odd file SHALL be ignored.
+
+#### Scenario: Entry at the threshold from the history
+
+- **GIVEN** the CLI in another organisation and a fresh sample of the app's organisation with `sd` 85
+- **WHEN** tick runs
+- **THEN** the mode is `fallback`, reason `seven_day` 85, the reading is trusted and its source is `app-history`
+
+#### Scenario: The CLI wins when the organisations match
+
+- **GIVEN** the CLI in the app's organisation, a usage answer with `five_hour` 40 and a history sample at 99
+- **WHEN** the reader runs
+- **THEN** the reading is the CLI's answer and its source is `cli`
+
+#### Scenario: Other organisations are ignored
+
+- **GIVEN** samples of two organisations, the newer one of another organisation at 99
+- **WHEN** the reader runs
+- **THEN** the newest sample of the app's organisation is used
+
+#### Scenario: A stale sample
+
+- **GIVEN** a sample of the app's organisation 1201 seconds old
+- **WHEN** the reader runs
+- **THEN** there is no trusted reading and the problem is `org-mismatch`
+
+#### Scenario: Missing or corrupt file
+
+- **GIVEN** no history file, or one that is not valid JSON
+- **WHEN** the reader runs
+- **THEN** there is no trusted reading and nothing is raised
+
+#### Scenario: Exit after the dwell
+
+- **GIVEN** mode `fallback` entered from the history, and fresh samples with `sd` 70
+- **WHEN** tick runs before `min_dwell_s` and again after it
+- **THEN** the mode stays `fallback` and then returns to `anthropic`
+
+### Requirement: A history sample becomes a reading without reset times
+
+The reader SHALL map `fh` to `five_hour.utilization` and `sd` to `seven_day.utilization`, SHALL ignore `xu`, and SHALL
+mark the reading trusted with source `app-history`, `at` the sample time, a key that is a short hash of the
+organisation (never the id) and its own `max_age_s`, which the decision SHALL use for freshness instead of 600 seconds.
+A counted window without a reset time SHALL count as live, for entering and for leaving.
+
+#### Scenario: Window without a reset
+
+- **GIVEN** a reading with `seven_day` 85 and no reset time
+- **WHEN** the decision runs
+- **THEN** the mode enters `fallback` with reason `seven_day`, and a window the answer lacks counts as 0
+
+#### Scenario: A reading's own maximum age
+
+- **GIVEN** a trusted reading 900 seconds old that carries `max_age_s` 1200
+- **WHEN** the decision runs
+- **THEN** it is fresh, and the same reading without `max_age_s` is not
+
+### Requirement: Status and doctor name the source
+
+`status` SHALL say which source the reading came from, its highest counted window and its age (for example "reading 75
+% seven_day from app-history, 3 min old"). `doctor` SHALL report whether the history source is readable and fresh, as a
+warning and never a failure when the file is absent.
+
+#### Scenario: Status after an app-history reading
+
+- **GIVEN** a tick that read a 3-minute-old sample with `sd` 75
+- **WHEN** `status` runs
+- **THEN** the line contains "from app-history, 3 min old"
+
+#### Scenario: Doctor on a machine without the file
+
+- **GIVEN** no history file
+- **WHEN** `doctor` runs
+- **THEN** it prints a warning for the source and exits as it would without it
 
 ### Requirement: Extra usage counts only when enabled and capped
 
@@ -108,6 +190,72 @@ window below `threshold_pct - exit_margin_pct` (default margin 10), no refusal i
   more than `min_dwell_s` after entering
 - **WHEN** `fallback-mode tick --fresh` runs
 - **THEN** the mode is `anthropic`
+
+### Requirement: A refusal counts only with evidence that it still holds
+
+The reader SHALL pass the newest refused desktop-app turn of the lookback window to the decision only while its reset
+is ahead, no later desktop-app turn answered (a real model, no `apiError`), it postdates the last account switch
+account-switch recorded, and it has stayed unanswered for `refusal_grace_s` (default 300). It SHALL read only
+transcripts modified since the refusal, and their last 256 KB.
+
+#### Scenario: A refusal followed by an answered turn
+
+- **GIVEN** a desktop-app turn refused with its reset ahead, and a later desktop-app turn with a real model and no error
+- **WHEN** tick runs in mode `anthropic`
+- **THEN** the mode stays `anthropic` and the reading says the refusal was answered
+
+#### Scenario: A refusal inside the grace
+
+- **GIVEN** a refused turn 100 seconds old, its reset ahead, nothing after it, and `refusal_grace_s` 300
+- **WHEN** tick runs
+- **THEN** the mode stays `anthropic`
+- **AND** a tick 200 seconds later enters `fallback` with reason `refusal`
+
+#### Scenario: A refusal older than the last account switch
+
+- **GIVEN** a refused turn with its reset ahead and an account-switch state whose `since` is later than the turn
+- **WHEN** tick runs
+- **THEN** the mode stays `anthropic`
+
+#### Scenario: Turns that are not answers
+
+- **GIVEN** a refused turn and, after it, only turns that are synthetic, carry an `apiError` or come from another
+  entrypoint
+- **WHEN** tick runs after the grace
+- **THEN** the refusal counts
+
+### Requirement: An episode a refusal started can end without a trusted reading
+
+In `fallback` with reason `refusal`, tick SHALL return to `anthropic` with reason `refusal_cleared` when no refusal
+counts any more and no trusted reading puts a counted window at or over `threshold_pct`, once `min_dwell_s` have passed
+since entering. When an answered desktop turn followed the refusal, it SHALL leave at once, as a new account does. A
+trusted reading under the ordinary exit rule still ends the episode as before, and episodes started by a window keep
+the ordinary rule only.
+
+#### Scenario: An answered turn after the refusal
+
+- **GIVEN** mode `fallback` entered 30 seconds ago with reason `refusal`, an untrusted reading, and an answered turn after the refusal
+- **WHEN** tick runs
+- **THEN** the mode is `anthropic` with reason `refusal_cleared`
+
+#### Scenario: The reset passes with no answer
+
+- **GIVEN** mode `fallback` with reason `refusal`, an untrusted reading and a refusal whose reset has passed
+- **WHEN** tick runs before `min_dwell_s` have passed
+- **THEN** the mode stays `fallback`
+- **AND** the first tick after `min_dwell_s` leaves with reason `refusal_cleared`
+
+#### Scenario: A trusted reading over the threshold
+
+- **GIVEN** mode `fallback` with reason `refusal`, the refusal cleared, and a trusted reading with `five_hour` at 90
+- **WHEN** tick runs
+- **THEN** the mode stays `fallback`
+
+#### Scenario: A window episode is unchanged
+
+- **GIVEN** mode `fallback` with reason `five_hour` and an untrusted reading
+- **WHEN** tick runs
+- **THEN** the mode stays `fallback`
 
 ### Requirement: A new account skips the dwell
 

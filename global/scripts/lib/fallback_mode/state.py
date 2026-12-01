@@ -12,7 +12,8 @@ from contextlib import contextmanager
 
 from . import paths
 
-STATE_FIELDS = ('mode', 'episode', 'since', 'reason', 'entered_key', 'reading_at', 'trusted', 'problem',
+STATE_FIELDS = ('mode', 'episode', 'since', 'reason', 'entered_key', 'reading_at', 'reading_source', 'reading_summary',
+                'trusted', 'problem',
                 'provider_ok', 'provider_notified_episode', 'provider_credit_refused', 'forced', 'written_at')
 
 

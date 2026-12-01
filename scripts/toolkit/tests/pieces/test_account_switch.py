@@ -110,6 +110,7 @@ class AccountSwitchTest(unittest.TestCase):
                    SUPERVISOR_LOCK_HOME=self.locks_home,
                    HOME=self.home, ASK_QUEUE_DIR=self.queue, ASK_QUEUE_BIN=self.queue_bin,
                    ACCOUNT_SWITCH_TASK_FILE=os.path.join(self.tasks, 'resume.md'),
+                   ACCOUNT_SWITCH_FALLBACK_SCRIPT=os.path.join(self.tasks, 'no-fallback-mode'),   # module not installed
                    ACCOUNT_SWITCH_REVIVE_TASK_FILE=os.path.join(self.tasks, 'revive.md'))
         env.update(extra)
         return env
@@ -1221,6 +1222,7 @@ class ModuleTest(unittest.TestCase):
         self.credentials = os.path.join(self.tmp, 'credentials.json')
         env = dict(ACCOUNT_SWITCH_STATE=self.state, ACCOUNT_SWITCH_PROJECTS=self.projects,
                    ACCOUNT_SWITCH_APP_SESSIONS=self.app, ACCOUNT_SWITCH_CLI_CREDENTIALS=self.credentials,
+                   ACCOUNT_SWITCH_FALLBACK_SCRIPT=os.path.join(self.tmp, 'no-fallback-mode'),   # module not installed
                    SUPERVISOR_LOCK_HOME=self.mkdir('locks-home'))
         with mock.patch.dict(os.environ, env):
             loader = importlib.machinery.SourceFileLoader('account_switch_under_test', SCRIPT)
