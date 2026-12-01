@@ -81,6 +81,13 @@ def cmd_tick(args, cfg, now):
         N.announce('provider-down', now, decision['episode'])
     elif change == 'up':
         S.log_flip(now, 'provider-up', decision['episode'], 'the provider answers again')
+    if C.active(cfg) and decision['mode'] == 'anthropic' and not S.forced_in_force(decision, now):
+        try:
+            for run_id in runs.cancel_ordinary_pending(now):
+                S.log_flip(now, 'run-cancelled', decision['episode'], f'{run_id}: mode_not_fallback')
+        except (OSError, runs.RunError) as exc:
+            print(f'fallback-mode: cannot cancel pending runs: {exc}', file=sys.stderr)
+            return FAILED
     if C.active(cfg):
         try:
             runs.dispatch(cfg, now, args.script)
@@ -102,9 +109,22 @@ def status_data(cfg: dict, now: float) -> dict:
         'active': active, 'episode': st.get('episode', 0), 'since': st.get('since'), 'reason': st.get('reason'),
         'unusable': st.get('unusable'), 'state_age_s': st.get('age'), 'stored_mode': st.get('stored_mode'),
         'reading_trusted': st.get('trusted'), 'reading_at': reading_at, 'problem': st.get('problem'),
+        'reading_source': st.get('reading_source'), 'reading_summary': st.get('reading_summary'),
+        'reading_age_s': now - reading_at if isinstance(reading_at, (int, float)) else None,
         'provider_ok': st.get('provider_ok'), 'forced': st.get('forced') if S.forced_in_force(st, now) else None,
         'in_fallback': S.in_fallback(st, now), 'launcher_error': B.error(),
     }
+
+
+def reading_text(s: dict) -> str:
+    """'reading 75 % seven_day from app-history, 3 min old' (the source and the highest counted window)."""
+    text = f'reading trusted at {stamp(s["reading_at"])}'
+    top = s.get('reading_summary')
+    if s.get('reading_source') and isinstance(top, dict):
+        age = s.get('reading_age_s')
+        old = f', {max(0, int(age // 60))} min old' if isinstance(age, (int, float)) else ''
+        text = f'reading {top.get("utilization")} % {top.get("window")} from {s["reading_source"]}{old}'
+    return text
 
 
 def status_line(s: dict) -> str:
@@ -127,7 +147,7 @@ def status_line(s: dict) -> str:
     else:
         parts.append('anthropic' + (f' (episode {s["episode"]} ended)' if s['episode'] else ''))
     if s['reading_trusted']:
-        parts.append(f'reading trusted at {stamp(s["reading_at"])}')
+        parts.append(reading_text(s))
     else:
         why = s['problem'] and reader.PROBLEMS.get(s['problem'], s['problem'])
         parts.append(f'reading unknown since {stamp(s["reading_at"]) if s["reading_at"] else "ever"}'
@@ -170,6 +190,16 @@ def cmd_doctor(args, cfg, now):
             problems.append(text)
 
     report(os.path.isfile(reader.account_switch_path()), 'accounts module (account-switch script) present')
+    history = reader.app_history_status(cfg, now)
+    if history['status'] != 'disabled':
+        age = history['age_s']
+        how = {'fresh': f'readable and fresh ({int(age // 60)} min old)' if age is not None else 'readable and fresh',
+               'stale': f'readable but stale ({int(age // 60)} min old)' if age is not None else 'readable but stale',
+               'absent': 'file not found (this machine has no app usage history)',
+               'unreadable': 'file not readable as a usage history',
+               'no-sample': 'no sample for the app\'s organisation',
+               'no-org': 'the app\'s organisation is unknown'}[history['status']]
+        report(history['status'] == 'fresh', 'app usage history source: ' + how, fails=False)
     st = S.read(now, cfg['state_max_age_s'])
     if st['unusable'] is None:
         report(True, f'state fresh (written {int(st["age"])} s ago)')

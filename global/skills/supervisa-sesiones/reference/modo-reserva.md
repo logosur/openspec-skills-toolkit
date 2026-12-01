@@ -42,6 +42,9 @@
 3. **Despierta a las sesiones que la guardia de prompts retuvo durante el episodio:** las lista `held` en la señal.
 4. **Anota en el historial cuánto duró el episodio.**
 
+Al terminar el modo, el siguiente tick cancela las ejecuciones pendientes (`mode_not_fallback`): su trabajo vuelve a
+las sesiones del plan y se reencola solo si hay otro episodio.
+
 ## Procedimiento manual (sin `provider-fallback`)
 
 ## Mientras dura
