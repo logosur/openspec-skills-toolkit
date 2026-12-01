@@ -13,7 +13,8 @@ def is_mailbox_row(row, owner):
     if box and box in (row['id'], row.get('cli')):  # no mailbox and no CLI id must not match: None in (id, None)
         return True
     title = util.fold_text(row.get('title') or '')
-    return any(util.fold_text(m) in title for m in session_roles.ASK_GATE_MAILBOX_TITLES)
+    return (any(util.fold_text(m) in title for m in session_roles.ASK_GATE_MAILBOX_TITLES)
+            and session_roles.title_in_lock_scope(row.get('title') or '', owner or {}))
 
 
 # ---------------------------------------------------------------- the closing session
@@ -33,7 +34,8 @@ def is_closer_row(row, owner):
     if box and box in (row['id'], row.get('cli')):
         return True
     title = util.fold_text(row.get('title') or '')
-    return any(m in title for m in CLOSER_TITLES)
+    return (any(m in title for m in CLOSER_TITLES)
+            and session_roles.title_in_lock_scope(row.get('title') or '', owner or {}))
 
 
 def is_helper_row(row, owner):

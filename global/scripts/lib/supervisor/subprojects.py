@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import time
 
 from . import settings, util
 
@@ -110,6 +111,56 @@ def declarations(project):
         return {}
 
 
+def queue_scope(project):
+    """The `ask-queue --subproject` value of a scoped view: `main` or the id; None for an unscoped project, whose
+    queue is read whole, exactly as before."""
+    if 'subproject' not in project:
+        return None
+    return project['subproject'] or 'main'
+
+
+def scope_label(project):
+    """What a scoped view's titles call its subproject: the declared label (the id when none), None for main."""
+    subproject = project.get('subproject')
+    if not subproject:
+        return None
+    return declarations(project).get(subproject, {}).get('label') or subproject
+
+
+_LABELS = {}          # (checkout, declarations) -> ({id: label}, stamp): titles ask once per lock per pass
+LABEL_TTL_S = 30
+
+
+def lock_labels(owner):
+    """{id: label} of the subprojects declared for the repository of a lock record; empty when none are declared (or
+    the checkout can no longer be resolved). Cached for LABEL_TTL_S: a census asks once per row."""
+    checkout = owner.get('checkout') if isinstance(owner, dict) else None
+    if not isinstance(checkout, str) or not checkout or not settings.CONFIG.get('subprojects'):
+        return {}
+    from . import projects  # local: projects resolves scopes through this module
+
+    key = (checkout, json.dumps(settings.CONFIG.get('subprojects'), sort_keys=True, default=str))
+    cached = _LABELS.get(key)
+    now = time.monotonic()
+    if cached is not None and now - cached[1] < LABEL_TTL_S:
+        return cached[0]
+    try:
+        labels = {sid: spec['label'] for sid, spec in declarations(projects.resolve(checkout)).items()}
+    except (SystemExit, OSError, TypeError):
+        labels = {}
+    _LABELS[key] = (labels, now)
+    return labels
+
+
+def lock_label(owner):
+    """The title label of a lock record: its subproject's declared label, the id when it is no longer declared, None
+    for main and for any record with no scope field."""
+    subproject = owner.get('subproject') if isinstance(owner, dict) else None
+    if not subproject:
+        return None
+    return lock_labels(owner).get(subproject) or subproject
+
+
 def assignments_path(project):
     """Assignments are shared by all scopes of one repository, never by its scoped lock key."""
     return os.path.join(util.home(), 'assignments', (project.get('base_key') or project['key']) + '.json')
@@ -119,11 +170,16 @@ def read_assignment(project, session):
     """The deliberate assignment (`main` or an id) for this session in this repository, else None."""
     if not session:
         return None
+    from . import census  # local: census imports this module
+
     data = util.read_json(assignments_path(project), {})
     if not isinstance(data, dict):
         return None
-    value = data.get(session)
-    return value if value == 'main' or isinstance(value, str) else None
+    for alias in census.session_aliases(session):
+        value = data.get(alias)
+        if value == 'main' or isinstance(value, str):
+            return value
+    return None
 
 
 def resolve_membership(declaration, relative_directory, branch, explicit_assignment):
