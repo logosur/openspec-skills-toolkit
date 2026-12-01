@@ -256,6 +256,28 @@ Why: the evidence is what the transcripts already say, so no new source is neede
 the app works, which a missing reading cannot be. Cancelling pending runs when the mode ends keeps stale briefs out of
 the next episode; their work goes back to the plan's sessions.
 
+## D36. The app's usage history is a reading source when the CLI is in another organisation
+
+Context: on a machine whose CLI is logged into another organisation than the app, `usage()` answers for the wrong
+account, so no reading was ever trusted and the 85 % threshold could not fire (D35 only fixed the refusal path). The
+desktop app keeps `plan-usage-history.json`: samples about every 15 minutes, each `{t: epoch ms, org, u: {fh, sd, xu}}`
+with `fh` the five-hour percent, `sd` the seven-day percent and `xu` the extra-usage percent. The newest sample of the
+app's organisation matched the app's real usage when checked.
+
+The rule: when the CLI's organisation equals the app's, the CLI answer stays (today's trusted path). Otherwise the
+reader takes the newest sample whose `org` equals the app's organisation in account-switch's state, if it is at most
+`app_usage_max_age_s` (1200 s, samples arrive about every 900 s) old. `fh` becomes `five_hour.utilization` and `sd`
+`seven_day.utilization`, with no reset time. The reading is trusted, `source` is `app-history`, `at` is the sample time,
+`key` is a short sha256 prefix of the organisation (never the id) and `max_age_s` replaces the 600 s freshness limit in
+`decide()`. A counted window without a reset time counts as live (a window the answer lacks still counts as 0). `xu` is
+ignored: the history gives no budget cap, so an account with room in a capped extra budget can enter fallback at 85 %
+where the CLI path would not; that errs towards moving work off the plan. The source is read-only, never raises and
+never logs an organisation id; an empty `app_usage_history_path` turns it off, and a missing file on another machine is
+ignored. `status` names the source and `doctor` reports it as a warning at most.
+
+Why: it is the only trusted usage on this machine, it is written by the app itself for its own account, and it needs
+no token or network call.
+
 ## Alternatives rejected
 
 - **Arm the app switch for the next quit / switch while no turn runs:** D6.

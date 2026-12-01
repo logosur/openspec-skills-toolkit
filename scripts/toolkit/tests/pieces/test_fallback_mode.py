@@ -313,6 +313,39 @@ class DecideTests(unittest.TestCase):
         out = self.decide(self.untrusted(answered=True), fallback_state())   # entered by a window reading
         self.assertEqual((out['mode'], out['event']), ('fallback', None))
 
+    def test_decide_a_window_without_a_reset_time_counts_as_live(self):
+        usage = {'five_hour': {'utilization': 40}, 'seven_day': {'utilization': 85}}
+        out = self.decide(reading_of(usage))
+        self.assertEqual((out['mode'], out['reason']['window'], out['reason']['utilization']),
+                         ('fallback', 'seven_day', 85))
+        self.assertIsNone(out['reason']['resets_at'])
+        below = {'five_hour': {'utilization': 40}, 'seven_day': {'utilization': 84}}
+        self.assertEqual(self.decide(reading_of(below))['mode'], 'anthropic')
+        # leaving: counts as it is, so a window still in the hysteresis band keeps the episode
+        self.assertEqual(self.decide(reading_of({'seven_day': {'utilization': 80}}), fallback_state())['mode'],
+                         'fallback')
+        self.assertEqual(self.decide(reading_of({'seven_day': {'utilization': 70}}), fallback_state())['mode'],
+                         'anthropic')
+
+    def test_decide_a_window_the_answer_lacks_counts_as_zero(self):
+        out = self.decide(reading_of({'five_hour': {'utilization': 70}}), fallback_state())
+        self.assertEqual(out['mode'], 'anthropic')
+        self.assertEqual(self.decide(reading_of({}), fallback_state())['mode'], 'anthropic')
+
+    def test_decide_a_reading_may_carry_its_own_maximum_age(self):
+        usage = usage_answer(five=90)
+        slow = dict(reading_of(usage, at=NOW - 900), max_age_s=1200.0)
+        self.assertEqual(self.decide(slow)['mode'], 'fallback')
+        self.assertEqual(self.decide(reading_of(usage, at=NOW - 900))['mode'], 'anthropic')   # the default is 600
+        self.assertEqual(self.decide(dict(slow, at=NOW - 1201))['mode'], 'anthropic')
+
+    def test_decide_names_the_source_and_the_top_window_of_a_trusted_reading(self):
+        out = self.decide(dict(reading_of({'five_hour': {'utilization': 55}, 'seven_day': {'utilization': 75}}),
+                               source='app-history'))
+        self.assertEqual((out['reading_source'], out['reading_summary']),
+                         ('app-history', {'window': 'seven_day', 'utilization': 75}))
+        self.assertEqual(self.decide(reading_of(usage_answer(five=10, seven=20)))['reading_source'], 'cli')
+
     def test_decide_is_pure(self):
         state = fallback_state()
         before = json.dumps(state, sort_keys=True)
@@ -2954,6 +2987,187 @@ class RefusalEvidenceTickTests(EvidenceBase):
         self.account(app_org='org-a', cli_org='org-a', usage=usage_answer(five=90, now=NOW + 20), token='synthetic-token-2')
         state = self.tick(NOW + 20)
         self.assertEqual((state['mode'], state['trusted']), ('fallback', True))
+
+
+# ---------------------------------------------------------------- app-history source (design D36)
+
+H_ORG = 'org-synthetic-app'       # the app's organisation (account-switch's state)
+H_OTHER = 'org-synthetic-other'   # another organisation that also appears in the history file
+
+
+class AppHistoryBase(CliBase):
+    """The CLI is logged into another organisation than the app: no CLI usage answer is trusted. The app's history
+    file lives at its default place under the temporary HOME."""
+
+    def setUp(self):
+        super().setUp()
+        self.history = os.path.join(self.home, '.config', 'Claude', 'plan-usage-history.json')
+        self.account(app_org=H_ORG, cli_org='org-synthetic-cli', usage=usage_answer(five=1, seven=1))
+
+    def sample(self, at, fh=None, sd=None, xu=None, org=H_ORG, ms=True):
+        u = {k: v for k, v in (('fh', fh), ('sd', sd), ('xu', xu)) if v is not None}
+        return {'t': int(at * 1000) if ms else at, 'org': org, 'u': u}
+
+    def write_history(self, *samples, raw=None):
+        os.makedirs(os.path.dirname(self.history), exist_ok=True)
+        with open(self.history, 'w') as fh:
+            fh.write(raw if raw is not None else json.dumps({'version': 2, 'samples': list(samples)}))
+
+    def tick(self, now):
+        out = self.run_cli('tick', now=now)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        return self.state()
+
+
+class AppHistoryReaderTests(AppHistoryBase):
+    def test_app_history_gives_a_trusted_reading_when_the_organisations_differ(self):
+        self.write_history(self.sample(NOW - 180, fh=55, sd=75, xu=12))
+        got = R.read(cfg_of(), NOW)
+        self.assertTrue(got['trusted'])
+        self.assertEqual((got['source'], got['problem'], got['at'], got['max_age_s']),
+                         ('app-history', None, NOW - 180, 1200.0))
+        self.assertEqual(got['usage'], {'five_hour': {'utilization': 55.0}, 'seven_day': {'utilization': 75.0}})
+        self.assertRegex(got['key'], r'^org-[0-9a-f]{12}$')
+        self.assertNotIn(H_ORG, json.dumps(got))   # a hash of the organisation, never its id
+        self.assertEqual(self.calls().count('usage'), 0)   # the CLI's endpoint was not asked
+
+    def test_app_history_only_the_matching_organisation_counts_and_the_newest_sample_wins(self):
+        self.write_history(self.sample(NOW - 100, fh=99, sd=99, org=H_OTHER), self.sample(NOW - 400, fh=10, sd=20),
+                           self.sample(NOW - 200, fh=30, sd=40), self.sample(NOW - 900, fh=70, sd=80))
+        got = R.read(cfg_of(), NOW)
+        self.assertEqual((got['usage']['five_hour']['utilization'], got['at']), (30.0, NOW - 200))
+
+    def test_app_history_a_sample_with_one_window_gives_only_that_window(self):
+        self.write_history(self.sample(NOW - 100, sd=88))
+        self.assertEqual(R.read(cfg_of(), NOW)['usage'], {'seven_day': {'utilization': 88.0}})
+
+    def test_app_history_the_cli_answer_wins_when_the_organisations_match(self):
+        self.account(app_org=H_ORG, cli_org=H_ORG, usage=usage_answer(five=40))
+        self.write_history(self.sample(NOW - 60, fh=99, sd=99))
+        got = R.read(cfg_of(), NOW)
+        self.assertEqual((got['source'], got['usage']['five_hour']['utilization']), ('cli', 40))
+        self.assertNotIn('max_age_s', {k for k, v in got.items() if v is not None})
+
+    def test_app_history_a_stale_sample_is_ignored(self):
+        self.write_history(self.sample(NOW - 1201, fh=95, sd=95))
+        got = R.read(cfg_of(), NOW)
+        self.assertEqual((got['trusted'], got['problem']), (False, 'org-mismatch'))
+        self.write_history(self.sample(NOW - 1200, fh=95, sd=95))
+        self.assertTrue(R.read(cfg_of(), NOW)['trusted'])
+        self.assertFalse(R.read(cfg_of(app_usage_max_age_s=600), NOW)['trusted'])   # the key is the limit
+
+    def test_app_history_a_sample_from_the_future_is_distrusted(self):
+        self.write_history(self.sample(NOW + 3600, fh=95, sd=95))
+        self.assertFalse(R.read(cfg_of(), NOW)['trusted'])
+
+    def test_app_history_missing_corrupt_or_odd_files_are_ignored(self):
+        for raw in (None, '{broken', '[]', '{"samples": 3}', '{"samples": [1, null, {"org": 5}]}',
+                    json.dumps({'samples': [{'t': True, 'org': H_ORG, 'u': {'fh': 90}},
+                                            {'t': 'x', 'org': H_ORG, 'u': {'fh': 90}},
+                                            {'t': NOW * 1000, 'org': H_ORG, 'u': {'fh': 'high', 'sd': None}},
+                                            {'t': NOW * 1000, 'org': H_ORG, 'u': 'x'}]})):
+            if raw is not None:
+                self.write_history(raw=raw)
+            got = R.read(cfg_of(), NOW)
+            self.assertEqual((got['trusted'], got['problem']), (False, 'org-mismatch'), raw)
+
+    def test_app_history_an_empty_path_disables_the_source(self):
+        self.write_history(self.sample(NOW - 60, fh=99, sd=99))
+        self.assertEqual(R.read(cfg_of(app_usage_history_path=''), NOW)['problem'], 'org-mismatch')
+        other = os.path.join(self.tmp, 'elsewhere.json')
+        shutil.copy(self.history, other)
+        os.unlink(self.history)
+        self.assertTrue(R.read(cfg_of(app_usage_history_path=other), NOW)['trusted'])
+
+    def test_app_history_an_unknown_app_organisation_is_not_matched(self):
+        self.account(app_org=None, cli_org='org-synthetic-cli')
+        self.write_history(self.sample(NOW - 60, fh=99, sd=99))
+        self.assertEqual(R.read(cfg_of(), NOW)['problem'], 'org-mismatch')
+
+    def test_app_history_config_keys_are_checked_and_shipped(self):
+        shipped = json.loads(CONFIG_FILE.read_text())
+        for key in ('app_usage_history_path', 'app_usage_max_age_s'):
+            self.assertEqual(shipped[key], C.DEFAULTS[key])
+        self.assertEqual((C.DEFAULTS['app_usage_max_age_s'], '~' in C.DEFAULTS['app_usage_history_path']), (1200, True))
+        for bad in (0, -1, 'x', True):
+            self.set_config({'app_usage_max_age_s': bad})
+            self.assertEqual(C.load()['app_usage_max_age_s'], 1200, bad)
+        self.set_config({'app_usage_history_path': ''})
+        self.assertEqual(C.load()['app_usage_history_path'], '')
+
+
+class AppHistoryTickTests(AppHistoryBase):
+    def setUp(self):
+        super().setUp()
+        self.enable()
+
+    def test_tick_enters_at_the_threshold_from_the_app_history(self):
+        self.write_history(self.sample(NOW - 120, fh=20, sd=85))
+        state = self.tick(NOW)
+        self.assertEqual((state['mode'], state['trusted'], state['reading_source']), ('fallback', True, 'app-history'))
+        self.assertEqual((state['reason']['kind'], state['reason']['window'], state['reason']['utilization']),
+                         ('window', 'seven_day', 85.0))
+        self.assertNotIn(H_ORG, json.dumps(state))
+        self.assertNotIn(H_ORG, slurp(S.flips_log()))
+
+    def test_tick_stays_in_anthropic_just_below_the_threshold(self):
+        self.write_history(self.sample(NOW - 120, fh=84, sd=84))
+        self.assertEqual(self.tick(NOW)['mode'], 'anthropic')
+        self.assertEqual(self.notices(), [])
+
+    def test_tick_leaves_below_the_exit_threshold_only_after_the_dwell(self):
+        self.write_history(self.sample(NOW - 60, fh=10, sd=90))
+        self.assertEqual(self.tick(NOW)['mode'], 'fallback')
+        self.write_history(self.sample(NOW + 300, fh=10, sd=70))
+        self.assertEqual(self.tick(NOW + 400)['mode'], 'fallback')   # recovered, but only 400 s in
+        self.write_history(self.sample(NOW + 600, fh=10, sd=70))
+        state = self.tick(NOW + 700)
+        self.assertEqual((state['mode'], state['reason']), ('anthropic', {'kind': 'recovered'}))
+
+    def test_tick_a_sample_in_the_hysteresis_band_keeps_the_episode(self):
+        self.write_history(self.sample(NOW - 60, fh=10, sd=90))
+        self.tick(NOW)
+        self.write_history(self.sample(NOW + 700, fh=10, sd=78))
+        self.assertEqual(self.tick(NOW + 800)['mode'], 'fallback')
+
+    def test_tick_a_stale_sample_changes_nothing(self):
+        self.write_history(self.sample(NOW - 60, fh=10, sd=90))
+        self.tick(NOW)
+        state = self.tick(NOW + 500)   # the same sample is now 560 s old: still fresh for app-history
+        self.assertEqual((state['mode'], state['trusted']), ('fallback', True))
+        state = self.tick(NOW + 1100)   # 1160 s old
+        self.assertEqual((state['mode'], state['trusted']), ('fallback', True))
+        state = self.tick(NOW + 1300)   # 1360 s old: ignored, an untrusted reading never leaves
+        self.assertEqual((state['mode'], state['trusted'], state['problem']), ('fallback', False, 'org-mismatch'))
+
+    def test_status_names_the_source_of_the_reading(self):
+        self.write_history(self.sample(NOW - 180, fh=55, sd=75))
+        self.tick(NOW)
+        out = self.run_cli('status', now=NOW)
+        self.assertIn('reading 75.0 % seven_day from app-history, 3 min old', out.stdout)
+        data = json.loads(self.run_cli('status', '--json', now=NOW).stdout)
+        self.assertEqual((data['reading_source'], data['reading_summary']),
+                         ('app-history', {'window': 'seven_day', 'utilization': 75.0}))
+
+    def test_doctor_reports_the_source_and_never_fails_on_its_absence(self):
+        launcher = os.path.join(self.home, '.claude', 'scripts', 'claude-fallback')
+        os.makedirs(os.path.dirname(launcher))
+        open(launcher, 'w').close()
+        self.write_history(self.sample(NOW - 120, fh=10, sd=20))
+        self.tick(NOW)
+        out = self.run_cli('doctor', now=NOW)
+        self.assertEqual((out.returncode, out.stdout.count('FAIL')), (0, 0), out.stdout)
+        self.assertIn('ok    app usage history source: readable and fresh (2 min old)', out.stdout)
+        os.unlink(self.history)
+        out = self.run_cli('doctor', now=NOW)
+        self.assertEqual((out.returncode, out.stdout.count('FAIL')), (0, 0), out.stdout)
+        self.assertIn('warn  app usage history source: file not found', out.stdout)
+        self.write_history(self.sample(NOW - 5000, fh=10, sd=20))
+        self.assertIn('readable but stale (83 min old)', self.run_cli('doctor', now=NOW).stdout)
+        self.set_config({'enabled': True, 'app_usage_history_path': '',
+                         'provider': dict(C.load()['provider'], model='m:cloud', health_url=self.server.url,
+                                          service='stub.service', start_wait_s=1)})
+        self.assertNotIn('app usage history', self.run_cli('doctor', now=NOW).stdout)
 
 
 if __name__ == '__main__':
