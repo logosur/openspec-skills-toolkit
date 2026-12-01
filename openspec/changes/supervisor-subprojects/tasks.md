@@ -107,25 +107,25 @@ integrate or fallback hand-off outside the isolated tests until section 8.
 
 ## 5. Backlog and the integration lock
 
-- [ ] 5.1 Implement pure `change_owner` with containing-path priority, then first matching slug glob, then main. Preserve
+- [x] 5.1 Implement pure `change_owner` with containing-path priority, then first matching slug glob, then main. Preserve
       source directories in backlog items and discover declared nested OpenSpec trees.
-      Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectBacklogTest` covers
+      Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_subprojects_s5.SubprojectBacklogTest` covers
       path-over-glob, central globs, main fallback and nested change discovery.
-- [ ] 5.2 Filter `backlog_state`, `cmd_backlog`, parks, guard refusals and idle blocks by scoped key; reject park/unpark
+- [x] 5.2 Filter `backlog_state`, `cmd_backlog`, parks, guard refusals and idle blocks by scoped key; reject park/unpark
       targets outside the caller's partition without writing sibling state.
-      Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectBacklogCliTest` proves two
+      Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_subprojects_s5.SubprojectBacklogCliTest` proves two
       disjoint backlogs, independent parks, guard behavior and cross-scope park refusal.
-- [ ] 5.3 Add `integration.py`, repository `base_key` mutex paths and `integrate --session ... -- <command>` with owner
+- [x] 5.3 Add `integration.py`, repository `base_key` mutex paths and `integrate --session ... -- <command>` with owner
       verification, waiting, subprocess exit propagation and finally-release. Register help and contracts.
-      Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectIntegrationTest` runs two
+      Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_subprojects_s5.SubprojectIntegrationTest` runs two
       timed synthetic commands without overlap, keeps unrelated repositories independent and propagates exit 23 before a
       successful sibling run.
-- [ ] 5.4 Verify invoking-worktree membership and preserve all existing command authorization. Do not claim semantic
+- [x] 5.4 Verify invoking-worktree membership and preserve all existing command authorization. Do not claim semantic
       parsing of arbitrary shell targets; if stronger branch-target enforcement is requested, resolve design open
       question 2 before adding an interface.
-      Check: `SubprojectIntegrationTest.test_cross_scope_worktree_is_refused_before_exec` and
-      `SubprojectIntegrationTest.test_mutex_does_not_grant_authorization` pass via the same focused unittest selection.
-- [ ] 5.5 Keep `cross-project-message-gate` rooted at the git repository, not scoped lock key or label; add explicit tests
+      Check: `test_supervisor_subprojects_s5.SubprojectIntegrationTest.test_cross_scope_worktree_is_refused_before_exec` and
+      `test_supervisor_subprojects_s5.SubprojectIntegrationTest.test_mutex_does_not_grant_authorization` pass via the same focused unittest selection.
+- [x] 5.5 Keep `cross-project-message-gate` rooted at the git repository, not scoped lock key or label; add explicit tests
       for sibling-supervisor messages and an unrelated repository.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_cross_project_message_gate.SubprojectMessageGateTest`
       proves same-repository allow and existing cross-repository denial/dialog behavior.

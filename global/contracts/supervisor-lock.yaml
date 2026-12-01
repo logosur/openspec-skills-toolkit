@@ -49,3 +49,11 @@ probes:
     corrupt_config: true
     exit: [0]
     stdout: json
+  - name: integrate documents the repository lock
+    args: [integrate, --help]
+    exit: [0]
+    contains: integration lock
+  - name: integrate refuses to start without a command
+    args: [integrate, --session, probe]
+    exit: [2]
+    stdout: empty
