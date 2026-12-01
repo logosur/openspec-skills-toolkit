@@ -22,6 +22,7 @@ DEFAULTS = {
     'tick_interval_s': 120,
     'state_max_age_s': 600,
     'refusal_lookback_s': 6 * 3600,
+    'refusal_grace_s': 300,
     'windows': ['five_hour', 'seven_day'],
     'provider': {
         'base_url': 'http://127.0.0.1:11434',
@@ -69,7 +70,7 @@ DEFAULTS = {
 
 # Keys whose value must be above zero: a zero would stop the timer, empty every window or cap nothing.
 POSITIVE = ('threshold_pct', 'min_dwell_s', 'tick_interval_s', 'state_max_age_s', 'refusal_lookback_s',
-            'handoff_max_calls')
+            'refusal_grace_s', 'handoff_max_calls')
 NESTED_POSITIVE = {'provider': ('start_wait_s',), 'runs': ('max_parallel', 'timeout_min')}
 
 

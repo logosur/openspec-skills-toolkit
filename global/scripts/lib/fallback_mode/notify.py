@@ -21,6 +21,8 @@ def reason_text(reason) -> str:
         return f'a turn was refused ({reason.get("window")}), resets {reason.get("resets_at")}'
     if kind == 'recovered':
         return 'usage recovered'
+    if kind == 'refusal_cleared':
+        return 'the refusal no longer holds'
     if kind == 'forced':
         return 'forced'
     return str(kind or 'unknown')

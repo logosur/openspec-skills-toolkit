@@ -272,6 +272,47 @@ class DecideTests(unittest.TestCase):
             out = self.decide(reading_of(usage_answer(five=90)), state)
             self.assertEqual((out['mode'], out['episode']), ('fallback', 1), state)
 
+    def refusal_episode(self, since=NOW - 3 * H):
+        return {'mode': 'fallback', 'episode': 2, 'since': since, 'entered_key': None,
+                'reason': {'kind': 'refusal', 'window': 'seven_day', 'resets_at': NOW + H}}
+
+    def untrusted(self, answered=False):
+        return dict(reading_of(None, trusted=False, key=None, at=None, problem='org-mismatch'),
+                    refusal_answered=answered)
+
+    def test_decide_refusal_episode_leaves_without_a_trusted_reading_after_the_dwell(self):
+        out = self.decide(self.untrusted(), self.refusal_episode())
+        self.assertEqual((out['mode'], out['event'], out['reason']), ('anthropic', 'exit', {'kind': 'refusal_cleared'}))
+
+    def test_decide_refusal_episode_waits_for_the_dwell_when_nothing_answered(self):
+        out = self.decide(self.untrusted(), self.refusal_episode(since=NOW - 300))
+        self.assertEqual((out['mode'], out['event']), ('fallback', None))
+
+    def test_decide_refusal_episode_leaves_at_once_when_an_answered_turn_followed_the_refusal(self):
+        out = self.decide(self.untrusted(answered=True), self.refusal_episode(since=NOW - 30))
+        self.assertEqual((out['mode'], out['event'], out['reason']), ('anthropic', 'exit', {'kind': 'refusal_cleared'}))
+
+    def test_decide_refusal_episode_stays_while_a_refusal_still_holds(self):
+        refusal = {'until': NOW + H, 'what': 'seven_day'}
+        out = self.decide(self.untrusted(answered=True), self.refusal_episode(), refusal=refusal)
+        self.assertEqual(out['mode'], 'fallback')
+
+    def test_decide_trusted_reading_over_the_threshold_keeps_a_refusal_episode(self):
+        reading = dict(reading_of(usage_answer(five=90)), refusal_answered=True)
+        out = self.decide(reading, self.refusal_episode())
+        self.assertEqual((out['mode'], out['event']), ('fallback', None))
+
+    def test_decide_trusted_reading_under_the_threshold_lets_a_refusal_episode_go(self):
+        reading = dict(reading_of(usage_answer(five=80)), refusal_answered=True)   # in the hysteresis band
+        self.assertEqual(self.decide(reading, self.refusal_episode(since=NOW - 30))['reason'],
+                         {'kind': 'refusal_cleared'})
+        low = reading_of(usage_answer(five=10))   # the ordinary rule still ends it, as before
+        self.assertEqual(self.decide(low, self.refusal_episode())['reason'], {'kind': 'recovered'})
+
+    def test_decide_only_a_refusal_episode_leaves_on_an_untrusted_reading(self):
+        out = self.decide(self.untrusted(answered=True), fallback_state())   # entered by a window reading
+        self.assertEqual((out['mode'], out['event']), ('fallback', None))
+
     def test_decide_is_pure(self):
         state = fallback_state()
         before = json.dumps(state, sort_keys=True)
@@ -2339,12 +2380,12 @@ class RunExecTests(RunBase):
         self.assertEqual(len(self.systemd_calls()), 3)
         self.assertIn(f'--unit=fallback-run-{a1}', self.systemd_calls()[0])
 
-    def test_run_exec_anthropic_mode_leaves_an_ordinary_run_pending(self):
+    def test_run_exec_anthropic_mode_starts_no_ordinary_run_and_cancels_it(self):
         self.enable()
         self.account(usage=usage_answer(five=1))
         run_id = self.add()
         self.run_cli('tick')
-        self.assertEqual(self.row(run_id)['status'], 'pending')
+        self.assertEqual(self.row(run_id)['status'], 'cancelled')   # D35: no pending run outside fallback
         self.assertEqual(self.systemd_calls(), [])
 
     def test_run_exec_sends_the_preamble_and_brief_and_records_a_done_result(self):
@@ -2541,7 +2582,7 @@ class RunWaitTests(RunBase):
 
 
 class RunEpisodeTests(RunBase):
-    def test_run_episode_end_finishes_running_but_never_starts_pending(self):
+    def test_run_episode_end_finishes_running_and_cancels_pending(self):
         self.enable()
         self.account(usage=usage_answer(five=90))
         running = self.add()
@@ -2554,8 +2595,37 @@ class RunEpisodeTests(RunBase):
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertEqual(self.state()['mode'], 'anthropic')
         self.assertEqual(self.row(running)['status'], 'running')
-        self.assertEqual(self.row(pending)['status'], 'pending')
+        self.assertEqual(self.row(pending)['status'], 'cancelled')
+        self.assertEqual(self.row(pending)['reason'], 'mode_not_fallback')
         self.assertEqual(len(self.systemd_calls()), 1)
+
+    def test_run_pending_ordinary_runs_are_cancelled_on_an_anthropic_tick_and_immediate_ones_are_not(self):
+        self.enable()
+        self.account(usage=usage_answer(five=1))
+        ordinary = self.add()
+        immediate = self.add(cwd=self.make_worktree(self.repo, 'tree-a2', 'feature/a2'))
+        path = os.path.join(self.state_dir, 'runs', immediate, 'run.json')
+        with open(path) as fh:
+            data = json.load(fh)
+        data['immediate'] = True   # a run added with --now that has not started yet
+        with open(path, 'w') as fh:
+            json.dump(data, fh)
+        out = self.run_cli('tick')
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual((self.row(ordinary)['status'], self.row(ordinary)['reason']),
+                         ('cancelled', 'mode_not_fallback'))
+        self.assertEqual(self.result(ordinary), {'outcome': 'cancelled', 'reason': 'mode_not_fallback'})
+        self.assertEqual(self.row(immediate)['status'], 'running')   # not cancelled: dispatch starts it, as before
+        self.assertIn(f'run-cancelled episode=0 {ordinary}: mode_not_fallback', slurp(S.flips_log()))
+
+    def test_run_pending_runs_are_kept_while_a_forced_fallback_is_in_force(self):
+        self.enable()
+        self.account(usage=usage_answer(five=1))
+        self.assertEqual(self.run_cli('force', 'on', '--for', '5m').returncode, 0)
+        ordinary = self.add()
+        self.assertEqual(self.run_cli('tick').returncode, 0)
+        self.assertEqual(self.state()['mode'], 'anthropic')
+        self.assertEqual(self.row(ordinary)['status'], 'running')   # forced fallback runs ordinary runs, not cancels
 
     def test_run_episode_runner_has_no_merge_or_deploy_operation(self):
         # A run can commit its own feature branch; integration and deployment are not runner operations.
@@ -2636,6 +2706,252 @@ class ConfigTests(Base):
         self.set_config({'provider': {'credit_refusal_pattern': {'statuses': [402, 429], 'body_regex': 'credit'}}})
         self.assertEqual(C.load()['provider']['credit_refusal_pattern'], {'statuses': [402, 429], 'body_regex': 'credit'})
         self.assertEqual(C.DEFAULTS['provider']['credit_refusal_pattern'], {'statuses': [402], 'body_regex': ''})
+
+
+# ---------------------------------------------------------------- refusal evidence (design D35)
+
+# account-switch's PROJECTS and a transcript_limit that behaves like the real one (newest-reset refused desktop turn
+# whose reset is ahead of the stub's clock), over synthetic transcripts in the temporary HOME.
+EVIDENCE_STUB = ACCOUNT_SWITCH_STUB + """
+PROJECTS = os.path.join(HERE, 'projects')
+def transcript_limit(since):
+    _log('transcript_limit', int(since))
+    import glob
+    now = _conf()['now']
+    found = []
+    for path in glob.glob(os.path.join(PROJECTS, '*', '*.jsonl')):
+        with open(path) as fh:
+            for line in fh:
+                if 'usage_limit_reached' not in line:
+                    continue
+                entry = json.loads(line)
+                info = (entry.get('apiErrorParams') or {}).get('rate_limit_info') or {}
+                if entry.get('entrypoint') == 'claude-desktop' and info.get('resetsAt', 0) > now:
+                    found.append((info['resetsAt'], info.get('rateLimitType') or 'five_hour'))
+    return {'until': max(found)[0], 'what': max(found)[1]} if found else None
+"""
+
+
+class EvidenceBase(CliBase):
+    """CliBase over the evidence stub: transcripts are written under the stub's PROJECTS directory."""
+
+    def setUp(self):
+        super().setUp()
+        with open(self.acct_path, 'w') as fh:
+            fh.write(EVIDENCE_STUB)
+        self.projects = os.path.join(self.acct_dir, 'projects', 'proj')
+        os.makedirs(self.projects)
+        self.clock(NOW)
+
+    def clock(self, now):
+        """The stub's clock (for `resetsAt > now`) and, with it, the account state `since` that `switched` sets."""
+        with open(os.path.join(self.acct_dir, 'stub.json')) as fh:
+            conf = json.load(fh)
+        conf['now'] = now
+        with open(os.path.join(self.acct_dir, 'stub.json'), 'w') as fh:
+            json.dump(conf, fh)
+
+    def switched(self, at):
+        with open(os.path.join(self.acct_dir, 'account-state.json')) as fh:
+            state = json.load(fh)
+        state['since'] = at
+        with open(os.path.join(self.acct_dir, 'account-state.json'), 'w') as fh:
+            json.dump(state, fh)
+
+    def write(self, name, entries, padding=0):
+        """Append entries to a transcript and set its mtime to its newest entry's, as a live session would."""
+        path = os.path.join(self.projects, name + '.jsonl')
+        with open(path, 'a') as fh:
+            if padding:
+                fh.write(json.dumps({'type': 'user', 'text': 'x' * padding}) + '\n')
+            for entry in entries:
+                fh.write(json.dumps(entry, separators=(',', ':')) + '\n')
+        newest = max(D.epoch(e['timestamp']) for e in entries)
+        os.utime(path, (newest, newest))
+        return path
+
+    def refused(self, at, resets=NOW + H, kind='seven_day', entrypoint='claude-desktop'):
+        return {'type': 'assistant', 'timestamp': iso(at), 'isApiErrorMessage': True, 'apiError': 'usage_limit_reached',
+                'entrypoint': entrypoint, 'message': {'model': '<synthetic>', 'content': []},
+                'apiErrorParams': {'rate_limit_info': {'status': 'rejected', 'resetsAt': int(resets),
+                                                      'rateLimitType': kind}}}
+
+    def answered(self, at, model='synthetic-model-1', entrypoint='claude-desktop', **extra):
+        return dict({'type': 'assistant', 'timestamp': iso(at), 'entrypoint': entrypoint,
+                     'message': {'model': model, 'content': []}}, **extra)
+
+    def refusal(self, now=NOW, **over):
+        cfg = cfg_of(**over)
+        return R.read(cfg, now)
+
+
+class RefusalEvidenceReaderTests(EvidenceBase):
+    def setUp(self):
+        super().setUp()
+        self.account(app_org='org-a', cli_org='org-b')   # no trusted reading, as on the machine of the incident
+        with open(os.path.join(self.acct_dir, 'stub.json')) as fh:
+            conf = json.load(fh)
+        conf['now'] = NOW
+        with open(os.path.join(self.acct_dir, 'stub.json'), 'w') as fh:
+            json.dump(conf, fh)
+
+    def test_evidence_a_refusal_followed_by_an_answered_desktop_turn_does_not_count(self):
+        self.write('a', [self.refused(NOW - 1000)])
+        self.write('b', [self.answered(NOW - 900)])
+        got = self.refusal()
+        self.assertIsNone(got['refusal'])
+        self.assertIs(got['refusal_answered'], True)
+
+    def test_evidence_an_unanswered_refusal_counts_once_the_grace_has_passed(self):
+        self.write('a', [self.refused(NOW - 1000)])
+        got = self.refusal()
+        self.assertEqual((got['refusal'], got['refusal_answered']),
+                         ({'until': NOW + H, 'what': 'seven_day'}, False))
+
+    def test_evidence_a_refusal_inside_the_grace_does_not_count_and_counts_after_it(self):
+        self.write('a', [self.refused(NOW - 100)])
+        self.assertIsNone(self.refusal()['refusal'])
+        self.assertIsNone(self.refusal(now=NOW + 199)['refusal'])
+        self.assertIsNotNone(self.refusal(now=NOW + 200)['refusal'])
+        self.assertIsNone(self.refusal(refusal_grace_s=5000)['refusal'])   # the key is the grace
+        self.assertIsNotNone(self.refusal(refusal_grace_s=50)['refusal'])
+
+    def test_evidence_a_refusal_older_than_the_last_account_switch_does_not_count(self):
+        self.write('a', [self.refused(NOW - 1000)])
+        self.switched(NOW - 500)
+        self.assertIsNone(self.refusal()['refusal'])
+        self.switched(NOW - 1500)
+        self.assertIsNotNone(self.refusal()['refusal'])
+
+    def test_evidence_without_a_recorded_switch_the_check_is_skipped(self):
+        self.write('a', [self.refused(NOW - 1000)])
+        self.assertIsNotNone(self.refusal()['refusal'])   # account-state.json has no `since`
+
+    def test_evidence_only_a_real_answer_of_the_desktop_app_clears_a_refusal(self):
+        self.write('a', [self.refused(NOW - 1000)])
+        self.write('b', [self.answered(NOW - 900, model='<synthetic>'),
+                         self.answered(NOW - 800, apiError='usage_limit_reached'),
+                         self.answered(NOW - 700, entrypoint='cli'),
+                         self.answered(NOW - 600, model='')])
+        self.assertIsNotNone(self.refusal()['refusal'])
+        self.write('b', [self.answered(NOW - 500)])
+        self.assertIsNone(self.refusal()['refusal'])
+
+    def test_evidence_an_answer_before_the_refusal_is_not_evidence(self):
+        self.write('a', [self.answered(NOW - 2000), self.refused(NOW - 1000)])
+        self.assertIsNotNone(self.refusal()['refusal'])
+
+    def test_evidence_a_refusal_whose_reset_has_passed_does_not_count(self):
+        self.write('a', [self.refused(NOW - 1000, resets=NOW + 5)])
+        self.assertIsNotNone(self.refusal()['refusal'])
+        self.clock(NOW + 10)
+        self.assertIsNone(self.refusal(now=NOW + 10)['refusal'])
+
+    def test_evidence_the_newest_refused_turn_decides(self):
+        self.write('a', [self.refused(NOW - 2000, resets=NOW + 5 * H, kind='seven_day')])
+        self.write('b', [self.refused(NOW - 1000, resets=NOW + H, kind='five_hour')])
+        self.assertEqual(self.refusal()['refusal'], {'until': NOW + H, 'what': 'five_hour'})
+        self.write('c', [self.answered(NOW - 500)])   # answered after the newest one: both are over
+        self.assertIsNone(self.refusal()['refusal'])
+
+    def test_evidence_a_refusal_of_another_entrypoint_is_not_a_refusal_of_the_app(self):
+        self.write('a', [self.refused(NOW - 1000, entrypoint='cli')])
+        self.assertIsNone(self.refusal()['refusal'])
+
+    def test_evidence_the_answer_is_read_from_the_tail_of_a_big_transcript(self):
+        self.write('a', [self.refused(NOW - 1000)])
+        path = self.write('b', [self.answered(NOW - 900)], padding=R.refusal_evidence.TAIL_BYTES * 2)
+        self.assertGreater(os.path.getsize(path), R.refusal_evidence.TAIL_BYTES * 2)
+        self.assertIsNone(self.refusal()['refusal'])
+
+    def test_evidence_files_older_than_the_refusal_are_not_opened_for_the_answer(self):
+        self.write('a', [self.refused(NOW - 1000)])
+        old = self.write('old', [self.answered(NOW - 900)])
+        os.utime(old, (NOW - 2000, NOW - 2000))   # its newest write predates the refusal
+        opened = []
+        real_open = R.refusal_evidence._tail_lines
+        with mock.patch.object(R.refusal_evidence, '_tail_lines', lambda p: opened.append(p) or real_open(p)):
+            self.assertIsNotNone(self.refusal()['refusal'])
+        self.assertEqual([os.path.basename(p) for p in opened], ['a.jsonl'])
+
+    def test_evidence_no_refusal_reads_no_transcript_beyond_the_gate(self):
+        self.write('a', [self.answered(NOW - 900)])
+        with mock.patch.object(R.refusal_evidence, 'newest_refusal', side_effect=AssertionError):
+            got = self.refusal()
+        self.assertEqual((got['refusal'], got['refusal_answered']), (None, False))
+
+    def test_evidence_the_script_never_changes_transcript_limit(self):
+        self.write('a', [self.refused(NOW - 1000)])
+        self.write('b', [self.answered(NOW - 900)])
+        self.refusal()
+        self.assertEqual([c for c in self.calls() if c.startswith('transcript_limit')],
+                         [f'transcript_limit {int(NOW - cfg_of()["refusal_lookback_s"])}'])
+
+    def test_evidence_config_key_is_positive_and_shipped(self):
+        self.assertEqual(C.DEFAULTS['refusal_grace_s'], 300)
+        self.assertEqual(json.loads(CONFIG_FILE.read_text())['refusal_grace_s'], 300)
+        for bad in (0, -5, 'x', True):
+            self.set_config({'refusal_grace_s': bad})
+            self.assertEqual(C.load()['refusal_grace_s'], 300, bad)
+        self.set_config({'refusal_grace_s': 90})
+        self.assertEqual(C.load()['refusal_grace_s'], 90)
+
+
+class RefusalEvidenceTickTests(EvidenceBase):
+    """The incident end to end: the CLI is logged into another organisation, so there is never a trusted reading."""
+
+    def setUp(self):
+        super().setUp()
+        self.enable()
+        self.account(app_org='org-a', cli_org='org-b')
+        self.clock(NOW)
+
+    def tick(self, now):
+        self.clock(now)
+        out = self.run_cli('tick', now=now)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        return self.state()
+
+    def test_tick_a_refusal_the_app_then_answered_never_enters(self):
+        self.write('a', [self.refused(NOW - 60)])
+        self.write('b', [self.answered(NOW - 5)])
+        for later in (0, 120, 600):
+            self.assertEqual(self.tick(NOW + later)['mode'], 'anthropic')
+        self.assertEqual(self.notices(), [])
+
+    def test_tick_an_unanswered_refusal_enters_after_the_grace_then_an_answer_ends_the_episode_at_once(self):
+        self.write('a', [self.refused(NOW - 100)])
+        self.assertEqual(self.tick(NOW)['mode'], 'anthropic')   # inside the grace
+        entered = self.tick(NOW + 250)
+        self.assertEqual((entered['mode'], entered['reason']['kind'], entered['episode']), ('fallback', 'refusal', 1))
+        self.write('b', [self.answered(NOW + 260)])
+        left = self.tick(NOW + 300)   # far inside min_dwell_s: the answered turn is the evidence
+        self.assertEqual((left['mode'], left['reason']), ('anthropic', {'kind': 'refusal_cleared'}))
+        self.assertIn('exit episode=1', slurp(S.flips_log()))
+
+    def test_tick_a_refusal_episode_without_an_answer_leaves_after_the_dwell_once_the_reset_has_passed(self):
+        self.write('a', [self.refused(NOW - 1000, resets=NOW + 900)])
+        self.assertEqual(self.tick(NOW)['mode'], 'fallback')
+        self.assertEqual(self.tick(NOW + 400)['mode'], 'fallback')   # reset still ahead: the refusal holds
+        self.assertEqual(self.tick(NOW + 800)['mode'], 'fallback')
+        left = self.tick(NOW + 1000)   # reset passed, dwell passed (ticks stay under state_max_age_s apart)
+        self.assertEqual((left['mode'], left['reason']), ('anthropic', {'kind': 'refusal_cleared'}))
+
+    def test_tick_the_dwell_still_applies_when_the_reset_passes_early(self):
+        self.write('a', [self.refused(NOW - 1000, resets=NOW + 250)])
+        self.assertEqual(self.tick(NOW)['mode'], 'fallback')
+        self.assertEqual(self.tick(NOW + 300)['mode'], 'fallback')   # refusal gone, but only 300 s in
+        self.assertEqual(self.tick(NOW + 500)['mode'], 'fallback')
+        self.assertEqual(self.tick(NOW + 700)['mode'], 'anthropic')
+
+    def test_tick_a_trusted_reading_over_the_threshold_keeps_the_mode_though_the_refusal_is_cleared(self):
+        self.write('a', [self.refused(NOW - 1000)])
+        self.assertEqual(self.tick(NOW)['mode'], 'fallback')
+        self.write('b', [self.answered(NOW + 10)])
+        # the CLI logs into the app's organisation (another token, so the cached organisation is asked again)
+        self.account(app_org='org-a', cli_org='org-a', usage=usage_answer(five=90, now=NOW + 20), token='synthetic-token-2')
+        state = self.tick(NOW + 20)
+        self.assertEqual((state['mode'], state['trusted']), ('fallback', True))
 
 
 if __name__ == '__main__':

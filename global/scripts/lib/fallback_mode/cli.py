@@ -81,6 +81,13 @@ def cmd_tick(args, cfg, now):
         N.announce('provider-down', now, decision['episode'])
     elif change == 'up':
         S.log_flip(now, 'provider-up', decision['episode'], 'the provider answers again')
+    if C.active(cfg) and decision['mode'] == 'anthropic' and not S.forced_in_force(decision, now):
+        try:
+            for run_id in runs.cancel_ordinary_pending(now):
+                S.log_flip(now, 'run-cancelled', decision['episode'], f'{run_id}: mode_not_fallback')
+        except (OSError, runs.RunError) as exc:
+            print(f'fallback-mode: cannot cancel pending runs: {exc}', file=sys.stderr)
+            return FAILED
     if C.active(cfg):
         try:
             runs.dispatch(cfg, now, args.script)
