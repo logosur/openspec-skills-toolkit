@@ -31,5 +31,12 @@
       "timeout_min": 10,
       "equivalent_to": "nothing local: reports which hosts the cloud session reaches; not a gate"
     }
+  },
+  "validated": {
+    "date": "2026-12-02",
+    "sha": "57f529f502dd2325417967e85cce7405f869048c",
+    "suite": "full",
+    "cloud_duration_s": 1116,
+    "local_run_same_tree": "The full suite was not run on the laptop (it is heavy and the cloud result stands for it). The baseline is the last green GitHub Actions run of the same steps on develop 89dc624: 2795 discover tests plus the 61 validator and 22 privacy tests. The cloud run gave the same 2878 tests with 0 failures and 0 errors."
   }
 }
