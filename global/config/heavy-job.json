@@ -7,5 +7,6 @@
   "orphan_min_cpu_pct": 10,
   "nice": 10,
   "io_priority": 7,
-  "nice_by_kind": {}
+  "nice_by_kind": {},
+  "cgroup": {"cpu_weight": 20, "memory_high": "70%", "io_weight": 20}
 }

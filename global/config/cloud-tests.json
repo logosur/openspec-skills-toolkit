@@ -1,5 +1,6 @@
 {
   "excluded_names": [],
   "excluded_owners": [],
+  "excluded_paths": [],
   "runner_session_title": "Tests en la nube de {project}"
 }

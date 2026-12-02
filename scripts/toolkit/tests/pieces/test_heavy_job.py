@@ -61,10 +61,10 @@ MAESTRO_JAVA = ['java', '-cp', '/home/user/.maestro/lib/*', 'maestro.cli.AppKt',
 # (command line, expected kind or None for light)
 CLASSIFY_CASES = [
     # heavy
-    ('cd /x && ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64', 'build'),
+    ('cd /x && ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64', 'app-build'),
     ('./gradlew test', 'build'),
     ('gradle build', 'build'),
-    ('nohup ./gradlew assembleDebug > /tmp/log 2>&1 &', 'build'),
+    ('nohup ./gradlew assembleDebug > /tmp/log 2>&1 &', 'app-build'),
     ('npm ci', 'install'),
     ('npm ci 2>&1 | tail -5', 'install'),
     ('npm --prefix app ci', 'install'),
@@ -364,7 +364,7 @@ class ClassifierTest(unittest.TestCase):
             ('grep -n heavy-job README.md', None),
             ('heavy-job run -- npm ci && npm test', 'tests'),
             ('heavy-job run -- npm ci; npm ci', 'install'),
-            ('heavy-job status && ./gradlew assembleDebug', 'build'),
+            ('heavy-job status && ./gradlew assembleDebug', 'app-build'),
             ('heavy-job run --kind ml -- whisper a.mp3', None),
             ('heavy-job run --kind ml -- whisper a.mp3 && whisper b.mp3', 'ml'),
             ('echo heavy-job; npm ci', 'install'),
@@ -381,7 +381,7 @@ class ClassifierTest(unittest.TestCase):
         cases = [
             (DOCKER_QEMU, None),
             (GRADLE_DAEMON, None),
-            (GRADLE_CLIENT, 'build'),
+            (GRADLE_CLIENT, 'app-build'),
             (GRADLE_CLIENT_STOP, None),
             (MAESTRO_JAVA, 'e2e'),
             (['node', '/usr/lib/node_modules/npm/bin/npm-cli.js', 'ci'], 'install'),
@@ -551,6 +551,144 @@ class SlotTestCase(unittest.TestCase):
         out = self.hj('status', '--json')
         self.assertEqual(out.returncode, 0, out.stderr)
         return json.loads(out.stdout)
+
+
+class NestedRunTest(SlotTestCase):
+    """A `heavy-job run|hold` typed inside a slot of the same pool runs in that slot; it never queues behind it."""
+
+    def test_nested_run_inside_a_held_slot_does_not_wait_for_a_second_one(self):
+        inner = f'{shlex.quote(sys.executable)} {shlex.quote(SCRIPT)} run --kind test --no-wait -- echo inner-ran'
+        out = self.hj('run', '--kind', 'test', '--', 'sh', '-c', inner)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('inner-ran', out.stdout)
+        self.assertIn('no pido otro', out.stderr)
+
+    def test_nested_run_passes_the_exit_code_of_its_command(self):
+        inner = f'{shlex.quote(sys.executable)} {shlex.quote(SCRIPT)} run --kind test --no-wait -- sh -c "exit 7"'
+        out = self.hj('run', '--kind', 'test', '--', 'sh', '-c', inner)
+        self.assertEqual(out.returncode, 7, out.stderr)
+
+    def test_nested_hold_execs_its_command_in_the_slot(self):
+        inner = f'{shlex.quote(sys.executable)} {shlex.quote(SCRIPT)} hold --kind test --no-wait -- echo held-inner'
+        out = self.hj('run', '--kind', 'test', '--', 'sh', '-c', inner)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('held-inner', out.stdout)
+
+    def test_a_stale_mark_does_not_count(self):
+        # the owner is gone (pid 1 with another start time): the run takes a slot as usual
+        env = dict(self.env, HEAVY_JOB_ID='old-job', HEAVY_JOB_OWNER='1:1', HEAVY_JOB_STATE=self.dir)
+        out = subprocess.run([sys.executable, SCRIPT, 'run', '--kind', 'test', '--', 'echo', 'own-slot'],
+                             capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn('no pido otro', out.stderr)
+
+    def test_another_pool_is_not_nested(self):
+        # the mark names another pool's state dir: this run is not inside a slot of ITS pool
+        env = dict(self.env, HEAVY_JOB_ID='job', HEAVY_JOB_OWNER=HJ.owner_mark(os.getpid()),
+                   HEAVY_JOB_STATE=os.path.join(self.dir, 'elsewhere'))
+        out = subprocess.run([sys.executable, SCRIPT, 'run', '--kind', 'test', '--', 'echo', 'own-slot'],
+                             capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn('no pido otro', out.stderr)
+
+
+class EnqueueRaceTest(unittest.TestCase):
+    def test_a_ticket_swept_before_the_rename_is_written_again(self):
+        directory = tempfile.mkdtemp(prefix='heavy-job-enq-')
+        self.addCleanup(shutil.rmtree, directory, True)
+        real = os.rename
+        calls = []
+
+        def racing(src, dst):
+            calls.append(src)
+            if len(calls) == 1:           # another process's sweep unlinked the hidden name just now
+                os.unlink(src)
+                raise FileNotFoundError(src)
+            return real(src, dst)
+        with mock.patch.object(HJ.os, 'rename', racing):
+            ticket = HJ.enqueue(directory, {'kind': 'test'})
+        try:
+            self.assertEqual(len(calls), 2)
+            self.assertTrue(os.path.exists(ticket['path']))
+            with open(ticket['path']) as handle:
+                self.assertEqual(json.load(handle)['kind'], 'test')
+        finally:
+            HJ.leave_queue(ticket)
+
+    def test_a_rename_that_keeps_failing_still_raises(self):
+        directory = tempfile.mkdtemp(prefix='heavy-job-enq-')
+        self.addCleanup(shutil.rmtree, directory, True)
+
+        def always(src, dst):
+            raise FileNotFoundError(src)
+        with mock.patch.object(HJ.os, 'rename', always), self.assertRaises(FileNotFoundError):
+            HJ.enqueue(directory, {'kind': 'test'})
+
+
+class AppBuildGuardTest(SlotTestCase):
+    """`run`, `hold` and `run --detach` refuse an app build (exit 77): apps are built in the cloud, not here."""
+
+    def setUp(self):
+        super().setUp()
+        self.proj = os.path.join(self.dir, 'proj')
+        os.makedirs(os.path.join(self.proj, '.git'))
+        os.makedirs(os.path.join(self.proj, '.claude'))
+        self.config = os.path.join(self.dir, 'config')
+        os.makedirs(self.config)
+        self.env['CLAUDE_TOOLKIT_CONFIG_DIR'] = self.config
+        self.env['HEAVY_JOB_DETACHED_DIR'] = os.path.join(self.dir, 'detached')
+
+    def in_proj(self, *args):
+        return subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True, env=self.env,
+                              timeout=30, cwd=self.proj)
+
+    def exclude(self, **values):
+        with open(os.path.join(self.config, 'cloud-tests.json'), 'w') as handle:
+            json.dump(values, handle)
+
+    def test_run_refuses_an_app_build_with_exit_77(self):
+        for kind in (None, 'build', 'app-build', 'install'):
+            with self.subTest(kind=kind):
+                args = ['run'] + (['--kind', kind] if kind else []) + ['--', './gradlew', ':app:assembleRelease']
+                result = self.in_proj(*args)
+                self.assertEqual(result.returncode, 77, result.stderr)
+                self.assertIn('en la nube', result.stderr)
+                self.assertIn('aparca ese paso', result.stderr)
+                self.assertEqual(os.listdir(self.dir).count('slot-0.json'), 0)
+
+    def test_hold_and_detach_refuse_it_too(self):
+        self.assertEqual(self.in_proj('hold', '--', 'flutter', 'build', 'apk').returncode, 77)
+        detached = self.in_proj('run', '--detach', '--', 'bash', '-c', 'cd android && ./gradlew bundleRelease')
+        self.assertEqual(detached.returncode, 77, detached.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'detached')))
+
+    def test_the_text_names_the_cloud_commands_when_the_recipe_declares_builds(self):
+        with open(os.path.join(self.proj, '.claude', 'cloud-tests.json'), 'w') as handle:
+            json.dump({'suites': {}, 'builds': {'android-debug': {'workflow': 'app.yml'}}}, handle)
+        result = self.in_proj('run', '--', './gradlew', 'assembleDebug')
+        self.assertEqual(result.returncode, 77)
+        self.assertIn('cloud-tests build <destino>', result.stderr)
+        self.assertIn('android-debug', result.stderr)
+
+    def test_everything_else_still_runs(self):
+        for command in (['./gradlew', '--version'], ['sh', '-c', 'echo ok'], ['echo', 'gh', 'workflow', 'run']):
+            with self.subTest(command=command):
+                result = self.in_proj('run', '--', *command)
+                self.assertNotEqual(result.returncode, 77)
+        self.assertEqual(self.in_proj('run', '--', 'sh', '-c', 'exit 0').returncode, 0)
+
+    def test_an_excluded_project_may_build_locally(self):
+        self.exclude(excluded_paths=[self.proj])
+        result = self.in_proj('run', '--kind', 'app-build', '--', 'sh', '-c', 'echo building; exit 0')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # the refusal does not depend on --kind, and an excluded project passes for a real build command too
+        result = self.in_proj('run', '--', 'sh', '-c', 'exit 3 # ./gradlew assembleDebug')
+        self.assertEqual(result.returncode, 3)
+
+    def test_a_broken_config_still_refuses(self):
+        with open(os.path.join(self.config, 'cloud-tests.json'), 'w') as handle:
+            handle.write('{nope')
+        self.assertEqual(self.in_proj('run', '--', './gradlew', 'assembleDebug').returncode, 77)
 
 
 class SlotTest(SlotTestCase):
