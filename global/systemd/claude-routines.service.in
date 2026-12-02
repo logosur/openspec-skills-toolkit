@@ -1,0 +1,10 @@
+[Unit]
+Description=Claude global routines: start every routine that is due (account-independent)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Each routine runs in its own transient unit (routine-<id>); this unit only decides what is due.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env python3 @CLAUDE_DIR@/scripts/routines tick

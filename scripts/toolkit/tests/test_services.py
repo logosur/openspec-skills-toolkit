@@ -1,0 +1,253 @@
+"""`./install.sh services`: units and timers per installed module. Always a throwaway HOME and a fake `systemctl`
+and `loginctl` first on PATH: nothing here can reach the real systemd."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+from scripts.toolkit import cli, services
+from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests import test_installer as base
+
+MODULES = 'core,supervision,heavy-jobs,accounts,routines,usage,provider-fallback'
+
+
+class ServicesBase(base.Sandbox):
+    modules = MODULES
+
+    def setUp(self):
+        super().setUp()
+        self.bin = self.tmp / 'fakebin'
+        self.bin.mkdir()
+        self.log = self.tmp / 'systemctl.log'
+        self.fake('systemctl', f'echo "systemctl $*" >> {self.log}\nexit 0\n')
+        self.fake('loginctl', 'echo yes\n')
+        os.environ['PATH'] = f'{self.bin}{os.pathsep}{os.environ["PATH"]}'
+        self.units = self.home / '.config/systemd/user'
+
+    def fake(self, name: str, body: str) -> None:
+        path = self.bin / name
+        path.write_text('#!/bin/sh\n' + body)
+        path.chmod(0o755)
+
+    def calls(self) -> list[str]:
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def install(self, override: bool = False) -> None:
+        code, out = self.run_cli('install', override=override)
+        self.assertEqual(code, 0, out)
+
+    def svc(self, *args: str, override: bool = False) -> tuple[int, str]:
+        out, err = io.StringIO(), io.StringIO()
+        argv = ['services', *args, '--target', str(self.target), '--override', str(self.override) if override else '']
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(argv)
+        return code, out.getvalue() + err.getvalue()
+
+
+class Templates(unittest.TestCase):
+    def test_every_template_uses_the_home_specifier_and_renders_completely(self):
+        for path in sorted((REPO_ROOT / 'global' / 'systemd').glob('*.in')):
+            text = path.read_text()
+            self.assertNotRegex(text, r'/home/|/Users/', path.name)
+            filled = re.sub(r'@[A-Z_]+@', 'x', text)
+            self.assertNotIn('@', filled, path.name)
+        out = services.render('claude-routines.service.in', {'CLAUDE_DIR': '%h/.claude'})
+        self.assertIn('ExecStart=/usr/bin/env python3 %h/.claude/scripts/routines tick', out)
+
+    def test_an_unfilled_placeholder_is_an_error(self):
+        with self.assertRaises(RuntimeError):
+            services.render('claude-rc.service.in', {})
+
+
+class Write(ServicesBase):
+    def test_without_an_install_it_stops_with_exit_2(self):
+        code, out = self.svc()
+        self.assertEqual(code, 2, out)
+        self.assertFalse(self.units.exists())
+
+    def test_files_only_by_default_no_systemctl_call_from_the_installer_or_the_pieces(self):
+        self.install()
+        code, out = self.svc()
+        self.assertEqual(code, 0, out)
+        self.assertIn('nothing was enabled', out)
+        names = sorted(p.name for p in self.units.iterdir())
+        self.assertEqual(names, ['claude-routines.service', 'claude-routines.timer', 'claude-sessions-sync.service',
+                                 'supervisor-watchdog.service', 'supervisor-watchdog.timer',
+                                 'usage-watch.service', 'usage-watch.timer'])
+        self.assertEqual(self.calls(), [])
+        watchdog = (self.units / 'supervisor-watchdog.service').read_text()
+        self.assertIn('ExecStart=/usr/bin/env python3 %h/.claude/scripts/supervisor-lock watchdog --notify --nudge', watchdog)
+        self.assertIn('ExecStart=-/usr/bin/env python3 %h/.claude/scripts/cloud-tests sweep', watchdog)   # heavy-jobs is in
+        for name in ('claude-routines.service', 'claude-routines.timer', 'supervisor-watchdog.service', 'supervisor-watchdog.timer'):
+            text = (self.units / name).read_text()
+            self.assertNotIn(str(self.home), text, name)
+            self.assertNotIn('/home/', text, name)
+            self.assertNotIn('@', text, name)
+
+    def test_the_cloud_tests_sweep_line_only_exists_with_the_heavy_jobs_module(self):
+        self.modules = 'core,supervision'
+        self.install()
+        self.svc()
+        watchdog = (self.units / 'supervisor-watchdog.service').read_text()
+        self.assertNotIn('cloud-tests', watchdog)
+        self.assertFalse((self.units / 'claude-routines.timer').exists())      # routines is not installed
+
+    def test_a_second_run_changes_nothing(self):
+        self.install()
+        self.svc()
+        before = {p.name: p.read_text() for p in self.units.iterdir()}
+        code, out = self.svc()
+        self.assertEqual(code, 0, out)
+        self.assertIn('same     ~/.config/systemd/user/claude-routines.timer', out)
+        self.assertEqual({p.name: p.read_text() for p in self.units.iterdir()}, before)
+
+    def test_dry_run_prints_and_writes_nothing(self):
+        self.install()
+        code, out = self.svc('--dry-run', '--enable')
+        self.assertEqual(code, 0, out)
+        self.assertIn('unit     ~/.config/systemd/user/claude-routines.timer', out)
+        self.assertIn('skip     fallback-mode', out)
+        self.assertFalse(self.units.exists())
+        self.assertEqual(self.calls(), [])
+
+    def test_the_linger_check_reports_and_never_runs_sudo(self):
+        self.install()
+        self.fake('loginctl', 'echo no\n')
+        code, out = self.svc('--dry-run')
+        self.assertIn('WARN linger is no', out)
+        self.assertIn('sudo loginctl enable-linger', out)
+        self.fake('loginctl', 'echo yes\n')
+        code, out = self.svc('--dry-run')
+        self.assertNotIn('WARN linger', out)
+
+    def test_a_foreign_unit_is_moved_aside_and_comes_back_on_uninstall(self):
+        self.install()
+        self.units.mkdir(parents=True)
+        (self.units / 'claude-routines.timer').write_text('[Timer]\nOnCalendar=hourly\n')
+        code, out = self.svc()
+        self.assertIn('the old one is', out)
+        self.assertEqual(len(list(self.units.glob('claude-routines.timer.bak-*'))), 1)
+        code, out = self.run_cli('uninstall')
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.units / 'claude-routines.timer').read_text(), '[Timer]\nOnCalendar=hourly\n')
+        self.assertFalse((self.units / 'claude-routines.service').exists())
+
+
+class Enable(ServicesBase):
+    def test_enable_reloads_and_enables_every_timer_and_uninstall_disables_them(self):
+        self.install()
+        code, out = self.svc('--enable')
+        self.assertEqual(code, 0, out)
+        calls = self.calls()
+        self.assertIn('systemctl --user daemon-reload', calls)
+        self.assertIn('systemctl --user enable --now claude-routines.timer', calls)
+        self.assertIn('systemctl --user enable --now supervisor-watchdog.timer', calls)
+        self.assertIn('systemctl --user enable --now usage-watch.timer', calls)           # the piece's own installer
+        self.assertIn('systemctl --user enable claude-sessions-sync.service', calls)
+        self.log.unlink()
+        code, out = self.run_cli('uninstall')
+        self.assertEqual(code, 0, out)
+        calls = self.calls()
+        for unit in ('claude-routines.timer', 'supervisor-watchdog.timer', 'usage-watch.timer', 'claude-sessions-sync.service'):
+            self.assertIn(f'systemctl --user disable --now {unit}', calls)
+        self.assertEqual(list(self.units.glob('*')), [])
+
+    def test_a_broken_user_session_is_an_error_not_a_silent_success(self):
+        self.install()
+        self.fake('systemctl', 'exit 1\n')
+        code, out = self.svc('--enable')
+        self.assertEqual(code, 1, out)
+        self.assertIn('daemon-reload', out)
+
+
+class Uninstall(ServicesBase):
+    def test_uninstall_without_enable_removes_the_files_and_runs_no_real_systemctl(self):
+        self.install()
+        self.svc()
+        code, out = self.run_cli('uninstall')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(list(self.units.glob('*')), [])
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((self.target / 'toolkit/services.json').exists())
+
+    def test_a_unit_edited_after_services_is_kept(self):
+        self.install()
+        self.svc()
+        mine = self.units / 'supervisor-watchdog.timer'
+        mine.write_text(mine.read_text().replace('10min', '20min'))
+        code, out = self.run_cli('uninstall')
+        self.assertIn('kept      ~/.config/systemd/user/supervisor-watchdog.timer (edited after services)', out)
+        self.assertTrue(mine.is_file())
+
+
+class RemoteControl(ServicesBase):
+    modules = 'core,routines'
+
+    def declare(self, text: str) -> None:
+        self.write('override.yaml', 'schema: 1\n' + text, self.override)
+
+    def test_claude_rc_is_generated_only_when_the_override_provides_the_script(self):
+        self.declare('machine:\n  services: [claude-rc]\n  bin:\n    - {name: rc, why: keeps remote control alive}\n')
+        self.install(override=True)
+        code, out = self.svc(override=True)
+        self.assertIn('skip     claude-rc: ~/.local/bin/rc is declared by the override but is missing', out)
+        self.assertFalse((self.units / 'claude-rc.service').exists())
+        rc = self.home / '.local/bin/rc'
+        rc.parent.mkdir(parents=True)
+        rc.write_text('#!/bin/sh\n')
+        rc.chmod(0o755)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        service = (self.units / 'claude-rc.service').read_text()
+        self.assertIn('ExecStart=%h/.local/bin/rc autostart', service)
+        self.assertNotIn(str(self.home), service)
+        self.assertIn('OnUnitActiveSec=5min', (self.units / 'claude-rc.timer').read_text())
+
+    def test_without_a_declaration_nothing_about_rc_is_written(self):
+        self.install()
+        code, out = self.svc()
+        self.assertNotIn('claude-rc', out)
+        self.assertFalse((self.units / 'claude-rc.service').exists())
+
+    def test_declared_but_not_listed_as_a_service_is_not_generated(self):
+        self.declare('machine:\n  bin: [rc]\n')
+        self.install(override=True)
+        rc = self.home / '.local/bin/rc'
+        rc.parent.mkdir(parents=True)
+        rc.write_text('#!/bin/sh\n')
+        rc.chmod(0o755)
+        self.svc(override=True)
+        self.assertFalse((self.units / 'claude-rc.service').exists())
+
+    def test_a_bad_machine_section_is_an_override_error(self):
+        self.declare('machine:\n  bin: [{name: ../rc}]\n')
+        code, out = self.run_cli('install', override=True)
+        self.assertEqual(code, 2, out)
+        self.assertIn('machine.bin', out)
+
+
+class FallbackIsGatedByItsConfig(ServicesBase):
+    modules = 'core,accounts,provider-fallback'
+
+    def test_it_is_skipped_while_inert_and_run_once_its_config_turns_it_on(self):
+        self.install()
+        code, out = self.svc()
+        self.assertIn('skip     fallback-mode: its config piece has enabled false', out)
+        self.assertFalse((self.units / 'fallback-mode.timer').exists())
+        self.write('config/fallback-mode.json', json.dumps({'enabled': True, 'bin_links': [], 'bin_dir': str(self.home / '.local/bin')}),
+                   self.override)
+        self.install(override=True)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        self.assertTrue((self.units / 'fallback-mode.timer').is_file())
+        self.assertEqual(self.calls(), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

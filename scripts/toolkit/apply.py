@@ -9,7 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import SCHEMA, settings_merge
+from . import SCHEMA, settings_layer, settings_merge
 from .paths import BACKUPS_REL, MANIFEST_REL
 from .plan import Plan, block_strip, read_manifest, sha
 
@@ -73,8 +73,8 @@ def install(plan: Plan, toolkit_version: str) -> dict:
             if path.is_file():
                 path.unlink()
     settings_path = target / 'settings.json'
-    hooks_added = [settings_merge.key_of(r) for r in plan.hooks_to_add]
-    if plan.hooks_to_add:
+    hooks_added = list(previous.get('hooks_added', []))
+    if plan.hooks_to_add or plan.hooks_changed() or plan.settings_changes:
         settings = settings_merge.read(settings_path)
         if settings_path.exists() and 'settings.json' not in originals:
             bpath = backup_dir / 'settings.json'
@@ -83,7 +83,8 @@ def install(plan: Plan, toolkit_version: str) -> dict:
             originals['settings.json'] = str(bpath.relative_to(target))
         elif not settings_path.exists():
             originals.setdefault('settings.json', None)
-        settings_merge.add(settings, plan.hooks_to_add)
+        hooks_added = settings_merge.keys_after(hooks_added, settings_merge.reconcile(settings, plan.hook_records))
+        settings_layer.apply(settings, plan.settings_changes)
         write_atomic(settings_path, settings_merge.dumps(settings), 0o600 if not settings_path.exists() else None)
     manifest = {
         'schema': SCHEMA,
@@ -93,7 +94,8 @@ def install(plan: Plan, toolkit_version: str) -> dict:
         'files': {a.dest: {'sha256': sha(a.desired.content), 'source': a.desired.source,
                            'module': a.desired.module, 'merge': a.desired.merge}
                   for a in plan.actions if a.desired is not None},
-        'hooks_added': [list(k) for k in previous.get('hooks_added', [])] + hooks_added,
+        'hooks_added': hooks_added,
+        'settings_added': settings_layer.merge_records(previous.get('settings_added', []), plan.settings_changes),
         'originals': originals,
     }
     write_atomic(target / MANIFEST_REL, (json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode())
@@ -105,7 +107,8 @@ def uninstall(target: Path, dry_run: bool = False) -> list[str]:
     manifest = read_manifest(target)
     if not manifest:
         return ['nothing to uninstall: no toolkit manifest in ' + str(target)]
-    report: list[str] = []
+    from . import services      # the units `services` wrote are undone first: their pieces are still installed
+    report: list[str] = services.undo(target, dry_run)
     originals = manifest.get('originals', {})
     for dest, info in sorted(manifest.get('files', {}).items()):
         path = target / dest
@@ -142,11 +145,16 @@ def uninstall(target: Path, dry_run: bool = False) -> list[str]:
                 _prune_empty(path.parent / '__pycache__', target)
                 _prune_empty(path.parent, target)
     keys = [tuple(k) for k in manifest.get('hooks_added', [])]
+    records = manifest.get('settings_added', [])
     settings_path = target / 'settings.json'
-    if keys and settings_path.exists():
+    if (keys or records) and settings_path.exists():
         settings = settings_merge.read(settings_path)
-        settings, n = settings_merge.remove(settings, keys)
-        report.append(f'hooks     removed {n} of {len(keys)} toolkit entries from settings.json')
+        if keys:
+            settings, n = settings_merge.remove(settings, keys)
+            report.append(f'hooks     removed {n} of {len(keys)} toolkit entries from settings.json')
+        if records:
+            settings, lines = settings_layer.revert(settings, records)
+            report.extend(lines)
         if not dry_run:
             if not settings and originals.get('settings.json', 'x') is None:
                 settings_path.unlink()
