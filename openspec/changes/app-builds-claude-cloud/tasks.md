@@ -19,7 +19,7 @@ bare repository as `origin`, throwaway directories, and, in the Android build te
 
 ## 1. Tests first (they must fail on the old code)
 
-- [ ] 1.1 Rewrite `TestBuilds` in `scripts/toolkit/tests/pieces/test_cloud_tests.py` for the new recipe and commands
+- [x] 1.1 Rewrite `TestBuilds` in `scripts/toolkit/tests/pieces/test_cloud_tests.py` for the new recipe and commands
   (replace `FAKE_GH` by a fake `gh` that records its call in a file and exits 99; replace the Actions scenarios by the
   Android scenarios of `cloud-app-builds`: recipe validation (good, missing suite, each bad value, the iOS keys and the
   iOS target without a workflow, a key of the other platform), legacy `workflow` key on a target without `platform`, `build` to `SENT` and `QUEUED`, `NOT_PUSHED`, no builds, unknown target, suite-only preflight,
@@ -29,23 +29,23 @@ bare repository as `origin`, throwaway directories, and, in the Android build te
   fallback, the no-`gh` guarantee for Android).
   Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_cloud_tests.TestBuilds` fails, with assertion errors and
   no import or setup error.
-- [ ] 1.2 Add `TestBuildFetch` and `TestBuildPrune` in the same file for the `cloud-build-artifacts` scenarios of fetch,
+- [x] 1.2 Add `TestBuildFetch` and `TestBuildPrune` in the same file for the `cloud-build-artifacts` scenarios of fetch,
   verification, deletion, foreign branches, `--keep-branch`, pruning and `status`. Each test builds the artifact branch with
   the kit's own publish function against a local bare `origin`, then edits one thing (manifest field, a part byte, the
   tip) to make the failing case.
   Check: the new classes fail (assertion errors) on the old code.
-- [ ] 1.3 Add kit tests to `scripts/toolkit/tests/pieces/test_cloud_tests_kit.py` for packing (parts, hashes, red build,
+- [x] 1.3 Add kit tests to `scripts/toolkit/tests/pieces/test_cloud_tests_kit.py` for packing (parts, hashes, red build,
   no match, name clash, size cap, symlink escape), publishing (real push to a local bare repository, assistant identity,
   rejected push with three attempts, exit 96 result) with `PART_BYTES` lowered.
   Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_cloud_tests_kit` fails only in the new tests.
-- [ ] 1.4 Add policy and text tests: in a new `scripts/toolkit/tests/pieces/test_app_build_refusal.py` the refusal
+- [x] 1.4 Add policy and text tests: in a new `scripts/toolkit/tests/pieces/test_app_build_refusal.py` the refusal
   text for an Android project, a project with no builds, an iOS tool with an iOS workflow declared and an iOS tool without
   one, from `heavy-job` and from the gate (the existing `test_heavy_job_app_build.py` only covers the classifier table); a
   second new small test module `scripts/toolkit/tests/pieces/test_no_actions_in_builds.py` that searches the listed shipped files for
   `github actions`, `workflow_dispatch` and `un workflow` (each match must sit in a sentence that also contains `iOS`; for
   `cambios.md` only the new entry is checked) and for `CI del proyecto` (no match), and checks the first bullet and the load-test bullet of the rule.
   Check: both fail on the old texts.
-- [ ] 1.5 Add `TestIosBuilds` in the same file for the iOS route, with the working fake `gh` of the old tests: dispatch of a
+- [x] 1.5 Add `TestIosBuilds` in the same file for the iOS route, with the working fake `gh` of the old tests: dispatch of a
   manual workflow (`on: workflow_dispatch`, a block with only that key, a flow list of one), refusal of every other trigger
   and of an unreadable `on:` or a missing file (exit 2, `BUILD_WORKFLOW_NOT_MANUAL`, `gh` not called), the workflow read at
   the pushed commit and not in the working tree, `--ref` and the recipe's `ref`, run lookup (old runs and other events are
