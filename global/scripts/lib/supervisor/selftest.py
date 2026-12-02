@@ -707,8 +707,13 @@ def cmd_self_test(args):
         for name in os.listdir(directory):
             os.remove(os.path.join(directory, name))
     fixture('local_hung')
+    # Busy with its last activity a minute ahead (idle 0) while the watcher takes its first snapshot, then active now:
+    # it crosses the 1-s threshold during the wait however long the watcher took to start. Written as active now
+    # before the start, a watcher slower than 1 s saw it already hung and stayed quiet (a loaded machine).
+    cli('local_hung', status='busy', updatedAt=int(time.time() * 1000) + 60000)
+    pr = waiting('--hung-after', '1', timeout='8', hold=True)
     cli('local_hung', status='busy', updatedAt=int(time.time() * 1000))
-    pr = waiting('--hung-after', '1', timeout='5')
+    release(pr)
     code, lines = finish(pr)
     check('wait: HUNG when a busy session crosses the threshold during the wait', code == 0 and len(lines) == 1 and re.fullmatch(r'HUNG local_hung idle_s=\d+', lines[0]) is not None)
 
@@ -2399,9 +2404,13 @@ def cmd_self_test(args):
     check('workspace: release works once nothing is busy or open', r.returncode == 0 and r.stdout.startswith('RELEASED '))
     sh('git', 'branch', 'refw', cwd=ws_a)
     old_w = subprocess.run(['git', '-C', ws_a, 'rev-parse', 'refw'], capture_output=True, text=True, env=env).stdout.strip()
+    ready = os.path.join(tmp, f'ready-{time.monotonic_ns()}')
     pr = subprocess.Popen([sys.executable, runtime.ENTRY, 'wait', '--dir', ws, '--interval', '0.2', '--timeout', '8', '--all-idle-after', '0',
-                           '--refs', 'a:refw,refw,b:nope'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
-    time.sleep(1.0)
+                           '--refs', 'a:refw,refw,b:nope'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          env=dict(env, SUPERVISOR_WAIT_READY=ready))
+    limit = time.monotonic() + 20
+    while not os.path.exists(ready) and pr.poll() is None and time.monotonic() < limit:
+        time.sleep(0.02)  # the commit must come after the watcher read the refs, or it is part of its baseline
     sh('git', '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'c3', cwd=ws_a)
     sh('git', 'branch', '-f', 'refw', 'HEAD', cwd=ws_a)
     code, lines = finish(pr)
@@ -3098,12 +3107,12 @@ def cmd_self_test(args):
                                       ('ssv', 'local_ssv', 'trabajo', repo), ('sfree', 'local_sfree', 'libre', other)):
         put(sessions_dir, name + '.json', {'pid': os.getpid(), 'cwd': where, 'sessionId': 'cli-' + name, 'hostSessionId': local,
                                            'name': title, 'status': 'busy'})
-    typing = u_text(2, 'sigue', origin={'kind': 'human'})
-    sv_path = ag_transcript([old_human, typing] + busy)
-
     def sv_ask(session, cwd=repo, tool='AskUserQuestion', tool_input=None, records=None):
+        # Without records, the developer typed here 2 min ago. The transcript is written at each call: one written once
+        # and reused by checks far below went past the 3-min presence window on a loaded machine (2026-12-02).
+        typing = u_text(2, 'sigue', origin={'kind': 'human'})
         payload = {'hook_event_name': 'PreToolUse', 'tool_name': tool, 'session_id': session, 'cwd': cwd,
-                   'transcript_path': ag_transcript(records) if records is not None else sv_path,
+                   'transcript_path': ag_transcript([old_human, typing] + busy if records is None else records),
                    'tool_input': {} if tool_input is None else tool_input}
         return hook(payload)
 
@@ -3506,18 +3515,26 @@ def cmd_self_test(args):
             fh.write(filler + '\n')
         fh.write(json.dumps(u_text(1, 'sigue', origin={'kind': 'human'}), separators=(',', ':')) + '\n')
     payload_big = {'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion', 'session_id': 'cli-ag', 'transcript_path': big}
-    began = time.perf_counter()
-    r_present = hook(payload_big)
-    took_present = time.perf_counter() - began
+
+    def timed_hook(expect):
+        """The whole hook process three times: every run must give the expected answer, and the fastest is the time.
+        One scheduling hiccup on a loaded machine (a CI runner, parallel self-tests) does not turn the check red; a
+        path slower than the bound is slower in every run."""
+        ok, times = True, []
+        for _ in range(3):
+            began = time.perf_counter()
+            ok = expect(hook(payload_big)) and ok
+            times.append(time.perf_counter() - began)
+        return ok, min(times)
+
+    present_ok, took_present = timed_hook(allowed)
     with open(big) as src, open(big + '.absent', 'w') as dst:
         dst.writelines(line for line in src if 'sigue' not in line)
     os.replace(big + '.absent', big)
-    began = time.perf_counter()
-    r_absent = hook(payload_big)
-    took_absent = time.perf_counter() - began
+    absent_ok, took_absent = timed_hook(denied)
     check(f'ask gate: {os.path.getsize(big) // (1 << 20)} MB transcript, present {took_present:.2f} s / absent {took_absent:.2f} s '
-          f'(whole hook process, < 1.5 s each)',
-          allowed(r_present) and denied(r_absent) and took_present < 1.5 and took_absent < 1.5)
+          f'(whole hook process, fastest of 3, < 1.5 s each)',
+          present_ok and absent_ok and took_present < 1.5 and took_absent < 1.5)
     log_rows = [ln.split('\t') for ln in open(os.path.join(ag_dir, 'decisions.log')).read().splitlines()]
     decisions = {row[2] for row in log_rows}
     check('ask gate: decisions.log has `ts sid8 decision tool reason` rows for allow and deny',
