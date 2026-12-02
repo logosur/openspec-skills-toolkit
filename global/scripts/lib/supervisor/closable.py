@@ -115,7 +115,7 @@ def closable_report(project, owner, rows=None, kids=None, now=None):
 
 
 def cmd_closable(args):
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None))
     with lock_mod.Store() as store:
         owner = store.read(project['key'])
     candidates, held, working, cut = closable_report(project, owner)
@@ -144,7 +144,7 @@ def cmd_closable(args):
 
 def cmd_hold(args):
     """Owner only: park one finished session for a while, with the written rule that forbids closing it."""
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     if not args.clear and not (args.reason or '').strip():
         util.die('--reason is required: the written rule or fact that forbids closing this session now', 2)
     if not args.clear and verdicts._RE_REMOTE_CONTROL.search(args.reason):

@@ -1,7 +1,7 @@
 """The texts with which the gate denies a question."""
 import json
 
-from . import ask_gate, session_roles, settings
+from . import ask_gate, session_roles, settings, subprojects
 
 
 def deny_parked_tool(kind, lock):
@@ -45,7 +45,7 @@ def deny_question(owner, local):
         reason = head + f'Para eso, la sesión de preguntas es {mailbox} (SendMessage).' + tail
     else:
         reason = (head + 'Para eso, si no tienes sesión de preguntas, ábrela '
-                  f'(F5: start_session «{settings.questions_title(project)}») y guárdalo con '
+                  f'(F5: start_session «{settings.questions_title(project, subprojects.lock_label(owner))}») y guárdalo con '
                   f'supervisor-lock beat --session {local} --mailbox <id>.' + tail)
         if mailbox:
             reason = f'(La sesión de preguntas {mailbox} guardada en el cerrojo ya no existe o está archivada.) ' + reason
