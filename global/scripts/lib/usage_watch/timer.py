@@ -18,7 +18,10 @@ def units(cfg: dict, script: str) -> dict[str, str]:
     interval = max(1, int(cfg['timer_interval_min']))
     service = ('[Unit]\nDescription=usage-watch measuring cycle (collect, detect, page)\n\n'
                '[Service]\nType=oneshot\n'
-               f'ExecStart={sys.executable} {os.path.realpath(script)} tick\n')
+               f'ExecStart={sys.executable} {os.path.realpath(script)} tick\n'
+               # a background measurement must not compete with the sessions: low CPU and disk priority and a soft
+               # memory limit (MemoryHigh throttles); MemoryMax is never set, so the kernel never kills a tick
+               f'Nice=10\nIOSchedulingClass=idle\nMemoryHigh={cfg["service_memory_high"]}\n')
     timer = ('[Unit]\nDescription=Run usage-watch tick periodically\n\n'
              f'[Timer]\nOnBootSec=5min\nOnUnitActiveSec={interval}min\nUnit={SERVICE}\n\n'
              '[Install]\nWantedBy=timers.target\n')
