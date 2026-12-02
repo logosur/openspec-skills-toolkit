@@ -20,9 +20,9 @@ notes:
     Opt-in, never a default, and inert as shipped: the config piece has enabled false and no model. Set both in your
     override before installing the timer.
   - >-
-    The installer writes no timer and no link. `python3 ~/.claude/scripts/fallback-mode install` (`--print` shows
-    everything and writes nothing) writes the user service and timer and links the names in bin_links; `uninstall`
-    removes only what it recorded.
+    `install` writes no timer and no link. `./install.sh services` runs `python3 ~/.claude/scripts/fallback-mode install`
+    once the config piece is on: it writes the user service and timer and links the names in bin_links (`--print`
+    shows everything and writes nothing; `uninstall` removes only what it recorded).
   - >-
     Usage is read through the accounts module's account-switch script and its shared cache, the desktop app's
     plan-usage-history.json, and get_usage calls captured by fallback-usage-capture; without a trusted reading the
