@@ -31,3 +31,6 @@ openspec-skills-toolkit.zip
 # Python bytecode
 __pycache__/
 *.pyc
+
+# override bases recorded by install (live in the override, never in this repo)
+override.lock.json

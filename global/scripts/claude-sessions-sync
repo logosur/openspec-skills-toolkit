@@ -7,7 +7,9 @@ The conversation itself lives in ~/.claude/projects/ and is shared by every acco
 This copies each record to the folders of all the other accounts, so after switching account
 the sidebar shows the same sessions, continuing the same conversations.
 
-    claude-sessions-sync run        keep syncing (the user service claude-sessions-sync.service)
+    claude-sessions-sync run        keep syncing (the user service claude-sessions-sync.service): on inotifywait
+                                    events when that program is installed (a rescan every minute as a safety
+                                    net), else a scan every 10 s; SIGHUP or SIGUSR1 scans at once
     claude-sessions-sync once       one pass; add --dry-run to only print what it would do
     claude-sessions-sync status     folders, sessions per folder, deleted sessions
     claude-sessions-sync install    write the user unit for this copy and start it (once per machine)
@@ -33,7 +35,9 @@ import fcntl
 import json
 import os
 import re
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -48,7 +52,10 @@ UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 RECORD_RE = re.compile(r"^local_[0-9a-f-]{36}\.json$")
 TMP_PREFIX = ".claude-sessions-sync."
 ACCOUNT_SWITCH = HOME / ".claude/scripts/account-switch"
-POLL_SECONDS = 2.0
+POLL_SECONDS = 10.0          # without inotify: how often the folders are scanned
+WATCH_HEARTBEAT_SECONDS = 60.0   # with inotify: a safety rescan in case an event was missed
+EVENT_SETTLE_SECONDS = 0.3   # after an event, wait for the burst to end before scanning
+INOTIFY_RETRY_SECONDS = 300.0
 MISSING_RECHECK_SECONDS = 0.5
 
 
@@ -61,6 +68,130 @@ def notify(summary, body):
         subprocess.run(["notify-send", "-a", "Claude", summary, body], timeout=5, check=False)
     except (OSError, subprocess.SubprocessError):
         pass
+
+
+class Waiter:
+    """What the loop sleeps on between passes: `inotifywait` events when that program exists (no new dependency; the
+    program is optional), else a plain interval. SIGHUP and SIGUSR1 always end the wait at once, so a pass can be
+    requested from outside (`systemctl --user kill -s USR1 claude-sessions-sync`) whichever way it is waiting.
+    `wait()` returns why it woke: "event", "signal" or "timeout"."""
+
+    def __init__(self, root, interval=POLL_SECONDS, heartbeat=WATCH_HEARTBEAT_SECONDS, use_inotify=True,
+                 settle=EVENT_SETTLE_SECONDS, install_signals=True):
+        self.root = Path(root)
+        self.interval, self.heartbeat, self.settle = interval, heartbeat, settle
+        self.use_inotify = use_inotify
+        self.proc = None
+        self.next_try = 0.0
+        self.buffer = b""
+        self.wake_r, self.wake_w = os.pipe()
+        os.set_blocking(self.wake_r, False)
+        os.set_blocking(self.wake_w, False)
+        self.old_handlers = {}
+        if install_signals:
+            for sig in (signal.SIGHUP, signal.SIGUSR1):
+                self.old_handlers[sig] = signal.signal(sig, self._on_signal)
+
+    def _on_signal(self, signum, frame):
+        try:
+            os.write(self.wake_w, b"s")
+        except OSError:
+            pass
+
+    def _start_watch(self):
+        """Start inotifywait on the sessions folder when it exists and the program is installed."""
+        if not self.use_inotify or self.proc is not None or time.monotonic() < self.next_try:
+            return
+        self.next_try = time.monotonic() + INOTIFY_RETRY_SECONDS
+        program = shutil.which("inotifywait")
+        if not program or not self.root.is_dir():
+            return
+        try:
+            self.proc = subprocess.Popen(
+                [program, "-m", "-r", "-q", "-e", "create,close_write,delete,moved_to,moved_from",
+                 "--format", "%w%f", str(self.root)],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            os.set_blocking(self.proc.stdout.fileno(), False)
+            self.buffer = b""
+            log(f"watching {self.root} with inotifywait (rescan every {self.heartbeat:g}s as a safety net)")
+        except OSError as exc:
+            self.proc = None
+            log(f"inotifywait not started, polling every {self.interval:g}s: {exc!r}")
+
+    def _events(self):
+        """Names read from inotifywait; our own temporary files do not count. None when the program has died."""
+        try:
+            chunk = os.read(self.proc.stdout.fileno(), 65536)
+        except BlockingIOError:
+            return []
+        except OSError:
+            chunk = b""
+        if not chunk:
+            self.close_watch()
+            log(f"inotifywait stopped, polling every {self.interval:g}s")
+            return None
+        self.buffer += chunk
+        *lines, self.buffer = self.buffer.split(b"\n")
+        return [ln for ln in lines if ln and TMP_PREFIX.encode() not in ln]
+
+    def close_watch(self):
+        proc, self.proc = self.proc, None
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            if proc.stdout:
+                proc.stdout.close()
+
+    def close(self):
+        self.close_watch()
+        for sig, handler in self.old_handlers.items():
+            signal.signal(sig, handler)
+        for fd in (self.wake_r, self.wake_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def _drain_signal(self):
+        try:
+            os.read(self.wake_r, 4096)
+        except OSError:
+            pass
+
+    def wait(self):
+        self._start_watch()
+        limit = self.heartbeat if self.proc is not None else self.interval
+        deadline = time.monotonic() + limit
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return "timeout"
+            fds = [self.wake_r] + ([self.proc.stdout.fileno()] if self.proc is not None else [])
+            ready, _, _ = select.select(fds, [], [], remaining)
+            if self.wake_r in ready:
+                self._drain_signal()
+                return "signal"
+            if self.proc is not None and self.proc.stdout.fileno() in ready:
+                names = self._events()
+                if names is None:                      # the program died: poll from now on
+                    deadline = min(deadline, time.monotonic() + self.interval)
+                elif names:
+                    self._settle()
+                    return "event"
+
+    def _settle(self):
+        """Let a burst of events (the app writes a record in several steps) end before the pass."""
+        end = time.monotonic() + self.settle
+        while self.proc is not None:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return
+            ready, _, _ = select.select([self.proc.stdout.fileno()], [], [], remaining)
+            if ready and self._events() is None:
+                return
 
 
 class Syncer:
@@ -476,7 +607,10 @@ def main():
     ap.add_argument("--root", default=os.environ.get("CLAUDE_SESSIONS_ROOT", DEFAULT_ROOT))
     ap.add_argument("--state-dir", default=os.environ.get("CLAUDE_SESSIONS_SYNC_STATE", DEFAULT_STATE))
     ap.add_argument("--backup-dir", default=BACKUPS)
-    ap.add_argument("--interval", type=float, default=POLL_SECONDS)
+    ap.add_argument("--interval", type=float, default=POLL_SECONDS,
+                    help="seconds between scans when inotifywait is not available (default %(default)g); SIGHUP or "
+                         "SIGUSR1 scans at once")
+    ap.add_argument("--no-inotify", action="store_true", help="always poll, even if inotifywait is installed")
     args = ap.parse_args()
     if args.command == "self-test":
         return cmd_self_test()
@@ -502,18 +636,23 @@ def main():
 
     def loop():
         syncer.first_run_backup()
-        log(f"watching {syncer.root} every {args.interval:g}s")
+        waiter = Waiter(syncer.root, args.interval, use_inotify=not args.no_inotify)
+        log(f"watching {syncer.root}: inotifywait events when installed, else every {args.interval:g}s; "
+            "SIGHUP or SIGUSR1 scans at once")
         failures = 0
-        while True:
-            try:
-                syncer.one_pass()
-                failures = 0
-            except Exception as exc:  # keep the service alive across a bad pass
-                failures += 1
-                log(f"pass failed: {exc!r}")
-                if failures == 5:
-                    notify("Claude: sync de sesiones con fallos", f"{exc!r}; mira journalctl --user -u claude-sessions-sync")
-            time.sleep(args.interval)
+        try:
+            while True:
+                try:
+                    syncer.one_pass()
+                    failures = 0
+                except Exception as exc:  # keep the service alive across a bad pass
+                    failures += 1
+                    log(f"pass failed: {exc!r}")
+                    if failures == 5:
+                        notify("Claude: sync de sesiones con fallos", f"{exc!r}; mira journalctl --user -u claude-sessions-sync")
+                waiter.wait()
+        finally:
+            waiter.close()
 
     with_lock(Path(args.state_dir), loop)
     return 0

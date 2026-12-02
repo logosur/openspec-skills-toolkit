@@ -24,7 +24,7 @@ notes:
     the cloud-tests config piece. A project declares how in the `builds` section of its `.claude/cloud-tests.json`
     (a GitHub Actions workflow) and uses `cloud-tests build`, `build-wait` and `build-fetch`; without it the refusal
     tells the session to park the step and tell the project's supervisor.
-  - "The installer writes no timer: `cloud-tests sweep` (stops this machine's idle cloud runners) is meant to run from a periodic user unit, for example next to the supervisor watchdog."
+  - "`install` writes no timer: `cloud-tests sweep` (stops this machine's idle cloud runners) runs from the supervisor watchdog unit that `./install.sh services` writes when the supervision module is installed too."
   - >-
     Only with the provider-fallback module installed, cloud-tests reads fresh machine-wide fallback state and answers
     `LOCAL fallback mode` from `check` and `request` (a session-scoped force is ignored), so suites use local heavy-job;
