@@ -59,6 +59,27 @@ segment, and every tool other than `Bash` and `mcp__*`.
 - **WHEN** `Read`, `Edit` or `Bash` with `ls` is called
 - **THEN** it passes with no output
 
+### Requirement: A mail server allows only read-only tools
+On a connector whose `<server>` matches `mail_servers` (default: its name holds `mail`, `outlook`, `brevo`, `sendgrid`,
+`postmark`, `imap`, `smtp`, `mandrill`, `sparkpost` or `resend`) the gate SHALL deny every tool that matches no
+`mail_read_tools` pattern (default: names starting with `search`, `get`, `list`, `read`, `fetch` or `download`), so a
+write tool whose name is on no deny list (`sendEmail`, `archive_thread`, `move_to_trash`, `create_filter`) is denied
+too. Servers that `mail_servers` does not match keep the `send_tools` deny list only. Drafts follow the `drafts`
+option.
+
+#### Scenario: Unlisted write on a mail server
+- **GIVEN** the shipped config
+- **WHEN** `mcp__mailsrv__sendEmail` or `mcp__mailsrv__archive_thread` is called
+- **THEN** each call is denied, while `mcp__mailsrv__search_threads` passes
+
+#### Scenario: Other servers keep the deny list
+- **WHEN** `mcp__drivesrv__archive_file` is called
+- **THEN** it passes
+
+#### Scenario: Commands that only print or check
+- **WHEN** Bash runs `mail -V` or `sendmail -bp`
+- **THEN** each passes
+
 ### Requirement: Drafts are off by default
 The shipped `drafts` value SHALL be `false`. With `drafts: true` the gate SHALL allow only tools matching
 `draft_tools` (default `create_draft`, `update_draft`) and SHALL keep denying every other write tool.
