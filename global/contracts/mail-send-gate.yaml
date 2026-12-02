@@ -57,3 +57,26 @@ probes:
     stdin_raw: "{not json"
     exit: [0]
     stdout: empty
+  - name: a write the deny list does not name is denied on a mail server
+    stdin: {tool_name: mcp__mailsrv__sendEmail, session_id: probe, tool_input: {}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: archiving on a mail server is denied
+    stdin: {tool_name: mcp__mailsrv__archive_thread, session_id: probe, tool_input: {}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: a camel-case read on a mail server passes
+    stdin: {tool_name: mcp__mailsrv__getMessage, session_id: probe, tool_input: {}}
+    exit: [0]
+    stdout: empty
+  - name: a terminal connector send is denied
+    stdin: {tool_name: mcp__terminal__run_in_terminal, session_id: probe, tool_input: {command: "sendmail -t < m"}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: sendmail only printing the queue passes
+    stdin: {tool_name: Bash, session_id: probe, tool_input: {command: "sendmail -bp"}}
+    exit: [0]
+    stdout: empty

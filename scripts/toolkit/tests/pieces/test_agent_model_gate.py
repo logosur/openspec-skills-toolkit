@@ -196,6 +196,16 @@ class GateTest(unittest.TestCase):
         self.assert_allowed(self.agent(description='explore', prompt='look', model='sonnet'))
         self.assert_denied(self.agent(description='explore', prompt='look'), 'names no model')
 
+    def test_austerity_message_says_where_the_opus_pieces_go(self):
+        self.set_config(austerity=True)
+        reason = self.assert_denied(self.agent(description='write the spec ' + MARK, prompt='x', model='opus'),
+                                    'austerity')
+        for words in ('Sonnet', 'advisor', 'under its cap', 'panel stays on Opus'):
+            self.assertIn(words, reason)
+        reason = self.assert_denied(self.start(initiation='user_asked', title='t', prompt='x ' + MARK,
+                                               model='claude-opus-5-5'), 'austerity')
+        self.assertIn('panel stays on Opus', reason)
+
     def test_austerity_drops_the_advisor_cap_to_one(self):
         self.set_config(austerity=True, advisor_max_per_day=4)
         self.assert_allowed(self.advisor())

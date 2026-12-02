@@ -470,6 +470,19 @@ class GlobalTreeChecks(CatalogTestCase):
         self.write('global/scripts/stray', 'x\n')
         self.assertFinding('ERROR', 'global/scripts/stray', 'global-orphan', 'not installed')
 
+    def test_settings_layer_must_be_listed_and_exist(self):
+        self.write('global/settings/base.core.json', '{"defaults": {}}')
+        self.assertFinding('ERROR', 'global/settings/base.core.json', 'global-orphan', 'settings layer')
+        manifest = (self.root / 'global/modules/core.yaml').read_text()
+        self.write('global/modules/core.yaml', manifest + 'settings: [global/settings/base.core.json]\n')
+        self.assertNoRule('global-orphan')
+        (self.root / 'global/settings/base.core.json').unlink()
+        self.assertFinding('ERROR', 'global/modules/core.yaml', 'global-manifest', 'settings layer')
+
+    def test_systemd_templates_are_not_orphans(self):
+        self.write('global/systemd/unit.service.in', '[Service]\nExecStart=@X@\n')
+        self.assertNoRule('global-orphan')
+
     def test_hook_runs_a_piece_not_installed(self):
         self.write('global/settings/hooks.core.json',
                    '{"Stop": [{"hooks": [{"type": "command", "command": "~/.claude/hooks/absent"}]}]}')

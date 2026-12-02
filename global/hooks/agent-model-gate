@@ -14,9 +14,10 @@ What it checks, per tool (every deny is a plain PreToolUse deny with the way out
     start) needs an explicit `model`; an Opus or Fable id needs the same mark in `prompt` or `background`.
   - `advisor`: at most `advisor_max_per_day` calls per session in a rolling 24 hours (0 denies every call). The
     counter lives in <state>/<session id>.json. The deny tells the session to carry on without the advisor.
-    Note: in the transcripts this was written against the advisor shows up as a server-side tool call, which is not
-    run by the client, so the host may never fire PreToolUse for it. The matcher is registered anyway: if the host
-    does call it, the cap applies, and if it does not, nothing is lost.
+    Note: the advisor is a server-side tool, which the client does not run, so the host does not fire PreToolUse
+    for it and this cap does not act in practice. The matcher is registered anyway (if a host ever calls it the cap
+    applies). With the `usage` module the cap is MEASURED instead: `usage-watch` reads this piece's value (1 under
+    austerity) and reports `advisor-excess`; no hook enforces it.
 
 Config piece `agent-model-gate` (a wrong or missing value keeps the default below). The gate ships OFF: with
 `enabled` false (the default) the hook allows every call and writes no state, and it only acts once the private config
@@ -82,7 +83,9 @@ REASON_EXPENSIVE = (
 )
 REASON_AUSTERITY = (
     'agent-model-gate: austerity is on, so Opus and Fable models are denied even with a reason (only the decision '
-    'panel is excepted). Use a Sonnet model, or Haiku for trivial searches.'
+    'panel is excepted). Use a Sonnet model, or Haiku for trivial searches. A piece that would go to Opus (writing a '
+    'spec, redoing rejected work, a complex piece) goes to Sonnet instead, with a consultation of the advisor if the '
+    'session is still under its cap; the decision panel stays on Opus.'
 )
 REASON_ADVISOR = (
     'agent-model-gate: the advisor was used {used} time(s) in this session in the last 24 hours and the cap is {cap}. '

@@ -583,6 +583,152 @@ class UsagePauseTickTest(ClockTestCase):
         self.assertEqual(len(self.started), 1)
 
 
+class CatchupTest(ClockTestCase):
+    """D-08: a weekly job keeps its week through a limited run; a given-back run stays eligible until the cron's
+    next occurrence."""
+
+    WEEKLY = '0 9 * * 1'   # Monday 09:00 (2026-11-02 is a Monday)
+
+    def due(self, now, **state):
+        self.now = R.parse_iso(now)
+        st = {'last_scheduled_for': '2026-10-26T09:00:00+01:00'}
+        st.update(state)
+        R.save_state('demo', st)
+        return R.due_occurrence(self.routine(cron=self.WEEKLY), self.state(), self.now)
+
+    def test_default_catchup_hours(self):
+        self.assertEqual(R.default_catchup_hours('0 9 * * 1'), 72)        # weekly
+        self.assertEqual(R.default_catchup_hours('0 9 * * 1,4'), 72)      # twice a week
+        self.assertEqual(R.default_catchup_hours('0 9 1 * *'), 72)        # monthly, as before
+        self.assertEqual(R.default_catchup_hours('0 9 * 3 *'), 72)        # yearly, as before
+        self.assertEqual(R.default_catchup_hours('0 9 * * 1-5'), 12)      # most weekdays is a daily job
+        self.assertEqual(R.default_catchup_hours('0 * * * *'), 12)
+        self.assertEqual(R.default_catchup_hours('30 8 * * *'), 12)
+
+    def test_a_weekly_job_is_still_due_two_days_late(self):
+        occ = self.due('2026-11-04T09:00:00+01:00')    # Wednesday, 48 h after Monday
+        self.assertEqual(R.iso(occ), '2026-11-02T09:00:00+01:00')
+
+    def test_a_daily_job_is_not_caught_up_after_a_day(self):
+        self.now = R.parse_iso('2026-11-04T09:00:00+01:00')
+        R.save_state('demo', {'last_scheduled_for': '2026-11-01T08:30:00+01:00'})
+        r = self.routine(cron='30 8 * * *')
+        self.assertEqual(R.iso(R.due_occurrence(r, self.state(), self.now)), '2026-11-04T08:30:00+01:00')
+        self.assertIsNone(R.due_occurrence(self.routine(cron='30 8 * * *', catchup_hours=1),
+                                           {'last_scheduled_for': '2026-11-04T08:30:00+01:00'}, self.now))
+
+    def test_a_given_back_week_stays_eligible_until_the_next_occurrence(self):
+        waiting = '2026-11-02T09:00:00+01:00'
+        # Sunday night, six days later: past the catch-up window, before the next Monday
+        occ = self.due('2026-11-08T23:00:00+01:00', waiting_usage=waiting)
+        self.assertEqual(R.iso(occ), waiting)
+        self.assertIsNone(self.due('2026-11-08T23:00:00+01:00'))       # without the mark it is lost
+        for key in ('waiting_network', 'waiting_fallback'):
+            self.assertEqual(R.iso(self.due('2026-11-08T23:00:00+01:00', **{key: waiting})), waiting, key)
+
+    def test_the_next_occurrence_supersedes_the_given_back_one(self):
+        waiting = '2026-11-02T09:00:00+01:00'
+        occ = self.due('2026-11-09T09:00:00+01:00', waiting_usage=waiting)
+        self.assertEqual(R.iso(occ), '2026-11-09T09:00:00+01:00')
+        # and once that one is recorded, the old waiting mark does not bring the old week back
+        st = {'last_scheduled_for': '2026-11-09T09:00:00+01:00', 'waiting_usage': waiting}
+        self.assertIsNone(R.due_occurrence(self.routine(cron=self.WEEKLY), st, R.parse_iso('2026-11-12T09:00:00+01:00')))
+
+    def test_a_waiting_mark_that_is_not_a_firing_time_or_is_already_done_is_ignored(self):
+        self.assertIsNone(self.due('2026-11-08T23:00:00+01:00', waiting_fallback='2026-11-03T13:17:00+01:00'))
+        self.assertIsNone(self.due('2026-11-08T23:00:00+01:00', waiting_usage='2026-10-26T09:00:00+01:00'))
+        self.assertIsNone(self.due('2026-11-08T23:00:00+01:00', waiting_usage='garbage'))
+
+    def test_a_limited_weekly_run_is_picked_up_again_after_the_window(self):
+        self.routine(cron=self.WEEKLY)
+        R.save_state('demo', {'last_scheduled_for': '2026-11-02T09:00:00+01:00',
+                              'previous_scheduled_for': '2026-10-26T09:00:00+01:00'})
+        self.now = R.parse_iso('2026-11-02T09:02:00+01:00')
+        self.claude_result = (1, LIMIT_OUT, '')
+        self.run_routine(scheduled='2026-11-02T09:00:00+01:00')
+        st = self.state()
+        self.assertEqual((st['last_scheduled_for'], st['waiting_usage']),
+                         ('2026-10-26T09:00:00+01:00', '2026-11-02T09:00:00+01:00'))
+        self.now = R.parse_iso('2026-11-07T09:00:00+01:00')     # five days on, usage back
+        self.assertEqual(R.iso(R.due_occurrence(self.routine(cron=self.WEEKLY), st, self.now)),
+                         '2026-11-02T09:00:00+01:00')
+
+
+class StateRaceTest(ClockTestCase):
+    """D-08: the tick and the runs read-modify-write one state file under a lock, with a temp file of their own."""
+
+    def tick(self):
+        with mock.patch.object(R, 'api_reachable', return_value=True), \
+                mock.patch.object(R, 'auth_ok', return_value=True), mock.patch('builtins.print'):
+            return R.cmd_tick(Namespace())
+
+    def test_concurrent_updates_lose_nothing(self):
+        import threading
+        R.save_state('demo', {'n': 0})
+        errors = []
+
+        def work():
+            try:
+                for _ in range(25):
+                    R.update_state('demo', lambda st: st.__setitem__('n', st.get('n', 0) + 1))
+            except Exception as exc:   # pragma: no cover - reported below
+                errors.append(exc)
+        threads = [threading.Thread(target=work) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(self.state()['n'], 200)
+        leftovers = [n for n in os.listdir(R.STATE_DIR) if n.startswith('.tmp-')]
+        self.assertEqual(leftovers, [])
+
+    def test_temp_files_are_unique_per_writer(self):
+        seen = []
+        real = R.os.replace
+        with mock.patch.object(R.os, 'replace', side_effect=lambda a, b: (seen.append(a), real(a, b))[1]):
+            R.save_state('demo', {'a': 1})
+            R.save_state('demo', {'a': 2})
+            R.save_registry({'routines': []})
+        self.assertEqual(len(seen), len(set(seen)))
+        self.assertTrue(all(not p.endswith('.json.tmp') and not p.endswith('registry.json.tmp') for p in seen))
+
+    def test_tick_marks_the_occurrence_before_the_run_starts_and_keeps_the_runs_writes(self):
+        R.save_state('demo', {})
+        seen = {}
+        inner = R.subprocess.run.side_effect
+
+        def spy(cmd, *a, **k):
+            if cmd and cmd[0] == 'systemd-run':
+                seen['at_start'] = dict(self.state())
+                # the run finishes at once and records its own result before the tick returns
+                R.update_state('demo', lambda st: st.update({'last_exit': 0, 'last_result': 'skipped: nothing'}))
+            return inner(cmd, *a, **k)
+        with mock.patch.object(R.subprocess, 'run', side_effect=spy):
+            self.tick()
+        self.assertEqual(seen['at_start']['last_scheduled_for'], '2026-11-04T10:00:00+01:00')
+        st = self.state()
+        self.assertEqual((st['last_exit'], st['last_result']), (0, 'skipped: nothing'))   # not overwritten
+        self.assertEqual(st['last_scheduled_for'], '2026-11-04T10:00:00+01:00')
+
+    def test_a_failed_start_restores_the_state(self):
+        R.save_state('demo', {'last_scheduled_for': PREVIOUS, 'waiting_usage': 'x'})
+        self.started.clear()
+        inner = R.subprocess.run.side_effect
+
+        def failing(cmd, *a, **k):
+            if cmd and cmd[0] == 'systemd-run':
+                return subprocess.CompletedProcess(cmd, 1, '', 'no systemd')
+            return inner(cmd, *a, **k)
+        with mock.patch.object(R.subprocess, 'run', side_effect=failing), \
+                mock.patch('sys.stderr'):
+            self.tick()
+        st = self.state()
+        self.assertEqual(st['last_scheduled_for'], PREVIOUS)
+        self.assertNotIn('last_started_at', st)
+        self.assertEqual(st['waiting_usage'], 'x')
+
+
 class UsageResetsAtTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

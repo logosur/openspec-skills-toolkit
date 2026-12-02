@@ -12,8 +12,11 @@ throwaway HOME and these overrides:
   the throwaway repositories) and GIT_CONFIG_SYSTEM.
 Remotes are local paths or GitHub URLs that no command here contacts (`check` and `local-guard` never fetch).
 """
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
+import itertools
 import json
 import os
 import shutil
@@ -137,7 +140,7 @@ class TestConfig(Base):
         m = self.module()
         self.assertEqual((m.EXCLUDED_NAMES, m.EXCLUDED_OWNERS), (set(), set()))
         with open(REPO_ROOT / 'global/config/cloud-tests.json') as f:
-            self.assertEqual(json.load(f), {'excluded_names': [], 'excluded_owners': [],
+            self.assertEqual(json.load(f), {'excluded_names': [], 'excluded_owners': [], 'excluded_paths': [],
                                             'runner_session_title': 'Tests en la nube de {project}'})
 
     def test_configured_names_and_owners_are_excluded_case_blind(self):
@@ -152,6 +155,17 @@ class TestConfig(Base):
             p = P()
             p.name, p.slug = name, slug
             self.assertEqual(m.excluded(p), want, slug)
+
+    def test_configured_paths_exclude_a_checkout_and_what_is_inside_it(self):
+        repo = self.repo(remote='https://github.com/acme/widgets.git')
+        self.write_config({'excluded_paths': [repo]})
+        r = self.cli('check', cwd=repo)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith('LOCAL excluded project'), r.stdout)
+        self.write_config({'excluded_paths': [os.path.dirname(repo)]})
+        self.assertTrue(self.cli('check', cwd=repo).stdout.startswith('LOCAL excluded project'))
+        self.write_config({'excluded_paths': [repo + '-other']})
+        self.assertFalse(self.cli('check', cwd=repo).stdout.startswith('LOCAL excluded project'))
 
     def test_check_says_local_for_an_excluded_project(self):
         self.write_config({'excluded_owners': ['team-org']})
@@ -704,6 +718,457 @@ class TestSupervisorLockProvider(Base):
                            cwd=self.tmp)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.splitlines(), ['[]', 'acme/widgets True', "['BUSY', 'CUR', 'OLD'] ['BUSY']"])
+
+
+
+
+class TestLimitOutsideTheLock(Base):
+    """The lock convoy of 2026-11: `account_limit` can read every transcript line of the window; it must never run
+    while a waiter holds the project's ledger lock, and a slow scan must not be repeated by every waiter."""
+
+    def project(self, m):
+        repo = self.repo(remote='https://github.com/acme/widgets.git')
+        proj = m.Project(repo)
+        with m.ledger(proj) as data:
+            data['runs']['r1'] = {'run': 'r1', 'state': 'done', 'created': time.time(), 'suite': 'ci', 'sha': 'a' * 40,
+                                  'result': {'exit': 0, 'summary': 'ok'}}
+        return proj
+
+    def holder_check(self, m, proj, calls):
+        """An `account_limit` that records whether the ledger lock was held while it ran."""
+        import fcntl
+        path = os.path.join(m.STATE_DIR, f'{proj.key}.json.lock')
+
+        def fake(now):
+            with open(path, 'a+') as lk:
+                try:
+                    fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    calls.append('free')
+                    fcntl.flock(lk, fcntl.LOCK_UN)
+                except OSError:
+                    calls.append('LOCK HELD')
+            return None
+        return fake
+
+    def args(self, proj, **extra):
+        return type('A', (), dict({'repo': proj.dir, 'runs': ['r1'], 'timeout': 5, 'interval': 1}, **extra))()
+
+    def test_status_poll_and_wait_ask_for_the_limit_without_the_lock(self):
+        m = self.module()
+        proj = self.project(m)
+        calls = []
+        with mock.patch.object(m, 'account_limit', self.holder_check(m, proj, calls)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            m.cmd_status(self.args(proj))
+            m.cmd_poll(self.args(proj))
+            with self.assertRaises(SystemExit):
+                m.cmd_wait(self.args(proj))
+        self.assertGreaterEqual(len(calls), 3)
+        self.assertEqual(set(calls), {'free'}, calls)
+
+    def test_the_precomputed_limit_is_what_settle_uses(self):
+        m = self.module()
+        proj = self.project(m)
+        until = time.time() + 600
+        limit = {'until': until, 'what': 'five_hour', 'source': 'usage'}
+        with mock.patch.object(m, 'account_limit', side_effect=AssertionError('asked under the lock')):
+            with m.ledger(proj) as data:
+                now = time.time()
+                m.settle(proj, data, now, limit=limit)
+                self.assertEqual(data['limit'], limit)
+                self.assertEqual(m.note_limit(data, now, None), None)
+                self.assertNotIn('limit', data)
+                # a limit that ended between the computation and the lock is not kept
+                m.note_limit(data, now, {'until': now - 1, 'what': 'five_hour', 'source': 'usage'})
+                self.assertNotIn('limit', data)
+
+    def test_now_is_taken_after_the_lock_is_acquired(self):
+        m = self.module()
+        proj = self.project(m)
+        order = []
+        real_ledger = m.ledger
+
+        class Spy:
+            def __init__(self, cm):
+                self.cm = cm
+
+            def __enter__(self):
+                order.append('lock')
+                return self.cm.__enter__()
+
+            def __exit__(self, *a):
+                return self.cm.__exit__(*a)
+
+        real_time = m.time.time
+        seen = []
+
+        def clock():
+            seen.append(order[:])
+            return real_time()
+        with mock.patch.object(m, 'ledger', lambda p: Spy(real_ledger(p))), \
+                mock.patch.object(m.time, 'time', clock), contextlib.redirect_stdout(io.StringIO()):
+            m.cmd_poll(self.args(proj))
+        self.assertIn(['lock'], seen)   # a clock read happened after the lock was taken, the one for `now`
+        self.assertEqual(seen[0], [])   # the first read (for the limit) happened before it
+
+    def fake_account(self, scans):
+        class Fake:
+            @staticmethod
+            def usage():
+                return {'five_hour': {'utilization': 3}}
+
+            @staticmethod
+            def usage_limit(_data):
+                return None
+
+            @staticmethod
+            def transcript_limit(since):
+                scans.append(since)
+                time.sleep(0.2)
+                return None
+        return Fake
+
+    def test_the_transcript_scan_has_its_own_cache(self):
+        m = self.module()
+        scans = []
+        with mock.patch.object(m, '_account_switch', return_value=self.fake_account(scans)):
+            now = time.time()
+            self.assertIsNone(m._limit_from_account(now))
+            self.assertIsNone(m._limit_from_account(now + 30))
+            self.assertEqual(len(scans), 1)
+            self.assertIsNone(m._limit_from_account(now + m.TRANSCRIPT_CACHE_S + 1))   # stale: scanned again
+            self.assertEqual(len(scans), 2)
+
+    def test_concurrent_waiters_share_one_scan(self):
+        import threading
+        m = self.module()
+        scans = []
+        with mock.patch.object(m, '_account_switch', return_value=self.fake_account(scans)):
+            now = time.time()
+            threads = [threading.Thread(target=m._limit_from_account, args=(now,)) for _ in range(6)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(len(scans), 1, scans)
+
+    def test_a_found_limit_is_cached_until_it_ends(self):
+        m = self.module()
+        scans = []
+        now = time.time()
+
+        class Fake:
+            @staticmethod
+            def usage():
+                return None   # the endpoint does not answer: the refused turns of the last 6 h decide
+
+            @staticmethod
+            def transcript_limit(since):
+                scans.append(since)
+                return {'until': now + 100, 'what': 'five_hour'}
+        with mock.patch.object(m, '_account_switch', return_value=Fake):
+            first = m._limit_from_account(now)
+            self.assertEqual((first['source'], first['until']), ('refused-turns', now + 100))
+            self.assertEqual(m._limit_from_account(now + 50)['until'], now + 100)
+            self.assertIsNone(m._limit_from_account(now + 101))   # over: not returned from the cache
+        self.assertEqual(len(scans), 1)
+
+
+FAKE_GH = r'''#!/usr/bin/env python3
+"""A fake `gh` for the build commands: logs every call and answers from files in $FAKE_GH_DIR."""
+import json, os, sys, time
+d = os.environ['FAKE_GH_DIR']
+args = sys.argv[1:]
+with open(os.path.join(d, 'calls.log'), 'a') as f:
+    f.write(json.dumps(args) + '\n')
+
+
+def read(name, default=''):
+    try:
+        with open(os.path.join(d, name)) as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+if args[:2] == ['workflow', 'run']:
+    rc = int(read('dispatch_rc', '0') or 0)
+    if rc:
+        sys.stderr.write(read('dispatch_err', 'HTTP 422: workflow does not have workflow_dispatch'))
+    else:
+        with open(os.path.join(d, 'dispatched'), 'w') as f:
+            f.write(str(time.time()))
+    sys.exit(rc)
+if args[:2] == ['run', 'list']:
+    if not os.path.exists(os.path.join(d, 'dispatched')) and read('list_before_dispatch') != 'yes':
+        print('[]')
+        sys.exit(0)
+    text = read('list.json', '[]').replace('__NOW__', time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()))
+    text = text.replace('__OLD__', time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 3600)))
+    print(text)
+    sys.exit(0)
+if args[:2] == ['run', 'view']:
+    lines = [l for l in read('view.jsonl').splitlines() if l.strip()]
+    n = int(read('view_n', '0') or 0)
+    with open(os.path.join(d, 'view_n'), 'w') as f:
+        f.write(str(n + 1))
+    line = lines[min(n, len(lines) - 1)] if lines else ''
+    if line == 'FAIL':
+        sys.stderr.write('HTTP 502')
+        sys.exit(1)
+    print(line)
+    sys.exit(0)
+if args[:2] == ['run', 'download']:
+    if read('download_rc', '0') != '0':
+        sys.stderr.write('no artifact matches')
+        sys.exit(1)
+    dest = args[args.index('-D') + 1]
+    for name, content in json.loads(read('files.json', '{}')).items():
+        full = os.path.join(dest, name)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, 'w') as f:
+            f.write(content)
+    sys.exit(0)
+sys.stderr.write('fake gh: unexpected ' + ' '.join(args))
+sys.exit(9)
+'''
+
+
+class TestBuilds(Base):
+    """`build`, `build-wait` and `build-fetch`: app builds go through the project's GitHub Actions workflow."""
+
+    RECIPE = {'suites': {}, 'builds': {
+        'android-debug': {'workflow': 'app-android.yml', 'inputs': {'variant': 'debug', 'e2e': True},
+                          'artifact': 'app-debug-apk', 'timeout_min': 45},
+        'ios': {'workflow': 'ios.yml', 'ref': 'release'}}}
+
+    def setUp(self):
+        super().setUp()
+        self.gh_dir = self.mkdir('fake-gh-state')
+        gh = os.path.join(self.tmp, 'gh')
+        with open(gh, 'w') as f:
+            f.write(FAKE_GH)
+        os.chmod(gh, 0o755)
+        self.env.update(CLOUD_TESTS_GH=gh, FAKE_GH_DIR=self.gh_dir, CLOUD_TESTS_BUILD_POLL_S='0.05',
+                        CLOUD_TESTS_BUILD_FIND_S='1')
+        os.environ.update(self.env)
+        self.origin = os.path.join(self.tmp, 'origin.git')
+        subprocess.run(['git', 'init', '-q', '--bare', '-b', 'main', self.origin], env=self.env, check=True)
+        self.proj = self.repo(files={'a.txt': 'hi\n', '.claude/cloud-tests.json': json.dumps(self.RECIPE)})
+        self.git('remote', 'add', 'origin', self.origin, cwd=self.proj)
+        self.git('push', '-q', 'origin', 'main', cwd=self.proj)
+
+    def gh_write(self, name, text):
+        with open(os.path.join(self.gh_dir, name), 'w') as f:
+            f.write(text)
+
+    def gh_calls(self):
+        try:
+            with open(os.path.join(self.gh_dir, 'calls.log')) as f:
+                return [json.loads(line) for line in f if line.strip()]
+        except OSError:
+            return []
+
+    def listing(self, *rows):
+        self.gh_write('list.json', json.dumps([{'databaseId': i, 'createdAt': at, 'event': ev} for i, at, ev in rows]))
+
+    # ---- recipe validation
+    def test_the_recipe_loader_accepts_a_good_section_and_normalises_it(self):
+        m = self.module()
+        got = m.validate_builds(self.RECIPE)
+        self.assertEqual(got['android-debug'], {'workflow': 'app-android.yml', 'ref': None,
+                                                'inputs': {'variant': 'debug', 'e2e': 'true'},
+                                                'artifact': 'app-debug-apk', 'timeout_min': 45})
+        self.assertEqual(got['ios']['ref'], 'release')
+        self.assertEqual(got['ios']['timeout_min'], 60)
+        self.assertEqual(m.validate_builds({'suites': {}}), {})
+
+    def test_a_note_for_people_is_accepted_and_left_out_of_the_normalised_target(self):
+        m = self.module()
+        got = m.validate_builds({'builds': {'a': {'workflow': 'w.yml', 'note': 'Build-only dispatch.'}}})
+        self.assertNotIn('note', got['a'])
+        with self.assertRaises(ValueError) as caught:
+            m.validate_builds({'builds': {'a': {'workflow': 'w.yml', 'note': ['x']}}})
+        self.assertIn('note', str(caught.exception))
+
+    def test_the_recipe_loader_rejects_a_bad_section_with_the_reason(self):
+        m = self.module()
+        for builds, text in [('x', 'must be an object'), ({'a': 'x'}, 'must be an object'),
+                             ({'a': {}}, 'workflow'), ({'a': {'workflow': 'w.yml', 'bogus': 1}}, 'unknown key'),
+                             ({'a': {'workflow': 'w.yml', 'inputs': []}}, 'inputs'),
+                             ({'a': {'workflow': 'w.yml', 'inputs': {'k': [1]}}}, 'inputs.k'),
+                             ({'a': {'workflow': 'w.yml', 'timeout_min': 0}}, 'timeout_min'),
+                             ({'a': {'workflow': 'w.yml', 'timeout_min': '9'}}, 'timeout_min'),
+                             ({'a': {'workflow': 'w.yml', 'artifact': ''}}, 'artifact'),
+                             ({'bad name': {'workflow': 'w.yml'}}, 'target name')]:
+            with self.subTest(builds=builds):
+                with self.assertRaises(ValueError) as caught:
+                    m.validate_builds({'builds': builds})
+                self.assertIn(text, str(caught.exception))
+
+    def test_an_invalid_recipe_stops_the_command_with_exit_2(self):
+        self.repo('bad', files={'.claude/cloud-tests.json': json.dumps({'builds': {'a': {'workflow': ''}}})})
+        r = self.cli('build', 'a', cwd=os.path.join(self.tmp, 'bad'))
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn('BUILD_RECIPE_INVALID', r.stdout)
+        self.assertEqual(self.gh_calls(), [])
+
+    def test_a_project_without_builds_says_to_park_and_tell_the_supervisor(self):
+        self.repo('plain', files={'.claude/cloud-tests.json': json.dumps({'suites': {}})})
+        r = self.cli('build', 'a', cwd=os.path.join(self.tmp, 'plain'))
+        self.assertEqual(r.returncode, 3)
+        self.assertTrue(r.stdout.startswith('LOCAL'), r.stdout)
+        self.assertIn('supervisor', r.stdout)
+        self.assertEqual(self.gh_calls(), [])
+
+    # ---- build
+    def test_build_dispatches_the_workflow_and_prints_the_new_run(self):
+        self.listing((900, '__OLD__', 'workflow_dispatch'), (901, '__NOW__', 'push'), (902, '__NOW__', 'workflow_dispatch'))
+        r = self.cli('build', 'android-debug', cwd=self.proj)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.splitlines()[0], 'BUILD_RUN 902')
+        calls = self.gh_calls()
+        self.assertEqual(calls[0], ['workflow', 'run', 'app-android.yml', '--ref', 'main', '-f', 'variant=debug',
+                                    '-f', 'e2e=true'])
+        self.assertEqual(calls[1][:6], ['run', 'list', '--workflow', 'app-android.yml', '--branch', 'main'])
+        self.assertIn('databaseId,createdAt,event', calls[1])
+        self.assertIn('wait', r.stdout)
+
+    def test_build_ref_option_and_recipe_ref(self):
+        self.git('checkout', '-q', '-b', 'release', cwd=self.proj)
+        self.git('push', '-q', 'origin', 'release', cwd=self.proj)
+        self.listing((7, '__NOW__', 'workflow_dispatch'))
+        r = self.cli('build', 'ios', cwd=self.proj)
+        self.assertEqual(r.stdout.splitlines()[0], 'BUILD_RUN 7', r.stdout)
+        self.assertEqual(self.gh_calls()[0], ['workflow', 'run', 'ios.yml', '--ref', 'release'])
+        r = self.cli('build', 'ios', '--ref', 'main', cwd=self.proj)
+        self.assertEqual(self.gh_calls()[2], ['workflow', 'run', 'ios.yml', '--ref', 'main'])
+
+    def test_an_old_run_is_not_taken_for_the_new_one_and_none_means_not_found(self):
+        self.listing((900, '__OLD__', 'workflow_dispatch'), (901, '__NOW__', 'schedule'))
+        r = self.cli('build', 'android-debug', cwd=self.proj)
+        self.assertEqual(r.returncode, 5, r.stdout)
+        self.assertIn('BUILD_RUN_NOT_FOUND', r.stdout)
+
+    def test_a_failed_dispatch_is_reported_with_gh_s_reason(self):
+        self.gh_write('dispatch_rc', '1')
+        r = self.cli('build', 'android-debug', cwd=self.proj)
+        self.assertEqual(r.returncode, 5)
+        self.assertIn('BUILD_DISPATCH_FAILED', r.stdout)
+        self.assertIn('workflow_dispatch', r.stdout)
+        self.assertEqual(len(self.gh_calls()), 1)   # no run lookup after a failed dispatch
+
+    def test_unknown_target_and_unpushed_commit(self):
+        r = self.cli('build', 'nope', cwd=self.proj)
+        self.assertEqual(r.returncode, 3)
+        self.assertIn('android-debug', r.stdout)
+        with open(os.path.join(self.proj, 'b.txt'), 'w') as f:
+            f.write('x')
+        self.git('add', '-A', cwd=self.proj)
+        self.git('commit', '-qm', 'local only', cwd=self.proj)
+        r = self.cli('build', 'android-debug', cwd=self.proj)
+        self.assertEqual(r.returncode, 4)
+        self.assertIn('NOT_PUSHED', r.stdout)
+        self.assertEqual(self.gh_calls(), [])
+
+    def test_an_excluded_project_is_not_built_in_the_cloud(self):
+        self.write_config({'excluded_paths': [self.proj]})
+        r = self.cli('build', 'android-debug', cwd=self.proj)
+        self.assertEqual(r.returncode, 3)
+        self.assertIn('excluded project', r.stdout)
+        self.assertEqual(self.gh_calls(), [])
+
+    # ---- build-wait
+    def view(self, *lines):
+        self.gh_write('view.jsonl', '\n'.join(lines) + '\n')
+
+    def test_wait_polls_until_success(self):
+        self.view('{"status":"queued","conclusion":"","url":"u"}', '{"status":"in_progress","conclusion":"","url":"u"}',
+                  '{"status":"completed","conclusion":"success","url":"https://x/run/5"}')
+        r = self.cli('build-wait', '5', cwd=self.proj)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), 'BUILD_DONE 5 success https://x/run/5')
+        views = [c for c in self.gh_calls() if c[:2] == ['run', 'view']]
+        self.assertEqual(len(views), 3)
+        self.assertEqual(views[0], ['run', 'view', '5', '--json', 'status,conclusion,url'])
+
+    def test_wait_failure_and_cancelled_exit_1_with_the_url(self):
+        for conclusion in ('failure', 'cancelled', 'timed_out'):
+            self.gh_write('view_n', '0')
+            self.view('{"status":"completed","conclusion":"%s","url":"https://x/run/6"}' % conclusion)
+            r = self.cli('build-wait', '6', cwd=self.proj)
+            self.assertEqual(r.returncode, 1, conclusion)
+            self.assertEqual(r.stdout.strip(), 'BUILD_FAILED 6 %s https://x/run/6' % conclusion)
+
+    def test_wait_times_out_with_75(self):
+        self.view('{"status":"in_progress","conclusion":"","url":"https://x/run/7"}')
+        m = self.module(CLOUD_TESTS_BUILD_POLL_S='0.05')
+        args = type('A', (), {'run': '7', 'repo': self.proj, 'timeout_min': 1})()
+        out = io.StringIO()
+        with mock.patch.object(m.time, 'time', side_effect=itertools.count(0, 20)), contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as caught:
+                m.cmd_build_wait(args)
+        self.assertEqual(caught.exception.code, 75)
+        self.assertIn('BUILD_TIMEOUT 7 after 1 min https://x/run/7', out.getvalue())
+
+    def test_wait_gives_up_after_repeated_gh_failures(self):
+        self.view('FAIL')
+        r = self.cli('build-wait', '8', cwd=self.proj)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('BUILD_UNKNOWN 8', r.stdout)
+
+    def test_wait_rejects_something_that_is_not_a_run_id(self):
+        r = self.cli('build-wait', 'run-7', cwd=self.proj)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('BUILD_USAGE', r.stdout)
+
+    # ---- build-fetch
+    def test_fetch_downloads_the_named_artifact_and_prints_sha256(self):
+        import hashlib
+        self.gh_write('files.json', json.dumps({'app-debug.apk': 'APKDATA', 'sub/mapping.txt': 'map'}))
+        r = self.cli('build-fetch', '902', '--target', 'android-debug', cwd=self.proj)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        dest = os.path.join(self.proj, '.claude', 'context', 'cloud-builds', '902')
+        self.assertEqual(self.gh_calls()[0], ['run', 'download', '902', '-n', 'app-debug-apk', '-D', dest])
+        digest = hashlib.sha256(b'APKDATA').hexdigest()
+        self.assertIn(f'{digest}  7  {os.path.join(dest, "app-debug.apk")}', r.stdout)
+        self.assertIn(hashlib.sha256(b'map').hexdigest(), r.stdout)
+        self.assertIn('BUILD_FETCHED 902 2 file(s)', r.stdout)
+
+    def test_fetch_dir_option_and_all_artifacts_when_none_is_named(self):
+        self.gh_write('files.json', json.dumps({'a.ipa': 'x'}))
+        out = os.path.join(self.tmp, 'out')
+        r = self.cli('build-fetch', '5', '--target', 'ios', '--dir', out, cwd=self.proj)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(self.gh_calls()[0], ['run', 'download', '5', '-D', out])
+        self.assertTrue(os.path.exists(os.path.join(out, 'a.ipa')))
+
+    def test_fetch_failure_and_empty_artifact(self):
+        self.gh_write('download_rc', '1')
+        r = self.cli('build-fetch', '5', '--target', 'ios', cwd=self.proj)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('BUILD_FETCH_FAILED', r.stdout)
+        self.gh_write('download_rc', '0')
+        r = self.cli('build-fetch', '5', '--target', 'ios', cwd=self.proj)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('BUILD_NO_FILES', r.stdout)
+
+    def test_fetch_without_target_uses_the_record_of_the_build_that_started_the_run(self):
+        self.listing((31, '__NOW__', 'workflow_dispatch'))
+        self.assertEqual(self.cli('build', 'android-debug', cwd=self.proj).returncode, 0)
+        self.gh_write('files.json', json.dumps({'a.apk': 'x'}))
+        r = self.cli('build-fetch', '31', cwd=self.proj)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn(['run', 'download', '31', '-n', 'app-debug-apk'], [c[:5] for c in self.gh_calls()])
+        r = self.cli('build-fetch', '99', cwd=self.proj)
+        self.assertEqual(r.returncode, 2)
+
+    def test_nothing_here_takes_a_slot_or_touches_the_ledger(self):
+        self.listing((1, '__NOW__', 'workflow_dispatch'))
+        self.cli('build', 'android-debug', cwd=self.proj)
+        self.assertFalse([n for n in os.listdir(self.state) if n.endswith('.json') or n.endswith('.lock')]
+                         if os.path.isdir(self.state) else [])
+        self.assertHomeEmpty()
 
 
 if __name__ == '__main__':
