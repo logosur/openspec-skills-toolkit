@@ -4,7 +4,7 @@ import os
 import re
 from datetime import datetime
 
-from . import census, lock as lock_mod, settings, transcripts, util
+from . import census, lock as lock_mod, reloaddigest, settings, transcripts, util
 
 
 def skill_file():
@@ -40,6 +40,14 @@ def reload_floor():
         for path in glob.glob(os.path.expanduser(pattern)):
             newest = max(newest, util.file_mtime(path))
     return newest
+
+
+def reload_digest():
+    """Content digest of what a skill reload covers: the skill and its references, every `reload_globs` file and the
+    supervision config (`skill_seen_hash` records it). Content, not mtime: a copy that keeps an old mtime still moves it."""
+    skill = skill_file()
+    return reloaddigest.digest(reload_globs() + [os.path.join(glob.escape(os.path.dirname(skill)), 'reference', '*.md')],
+                               [skill, reloaddigest.config_file()])
 
 
 def skill_load_proof(session):
@@ -142,15 +150,27 @@ def cmd_skill_lint(args):
 
 
 def skill_newer(lock):
-    """mtime of the skill file when the lock's owner has not read it or read an older version (`skill_seen`).
+    """A time (float) when the lock's owner has not read the skill or read an older version, else None.
 
     Without `skill_seen` the owner never read it (acquire/reclaim do not record it): any existing skill file counts.
+    Two signals, either one reports: the skill or a reference is newer than the read (mtime), or the lock holds
+    `skill_seen_hash` and the digest of every file a reload covers (the skill, its references, the global rules, the
+    supervisor code and the supervision config) differs from the one recorded when the owner loaded it, so a change
+    that keeps an old mtime (`cp -p`, a restore) is still seen, and a `touch` of a rule alone is not a change. A lock
+    from before the digest (no hash) is judged by mtime only.
     """
     mtime = skill_mtime()
     if mtime is None:
         return None
     seen = util.num(lock.get('skill_seen'))
-    return mtime if seen is None or mtime > seen + 1e-6 else None
+    if seen is None:
+        return mtime
+    if mtime > seen + 1e-6:
+        return mtime   # the skill files are newer than the read: the old rule, kept
+    stored = lock.get('skill_seen_hash')
+    if isinstance(stored, str) and stored and reload_digest() != stored:
+        return reload_floor() or mtime   # same or older mtime but another content (cp -p, a restore, a rule, the config)
+    return None
 
 
 def skill_changed_line(project, owner_id):
