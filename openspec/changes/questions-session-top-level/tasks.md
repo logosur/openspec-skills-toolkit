@@ -65,7 +65,7 @@ CI on the pushed branch is the orchestrator's check, not a task of this change.
 
 - [x] 9.2 Install, then every live supervisor reloads the skill (`reference/cambios.md` entry). [prod-verify] Verified 2026-11-29: the installed `reference/cambios.md` has the entry «2026-11-28 — la sesión de preguntas vive en el nivel superior»; the global configuration session reported the reload in every live supervisor (paused projects reload when resumed).
 - [x] 9.3 The override maintainer updates the installed phrases listed in `design.md`, «Notes for the override maintainer». [prod-verify] Verified 2026-11-29: the installed `f5-decisiones.md` names `detach_session`, `vigilancia.md` has the `ANSWERED` and `DETACH` rows and lists `ANSWERED` in the guard events, `f6-f9.md` says `ANSWERED` arrives despite `--exclude`, and `arranque.md` keeps `ADOPT` only for the closer.
-- [ ] 9.4 Observe once whether a real questions session can run `detach_session` with `"self"` (UNKNOWN in `design.md`); record the result in the change. [prod-verify]
+- [x] 9.4 Observe once whether a real questions session can run `detach_session` with `"self"` (UNKNOWN in `design.md`); record the result in the change. [prod-verify] Observed 2026-12-02: a questions session started by a supervisor, sharing its checkout, called `detach_session` with `"self"` once and the app accepted it («This session is now a top-level session…»). `get_session "self"` reported `detached: false` before and `detached: true` after; `parentSessionId` is still reported after the move. Its next `AskUserQuestion` passed the gate and was answered. Recorded in `design.md`, «Risks».
 
 ## 10. Self-test stable under load (SS; D7)
 

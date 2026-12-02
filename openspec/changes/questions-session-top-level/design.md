@@ -239,7 +239,7 @@ then the heading it sits under; no private text is quoted):
 
 | Risk | Class | Mitigation |
 |---|---|---|
-| `detach_session` with `"self"` is unavailable or refused for a real questions session (unattended, shares the supervisor's checkout) | UNKNOWN | D3 allows the retry; `DETACH` keeps showing on `beat`, and the skill says who may act. Recorded as a follow-up observation, not a gate |
+| `detach_session` with `"self"` is unavailable or refused for a real questions session (unattended, shares the supervisor's checkout) | OBSERVED 2026-12-02: not refused | One real questions session, started by a supervisor and sharing its checkout, ran it once and the app accepted it: `detached` went from `false` to `true`, and `parentSessionId` is still reported afterwards, so `detached` is the field to read. D3 still allows the retry, and `DETACH` keeps showing on `beat`, for a client that refuses it |
 | The app keeps `spawnedFrom` after a detach and adds `lineageDetached: true` | INFERENCE (existing unit fixtures carry both fields; the supervisor's report says `lineageDetached: true`) | D1 treats `lineageDetached: true` as top level whatever `spawnedFrom` says |
 | `cross-project-message-gate` resolves short names through the `spawnedFrom` family | FACT (lines around `app_lookup`) | The supervisor addresses its questions session by local id, which resolves by `sessionId` (FACT, same function); not edited |
 | The first wait after install announces answers of the last 24 h once | INFERENCE | One extra wake, once; accepted |
