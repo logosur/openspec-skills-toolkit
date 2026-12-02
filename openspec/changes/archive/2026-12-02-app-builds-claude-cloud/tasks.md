@@ -211,17 +211,28 @@ bare repository as `origin`, throwaway directories, and, in the Android build te
 This repository does not carry the machine's private copies of rules, rule details or skill references. The global
 configuration session of the machine does the following after this change is installed, and records it in the vault:
 
-- [ ] 9.1 Update the same two passages in the private override's copy of the rule `trabajos-pesados` (the first bullet about
+- [x] 9.1 Update the same two passages in the private override's copy of the rule `trabajos-pesados` (the first bullet about
   app builds and the load-test sentence): the cloud runner route for Android instead of Actions; iOS through the project's
   manual Actions workflow, launched by hand and only when publishing a version (the one use of Actions that remains), its
   Apple signing credentials created by the developer; and load tests to `cloud-tests`, never to a project CI workflow. Run `./install.sh drift` and expect the rule `in-sync` (no `override-base-changed`).
-- [ ] 9.2 Update the machine's private detail file for that rule and the private supervisor reference on cloud tests
+  Evidence (2026-12-02): the private copy of the rule was updated and installed; `./install.sh drift` reports every installed
+  file in sync (`drift: in-sync 409`, no `override-base-changed`), and the live rule mentions GitHub Actions only for the
+  manual iOS workflow.
+- [x] 9.2 Update the machine's private detail file for that rule and the private supervisor reference on cloud tests
   (the section "Builds de apps"): the same two routes (Android in the cloud runner with the artifact branch, iOS in the manual
   Actions workflow), the exit codes, and that the earlier text sending Android builds to Actions is replaced. Neither file is part of this repository.
-- [ ] 9.3 Reload the supervisor skills (the global session's `[recarga de skill]` message) so each supervisor reads the new
+  Evidence (2026-12-02): both files now describe the Android cloud-runner route (artifact branch, sha256 check, branch deleted
+  after the fetch), the manual iOS workflow (`workflow_dispatch` only) and the exit codes of `build`, `build-wait` and
+  `build-fetch`, and each mentions Actions only for iOS. `./install.sh doctor`: 56 checks, 0 FAIL; `supervisor-lock skill-lint`: ok.
+- [x] 9.3 Reload the supervisor skills (the global session's `[recarga de skill]` message) so each supervisor reads the new
   entry of `cambios.md`, and tell the supervisors of the paused projects that their Android build workflows and `builds`
   recipes are to be rewritten when they resume, and that an iOS workflow stays but must be manual-only (`workflow_dispatch`
   and no other trigger).
+  Evidence (2026-12-02): done through the reload mechanism instead of a separate message. Installing the new `cambios.md` entry
+  changed the supervisor skill's content digest, so every live supervisor got `SKILL_CHANGED` and confirmed the reload (each active
+  supervisor lock records the new skill timestamp). Paused projects are told when they resume: `project-pause resume` lists every
+  `cambios.md` entry dated after the supervisor last read the skill, and this entry tells them to rewrite Android build workflows
+  and `builds` recipes and to keep any iOS workflow manual-only.
 
 ## 10. Closing
 
