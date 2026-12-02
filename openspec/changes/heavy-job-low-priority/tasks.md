@@ -12,5 +12,6 @@
 - [x] 1.3 Add `nice`, `io_priority` and `nice_by_kind` to `global/config/heavy-job.json`; describe the behavior in the
       script docstring and in `global/rules/trabajos-pesados.md`.
       Check: `python3 scripts/validate-toolkit.py` passes.
-- [ ] 1.4 Verify the systemd back end of `run --detach` on a machine with a user systemd bus. Not done here: the tests
-      only exercise the setsid back end, which runs the same runner code.
+- [x] 1.4 Verify the systemd back end of `run --detach` on a machine with a user systemd bus. Verified 2026-12-02 on the
+  developer's laptop: `heavy-job run --detach --kind light -- sh -c 'echo nice=$(nice); ionice -p $$'` reported
+  `desacoplado (systemd)` and its log showed `nice=10` and `best-effort: prio 7`, exit code 0.
