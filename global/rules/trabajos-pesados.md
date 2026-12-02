@@ -57,8 +57,9 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   `io_weight` 20; `null` desactiva cada uno). `MemoryHigh` frena el trabajo antes de que la máquina se quede sin memoria;
   nunca se usa `MemoryMax`, que lo mataría.
 - **Ningún proceso sobrevive a su trabajo:** todo proceso de un trabajo lleva su marca (`HEAVY_JOB_ID`) y, al terminar
-  o al pararlo (`run`, también `--detach`), `heavy-job` para los que queden vivos. Un daemon que un build deja «para el
-  siguiente» muere con él.
+  o al pararlo (`run`, también `--detach`), `heavy-job` para los que queden vivos. Cuentan también los que pierden la
+  marca (un navegador de Playwright arranca con su propio entorno): los que cuelgan del trabajo y, con `--detach`, los
+  de su unidad de systemd. Un daemon que un build deja «para el siguiente» muere con él.
 - `heavy-job status` dice quién ocupa cada hueco, la cola, la memoria y los HUÉRFANOS: workers de un runner muerto y
   procesos de un trabajo ya terminado, con el `kill <PID>` que los para. Un huérfano que gasta memoria o CPU ocupa
   hueco hasta que se para. Quien mata un runner comprueba con `heavy-job scan` que no deja nada suyo vivo.
