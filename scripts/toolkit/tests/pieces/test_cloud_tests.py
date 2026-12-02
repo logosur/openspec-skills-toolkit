@@ -130,7 +130,10 @@ class TestSelfTest(Base):
     @unittest.skipUnless(shutil.which('script'), 'script(1) is needed by the self-test (util-linux)')
     def test_self_test_passes_offline(self):
         r = self.cli('self-test', timeout=600)
-        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-2000:])
+        # The failed checks first: the tail alone can cut off the name of the one that failed.
+        failed = '\n'.join(l for l in r.stdout.splitlines() if l.strip() and not l.startswith(('ok ', 'ok\t', 'skip')))
+        self.assertEqual(r.returncode, 0, 'self-test lines that are not ok:\n' + failed[-3000:] + '\n--- tail:\n'
+                         + r.stdout[-3000:] + r.stderr[-2000:])
         self.assertIn('\n0 failure(s)', r.stdout)
         self.assertNotIn('FAIL ', r.stdout)
         self.assertHomeEmpty()
