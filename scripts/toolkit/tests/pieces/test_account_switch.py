@@ -1316,6 +1316,58 @@ class SubprojectAccountSwitchTest(unittest.TestCase):
         lines = self.hook(mode='bypassPermissions').splitlines()
         self.assertEqual(self.sent_text(lines, 'local_web_box'), self.module().questions_text([web], 'app-web'))
 
+    def scoped_map(self):
+        mod = self.module()
+        with mock.patch.dict(os.environ, self.env()):
+            return mod.lock_scopes()
+
+    def test_a_stale_scoped_lock_does_not_take_over_a_session_id_of_a_live_one(self):
+        # review fix: a mailbox id reused by the live lock of app-web must not be mapped to the stale lock of marketing,
+        # which sorts after it and used to win
+        folder = self.three_locks()
+        self.dialog_open('web_box')
+        self.lock(key='demo--marketing', session_id='local_mkt', closer='local_mkt_closer', mailbox='local_web_box',
+                  subproject='marketing', ago=30 * 3600)
+        self.assertEqual(self.scoped_map()['local_web_box'], 'app-web')
+        item = self.item(to='local_web_box')
+        self.scope_item(item, 'app-web')
+        self.assertEqual(self.rows(folder)['local_web_box']['asked'], [item])
+        self.assertEqual(self.rows(folder)['local_web_box']['subproject'], 'app-web')
+
+    def test_a_scope_of_a_stale_lock_alone_maps_nothing(self):
+        self.three_locks()
+        self.lock(key='demo--marketing', session_id='local_mkt', closer='local_mkt_closer', mailbox='local_mkt_box',
+                  subproject='marketing', ago=30 * 3600)
+        found = self.scoped_map()
+        self.assertNotIn('local_mkt', found)
+        self.assertNotIn('local_mkt_box', found)
+        self.assertEqual(found['local_web'], 'app-web')
+
+    def test_when_two_live_locks_share_a_session_id_the_most_recently_beaten_wins_whatever_the_file_order(self):
+        self.three_locks()
+        self.lock(key='demo--app-web', session_id='local_web', closer='local_web_closer', mailbox='local_shared',
+                  subproject='app-web', ago=900)
+        self.lock(key='demo--marketing', session_id='local_mkt', closer='local_mkt_closer', mailbox='local_shared',
+                  subproject='marketing', ago=30)
+        self.assertEqual(self.scoped_map()['local_shared'], 'marketing')
+        self.lock(key='demo--app-web', session_id='local_web', closer='local_web_closer', mailbox='local_shared',
+                  subproject='app-web', ago=5)
+        self.assertEqual(self.scoped_map()['local_shared'], 'app-web')
+
+    def test_a_legacy_item_without_a_scope_is_main_s_and_only_main_s_questions_session_presents_it(self):
+        # spec: an item with no `subproject` field belongs to main
+        folder = self.three_locks()
+        self.lock(key='demo', session_id='local_boss', closer='local_closer', mailbox='local_main_box', subproject=None)
+        for cli in ('main_box', 'web_box'):
+            self.dialog_open(cli)
+        folder = self.record('main_box')
+        main_item, web_item = self.item(to='local_main_box'), self.item(to='local_web_box')
+        found = self.rows(folder)
+        self.assertEqual(found['local_main_box']['asked'], [main_item])
+        self.assertIsNone(found['local_main_box']['subproject'])
+        self.assertNotIn('local_web_box', found, 'a legacy item belongs to main, not to the scope of the mailbox')
+        self.assertNotIn(web_item, [i for row in found.values() for i in row.get('asked', [])])
+
     def test_a_repository_without_scoped_locks_keeps_the_legacy_rows_and_texts(self):
         folder = self.box('boss')
         self.lock(session_id='local_boss')
