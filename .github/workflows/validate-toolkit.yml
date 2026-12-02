@@ -1,14 +1,24 @@
 name: Validate toolkit
 
+# Pushes to the two long-lived branches and every pull request. A feature branch is tested once, through its pull
+# request, not twice (push + pull_request).
 on:
   push:
+    branches: [main, develop]
   pull_request:
+
+# A newer push to a pull request cancels the run it supersedes. A push to main or develop has a group of its own
+# (its commit), so it is never cancelled and never replaces a queued run of another commit.
+concurrency:
+  group: validate-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  validate:
+  # Cheap, always runs: the validator, the privacy check and the test splitter's own tests (about 15 s).
+  quick:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,7 +35,136 @@ jobs:
         run: python -m unittest scripts/test_privacy_check.py
       - name: Privacy check (generic patterns)
         run: python scripts/privacy-check.py
-      - name: Installer, contract, drift and equivalence tests (throwaway HOME)
-        run: python -m unittest discover -s scripts/toolkit/tests -t .
+      - name: Test splitter tests
+        run: python -m unittest scripts/test_ci_shard.py
+
+  # Only on a pull request: is it the same tree that a push run of this workflow already validated? That is the
+  # case of develop -> main right after develop's own run. Any doubt or error means "run everything".
+  gate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          skip=false
+          if git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
+            merged_tree=$(git rev-parse 'HEAD^{tree}')
+            head_tree=$(git rev-parse "$HEAD_SHA^{tree}")
+            green=$(gh api "repos/$REPO/actions/workflows/validate-toolkit.yml/runs?head_sha=$HEAD_SHA&event=push&status=success" --jq '.total_count' 2>/dev/null || echo 0)
+            echo "merged tree $merged_tree, head tree $head_tree, successful push runs for the head commit: $green"
+            if [ "$merged_tree" = "$head_tree" ] && [ "${green:-0}" -gt 0 ]; then
+              skip=true
+            fi
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          echo "skip heavy jobs: $skip"
+
+  # The installer, contract, drift and equivalence tests (throwaway HOME), split over N runners. N is the size of
+  # the matrix; scripts/ci-shard.py takes it from strategy.job-total, so there is a single place to change it.
+  tests:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install PyYAML
+        run: python -m pip install pyyaml
+      - name: Tests, shard ${{ matrix.shard }} of ${{ strategy.job-total }}
+        run: python scripts/ci-shard.py run ${{ strategy.job-total }} ${{ matrix.shard }} --report "$RUNNER_TEMP/shard-${{ matrix.shard }}.json"
+      - name: Keep the list of tests this shard ran
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-report-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard-${{ matrix.shard }}.json
+          if-no-files-found: ignore
+          retention-days: 1
+          overwrite: true  # re-running one failed shard replaces its own report
+
+  # try.sh runs in parallel with the shards: it installs, probes, drifts and uninstalls in a throwaway HOME.
+  try-from-zero:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install PyYAML
+        run: python -m pip install pyyaml
       - name: Try everything from zero with the full example override (throwaway HOME)
         run: bash examples/override-full/try.sh
+
+  # The one required result. It keeps the name `validate` that the single-job workflow had, so a branch rule or a
+  # badge that points to it keeps working. It fails when any job failed or was cancelled, and a skipped job only
+  # counts as passed when the gate proved the same tree already passed on a push run.
+  validate:
+    needs: [quick, gate, tests, try-from-zero]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed
+        env:
+          QUICK: ${{ needs.quick.result }}
+          GATE: ${{ needs.gate.result }}
+          SKIP: ${{ needs.gate.outputs.skip }}
+          TESTS: ${{ needs.tests.result }}
+          TRY: ${{ needs.try-from-zero.result }}
+        run: |
+          echo "quick=$QUICK gate=$GATE (skip=$SKIP) tests=$TESTS try-from-zero=$TRY"
+          ok=true
+          [ "$QUICK" = success ] || ok=false
+          if [ "$GATE" = success ] && [ "$SKIP" = true ]; then
+            [ "$TESTS" = skipped ] && [ "$TRY" = skipped ] || ok=false
+            echo "heavy jobs skipped: this pull request has the same tree as a commit whose push run already passed"
+          else
+            { [ "$GATE" = success ] || [ "$GATE" = skipped ]; } || ok=false
+            [ "$TESTS" = success ] || ok=false
+            [ "$TRY" = success ] || ok=false
+          fi
+          [ "$ok" = true ]
+      - uses: actions/checkout@v4
+        if: ${{ needs.tests.result == 'success' }}
+      - uses: actions/setup-python@v5
+        if: ${{ needs.tests.result == 'success' }}
+        with:
+          python-version: '3.12'
+      - name: Install PyYAML
+        if: ${{ needs.tests.result == 'success' }}
+        run: python -m pip install pyyaml
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.tests.result == 'success' }}
+        with:
+          pattern: shard-report-*
+          path: shard-reports
+      - name: The shards together ran exactly the discovered suite
+        if: ${{ needs.tests.result == 'success' }}
+        run: python scripts/ci-shard.py check-reports shard-reports --weights-out "$RUNNER_TEMP/ci-shard-weights.json"
+      - name: Keep the per-class seconds of this run (to rebalance the shards)
+        if: ${{ needs.tests.result == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-shard-weights
+          path: ${{ runner.temp }}/ci-shard-weights.json
+          retention-days: 30
+          overwrite: true
