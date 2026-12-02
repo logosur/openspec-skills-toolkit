@@ -16,6 +16,14 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-02 (4): rol de máquina (activa o en reserva)
+
+1. Lee de nuevo la tabla de salidas de `acquire` en `arranque.md`: hay una salida nueva, `11 STANDBY`, en una máquina
+   puesta en reserva (`machine-role status`). `reclaim` y `usage-role --claim` salen igual. En esa máquina no
+   supervisas.
+2. Una máquina activa sigue igual que antes. En una en reserva, el vigilante solo informa (no despierta, no avisa ni
+   sincroniza títulos) y la reanimación no tiene a quién despertar.
+
 ## 2026-12-02 (3): auditoría de la supervisión (NOWAKE, recarga por contenido, mensajes y propagación)
 
 1. Lee de nuevo `vigilancia.md`: hay un evento nuevo, `NOWAKE <id> <s>s`, para una sesión ociosa y callada más de
