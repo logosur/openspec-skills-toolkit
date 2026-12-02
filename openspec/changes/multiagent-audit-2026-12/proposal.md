@@ -40,7 +40,7 @@ Findings behind this change (file and line references are to the code before thi
    `artifact`, `ref`, `timeout_min`) and `build <target>` / `build-wait <id>` / `build-fetch <id>` (dispatch, find the
    run, wait, download, sha256), all light. Builds are unsigned or debug in CI; signing stays local on the downloaded
    file. Moving a signing key to a third party, raising a billing limit or running more macOS minutes than the project
-   already decided are hard limits for the developer.
+   already decided are hard limits for the developer. Superseded by `app-builds-claude-cloud`.
 3. **Detached heavy jobs get cgroup limits.** `start_runner` passes `CPUWeight`, `MemoryHigh` (it throttles, never
    `MemoryMax`) and `IOWeight` from the `cgroup` key of the `heavy-job` config piece; per-machine values go in the
    override.

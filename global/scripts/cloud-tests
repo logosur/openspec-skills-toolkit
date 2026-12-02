@@ -54,7 +54,7 @@ App builds (2026-12-02): an Android build is a cloud-session request like a suit
 {"suite": "<recipe suite>", "artifacts": ["<glob>", ...], "platform": "android", "timeout_min": 60, "allow_public": false,
 "note": "<text>"}}). The runner compiles it in the cloud, packs the files into parts of at most PART_BYTES and pushes them
 to the orphan branch `cloud-artifacts/<run>`; `build-fetch` verifies them against the ledger, moves them into the
-checkout and deletes the branch (a branch nobody fetched is pruned after BUILD_BRANCH_TTL_S). No GitHub Actions and no
+checkout and deletes the branch (a branch nobody fetched is pruned after BUILD_BRANCH_TTL_S). Android needs no
 `gh`. A public repository needs `allow_public` (its files would be world readable). The one exception is iOS, which only
 macOS can compile: `platform: ios` keys `workflow`, `inputs`, `ref`, `artifact` start the project's own manual-only
 GitHub Actions workflow, only to publish a version. Builds never run on this machine (`heavy-job` refuses them with
@@ -3390,8 +3390,8 @@ HELP_BUILDS = """App builds (never on this machine; the files are unsigned or de
                            iOS: starts the project's manual GitHub Actions workflow (macOS), only to publish a version
   build-wait ID            0 BUILD_DONE, 1 BUILD_FAILED, 8 BUILD_NO_ARTIFACT, 75 BUILD_TIMEOUT
   build-fetch ID           verifies the artifacts branch against the ledger, moves the files, deletes the branch
-  exit codes of build:     2 BUILD_USAGE / BUILD_RECIPE_INVALID / BUILD_WORKFLOW_NOT_MANUAL (an iOS workflow with a
-                           trigger other than workflow_dispatch), 3 LOCAL / BUILD_PUBLIC_REPO, 4 NOT_PUSHED,
+  exit codes of build:     2 BUILD_USAGE / BUILD_RECIPE_INVALID / BUILD_WORKFLOW_NOT_MANUAL (an iOS workflow that
+                           can also start by itself), 3 LOCAL / BUILD_PUBLIC_REPO, 4 NOT_PUSHED,
                            5 LAUNCH_FAILED / BUILD_EXPIRED, 7 BUILD_NO_ROUTE (an iOS target without a workflow)"""
 
 
