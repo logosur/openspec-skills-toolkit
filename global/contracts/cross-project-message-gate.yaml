@@ -1,3 +1,9 @@
+# Options of the `supervision` config piece this hook reads, all off by default (their values live in the override):
+#   prior_approval_min (minutes, 0 = off)  a yes to an AskUserQuestion answered up to that long ago and naming the
+#     recipient or its project is accepted once (action allow-prior-dialog; the post-denial path stays allow-after-dialog);
+#   free_message_projects (absolute directories, [] = none)  a sender of the same project writes to any session (action
+#     allow-free-project, after the marker checks; a relative entry is ignored);
+#   dialog_presence_min (minutes, 0 = off)  read here only to word the deny text; the ask gate applies it.
 piece: cross-project-message-gate
 dest: hooks/cross-project-message-gate
 kind: hook
@@ -33,3 +39,17 @@ probes:
     stdin_raw: "{not json"
     exit: [0]
     stdout: empty
+  - name: a relative free-project entry allows nothing
+    repo: demo-repo
+    config_json: {free_message_projects: ["."]}
+    stdin: {tool_name: mcp__ccd_session_mgmt__send_message, session_id: probe, permission_mode: bypassPermissions, tool_input: {session_id: "eeeeeeee-3333-4333-8333-333333333333", message: hello}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: a prior approval with no transcript to read allows nothing
+    repo: demo-repo
+    config_json: {prior_approval_min: 10}
+    stdin: {tool_name: mcp__ccd_session_mgmt__send_message, session_id: probe, permission_mode: bypassPermissions, tool_input: {session_id: "eeeeeeee-3333-4333-8333-333333333333", message: hello}}
+    exit: [0]
+    stdout: json
+    contains: ['"deny"', 'hace menos de 10 minutos']

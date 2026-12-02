@@ -23,6 +23,7 @@ DEFAULTS = {
     'supervisor_revive_marker': '[reanimar supervisora]',
     'supervisor_revive_valid_s': 1800,
     'presence_min': 20,
+    'dialog_presence_min': 0,
     'fresh_min': 3,
     'queued_reannounce_min': 120,
     'slotheld_reannounce_min': 120,
@@ -60,7 +61,9 @@ REVIVE_VALID_S = CONFIG['supervisor_revive_valid_s']   # how long a revive plan 
 # presence: minutes of the developer's input that count as "here", and how fresh a message alone allows a question
 PRESENCE_MIN = CONFIG['presence_min']
 FRESH_MIN = CONFIG['fresh_min']
-
+# minutes during which a dialog the developer answered here counts as their presence (0 = off, the default; a value
+# that is not a finite number is off too, never a wider window)
+DIALOG_PRESENCE_MIN = CONFIG['dialog_presence_min'] if math.isfinite(CONFIG['dialog_presence_min']) else 0
 
 
 def _positive(key):

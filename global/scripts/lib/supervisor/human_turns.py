@@ -168,3 +168,42 @@ def last_human_input(path, cutoff, with_text=False):
         if isinstance(rec, dict) and human_input(rec):
             return (ts, human_text(rec)) if with_text else ts
     return None
+
+
+def last_dialog_answer(path, cutoff):
+    """Epoch seconds of the newest AskUserQuestion at or after `cutoff` that the developer answered, else None.
+
+    Unlike `last_human_input`, a typed message newer than the dialog does not hide it: this is what the optional
+    dialog-presence window needs (`dialog_presence_min`). The proof is the same: a tool_result that is not an error
+    (a dialog a hook denied or the developer dismissed leaves an error result). The answer time is the time of that
+    result. Reads backwards under the same budget (TimeoutError past it) and, because the dialog may have been open for
+    a while before its answer, goes a quarter of an hour past the cutoff to find the matching tool_use.
+    """
+    deadline = time.monotonic() + ask_gate.ASK_GATE_BUDGET_S
+    seen, answered = 0, {}
+    for line in iter_lines_reverse(path):
+        seen += len(line)
+        if time.monotonic() > deadline or seen > ask_gate.ASK_GATE_MAX_BYTES:
+            raise TimeoutError('transcript scan over budget')
+        stamp = _RE_TS.findall(line[-2048:]) or _RE_TS.findall(line)
+        ts = util.parse_ts(stamp[-1].decode()) if stamp else None
+        if ts is None:
+            continue
+        if ts < cutoff - 900:
+            return None
+        if b'tool_result' in line and b'"user"' in line:
+            if b'"is_error":true' not in line and b'"is_error": true' not in line and ts >= cutoff:
+                for tid in _RE_RESULT_ID.findall(line):
+                    answered.setdefault(tid.decode(), ts)
+            continue
+        if b'AskUserQuestion' in line and b'"tool_use"' in line and answered:
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            found = [answered[item['id']] for item in transcripts.content_items(rec)
+                     if item.get('type') == 'tool_use' and item.get('name') == ask_gate.ASK_TOOL
+                     and item.get('id') in answered]
+            if found:
+                return max(found)
+    return None
