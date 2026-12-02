@@ -79,6 +79,8 @@ Configuration (toolkit piece `cloud-tests`, ~/.claude/toolkit/config/cloud-tests
 the default, a broken file never raises):
   excluded_names   repository or checkout names whose code never goes to the cloud (default: none)
   excluded_owners  GitHub owners whose repositories never go to the cloud (default: none)
+  excluded_paths   real paths of checkouts that never go to the cloud (the git top level or the main checkout of the
+                   project is one of them or inside one; default: none). These projects may also build apps locally.
 
 Optional pieces: heavy-job (preflight and the redundant-local-run guard; without it the preflight is skipped and
 nothing local is stopped), account-switch (the account's usage limit; without it the account is never taken for
@@ -141,11 +143,12 @@ def _toolkit_config(piece, defaults):
         return dict(defaults)
 
 
-CONFIG = _toolkit_config('cloud-tests', {'excluded_names': [], 'excluded_owners': [],
+CONFIG = _toolkit_config('cloud-tests', {'excluded_names': [], 'excluded_owners': [], 'excluded_paths': [],
                                          'runner_session_title': 'Tests en la nube de {project}'})
 # Projects whose code never leaves the machine through the cloud, by checkout or repository name and by GitHub owner.
 EXCLUDED_NAMES = {n.strip().lower() for n in CONFIG['excluded_names']}
 EXCLUDED_OWNERS = {o.strip().lower() for o in CONFIG['excluded_owners']}
+EXCLUDED_PATHS = [os.path.realpath(os.path.expanduser(p)) for p in CONFIG['excluded_paths']]
 
 
 def fallback_mode(now=None):
@@ -241,7 +244,10 @@ def github_slug(url):
 def excluded(proj):
     names = {proj.name.lower(), (proj.slug or '').split('/')[-1].lower()}
     owner = (proj.slug or '/').split('/')[0].lower()
-    return bool(names & EXCLUDED_NAMES) or owner in EXCLUDED_OWNERS
+    places = [os.path.realpath(d) for d in (getattr(proj, 'top', None), getattr(proj, 'checkout', None)) if d]
+    in_path = any(path == base or path.startswith(base.rstrip(os.sep) + os.sep)
+                  for base in EXCLUDED_PATHS for path in places)
+    return bool(names & EXCLUDED_NAMES) or owner in EXCLUDED_OWNERS or in_path
 
 
 def claude_bin():

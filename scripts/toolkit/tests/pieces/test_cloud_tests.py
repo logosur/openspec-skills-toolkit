@@ -137,7 +137,7 @@ class TestConfig(Base):
         m = self.module()
         self.assertEqual((m.EXCLUDED_NAMES, m.EXCLUDED_OWNERS), (set(), set()))
         with open(REPO_ROOT / 'global/config/cloud-tests.json') as f:
-            self.assertEqual(json.load(f), {'excluded_names': [], 'excluded_owners': [],
+            self.assertEqual(json.load(f), {'excluded_names': [], 'excluded_owners': [], 'excluded_paths': [],
                                             'runner_session_title': 'Tests en la nube de {project}'})
 
     def test_configured_names_and_owners_are_excluded_case_blind(self):
@@ -152,6 +152,17 @@ class TestConfig(Base):
             p = P()
             p.name, p.slug = name, slug
             self.assertEqual(m.excluded(p), want, slug)
+
+    def test_configured_paths_exclude_a_checkout_and_what_is_inside_it(self):
+        repo = self.repo(remote='https://github.com/acme/widgets.git')
+        self.write_config({'excluded_paths': [repo]})
+        r = self.cli('check', cwd=repo)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith('LOCAL excluded project'), r.stdout)
+        self.write_config({'excluded_paths': [os.path.dirname(repo)]})
+        self.assertTrue(self.cli('check', cwd=repo).stdout.startswith('LOCAL excluded project'))
+        self.write_config({'excluded_paths': [repo + '-other']})
+        self.assertFalse(self.cli('check', cwd=repo).stdout.startswith('LOCAL excluded project'))
 
     def test_check_says_local_for_an_excluded_project(self):
         self.write_config({'excluded_owners': ['team-org']})
