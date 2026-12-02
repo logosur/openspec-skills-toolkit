@@ -60,6 +60,10 @@ try:
     from toolkit_config import load as _load_piece
 except ImportError:
     _load_piece = None
+try:
+    from supervisor import appindex as _appindex  # the index of the app's session records: no scan of every file
+except ImportError:
+    _appindex = None
 
 BIN = os.path.expanduser(os.environ.get('ASK_QUEUE_BIN', '~/.claude/scripts/ask-queue'))
 LOCK_BIN = os.path.expanduser(os.environ.get('SUPERVISOR_LOCK_BIN', '~/.claude/scripts/supervisor-lock'))
@@ -231,6 +235,8 @@ def identify(session, lock_module):
         locals_ = [i for i in ids if i.startswith('local_')]
         if locals_:
             paths = [p for i in locals_ for p in glob.glob(os.path.join(app_base, glob.escape(i) + '.json'))]
+        elif _appindex is not None:
+            paths = [hit['path'] for hit in _appindex.by_cli(session, lock_module.app_glob())]
         else:
             paths = glob.glob(lock_module.app_glob())
         for path in paths:

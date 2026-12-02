@@ -2,14 +2,34 @@
 # Stop / SessionStart / PreToolUse (questions to the developer) hook, json on stdin. Reads stdin once and chains:
 #   1. `supervisor-lock hook` (supervisor and question gate): if it prints something, that decision wins;
 #   2. otherwise the optional `handoff-guard hook` (work handed back to the developer), when it is installed.
-# Each runs under `timeout 4`. Never fails the session: a missing or broken script prints nothing and exits 0.
+# Each runs under `timeout 4` (env SUPERVISOR_STOP_GATE_TIMEOUT, seconds). Never fails the session: a missing or broken
+# script prints nothing and exits 0. A run that the timeout killed leaves a line `hook-timeout <cmd> <secs>` in the
+# supervision hook log (hook.log in $SUPERVISOR_LOCK_HOME, default ~/.claude/supervisor), so a decision lost to a slow
+# machine is not silent.
 input=$(cat)
+limit=${SUPERVISOR_STOP_GATE_TIMEOUT:-4}
+case $limit in ''|*[!0-9.]*) limit=4 ;; esac
+
+# run_hook <label> <script>: the hook's stdout, and the timeout line in the log when `timeout` fired (exit 124)
+run_hook() {
+  local result rc
+  result=$(printf '%s' "$input" | timeout "$limit" python3 "$2" hook 2>/dev/null; echo "RC:${PIPESTATUS[1]}")
+  rc=${result##*RC:}
+  result=${result%RC:*}
+  if [ "$rc" = "124" ]; then
+    local dir=${SUPERVISOR_LOCK_HOME:-$HOME/.claude/supervisor}
+    mkdir -p "$dir" 2>/dev/null &&
+      printf '%s hook-timeout %s %s\n' "$(date -Iseconds)" "$1" "$limit" >> "$dir/hook.log" 2>/dev/null
+  fi
+  printf '%s' "$result"
+}
+
 out=""
 if [ -f "$HOME/.claude/scripts/supervisor-lock" ]; then
-  out=$(printf '%s' "$input" | timeout 4 python3 "$HOME/.claude/scripts/supervisor-lock" hook 2>/dev/null)
+  out=$(run_hook "supervisor-lock hook" "$HOME/.claude/scripts/supervisor-lock")
 fi
 if [ -z "$out" ] && [ -f "$HOME/.claude/scripts/handoff-guard" ]; then
-  out=$(printf '%s' "$input" | timeout 4 python3 "$HOME/.claude/scripts/handoff-guard" hook 2>/dev/null)
+  out=$(run_hook "handoff-guard hook" "$HOME/.claude/scripts/handoff-guard")
 fi
 [ -n "$out" ] && printf '%s' "$out"
 exit 0
