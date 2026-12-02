@@ -86,8 +86,11 @@ def pid_alive(pid):
     return isinstance(pid, int) and os.path.exists(f'/proc/{pid}')
 
 
-def collect_sessions(project, include_all, cache, all_scopes=False):
+def collect_sessions(project, include_all, cache, all_scopes=False, activity=False):
     """Rows for the Claude sessions of a project. `cache` maps cwd -> git common dir across calls.
+
+    `activity` adds `last_activity` (epoch s of the newest write, a key that does not move with the clock) for the
+    watcher; the printed census keeps its shape without it.
 
     A project resolved with declared subprojects (it carries a `subproject` key) keeps only the sessions of its own
     scope, and every row names that scope in `subproject` (null for main). `all_scopes` disables only that filter:
@@ -169,6 +172,8 @@ def collect_sessions(project, include_all, cache, all_scopes=False):
         entry['transcript'] = main
         newest = max([newest] + [util.file_mtime(p) for p in ([main] if main else []) + subs])
         entry['idle_s'] = max(0, int(now_ms / 1000 - newest)) if newest else None
+        if activity:
+            entry['last_activity'] = int(newest) if newest else None
         rows.append(entry)
     return sorted(rows, key=lambda r: (not r['live'], r['id']))
 
