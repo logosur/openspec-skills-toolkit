@@ -45,6 +45,14 @@ it started (only for the machine's own state dir, or with HEAVY_JOB_LEGACY_ORPHA
 `orphan_min_rss_mib` (256) of RSS or `orphan_min_cpu_pct` (10) of CPU takes slots (its job's weight); a smaller one is
 only listed. Nothing outside the job's own sweep is ever killed automatically.
 
+Priority: what a job launches (`run`, `hold`, both `--detach` back ends: the detached runner starts the command the
+same way) starts with a lowered CPU niceness and a lowered I/O priority, and its children inherit them, so a build
+that fills the machine leaves the desktop first. Config piece `heavy-job`: `nice` (0-19, default 10; 0 leaves it
+untouched), `io_priority` (best-effort level 0-7, default 7; null leaves it untouched) and `nice_by_kind` (a --kind
+-> niceness map that replaces `nice` for that kind, default {}). A wrong value falls back to the default with one
+stderr line. Niceness only goes up (a parent already nicer stays as it is), and a missing syscall or a refused
+change is skipped silently: the job runs anyway.
+
 Queue (first come, first served): a job is admitted only if it is the oldest live waiter. Without it, a
 weight-2 job (`--kind ml`) starves: each time one slot frees, a later weight-1 job takes it. Design:
   - Every `run`/`hold` without `--no-wait` takes a ticket in $HEAVY_JOB_DIR/queue/ the moment it arrives, named
@@ -153,10 +161,13 @@ from heavy_job_classifier import (
 )
 
 try:
-    from toolkit_config import load_checked as _load_config
+    from toolkit_config import load as _load_raw_config, load_checked as _load_config
 except ImportError:
     def _load_config(piece, defaults):
         return dict(defaults)
+
+    def _load_raw_config(piece, defaults=None):
+        return dict(defaults or {})
 CONFIG = _load_config('heavy-job', {'default_slots': 4, 'reap_grace_s': 10, 'orphan_min_rss_mib': 256,
                                     'orphan_min_cpu_pct': 10})
 SUPERVISION = _load_config('supervision', {'presence_min': 20})
@@ -1724,6 +1735,80 @@ def stopped_while_waiting(signum, _frame):
     sys.exit(128 + signum)
 
 
+DEFAULT_NICE = 10
+DEFAULT_IO_PRIORITY = 7
+IOPRIO_CLASS_BE, IOPRIO_CLASS_IDLE = 2, 3
+IOPRIO_CLASS_SHIFT = 13
+IOPRIO_WHO_PROCESS = 1
+IOPRIO_SYSCALLS = {'x86_64': (251, 252), 'aarch64': (30, 31), 'i686': (289, 290), 'i386': (289, 290)}  # (set, get)
+
+
+def _int_in(value, low, high):
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def priority_settings(kind):
+    """(niceness or None, I/O level or None) for a job of this kind, from the `heavy-job` config piece. A value
+    that is not valid falls back to its default, with one stderr line for the whole set; never aborts the job."""
+    config = _load_raw_config('heavy-job', {})
+    problems = []
+    nice = config.get('nice', DEFAULT_NICE)
+    if not _int_in(nice, 0, 19):
+        problems.append(f'nice={nice!r} (0-19)')
+        nice = DEFAULT_NICE
+    by_kind = config.get('nice_by_kind', {})
+    if not isinstance(by_kind, dict):
+        problems.append(f'nice_by_kind={by_kind!r} (an object)')
+        by_kind = {}
+    if kind in by_kind:
+        if _int_in(by_kind[kind], 0, 19):
+            nice = by_kind[kind]
+        else:
+            problems.append(f'nice_by_kind[{kind!r}]={by_kind[kind]!r} (0-19)')
+    level = config.get('io_priority', DEFAULT_IO_PRIORITY)
+    if level is not None and not _int_in(level, 0, 7):
+        problems.append(f'io_priority={level!r} (0-7 or null)')
+        level = DEFAULT_IO_PRIORITY
+    if problems:
+        print('heavy-job: config invalida, uso el valor por defecto: ' + '; '.join(problems), file=sys.stderr)
+    return (nice or None), level
+
+
+def priority_hook(kind):
+    """A function that lowers this process's CPU and I/O priority as configured; run in the child before exec (or
+    just before exec in `hold`). Everything is resolved here, in the parent, so the hook only makes system calls.
+    It never raises: a refused or missing call is skipped."""
+    nice, level = priority_settings(kind)
+    libc = number_set = number_get = None
+    if level is not None:
+        try:
+            import ctypes
+            number_set, number_get = IOPRIO_SYSCALLS[os.uname().machine]
+            libc = ctypes.CDLL(None, use_errno=True)
+        except (ImportError, OSError, KeyError):
+            libc = None
+
+    def apply():
+        if nice is not None:
+            try:
+                current = os.nice(0)
+                if nice > current:      # only ever nicer
+                    os.nice(nice - current)
+            except OSError:
+                pass
+        if libc is not None:
+            try:
+                current = libc.syscall(number_get, IOPRIO_WHO_PROCESS, 0)
+                current_class, current_level = current >> IOPRIO_CLASS_SHIFT, current & 0x1fff
+                if current < 0 or current_class == IOPRIO_CLASS_IDLE or (
+                        current_class == IOPRIO_CLASS_BE and current_level >= level):
+                    return              # unknown, or already as low or lower
+                libc.syscall(number_set, IOPRIO_WHO_PROCESS, 0, (IOPRIO_CLASS_BE << IOPRIO_CLASS_SHIFT) | level)
+            except Exception:           # noqa: BLE001 - a hook between fork and exec must never fail the job
+                pass
+    return apply
+
+
 def cmd_run(args):
     if getattr(args, 'detach', False):
         return run_detached(args)
@@ -1742,6 +1827,7 @@ def cmd_run(args):
         args.on_admitted()
     child = {'proc': None}
     pending = []
+    lower_priority = priority_hook(kind)
 
     def forward(signum, _frame):
         if child['proc'] is not None:
@@ -1759,7 +1845,7 @@ def cmd_run(args):
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, forward)
     try:
-        proc = subprocess.Popen(args.cmd, env=env, pass_fds=tuple(fds))
+        proc = subprocess.Popen(args.cmd, env=env, pass_fds=tuple(fds), preexec_fn=lower_priority)
     except FileNotFoundError:
         release()
         die(f'heavy-job: no encuentro el comando {args.cmd[0]!r}', 127)
@@ -1805,6 +1891,7 @@ def cmd_hold(args):
     os.environ.update(job_env(job_id, os.getpid(), spec, kind))   # exec keeps the pid: the command owns the slots
     write_infos(directory, slots, dict(build_info(slots, weight, kind, os.getpid(), args, 'hold', spec),
                                        job_id=job_id))
+    priority_hook(kind)()
     try:
         os.execvp(args.cmd[0], args.cmd)
     except FileNotFoundError:

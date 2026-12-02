@@ -4,5 +4,8 @@
   "series_window_min": 60,
   "reap_grace_s": 10,
   "orphan_min_rss_mib": 256,
-  "orphan_min_cpu_pct": 10
+  "orphan_min_cpu_pct": 10,
+  "nice": 10,
+  "io_priority": 7,
+  "nice_by_kind": {}
 }
