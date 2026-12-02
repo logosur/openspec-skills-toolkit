@@ -18,9 +18,20 @@ export ANDROID_ENV_LOG=$WORK/gradle.log
 SDK=$ANDROID_ENV_SDK
 export ANDROID_ENV_GRADLE_LIMIT=${ANDROID_PROBE_BUILD_LIMIT:-2700}
 SUMMARY=$WORK/summary.txt
-rm -rf "$WORK"; mkdir -p "$WORK"; : >"$SUMMARY"
+START_DIR=$PWD
 
 note() { printf '%s\n' "$*" | tee -a "$SUMMARY"; }
+# With ANDROID_PROBE_OUT set (a folder, relative to where the probe started), copies the bundle $1 there and notes it.
+copy_bundle() {
+  [ -n "${ANDROID_PROBE_OUT:-}" ] && [ -f "$1" ] || return 0
+  local dest=$ANDROID_PROBE_OUT
+  case $dest in /*) ;; *) dest=$START_DIR/$dest ;; esac
+  mkdir -p "$dest" && cp "$1" "$dest/" && note "aab_out=$dest/$(basename "$1")"
+  return 0
+}
+# Sourced (the shell test calls the functions above), nothing below runs.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
+rm -rf "$WORK"; mkdir -p "$WORK"; : >"$SUMMARY"
 section() { printf '\n== %s ==\n' "$1"; }
 now() { date +%s; }
 
@@ -99,6 +110,7 @@ if [ -f package.json ] && [ -d "$SDK/platforms" ]; then
     note "gradle_exit=$rc seconds=$(( $(now) - t ))"
     cd android || exit 0
     aab=$(find app/build/outputs/bundle -name '*.aab' 2>/dev/null | head -1)
+    [ -n "$aab" ] && copy_bundle "$PWD/$aab"
     if [ -n "$aab" ]; then note "aab=yes size_mb=$(( $(stat -c %s "$aab") / 1048576 )) abis=$(unzip -l "$aab" 2>/dev/null | grep -oE 'base/lib/[^/]+' | sort -u | cut -d/ -f3 | tr '\n' ' ')"; else note "aab=no"; fi
     note "gradle_tasks_run=$(grep -cE '^> Task ' "$WORK/gradle.log") native_tasks=$(grep -cE '^> Task .*(CMake|buildCMake|configureCMake)' "$WORK/gradle.log")"
     if [ "$rc" -ne 0 ]; then
