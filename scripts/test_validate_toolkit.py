@@ -479,6 +479,10 @@ class GlobalTreeChecks(CatalogTestCase):
         (self.root / 'global/settings/base.core.json').unlink()
         self.assertFinding('ERROR', 'global/modules/core.yaml', 'global-manifest', 'settings layer')
 
+    def test_systemd_templates_are_not_orphans(self):
+        self.write('global/systemd/unit.service.in', '[Service]\nExecStart=@X@\n')
+        self.assertNoRule('global-orphan')
+
     def test_hook_runs_a_piece_not_installed(self):
         self.write('global/settings/hooks.core.json',
                    '{"Stop": [{"hooks": [{"type": "command", "command": "~/.claude/hooks/absent"}]}]}')
