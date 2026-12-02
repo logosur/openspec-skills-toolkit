@@ -18,8 +18,10 @@ It installs the toolkit with this override into a throwaway `HOME` and runs ever
 3. the pieces' own self-tests: `supervisor-lock self-test`, `test-account self-test` and, on a desktop session
    (it needs a running `gvfs` process), `process-kill-gate --self-test`;
 4. `drift` (the install matches toolkit + override) and a second `install` that must change nothing;
-5. `uninstall`, and a check that none of the files the install wrote is left, nor the bytecode Python made of
-   them. The logs and state the pieces wrote while they ran stay: they are the user's, and `uninstall` keeps them
+5. `services` (units written as files, nothing enabled, a no-op `systemctl` for the pieces), `doctor`, `manifest` and
+   `doctor --against` its own manifest;
+6. `uninstall`, and a check that none of the files the install wrote is left, nor the bytecode Python made of
+   them, nor a systemd unit. The logs and state the pieces wrote while they ran stay: they are the user's, and `uninstall` keeps them
    on a real machine too.
 
 Every variable that could point a piece at real state is dropped, the heavy-job semaphore gets its own folder

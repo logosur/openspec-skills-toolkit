@@ -224,8 +224,9 @@ class Detector:
 
     def advisor_excess(self, sid):
         calls = self.by_session[sid]['advisor']
-        if len(calls) > self.cfg['advisor_max_per_day']:
-            self.config_triggers.append(('advisor-excess', sid, {'advisor_calls_24h': len(calls)}, calls))
+        cap = agents_mod.advisor_cap(self.cfg)
+        if len(calls) > cap:
+            self.config_triggers.append(('advisor-excess', sid, {'advisor_calls_24h': len(calls), 'cap': cap}, calls))
 
     def subagent_churn(self, sid):
         """Re-launched work or short lookups launched as agents (design D5): both counts, the flagged agents'

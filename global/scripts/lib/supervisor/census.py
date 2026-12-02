@@ -4,7 +4,7 @@ import json
 import os
 from datetime import datetime
 
-from . import projects, settings, subprojects, transcripts, usage_role, util
+from . import appindex, projects, settings, subprojects, transcripts, usage_role, util
 
 
 def open_sessions(project, owner, rows=None):
@@ -249,17 +249,8 @@ def session_aliases(session):
             for rec in read_json_files(os.path.join(app_base, glob.escape(session) + '.json')):
                 add(rec.get('cliSessionId'))
         else:
-            for path in glob.glob(app_glob()):
-                try:
-                    with open(path) as fh:
-                        text = fh.read()
-                    if session not in text:
-                        continue
-                    rec = json.loads(text)
-                except (OSError, ValueError):
-                    continue
-                if isinstance(rec, dict) and rec.get('cliSessionId') == session:
-                    add(rec.get('sessionId'))
+            for rec in appindex.by_cli(session, app_glob()):
+                add(rec.get('local'))
     except Exception:
         pass
     return aliases

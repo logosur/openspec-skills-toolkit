@@ -1,0 +1,11 @@
+{
+  "defaults": {
+    "model": "sonnet",
+    "env": {
+      "EXAMPLE_FLAG": "1"
+    }
+  },
+  "managed": {
+    "includeCoAuthoredBy": false
+  }
+}

@@ -46,6 +46,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -370,6 +371,72 @@ def to_wake(data):
     return out
 
 
+CAMBIOS_FILE = os.path.expanduser(os.environ.get(
+    'PROJECT_PAUSE_CAMBIOS', '~/.claude/skills/supervisa-sesiones/reference/cambios.md'))
+
+
+def changes_since(seen_epoch, path=None):
+    """[(date, title)] of the sections of the supervisor skill's `cambios.md` dated on or after the day `seen_epoch`
+    (epoch seconds, local time) fell on, oldest first. Headings are `## YYYY-MM-DD: title`; those inside a code fence
+    are the template, not entries. Nothing when the file is unreadable or the date is unknown."""
+    if seen_epoch is None:
+        return []
+    since = time.strftime('%Y-%m-%d', time.localtime(seen_epoch))
+    found = []
+    fenced = False
+    try:
+        with open(path or CAMBIOS_FILE, encoding='utf-8') as fh:
+            for line in fh:
+                if line.lstrip().startswith('```'):
+                    fenced = not fenced
+                    continue
+                match = None if fenced else re.match(r'##\s+(\d{4}-\d{2}-\d{2})\s*[:\-]?\s*(.*\S)?', line)
+                if match and match.group(1) >= since:
+                    found.append((match.group(1), (match.group(2) or '').strip()))
+    except OSError:
+        return []
+    return sorted(found)
+
+
+def supervisor_seen(sid):
+    """The `skill_seen` epoch (when the supervisor last loaded the skill) of the lock that session `sid` holds, or None."""
+    try:
+        lock = lock_module()
+        for local, data in lock.read_locks().items():
+            if sid in (local, data.get('session_id')):
+                seen = data.get('skill_seen')
+                return seen if isinstance(seen, (int, float)) and not isinstance(seen, bool) else None
+    except Exception:
+        pass
+    return None
+
+
+def supervisor_changes(data, sid):
+    """(since text, epoch, [(date, title)]) of what the supervisor `sid` missed in its skill while the project was
+    paused: from its `skill_seen`, or from the pause date when it never recorded one. None for any other session."""
+    if sid not in {row.get('session') for row in supervisors_of(data)}:
+        return None
+    seen = supervisor_seen(sid)
+    since = 'tu última carga de la skill'
+    if seen is None:
+        seen, since = parse_iso(data.get('paused_at')), 'el inicio de la pausa'
+    return since, seen, changes_since(seen)
+
+
+def changes_text(data, sid):
+    """A paragraph telling a supervisor what changed in its skill while the project was paused; '' for any other
+    session or when nothing changed."""
+    found = supervisor_changes(data, sid)
+    if not found or not found[2]:
+        return ''
+    since, seen, entries = found
+    listed = '; '.join(f'{day}: {title}' for day, title in entries[-12:])
+    return (f'Mientras estaba en pausa (desde {since}, {time.strftime("%Y-%m-%d", time.localtime(seen))}) la skill '
+            f'supervisa-sesiones anotó estos cambios que piden un paso al recargar: {listed}. Antes de retomar, '
+            f'invoca la skill de nuevo, lee `reference/cambios.md` desde esa fecha, aplica cada paso y confirma con '
+            f'`supervisor-lock beat --session <tu id> --skill-seen`.')
+
+
 def resume_text(data, sid):
     hits = [h for h in data.get('blocked', []) if h.get('session') == sid]
     lines = [f'{RESUME_MARKER} El desarrollador ha levantado la pausa de {data["name"]} (pausado desde '
@@ -380,6 +447,9 @@ def resume_text(data, sid):
                      f'recientes empezaban así:')
         lines += [f'- {h.get("at", "")[:16].replace("T", " ")}: {h.get("head", "")}' for h in hits[-5:]]
         lines.append('Si eran de tareas en segundo plano, comprueba su resultado antes de seguir.')
+    news = changes_text(data, sid)
+    if news:
+        lines.append(news)
     return '\n'.join(lines)
 
 
@@ -405,6 +475,9 @@ def cmd_resume(args):
     print(f'RESUMED {data["key"]} wake={len(wake)} (supervisors with `supervisor-lock wait` armed wake on their own)')
     for item in event['wake']:
         print(f'  WAKE {item["session"]} «{item["title"] or "-"}»')
+        found = supervisor_changes(data, item['session'])
+        for day, title in (found[2] if found else []):
+            print(f'    SKILL-CHANGE {day}: {title}')
     print(f'Send each one its text with SendMessage (the cross-project gate lets {RESUME_MARKER} through for '
           f'{RESUME_WINDOW_S // 60} min), then run `project-pause delivered <session>`. The texts are in '
           f'{os.path.join(home(), "resume-" + data["key"] + ".json")}.')

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import config as config_mod
-from . import settings_merge
+from . import settings_layer, settings_merge
 from .modules import Module
 from .overlay import Override
 from .paths import CONFIG_REL, MANIFEST_REL
@@ -51,16 +51,26 @@ class Plan:
     previous: dict
     configs: dict[str, dict] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    settings_changes: list[settings_layer.Change] = field(default_factory=list)   # non-hook keys of settings.json
+    warnings: list[str] = field(default_factory=list)
+    hook_result: dict = field(default_factory=dict)   # settings_merge.reconcile: add, retarget, drop, dedupe, warn
+
+    def hooks_changed(self) -> int:
+        r = self.hook_result
+        return len(r.get('retarget', [])) + len(r.get('drop', [])) + len(r.get('dedupe', []))
 
     def counts(self) -> dict[str, int]:
         out: dict[str, int] = {}
         for a in self.actions:
             out[a.kind] = out.get(a.kind, 0) + 1
         out['hooks-add'] = len(self.hooks_to_add)
+        if self.hooks_changed():
+            out['hooks-update'] = self.hooks_changed()
+        out['settings-keys'] = len(self.settings_changes)
         return out
 
     def changes(self) -> bool:
-        return any(a.kind in ('create', 'update', 'chmod', 'remove') for a in self.actions) or bool(self.hooks_to_add)
+        return any(a.kind in ('create', 'update', 'chmod', 'remove') for a in self.actions) or bool(self.hooks_to_add) or bool(self.hooks_changed()) or bool(self.settings_changes)
 
     def edited(self) -> list[str]:
         return [a.dest for a in self.actions if a.edited]
@@ -132,6 +142,7 @@ def hook_records(mods: list[Module], ov: Override, target: Path) -> list[dict]:
             if any(ov.removed(r) and r.rstrip('/') in cmd for r in ov.remove):
                 continue
             rec['fragment'] = frag_path.name
+            rec['source'] = 'override' if frag_path in ov.hooks else 'toolkit'
             records.append(rec)
     return records
 
@@ -172,6 +183,10 @@ def build(target: Path, mods: list[Module], ov: Override) -> Plan:
             actions.append(Action('remove', dest))
     records = hook_records(mods, ov, target)
     settings = settings_merge.read(target / 'settings.json')
-    to_add = settings_merge.plan_add(settings, records)
+    hook_result = settings_merge.preview(settings, records)
+    to_add = hook_result['add']
+    layers = [settings_layer.load_layer(path) for m in mods for path in m.settings] + [ov.settings]
+    settings_changes = settings_layer.plan(settings, settings_layer.combine(layers))
     notes = [n for m in mods for n in m.notes]
-    return Plan(target, [m.name for m in mods], desired, actions, records, to_add, previous, configs, notes)
+    return Plan(target, [m.name for m in mods], desired, actions, records, to_add, previous, configs, notes,
+                settings_changes, list(ov.warnings), hook_result)

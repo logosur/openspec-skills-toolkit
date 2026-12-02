@@ -348,6 +348,144 @@ class CountingTest(Base):
         self.assertEqual([c['id'] for c in d.calls], ['past'])
 
 
+class BoundedReadTest(Base):
+    """D-09: the transcripts are read in bounded chunks, a run counts at most a capped number of bytes per file, and
+    the state files are not rewritten when nothing changed."""
+
+    def big_transcript(self, lines, pad=2000):
+        tr = self.home.transcript('big')
+        tr.user(NOW - 5000, 'go')
+        filler = 'x' * pad
+        with open(tr.path, 'a', encoding='utf-8') as fh:
+            for i in range(lines):
+                fh.write(json.dumps({'type': 'assistant', 'uuid': f'a{i}', 'timestamp': C.iso(NOW - 4000 + i % 1000),
+                                     'message': {'id': f'big_{i}', 'model': 'model-small', 'content': [],
+                                                 'usage': {'input_tokens': 1, 'output_tokens': 2},
+                                                 'pad': filler}}) + '\n')
+        return tr
+
+    def test_a_50_mb_transcript_is_read_in_bounded_memory(self):
+        import tracemalloc
+        tr = self.big_transcript(5000, pad=10000)     # about 50 MB, lines of the size of real assistant turns
+        size = os.path.getsize(tr.path)
+        self.assertGreater(size, 48 * 1024 * 1024)
+        self.home.config(read_chunk_bytes=1024 * 1024, max_bytes_per_file_tick=0)
+        with self.sandbox:
+            cfg = C.load()
+            calls, turns, cursor = [], [], {}
+            tracemalloc.start()
+            try:
+                collect_mod.process_file(tr.path, 'big', None, cursor, {}, cfg, calls, turns)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+        self.assertEqual(len(calls), 5000)
+        self.assertEqual((cursor['offset'], cursor['line']), (size, 5001))
+        # the old single read() held the file and its split lines at once: more than twice its size
+        self.assertLess(peak, size // 4, f'peak {peak} bytes for a {size} byte transcript')
+
+    def test_the_cap_makes_a_first_run_catch_up_over_several_ticks(self):
+        tr = self.big_transcript(600)
+        size = os.path.getsize(tr.path)
+        self.home.config(read_chunk_bytes=100000, max_bytes_per_file_tick=400000)
+        totals = []
+        for _ in range(6):
+            totals.append(self.status()['calls']['total'])
+            if totals[-1] == 600:
+                break
+        self.assertLess(totals[0], 600)
+        self.assertEqual(totals[-1], 600)
+        self.assertEqual(sorted(set(totals)), sorted(totals))      # grew every tick, never counted twice
+        cursor = read_json_file(os.path.join(self.home.state, 'cursors.json'))[tr.path]
+        self.assertEqual(cursor['offset'], size)
+        self.assertEqual(cursor['line'], 601)
+
+    def test_a_partial_last_line_waits_for_its_newline(self):
+        tr = self.big_transcript(3, pad=10)
+        with open(tr.path, 'a', encoding='utf-8') as fh:
+            fh.write('{"type": "assistant", "message": {"id": "partial", ')
+        self.home.config(read_chunk_bytes=64)
+        self.assertEqual(self.status()['calls']['total'], 3)
+        with open(tr.path, 'a', encoding='utf-8') as fh:
+            fh.write('"model": "model-small", "usage": {"input_tokens": 1}}, "timestamp": "%s"}\n' % C.iso(NOW - 10))
+        s = self.status()
+        self.assertEqual((s['calls']['total'], s['skipped_lines']), (4, 0))
+
+    def test_cursors_of_vanished_files_are_pruned_but_unlisted_ones_kept(self):
+        gone = self.big_transcript(2, pad=10)
+        self.home.transcript('keep').user(NOW - 300, 'go').assistant(NOW - 290, msg_id='k1')
+        self.assertEqual(self.run_cli('collect').returncode, 0)
+        path = os.path.join(self.home.state, 'cursors.json')
+        self.assertIn(gone.path, read_json_file(path))
+        os.remove(gone.path)
+        self.assertEqual(self.run_cli('collect').returncode, 0)
+        cursors = read_json_file(path)
+        self.assertNotIn(gone.path, cursors)
+        self.assertEqual(len(cursors), 1)
+        # a cursor whose file still exists survives a run that did not list it
+        from usage_watch import collect as c
+        kept = {'/nowhere/else.jsonl': {'offset': 5}, self.home.transcript('keep').path: {'offset': 1}}
+        self.assertEqual(c._drop_orphan_cursors(kept, set()), 1)
+        self.assertIn(self.home.transcript('keep').path, kept)
+
+    def test_state_files_are_not_rewritten_when_nothing_changed(self):
+        self.home.transcript('s1').turn(NOW - 300)
+        self.assertEqual(self.run_cli('collect').returncode, 0)
+        paths = [os.path.join(self.home.state, n) for n in ('cursors.json', 'sessions.json')]
+        for p in paths:
+            os.utime(p, (1000, 1000))
+        self.assertEqual(self.run_cli('collect').returncode, 0)
+        self.assertEqual([os.stat(p).st_mtime for p in paths], [1000, 1000])
+        self.home.transcript('s1').assistant(NOW - 200, msg_id='more')
+        self.assertEqual(self.run_cli('collect').returncode, 0)
+        self.assertGreater(os.stat(paths[0]).st_mtime, 1000)
+
+    def test_defaults_are_checked(self):
+        self.home.config(read_chunk_bytes=0, max_bytes_per_file_tick='lots', service_memory_high='lots')
+        with self.sandbox:
+            cfg = C.load()
+        for key in ('read_chunk_bytes', 'max_bytes_per_file_tick', 'service_memory_high'):
+            self.assertEqual(cfg[key], C.DEFAULTS[key], key)
+
+
+class AdvisorExcessCapTest(Base):
+    """D-07: the `advisor-excess` rule reads the cap the `agents` report reads (the gate piece, 1 under austerity).
+    The piece is written with the gate off: with it on, the rule proposes nothing (the change is already in effect)."""
+
+    def advisor_calls(self, n):
+        tr = self.home.transcript('s-adv')
+        tr.user(NOW - 2 * H, 'x')
+        for i in range(n):
+            scenarios._advisor(tr, NOW - 2 * H + i * 60, 1)
+
+    def excess(self, **overrides):
+        return [c for c in self.detect(**overrides) if c['rule'] == 'advisor-excess']
+
+    def test_five_to_eight_calls_are_not_a_finding_with_the_gate_cap_of_eight(self):
+        self.advisor_calls(7)
+        self.home.piece('agent-model-gate', {'enabled': False, 'advisor_max_per_day': 8})
+        self.assertEqual(self.excess(advisor_max_per_day=4), [])
+
+    def test_the_gate_cap_is_the_one_exceeded(self):
+        self.advisor_calls(9)
+        self.home.piece('agent-model-gate', {'enabled': False, 'advisor_max_per_day': 8})
+        found = self.excess(advisor_max_per_day=4)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]['evidence']['per_session'][0]['cap'], 8)
+
+    def test_austerity_drops_the_cap_to_one(self):
+        self.advisor_calls(2)
+        self.home.piece('agent-model-gate', {'enabled': False, 'advisor_max_per_day': 8, 'austerity': True})
+        self.assertEqual(len(self.excess()), 1)
+        self.home.piece('agent-model-gate', {'enabled': False, 'advisor_max_per_day': 8, 'austerity': False})
+        self.assertEqual(self.excess(), [])
+
+    def test_without_the_piece_the_usage_watch_key_applies(self):
+        self.advisor_calls(3)
+        self.assertEqual(self.excess(advisor_max_per_day=4), [])
+        self.assertEqual(len(self.excess(advisor_max_per_day=2)), 1)
+
+
 class FirstPromptTest(Base):
     """A subagent's first prompt is recorded, sidechain lines included, and backfilled once (design D7)."""
 
@@ -1439,6 +1577,10 @@ class TimerTest(Base):
         self.assertIn('Type=oneshot', r.stdout)
         self.assertIn(f'{os.path.realpath(SCRIPT)} tick', r.stdout)
         self.assertIn('OnUnitActiveSec=7min', r.stdout)
+        self.assertIn('Nice=10', r.stdout)
+        self.assertIn('IOSchedulingClass=idle', r.stdout)
+        self.assertIn('MemoryHigh=1G', r.stdout)
+        self.assertNotIn('MemoryMax', r.stdout)
         self.assertEqual(self.snapshot(), before)
 
     def test_install_and_uninstall_with_a_fake_systemctl(self):

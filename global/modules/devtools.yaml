@@ -1,7 +1,10 @@
 name: devtools
 summary: >-
   Local development helpers shared by every project on the machine: one fixed block of ports per
-  project (port-lease) and a private store of the test users that sessions create (test-account).
+  project (port-lease), a private store of the test users that sessions create (test-account) and a name guard
+  for DDEV projects (ddev-name-guard, ddev-name-lease): one directory owns a DDEV project name, so a worktree
+  or copy cannot take over the containers and volumes of the original. The guard only acts when a `ddev`
+  wrapper earlier in PATH runs it.
 requires:
   python: "3.10"
   os: linux
@@ -13,6 +16,8 @@ depends: [core]
 files:
   - {src: global/scripts/port-lease, dest: scripts/port-lease, mode: "0755"}
   - {src: global/scripts/test-account, dest: scripts/test-account, mode: "0755"}
+  - {src: global/scripts/ddev-name-guard, dest: scripts/ddev-name-guard, mode: "0755"}
+  - {src: global/scripts/ddev-name-lease, dest: scripts/ddev-name-lease, mode: "0755"}
   - {src: global/rules/puertos-locales-por-proyecto.md, dest: rules/puertos-locales-por-proyecto.md}
   - {src: global/rules/cuentas-de-prueba.md, dest: rules/cuentas-de-prueba.md}
 config: [test-account]
