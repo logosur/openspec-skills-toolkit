@@ -3,7 +3,8 @@ summary: >-
   General mechanics for unattended agent work on one machine: authorship gate, process-kill gate,
   agent-model gate (no subagent or session on an expensive model without a reason, a cap on the advisor),
   mail-send gate (agents read and draft mail, never send or change it; the local test mailer is allowed),
-  worktree placement, the per-piece config helper, the rules that explain each of them and the
+  worktree placement, the machine role (`machine-role`: two machines with the same install and override never run the
+  automation that acts outside the machine twice), the per-piece config helper, the rules that explain each of them and the
   decision panel that replaces questions in unattended work.
 requires:
   python: "3.10"
@@ -25,6 +26,8 @@ files:
   - {src: global/hooks/mail-send-gate, dest: hooks/mail-send-gate, mode: "0755"}
   - {src: global/hooks/worktree-location-gate, dest: hooks/worktree-location-gate, mode: "0755"}
   - {src: global/scripts/worktree-location, dest: scripts/worktree-location, mode: "0755"}
+  - {src: global/scripts/machine-role, dest: scripts/machine-role, mode: "0755"}
+  - {src: global/scripts/lib/machine_role.py, dest: scripts/lib/machine_role.py, mode: "0755"}
   - {src: global/rules/autoria-commits.md, dest: rules/autoria-commits.md}
   - {src: global/rules/matar-procesos-solo-propios.md, dest: rules/matar-procesos-solo-propios.md}
   - {src: global/rules/subagentes-con-modelo-explicito.md, dest: rules/subagentes-con-modelo-explicito.md}
@@ -37,4 +40,4 @@ hooks:
 # Non-hook keys of settings.json every machine needs: the authorship rule (empty attribution, no co-author line).
 settings:
   - global/settings/base.core.json
-config: [worktree-location, agent-model-gate, mail-send-gate]
+config: [worktree-location, agent-model-gate, mail-send-gate, machine-role]
