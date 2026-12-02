@@ -1491,11 +1491,21 @@ class QueueTest(SlotTestCase):
         with open(path) as handle:
             return handle.read()
 
-    def wait_registered(self, proc=None):
-        """Give a freshly spawned waiter time to start and take its place in the queue."""
-        time.sleep(1.0)
-        if proc is not None:
+    def wait_registered(self, proc=None, timeout=15):
+        """Wait until a freshly spawned waiter has its ticket in the queue (`<time_ns>-<pid>.ticket`). Its place is
+        the moment it enqueues, not the moment it was spawned: on a loaded runner a later spawn can enqueue first,
+        so a fixed sleep between spawns does not fix the order. Without `proc`, just give it a second."""
+        if proc is None:
+            time.sleep(1.0)
+            return
+        suffix = f'-{proc.pid}.ticket'
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             self.assertIsNone(proc.poll(), 'the waiter ended instead of waiting')
+            if os.path.isdir(self.queue_dir()) and any(name.endswith(suffix) for name in os.listdir(self.queue_dir())):
+                return
+            time.sleep(0.05)
+        self.fail(f'the waiter (pid {proc.pid}) never took its place in the queue')
 
     def stamp_script(self, path):
         """A job that writes `<start> <end>` (epoch seconds) to `path` after running for a moment."""
@@ -1530,7 +1540,7 @@ class QueueTest(SlotTestCase):
         waiters = []
         for label in ('w1', 'w2', 'w3', 'w4'):
             waiters.append(self.spawn('run', '--label', label, '--', 'sh', '-c', f'echo {label} >> {order_file}'))
-            time.sleep(0.4)
+            self.wait_registered(waiters[-1])
         os.killpg(holder.pid, signal.SIGTERM)
         for proc in waiters:
             proc.wait(timeout=30)
