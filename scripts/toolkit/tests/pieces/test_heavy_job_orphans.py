@@ -5,8 +5,11 @@ and is killed by PID in tearDown. The machine's own state dir and processes are 
 looks at processes whose HEAVY_JOB_STATE is the test's directory, and the previous-version rule is only switched on
 with HEAVY_JOB_LEGACY_ORPHANS=1 for processes the test starts itself.
 """
+import importlib.machinery
+import importlib.util
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -15,6 +18,7 @@ import tempfile
 import time
 import unittest
 import uuid
+from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
 
@@ -105,6 +109,30 @@ class OrphanTestCase(unittest.TestCase):
         mine = set(marked_pids(self.marker))
         return [item for item in json.loads(out.stdout) if item.get('job_orphan') and set(item['pids']) & mine]
 
+    def unmarked_sleeper(self):
+        """A shell snippet that starts `sleep` under this test's marker with an empty environment (no job mark, no
+        PATH: absolute paths), the way a browser Playwright starts can drop the job's environment."""
+        return f'/usr/bin/env -i /bin/bash -c {shlex.quote(f"exec -a {self.marker} /bin/sleep 300")}'
+
+    def unmarked(self):
+        """Pids under this test's marker whose environment carries no job mark."""
+        found = []
+        for pid in marked_pids(self.marker):
+            try:
+                if 'HEAVY_JOB_ID' not in environ(pid):
+                    found.append(pid)
+            except OSError:
+                pass
+        return found
+
+    def server_with_unmarked_child_cmd(self):
+        """Like `server_cmd`, but the detached server (marked) starts a child without the mark and then sleeps."""
+        server = f'{self.unmarked_sleeper()} & exec -a {self.marker} /bin/sleep 300'
+        return [sys.executable, '-c',
+                'import subprocess, sys, time\n'
+                f'subprocess.Popen(["bash", "-c", {server!r}], start_new_session=True)\n'
+                'time.sleep(float(sys.argv[1]))\n']
+
     def server_cmd(self, program='sleep 300'):
         """A child that starts a detached server which closes its fds (Python's default), then lives `life` s."""
         return [sys.executable, '-c',
@@ -144,6 +172,29 @@ class SweepTest(OrphanTestCase):
                       f"(trap '' TERM; exec -a {self.marker} sleep 300) & exit 0")
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertTrue(wait_until(lambda: not marked_pids(self.marker), timeout=5))
+
+    def test_orphan_that_dropped_the_mark_is_stopped_and_the_exit_code_kept(self):
+        # its parent (a subshell) dies at once, so only the runner, as the job's subreaper, can still find it
+        proc = self.spawn('run', '--label', 'unmarked-orphan', '--', 'bash', '-c',
+                          f'({self.unmarked_sleeper()} &); sleep 3; exit 3')
+        self.assertTrue(wait_until(self.unmarked, timeout=20), 'the unmarked grandchild never started')
+        code = proc.wait(timeout=60)
+        # checked before reading the output: a survivor keeps the pipe open and the read would never end
+        self.assertTrue(wait_until(lambda: not marked_pids(self.marker), timeout=5), 'it outlived its job')
+        self.assertEqual(code, 3)
+        self.assertIn(self.marker, proc.stderr.read())
+
+    def test_unmarked_child_of_a_live_marked_server_is_stopped(self):
+        # Playwright's shape: the driver (marked) is alive at the end of the job and its browser carries no mark
+        server = f'{self.unmarked_sleeper()} & exec -a {self.marker} /bin/sleep 300'
+        proc = self.spawn('run', '--label', 'unmarked-child', '--', 'bash', '-c',
+                          f'(exec -a {self.marker} /bin/bash -c {shlex.quote(server)}) & sleep 3; exit 0')
+        self.assertTrue(wait_until(self.unmarked, timeout=20), 'the unmarked child never started')
+        self.assertEqual(len(marked_pids(self.marker)), 2)
+        code = proc.wait(timeout=60)
+        self.assertTrue(wait_until(lambda: not marked_pids(self.marker), timeout=5), 'the child outlived its job')
+        self.assertEqual(code, 0)
+        self.assertIn('parados', proc.stderr.read())
 
     def test_detached_job_stopped_leaves_nothing(self):
         out = self.hj('run', '--detach', '--label', 'det', '--', 'bash', '-c',
@@ -189,6 +240,21 @@ class OrphanScanTest(OrphanTestCase):
         text = self.hj('scan', env=dict(self.env, HEAVY_JOB_SCAN='1')).stdout
         self.assertIn('HUÉRFANO', text)
         self.assertIn(f'kill {servers[0]}', text)
+
+    def test_unmarked_child_of_an_orphan_is_in_its_group(self):
+        wrapper = self.spawn('run', '--label', 'orphaned', '--', *self.server_with_unmarked_child_cmd(), '0.5')
+        self.assertTrue(wait_until(self.unmarked, timeout=20), 'the unmarked child never started')
+        os.kill(wrapper.pid, signal.SIGKILL)
+        wrapper.wait()
+        pids = marked_pids(self.marker)
+        self.assertEqual(len(pids), 2)
+        found = wait_until(lambda: self.scan_orphans(), timeout=10)
+        self.assertEqual(len(found), 1, found)
+        self.assertEqual(sorted(found[0]['pids']), sorted(pids))
+        text = self.hj('scan', env=dict(self.env, HEAVY_JOB_SCAN='1')).stdout
+        line = next(line for line in text.splitlines() if 'HUÉRFANO' in line and str(pids[0]) in line)
+        for pid in pids:
+            self.assertIn(str(pid), line[line.index('kill '):])
 
     def test_busy_orphan_counts_in_admission(self):
         self.kill_wrapper_keep_child(0.5, program='python3 -c \\"while True: pass\\"')
@@ -237,3 +303,41 @@ class LegacyOrphanTest(OrphanTestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class UnitMatchTest(unittest.TestCase):
+    """The detached job's systemd unit, read from /proc/<pid>/cgroup (CI has no user systemd: the parser alone)."""
+
+    @classmethod
+    def setUpClass(cls):
+        home = tempfile.mkdtemp(prefix='heavy-job-unit-')
+        cls.addClassCleanup(shutil.rmtree, home, True)
+        env = {'HOME': home, 'CLAUDE_TOOLKIT_CONFIG_DIR': os.path.join(home, 'config'),
+               'HEAVY_JOB_INTERVENTIONS_LOG': os.path.join(home, 'i.log'),
+               'PROJECT_PAUSE_BIN': os.path.join(home, 'none'), 'CLOUD_TESTS_BIN': os.path.join(home, 'none')}
+        loader = importlib.machinery.SourceFileLoader('heavy_job_unit', SCRIPT)
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader('heavy_job_unit', loader))
+        with mock.patch.dict(os.environ, env):
+            loader.exec_module(module)
+        cls.hj = module
+
+    def test_cgroup_v2_line_of_the_unit(self):
+        raw = b'0::/user.slice/app.slice/heavy-job-20261202-120000-abc123.service\n'
+        self.assertTrue(self.hj.in_unit(raw, 'heavy-job-20261202-120000-abc123.service'))
+
+    def test_sub_cgroup_below_the_unit(self):
+        raw = b'0::/user.slice/app.slice/heavy-job-X.service/payload\n'
+        self.assertTrue(self.hj.in_unit(raw, 'heavy-job-X.service'))
+
+    def test_another_unit_with_the_same_prefix_is_not_the_job(self):
+        raw = b'0::/user.slice/app.slice/heavy-job-X1.service\n'
+        self.assertFalse(self.hj.in_unit(raw, 'heavy-job-X.service'))
+
+    def test_cgroup_v1_lines(self):
+        raw = (b'12:pids:/user.slice/app.slice/heavy-job-X.service\n'
+               b'1:name=systemd:/user.slice/app.slice/heavy-job-X.service\n')
+        self.assertTrue(self.hj.in_unit(raw, 'heavy-job-X.service'))
+
+    def test_unreadable_cgroup_is_not_the_job(self):
+        self.assertFalse(self.hj.in_unit(None, 'heavy-job-X.service'))
+        self.assertFalse(self.hj.in_unit(b'', 'heavy-job-X.service'))
