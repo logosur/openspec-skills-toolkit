@@ -3,6 +3,7 @@
 The pytest plugin is driven with fake reports (and with a real pytest when one is importable); the node preload with
 a fake jest bin when node exists. Everything runs in temporary folders.
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -13,6 +14,7 @@ import tempfile
 import time
 import types
 import unittest
+import unittest.mock
 
 from scripts.toolkit.paths import REPO_ROOT
 
@@ -235,6 +237,236 @@ class RunTest(KitCase):
         self.assertEqual(result['tests_file'], 'runs/rr.tests.tsv')
         self.assertEqual(result['tests_counts'], {'passed': 1, 'failed': 1, 'error': 0, 'skipped': 0})
         self.assertEqual(self.read(os.path.join(tmp, 'rr.tests.tsv')), 'passed\ta::b\nfailed\ta::c\n')
+
+
+class ArtifactCase(KitCase):
+    """Packing and publishing of build artifacts, against a local bare repository standing for `origin`."""
+
+    RID = '20261202-101500-ab12'
+
+    def setUp(self):
+        super().setUp()
+        self.kit.PART_BYTES = 8
+        self.kit.PUSH_RETRY_S = 0
+        gitconfig = os.path.join(self.dir, 'gitconfig')
+        with open(gitconfig, 'w') as fh:
+            fh.write('[user]\n\tname = Dev\n\temail = dev@example.test\n[init]\n\tdefaultBranch = main\n')
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        self.env.update(GIT_CONFIG_GLOBAL=gitconfig, GIT_CONFIG_SYSTEM=os.devnull)
+        patcher = unittest.mock.patch.dict(os.environ, self.env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.origin = os.path.join(self.dir, 'origin.git')
+        self.git('init', '-q', '--bare', '-b', 'main', self.origin, cwd=self.dir)
+        self.checkout = os.path.join(self.dir, 'checkout')
+        self.git('init', '-q', '-b', 'main', self.checkout, cwd=self.dir)
+        self.git('remote', 'add', 'origin', self.origin, cwd=self.checkout)
+        self.write('checkout/README', 'x\n')
+        self.git('add', '-A', cwd=self.checkout)
+        self.git('commit', '-qm', 'init', cwd=self.checkout)
+        self.sha = self.git('rev-parse', 'HEAD', cwd=self.checkout)
+        self.tree = self.git('rev-parse', 'HEAD^{tree}', cwd=self.checkout)
+        self.out = os.path.join(self.dir, 'artifacts')
+
+    def git(self, *args, cwd):
+        return subprocess.run(['git', *args], cwd=cwd, env=os.environ, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def req(self, globs=('out/*.aab',), **extra):
+        return dict({'run': self.RID, 'sha': self.sha, 'tree': self.tree, 'target': 'android-release',
+                     'artifacts': list(globs), 'max_mb': 300}, **extra)
+
+    def pack(self, globs=('out/*.aab',), **extra):
+        return self.kit.pack_artifacts(self.req(globs, **extra), self.checkout, self.out)
+
+    def publish(self, **extra):
+        return self.kit.publish_artifacts(self.req(**extra), self.out, self.checkout)
+
+    def remote_refs(self):
+        return self.git('for-each-ref', '--format=%(refname) %(objectname)', cwd=self.origin)
+
+    def joined(self, manifest_entry):
+        data = b''
+        for n in range(1, manifest_entry['parts'] + 1):
+            with open(os.path.join(self.out, '%s.part.%02d' % (manifest_entry['name'], n)), 'rb') as fh:
+                data += fh.read()
+        return data
+
+
+class PackTest(ArtifactCase):
+    def test_a_file_is_split_into_parts_with_a_manifest_that_describes_it(self):
+        self.write('checkout/out/app.aab', 'A' * 20)
+        manifest = self.pack()
+        entry = manifest['files'][0]
+        self.assertEqual((entry['name'], entry['path'], entry['bytes'], entry['parts']), ('app.aab', 'out/app.aab', 20, 3))
+        self.assertEqual(entry['sha256'], hashlib.sha256(b'A' * 20).hexdigest())
+        sizes = [os.path.getsize(os.path.join(self.out, 'app.aab.part.%02d' % n)) for n in (1, 2, 3)]
+        self.assertEqual(sizes, [8, 8, 4])
+        self.assertEqual(self.joined(entry), b'A' * 20)
+        with open(os.path.join(self.out, 'manifest.json')) as fh:
+            on_disk = json.load(fh)
+        self.assertEqual(on_disk, manifest)
+        self.assertEqual({k: manifest[k] for k in ('run', 'target', 'commit', 'tree')},
+                         {'run': self.RID, 'target': 'android-release', 'commit': self.sha, 'tree': self.tree})
+        self.assertEqual(manifest['version'], 1)
+
+    def test_a_file_that_fits_one_part_has_one_part(self):
+        self.write('checkout/out/a.aab', 'abc')
+        manifest = self.pack()
+        self.assertEqual(manifest['files'][0]['parts'], 1)
+        self.assertTrue(os.path.exists(os.path.join(self.out, 'a.aab.part.01')))
+
+    def test_files_are_sorted_and_listed_once_even_when_two_patterns_match(self):
+        for name in ('b.aab', 'a.aab'):
+            self.write('checkout/out/' + name, name)
+        manifest = self.pack(('out/*.aab', 'out/a.aab'))
+        self.assertEqual([f['name'] for f in manifest['files']], ['a.aab', 'b.aab'])
+
+    def test_a_pattern_that_matches_no_file_is_an_error_naming_it(self):
+        with self.assertRaises(self.kit.ArtifactError) as caught:
+            self.pack(('out/*.aab',))
+        self.assertIn('out/*.aab', str(caught.exception))
+        self.assertNotIn('\n', str(caught.exception))
+
+    def test_a_directory_is_not_a_file(self):
+        os.makedirs(os.path.join(self.checkout, 'out', 'dir.aab'))
+        with self.assertRaises(self.kit.ArtifactError):
+            self.pack()
+
+    def test_two_files_with_one_basename_are_an_error(self):
+        self.write('checkout/out/x/app.aab', '1')
+        self.write('checkout/out/y/app.aab', '2')
+        with self.assertRaises(self.kit.ArtifactError) as caught:
+            self.pack(('out/*/app.aab',))
+        self.assertIn('app.aab', str(caught.exception))
+
+    def test_a_total_over_the_cap_is_refused_before_any_file_is_read(self):
+        path = os.path.join(self.checkout, 'out', 'big.aab')
+        os.makedirs(os.path.dirname(path))
+        with open(path, 'wb') as fh:
+            fh.truncate(2 * 1024 * 1024)
+        with self.assertRaises(self.kit.ArtifactError) as caught:
+            self.pack(max_mb=1)
+        self.assertIn('max_mb', str(caught.exception))
+        self.assertFalse([n for n in os.listdir(self.out) if '.part.' in n] if os.path.isdir(self.out) else [])
+
+    def test_a_symlink_that_leaves_the_checkout_is_refused_and_one_that_stays_is_followed(self):
+        outside = os.path.join(self.dir, 'secret.aab')
+        with open(outside, 'w') as fh:
+            fh.write('secret')
+        os.makedirs(os.path.join(self.checkout, 'out'))
+        os.symlink(outside, os.path.join(self.checkout, 'out', 'leak.aab'))
+        with self.assertRaises(self.kit.ArtifactError) as caught:
+            self.pack()
+        self.assertIn('outside', str(caught.exception))
+        os.remove(os.path.join(self.checkout, 'out', 'leak.aab'))
+        self.write('checkout/real/app.bin', 'inside')
+        os.symlink(os.path.join(self.checkout, 'real', 'app.bin'), os.path.join(self.checkout, 'out', 'link.aab'))
+        manifest = self.pack()
+        self.assertEqual(manifest['files'][0]['name'], 'link.aab')
+        self.assertEqual(self.joined(manifest['files'][0]), b'inside')
+
+    def test_a_pattern_cannot_escape_the_checkout(self):
+        with self.assertRaises(self.kit.ArtifactError):
+            self.pack(('../*.aab',))
+        with self.assertRaises(self.kit.ArtifactError):
+            self.pack(('/etc/passwd',))
+
+
+class PublishTest(ArtifactCase):
+    def packed(self):
+        self.write('checkout/out/app.aab', 'A' * 20)
+        return self.pack()
+
+    def test_the_artifacts_become_one_orphan_commit_on_the_run_branch(self):
+        manifest = self.packed()
+        fields = self.publish()
+        self.assertEqual(fields['artifact_branch'], 'cloud-artifacts/' + self.RID)
+        self.assertEqual(fields['artifacts'], [{'name': 'app.aab', 'bytes': 20, 'sha256': manifest['files'][0]['sha256']}])
+        refs = self.remote_refs().splitlines()
+        self.assertEqual(refs, ['refs/heads/cloud-artifacts/%s %s' % (self.RID, fields['artifacts_commit'])])
+        listing = self.git('ls-tree', '-r', '--name-only', fields['artifacts_commit'], cwd=self.origin).split()
+        self.assertEqual(sorted(listing), ['app.aab.part.01', 'app.aab.part.02', 'app.aab.part.03', 'manifest.json'])
+        parents = self.git('rev-list', '--parents', '-n', '1', fields['artifacts_commit'], cwd=self.origin).split()
+        self.assertEqual(parents, [fields['artifacts_commit']], 'the commit is not an orphan')
+        self.assertFalse(os.path.exists(os.path.join(self.out, '.git')), 'the scratch repository was left behind')
+
+    def test_the_commit_is_not_made_by_the_assistant(self):
+        self.packed()
+        os.environ['GIT_AUTHOR_NAME'] = 'Claude'
+        os.environ['GIT_AUTHOR_EMAIL'] = 'noreply@anthropic.com'
+        with self.assertRaises(self.kit.ArtifactError) as caught:
+            self.publish()
+        self.assertIn('identity', str(caught.exception))
+        self.assertEqual(self.remote_refs(), '')
+
+    def test_a_rejected_push_is_tried_three_times_and_reported_in_one_line(self):
+        self.packed()
+        hook = os.path.join(self.origin, 'hooks', 'pre-receive')
+        with open(hook, 'w') as fh:
+            fh.write('#!/bin/sh\necho x >> "%s/attempts.log"\necho "no space left" >&2\nexit 1\n' % self.dir)
+        os.chmod(hook, 0o755)
+        with self.assertRaises(self.kit.ArtifactError) as caught:
+            self.publish()
+        self.assertEqual(self.read(os.path.join(self.dir, 'attempts.log')).count('x'), 3)
+        self.assertNotIn('\n', str(caught.exception))
+        self.assertIn('no space left', str(caught.exception))
+        self.assertEqual(self.remote_refs(), '')
+
+    def test_nothing_is_ever_deleted_or_pushed_to_another_ref(self):
+        self.git('push', '-q', self.origin, 'HEAD:refs/heads/main', cwd=self.checkout)
+        self.packed()
+        fields = self.publish()
+        names = [l.split()[0] for l in self.remote_refs().splitlines()]
+        self.assertEqual(sorted(names), ['refs/heads/cloud-artifacts/' + self.RID, 'refs/heads/main'])
+        self.assertTrue(fields['artifacts_commit'])
+
+
+class ArtifactRunTest(ArtifactCase):
+    def run_kit(self, command, **extra):
+        tmp = os.path.join(self.dir, 'tmp')
+        os.makedirs(tmp, exist_ok=True)
+        req = self.write('req.json', json.dumps(dict(self.req(), command=command, timeout_min=1, **extra)))
+        out = subprocess.run([sys.executable, KIT, 'run', req], cwd=self.checkout, capture_output=True, text=True,
+                             env=dict(os.environ, CLOUD_TESTS_KIT_TMP=tmp), timeout=120)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        result = json.loads(out.stdout.splitlines()[-1])
+        with open(os.path.join(tmp, self.RID + '.result.json')) as fh:
+            self.assertEqual(json.load(fh), result)
+        return result
+
+    def test_a_green_build_publishes_its_files_and_the_result_names_the_branch(self):
+        result = self.run_kit('mkdir -p out && printf AABDATA > out/app.aab')
+        self.assertEqual(result['exit'], 0)
+        self.assertEqual(result['artifact_branch'], 'cloud-artifacts/' + self.RID)
+        self.assertEqual(result['artifacts'][0]['name'], 'app.aab')
+        self.assertEqual(result['artifacts'][0]['bytes'], 7)
+        self.assertTrue(self.git('ls-remote', self.origin, 'refs/heads/cloud-artifacts/' + self.RID, cwd=self.dir))
+        self.assertNotIn('artifacts_error', result)
+
+    def test_a_red_build_uploads_nothing(self):
+        result = self.run_kit('mkdir -p out && printf AABDATA > out/app.aab; exit 1')
+        self.assertEqual(result['exit'], 1)
+        self.assertNotIn('artifact_branch', result)
+        self.assertEqual(self.remote_refs(), '')
+
+    def test_a_green_build_whose_files_did_not_arrive_exits_96_with_the_reason(self):
+        result = self.run_kit('true')
+        self.assertEqual(result['exit'], 96)
+        self.assertIn('out/*.aab', result['artifacts_error'])
+        self.assertNotIn('artifact_branch', result)
+        self.assertEqual(self.remote_refs(), '')
+
+    def test_a_request_without_artifacts_behaves_as_before(self):
+        tmp = os.path.join(self.dir, 'tmp')
+        os.makedirs(tmp, exist_ok=True)
+        req = self.write('req2.json', json.dumps({'run': 'plain', 'command': 'true', 'timeout_min': 1}))
+        out = subprocess.run([sys.executable, KIT, 'run', req], cwd=self.checkout, capture_output=True, text=True,
+                             env=dict(os.environ, CLOUD_TESTS_KIT_TMP=tmp), timeout=120)
+        result = json.loads(out.stdout.splitlines()[-1])
+        self.assertEqual(result['exit'], 0)
+        for key in ('artifact_branch', 'artifacts', 'artifacts_error'):
+            self.assertNotIn(key, result)
 
 
 if __name__ == '__main__':

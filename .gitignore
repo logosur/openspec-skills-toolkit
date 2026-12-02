@@ -34,3 +34,6 @@ __pycache__/
 
 # override bases recorded by install (live in the override, never in this repo)
 override.lock.json
+
+# Output of the cloud Android build probe (the kit packs it; never commit it)
+build-out/
