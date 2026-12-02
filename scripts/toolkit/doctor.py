@@ -21,7 +21,7 @@ from pathlib import Path
 
 from . import manifest as manifest_mod, overlay, plan as plan_mod, services
 from .modules import ManifestError
-from .paths import resolve_override, resolve_target
+from .paths import REPO_ROOT, resolve_override, resolve_target
 
 
 @dataclass
@@ -69,6 +69,24 @@ def userns_ok() -> tuple[bool, str]:
     if r is None:
         return False, 'bwrap could not be run'
     return r.returncode == 0, (r.stderr.strip().splitlines() or [''])[-1][:120]
+
+
+def machine_role_check(target: Path) -> Check:
+    """The role of this host (`machine-role` piece, global/scripts/lib/machine_role.py). Standby is on purpose, so it is
+    not a problem, but the line says what the machine is not doing."""
+    import importlib.util
+    try:
+        spec = importlib.util.spec_from_file_location('machine_role_for_doctor', REPO_ROOT / 'global' / 'scripts' / 'lib' / 'machine_role.py')
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        values = json.loads((target / 'toolkit' / 'config' / 'machine-role.json').read_text(encoding='utf-8'))
+        role, why = helper.resolve_from(values, helper.hostname())
+    except Exception:
+        return Check('OK', 'machine role: active (no machine-role piece installed, the default)')
+    if role == helper.STANDBY:
+        return Check('OK', 'machine role: standby (this machine holds the routines, the supervisor wake-ups and locks, the '
+                     'provider switch and the remote-control unit; `machine-role set active` changes it)')
+    return Check('OK', f'machine role: active ({why})')
 
 
 def toolkit_checks(target: Path, ov, installed: dict) -> list[Check]:
@@ -136,6 +154,8 @@ def toolkit_checks(target: Path, ov, installed: dict) -> list[Check]:
             out.append(Check('WARN', 'settings.json lacks the authorship keys (attribution, includeCoAuthoredBy)', './install.sh install'))
         else:
             out.append(Check('OK', 'settings.json keeps attribution empty and no co-author line'))
+    if 'core' in mods:
+        out.append(machine_role_check(target))
     # pending changes: files, hooks, settings keys
     try:
         from . import modules as modules_mod

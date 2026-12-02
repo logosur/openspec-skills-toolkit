@@ -8,7 +8,8 @@ to archive it.
 
   supervisor-lock usage-role --claim --session ID [--from OLD] [--dir DIR] [--title T]
       CLAIMED (free role) · RESUMED (the holder again) · HELD + exit 3 (another live holder) · STALE + exit 4 (another
-      stale holder; claim again with --from <its id> to take it over) · TAKEN (--from named the holder)
+      stale holder; claim again with --from <its id> to take it over) · TAKEN (--from named the holder) · STANDBY +
+      exit 11 (this machine's role is standby, see machine-role: nothing is claimed)
   supervisor-lock usage-role --beat --session ID       BEAT; exit 3 for any other session
   supervisor-lock usage-role --release --session ID    RELEASED; exit 3 for any other session (the record stays)
 """
@@ -90,6 +91,10 @@ def cmd_usage_role(args):
     with lock_mod.Store():
         rec = read()
         if args.claim:
+            from . import providers   # lazily, like lock above
+            standby = providers.standby_refusal('usage-role --claim')
+            if standby:
+                return standby
             if rec is None:
                 _write(_new(args))
                 print('CLAIMED usage-role')
