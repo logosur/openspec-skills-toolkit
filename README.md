@@ -53,11 +53,12 @@ What the installer guarantees:
 - **In `settings.json` it touches only the `hooks` key and the keys of its settings layer.** A hook the installer
   manages is identified by its event and its command (a leading `python3`/`bash`, `~`, `$HOME` and the absolute home
   are ignored), not by its matcher: when the toolkit's `hooks.*.json` or your override's `hooks/*.json` change a matcher,
-  the live entry the installer wrote is updated in place, never added beside the old one, so a hook never runs twice.
+  the live entry is updated in place, never added beside the old one, so a hook never runs twice.
   The override wins over the toolkit for the same event and command, and one command can still run under several
-  matchers (each declared once). Entries the installer did not write stay as they are: a hand-made entry with the
-  same command and another matcher is left alone, with a warning, and `uninstall` removes only what the installer
-  recorded. A hook entry that is already there (same event, matcher and command) is never duplicated. The settings layer is the toolkit's base
+  matchers (each declared once). This holds for an entry that was there before the install too (a machine set up by
+  hand, or a `settings.json` carried over from another one). A command no source declares is yours and is never
+  touched, and `uninstall` removes only the entries the installer added. A hook entry that is already there (same event, matcher and command) is never duplicated.
+  The settings layer is the toolkit's base
   (`global/settings/base.*.json`: today the authorship rule, empty `attribution` and `includeCoAuthoredBy: false`) plus
   the override's optional `settings.json`, `{"defaults": {...}, "managed": {...}}`: a **default** is written only when the
   live file lacks that key (objects merge leaf by leaf; a value you set is never overwritten), a **managed** value is

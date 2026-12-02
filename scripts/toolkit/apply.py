@@ -83,8 +83,7 @@ def install(plan: Plan, toolkit_version: str) -> dict:
             originals['settings.json'] = str(bpath.relative_to(target))
         elif not settings_path.exists():
             originals.setdefault('settings.json', None)
-        owned = settings_merge.owned_groups(previous.get('hooks_added', []))
-        hooks_added = settings_merge.keys_after(hooks_added, settings_merge.reconcile(settings, plan.hook_records, owned))
+        hooks_added = settings_merge.keys_after(hooks_added, settings_merge.reconcile(settings, plan.hook_records))
         settings_layer.apply(settings, plan.settings_changes)
         write_atomic(settings_path, settings_merge.dumps(settings), 0o600 if not settings_path.exists() else None)
     manifest = {

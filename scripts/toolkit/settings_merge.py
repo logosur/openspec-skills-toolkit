@@ -4,8 +4,9 @@ A hook command is identified by (event, normalised command): a leading interpret
 ignored and $HOME or the absolute home is written as ~. The matcher is not part of the identity of an entry the
 toolkit wrote: when a source changes it, `reconcile` updates the live entry in place instead of adding a second
 one. One command may still run under several matchers (a source declares each of them); the override's
-declaration wins over the toolkit's for the same (event, command). An entry the toolkit did not write (it is not
-in `hooks_added`) is never touched.
+declaration wins over the toolkit's for the same (event, command). A command that no source declares is the
+user's and is never touched; `hooks_added` records only the entries this installer added, so `uninstall` removes
+those and nothing else.
 """
 from __future__ import annotations
 
@@ -137,23 +138,23 @@ def _entry_matcher(entry: dict) -> str:
     return entry.get('matcher') or ''
 
 
-def reconcile(settings: dict, records: list[dict], owned: set[tuple[str, str]]) -> dict:
-    """Bring the hooks block to RECORDS, mutating SETTINGS. OWNED is the set of (event, command) the toolkit wrote.
+def reconcile(settings: dict, records: list[dict]) -> dict:
+    """Bring the hooks block to RECORDS, mutating SETTINGS.
 
     Returns {'add': [record], 'retarget': [(event, command, old, new)], 'drop': [(event, command, matcher)],
-    'dedupe': [(event, command, matcher)], 'warn': [str]}. A group is one (event, normalised command):
+    'dedupe': [(event, command, matcher)]}. A group is one (event, normalised command) that a source declares:
       - a group any record of which is `disabled` is left alone;
       - the desired matchers are those of the override's records when it declares the group, else the toolkit's;
       - no live entry: every desired matcher is added;
-      - live entries the toolkit did not write: left alone (a warning when a desired matcher is missing);
-      - live entries the toolkit wrote: a stale matcher becomes a missing one in place, an exact duplicate or a
-        stale one with nothing to become is removed, a missing one is added.
+      - live entries: an exact duplicate is removed, a stale matcher becomes a missing one in place, a stale one
+        with nothing to become is removed, a missing one is added.
+    Commands no record declares are not looked at.
     """
     groups: dict[tuple[str, str], list[dict]] = {}
     for rec in records:
         groups.setdefault((rec['event'], normalise(rec['hook']['command'])), []).append(rec)
     hooks = settings.get('hooks') or {}
-    result = {'add': [], 'retarget': [], 'drop': [], 'dedupe': [], 'warn': []}
+    result = {'add': [], 'retarget': [], 'drop': [], 'dedupe': []}
     for (event, cmd), recs in groups.items():
         if any(r['disabled'] for r in recs):
             continue
@@ -163,15 +164,6 @@ def reconcile(settings: dict, records: list[dict], owned: set[tuple[str, str]]) 
             desired.setdefault(r.get('matcher') or '', r)
         live = [(entry, hook) for entry in hooks.get(event) or [] for hook in entry.get('hooks') or []
                 if normalise(hook.get('command', '')) == cmd]
-        if not live:
-            result['add'].extend(desired.values())
-            continue
-        if (event, cmd) not in owned:
-            missing = [m or '*' for m in desired if m not in {_entry_matcher(e) for e, _ in live}]
-            if missing:
-                result['warn'].append(f'hook {cmd} ({event}) is in settings.json by hand without matcher '
-                                      f'{", ".join(missing)}; left as it is (remove the entry to let the toolkit own it)')
-            continue
         seen: set[str] = set()
         stale, duplicate = [], []
         for entry, hook in live:
@@ -226,24 +218,26 @@ def _retarget(hooks: dict, event: str, entry: dict, hook: dict, matcher: str) ->
     entries.insert([i for i, e in enumerate(entries) if e is entry][0] + 1, new)
 
 
-def owned_groups(previous_keys: list) -> set[tuple[str, str]]:
-    return {(k[0], normalise(k[2])) for k in previous_keys}
-
-
-def preview(settings: dict, records: list[dict], owned: set[tuple[str, str]]) -> dict:
+def preview(settings: dict, records: list[dict]) -> dict:
     """What `reconcile` would do, without touching SETTINGS."""
-    return reconcile(copy.deepcopy(settings), records, owned)
+    return reconcile(copy.deepcopy(settings), records)
 
 
 def keys_after(previous_keys: list, result: dict) -> list[list[str]]:
-    """The recorded keys after RESULT: retargeted and dropped ones replaced, added ones appended, no duplicates."""
-    gone = {(e, m, c) for e, c, m, _ in result['retarget']} | {(e, m, c) for e, c, m in result['drop']}
+    """The recorded keys after RESULT. Only entries this installer added are recorded: a recorded key whose entry
+    was retargeted follows it to its new matcher, a dropped one disappears, and an added one is appended. A
+    retargeted entry the installer did not add (it was there before) is not recorded."""
+    moved = {(e, m or '', c): [e, new, c] for e, c, m, new in result['retarget']}
+    dropped = {(e, m or '', c) for e, c, m in result['drop']}
     out, seen = [], set()
-    for k in [list(k) for k in previous_keys] + [key_of(r) for r in result['add']] + \
-            [[e, new, c] for e, c, _, new in result['retarget']]:
+    for k in [list(k) for k in previous_keys] + [key_of(r) for r in result['add']]:
         t = (k[0], k[1] or '', normalise(k[2]))
-        if t in seen or (t in gone and k in [list(x) for x in previous_keys]):
+        if t in dropped:
             continue
-        seen.add(t)
-        out.append(k)
+        if t in moved:
+            k = moved[t]
+        t = (k[0], k[1] or '', normalise(k[2]))
+        if t not in seen:
+            seen.add(t)
+            out.append(k)
     return out
