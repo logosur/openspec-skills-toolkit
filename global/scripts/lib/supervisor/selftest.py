@@ -242,7 +242,7 @@ def cmd_self_test(args):
                ASK_GATE_DIR=os.path.join(tmp, 'ask-gate'), ASK_QUEUE_DIR=os.path.join(tmp, 'ask-queue'),
                ASK_GATE_XPROJECT_LOG=os.path.join(tmp, 'xproject-decisions.log'),
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
-    for name in ('ASK_GATE', 'ASK_GATE_PRESENCE_MIN', 'ASK_QUEUE_BIN', 'ASK_QUEUE_REASK_H'):
+    for name in ('ASK_GATE', 'ASK_GATE_PRESENCE_MIN', 'ASK_GATE_DIALOG_PRESENCE_MIN', 'ASK_QUEUE_BIN', 'ASK_QUEUE_REASK_H'):
         env.pop(name, None)  # a developer's own kill switch must not leak into the suite
     # The watchdog and `beat` keep session titles in line by default (`titles_sync`); the checks below that read lock
     # titles and "nothing written" run with it off, and the titles section at the end calls `titles` directly.
@@ -2819,6 +2819,24 @@ def cmd_self_test(args):
     check('ask gate: an AskUserQuestion that errored (hook deny) does not',
           denied(ag_ask([old_human, a_tool(6, name='AskUserQuestion', tid='toolu_q1'),
                          u_result(5, tid='toolu_q1', is_error=True)] + busy)))
+    # the optional dialog window (dialog_presence_min, off by default): a dialog answered after the fresh window
+    dialog_on = dict(env, ASK_GATE_DIALOG_PRESENCE_MIN='15')
+    answered_8 = [old_human, a_tool(8.2, name='AskUserQuestion', tid='toolu_q2'), u_result(8, tid='toolu_q2')] + busy
+    check('ask gate: a dialog answered 8 min ago (after the fresh window) does not count while the option is off',
+          denied(ag_ask(answered_8)) and denied(ag_ask(answered_8, hook_env=dict(env, ASK_GATE_DIALOG_PRESENCE_MIN='0'))))
+    check('ask gate: with ASK_GATE_DIALOG_PRESENCE_MIN=15 a dialog answered 8 min ago counts, and a typed message in between does not hide it',
+          allowed(ag_ask(answered_8, hook_env=dialog_on))
+          and allowed(ag_ask(answered_8 + [u_text(5, 'sigue', origin={'kind': 'human'})], hook_env=dialog_on)))
+    check('ask gate: with the option on, a dialog that errored, one older than the window, or one never answered does not count',
+          denied(ag_ask([old_human, a_tool(8.2, name='AskUserQuestion', tid='toolu_q2'), u_result(8, tid='toolu_q2', is_error=True)] + busy,
+                        hook_env=dialog_on))
+          and denied(ag_ask([old_human, a_tool(20.2, name='AskUserQuestion', tid='toolu_q2'), u_result(20, tid='toolu_q2')] + busy,
+                            hook_env=dialog_on))
+          and denied(ag_ask([old_human, a_tool(8, name='AskUserQuestion', tid='toolu_q2')] + busy, hook_env=dialog_on)))
+    check('ask gate: the deny text names the dialog window only when the option is on',
+          'diálogo en esta sesión' not in verdict(ag_ask([old_human] + busy)).get('permissionDecisionReason', '')
+          and 'ni ha contestado un diálogo en esta sesión hace menos de 15 min'
+          in verdict(ag_ask([old_human] + busy, hook_env=dialog_on)).get('permissionDecisionReason', ''))
     check('ask gate: presence window comes from ASK_GATE_PRESENCE_MIN',
           denied(ag_ask([old_human, u_text(2, 'sigue', origin={'kind': 'human'})] + busy, hook_env=dict(env, ASK_GATE_PRESENCE_MIN='1', ASK_GATE_FRESH_MIN='0.5')))
           and allowed(ag_ask([old_human, u_text(25, 'pregúntame antes', origin={'kind': 'human'})] + busy, hook_env=dict(env, ASK_GATE_PRESENCE_MIN='30'))))
