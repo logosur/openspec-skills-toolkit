@@ -205,9 +205,23 @@ class RemoteControl(ServicesBase):
         code, out = self.svc(override=True)
         self.assertEqual(code, 0, out)
         service = (self.units / 'claude-rc.service').read_text()
-        self.assertIn('ExecStart=%h/.local/bin/rc autostart', service)
+        # a machine on standby must keep no remote-control session alive, so the unit runs through machine-role
+        self.assertIn('ExecStart=/usr/bin/env python3 %h/.claude/scripts/machine-role exec-if-active -- '
+                      '%h/.local/bin/rc autostart', service)
         self.assertNotIn(str(self.home), service)
         self.assertIn('OnUnitActiveSec=5min', (self.units / 'claude-rc.timer').read_text())
+
+    def test_claude_rc_runs_bare_when_the_override_removes_machine_role(self):
+        self.declare('machine:\n  services: [claude-rc]\n  bin: [rc]\nremove: [scripts/machine-role]\n')
+        self.install(override=True)
+        self.assertFalse((self.target / 'scripts/machine-role').exists())
+        rc = self.home / '.local/bin/rc'
+        rc.parent.mkdir(parents=True)
+        rc.write_text('#!/bin/sh\n')
+        rc.chmod(0o755)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        self.assertIn('ExecStart=%h/.local/bin/rc autostart\n', (self.units / 'claude-rc.service').read_text())
 
     def test_without_a_declaration_nothing_about_rc_is_written(self):
         self.install()

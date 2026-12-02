@@ -1,0 +1,75 @@
+piece: machine-role
+dest: scripts/machine-role
+kind: cli
+probes:
+  - name: help lists the subcommands
+    args: [--help]
+    exit: [0]
+    stdout: any
+    contains: "exec-if-active"
+  - name: with the shipped config the host is active
+    args: [status]
+    env: {MACHINE_ROLE_HOST: probe-host}
+    exit: [0]
+    stdout: any
+    contains: "role: active"
+  - name: a host entry of standby is read
+    args: [status]
+    repo: demo-repo
+    config_json: {hosts: {probe-host: standby}, default: active}
+    env: {MACHINE_ROLE_HOST: probe-host}
+    exit: [0]
+    stdout: any
+    contains: "role: standby"
+  - name: another host keeps the default
+    args: [status]
+    repo: demo-repo
+    config_json: {hosts: {probe-host: standby}, default: active}
+    env: {MACHINE_ROLE_HOST: other-host}
+    exit: [0]
+    stdout: any
+    contains: "role: active"
+  - name: on standby exec-if-active runs nothing and exits 0
+    args: [exec-if-active, --, /nonexistent/command]
+    repo: demo-repo
+    config_json: {hosts: {probe-host: standby}, default: active}
+    env: {MACHINE_ROLE_HOST: probe-host}
+    exit: [0]
+    stdout: any
+    contains: "standby"
+  - name: when active exec-if-active runs the command
+    args: [exec-if-active, --, echo, ran-here]
+    env: {MACHINE_ROLE_HOST: probe-host}
+    exit: [0]
+    stdout: any
+    contains: "ran-here"
+  - name: exec-if-active without a command is refused
+    args: [exec-if-active, --]
+    exit: [2]
+    stdout: empty
+  - name: the hook says nothing when active
+    args: [hook]
+    env: {MACHINE_ROLE_HOST: probe-host}
+    exit: [0]
+    stdout: empty
+  - name: the hook names the standby role
+    args: [hook]
+    repo: demo-repo
+    config_json: {hosts: {probe-host: standby}, default: active}
+    env: {MACHINE_ROLE_HOST: probe-host}
+    exit: [0]
+    stdout: json
+    contains: "machine-role set active"
+  - name: set without an override directory changes nothing
+    args: [set, standby]
+    env: {CLAUDE_TOOLKIT_OVERRIDE: /nonexistent/override}
+    exit: [2]
+    stdout: empty
+    stderr_contains: "no override directory"
+  - name: a corrupt config reads as active
+    args: [status]
+    corrupt_config: true
+    env: {MACHINE_ROLE_HOST: probe-host}
+    exit: [0]
+    stdout: any
+    contains: "role: active"

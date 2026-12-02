@@ -1116,5 +1116,71 @@ class CommandsTest(RoutinesTestCase):
         self.addCleanup(patcher.stop)
 
 
+class MachineRoleTickTest(ClockTestCase):
+    """A machine whose role is standby starts no routine, says so once an hour and keeps every due occurrence."""
+
+    def set_role(self, value):
+        self.config = tempfile.mkdtemp(prefix='role-cfg-', dir=SANDBOX)
+        self.addCleanup(shutil.rmtree, self.config, True)
+        with open(os.path.join(self.config, 'machine-role.json'), 'w') as fh:
+            json.dump({'hosts': {'this-host': value}, 'default': 'active'}, fh)
+        patcher = mock.patch.dict(os.environ, {'CLAUDE_TOOLKIT_CONFIG_DIR': self.config, 'MACHINE_ROLE_HOST': 'this-host'})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tick(self):
+        with mock.patch.object(R, 'api_reachable', return_value=True), \
+                mock.patch.object(R, 'auth_ok', return_value=True), mock.patch('builtins.print') as out:
+            code = R.cmd_tick(Namespace())
+        return code, [str(c.args[0]) for c in out.call_args_list if c.args]
+
+    def test_a_standby_tick_starts_nothing_and_keeps_the_occurrence_due(self):
+        R.save_state('demo', {})
+        self.set_role('standby')
+        code, lines = self.tick()
+        self.assertEqual((code, self.started), (0, []))
+        self.assertEqual(self.state(), {})
+        self.assertEqual(len(lines), 1)
+        self.assertIn('standby', lines[0])
+
+    def test_the_standby_line_is_logged_at_most_once_an_hour(self):
+        R.save_state('demo', {})
+        self.set_role('standby')
+        self.assertEqual(len(self.tick()[1]), 1)
+        self.assertEqual(self.tick()[1], [])
+        stamp = os.path.join(self.root, 'standby.stamp')
+        os.utime(stamp, (1, 1))
+        self.assertEqual(len(self.tick()[1]), 1)
+        self.assertEqual(self.started, [])
+
+    def test_the_same_tick_starts_the_routine_when_the_role_is_active(self):
+        R.save_state('demo', {})
+        self.set_role('active')
+        self.tick()
+        self.assertEqual(len(self.started), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.root, 'standby.stamp')))
+
+    def test_becoming_active_again_starts_what_stayed_due(self):
+        R.save_state('demo', {})
+        self.set_role('standby')
+        self.tick()
+        self.assertEqual(self.started, [])
+        self.set_role('active')
+        self.tick()
+        self.assertEqual(len(self.started), 1)
+
+    def test_a_broken_piece_or_an_unknown_value_never_holds_the_routines(self):
+        R.save_state('demo', {})
+        self.set_role('paused')
+        self.tick()
+        self.assertEqual(len(self.started), 1)
+        self.started.clear()
+        R.save_state('demo', {})
+        with open(os.path.join(self.config, 'machine-role.json'), 'w') as fh:
+            fh.write('{broken')
+        self.tick()
+        self.assertEqual(len(self.started), 1)
+
+
 if __name__ == '__main__':
     unittest.main()
