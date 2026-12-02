@@ -12,3 +12,30 @@ probes:
     corrupt_config: true
     exit: [0]
     stdout: empty-or-json
+  - name: a worktree outside the folder is denied through Monitor
+    stdin: {tool_name: Monitor, cwd: ".", tool_input: {command: "git worktree add /tmp/outside-the-rule -b x"}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: a worktree outside the folder is denied through a terminal connector
+    stdin: {tool_name: mcp__terminal__run_in_terminal, cwd: ".", tool_input: {command: "git worktree add /tmp/outside-the-rule -b x"}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: a commit message that mentions a worktree add passes
+    stdin: {tool_name: Bash, cwd: ".", tool_input: {command: "git commit -m 'document git worktree add /tmp/x'"}}
+    exit: [0]
+    stdout: empty
+  - name: the word worktree-location does not excuse a worktree add
+    stdin: {tool_name: Bash, cwd: ".", tool_input: {command: "git worktree add /tmp/outside-the-rule # worktree-location"}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: a payload without a command string fails open
+    stdin: {tool_name: Monitor, tool_input: {ws: {url: "wss://example.test/x"}}}
+    exit: [0]
+    stdout: empty
+  - name: unparseable stdin fails open
+    stdin_raw: "{not json"
+    exit: [0]
+    stdout: empty
