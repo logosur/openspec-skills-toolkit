@@ -2,6 +2,25 @@
   "setup": "scripts/cloud/setup.sh",
   "environment": "default",
   "suites": {
+    "full": {
+      "command": "bash scripts/cloud/setup.sh && bash scripts/cloud/full-suite.sh",
+      "timeout_min": 45,
+      "equivalent_to": "python3 -m unittest discover -s scripts/toolkit/tests -t . (the whole gate: validator and privacy check with their tests, the installer, contract, drift and equivalence tests, and the from-zero try-out)",
+      "local_commands": [
+        "bash scripts/cloud/full-suite.sh",
+        "python3 -m unittest discover -s scripts/toolkit/tests -t .",
+        "bash examples/override-full/try.sh"
+      ],
+      "preflight": [
+        "python3 scripts/validate-toolkit.py",
+        "python3 scripts/privacy-check.py"
+      ]
+    },
+    "stress": {
+      "command": "bash scripts/cloud/setup.sh && bash scripts/stress-selftest.sh 6 4",
+      "timeout_min": 60,
+      "equivalent_to": "nothing local: a load test that fills every core on purpose and refuses to run outside a cloud session"
+    },
     "android-probe": {
       "command": "bash scripts/cloud/android-probe.sh",
       "timeout_min": 75,
