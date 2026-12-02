@@ -26,7 +26,9 @@ por cada id declarado. Con N declaraciones puede haber como máximo **N+1** supe
 }}}
 ```
 
-La clave exterior es el nombre del repositorio (o de uno de sus worktrees) o su ruta real; no admite comodines. Los ids
+La clave exterior es el nombre del repositorio (o de uno de sus worktrees) o su ruta absoluta real (se expande `~`); no
+admite comodines, y una ruta relativa no cuenta como ruta (se compara solo como nombre), así que acertar no depende del
+directorio desde el que se ejecuta el comando. Los ids
 van en kebab-case y `main` está reservado. `paths` son carpetas relativas dentro del repositorio, sin `..` ni cruces
 con otro subproyecto. `label` sale en los títulos y es el id si falta.
 
