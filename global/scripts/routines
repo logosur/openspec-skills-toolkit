@@ -29,6 +29,7 @@ folder is `app_sessions_dir` of the `supervision` piece.
 The systemd user timer that runs `routines tick` every few minutes is not installed by this script.
 """
 import argparse
+import contextlib
 import fcntl
 import getpass
 import glob
@@ -216,9 +217,41 @@ def next_occurrence(expr, now):
 
 
 def default_catchup_hours(expr):
-    """Daily and hourly jobs may still run a few hours late; monthly or yearly ones a few days."""
+    """How late a due occurrence may still run. Hourly and daily jobs a few hours; monthly, yearly and weekly ones
+    (a day-of-week field naming fewer than five days) three days, so a week that began while the usage limit was
+    reached is not lost. A job that runs on most weekdays is daily for this purpose."""
     spec = parse_cron(expr)
-    return 72 if (not spec["dom_star"] or len(spec["months"]) < 12) else 12
+    if not spec["dom_star"] or len(spec["months"]) < 12:
+        return 72
+    if not spec["dow_star"] and len(spec["dows"]) < 5:
+        return 72
+    return 12
+
+
+def is_occurrence(expr, when):
+    """True when `when` is exactly one of the cron's firing times."""
+    return when in _occurrences_on(parse_cron(expr), when.date())
+
+
+def waiting_occurrence(r, st, last, now):
+    """The occurrence a run gave back (waiting_usage, waiting_network or waiting_fallback), while it is still the
+    current one: it stays eligible, however late, until the cron's next occurrence after it. Else None."""
+    for key in ("waiting_usage", "waiting_network", "waiting_fallback"):
+        try:
+            when = parse_iso(st.get(key))
+        except (ValueError, TypeError, AttributeError):
+            continue
+        if when is None or when > now or (last is not None and when <= last):
+            continue
+        try:
+            if not is_occurrence(r["cron"], when):
+                continue
+            following = next_occurrence(r["cron"], when)
+        except ValueError:
+            continue
+        if following is None or now < following:
+            return when
+    return None
 
 
 # ---------------------------------------------------------------- registry I/O
@@ -230,13 +263,25 @@ def load_registry():
         return json.load(fh)
 
 
+def _atomic_write(path, text):
+    """Write through a temporary file of its own in the same directory, then rename: two writers never share one."""
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=directory)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def save_registry(reg):
-    os.makedirs(ROOT, exist_ok=True)
-    tmp = REGISTRY + ".tmp"
-    with open(tmp, "w") as fh:
-        json.dump(reg, fh, indent=2, ensure_ascii=False)
-        fh.write("\n")
-    os.replace(tmp, REGISTRY)
+    _atomic_write(REGISTRY, json.dumps(reg, indent=2, ensure_ascii=False) + "\n")
 
 
 def find(reg, rid):
@@ -256,11 +301,29 @@ def load_state(rid):
 
 
 def save_state(rid, state):
+    _atomic_write(os.path.join(STATE_DIR, rid + ".json"), json.dumps(state, indent=2))
+
+
+@contextlib.contextmanager
+def state_lock(rid):
+    """Exclusive, short-lived lock on one routine's state: every read-modify-write of it (the tick and the run are
+    different processes) happens inside it, so neither overwrites what the other just saved."""
     os.makedirs(STATE_DIR, exist_ok=True)
-    path = os.path.join(STATE_DIR, rid + ".json")
-    with open(path + ".tmp", "w") as fh:
-        json.dump(state, fh, indent=2)
-    os.replace(path + ".tmp", path)
+    with open(os.path.join(STATE_DIR, rid + ".lock"), "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def update_state(rid, mutate):
+    """Re-read the state under the lock, apply `mutate(state)` and save it. Returns the saved state."""
+    with state_lock(rid):
+        st = load_state(rid)
+        mutate(st)
+        save_state(rid, st)
+        return st
 
 
 def prompt_file(r):
@@ -365,7 +428,10 @@ def due_occurrence(r, st, now):
         hours = r.get("catchup_hours") or default_catchup_hours(r["cron"])
         occ = latest_occurrence(r["cron"], now, timedelta(hours=hours))
         last = parse_iso(st.get("last_scheduled_for"))
-        return occ if occ and (last is None or occ > last) else None
+        if occ and (last is None or occ > last):
+            return occ
+        # an occurrence given back for usage, network or fallback stays eligible beyond the catch-up window
+        return waiting_occurrence(r, st, last, now)
     if r.get("at"):
         if st.get("done") or st.get("overdue"):
             return None
@@ -631,8 +697,7 @@ def cmd_tick(args):
     for r, st, occ in due:
         action = fallback_action(r, active_fallback)
         if action == "wait":
-            st["waiting_fallback"] = iso(occ)
-            save_state(r["id"], st)
+            update_state(r["id"], lambda cur, occ=occ: cur.__setitem__("waiting_fallback", iso(occ)))
             print(f"routines: {r['id']} waiting_fallback (scheduled {iso(occ)})")
         else:
             ready.append((r, st, occ))
@@ -662,21 +727,39 @@ def cmd_tick(args):
             if not ready:
                 return 0
     for r, st, occ in ready:
-        unit = "routine-" + re.sub(r"[^A-Za-z0-9_.-]", "-", r["id"])
+        rid = r["id"]
+        unit = "routine-" + re.sub(r"[^A-Za-z0-9_.-]", "-", rid)
         cmd = ["systemd-run", "--user", "--collect", "--quiet", f"--unit={unit}",
-               f"--description=Claude routine {r['id']}", "--setenv=HOME=" + HOME,
+               f"--description=Claude routine {rid}", "--setenv=HOME=" + HOME,
                "--setenv=PATH=" + CLI_PATH,
-               sys.executable, SELF, "run", r["id"], "--scheduled-for", iso(occ)]
+               sys.executable, SELF, "run", rid, "--scheduled-for", iso(occ)]
+        # The occurrence is marked started before the run exists, under the state lock and on the freshly read
+        # state: the run (another process) gives it back by comparing with this mark, and nothing it saves can be
+        # overwritten by a stale copy loaded when the tick began.
+        marked = {}
+
+        def mark(cur, occ=occ, marked=marked):
+            marked["before"] = {k: cur.get(k) for k in ("waiting_fallback", "previous_scheduled_for",
+                                                         "last_scheduled_for", "last_started_at")}
+            cur.pop("waiting_fallback", None)
+            cur["previous_scheduled_for"] = cur.get("last_scheduled_for")
+            cur["last_scheduled_for"] = iso(occ)
+            cur["last_started_at"] = iso(now_local())
+
+        update_state(rid, mark)
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
-            print(f"routines: could not start {r['id']}: {res.stderr.strip()}", file=sys.stderr)
+            print(f"routines: could not start {rid}: {res.stderr.strip()}", file=sys.stderr)
+
+            def undo(cur, marked=marked):
+                for key, value in marked["before"].items():
+                    if value is None:
+                        cur.pop(key, None)
+                    else:
+                        cur[key] = value
+            update_state(rid, undo)
             continue
-        st.pop("waiting_fallback", None)
-        st["previous_scheduled_for"] = st.get("last_scheduled_for")
-        st["last_scheduled_for"] = iso(occ)
-        st["last_started_at"] = iso(now_local())
-        save_state(r["id"], st)
-        print(f"routines: started {r['id']} (scheduled {iso(occ)})")
+        print(f"routines: started {rid} (scheduled {iso(occ)})")
     return 0
 
 
@@ -906,9 +989,7 @@ def cmd_run(args):
     action = fallback_action(r)
     if action == "wait":
         if not args.test:
-            st = load_state(r["id"])
-            st["waiting_fallback"] = args.scheduled_for or iso(now_local())
-            save_state(r["id"], st)
+            update_state(r["id"], lambda cur: cur.__setitem__("waiting_fallback", args.scheduled_for or iso(now_local())))
         print(f"routines: {r['id']} waiting_fallback")
         return 0
     use_fallback = action == "fallback"
@@ -939,15 +1020,15 @@ def cmd_run(args):
             if not args.test:
                 with open(os.path.join(out_dir, "skips.log"), "a") as fh:
                     fh.write(f"{iso(started)}\t{args.scheduled_for or 'manual'}\t{result}\n")
-                st = load_state(r["id"])
-                st.update({"last_run_at": iso(started), "last_exit": 0, "last_result": result})
-                st.pop("waiting_network", None)
-                st.pop("waiting_usage", None)
-                st.pop("waiting_fallback", None)
-                st.pop("failure_notified_at", None)
-                if r.get("at"):
-                    st["done"] = True
-                save_state(r["id"], st)
+                def record_skip(st):
+                    st.update({"last_run_at": iso(started), "last_exit": 0, "last_result": result})
+                    st.pop("waiting_network", None)
+                    st.pop("waiting_usage", None)
+                    st.pop("waiting_fallback", None)
+                    st.pop("failure_notified_at", None)
+                    if r.get("at"):
+                        st["done"] = True
+                update_state(r["id"], record_skip)
             print(f"routines: {r['id']} {result}")
             return 0
         if verdict == "fail":
@@ -1039,24 +1120,25 @@ def cmd_run(args):
     os.symlink(os.path.basename(report), latest)
 
     if not args.test:
-        st = load_state(r["id"])
-        st.update({"last_run_at": iso(started), "last_exit": code, "last_report": report})
-        st.pop("last_result", None)
-        st.pop("waiting_network", None)
-        st.pop("waiting_usage", None)
-        st.pop("waiting_fallback", None)
-        if give_back and st.get("last_scheduled_for") == args.scheduled_for:
-            st["last_scheduled_for"] = st.get("previous_scheduled_for")
-            st["waiting_usage" if limited else "waiting_network"] = args.scheduled_for
-        if r.get("at") and code == 0:
-            st["done"] = True
-        now = now_local()
-        remind = failed and failure_notice_due(st, now)
-        if remind:
-            st["failure_notified_at"] = iso(now)
-        elif code == 0:
-            st.pop("failure_notified_at", None)
-        save_state(r["id"], st)
+        with state_lock(r["id"]):
+            st = load_state(r["id"])
+            st.update({"last_run_at": iso(started), "last_exit": code, "last_report": report})
+            st.pop("last_result", None)
+            st.pop("waiting_network", None)
+            st.pop("waiting_usage", None)
+            st.pop("waiting_fallback", None)
+            if give_back and st.get("last_scheduled_for") == args.scheduled_for:
+                st["last_scheduled_for"] = st.get("previous_scheduled_for")
+                st["waiting_usage" if limited else "waiting_network"] = args.scheduled_for
+            if r.get("at") and code == 0:
+                st["done"] = True
+            now = now_local()
+            remind = failed and failure_notice_due(st, now)
+            if remind:
+                st["failure_notified_at"] = iso(now)
+            elif code == 0:
+                st.pop("failure_notified_at", None)
+            save_state(r["id"], st)
         if code == 0 and not use_fallback:
             clear_usage_pause()
         if offline:
