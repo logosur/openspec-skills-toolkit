@@ -366,6 +366,38 @@ def secret_hit(values, cfg):
     return False
 
 
+# A fallback process has no business on another machine: no agent-forwarded keys (SSH_AUTH_SOCK is not in
+# `env_keep`) and no command that opens a connection to a remote host.
+REMOTE_COMMANDS = ('ssh', 'scp', 'sftp')
+RSYNC_REMOTE = re.compile(r'^(rsync://|[^/\s=]*@[^/\s]*:|[^/\s=]+:)')
+
+
+WRAPPERS = {'command', 'builtin', 'exec', 'env', 'nohup', 'sudo', 'time', 'xargs', 'timeout', 'nice', 'setsid'}
+
+
+def remote_command(segment):
+    """The name of the remote-host command a shell segment runs, or None. The command is the first word, past
+    variable assignments and wrappers such as `env` or `xargs`; an argument that merely says `ssh` does not count.
+    ssh, scp and sftp always count; rsync only when it names a remote (`host:path`, `user@host:path`, `rsync://`) or
+    sets a remote shell (`-e`, `--rsh`)."""
+    start = 0
+    while start < len(segment) and (os.path.basename(segment[start]) in WRAPPERS
+                                    or re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', segment[start])):
+        start += 1
+    if start >= len(segment):
+        return None
+    name = os.path.basename(segment[start])
+    if name in REMOTE_COMMANDS:
+        return name
+    if name == 'rsync':
+        for arg in segment[start + 1:]:
+            if arg == '-e' or arg.startswith('--rsh') or (arg.startswith('-e') and not arg.startswith('--')):
+                return 'rsync'
+            if RSYNC_REMOTE.match(arg):
+                return 'rsync'
+    return None
+
+
 INTERPRETER_FLAGS = {
     'python': {'-c'}, 'python3': {'-c'}, 'sh': {'-c'}, 'bash': {'-c'}, 'perl': {'-e'}, 'node': {'-e'},
 }
@@ -686,6 +718,12 @@ def fallback_process_decision(payload, cfg):
     if any(os.path.basename(word) == 'test-account' for segment in segments for word in segment):
         deny('fallback-gate: fallback processes may not call the test-account store.')
         return
+    for segment in segments:
+        remote = remote_command(segment)
+        if remote:
+            deny(f'fallback-gate: fallback processes may not use {remote} to reach a remote host; work stays on this '
+                 'machine and its own branch.')
+            return
     for pattern in cfg['deploy_patterns']:
         if re.search(pattern, normalized):
             deny(f'fallback-gate: deploys are forbidden in fallback processes (matched {pattern!r}); '
