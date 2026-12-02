@@ -11,6 +11,8 @@
 - [x] 2.2 cloud-tests: account_limit outside the ledger lock, `now` after the lock, transcript scan with its own single-flight cache, with tests (`TestLimitOutsideTheLock`, 6 tests: the lock is free while `account_limit` runs for status, poll and wait; the scan runs once for concurrent waiters)
 - [x] 2.3 Low findings: the gate false positives (heredoc in `<(...)`, `--dry-run` release script, `unittest` in series) already classify as light in this classifier and are now pinned by `FalsePositiveTest`; enqueue ENOENT retries the rename (`EnqueueRaceTest`); a nested `run`/`hold` inside a slot of the same pool runs in that slot instead of queueing (`NestedRunTest`, 5 tests)
 - [x] 2.4 Hook coverage (D-01): `heavy-job-gate` also runs for the Monitor tool and `mcp__*__run_in_terminal` (matcher `Bash|Monitor|mcp__.*__run_in_terminal` in `hooks.heavy-jobs.json`), reads `tool_input.command` of each, ignores other tools and unknown shapes (`ShellToolsTest`, 4 tests, and 3 contract probes)
+- [ ] 2.5 A job's processes that do not inherit its environment are found too (Playwright's browsers drop `HEAVY_JOB_ID`, so `processes_of_job` misses them): by pid descent from the runner and, for `--detach`, by the unit's cgroup, besides the mark; test: a grandchild started without the environment is listed by `scan` and stopped at the end of its job
+- [x] 2.6 Load tests never on the work machine: rule line in `trabajos-pesados` (PR 107) and the CI-only workflow `Self-test under load` with `scripts/stress-selftest.sh`, which refuses to run outside CI (PR 106; first run 6 of 6 green next to 4 busy loops)
 ## 3. Portability
 - [ ] 3.1 Settings base layer for non-hook keys, merged only where absent
 - [ ] 3.2 `install.sh services` for units and links, with generators for the routines, remote-control and supervisor-watchdog units, and a warning when the DDEV name guard is missing
@@ -20,6 +22,7 @@
 ## 4. Remaining audit
 - [ ] 4.1 Supervision module audit and a propagation proof per active supervisor
 - [ ] 4.2 Remaining hooks, usage-watch, routines, fallback audit
+- [x] 4.3 usage-watch tick cost: one app record per session with only the read fields, cached by path, mtime and size; one `Data` per tick; an index for `idle-rewrite` (PR 107; 6-7 min of CPU per tick down to 20-26 s, 450 MB)
 ## 5. Close
 - [ ] 5.1 PRs to develop with CI green; integration and install by the toolkit supervisor
 - [ ] 5.2 Proof of reload in each active supervisor's transcript; paused projects named
