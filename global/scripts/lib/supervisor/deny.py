@@ -23,13 +23,19 @@ def deny_parked_tool(kind, lock):
                                               'permissionDecisionReason': reason}})
 
 
+def dialog_window():
+    """What the supervisor's deny text adds about an answered dialog; empty while the option is off."""
+    minutes = ask_gate.ask_gate_dialog_minutes()
+    return f', o un diálogo que haya contestado aquí hace menos de {minutes:g} min' if minutes > 0 else ''
+
+
 def deny_question(owner, local):
     project, mailbox = owner.get('project'), owner.get('mailbox')
     head = (f'Eres la supervisora de {project} (cerrojo {owner.get("key")}): no le preguntas al desarrollador, ni en un '
             f'diálogo propio, ni en la caja de fin de turno, ni en prosa, salvo cuando te está escribiendo aquí '
             f'(mensaje suyo de hace menos de {ask_gate.ask_gate_fresh_minutes():g} min, o de los últimos '
             f'{ask_gate.ask_gate_presence_minutes():g} pidiendo que le preguntes o dándote una orden que otro control quiere '
-            f'confirmar en un diálogo); ahora no es el caso. Decide tú con las fuentes (F5) o con el '
+            f'confirmar en un diálogo{dialog_window()}); ahora no es el caso. Decide tú con las fuentes (F5) o con el '
             f'panel, eligiendo {settings.DECISION_CRITERION}. Un límite duro, o una duda que el '
             f'panel no vote radical por unanimidad, va a ask-queue para la tanda final, y sigues. Antes del final solo '
             f'va a la sesión de preguntas una decisión que el panel votó radical por unanimidad (ask-queue add '
@@ -85,10 +91,12 @@ def deny_absent(minutes, last_s=None, fresh=None):
     """Deny json for a free session whose developer is away. With `last_s` (age in s of the developer's last message,
     inside the presence window) the head says it is too old and does not ask to be asked, instead of claiming silence."""
     if last_s is None:
-        head = f'El desarrollador no está delante (no ha escrito en esta sesión en los últimos {minutes:g} min)'
+        head = (f'El desarrollador no está delante (no ha escrito en esta sesión en los últimos {minutes:g} min'
+                f'{ask_gate.dialog_clause()})')
     else:
         head = (f'El desarrollador no está delante (su último mensaje en esta sesión fue hace {max(1, round(last_s / 60))} '
-                f'min, no hace menos de {fresh or ask_gate.ASK_GATE_FRESH_MIN:g}, y no pide que se le pregunte)')
+                f'min, no hace menos de {fresh or ask_gate.ASK_GATE_FRESH_MIN:g}, y no pide que se le pregunte'
+                f'{ask_gate.dialog_clause()})')
     excluded = (f', push o deploy en {", ".join(settings.EXCLUDED_PROJECTS)}'
                 if settings.DEPLOY_PREAUTHORISED and settings.EXCLUDED_PROJECTS else '')
     reason = (
@@ -126,7 +134,8 @@ def deny_supervised(lock, minutes):
     project = lock.get('project') or 'este proyecto'
     reason = (
         f'Esta sesión la supervisa «{who}» ({project}), y el desarrollador no está delante: no ha escrito aquí hace menos de '
-        f'{ask_gate.ask_gate_fresh_minutes():g} min ni, en los últimos {minutes:g} min, ha pedido que se le pregunte. Solo se le '
+        f'{ask_gate.ask_gate_fresh_minutes():g} min ni, en los últimos {minutes:g} min, ha pedido que se le pregunte'
+        f'{ask_gate.dialog_clause()}. Solo se le '
         f'pregunta en una sesión que esté llevando en persona. Lo demás se le pregunta todo a la vez al final, en la sesión '
         f'de preguntas, cuando todo está integrado (y, donde las reglas lo autorizan, desplegado en pre-producción) y cada '
         f'sesión hija está archivada o aparcada con su decisión en ask-queue ({settings.DEPLOY_RULE}). Decide tú con lo documentado '
