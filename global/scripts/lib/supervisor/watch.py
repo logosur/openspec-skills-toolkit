@@ -190,7 +190,7 @@ def hold_while_fallback(project, interval):
 # Only what needs it wakes it: a turn ending or a status flip in one of a dozen sessions the developer drives would wake
 # it hundreds of times a day.
 GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', 'MODELSTALL', 'HANDOFF', 'IDLE',
-                'CLOSABLE', 'CUT', 'SUBAGENT_SILENT', 'REF', 'CLOUD', 'QUEUED', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
+                'CLOSABLE', 'CUT', 'SUBAGENT_SILENT', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
                 'ANSWERED', 'FALLBACK', 'FALLBACK_END')
 
 
@@ -246,6 +246,32 @@ def allidle_line(key, rows, now, base_s, cap_s, started, blocked=None):
     with lock_mod.Store():
         util.write_json_atomic(path, {'activity': activity, 'seen': seen, 'at': now, 'count': count + 1})
     return f'ALLIDLE {int(quiet)}s'
+
+
+NOWAKE_REANNOUNCE_S = settings.QUEUED_REANNOUNCE_MIN * 60
+
+
+def nowake_line(sid, r, found, now, quiet_s):
+    """`NOWAKE <id> <idle>` for a live session that is idle and has been silent for `quiet_s` s with nothing that would
+    wake the supervisor: not busy, no dialog (WAITING), no hand-back (HANDOFF) or on-guard IDLE already reported for it,
+    and no subagent transcript written to inside that window. Such a session stopped waiting for something that may
+    never come (a job that died, a watcher nobody armed), and no other event is due for it."""
+    if not r['live'] or not r.get('transcript') or r['status'] == 'busy' or (r.get('idle_s') or 0) < quiet_s:
+        return None
+    if any((kind, sid) in found for kind in ('WAITING', 'HANDOFF', 'IDLE')):
+        return None
+    if r.get('awaiting'):
+        return None
+    try:
+        recs = transcripts.conv_records(r['transcript'])
+        if transcripts.waiting_on_human(recs, now) or (transcripts.closing_text(recs) and providers.handoff_fragment(
+                transcripts.closing_text(recs))):
+            return None
+        if any(now - util.file_mtime(path) < quiet_s for path in transcripts.session_files(r['cli'], r['cwd'])[1]):
+            return None
+    except Exception:
+        return None
+    return f'NOWAKE {sid} {int(r["idle_s"])}s'
 
 
 def wait_events(args):
@@ -321,6 +347,11 @@ def wait_events(args):
                     # stopped, would stay invisible until TIMEOUT. Once per idle stretch, without any pattern: idle_s
                     # counts the developer's messages too, so this is also --away-after s without their input
                     out[('IDLE', sid)] = f'IDLE {sid} {int(r["idle_s"])}s'
+        nowake_s = settings.NOWAKE_MIN * 60
+        for sid, r in sorted(visible(rows).items()):
+            line = nowake_line(sid, r, out, now, nowake_s)
+            if line:
+                out[('NOWAKE', sid)] = line
         owner_row = rows.get(args.owner) if args.owner else None
         if owner_row and owner_row.get('cli'):
             for path in transcripts.session_files(owner_row['cli'], owner_row['cwd'])[1]:
@@ -526,7 +557,17 @@ def wait_events(args):
                 events.append(f'HUNG {sid} idle_s={idle}')
         current = {**levels(rows, time.time()), **due}
         quiet_levels &= set(current)  # a condition that went away may fire again later
-        events.extend(line for key, line in current.items() if key not in quiet_levels)
+        events.extend(line for key, line in current.items() if key not in quiet_levels and key[0] != 'NOWAKE')
+        # NOWAKE is announced once per (session, last activity) and again every NOWAKE_REANNOUNCE_S while it lasts,
+        # also when it already held at the start of the wait: a quiet level would never name a session that went
+        # silent before the supervisor re-armed, and a plain level would end every wait at once
+        silent = [(f'{key[1]}@{int(time.time() - after[key[1]]["idle_s"]) // 60}', line)
+                  for key, line in current.items() if key[0] == 'NOWAKE' and key[1] in after]
+        if silent:
+            try:
+                events.extend(cloud.announce_once(project['key'], 'nowake', silent, NOWAKE_REANNOUNCE_S))
+            except Exception:
+                util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
         if args.owner and cut_now:
             # not a level subject to quiet_levels: the supervisor re-arms right after a shared limit, when
             # every child is already cut, and that is exactly when it must hear about them. Once per (id, since).

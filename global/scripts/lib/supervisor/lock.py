@@ -94,6 +94,33 @@ def lacks_mailbox(owner):
     return owner.get('state') == 'running' and not owner.get('mailbox')
 
 
+SCOPE_LOST_FLAG = 'SCOPE-LOST'
+
+
+def base_key_of(owner):
+    """The repository key of a lock: the work mode is per repository, so a subproject lock (`<key>--<id>`) reads and
+    sets it under the key without the scope."""
+    key = owner.get('key')
+    sub = owner.get('subproject')
+    suffix = f'--{sub}' if sub else None
+    return key[:-len(suffix)] if suffix and isinstance(key, str) and key.endswith(suffix) else key
+
+
+def scope_lost(owner, cache):
+    """True for a scoped lock whose repository's `subprojects` declaration no longer validates: every session of the
+    repository then reads as main and the lock's scope is gone (the reason is in hook-errors.log). `cache` maps a
+    checkout to the answer, so a list asks once per repository."""
+    if 'subproject' not in owner or not os.path.isdir(owner.get('checkout') or ''):
+        return False
+    checkout = owner['checkout']
+    if checkout not in cache:
+        try:
+            cache[checkout] = subprojects.declaration_error(projects.resolve(checkout)) is not None
+        except (OSError, SystemExit):
+            cache[checkout] = False
+    return cache[checkout]
+
+
 def status_line(owner, with_checkout=False, asking=None):
     """`asking` is the session that asks: the owner reads MINE for its own live lock, never the HELD of «another»."""
     word = status_word(owner)
@@ -108,9 +135,11 @@ def status_line(owner, with_checkout=False, asking=None):
         line += f' mailbox={owner["mailbox"]}'
     elif lacks_mailbox(owner):
         line += f' {NO_MAILBOX_FLAG}'
-    mode = workmode.read_mode(owner.get('key')).get('mode') if owner.get('key') else None
+    mode = workmode.read_mode(base_key_of(owner)).get('mode') if owner.get('key') else None
     if mode and mode != 'normal':
         line += f' mode={mode}'
+    if owner.get('scope_lost'):
+        line += f' {SCOPE_LOST_FLAG}'
     return line + (f' checkout={owner.get("checkout")}' if with_checkout else '')
 
 
@@ -245,8 +274,12 @@ def cmd_beat(args):
         print(f'USAGE: --state paused --third-party "<qué espera y de quién; {backlog.BACKLOG_WHY_MIN} caracteres o más>"',
               file=sys.stderr)
         return 2
-    # before the flock: the transcript scan reads a file of up to hundreds of MB, and it does not need the lock
-    proof = lint.skill_load_proof(args.session) if args.skill_seen and lint.skill_mtime() is not None else None
+    # before the flock: the transcript scan reads a file of up to hundreds of MB, and it does not need the lock.
+    # What gets recorded as seen (the skill's mtime and the content digest) is read once, here and before the proof,
+    # never again inside the lock: a file changed after the proof must still read as unseen.
+    seen_mtime = lint.skill_mtime() if args.skill_seen else None
+    seen_hash = lint.reload_digest() if seen_mtime is not None else None
+    proof = lint.skill_load_proof(args.session) if seen_mtime is not None else None
     # also before the flock: the usage answer may come from the network (cached for a couple of minutes)
     has_usage = providers.account_has_usage() if args.state == 'paused' and not third_party else None
     refused_pause = False
@@ -301,9 +334,10 @@ def cmd_beat(args):
                     print(pause_refusal(project['key'], owner), file=sys.stderr)
                 print(skill_seen_refusal(project['key'], args.session, when), file=sys.stderr)
                 return SKILL_NOT_LOADED
-            mtime = lint.skill_mtime()
+            mtime = seen_mtime
             if mtime is not None:
                 owner['skill_seen'] = mtime
+                owner['skill_seen_hash'] = seen_hash
                 # when it was read: the message gate counts as a new update only what changed after this moment
                 owner['skill_seen_at'] = time.time()
                 # where the proof came from: the load's time, or none when no transcript could be read (fail open)
@@ -497,11 +531,13 @@ def cmd_list(args):
     if getattr(args, 'subproject', None) is not None:
         selected = projects.resolve_supervision(args.dir, args.subproject)
     rows = []
+    lost_cache = {}
     with Store() as store:
         for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
             owner = store.read(os.path.basename(path)[:-5])
             if owner and (selected is None or owner.get('key') == selected['key']):
-                rows.append(_display_scope(owner))
+                shown = _display_scope(owner)
+                rows.append(dict(shown, scope_lost=True) if scope_lost(owner, lost_cache) else shown)
     legacy = os.path.join(util.home(), 'MASTER.lock.d')
     has_legacy = os.path.isdir(legacy)
     from . import usage_role  # the machine-wide usage role (usage-watch), null when free
