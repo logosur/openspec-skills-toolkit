@@ -2,7 +2,10 @@
 
 ## Purpose
 
-TBD - created by archiving change app-builds-claude-cloud. Update Purpose after archive.
+Describes how the files an Android cloud build produces get back to the developer's machine: the runner packs them with
+checksums and publishes them on a temporary branch, and `build-fetch` downloads them, verifies them and deletes the
+branch. It exists because a build output of tens of megabytes needs a way back from a cloud session, and nothing is
+trusted until its size and hashes match.
 
 ## Requirements
 
