@@ -2,7 +2,7 @@
 
 ### Requirement: Builds are declared as cloud suites with artifacts
 
-The `builds` section of `.claude/cloud-tests.json` SHALL map each target name to an object that points at one of the recipe's suites and lists the artifacts to bring back, with no other keys than the ones below. An invalid section SHALL stop `build`, `build-wait` and `build-fetch` with exit 2 and a `BUILD_RECIPE_INVALID` line naming the target and the key.
+The `builds` section of `.claude/cloud-tests.json` SHALL map each target name to an object. An `android` target points at one of the recipe's suites and lists the artifacts to bring back; an `ios` target names the project's manual GitHub Actions workflow. Each platform has its own keys and no others. An invalid section SHALL stop `build`, `build-wait` and `build-fetch` with exit 2 and a `BUILD_RECIPE_INVALID` line naming the target and the key.
 
 #### Scenario: A good section is accepted and normalised
 
@@ -25,33 +25,47 @@ The `builds` section of `.claude/cloud-tests.json` SHALL map each target name to
 - **WHEN** each recipe is validated
 - **THEN** each is rejected with a message naming the offending key
 
-#### Scenario: An iOS placeholder needs neither suite nor artifacts
+#### Scenario: An iOS target takes the workflow keys
 
-- **GIVEN** a target `{"platform": "ios", "note": "no route yet"}`
+- **GIVEN** a target `{"platform": "ios", "workflow": "ios.yml", "inputs": {"configuration": "release", "e2e": true}, "ref": "release", "artifact": "app-ipa", "timeout_min": 45, "note": "by hand"}`
 - **WHEN** the recipe is validated
-- **THEN** it is accepted
+- **THEN** it is accepted, with `inputs` values as strings (`"true"`), `timeout_min` 45 and no `suite` or `artifacts` needed
+- **AND** an iOS target `{"platform": "ios", "note": "no route yet"}` with no `workflow` is also accepted
+
+#### Scenario: A key of the other platform is refused
+
+- **GIVEN** an iOS target with `suite` or `artifacts` or `max_mb` or `allow_public`, or a `workflow` file name that is not `*.yml` or `*.yaml`
+- **WHEN** the recipe is validated
+- **THEN** it is rejected with a message naming the offending key
 
 #### Scenario: The complete rule is followed
 
 - **GIVEN** this requirement
 - **WHEN** the behavior is exercised
-- **THEN** The only keys are `suite`, `platform`, `artifacts`, `timeout_min`, `max_mb`, `allow_public` and `note`; a target name is letters, digits, `.`, `_`, `-`, starting with a letter or digit
-- **AND** `platform` is `android` or `ios`; `suite` names a key of `suites`; `artifacts` is a list of 1 to 8 non-empty glob patterns that are relative, contain no `..` segment and do not start with `-`; `suite` and `artifacts` are required unless `platform` is `ios`
+- **THEN** The keys of an `android` target are `suite`, `platform`, `artifacts`, `timeout_min`, `max_mb`, `allow_public` and `note`; the keys of an `ios` target are `platform`, `workflow`, `inputs`, `ref`, `artifact`, `timeout_min` and `note`; a target name is letters, digits, `.`, `_`, `-`, starting with a letter or digit
+- **AND** `platform` is `android` or `ios`; `suite` names a key of `suites`; `artifacts` is a list of 1 to 8 non-empty glob patterns that are relative, contain no `..` segment and do not start with `-`; `suite` and `artifacts` are required for `android`; `workflow` is optional for `ios` (a target without it has no route, see the iOS requirement)
 - **AND** `timeout_min` is a whole number of 1 to 1440 and defaults to the suite's `timeout_min`, then to 60; `max_mb` is a whole number of 1 to 2000 and defaults to 300; `allow_public` is a boolean and defaults to false
 - **AND** `note` is text and the program ignores it; a missing `builds` section means no targets
 
-### Requirement: Targets written for GitHub Actions are rejected clearly
+### Requirement: Android targets written for GitHub Actions are rejected clearly
 
-A target that carries any of `workflow`, `inputs`, `ref` or `artifact` SHALL be rejected with exit 2 and a
-`BUILD_RECIPE_INVALID` line saying that GitHub Actions is not used and that the target must point at a cloud suite with
-`suite` and `artifacts`.
+A target that is not `platform: ios` and carries any of `workflow`, `inputs`, `ref` or `artifact` SHALL be rejected with
+exit 2 and a `BUILD_RECIPE_INVALID` line saying that GitHub Actions is not used for Android or for tests and that the
+target must point at a cloud suite with `suite` and `artifacts`. This check comes before the one that asks for `platform`,
+so an old recipe written for the Actions design, which has no `platform`, gets this message.
 
 #### Scenario: A legacy workflow target fails loudly
 
-- **GIVEN** a recipe with `builds.app = {"workflow": "app.yml", "artifact": "app-apk"}`
+- **GIVEN** a recipe with `builds.app = {"workflow": "app.yml", "artifact": "app-apk"}` (the shape of the old design)
 - **WHEN** `cloud-tests build app` runs
 - **THEN** it exits 2 and the output contains `BUILD_RECIPE_INVALID`, `GitHub Actions is not used` and `suite`
 - **AND** no `gh` and no `claude` command is run
+
+#### Scenario: The same keys are the iOS keys
+
+- **GIVEN** a recipe with `builds.ios = {"platform": "ios", "workflow": "ios.yml", "artifact": "app-ipa"}`
+- **WHEN** the recipe is validated
+- **THEN** it is accepted
 
 ### Requirement: build queues the target's suite through the cloud runner
 
@@ -152,12 +166,18 @@ The ledger key of a build run SHALL combine the tree, the suite's command, the t
 
 ### Requirement: build-wait reports the outcome of a build run
 
-`cloud-tests build-wait <run> [--timeout-min N]` SHALL accept only a run id of the ledger's format (`YYYYMMDD-HHMMSS-<4 hex>`), otherwise exit 2 with `BUILD_USAGE`, and SHALL poll the ledger as `wait` does, following a superseded run to its successor, until the run is settled.
+`cloud-tests build-wait <run> [--timeout-min N]` SHALL dispatch on the format of the run id: a ledger id (`YYYYMMDD-HHMMSS-<4 hex>`) is an Android build and is polled in the ledger as `wait` does, following a superseded run to its successor, until the run is settled; a GitHub run id (digits only) is an iOS build and is followed through `gh` (see the iOS requirement); anything else exits 2 with `BUILD_USAGE`.
 
-#### Scenario: A numeric GitHub run id is refused
+#### Scenario: An id of neither format is refused
 
-- **WHEN** `cloud-tests build-wait 12345` runs
-- **THEN** it exits 2 and prints `BUILD_USAGE`
+- **WHEN** `cloud-tests build-wait run-7` runs, or with `20261202-101500` or `not-a-run`
+- **THEN** it exits 2 and prints `BUILD_USAGE`, and neither `claude` nor `gh` runs
+
+#### Scenario: A numeric id is an iOS run
+
+- **GIVEN** an iOS build dispatched earlier, whose GitHub run id is `902` and whose record names `platform: ios`
+- **WHEN** `cloud-tests build-wait 902` and `cloud-tests build-fetch 902` run
+- **THEN** they follow the run with `gh run view` and `gh run download` as the iOS requirement says, and read no ledger run
 
 #### Scenario: A delivered build
 
@@ -205,32 +225,74 @@ The ledger key of a build run SHALL combine the tree, the suite's command, the t
 - **AND** exit 5 and `BUILD_EXPIRED <run>` when it expired or its tree mismatched; exit 3 when the run is unknown
 - **AND** exit 75 and `BUILD_TIMEOUT` when `--timeout-min` elapsed first; without it, it waits until the ledger settles the run
 
-### Requirement: iOS has no build route and says so without falling back
+### Requirement: iOS builds use the project's manual GitHub Actions workflow, only when publishing
 
-A target with `platform: ios` SHALL make `cloud-tests build <target>` print `BUILD_NO_ROUTE ios` and exit 7, before reading the ledger, checking the pushed commit or calling `claude`, and SHALL never fall back to a local build or to GitHub Actions.
+An iOS target with a `workflow` SHALL be built by the project's GitHub Actions workflow on macOS, dispatched with `gh`. Before that, `build` SHALL read the workflow file at the commit it builds and refuse with exit 2 and `BUILD_WORKFLOW_NOT_MANUAL` unless its `on:` is `workflow_dispatch` alone. An iOS target with no `workflow` SHALL answer `BUILD_NO_ROUTE ios` (exit 7). The route SHALL NOT use the ledger or the runner and SHALL NOT sign anything.
 
-#### Scenario: An iOS target is parked
+#### Scenario: A manual workflow is dispatched
 
-- **GIVEN** a recipe with `builds.ios = {"platform": "ios"}`
+- **GIVEN** a pushed commit whose `.github/workflows/ios.yml` has `on: workflow_dispatch` (or `on:` with only a `workflow_dispatch:` key, or `on: [workflow_dispatch]`) and a fake `gh`
+- **WHEN** `cloud-tests build ios` runs
+- **THEN** `gh workflow run ios.yml --ref <ref> -f <k>=<v> …` is called once, the run that appears is found, and the output starts with `BUILD_RUN <github run id>`
+- **AND** the output says an iOS build is launched by hand and only when a version is being published
+- **AND** no ledger file exists and `claude` was not called
+
+#### Scenario: A workflow with any other trigger is refused
+
+- **GIVEN** workflows whose `on:` is `push`, `[push, workflow_dispatch]`, a block with `workflow_dispatch:` and `pull_request:`, `schedule`, `workflow_call`, or cannot be read
+- **WHEN** `cloud-tests build ios` runs for each
+- **THEN** each exits 2, prints `BUILD_WORKFLOW_NOT_MANUAL` naming the file and the offending trigger, and says an iOS build is launched by hand and only when a version is being published
+- **AND** `gh` was not called
+
+#### Scenario: The workflow is read at the pushed commit
+
+- **GIVEN** a pushed commit whose workflow is manual-only and a working tree whose copy of it has a `push` trigger
+- **WHEN** `cloud-tests build ios` runs
+- **THEN** it dispatches, and the opposite case (manual in the working tree, `push` in the pushed commit) is refused
+
+#### Scenario: An iOS target without a workflow has no route
+
+- **GIVEN** a recipe with `builds.ios = {"platform": "ios", "note": "no route yet"}`
 - **WHEN** `cloud-tests build ios` runs
 - **THEN** it exits 7 and the output starts with `BUILD_NO_ROUTE ios`
 - **AND** the fake `claude` was not called, no ledger file exists and no `gh` command ran
 
-#### Scenario: The placeholder is visible in the code
+#### Scenario: The unpushed commit and the dispatch failures
 
-- **WHEN** the source of `cloud-tests` is searched for `DECISION-PENDING(ios)`
-- **THEN** it occurs exactly once, in the route function
+- **GIVEN** an iOS target with a manual workflow
+- **WHEN** the commit is not on `origin`, or `gh workflow run` fails, or no new run appears within the wait
+- **THEN** the exit is 4 `NOT_PUSHED`, 5 `BUILD_DISPATCH_FAILED` with gh's reason, or 5 `BUILD_RUN_NOT_FOUND`
+
+#### Scenario: Wait and fetch follow the GitHub run
+
+- **GIVEN** an iOS run `902` dispatched by `build`
+- **WHEN** `cloud-tests build-wait 902` and `cloud-tests build-fetch 902` run
+- **THEN** wait polls `gh run view 902 --json status,conclusion,url` and ends with exit 0 `BUILD_DONE 902 success <url>`, 1 `BUILD_FAILED 902 <conclusion> <url>` or `BUILD_UNKNOWN` after repeated failures, or 75 `BUILD_TIMEOUT`
+- **AND** fetch runs `gh run download 902 -n <artifact> -D <dir>`, prints `<sha256>  <size>  <path>` per file and `BUILD_FETCHED 902 <n> file(s) in <dir>`, or exits 1 with `BUILD_FETCH_FAILED` or `BUILD_NO_FILES`
+
+#### Scenario: Android never reaches gh
+
+- **GIVEN** an Android target and a fake `gh` that exits 99 and records its call
+- **WHEN** `build`, `build-wait` and `build-fetch` run for it
+- **THEN** the record file does not exist
+
+#### Scenario: The route is one function
+
+- **WHEN** the source of `cloud-tests` is read
+- **THEN** `build_route('android')` is the cloud-session route, `build_route('ios')` is the Actions route, and the text `DECISION-PENDING` does not occur
 
 #### Scenario: The complete rule is followed
 
 - **GIVEN** this requirement
 - **WHEN** the behavior is exercised
-- **THEN** the one-line reason says the developer has not chosen an iOS route, the step is parked and nothing is built locally or in GitHub Actions
-- **AND** a single function decides the route of a platform: the cloud-session route for `android`, no route for `ios`, with a comment `DECISION-PENDING(ios)` marking where the pending decision plugs in
+- **THEN** the workflow file is read from the commit of the ref being built (`git show <sha>:.github/workflows/<workflow>`), and the triggers are the first-level keys of `on:` whatever its form (a scalar, a flow list or map, a block of keys or items, the key quoted or not, comments and trailing comments ignored, children such as `inputs:` not counted); a missing file, or an `on:` that cannot be read, is refused with the same `BUILD_WORKFLOW_NOT_MANUAL`
+- **AND** the recipe's `ref` and the `--ref` option choose the branch to dispatch; the ref must be a local branch whose commit is on `origin`, otherwise `NOT_PUSHED` (exit 4)
+- **AND** the ids are told apart by format and the platform is recorded for the run (a record file under the state directory, with `platform: ios`)
+- **AND** the output and the texts that mention this route say it is launched only when a version is being published, never as a routine check, and that signing needs Apple certificates stored as secrets of the project's Actions, which only the developer creates
 
 ### Requirement: A public repository needs an explicit opt-in
 
-Before queuing a build, `cloud-tests build` SHALL decide whether the repository is public and SHALL refuse it with exit 3 and `BUILD_PUBLIC_REPO` unless the target has `allow_public: true`, because the artifact branch would be readable by anyone.
+Before queuing an Android build, `cloud-tests build` SHALL decide whether the repository is public and SHALL refuse it with exit 3 and `BUILD_PUBLIC_REPO` unless the target has `allow_public: true`, because the artifact branch would be readable by anyone. The iOS route has no artifact branch and is not subject to this guard.
 
 #### Scenario: A public repository is refused by default
 
@@ -276,31 +338,30 @@ the recipe. Neither case SHALL start a local build.
 - **WHEN** `cloud-tests build X` runs
 - **THEN** it exits 3 with `LOCAL fallback mode`
 
-### Requirement: The GitHub CLI and GitHub Actions are not part of the build path
+### Requirement: The GitHub CLI and GitHub Actions are used only for iOS
 
-No code path of `build`, `build-wait` or `build-fetch` SHALL run `gh`, call a GitHub REST endpoint, dispatch a workflow or
-download an Actions artifact. The runner brief, the kit, `app_build_policy.py`, the contract probes and the module notes
-SHALL contain no instruction to use a workflow. The old `gh` helpers and their environment overrides SHALL be removed.
+No code path for an Android target or a ledger run id SHALL run `gh`, call a GitHub REST endpoint, dispatch a workflow or download an Actions artifact. The GitHub CLI SHALL be called only by the iOS route, and its helpers SHALL live in one marked section. The runner brief, the kit and the contract probes SHALL contain no instruction to use a workflow.
 
-#### Scenario: A failing fake gh is never called
+#### Scenario: A failing fake gh is never called by Android
 
 - **GIVEN** an executable `gh` first on `PATH` that records its call and exits 99
-- **WHEN** `build` (to `SENT`), `build-wait` (to `BUILD_DONE`) and `build-fetch` (to `BUILD_FETCHED`) run for one build
+- **WHEN** `build` (to `SENT`), `build-wait` (to `BUILD_DONE`) and `build-fetch` (to `BUILD_FETCHED`) run for one Android build
 - **THEN** the record file does not exist
 
-#### Scenario: The brief and the policy do not mention workflows
+#### Scenario: The brief and the policy do not mention workflows for Android
 
-- **WHEN** `cloud-tests brief` is printed and `global/scripts/lib/app_build_policy.py` is read
-- **THEN** neither contains `workflow` or `GitHub Actions`, case-insensitively
+- **WHEN** `cloud-tests brief` is printed
+- **THEN** it contains neither `workflow` nor `GitHub Actions`, case-insensitively
+- **AND** `global/scripts/lib/app_build_policy.py` mentions a workflow or GitHub Actions only in text about iOS
 
-#### Scenario: The removed helpers are gone
+#### Scenario: Actions is confined to the iOS section
 
-- **WHEN** `global/scripts/cloud-tests` is searched for `CLOUD_TESTS_GH`, `gh_bin`, `workflow_dispatch` and `gh run`
-- **THEN** there is no match
+- **WHEN** `global/scripts/cloud-tests` is searched for `gh(`, `gh_bin`, `workflow_dispatch` and `gh run`
+- **THEN** every match is inside the section whose banner says it is the iOS route
 
-### Requirement: A refused local app build points to the cloud runner
+### Requirement: A refused local app build points to the right build route
 
-`app_build_policy.refusal(cwd, why)` SHALL be the single source of the text shown by the gate and by `heavy-job run|hold` (exit 77) and SHALL describe the Claude cloud runner route, never a workflow or GitHub Actions. Exit code 77 and the exclusion rules SHALL not change.
+`app_build_policy.refusal(cwd, why)` SHALL be the single source of the text shown by the gate and by `heavy-job run|hold` (exit 77). For an Android command it SHALL describe the Claude cloud runner route and no workflow; for an iOS command it SHALL describe the project's manual workflow, saying it is launched by hand and only when a version is being published. Exit code 77 and the exclusion rules SHALL not change.
 
 #### Scenario: Android project, heavy-job refuses
 
@@ -321,11 +382,18 @@ SHALL contain no instruction to use a workflow. The old `gh` helpers and their e
 - **WHEN** the refusal is produced
 - **THEN** it says the project declares no cloud build and tells the session to park the step and tell the supervisor
 
-#### Scenario: An iOS command
+#### Scenario: An iOS command in a project with an iOS target that has a workflow
 
-- **GIVEN** the refused command is `xcodebuild -scheme App`
+- **GIVEN** the refused command is `xcodebuild -scheme App` and the project has an iOS target `ios` with a `workflow`
 - **WHEN** the refusal is produced
-- **THEN** it says iOS has no build route yet and the step is parked, and does not offer `cloud-tests build`
+- **THEN** it names `cloud-tests build ios`, says the workflow runs on GitHub on a macOS runner, by hand and only when a version is being published, never as a routine check, and mentions `build-wait` and `build-fetch`
+- **AND** it says signing needs Apple certificates stored as secrets of the project's Actions, which only the developer creates
+
+#### Scenario: An iOS command in a project without an iOS workflow
+
+- **GIVEN** the refused command is `xcodebuild -scheme App` and the recipe has no iOS target with a `workflow`
+- **WHEN** the refusal is produced
+- **THEN** it says the project declares no iOS workflow, the step is parked and the project's supervisor is told, and does not offer `cloud-tests build`
 
 #### Scenario: An excluded project may still build locally
 
@@ -339,17 +407,19 @@ SHALL contain no instruction to use a workflow. The old `gh` helpers and their e
 - **WHEN** the behavior is exercised
 - **THEN** for a project with Android targets: the targets, `cloud-tests build <target>`, `build-wait <run>` in the background, `build-fetch <run>`, and that signing is done locally on the fetched file
 - **AND** for a project without a `builds` section: it declares none yet, the step is parked and the project's supervisor is told
-- **AND** when `why` names an iOS tool: iOS has no route yet and the step is parked
+- **AND** when `why` names an iOS tool: the iOS text of the scenarios above, chosen by whether the recipe has an iOS target with a `workflow`
+- **AND** the iOS text is the only text of the policy that names a workflow or GitHub Actions
 
-### Requirement: Shipped texts describe the cloud-session route and never send builds or load tests to Actions
+### Requirement: Shipped texts describe both routes and send load tests only to cloud-tests
 
-The shipped rule, module note, docstrings and supervisor references SHALL describe app builds as run by the project's Claude cloud runner (`cloud-tests build`, `build-wait`, `build-fetch`, signing local, iOS parked) and SHALL NOT contain `GitHub Actions`, `workflow_dispatch` or the phrase `un workflow` in a build or load-test context.
+The shipped rule, module note, docstrings and supervisor references SHALL describe Android builds as run by the Claude cloud runner and iOS builds as the project's manual Actions workflow, by hand and only when publishing. They SHALL mention `GitHub Actions`, `workflow_dispatch` or `un workflow` only in a sentence about iOS, and SHALL send load tests to `cloud-tests` without naming the project's CI.
 
-#### Scenario: A text check finds no Actions
+#### Scenario: A text check finds Actions only in the iOS passages
 
-- **WHEN** the listed shipped files are searched, case-insensitively, for `github actions`, `workflow_dispatch`, `un
-  workflow` and `CI del proyecto`
-- **THEN** there is no match outside the quoted history of `cambios.md`
+- **WHEN** the listed shipped files are searched, case-insensitively, for `github actions`, `workflow_dispatch` and `un
+  workflow`
+- **THEN** every match is in a sentence that also contains `iOS`, outside the quoted history of `cambios.md`
+- **AND** `CI del proyecto` has no match
 
 #### Scenario: The load-test sentence
 
@@ -361,6 +431,7 @@ The shipped rule, module note, docstrings and supervisor references SHALL descri
 - **WHEN** the first bullet of `trabajos-pesados.md` is read
 - **THEN** it still states exit 77, the excluded projects, local signing, and parking when `builds` is missing, and it
   names `cloud-tests build`, `build-wait` and `build-fetch`
+- **AND** it says the iOS build is the project's manual Actions workflow, launched by hand and only when publishing, and that Apple signing credentials are the developer's to create
 
 #### Scenario: The complete rule is followed
 
@@ -369,4 +440,5 @@ The shipped rule, module note, docstrings and supervisor references SHALL descri
 - **THEN** the files covered are `global/rules/trabajos-pesados.md`, `global/modules/heavy-jobs.yaml`, the docstrings of `global/scripts/cloud-tests` and `global/scripts/heavy-job`, `global/skills/supervisa-sesiones/reference/piezas-opcionales.md` and the current entry of `global/skills/supervisa-sesiones/reference/cambios.md`
 - **AND** the load-test sentence of `trabajos-pesados.md` sends load tests to `cloud-tests` and does not mention the project's CI or a workflow
 - **AND** `cambios.md` gains a new dated entry and the earlier 2026-12-02 entry is not rewritten
-- **AND** `scripts/cloud/README.md` documents the artifact return channel next to the Android preset
+- **AND** `scripts/cloud/README.md` documents the artifact return channel next to the Android preset and the iOS route
+- **AND** no shipped file names the developer or the date of his order

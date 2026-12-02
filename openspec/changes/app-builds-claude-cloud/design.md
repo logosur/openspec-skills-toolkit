@@ -25,9 +25,10 @@ Labels: **FACT** (read in code or docs, or measured and written down by a projec
   session: creating a GitHub release fails with HTTP 403 "not permitted for this session type"; a branch can be pushed but
   not deleted; an Android APK of 98.5 MB was pushed as an orphan commit with three parts of 40 MiB and a manifest with
   its sha256, and the branch exists on the remote with those blobs. GitHub rejects single files over 100 MB.
-- **FACT.** The developer's current decision (notes of the developer, summarised): no GitHub Actions for tests or
-  builds; Android builds go to a Claude cloud session; iOS has no route without macOS and the decision is queued with
-  "leave iOS unbuilt until the developer decides" as the default.
+- **FACT.** The developer's decision (notes of the developer, summarised): no GitHub Actions for tests or Android
+  builds; Android builds go to a Claude cloud session. For iOS he chose the option "Actions only for iOS": keep GitHub
+  Actions for the iPhone workflow only, launched by hand and only when a version is being published. A cloud session has
+  no macOS, so this is the one route that can build iOS.
 - **INFERENCE.** Because pushing a branch is the one write the cloud session is allowed and already proven for a 98 MB
   file, the existing return channel (git) is also the artifact channel.
 
@@ -49,7 +50,7 @@ Options weighed:
 | The results branch | rejected | Every build would stay in its history for good, and published history is not rewritten here. |
 | Git LFS | rejected | Needs repository and account setup, bandwidth and storage quotas. UNKNOWN how a cloud session's git proxy treats LFS. |
 | Object storage, a registry, a paste service | rejected | A new credential or account in a third party: a hard limit for the developer, and a cloud session cannot be given secrets. |
-| GitHub Actions artifacts | excluded by order | The developer ruled Actions out. |
+| GitHub Actions artifacts | excluded by order for Android | The developer ruled Actions out for tests and Android builds. They remain the iOS route (D9). |
 | One huge commit on the results branch with a pruning job | rejected | Pruning would rewrite published history. |
 
 Why delete after fetching and not keep: a build is 40–100 MB or more; a repository would grow by that for every build.
@@ -85,17 +86,33 @@ sessions, the ledger and the sweep rules. See the contention hypothesis below.
     "allow_public": false,
     "note": "free text for people"
   },
-  "ios": {"platform": "ios", "note": "no route yet"}
+  "ios": {
+    "platform": "ios",
+    "workflow": "ios.yml",
+    "inputs": {"configuration": "release"},
+    "ref": "release",
+    "artifact": "app-ipa",
+    "timeout_min": 60,
+    "note": "launched by hand, only when publishing a version"
+  }
 }
 ```
+
+The keys depend on the platform. An `android` target takes `suite`, `platform`, `artifacts`, `timeout_min`, `max_mb`,
+`allow_public`, `note`. An `ios` target takes `platform`, `workflow`, `inputs`, `ref`, `artifact`, `timeout_min`, `note`
+(the shared optional keys are `timeout_min` and `note`). A key of the other platform is rejected naming the key. An `ios`
+target without `workflow` is accepted (it is the old placeholder shape) and `build` answers `BUILD_NO_ROUTE ios` for it, so
+a recipe that only reserved the name keeps working. `workflow` is a file name `*.yml` or `*.yaml` under
+`.github/workflows/`.
 
 - `suite` (required unless `platform` is `ios`): a key of `suites`, whose `command` builds. The command may be anything that
   leaves the files in the checkout (a Gradle call, a project script). `artifacts` (required unless iOS): 1 to 8 glob
   patterns relative to the checkout root, no absolute path, no `..`, no leading `-`. `platform`: `android` or `ios`.
 - `timeout_min` defaults to the suite's, then 60. `max_mb` defaults to 300 (a design choice: 3× the largest measured
   artifact; UNKNOWN what the cloud git proxy accepts above 98 MB, so the first real build above that size reports it).
-- `workflow`, `inputs`, `ref`, `artifact` are the keys of the Actions design. They are rejected by name with a message that
-  GitHub Actions is not used and what to write instead (exit 2), so a recipe prepared on an old branch fails loudly.
+- `workflow`, `inputs`, `ref`, `artifact` are the keys of the Actions design. On an `android` target they are rejected by
+  name with a message that GitHub Actions is not used for Android and what to write instead (exit 2), so a recipe prepared
+  on an old branch fails loudly. They are the iOS keys.
 - A suite requested directly with `request --suite` still just runs its command and returns no artifacts.
 
 ### D4 — The kit packs and publishes; the brief only reports
@@ -173,19 +190,34 @@ fetched, it deletes `cloud-artifacts/<run>` (same safeguards as D6). `status` pr
 with its age. Nothing outside the ledger's run ids is ever deleted, so a branch a person or another project made under the
 same prefix is left alone.
 
-### D9 — iOS and the public-repository guard
+### D9 — iOS: the project's manual Actions workflow, and the public-repository guard
 
-- **iOS.** `platform: ios` makes `build` print `BUILD_NO_ROUTE ios: …` and exit **7**, before reading the ledger or
-  calling `claude`: no queue, no runner, no local build, no Actions. The text says the developer has not chosen a route
-  and the step is parked. The code routes through one function, `build_route(platform)`, that returns the route for
-  Android and `None` for iOS, with a comment `DECISION-PENDING(ios)` at the single place a decision plugs in. The refusal
-  text of `heavy-job`/the gate says the same when the refused command is an iOS tool (`xcodebuild`, `fastlane gym`,
-  `expo run:ios`, …).
-- **Public repository.** The artifact branch is readable by anyone while it exists. A repository is public when an
-  anonymous `git ls-remote https://github.com/<owner>/<name>.git` succeeds (global and system git config ignored, no
-  credential helper, 20 s). The authenticated `ls-remote` of the pushed-commit check has just succeeded, so an anonymous
+- **Route.** A single function, `build_route(platform)`, returns the route of a platform: `cloud-session` for `android`,
+  `actions` for `ios`. The Android route is D2 to D8. The iOS route is the one the toolkit had before this change,
+  restricted: `gh workflow run <workflow> --ref <ref> -f k=v …`, then `gh run list` to find the run that appeared,
+  `build-wait` with `gh run view`, `build-fetch` with `gh run download`. It touches neither the ledger nor the runner,
+  takes no heavy-job slot, and keeps its own record file (`builds/<run>.json` in the state directory, with
+  `platform: ios`). Its run ids are GitHub's numbers; Android ids are the ledger's `YYYYMMDD-HHMMSS-xxxx`. The two formats
+  never overlap, so `build-wait` and `build-fetch` dispatch on the id's format and use the platform recorded for the run
+  (ledger entry or record file). A run id of neither format is `BUILD_USAGE` (exit 2). `build-fetch --target <name>` is
+  kept for a numeric id whose record file is missing (another machine); it is rejected for a ledger id.
+- **Manual only (D13).** Before dispatching, `build` reads the workflow file at the pushed commit and refuses unless its
+  `on:` has `workflow_dispatch` and nothing else.
+- **Only when publishing.** The refusal text of the gate and `heavy-job`, the rule and the READMEs say an iOS build is
+  launched only when a version is being published, never as a routine check, because it spends GitHub's macOS minutes. This
+  is a rule for sessions, written; the code can only make the workflow manual.
+- **No workflow declared.** A `platform: ios` target without `workflow` answers `BUILD_NO_ROUTE ios` with exit 7, queues
+  nothing and calls neither `gh` nor `claude`. The refusal of a local iOS tool says the same when the project declares no
+  iOS workflow, and points at `cloud-tests build <target>` when it does.
+- **Signing.** An iOS build is signed in the project's workflow with Apple certificates stored as secrets of the project's
+  Actions. Creating or uploading those credentials is a hard limit of this machine: sessions never do it, the developer
+  does. The toolkit ships no iOS workflow and signs nothing.
+- **Public repository (Android only).** The artifact branch is readable by anyone while it exists. A repository is public
+  when an anonymous `git ls-remote https://github.com/<owner>/<name>.git` succeeds (global and system git config ignored,
+  no credential helper, 20 s). The authenticated `ls-remote` of the pushed-commit check has just succeeded, so an anonymous
   failure means "not publicly readable" and there is no unknown state. A public repository needs `"allow_public": true`
-  on the target; without it `build` answers `BUILD_PUBLIC_REPO` (exit 3) and queues nothing.
+  on the target; without it `build` answers `BUILD_PUBLIC_REPO` (exit 3) and queues nothing. The iOS route has no artifact
+  branch, so the guard does not apply to it.
 
 ### D10 — Migration of existing projects
 
@@ -203,13 +235,13 @@ same prefix is left alone.
 | Code | Output | Meaning |
 |---|---|---|
 | 0 | `BUILD_RUN`, `BUILD_DONE`, `BUILD_FETCHED` | success |
-| 1 | `BUILD_FAILED`, `BUILD_VERIFY_FAILED`, `BUILD_BRANCH_GONE` | the build or the delivery failed |
-| 2 | `BUILD_USAGE`, `BUILD_RECIPE_INVALID` | wrong argument or recipe (also the legacy `workflow` key) |
+| 1 | `BUILD_FAILED`, `BUILD_VERIFY_FAILED`, `BUILD_BRANCH_GONE`, `BUILD_FETCH_FAILED`, `BUILD_NO_FILES`, `BUILD_UNKNOWN` | the build or the delivery failed (the last three are the iOS route) |
+| 2 | `BUILD_USAGE`, `BUILD_RECIPE_INVALID`, `BUILD_WORKFLOW_NOT_MANUAL` | wrong argument or recipe (also the `workflow` key on an Android target), or an iOS workflow that has a trigger besides `workflow_dispatch` |
 | 3 | `LOCAL …`, `BUILD_PUBLIC_REPO`, `BUILD_NOT_READY`, unknown run | not eligible, parked, or not finished |
 | 4 | `NOT_PUSHED` | push the branch first |
-| 5 | `LAUNCH_FAILED`, `BUILD_EXPIRED` | no runner, or the run expired or mismatched |
+| 5 | `LAUNCH_FAILED`, `BUILD_EXPIRED`, `BUILD_DISPATCH_FAILED`, `BUILD_RUN_NOT_FOUND` | no runner, the run expired or mismatched, or (iOS) the dispatch failed or its run never appeared |
 | 6 | `PREFLIGHT_FAILED` | the suite's own check-only commands failed |
-| 7 | `BUILD_NO_ROUTE` | iOS (no route decided) |
+| 7 | `BUILD_NO_ROUTE` | an iOS target that declares no `workflow` |
 | 8 | `BUILD_NO_ARTIFACT` | the run is done but delivered no branch (exit 96, `artifacts_error`, or a recipe without artifacts) |
 | 75 | `BUILD_TIMEOUT` | `build-wait --timeout-min` elapsed |
 
@@ -217,8 +249,9 @@ Codes 3–6 are the ones `request` already uses.
 
 ### D12 — Tests never build
 
-Every test uses a fake `claude`, a local bare repository as `origin`, and temporary directories. A fake `gh` that exits 99
-and records its call is on the `PATH` of the build tests: the suite fails if it is ever called. The kit's packing and
+Every test uses a fake `claude`, a local bare repository as `origin`, and temporary directories. In the Android build
+tests, a fake `gh` that exits 99 and records its call is on the `PATH`: the suite fails if it is ever called. The iOS tests
+use a working fake `gh` (answers from files, as before this change) and fail if the real `gh` or the network is used. The kit's packing and
 publishing run for real against small files and a local bare repository; the 40 MiB part size is a module constant the
 tests lower. The one real build is the `[prod-verify]` task, in a cloud session.
 
@@ -229,7 +262,10 @@ tests lower. The one real build is the `[prod-verify]` task, in a cloud session.
   before and after the real build.
 - **UNKNOWN.** The largest push the cloud git proxy accepts (98.5 MB is the largest measured). `max_mb` defaults to 300
   and the real build reports it.
-- **UNKNOWN.** The iOS route. The placeholder of D9 is the only thing implemented.
+- **Risk.** An iOS workflow is the project's own file and may drift: the manual-only check reads it at every `build`, but
+  nothing stops a project from adding a trigger later except that check. Its macOS minutes are paid on GitHub.
+- **UNKNOWN.** Whether each consumer project's iOS workflow already exists and is manual-only. Their supervisors check it
+  when they next build for publication; the toolkit refuses otherwise.
 - **HYPOTHESIS.** Queue contention between builds and tests on one runner (D5).
 - **HYPOTHESIS.** A cold runner's first Android build fits `timeout_min` 75: the measured cold Gradle time is 739–1755 s
   plus 107 s for the SDK, so there is margin, but it depends on the runs that hit HTTP 429 from Maven Central.
@@ -237,3 +273,16 @@ tests lower. The one real build is the `[prod-verify]` task, in a cloud session.
 - **Risk.** Deleting a remote branch is the one destructive remote operation here. It is limited to the toolkit's own
   transient ref, follows a verified fetch, is never forced, and can be switched off per call.
 - **Risk.** A change to the brief retires live runners: the next test run after installing pays a cold launch.
+
+### D13 — The manual-only check of an iOS workflow
+
+`build` for an iOS target reads `.github/workflows/<workflow>` at the commit that will be built (`git show <sha>:<path>`;
+the ref is a local branch whose commit is on `origin`, so the commit is always in the local repository) and extracts the triggers of the top-level `on:` key
+without a YAML library (the scripts are standard-library only): a scalar (`on: workflow_dispatch`), a flow list or map
+(`on: [push, workflow_dispatch]`), or a block of keys or `- items`. The key may be quoted. The set of trigger names must be
+exactly `{workflow_dispatch}`. Anything else (push, pull_request, schedule, `workflow_call`, `release`, or an `on:` it
+cannot read) makes `build` print `BUILD_WORKFLOW_NOT_MANUAL <file>: <what was found>` with the fix and exit 2, before
+`gh` is called. A missing file at that commit, an unreadable `on:` and a wrong trigger are the same single refusal. Only
+the first-level keys under `on:` count as triggers (the children of `workflow_dispatch:`, such as `inputs:` and their
+`type:`, do not), comments and blank lines are ignored, and a trailing comment after a value is stripped. Reading is
+conservative: when the parser is unsure it refuses. It is a guard against a routine trigger, not a YAML validator.
