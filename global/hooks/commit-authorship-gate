@@ -1,36 +1,65 @@
 #!/usr/bin/env python3
 """PreToolUse gate for the global authorship rule (~/.claude/rules/autoria-commits.md), all projects.
 
+Listens to Bash, Monitor and a terminal connector's run_in_terminal (their `command` runs in a shell) and to the file
+tools Write, Edit, MultiEdit and NotebookEdit.
+
 Denies, before they run:
-- commit, tag, note, pull request, issue and release texts (inline or in a message file) that carry
-  co-author or AI attribution;
-- skipping or disabling git hooks (--no-verify, commit -n, -c core.hooksPath, unsetting it, /dev/null);
-- committing as someone else or changing the git identity (--author, GIT_AUTHOR_*/GIT_COMMITTER_*,
-  -c user.*, git config user.name/user.email);
+- commit, tag, note, pull request, issue and release texts (inline, in a message file, in a heredoc, read with
+  `-m "$(cat F)"`, or reused with `git commit -C|-c <rev>`, `--reuse-message` and `--amend --no-edit` when the reused
+  message carries it) that carry co-author or AI attribution;
+- skipping or disabling git hooks (--no-verify, commit -n, -c core.hooksPath, --config-env, unsetting it, /dev/null,
+  GIT_CONFIG_COUNT/KEY_n/VALUE_n/PARAMETERS);
+- committing as someone else or changing the git identity (--author, GIT_AUTHOR_*/GIT_COMMITTER_*, -c user.*,
+  git config user.name/user.email);
 - writing any Claude settings file that turns attribution back on, and writing ~/.claude/settings.json
   without empty attribution or without this gate;
 - changing this gate or the rule file.
 
-Detection is textual: a shell command that only mentions these options can be denied too.
+How a shell command is read: it is split into simple commands (quote-aware, at ; && || | & and newlines; `$(…)`,
+backticks, `bash -c`, `eval`, `xargs` and `-- <command>` wrappers are followed). The environment variables that bypass
+the hooks or change the identity count where they are *executed*: as an assignment in front of any command (also
+`make`, `npm`…), after `export`/`declare -x`, or after `env`. The git and gh options count on a real `git`/`gh`
+command. Text that only mentions them (a heredoc written to a file, the argument of `echo`/`printf`/`cat`, a commit
+message that talks about them) is never denied for that. The attribution words (Co-Authored-By …) are searched in the
+text of a commit, tag, note, PR, issue or release command, in the heredoc that feeds it, and in the file it reads.
+
+Fails open: unparseable input, a payload that is not a shell call or a file tool, or an error of the gate itself lets
+the call through (the error goes to errors.log in ~/.cache/claude-toolkit/commit-authorship-gate, override:
+COMMIT_AUTHORSHIP_GATE_STATE). Reading a reused message runs `git log -1` with a 2 s timeout and also fails open.
+Known limits: a script that commits (`./release.sh`, a `make` target) is not read; a command built at run time
+(`$CMD`, a variable holding git) is not seen; `git config core.hooksPath <dir>` is denied only for /dev/null and an
+empty value (a project may install its own hooks directory).
 Only the developer changes this gate, by hand.
 """
 
 import json
 import os
 import re
+import shlex
+import subprocess
 import sys
+import time
+import traceback
 
 HOME = os.path.expanduser('~')
 GATE = os.path.realpath(__file__)
 RULE = os.path.join(HOME, '.claude', 'rules', 'autoria-commits.md')
 USER_SETTINGS = os.path.join(HOME, '.claude', 'settings.json')
 GATE_NAME = 'commit-authorship-gate'
+STATE_DIR = os.environ.get('COMMIT_AUTHORSHIP_GATE_STATE') or os.path.expanduser(
+    '~/.cache/claude-toolkit/commit-authorship-gate')
+
+SHELL_TOOLS = {'Bash', 'Monitor'}
+SHELL_MCP_TOOL = re.compile(r'^mcp__.+__run_in_terminal$')
+FILE_TOOLS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
 
 FORBIDDEN = re.compile(
     r'co-?authored|co-?developed-by|assisted-by:|noreply@anthropic\.com|claude-session:'
     r'|generated (with|by) \[?claude|🤖',
     re.IGNORECASE,
 )
+# Used on the first line of a heredoc, to know that its body is a commit, PR, issue or release text.
 PUBLISHING = re.compile(
     r'\bgit\b[^|;&\n]*\b(commit|commit-tree|tag|notes|merge|rebase|am|revert|cherry-pick)\b'
     r'|\bgh\s+(pr|issue)\s+(create|edit|comment|review|merge|close|reopen)\b'
@@ -38,27 +67,52 @@ PUBLISHING = re.compile(
     r'|\bgh\s+api\b[^|;&\n]*(\s-X\s*(POST|PATCH|PUT)|\s-[fF]\s|--field|--raw-field|--input)',
     re.IGNORECASE,
 )
+GIT_PUBLISHING = {'commit', 'commit-tree', 'tag', 'notes', 'merge', 'rebase', 'am', 'revert', 'cherry-pick'}
+GH_PUBLISHING = {('pr', v) for v in ('create', 'edit', 'comment', 'review', 'merge', 'close', 'reopen')} | \
+    {('issue', v) for v in ('create', 'edit', 'comment', 'review', 'merge', 'close', 'reopen')} | \
+    {('release', 'create'), ('release', 'edit')}
 FILE_OPTIONS = re.compile(r'(?:--body-file|--notes-file|--file|--input|-F)(?:=|\s+)(["\']?)([^\s"\';&|=]+)\1(?=\s|$|[;&|])')
-GIT = re.compile(r'\bgit\b')
-BYPASS = [
-    (re.compile(r'--no-verify\b'), 'skips the git hooks (--no-verify)'),
-    (re.compile(r'\bgit\b[^;&|\n]*\bcommit\b[^;&|\n]*\s-[a-zA-Z]*n[a-zA-Z]*(\s|$)'), 'skips the git hooks (commit -n)'),
-    (re.compile(r'\s-c\s*core\.hookspath\b', re.I), 'overrides the git hooks for one command (-c core.hooksPath)'),
-    (re.compile(r'\bconfig\b[^;&|\n]*--unset(-all)?\s+core\.hookspath\b', re.I), 'removes the git hooks (core.hooksPath)'),
-    (re.compile(r'\bconfig\b[^;&|\n]*\bcore\.hookspath\s+["\']?(/dev/null|["\']{2})', re.I), 'disables the git hooks (core.hooksPath)'),
-    (re.compile(r'\bGIT_(AUTHOR|COMMITTER)_(NAME|EMAIL)\s*='), 'commits as someone else (GIT_AUTHOR_*/GIT_COMMITTER_*)'),
-    (re.compile(r'\bgit\b[^;&|\n]*\s--author\b'), 'commits as someone else (--author)'),
-    (re.compile(r'\s-c\s*user\.(name|email)\b', re.I), 'commits as someone else (-c user.*)'),
-    (re.compile(r'\bgit\b[^;&|\n]*\bconfig\b[^;&|\n]*--unset(-all)?\s+user\.(name|email)\b', re.I), 'changes the git identity'),
-]
-IDENTITY_SET = re.compile(r'\bgit\b[^;&|\n]*\bconfig\b([^;&|\n]*)\buser\.(name|email)\s+\S', re.I)
-CONFIG_READ = re.compile(r'--get(-all|-regexp)?\b|--list\b|\s-l\b', re.I)
+CAT_FILE = re.compile(r'^\s*(?:cat|<)\s+(?:--?\w*\s+)*["\']?([^\s"\';&|<>]+)')
+
+ENV_BYPASS = re.compile(
+    r'^(GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL)|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+'
+    r'|GIT_CONFIG_PARAMETERS)$')
+SENSITIVE_KEY = re.compile(r'^(core\.hookspath|user\.(name|email))$', re.I)
+HOOKS_KEY = re.compile(r'^core\.hookspath$', re.I)
+IDENTITY_KEY = re.compile(r'^user\.(name|email)$', re.I)
+CONFIG_READ = {'--get', '--get-all', '--get-regexp', '--list', '-l', '--show-origin', '--show-scope', 'get', 'list',
+               '--get-urlmatch', '--get-color', '--get-colorbool', '--name-only', '--default'}
+# git commit options that take a value: a short letter in a cluster ends the cluster (`-am msg`).
+COMMIT_VALUE_LETTERS = 'mFCctu'
+COMMIT_VALUE_LONG = {'--message', '--file', '--reuse-message', '--reedit-message', '--author', '--date', '--template',
+                     '--cleanup', '--fixup', '--squash', '--trailer', '--gpg-sign', '--pathspec-from-file'}
+
 SHELL_WRITE = re.compile(
     r'(^|[;&|(]\s*|\s)(rm|mv|cp|chmod|chown|ln|truncate|unlink|touch|rsync|tee|dd|install)\s'
     r'|\bsed\b[^;&|\n]*\s-i|\bperl\b[^;&|\n]*\s-[a-z]*i|>\s*["\']?[^\s;&|]*(settings[^\s;&|]*\.json|' + GATE_NAME + r'|autoria-commits\.md)'
     r'|\bpython3?\b[^\n]*(open\([^)]*["\'][wa]|write_text)'
 )
 SHELL_MARKERS = (GATE_NAME, 'autoria-commits.md', '.claude/settings')
+PREFILTER = re.compile(r'\b(git|gh)\b|GIT_(AUTHOR|COMMITTER|CONFIG)', re.I)
+
+SHELLS = {'bash', 'sh', 'zsh', 'dash', 'ksh', 'ash'}
+SHELL_WORD = re.compile(r'(?<![\w./-])(bash|sh|zsh|dash|ksh|ash)(?![\w.-])')
+PREFIXES = {'sudo', 'doas', 'nohup', 'command', 'exec', 'time', 'then', 'do', 'else', 'elif', '{', '(', '!', 'if',
+            'while', 'until', 'builtin'}
+WRAPPERS = {'timeout', 'nice', 'ionice', 'setsid', 'stdbuf', 'env'}
+WRAPPER_VALUE_OPTIONS = {
+    'timeout': ('-s', '-k', '--signal', '--kill-after'),
+    'nice': ('-n', '--adjustment'),
+    'ionice': ('-c', '-n', '-p', '-P', '-u'),
+    'stdbuf': ('-i', '-o', '-e'),
+    'env': ('-u', '-C', '--unset', '--chdir'),
+}
+EXPORTERS = {'export', 'declare', 'typeset', 'readonly', 'local'}
+ASSIGN = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)=(.*)$', re.S)
+HEREDOC = re.compile(r"(?m)^([^\n]*?)(?<!<)<<(?!<)-?\s*(['\"]?)(\w+)\2([^\n]*)\n(.*?)^[ \t]*\3[ \t]*$", re.S)
+SUBST = re.compile(r'\$\((?!\()((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)|`([^`]*)`')
+REDIR_FULL = re.compile(r'^(\d*|&)(>>?|<<?<?)(&?\d*-?|\S+)$')
+REDIR_OP = re.compile(r'^(\d*|&)(>>?|<<?<?)&?$')
 
 
 def deny(reason):
@@ -70,6 +124,16 @@ def deny(reason):
         }
     }))
     sys.exit(0)
+
+
+def log_error():
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(os.path.join(STATE_DIR, 'errors.log'), 'a') as handle:
+            handle.write('%s %s\n' % (time.strftime('%Y-%m-%dT%H:%M:%S'),
+                                      traceback.format_exc().strip().splitlines()[-1]))
+    except OSError:
+        pass
 
 
 def is_settings_file(path):
@@ -127,26 +191,356 @@ def check_file_tool(tool, tool_input):
         check_settings(tool, tool_input, real)
 
 
-def check_bash(command, cwd):
-    if any(marker in command for marker in SHELL_MARKERS) and SHELL_WRITE.search(command):
-        deny('Claude settings, the authorship gate and its rule are changed with Edit/Write (validated), not from the shell')
+# ---------------------------------------------------------------- shell parsing
 
-    if not re.search(r'\b(git|gh)\b', command):
+def strip_heredocs(command):
+    """(text without heredoc bodies, [(first line, body)]). A body a shell reads stays in the text, as lines."""
+    heredocs = []
+
+    def repl(match):
+        first = (match.group(1) + ' ' + match.group(4)).rstrip()
+        heredocs.append((first, match.group(5)))
+        if SHELL_WORD.search(match.group(1)):
+            return first + '\n' + match.group(5)
+        return first
+
+    return HEREDOC.sub(repl, command), heredocs
+
+
+def split_pipelines(cmd):
+    """[[simple, …], …]: pipelines of simple commands, split on unquoted ; && || & newline and |."""
+    pipelines, current, buf = [], [], []
+    i, n, quote, depth = 0, len(cmd), None, 0
+
+    def flush_simple():
+        text = ''.join(buf).strip()
+        buf.clear()
+        if text:
+            current.append(text)
+
+    def flush_pipeline():
+        flush_simple()
+        if current:
+            pipelines.append(list(current))
+            current.clear()
+
+    while i < n:
+        c = cmd[i]
+        if quote:
+            buf.append(c)
+            if c == '\\' and quote == '"' and i + 1 < n:
+                buf.append(cmd[i + 1])
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        if c == '\\' and i + 1 < n:
+            buf.append(cmd[i:i + 2])
+            i += 2
+            continue
+        if c == '`':
+            j = cmd.find('`', i + 1)
+            j = n - 1 if j < 0 else j
+            buf.append(cmd[i:j + 1])
+            i = j + 1
+            continue
+        if c in ('"', "'"):
+            quote = c
+            buf.append(c)
+            i += 1
+            continue
+        if c == '$' and cmd[i + 1:i + 2] == '(':
+            depth += 1
+            buf.append('$(')
+            i += 2
+            continue
+        if depth:
+            depth += (c == '(') - (c == ')')
+            buf.append(c)
+            i += 1
+            continue
+        if c == '#' and (not buf or buf[-1][-1:].isspace()):
+            j = cmd.find('\n', i)
+            i = n if j < 0 else j
+            continue
+        if cmd[i:i + 2] in ('&&', '||'):
+            flush_pipeline()
+            i += 2
+            continue
+        if c in ';\n':
+            flush_pipeline()
+            i += 1
+            continue
+        if c == '&' and cmd[i + 1:i + 2] != '>' and (not buf or buf[-1][-1:] not in '<>'):
+            flush_pipeline()
+            i += 1
+            continue
+        if c == '|':
+            flush_simple()
+            i += 1
+            continue
+        buf.append(c)
+        i += 1
+    flush_pipeline()
+    return pipelines
+
+
+def balance_strip(simple):
+    text = simple.strip()
+    while text[:1] in ('(', '{') and not text.startswith('$('):
+        text = text[1:].lstrip()
+    while text[-1:] == ')' and text.count('(') < text.count(')'):
+        text = text[:-1].rstrip()
+    while text[-1:] == '}' and text.count('{') < text.count('}'):
+        text = text[:-1].rstrip()
+    return text
+
+
+def tokens_of(simple):
+    """shlex tokens with each $(…) / backtick replaced by a placeholder; returns (tokens, substitutions)."""
+    subs = []
+
+    def repl(match):
+        subs.append(match.group(1) if match.group(1) is not None else match.group(2))
+        return '__SUBST%d__' % (len(subs) - 1)
+
+    text = SUBST.sub(repl, simple)
+    try:
+        toks = shlex.split(text, comments=False, posix=True)
+    except ValueError:
+        toks = text.split()
+    out, skip = [], False
+    for tok in toks:
+        if skip:
+            skip = False
+        elif REDIR_OP.match(tok):
+            skip = True
+        elif not REDIR_FULL.match(tok):
+            out.append(tok)
+    return out, subs
+
+
+def restore(text, subs):
+    for j, sub in enumerate(subs):
+        text = text.replace('__SUBST%d__' % j, '$(%s)' % sub)
+    return text
+
+
+def strip_prefixes(toks):
+    """(rest, assignments): the program with its arguments, and the NAME=value words found in front of it."""
+    assigns, i = [], 0
+    while i < len(toks):
+        tok, base = toks[i], os.path.basename(toks[i])
+        m = ASSIGN.match(tok)
+        if m:
+            assigns.append(m.group(1))
+            i += 1
+        elif base in PREFIXES:
+            i += 1
+            if base in ('sudo', 'doas'):
+                while i < len(toks) and toks[i].startswith('-'):
+                    i += 2 if toks[i] in ('-u', '-g', '-C', '-p') else 1
+            elif base in ('command', 'exec', 'time', 'builtin', 'nohup'):
+                while i < len(toks) and toks[i].startswith('-') and len(toks[i]) > 1:
+                    i += 2 if (base == 'exec' and toks[i] == '-a') else 1
+        elif base in WRAPPERS:
+            i += 1
+            while i < len(toks) and (toks[i].startswith('-') or ASSIGN.match(toks[i])):
+                m = ASSIGN.match(toks[i])
+                if m:
+                    assigns.append(m.group(1))
+                i += 2 if toks[i] in WRAPPER_VALUE_OPTIONS.get(base, ()) else 1
+            if base == 'timeout' and i < len(toks):
+                i += 1
+        else:
+            break
+    return toks[i:], assigns
+
+
+def shell_c_script(args):
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ('-o', '+o', '-O', '+O', '--rcfile', '--init-file'):
+            i += 2
+        elif re.match(r'^-[A-Za-z]+$', arg):
+            if 'c' in arg[1:]:
+                return args[i + 1] if i + 1 < len(args) else None
+            i += 1
+        elif arg.startswith('--') or re.match(r'^\+[A-Za-z]+$', arg):
+            i += 1
+        else:
+            break
+    return None
+
+
+def rebuild(toks, subs):
+    return restore(' '.join(shlex.quote(t) if '__SUBST' not in t else t for t in toks), subs)
+
+
+# ---------------------------------------------------------------- the checks
+
+def check_env_names(names):
+    for name in names:
+        if ENV_BYPASS.match(name):
+            if name.startswith('GIT_CONFIG'):
+                deny('the command sets %s, which can override core.hooksPath or the git identity for it' % name)
+            deny('the command commits as someone else (%s)' % name)
+
+
+def check_config_pair(pair):
+    """`user.name=x`, `core.hooksPath=/dev/null` given to `git -c` or `--config-env`."""
+    key = pair.split('=', 1)[0].strip()
+    if HOOKS_KEY.match(key):
+        deny('the command overrides the git hooks for one command (-c core.hooksPath)')
+    if IDENTITY_KEY.match(key):
+        deny('the command commits as someone else (-c user.*)')
+
+
+def check_git_config(args):
+    """`git config …` after the subcommand: a set of the identity or a removal of the hooks path."""
+    if any(a in CONFIG_READ for a in args):
         return
-
-    for pattern, what in BYPASS:
-        if pattern.search(command):
-            deny('the command ' + what)
-
-    identity = IDENTITY_SET.search(command)
-    if identity and not CONFIG_READ.search(identity.group(1) or ''):
+    positional = [a for a in args if not a.startswith('-')]
+    unset = any(a in ('--unset', '--unset-all') for a in args) or positional[:1] == ['unset']
+    if positional[:1] in (['set'], ['unset']):
+        positional = positional[1:]
+    if not positional:
+        return
+    key, value = positional[0], (positional[1] if len(positional) > 1 else None)
+    if IDENTITY_KEY.match(key) and (unset or value is not None):
         deny('the command changes the git identity; only the developer does that')
+    if HOOKS_KEY.match(key) and (unset or (value is not None and value.strip('"\'') in ('/dev/null', ''))):
+        deny('the command removes or disables the git hooks (core.hooksPath)')
 
-    if PUBLISHING.search(command):
-        if FORBIDDEN.search(command):
+
+def reused_message(rev, cwd):
+    if not rev or rev.startswith('-') or '$' in rev or '__SUBST' in rev:
+        return ''
+    try:
+        out = subprocess.run(['git', 'log', '-1', '--format=%B', rev, '--'], capture_output=True, text=True,
+                             timeout=2, cwd=cwd if cwd and os.path.isdir(cwd) else None)
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    return out.stdout if out.returncode == 0 else ''
+
+
+def commit_options(args):
+    """(set of flags seen, value of -C/-c/--reuse-message/--reedit-message or None, has own message)."""
+    seen, reuse, own, i = set(), None, False, 0
+    while i < len(args):
+        a = args[i]
+        if a == '--':
+            break
+        if a.startswith('--'):
+            name, eq, value = a.partition('=')
+            seen.add(name)
+            if name in ('--message', '--file', '--fixup', '--squash'):
+                own = True
+            if name in ('--reuse-message', '--reedit-message'):
+                reuse = value if eq else (args[i + 1] if i + 1 < len(args) else None)
+            if name in COMMIT_VALUE_LONG and not eq:
+                i += 1
+        elif re.match(r'^-[A-Za-z]+$', a):
+            for k, letter in enumerate(a[1:], 1):
+                if letter == 'n':
+                    seen.add('-n')
+                if letter in COMMIT_VALUE_LETTERS:
+                    attached = a[k + 1:]
+                    value = attached if attached else (args[i + 1] if i + 1 < len(args) else None)
+                    if letter in 'mF':
+                        own = True
+                    if letter in 'Cc':
+                        reuse = value
+                    if not attached:
+                        i += 1
+                    break
+        i += 1
+    return seen, reuse, own
+
+
+class Walker:
+    def __init__(self, cwd):
+        self.cwd = cwd
+        self.publishing_texts = []   # text of every commit/tag/PR/… command seen
+        self.pending_forbidden = []  # (what, text) bodies to check once the whole command is known
+
+    # -- one `git …` command
+    def git(self, toks, subs, text, producers):
+        i, repo_dir = 1, None
+        while i < len(toks) and toks[i].startswith('-'):
+            tok = toks[i]
+            if tok == '-C' and i + 1 < len(toks):
+                repo_dir = toks[i + 1]
+                i += 2
+            elif tok == '-c' and i + 1 < len(toks):
+                check_config_pair(toks[i + 1])
+                i += 2
+            elif tok.startswith('-c') and len(tok) > 2 and '=' in tok:
+                check_config_pair(tok[2:])
+                i += 1
+            elif tok == '--config-env' and i + 1 < len(toks):
+                check_config_pair(toks[i + 1])
+                i += 2
+            elif tok.startswith('--config-env='):
+                check_config_pair(tok.split('=', 1)[1])
+                i += 1
+            elif tok in ('--git-dir', '--work-tree', '--namespace', '--exec-path', '--super-prefix'):
+                i += 2
+            else:
+                i += 1
+        if i >= len(toks):
+            return
+        sub, args = toks[i], toks[i + 1:]
+        cwd = self.cwd
+        if repo_dir and '$' not in repo_dir:
+            cwd = os.path.join(cwd, os.path.expanduser(repo_dir))
+        if any(a == '--no-verify' for a in args):
+            deny('the command skips the git hooks (--no-verify)')
+        if sub == 'config':
+            check_git_config(args)
+            return
+        if sub == 'commit':
+            seen, reuse, own = commit_options(args)
+            if '-n' in seen:
+                deny('the command skips the git hooks (commit -n)')
+            if any(a == '--author' or a.startswith('--author=') for a in args):
+                deny('the command commits as someone else (--author)')
+            rev = reuse
+            if rev is None and not own and '--amend' in seen and '--no-edit' in seen:
+                rev = 'HEAD'
+            if rev is not None and FORBIDDEN.search(reused_message(rev, cwd)):
+                deny('the command reuses the message of %s, which carries co-author or AI attribution' % rev)
+        if sub in GIT_PUBLISHING:
+            self.publishing(text, subs, producers, cwd)
+
+    def gh(self, toks, subs, text, producers):
+        words = [t for t in toks[1:] if not t.startswith('-')]
+        key = tuple(words[:2])
+        api_write = words[:1] == ['api'] and any(
+            t in ('-f', '-F', '--field', '--raw-field', '--input') or re.match(r'^-X(POST|PATCH|PUT)$', t, re.I)
+            or (t in ('-X', '--method') and toks[k + 1:k + 2] and toks[k + 1].upper() in ('POST', 'PATCH', 'PUT'))
+            for k, t in enumerate(toks))
+        if key in GH_PUBLISHING or api_write:
+            self.publishing(text, subs, producers, self.cwd)
+
+    def publishing(self, text, subs, producers, cwd):
+        """The text of a commit, tag, note, PR, issue or release: inline, fed on stdin, or read from a file."""
+        self.publishing_texts.append(text)
+        if FORBIDDEN.search(text):
             deny('the commit, PR, issue or release text carries co-author or AI attribution')
-        for _, path in FILE_OPTIONS.findall(command):
-            full = path if os.path.isabs(path) else os.path.join(cwd, path)
+        if any(FORBIDDEN.search(p) for p in producers):
+            deny('the commit, PR, issue or release text (piped in) carries co-author or AI attribution')
+        paths = [path for _, path in FILE_OPTIONS.findall(text)]
+        for sub in subs:
+            m = CAT_FILE.match(sub)
+            if m:
+                paths.append(m.group(1))
+        for path in paths:
+            full = os.path.expanduser(path)
+            full = full if os.path.isabs(full) else os.path.join(cwd, full)
             try:
                 with open(full, encoding='utf-8', errors='replace') as handle:
                     if FORBIDDEN.search(handle.read()):
@@ -154,20 +548,117 @@ def check_bash(command, cwd):
             except OSError:
                 pass
 
+    # -- walking the command
+    def walk(self, command, depth=0):
+        if depth > 4:
+            return
+        text, heredocs = strip_heredocs(command)
+        if depth == 0:
+            self.heredocs = heredocs
+        for pipeline in split_pipelines(text):
+            for idx, simple in enumerate(pipeline):
+                self.simple(balance_strip(simple), pipeline[:idx], depth)
+
+    def simple(self, simple, producers, depth):
+        toks, subs = tokens_of(simple)
+        for sub in subs:
+            self.walk(sub, depth + 1)
+        if not toks:
+            return
+        if os.path.basename(toks[0]) == 'cd' and len(toks) == 2 and '$' not in toks[1] and '__SUBST' not in toks[1]:
+            self.cwd = os.path.join(self.cwd, os.path.expanduser(toks[1]))
+            return
+        rest, assigns = strip_prefixes(toks)
+        check_env_names(assigns)
+        if not rest:
+            return
+        program, args = os.path.basename(rest[0]), rest[1:]
+        if program in EXPORTERS:
+            check_env_names(m.group(1) for m in map(ASSIGN.match, args) if m)
+            return
+        if program in SHELLS or program == 'su':
+            script = shell_c_script(args) if program != 'su' else next(
+                (args[k + 1] for k, a in enumerate(args[:-1]) if a in ('-c', '--command')), None)
+            if script is not None:
+                self.walk(restore(script, subs), depth + 1)
+            return
+        if program == 'eval':
+            self.walk(restore(' '.join(args), subs), depth + 1)
+            return
+        if program == 'xargs':
+            k = 0
+            while k < len(args) and args[k].startswith('-'):
+                k += 2 if args[k] in ('-n', '-P', '-I', '-L', '-d', '-s', '-E', '-a') else 1
+            if k < len(args):
+                self.walk(rebuild(args[k:], subs), depth + 1)
+            return
+        if program == 'find' and any(a in ('-exec', '-execdir', '-ok', '-okdir') for a in args):
+            k = next(n for n, a in enumerate(args) if a in ('-exec', '-execdir', '-ok', '-okdir')) + 1
+            end = next((n for n in range(k, len(args)) if args[n] in (';', '+', '\\;')), len(args))
+            self.walk(rebuild(args[k:end], subs), depth + 1)
+            return
+        if program not in ('git', 'gh') and '--' in args:
+            tail = args[args.index('--') + 1:]
+            if tail and os.path.basename(tail[0]) in ({'git', 'gh', 'env', 'sudo', 'timeout', 'nohup'} | SHELLS):
+                self.walk(rebuild(tail, subs), depth + 1)
+                return
+        if program == 'git':
+            self.git(rest, subs, simple, producers)
+        elif program == 'gh':
+            self.gh(rest, subs, simple, producers)
+
+    def finish(self):
+        """Heredoc bodies that carry attribution: a body that feeds a publishing command, or that is written to a
+        file a publishing command in the same line reads."""
+        for first, body in getattr(self, 'heredocs', []):
+            if not FORBIDDEN.search(body):
+                continue
+            if PUBLISHING.search(first):
+                deny('the commit, PR, issue or release text carries co-author or AI attribution')
+            target = re.search(r'(?:>>?|\btee\s+(?:-a\s+)?)\s*["\']?([^\s"\';&|<>]+)', first)
+            if target:
+                name = os.path.basename(target.group(1))
+                if name and any(name in t for t in self.publishing_texts):
+                    deny('%s, which a commit, PR, issue or release command reads, carries co-author or AI '
+                         'attribution' % name)
+
+
+def check_bash(command, cwd):
+    if any(marker in command for marker in SHELL_MARKERS) and SHELL_WRITE.search(command):
+        deny('Claude settings, the authorship gate and its rule are changed with Edit/Write (validated), not from the shell')
+
+    if not PREFILTER.search(command):
+        return
+    walker = Walker(cwd)
+    walker.walk(command)
+    walker.finish()
+
 
 def main():
     try:
         payload = json.load(sys.stdin)
     except ValueError:
         sys.exit(0)
+    if not isinstance(payload, dict):
+        sys.exit(0)
 
-    tool = payload.get('tool_name', '')
-    tool_input = payload.get('tool_input') or {}
+    tool = payload.get('tool_name')
+    tool_input = payload.get('tool_input')
+    if not isinstance(tool, str) or not isinstance(tool_input, dict):
+        sys.exit(0)
+    cwd = payload.get('cwd') if isinstance(payload.get('cwd'), str) else os.getcwd()
 
-    if tool in ('Edit', 'Write', 'MultiEdit', 'NotebookEdit'):
-        check_file_tool(tool, tool_input)
-    elif tool == 'Bash':
-        check_bash(tool_input.get('command', ''), payload.get('cwd') or os.getcwd())
+    try:
+        if tool in FILE_TOOLS:
+            check_file_tool(tool, tool_input)
+        elif tool in SHELL_TOOLS or SHELL_MCP_TOOL.match(tool):
+            command = tool_input.get('command')
+            if isinstance(command, str):
+                check_bash(command, cwd)
+    except SystemExit:
+        raise
+    except Exception:
+        log_error()  # fail open: a problem of the gate itself never blocks a command
 
     sys.exit(0)
 
