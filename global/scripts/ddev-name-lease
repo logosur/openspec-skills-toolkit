@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Show and manage the leases of ddev-name-guard (the file `ddev-name-guard` next to this one).
+
+  ddev-name-lease list            every lease: name, owner directory, since, state
+  ddev-name-lease release NAME    free a name whose owner directory is abandoned
+  ddev-name-lease claim           in a project directory: lease its name to it
+"""
+import importlib.util
+import os
+import sys
+import time
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+
+def load_guard():
+    path = str(Path(os.path.realpath(__file__)).with_name('ddev-name-guard'))
+    spec = importlib.util.spec_from_loader('ddev_name_guard', SourceFileLoader('ddev_name_guard', path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+guard = load_guard()
+
+
+def lease_names():
+    if not os.path.isdir(guard.LEASES):
+        return []
+    return sorted(f[:-5] for f in os.listdir(guard.LEASES) if f.endswith('.json') and not f.startswith('.'))
+
+
+def cmd_list():
+    names = lease_names()
+    if not names:
+        print('No leases.')
+    for name in names:
+        try:
+            lease = guard.read_lease(name) or {}
+        except ValueError:
+            print(f'{name}\t?\t?\tCORRUPT (release it)')
+            continue
+        root = lease.get('approot', '?')
+        state = 'STALE (no longer a project with this name)' if guard.is_stale(name, lease) else 'ok'
+        print(f"{name}\t{root}\t{lease.get('since', '?')}\t{state}")
+
+
+def cmd_release(name):
+    with guard.lease_lock():
+        try:
+            lease = guard.read_lease(name)
+        except ValueError:
+            lease = {'approot': '?', 'since': '?'}
+        if not guard.remove_lease(name):
+            sys.exit(f'No lease for "{name}".')
+    print(f'Released "{name}" (was {lease["approot"]}, since {lease.get("since")}).')
+    print(f'Its volumes ddev-{name}_* are untouched and hold that copy\'s data.')
+
+
+def cmd_claim():
+    root = guard.project_root(os.getcwd())
+    if not root:
+        sys.exit('Not inside a DDEV project.')
+    name = guard.config_name(root)
+    with guard.lease_lock():
+        lease = guard.read_lease(name)
+        if lease and not guard.same_dir(lease['approot'], root) and not guard.is_stale(name, lease):
+            sys.exit(f'"{name}" is leased to {lease["approot"]}. Release it first if that copy is abandoned.')
+        guard.write_lease(name, root)
+    print(f'Leased "{name}" to {root} at {time.strftime("%H:%M:%S")}.')
+
+
+def main(argv):
+    cmd = argv[0] if argv else 'list'
+    if cmd == 'list' and len(argv) <= 1:
+        cmd_list()
+    elif cmd == 'release' and len(argv) == 2:
+        cmd_release(argv[1])
+    elif cmd == 'claim' and len(argv) == 1:
+        cmd_claim()
+    else:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
