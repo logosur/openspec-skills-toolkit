@@ -12,6 +12,12 @@ What it denies:
     compared with a stored connector identifier. The default `send_tools` also denies a send behind a family prefix:
     a <tool> with `send_` followed, anywhere later in the name, by email, mail, message, template or campaign
     (`templates_send_test_template`, `resend_email`).
+  - On a connector whose <server> matches `mail_servers` (default: its name holds mail, outlook, brevo, sendgrid,
+    postmark, imap, smtp, mandrill, sparkpost or resend), the deny list is not enough: only a tool whose name matches
+    `mail_read_tools` (default: starts with search, get, list, read, fetch or download) passes, plus the draft tools
+    with `drafts` on. Every other tool is denied, so a write the deny list does not name (`sendEmail`, `send-email`,
+    `send_reply`, `delete_email`, `archive_thread`, `move_to_trash`, `create_filter`, `set_forwarding`,
+    `modify_message`) is stopped on a mail server. A server with an opaque or unrelated name keeps the deny list only.
   - Shell commands that send mail (the `command` of Bash, Monitor or a connector's `run_in_terminal`), found at
     command position only (quote-aware split at shell separators, unquoted `$(…)` and backticks, `sh|bash|zsh|dash
     -c` or the commands a shell reads on stdin, `eval`, `su -c`, `find -exec`, assignments and wrappers such as sudo,
@@ -27,15 +33,16 @@ What it denies:
 
 Config piece `mail-send-gate` (a wrong-shaped or missing value keeps the default; a pattern that does not compile is
 skipped and logged): exempt_paths [] (folders whose own Bash send flow is authorised; connector tools are never
-exempted), extra_commands [], drafts false, send_tools, draft_tools, read_tools, ignore_servers (regexes, case
-insensitive). A missing or corrupt config gives these code defaults, which deny.
+exempted), extra_commands [], drafts false, send_tools, draft_tools, read_tools, ignore_servers, mail_servers,
+mail_read_tools (regexes, case insensitive). A missing or corrupt config gives these code defaults, which deny.
 
 Known limits: a send inside a script file (`python3 send.py`, `bash send.sh`), a module (`python3 -m x`), a project
 runner (`uv run`, `poetry run`, `npx`), a container or a remote host (`ssh`) is not seen (`extra_commands` covers a project's known scripts); detection is textual, so inline code that only
 mentions an SMTP library is denied; commands built at run time (`$CMD`, `eval`) are not seen; a non-mail connector
 tool named like a mail write (`send_message`) is denied unless its server matches `ignore_servers`.
-A connector send whose name has none of those five words after `send_` is not seen (`campaigns_send_now`, `email_send`,
-`sendEmail`, `send_sms`, `…_send_report`, and the hyphenated `send-email`), nor are other prefixed writes (a prefixed trash, label or draft tool).
+On a server that `mail_servers` does not match, a connector send whose name has none of those five words after `send_`
+is not seen (`campaigns_send_now`, `email_send`, `sendEmail`, `send_sms`, `…_send_report`, and the hyphenated
+`send-email`), nor are other prefixed writes (a prefixed trash, label or draft tool); on a mail server they are denied.
 Accepted false positives of the prefixed rule: a read behind a family prefix (`templates_get_send_template_history`,
 because read patterns are anchored at the start), a tool that changes or cancels a send (`set_send_time_for_campaign`,
 `cancel_send_email`) and a message to a person that is not mail (`slack_send_message`, `whatsapp_send_template`). To
@@ -80,9 +87,11 @@ DEFAULTS = {
         '^(create|update|delete)_label$',
         'send_.*(email|mail|message|template|campaign)',
     ],
-    'draft_tools': ['^(create_draft|update_draft)$'],
+    'draft_tools': ['^(create|update|save)[_-]?draft$'],
     'read_tools': ['^(search|get|list|read|download|fetch)_'],
     'ignore_servers': ['^ccd_'],
+    'mail_servers': ['mail|outlook|brevo|sendgrid|postmark|imap|smtp|mandrill|sparkpost|resend'],
+    'mail_read_tools': ['^(search|get|list|read|fetch|download)'],
 }
 STATE_DIR = os.environ.get('MAIL_SEND_GATE_STATE') or os.path.expanduser('~/.cache/claude-toolkit/mail-send-gate')
 RULE = '~/.claude/rules/correo-solo-lectura.md'
@@ -122,6 +131,10 @@ WRAPPERS = {
 # Other programs that send like the listed ones (same family): sendmail-compatible, mailx-compatible, mutt, msmtp.
 SENDMAIL_LIKE = {'sendmail', 'ssmtp', 'esmtp'}
 MAILX_LIKE = {'mail', 'mailx', 'nail', 's-nail', 'bsd-mailx', 'heirloom-mailx', 'mail.mailutils'}
+# Flags that only print or check something, so the program sends nothing: the version, the queue, an address test
+# (sendmail -bp, -bv, -bt, -bi), a mailbox check (mail -e) or the headers of the mailbox (mail -H).
+SENDMAIL_NO_SEND = {'-bp', '-bP', '-bv', '-bt', '-bi', '-bI', '-V', '--version', '--help'}
+MAILX_NO_SEND = {'-V', '--version', '-?', '--help', '-e', '-H'}
 MUTT_LIKE = {'mutt', 'neomutt'}
 MSMTP_LIKE = {'msmtp', 'msmtpq'}
 # curl options that send the connection somewhere other than the URL's host.
@@ -524,8 +537,10 @@ def check_simple(cmd, depth):
     if name == 'git':
         return check_git(args)
     if name in SENDMAIL_LIKE:
-        return 'bash-sendmail'
+        return None if any(a in SENDMAIL_NO_SEND for a in args) else 'bash-sendmail'
     if name in MAILX_LIKE:
+        if any(a in MAILX_NO_SEND for a in args):
+            return None
         return 'bash-mailx' if name != 'mail' else 'bash-mail'
     if name in MUTT_LIKE:
         return 'bash-mutt' if mutt_sends(args) else None
@@ -650,7 +665,7 @@ def decide_connector(sid, tool, cfg):
     if '__' not in rest:
         return
     server, name = rest.rsplit('__', 1)
-    if any_match(compiled(cfg['ignore_servers']), server):
+    if not name or any_match(compiled(cfg['ignore_servers']), server):
         return
     if any_match(compiled(cfg['read_tools']), name):
         return
@@ -660,6 +675,13 @@ def decide_connector(sid, tool, cfg):
     if any_match(compiled(cfg['send_tools']), name):
         log_decision(sid, tool, 'deny', 'deny-connector')
         deny('the connector tool %s sends or changes mail' % name, DRAFTS_OFF if is_draft else '')
+        return
+    # A server whose name says it is mail: only the read-only tools pass; any other name may write (`sendEmail`,
+    # `archive_thread`, `move_to_trash`, `create_filter`, `set_forwarding`, `modify_message`…).
+    if any_match(compiled(cfg['mail_servers']), server) and not any_match(compiled(cfg['mail_read_tools']), name):
+        log_decision(sid, tool, 'deny', 'deny-connector-not-read')
+        deny('the connector tool %s of a mail server is not a read-only tool (search, get, list, read, fetch, '
+             'download)' % name, DRAFTS_OFF if is_draft else '')
 
 
 def decide_bash(sid, payload, cfg):
