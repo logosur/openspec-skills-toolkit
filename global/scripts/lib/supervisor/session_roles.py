@@ -5,7 +5,7 @@ import os
 import re
 import time
 
-from . import census, lock as lock_mod, settings, util
+from . import census, lock as lock_mod, settings, subprojects, util
 
 
 def mailbox_alive(mailbox):
@@ -102,22 +102,79 @@ def app_record_of_cli(cli_session_id):
     return found
 
 
-def title_names_project(title, project):
-    """True when `project` appears in `title` as a whole word, ignoring case and accents."""
-    name = util.fold_text(project).strip()
-    return bool(name) and re.search(r'(?<![a-z0-9])' + re.escape(name) + r'(?![a-z0-9])', util.fold_text(title)) is not None
+def _normalized(text):
+    return ' '.join(util.fold_text(text).split())
 
 
-def mailbox_title_in_scope(title, cwd):
+def _project_match(title, project):
+    name = _normalized(project)
+    if not name:
+        return None, ''
+    folded = _normalized(title)
+    found = re.search(r'(?<![a-z0-9])' + re.escape(name) + r'(?![a-z0-9])', folded)
+    return (found, folded) if found else (None, folded)
+
+
+def title_scope(title, project, labels):
+    """Which scope a title names for `project`: 'main' for the bare project name, a declared subproject id for
+    `<project> \u00b7 <label>` (the complete label, longest first), None when the title does not name the project.
+
+    `labels` is {id: label}. Nothing is matched by prefix or substring: `demo \u00b7 App` is not `demo \u00b7 App and web`
+    unless `App` is itself a declared label."""
+    found, folded = _project_match(title, project)
+    if found is None:
+        return None
+    rest = folded[found.end():].lstrip()
+    if rest.startswith(settings.SCOPE_SEPARATOR.strip()):
+        rest = rest[1:].lstrip()
+        for scope_id, label in sorted((labels or {}).items(), key=lambda item: -len(_normalized(item[1]))):
+            want = _normalized(label)
+            if want and rest.startswith(want) and not re.match(r'[a-z0-9]', rest[len(want):len(want) + 1]):
+                return scope_id
+    return 'main'
+
+
+def title_names_project(title, project, scope=None, labels=None):
+    """True when `project` appears in `title` as a whole word, ignoring case and accents. With a `scope` ('main' or a
+    declared id) and the repository's `labels`, only a title that names exactly that scope matches."""
+    if scope is None:
+        found, _ = _project_match(title, project)
+        return found is not None
+    return title_scope(title, project, labels) == scope
+
+
+def title_in_lock_scope(title, owner):
+    """False only when `title` names the lock's project under another scope than the lock's own. A title that does not
+    name the project (no scope evidence) and a repository with no declared subprojects judge as before: True."""
+    labels = subprojects.lock_labels(owner)
+    if not labels:
+        return True
+    scope = title_scope(title, owner.get('project'), labels)
+    return scope is None or scope == (owner.get('subproject') or 'main')
+
+
+def title_names_lock_scope(title, owner):
+    """True when `title` names the lock's project (and, in a repository with declared subprojects, its exact scope)."""
+    labels = subprojects.lock_labels(owner)
+    if not labels:
+        return title_names_project(title, owner.get('project'))
+    return title_scope(title, owner.get('project'), labels) == (owner.get('subproject') or 'main')
+
+
+def mailbox_title_in_scope(title, cwd, session=None):
     """A questions-session title only counts inside the project it belongs to: the cwd is inside a
     supervised project (the lock that contains it, a stale one up to 24 h too) or the title names that project. With no
-    cwd to judge, or no lock to scope against, the title is taken as before."""
+    cwd to judge, or no lock to scope against, the title is taken as before. Where the repository declares subprojects,
+    the lock is the one of the session's own scope and the title must name that scope exactly."""
     if not cwd:
         return True
     scope = [lock for lock in lock_mod.all_lock_files() if lock_mod.lock_still_supervises(lock)]
-    if not scope or lock_mod.lock_containing(cwd, scope) is not None:
+    if not scope:
         return True
-    return any(title_names_project(title, lock.get('project')) for lock in scope)
+    selected = lock_mod.lock_containing(cwd, scope, session)
+    if selected is not None:
+        return title_in_lock_scope(title, selected)
+    return any(title_names_lock_scope(title, lock) for lock in scope)
 
 
 def is_mailbox_session(session, locks, cwd=None):
@@ -145,11 +202,20 @@ def is_mailbox_session(session, locks, cwd=None):
                 break
     for title in titles:
         if isinstance(title, str) and any(util.fold_text(m) in util.fold_text(title) for m in ASK_GATE_MAILBOX_TITLES) \
-                and mailbox_title_in_scope(title, cwd):
+                and mailbox_title_in_scope(title, cwd, session):
             return True
     if not local:
         return False
     return any(owner.get('mailbox') == local for owner in locks.values()) or local in recent_closed_mailboxes()
+
+
+def registered_mailbox_lock(session, locks):
+    """The lock that registered this session as its questions session, else None. Looked up only where locks carry a
+    scope: there the registered id, not the cwd, says whose questions session it is (scopes share a directory)."""
+    if not any('subproject' in lock for lock in locks.values()):
+        return None
+    aliases = census.session_aliases(session)
+    return next((lock for lock in locks.values() if lock.get('mailbox') in aliases), None)
 
 
 def session_role(session, cwd):
@@ -166,12 +232,13 @@ def session_role(session, cwd):
     # for the ask gate for STALE_LOCK_SUPERVISED_S after its last heartbeat; only the owner and who may take the lock
     # keep the old rule (stale = no lock).
     recent = {sid: lock for sid, lock in every.items() if lock_mod.lock_still_supervises(lock)}
-    project_lock = lock_mod.lock_containing(cwd, [lock for lock in lock_mod.all_lock_files() if lock_mod.lock_still_supervises(lock)])
+    project_lock = lock_mod.lock_containing(cwd, [lock for lock in lock_mod.all_lock_files() if lock_mod.lock_still_supervises(lock)],
+                                            session)
     own = census.local_owner_of(session, live) if live else None
     if own is not None:
         return 'owner', live[own]
     if recent and census.local_owner_of(session, recent) is not None:
         return 'free', None
     if is_mailbox_session(session, recent, cwd):
-        return 'mailbox', project_lock
+        return 'mailbox', registered_mailbox_lock(session, recent) or project_lock
     return ('supervised', project_lock) if project_lock is not None else ('free', None)

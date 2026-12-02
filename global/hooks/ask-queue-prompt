@@ -21,6 +21,10 @@ the questions at once, through its question mailbox, after the pre-production de
     whose origin was archived, waits for the questions session (the supervisor's final batch).
   When the session cannot be identified (no supervisor-lock module, unreadable records) it only matches its own CLI
   id: an error means fewer questions, never all of them.
+- Where the repository declares subprojects, a session only gets the items of its own scope (`session_scope`): the
+  scope of a questions session is the one its title names («<project> · <label>», else the bare project is main), any
+  other session's is its D3 membership. When the scope cannot be resolved the session gets nothing: an error means fewer
+  questions, never another scope's. A repository with no subprojects is read whole, exactly as before.
 - A session is not told the same questions twice: the hook remembers, per session, which open ids it
   injected and when (<ASK_QUEUE_DIR>/prompt-hook-seen/<session>.json: ids and their sha1). While every unasked item is
   one of those ids and the injection is less than ASK_QUEUE_SEEN_H hours old (default 6), it prints nothing and logs
@@ -52,6 +56,10 @@ except ImportError:  # no helper, or one older than load_checked: the code's def
     def _load_config(piece, defaults):
         return dict(defaults)
 CONFIG = _load_config('supervision', {'account_switch_marker': '[cambio de cuenta]'})
+try:
+    from toolkit_config import load as _load_piece
+except ImportError:
+    _load_piece = None
 
 BIN = os.path.expanduser(os.environ.get('ASK_QUEUE_BIN', '~/.claude/scripts/ask-queue'))
 LOCK_BIN = os.path.expanduser(os.environ.get('SUPERVISOR_LOCK_BIN', '~/.claude/scripts/supervisor-lock'))
@@ -261,6 +269,47 @@ def is_questions_session(titles, archived, root, lock_module):
         return False
 
 
+def subprojects_declared():
+    if _load_piece is None:
+        return False
+    try:
+        return bool(_load_piece('supervision').get('subprojects'))
+    except BaseException:
+        return False
+
+
+UNRESOLVED_SCOPE = '?'   # matches no item: a scope that could not be resolved shows nothing
+
+
+def session_scope(session, cwd, titles, questions, lock_module):
+    """The ask-queue scope (`main` or a declared id) this session may be shown, or None when its repository declares no
+    subprojects (the whole queue, as before). A questions session is named for its scope, so its title decides; any
+    other session's scope is its D3 membership (`resolve_supervision`: assignment, directory, branch). Never raises: a
+    failure in a repository that declares subprojects gives UNRESOLVED_SCOPE, which matches nothing."""
+    if not subprojects_declared():
+        return None
+    if lock_module is None:
+        return UNRESOLVED_SCOPE
+    try:
+        projects = lock_module._module('projects')
+        subprojects = lock_module._module('subprojects')
+        view = projects.resolve_supervision(cwd, None, session)
+        scope = subprojects.queue_scope(view)
+        if scope is None:
+            return None
+        if questions:
+            labels = subprojects.lock_labels({'checkout': view['checkout']})
+            roles = lock_module._module('session_roles')
+            for title in titles:
+                if isinstance(title, str):
+                    named = roles.title_scope(title, view['name'], labels)
+                    if named:
+                        return named
+        return scope
+    except BaseException:
+        return UNRESOLVED_SCOPE
+
+
 def decide(payload, queue, lock_module):
     """(decision, additionalContext or '') for a UserPromptSubmit payload."""
     why = not_human(payload, lock_module)
@@ -286,7 +335,13 @@ def decide(payload, queue, lock_module):
         return 'none', ''
     items.sort(key=lambda i: i.get('ts', ''))
     mine, titles, archived = identify(session, lock_module)
-    if is_questions_session(titles, archived, root, lock_module):
+    questions = is_questions_session(titles, archived, root, lock_module)
+    scope = session_scope(session, cwd, titles, questions, lock_module)
+    if scope is not None:
+        items = [i for i in items if queue.in_scope(i, scope)]
+        if not items:
+            return 'none', ''
+    if questions:
         kind, chosen = 'questions', items
     else:
         kind, chosen = 'own', [i for i in items if item_origin(i) & mine]

@@ -7,7 +7,7 @@ import re
 import sys
 import time
 
-from . import closable, lock as lock_mod, projects, providers, settings, util
+from . import closable, lock as lock_mod, projects, providers, settings, subprojects, util
 
 
 CLOUD_CACHE_TTL_S = 300        # one API listing per 5 min for every supervisor together
@@ -172,12 +172,15 @@ def cloud_rows(project, now=None, fresh=False):
     if sessions is None:
         return None, err
     ct = providers.cloud_tests_module()
-    runners, busy = cloud_runner_ids(project['key'])
+    runners, busy = cloud_runner_ids(project.get('base_key') or project['key'])  # cloud-tests keeps one ledger per repository
     holds = closable.read_holds(project['key'], now)
     held = {ct.sid_key(t): v for t, v in holds.items()}
+    scope_of = subprojects.cloud_scope_fn(project, ct.sid_key) if 'subproject' in project else None
     rows = []
     for s in sessions:
         if s.get('kind') != 'anthropic_cloud' or s.get('status') != 'active' or not set(s.get('repos') or []) & slugs:
+            continue
+        if scope_of is not None and scope_of(s) != project['subproject']:
             continue
         verdict, age = cloud_verdict(s, runners, held, now)
         k = ct.sid_key(s.get('id'))
@@ -220,7 +223,7 @@ def cloud_line(r):
 
 
 def cmd_cloud(args):
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None))
     rows, err = cloud_rows(project)
     if rows is None:
         if args.json:
@@ -258,7 +261,7 @@ def write_cloud_rows(key, rows):
 
 def cloud_owned_target(args):
     """(project, row) when --session owns the lock and --target is an active cloud session of the project; dies else."""
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     owner = lock_mod.Store().read(project['key'])
     if owner is None or owner.get('session_id') != args.session:
         sys.exit(lock_mod.not_owner(project['key']))
@@ -423,7 +426,7 @@ def refresh_cloud_snapshot(owner):
     if not owner.get('checkout') or not os.path.isdir(owner['checkout']):
         return
     try:
-        project = projects.resolve(owner['checkout'])
+        project = projects.project_of_lock(owner)
         rows, _ = cloud_rows(project)
         if rows is not None:
             write_cloud_rows(project['key'], rows)

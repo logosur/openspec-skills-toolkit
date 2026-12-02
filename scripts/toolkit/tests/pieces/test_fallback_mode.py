@@ -1838,6 +1838,59 @@ class GateDesktopTests(GateBase):
         self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', session='T'))
 
 
+class SubprojectFallbackGateTest(GateBase):
+    """One fallback episode is machine-wide, yet every session (each scoped supervisor included) has its own hand-off
+    notice and budget, so three supervisors of one repository never share or spend each other's (supervisor-subprojects,
+    task 6.4)."""
+
+    OWNERS = ('S_main', 'S_web', 'S_mkt')
+    READ = {'file_path': 'README.md'}
+
+    def first_calls(self):
+        return {s: self.hook(event='PreToolUse', tool='Read', tool_input=self.READ, session=s) for s in self.OWNERS}
+
+    def test_three_supervisors_each_get_their_own_first_call_notice_in_one_episode(self):
+        self.activate(episode=5)
+        for session, out in self.first_calls().items():
+            with self.subTest(session=session):
+                self.assertIn('end the turn', out['hookSpecificOutput']['permissionDecisionReason'])
+        for session in self.OWNERS:   # the second call of each one passes: its notice was its own
+            self.assertIsNone(self.hook(event='PreToolUse', tool='Read', tool_input=self.READ, session=session))
+        self.assertEqual(len(self.session_files()), 3)
+        self.assertEqual(S.read(NOW, 600)['episode'], 5)   # still one episode for the machine
+
+    def test_one_supervisor_spending_its_budget_leaves_the_others_untouched(self):
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'}, 'handoff_max_calls': 1})
+        self.activate()
+        self.first_calls()
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Read', session='S_web'))   # S_web spends its only call
+        denied = self.hook(event='PreToolUse', tool='Read', session='S_web')
+        self.assertIn('end the turn', denied['hookSpecificOutput']['permissionDecisionReason'])
+        for session in ('S_main', 'S_mkt'):   # their budgets are still whole
+            self.assertIsNone(self.hook(event='PreToolUse', tool='Read', session=session))
+
+    def test_a_scoped_watcher_rearm_stays_allowed_after_the_cap(self):
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'}, 'handoff_max_calls': 1})
+        self.activate()
+        self.first_calls()
+        for session in self.OWNERS:
+            self.hook(event='PreToolUse', tool='Read', session=session)
+        for session, flag in (('S_main', ''), ('S_web', ' --subproject app-web'), ('S_mkt', ' --subproject marketing')):
+            with self.subTest(session=session):
+                command = f'supervisor-lock wait{flag} --owner {session} --timeout 600'
+                self.assertIsNone(self.hook(event='PreToolUse', tool='Bash', tool_input={'command': command},
+                                            session=session))
+
+    def test_a_new_episode_resets_every_supervisor_notice(self):
+        self.activate(episode=3)
+        self.first_calls()
+        self.activate(episode=4)
+        for session, out in self.first_calls().items():
+            with self.subTest(session=session):
+                self.assertIsNotNone(out)
+        self.assertEqual(S.read(NOW, 600)['episode'], 4)
+
+
 class GateKimiTests(GateBase):
     def kimi(self, tool, tool_input=None, cwd=None, env=None):
         if cwd is not None:
