@@ -12,16 +12,48 @@ import os
 import subprocess
 
 from . import config as C
-from .state import read_json_quiet
+from .state import read_json, read_json_quiet, write_json
+
+APP_FIELDS = ('sessionId', 'cliSessionId', 'cwd', 'title', 'model', 'effort', 'scheduledTaskId', 'isArchived')
+APP_CACHE = 'app-records.json'
 
 
 def app_records(cfg: dict) -> list[dict]:
+    """One record per app session, with only `APP_FIELDS`.
+
+    The app keeps one copy of each record per account folder; the newest copy that parses wins. A record weighs
+    hundreds of KB (mostly connector configuration nobody here reads), so the parsed fields are kept in
+    `<state_dir>/app-records.json` by path, mtime and size, and a pass parses only the files the app rewrote.
+    """
     base = glob.escape(C.path(cfg, 'app_sessions_dir'))
-    out = []
-    for path in sorted(glob.glob(os.path.join(base, '*', '*', 'local_*.json'))):
-        rec = read_json_quiet(path)
-        if isinstance(rec, dict) and isinstance(rec.get('sessionId'), str) and rec['sessionId']:
-            out.append(rec)
+    copies = {}
+    for path in glob.glob(os.path.join(base, '*', '*', 'local_*.json')):
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        copies.setdefault(os.path.basename(path), []).append((st.st_mtime_ns, path, st.st_size))
+    cache_path = os.path.join(C.path(cfg, 'state_dir'), APP_CACHE)
+    cache = read_json(cache_path, {})
+    kept, out, changed = {}, [], False
+    for name in sorted(copies):
+        for mtime_ns, path, size in sorted(copies[name], reverse=True):
+            hit = cache.get(path)
+            if isinstance(hit, dict) and hit.get('stamp') == [mtime_ns, size]:
+                rec = hit.get('rec')
+            else:
+                raw = read_json_quiet(path)
+                rec = {k: raw[k] for k in APP_FIELDS if k in raw} if isinstance(raw, dict) else None
+                changed = True
+            kept[path] = {'stamp': [mtime_ns, size], 'rec': rec}
+            if isinstance(rec, dict) and isinstance(rec.get('sessionId'), str) and rec['sessionId']:
+                out.append(rec)
+                break
+    if changed or kept.keys() != cache.keys():
+        try:
+            write_json(cache_path, kept)
+        except OSError:
+            pass
     return out
 
 
