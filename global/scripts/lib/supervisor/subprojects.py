@@ -108,6 +108,37 @@ def _validate(project, raw):
     return validated
 
 
+def declaration_error(project):
+    """Why the declarations selected by `project` are invalid (a string), or None when they are valid or absent."""
+    try:
+        raw = select_declaration(project)
+        if raw is not None:
+            _validate(project, raw)
+    except (OSError, ValueError) as exc:
+        return str(exc)
+    return None
+
+
+ERROR_LOG_EVERY_S = 3600   # the same invalid declaration is written to the hook-errors log once per hour
+
+
+def _log_invalid(project, message):
+    """Leave the error where a supervisor and the developer look (`hook-errors.log` of the supervision home), not only
+    on a stderr that the Stop hook discards. Once per hour per repository and message. Never raises."""
+    try:
+        key = project.get('base_key') or project.get('key') or project.get('name') or 'project'
+        marker = os.path.join(util.home(), 'announced', f'{key}.scope-error')
+        previous = util.read_json(marker, {})
+        previous = previous if isinstance(previous, dict) else {}
+        if previous.get('message') == message and time.time() - (util.num(previous.get('at')) or 0) < ERROR_LOG_EVERY_S:
+            return
+        util.hook_log('hook-errors.log', f'subprojects-invalid {project.get("name") or key}: {message} '
+                                         f'(every session of the repository reads as main until it is fixed)')
+        util.write_json_atomic(marker, {'message': message, 'at': time.time()})
+    except Exception:
+        pass
+
+
 def declarations(project):
     """The validated declarations selected by `project`; an invalid whole entry grants only implicit main."""
     try:
@@ -117,6 +148,7 @@ def declarations(project):
         return _validate(project, raw)
     except (OSError, ValueError) as exc:
         print(f'supervisor-lock: invalid subprojects for {project.get("name") or "project"}: {exc}', file=sys.stderr)
+        _log_invalid(project, str(exc))
         return {}
 
 

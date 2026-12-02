@@ -69,10 +69,11 @@ class Sandbox(unittest.TestCase):
             mod.hook_decide(json.dumps({'hook_event_name': 'SessionStart', 'session_id': sid}))
         return sid
 
-    def touch_rule(self, name, when=None):
+    def touch_rule(self, name, when=None, text=None):
         path = os.path.join(self.rules, name)
+        self.counter += 1
         with open(path, 'w') as fh:
-            fh.write('# rule\n')
+            fh.write(text if text is not None else f'# rule, revision {self.counter}\n')
         when = when if when is not None else time.time() - 1000
         os.utime(path, (when, when))
         return path
@@ -256,7 +257,7 @@ class RulesChangedTests(Sandbox):
                      'supervisor-decide-lo-documentado.md', 'custom-rule.md'):
             self.touch_rule(name)
 
-    def test_the_watched_rules_are_the_deploy_rule_and_the_configured_ones(self):
+    def test_the_watched_names_are_the_deploy_rule_and_the_configured_ones(self):
         self.assertEqual(self.module().watched_rules(),
                          ('despliegue-y-limites-duros.md', 'desatencion-sin-preguntas.md',
                           'cierre-con-todo-publicado.md', 'supervisor-decide-lo-documentado.md'))
@@ -276,6 +277,83 @@ class RulesChangedTests(Sandbox):
         self.touch_rule('despliegue-y-limites-duros.md', time.time() + 10)
         self.assertTrue(self.blocked(self.stop(mod, sid, 'Todo hecho.')))
 
+    def claude_md(self, text):
+        path = os.path.join(self.tmp, 'CLAUDE.md')   # next to the rules folder, like ~/.claude/CLAUDE.md
+        with open(path, 'w') as fh:
+            fh.write(text)
+        return path
+
+    def test_every_rule_and_the_global_claude_md_are_watched_by_default(self):
+        self.claude_md('v1\n')
+        mod = self.module()
+        keys = dict(mod.watched_files())
+        self.assertEqual(keys['CLAUDE.md'], os.path.join(self.tmp, 'CLAUDE.md'))
+        self.assertIn('custom-rule.md', keys)
+        self.assertEqual(mod.watched_rules()[0], 'despliegue-y-limites-duros.md')   # the named list is unchanged
+
+    def test_a_rule_that_is_not_in_the_named_list_blocks_once(self):
+        mod = self.module()
+        self.touch_rule('otra-regla.md')
+        sid = self.session(mod)
+        self.assertEqual(self.stop(mod, sid, 'Todo hecho.'), '')
+        self.touch_rule('otra-regla.md', time.time() + 5)
+        out = self.stop(mod, sid, 'Todo hecho.')
+        self.assertTrue(self.blocked(out))
+        self.assertIn('otra-regla.md', json.loads(out)['reason'])
+        self.assertEqual(self.stop(mod, sid, 'Todo hecho.'), '')
+
+    def test_the_global_claude_md_blocks_once_when_it_changes(self):
+        self.claude_md('v1\n')
+        mod = self.module()
+        sid = self.session(mod)
+        self.assertEqual(self.stop(mod, sid, 'Todo hecho.'), '')
+        self.claude_md('v2, another content\n')
+        out = self.stop(mod, sid, 'Todo hecho.')
+        self.assertTrue(self.blocked(out))
+        self.assertIn('CLAUDE.md', json.loads(out)['reason'])
+        self.assertEqual(self.stop(mod, sid, 'Todo hecho.'), '')
+
+    def test_a_touch_without_a_content_change_is_not_a_change(self):
+        mod = self.module()
+        sid = self.session(mod)
+        later = time.time() + 50
+        for name in os.listdir(self.rules):
+            os.utime(os.path.join(self.rules, name), (later, later))
+        self.assertEqual(self.stop(mod, sid, 'Todo hecho.'), '')
+
+    def test_a_rollback_that_keeps_the_old_mtime_is_a_change(self):
+        """`cp -p` of another content over a rule: the mtime does not move, the content does."""
+        mod = self.module()
+        path = self.touch_rule('despliegue-y-limites-duros.md', 1_000_000_000, text='the version this session read\n')
+        sid = self.session(mod)
+        self.assertEqual(self.stop(mod, sid, 'Todo hecho.'), '')
+        with open(path, 'w') as fh:
+            fh.write('an older text, other content\n')
+        os.utime(path, (1_000_000_000, 1_000_000_000))
+        self.assertTrue(self.blocked(self.stop(mod, sid, 'Todo hecho.')))
+        self.assertEqual(self.stop(mod, sid, 'Todo hecho.'), '')
+
+    def test_the_star_in_watched_rules_means_every_rule(self):
+        self.config('handoff-guard', {'watched_rules': ['*'], 'watch_all_rules': False})
+        mod = self.module()
+        self.assertNotIn('*', mod.watched_rules())
+        self.assertIn('custom-rule.md', dict(mod.watched_files()))
+
+    def test_a_session_from_before_the_content_check_falls_back_to_the_mtime(self):
+        mod = self.module()
+        sid = self.session()    # no SessionStart
+        mod.save_seen(sid, {'rules_loaded_at': time.time() - 100})   # a record without recorded content
+        self.touch_rule('custom-rule.md', time.time() + 5)
+        self.assertTrue(self.blocked(self.stop(mod, sid, 'Todo hecho.')))
+        self.assertEqual(self.stop(mod, sid, 'Todo hecho.'), '')
+
+    def test_the_first_stop_of_a_session_without_a_start_event_records_the_content(self):
+        mod = self.module()
+        sid = self.session()
+        self.assertEqual(self.stop(mod, sid, 'Todo hecho.'), '')
+        self.touch_rule('custom-rule.md', time.time() - 500, text='another content\n')
+        self.assertTrue(self.blocked(self.stop(mod, sid, 'Todo hecho.')))
+
     def test_a_session_started_after_the_change_has_seen_it(self):
         mod = self.module()
         self.touch_rule('desatencion-sin-preguntas.md', time.time() - 50)
@@ -288,7 +366,7 @@ class RulesChangedTests(Sandbox):
         self.assertEqual(self.stop(mod, sid, 'Todo hecho.'), '')
 
     def test_a_configured_rule_is_watched_and_one_that_is_not_listed_is_not(self):
-        self.config('handoff-guard', {'watched_rules': ['custom-rule.md']})
+        self.config('handoff-guard', {'watched_rules': ['custom-rule.md'], 'watch_all_rules': False})
         mod = self.module()
         sid = self.session(mod)
         time.sleep(0.05)

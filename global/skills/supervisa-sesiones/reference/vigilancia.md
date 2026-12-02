@@ -108,6 +108,7 @@ empiezo la escalera.
 | `REF` | Se movió una rama de integración | Verificar lo integrado y seguir con lo autorizado de F7 |
 | `HANDOFF <id>` | Una sesión ociosa acabó devolviendo el trabajo y el desarrollador no le escribe | Como una pregunta al final del turno |
 | `IDLE <id>` (guardia) | Una sesión terminó y nadie le escribe en 20 min | Leer su último mensaje: como `HANDOFF`, dejarla si algo suyo avanza, o F4b |
+| `NOWAKE <id> <s>s` | Una sesión ociosa lleva más de 20 min (`nowake_min`) callada, sin diálogo, sin devolución y sin subagente trabajando: nada la despertará | Mira qué espera (un trabajo, un vigilante, una respuesta); si eso murió, relánzalo o ciérrala; si no espera nada, F4b. Se repite cada 2 h mientras siga así |
 | `CLOSABLE <id>` (guardia) | Candidata al cierre | F4b en ese tick |
 | `BACKLOG` (guardia) | Un change con tareas abiertas que nadie aparcó, o cuyo aparcado caducó | Salir de guardia si es del alcance y está autorizado, o aparcarlo con lo comprobado (F9) |
 | `ASKDUE <n> <ids>` (también de guardia) | Preguntas de la cola que bloquean trabajo y nunca se le presentaron: una orden suya (`--order`) o trabajo real bloqueado más de `ask_due_after_h` horas, con la ventana de la tanda parcial abierta. `beat` lo repite en stderr | En ese tick, la tanda parcial (`f5-decisiones.md`, «Antes del final»): `ask-queue asked <ids> --to <sesión de preguntas>` y todas juntas a la sesión de preguntas. Lo que bloquean se aparca; lo demás sigue. Tras mandarla, sigues en la fase en la que estabas |
