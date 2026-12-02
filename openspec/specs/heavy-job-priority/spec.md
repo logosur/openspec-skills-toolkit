@@ -2,7 +2,9 @@
 
 ## Purpose
 
-TBD - created by archiving change heavy-job-low-priority. Update Purpose after archive.
+Makes every command that `heavy-job` launches run at a lowered CPU and disk priority, tunable with the `nice`,
+`io_priority` and `nice_by_kind` settings. It exists because a heavy build inside its slot froze the desktop; with the
+lowered priority a job is as fast as before on an idle machine, and the desktop goes first when someone is using it.
 
 ## Requirements
 
