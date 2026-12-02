@@ -988,6 +988,128 @@ print(json.dumps([guard_report.report_block(owner, 'local_sup', {{}}, 'cli-sup')
         self.assertEqual(missing, [])
 
 
+class MachineRoleStandbyTest(TitlesBase):
+    """A machine whose role is standby (config piece machine-role) takes no lock, no usage role and wakes, notifies and
+    nudges nobody; every read-only subcommand keeps working. Run twice, with the same fixture, as active: the
+    recorders then fire, so the standby results are not silence by accident."""
+
+    REASON = 'Esta máquina está en reserva: `machine-role set active` aquí y `machine-role set standby` en la otra'
+
+    def setUp(self):
+        super().setUp()
+        self.notified = os.path.join(self.tmp, 'notified.log')
+        self.nudged = os.path.join(self.tmp, 'nudged.log')
+        for name, log in (('notify', self.notified), ('nudge', self.nudged)):
+            path = os.path.join(self.tmp, name + '.sh')
+            with open(path, 'w') as fh:
+                fh.write(f'#!/bin/sh\necho "$@" >> {log}\nexit 0\n')
+            os.chmod(path, 0o755)
+            self.env['SUPERVISOR_' + name.upper()] = path
+        self.env.update(MACHINE_ROLE_HOST='this-host', SUPERVISOR_WATCHDOG_CLOUD='0')
+
+    def role(self, value):
+        with open(os.path.join(self.config, 'machine-role.json'), 'w') as fh:
+            fh.write(value if value.startswith('{') else json.dumps({'hosts': {'this-host': value}, 'default': 'active'}))
+
+    def lock_files(self):
+        folder = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+
+    def lines(self, path):
+        if not os.path.exists(path):
+            return []
+        with open(path) as fh:
+            return fh.read().splitlines()
+
+    def dead_lock(self):
+        """A lock whose owner has no process and no heartbeat for days: the watchdog alerts and revive plans a wake."""
+        self.take_lock()
+        folder = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        for name in os.listdir(folder):
+            path = os.path.join(folder, name)
+            with open(path) as fh:
+                owner = json.load(fh)
+            owner['heartbeat'] = '2020-01-01T00:00:00+00:00'
+            with open(path, 'w') as fh:
+                json.dump(owner, fh)
+
+    def test_acquire_and_reclaim_are_refused_with_the_reason_and_take_nothing(self):
+        self.role('standby')
+        for args in (('acquire', '--session', 'local_a'), ('reclaim', '--session', 'local_a', '--from', 'local_b')):
+            r = self.run_cli(*args, '--dir', self.repo_dir)
+            self.assertEqual(r.returncode, 11, (args, r.stdout, r.stderr))
+            self.assertIn(self.REASON, r.stderr)
+        self.assertEqual(self.lock_files(), [])
+        self.role('active')
+        r = self.run_cli('acquire', '--session', 'local_a', '--dir', self.repo_dir)
+        self.assertEqual((r.returncode, len(self.lock_files())), (0, 1), r.stderr)
+
+    def test_the_usage_role_claim_is_refused_and_the_role_stays_free(self):
+        self.role('standby')
+        r = self.run_cli('usage-role', '--claim', '--session', 'local_a', '--dir', self.repo_dir)
+        self.assertEqual(r.returncode, 11, r.stdout)
+        self.assertIn(self.REASON, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.home, '.claude', 'supervisor', 'usage-role.json')))
+        self.role('active')
+        r = self.run_cli('usage-role', '--claim', '--session', 'local_a', '--dir', self.repo_dir)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('CLAIMED', r.stdout)
+
+    def test_a_holder_that_exists_is_not_resumed_by_a_standby_machine(self):
+        self.take_lock()
+        self.role('standby')
+        r = self.run_cli('acquire', '--session', 'local_sup', '--dir', self.repo_dir)
+        self.assertEqual(r.returncode, 11)
+
+    def test_every_read_only_subcommand_keeps_working_on_standby(self):
+        self.take_lock()
+        self.role('standby')
+        for args in (('list', '--json'), ('status', '--json'), ('open', '--json'), ('closable', '--json'),
+                     ('project', '--json'), ('sessions', '--json'), ('backlog', '--json')):
+            r = self.run_cli(*args, '--dir', self.repo_dir) if args[0] != 'list' else self.run_cli(*args)
+            self.assertIn(r.returncode, (0, 1), (args, r.stderr))
+            self.assertNotIn('STANDBY', r.stderr, args)
+        r = self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup')
+        self.assertEqual(r.returncode, 0, r.stderr)     # the holder's own heartbeat is not a claim
+
+    def test_the_watchdog_wakes_notifies_and_nudges_nobody_on_standby(self):
+        self.dead_lock()
+        self.role('standby')
+        r = self.run_cli('watchdog', '--notify', '--nudge')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('DEAD', r.stdout)                  # it still reports
+        self.assertEqual((self.lines(self.notified), self.lines(self.nudged)), ([], []))
+        again = self.run_cli('watchdog', '--notify', '--nudge')
+        self.assertEqual(again.stdout.count('STANDBY'), 0)
+        self.assertEqual(r.stdout.count('STANDBY'), 1)   # the line comes once an hour, not on every run
+
+    def test_the_same_watchdog_run_notifies_and_nudges_when_active(self):
+        self.dead_lock()
+        self.role('active')
+        r = self.run_cli('watchdog', '--notify', '--nudge')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(self.lines(self.notified)), 1)
+        self.assertEqual(len(self.lines(self.nudged)), 1)
+        self.assertNotIn('STANDBY', r.stdout)
+
+    def test_revive_plans_no_target_on_standby_and_one_when_active(self):
+        self.dead_lock()
+        self.role('standby')
+        held = json.loads(self.run_cli('revive', '--json').stdout)
+        self.assertEqual(held['targets'], [])
+        self.assertTrue(any('standby' in note for note in held['notes']), held)
+        self.role('active')
+        woken = json.loads(self.run_cli('revive', '--json').stdout)
+        self.assertEqual(len(woken['targets']), 1, woken)
+
+    def test_an_unknown_value_or_a_broken_piece_holds_nothing(self):
+        for raw in ('paused', '{broken'):
+            self.role(raw)
+            r = self.run_cli('acquire', '--session', 'local_a', '--dir', self.repo_dir)
+            self.assertEqual(r.returncode, 0, (raw, r.stderr))
+            self.run_cli('release', '--session', 'local_a', '--dir', self.repo_dir)
+
+
 class WatchdogTitlesTest(TitlesBase):
     def setUp(self):
         super().setUp()

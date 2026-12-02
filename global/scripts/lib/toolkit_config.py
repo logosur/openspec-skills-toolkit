@@ -22,6 +22,13 @@ def config_dir() -> Path:
     return Path(env).expanduser() if env else Path('~/.claude/toolkit/config').expanduser()
 
 
+def override_dir() -> Path:
+    """The private override directory (CLAUDE_TOOLKIT_OVERRIDE, else ~/.config/claude-toolkit): where a script that
+    changes a config piece writes the value too, so the next install keeps it."""
+    env = os.environ.get('CLAUDE_TOOLKIT_OVERRIDE')
+    return Path(env or '~/.config/claude-toolkit').expanduser()
+
+
 def load(piece: str, defaults: dict | None = None) -> dict:
     values = dict(defaults or {})
     try:
