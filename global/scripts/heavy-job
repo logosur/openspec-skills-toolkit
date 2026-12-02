@@ -53,6 +53,13 @@ untouched), `io_priority` (best-effort level 0-7, default 7; null leaves it unto
 stderr line. Niceness only goes up (a parent already nicer stays as it is), and a missing syscall or a refused
 change is skipped silently: the job runs anyway.
 
+Cgroup limits for detached jobs (2026-12): `nice` does not compete across cgroups, so a `--detach` job (its own systemd
+unit, `cpu.weight=100` and no memory limit) still starved the desktop next to a session scope. `start_runner` therefore
+adds `--property=CPUWeight=`, `MemoryHigh=` and `IOWeight=` from the `cgroup` object of the config piece
+(`{"cpu_weight": 20, "memory_high": "70%", "io_weight": 20}`; null leaves a property out). MemoryHigh throttles, it never
+kills; MemoryMax is never set. To keep the emulator at normal niceness while the rest runs nicer, set
+`"nice_by_kind": {"emulator": 0}`.
+
 Queue (first come, first served): a job is admitted only if it is the oldest live waiter. Without it, a
 weight-2 job (`--kind ml`) starves: each time one slot frees, a later weight-1 job takes it. Design:
   - Every `run`/`hold` without `--no-wait` takes a ticket in $HEAVY_JOB_DIR/queue/ the moment it arrives, named
@@ -131,6 +138,10 @@ Usage:
 Exit codes: 0 ok, 2 usage error, 77 an app build (the command produces an APK, AAB, IPA or native app) in a project
 that is not excluded from the cloud: apps are built in the cloud (`cloud-tests build`), never on this machine, 75 no slot or older waiters (--no-wait, or --max-wait S elapsed; by default it waits without limit), 126/127 the
 command could not be executed, 130 interrupted while waiting.
+
+Nested use: `run` or `hold` typed inside a slot of the same pool (the process carries a live HEAVY_JOB_ID of that
+pool) does not queue for a second slot, which would wait for the one it already runs in: it runs the command inside
+that slot and says so on stderr.
 
 Environment (besides the above): HEAVY_JOB_POLL seconds between checks while waiting (default 5);
 HEAVY_JOB_SCAN=0 disables the scan in the slot calculation (tests, escape hatch); HEAVY_JOB_MIN_AVAIL_GIB and
@@ -451,6 +462,9 @@ def read_queue(directory, prune=True):
     return live
 
 
+ENQUEUE_RENAME_TRIES = 5
+
+
 def enqueue(directory, info, ts=None):
     """Take a place in the queue: returns {'fd', 'path', 'ts'}. The ticket is written and locked under a hidden
     name and renamed into place afterwards, so a live ticket is never seen without its lock."""
@@ -463,7 +477,19 @@ def enqueue(directory, info, ts=None):
     ts = ts or time.time_ns()
     os.write(handle, json.dumps(dict(info, pid=pid, queued_ts=ts / 1e9)).encode())
     final = os.path.join(qdir, f'{ts:020d}-{pid}.ticket')
-    os.rename(hidden, final)
+    for attempt in range(ENQUEUE_RENAME_TRIES):
+        try:
+            os.rename(hidden, final)
+            break
+        except FileNotFoundError:
+            # A queue sweep by another process unlinked the hidden name between our lock and the rename (the file
+            # looked unowned for an instant). The fd is still ours: write the ticket again under the same name.
+            if attempt == ENQUEUE_RENAME_TRIES - 1:
+                raise
+            os.close(handle)
+            handle = os.open(hidden, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600)
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            os.write(handle, json.dumps(dict(info, pid=pid, queued_ts=ts / 1e9)).encode())
     return {'fd': handle, 'path': final, 'ts': ts, 'info': info}
 
 
@@ -1825,6 +1851,19 @@ def priority_hook(kind):
     return apply
 
 
+def nested_job(spec):
+    """The id of the live job of this pool whose slot the current process already runs inside (a `heavy-job run`
+    typed inside a held slot), or None. Its mark is in the environment: HEAVY_JOB_ID, the owner still alive and the
+    same pool's state dir."""
+    job = os.environ.get('HEAVY_JOB_ID')
+    if not job or not owner_alive(os.environ.get('HEAVY_JOB_OWNER', '')):
+        return None
+    state = os.environ.get('HEAVY_JOB_STATE')
+    if not state or os.path.realpath(state) != os.path.realpath(spec['dir']):
+        return None
+    return job
+
+
 def cmd_run(args):
     if getattr(args, 'detach', False):
         return run_detached(args)
@@ -1833,6 +1872,17 @@ def cmd_run(args):
     kind = resolve_kind(args)
     spec = start_pool(args, kind)
     cloud_guard(args, spec)
+    parent = nested_job(spec)
+    if parent:
+        # Already inside a slot of this pool: a second slot would wait for the one this very process holds (a
+        # deadlock with one slot) and double-count the work. The command runs inside the parent's slot.
+        print(f'heavy-job: dentro del hueco del trabajo {parent}; no pido otro', file=sys.stderr)
+        try:
+            return subprocess.run(args.cmd).returncode
+        except FileNotFoundError:
+            die(f'heavy-job: no encuentro el comando {args.cmd[0]!r}', 127)
+        except PermissionError:
+            die(f'heavy-job: no se puede ejecutar {args.cmd[0]!r}', 126)
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, stopped_while_waiting)
     ask_priority_for_self(args)
@@ -1897,6 +1947,15 @@ def cmd_hold(args):
     kind = resolve_kind(args)
     spec = start_pool(args, kind)
     cloud_guard(args, spec)
+    parent = nested_job(spec)
+    if parent:
+        print(f'heavy-job: dentro del hueco del trabajo {parent}; no pido otro', file=sys.stderr)
+        try:
+            os.execvp(args.cmd[0], args.cmd)
+        except FileNotFoundError:
+            die(f'heavy-job: no encuentro el comando {args.cmd[0]!r}', 127)
+        except PermissionError:
+            die(f'heavy-job: no se puede ejecutar {args.cmd[0]!r}', 126)
     for signum in (signal.SIGINT, signal.SIGTERM):  # exec resets them for the command
         signal.signal(signum, stopped_while_waiting)
     ask_priority_for_self(args)
@@ -2088,6 +2147,40 @@ def prune_detached():
         pass
 
 
+DEFAULT_CGROUP = {'cpu_weight': 20, 'memory_high': '70%', 'io_weight': 20}
+CGROUP_PROPERTIES = {'cpu_weight': 'CPUWeight', 'memory_high': 'MemoryHigh', 'io_weight': 'IOWeight'}
+MEMORY_HIGH_RE = re.compile(r'^([0-9]+(\.[0-9]+)?[KMGT]?|[0-9]{1,3}%|infinity)$')
+
+
+def cgroup_settings():
+    """The `--property=` arguments of a detached job's systemd unit, from the `cgroup` object of the `heavy-job`
+    config piece: `cpu_weight` (1-10000; a session scope has 50 and a bare unit 100, so 20 makes a build yield),
+    `memory_high` (a size such as 6G, a percentage of the RAM, or infinity: it THROTTLES the unit when exceeded, it
+    never kills it) and `io_weight` (1-10000). A key that is null is left out. MemoryMax is never set: a build that
+    hits a hard cap is killed half way. A wrong value falls back to its default with one stderr line."""
+    config = _load_raw_config('heavy-job', {}).get('cgroup', DEFAULT_CGROUP)
+    if not isinstance(config, dict):
+        print(f'heavy-job: config invalida, cgroup={config!r} (un objeto); uso los valores por defecto', file=sys.stderr)
+        config = DEFAULT_CGROUP
+    out = []
+    problems = []
+    for key, prop in CGROUP_PROPERTIES.items():
+        value = config.get(key, DEFAULT_CGROUP[key])
+        if value is None:
+            continue
+        if key == 'memory_high':
+            ok = isinstance(value, (str, int)) and not isinstance(value, bool) and bool(MEMORY_HIGH_RE.match(str(value)))
+        else:
+            ok = _int_in(value, 1, 10000)
+        if not ok:
+            problems.append(f'cgroup.{key}={value!r}')
+            value = DEFAULT_CGROUP[key]
+        out.append(f'--property={prop}={value}')
+    if problems:
+        print('heavy-job: config invalida, uso el valor por defecto: ' + '; '.join(problems), file=sys.stderr)
+    return out
+
+
 def start_runner(job_id, base, label):
     """Start `heavy-job _detached ID` outside this session; returns how ('systemd' or 'setsid')."""
     runner = [sys.executable, os.path.realpath(__file__), '_detached', job_id]
@@ -2097,8 +2190,8 @@ def start_runner(job_id, base, label):
         # KillMode=control-group: when the runner ends, whatever is left in the unit dies with it, also a process
         # that dropped the job's mark from its environment (the runner already swept the marked ones)
         out = subprocess.run(['systemd-run', '--user', '--quiet', '--collect', f'--unit={DETACHED_UNIT_PREFIX}{job_id}',
-                              '--property=KillMode=control-group', f'--description=heavy-job {label or job_id}',
-                              *runner],
+                              '--property=KillMode=control-group', *cgroup_settings(),
+                              f'--description=heavy-job {label or job_id}', *runner],
                              capture_output=True, text=True, env=env, timeout=30)
         if out.returncode == 0:
             return 'systemd'

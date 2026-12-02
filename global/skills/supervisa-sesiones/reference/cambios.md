@@ -16,6 +16,15 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-02 (2): las apps se compilan en la nube, no en esta máquina
+
+1. Lee el bloque del corredor de la nube en `piezas-opcionales.md`: compilar una app (Android, iOS, lo que sea) se
+   deniega en local, con `heavy-job` o sin él, y se hace con `cloud-tests build <objetivo>`.
+2. Lee `.claude/cloud-tests.json` de tu proyecto. Si el
+   proyecto compila apps y no tiene la sección `builds`, pide a una sesión que la añada (flujo de GitHub Actions que
+   compila en depuración o sin firmar y sube el artefacto) y aparca mientras tanto cualquier paso de build local.
+3. En el próximo encargo que compile una app, da el comando de la nube en vez de uno local.
+
 ## 2026-12-02: tres opciones de mensajes y diálogos, apagadas
 
 1. No hay nada que rehacer al recargar: el cambio añade `dialog_presence_min`, `prior_approval_min` y

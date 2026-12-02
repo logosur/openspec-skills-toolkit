@@ -3,7 +3,16 @@
 Por qué: cada proyecto puede ordenar sus trabajos pesados, pero nadie ordena los de varios proyectos a la vez. Sin un
 semáforo de máquina, las suites, los builds y los emuladores se amontonan hasta que el equipo se queda sin memoria.
 
-- **Pesado:** emulador Android; e2e (Maestro, Playwright, `ddev e2e`); build de Gradle, `npm ci` o instalación completa;
+- **Compilar apps no se hace en esta máquina:** Android, iOS o lo que sea (Gradle `assemble`/`bundle`/`install`, `expo
+  run`, `flutter build`, `xcodebuild`, `fastlane gym`, `cap`/`cordova build`, y los scripts de `package.json` o los
+  objetivos de `make` que los llaman) es la clase `app-build` y se compila en la nube del proyecto, sea o no con
+  `heavy-job`: `cloud-tests build <objetivo>` lanza el flujo de GitHub Actions que declara la sección `builds` de
+  `.claude/cloud-tests.json`, `build-wait <id>` espera (en segundo plano) y `build-fetch <id>` baja el artefacto. Los
+  builds de la nube son de depuración o sin firmar: la firma sigue siendo local, sobre el fichero bajado. Sin sección
+  `builds`, el paso se aparca y se avisa al supervisor del proyecto para que la añada. El hook lo deniega y `heavy-job
+  run|hold` sale con 77. Quedan fuera los proyectos que nombran `excluded_names`, `excluded_owners` o `excluded_paths`
+  de la pieza de configuración `cloud-tests`.
+- **Pesado:** emulador Android; e2e (Maestro, Playwright, `ddev e2e`); `npm ci` o instalación completa;
   suite completa de pytest, PHPUnit, Jest o Vitest y las puertas `make ci|test|smoke|…e2e…`; modelos de ML (whisper,
   torch…: `--kind ml`, 2 huecos); render de vídeo (`--kind render`; un fotograma o un audio no lo es).
 - **Ligero:** un test concreto (hasta 5 ficheros o ids explícitos, `-k`, `--filter`, `--group`, `-t`, `--grep`,
@@ -39,6 +48,10 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   rápido y, si el desarrollador lo usa, el escritorio va primero. Se ajusta en la pieza de configuración `heavy-job`:
   `nice` (0–19; 0 no lo toca), `io_priority` (0–7; `null` no la toca) y `nice_by_kind` (un `nice` distinto por
   `--kind`, p. ej. `{"emulator": 0}`). Un valor inválido vuelve al de por defecto con un aviso.
+- **Tope de CPU, memoria y disco de los trabajos desacoplados:** cada unidad `systemd --user` de `--detach` lleva
+  `CPUWeight`, `MemoryHigh` e `IOWeight` bajos (clave `cgroup` de la misma pieza: `cpu_weight` 20, `memory_high` `"70%"`,
+  `io_weight` 20; `null` desactiva cada uno). `MemoryHigh` frena el trabajo antes de que la máquina se quede sin memoria;
+  nunca se usa `MemoryMax`, que lo mataría.
 - **Ningún proceso sobrevive a su trabajo:** todo proceso de un trabajo lleva su marca (`HEAVY_JOB_ID`) y, al terminar
   o al pararlo (`run`, también `--detach`), `heavy-job` para los que queden vivos. Un daemon que un build deja «para el
   siguiente» muere con él.
@@ -55,5 +68,6 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
 - **Un run en verde de la nube es la evidencia:** para el mismo commit se cita (`cloud-tests result <run>`, y por test
   `result <run> --tests --grep <patrón>`) en lugar de repetir la suite en local. Ningún encargo prohíbe `cloud-tests` a
   una sesión o a un subagente.
-- Lo impone `~/.claude/hooks/heavy-job-gate`. No se esquiva: ni mencionar `heavy-job` sin usarlo, ni esconder el comando
+- Lo impone `~/.claude/hooks/heavy-job-gate`, que mira lo que se escribe con `Bash`, con `Monitor` y con la herramienta de
+  terminal de la app. No se esquiva: ni mencionar `heavy-job` sin usarlo, ni esconder el comando
   en un script. Se suma a los candados de cada proyecto.
