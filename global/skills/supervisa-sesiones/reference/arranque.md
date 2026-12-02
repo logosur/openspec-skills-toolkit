@@ -80,6 +80,7 @@ $L beat --session <id> --skill-seen   # tras cargar la skill (Skill o /supervisa
 | `0 RESUMED` | Ya era tuyo | Reanudas su registro y vuelves a comprobar cada autorización en su fuente |
 | `3 HELD` | Otra supervisora con latido reciente | No supervisas: dices quién, desde cuándo y en qué fase, con `BLOCKED (supervisora duplicada)` |
 | `4 STALE` | Sin latido: 30 min en `running`, 2 h en `paused` | Si su sesión existe, no reclamas salvo orden del desarrollador. Si no tiene proceso ni ficha (las dos señales), `$L reclaim --session <yo> --from <id>` y lo anotas |
+| `11 STANDBY` | Esta máquina está en reserva (`machine-role status`): la otra es la que trabaja | No supervisas: lo dices en una línea y paras con `BLOCKED (máquina en reserva)`. Cambiar de máquina es cosa del desarrollador: `machine-role set active` aquí y `set standby` en la otra |
 | `2` | No hay proyecto | Lo dices y paras |
 
 - **Relevo:** por defecto sigue la que está. Solo si el desarrollador lo pide: le pides que se retire, esperas su
