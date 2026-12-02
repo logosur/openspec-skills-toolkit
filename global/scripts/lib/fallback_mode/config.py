@@ -38,7 +38,7 @@ DEFAULTS = {
         'credit_refusal_pattern': {'statuses': [402], 'body_regex': ''},
     },
     'env_keep': ['HOME', 'USER', 'LOGNAME', 'PATH', 'SHELL', 'LANG', 'LC_*', 'TERM', 'COLORTERM', 'TMPDIR', 'XDG_*',
-                 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS', 'SSH_AUTH_SOCK',
+                 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS',
                  'HEAVY_JOB_ID', 'CLAUDE_TOOLKIT_CONFIG_DIR', 'FALLBACK_MODE_*'],
     'sandbox': {
         'deny_read': ['~/.claude/.credentials.json', '~/.config/test-accounts', '~/.claude/state/ask-queue'],
