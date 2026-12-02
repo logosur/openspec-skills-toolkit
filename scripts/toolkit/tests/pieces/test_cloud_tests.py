@@ -722,6 +722,158 @@ class TestSupervisorLockProvider(Base):
 
 
 
+class TestLimitOutsideTheLock(Base):
+    """The lock convoy of 2026-11: `account_limit` can read every transcript line of the window; it must never run
+    while a waiter holds the project's ledger lock, and a slow scan must not be repeated by every waiter."""
+
+    def project(self, m):
+        repo = self.repo(remote='https://github.com/acme/widgets.git')
+        proj = m.Project(repo)
+        with m.ledger(proj) as data:
+            data['runs']['r1'] = {'run': 'r1', 'state': 'done', 'created': time.time(), 'suite': 'ci', 'sha': 'a' * 40,
+                                  'result': {'exit': 0, 'summary': 'ok'}}
+        return proj
+
+    def holder_check(self, m, proj, calls):
+        """An `account_limit` that records whether the ledger lock was held while it ran."""
+        import fcntl
+        path = os.path.join(m.STATE_DIR, f'{proj.key}.json.lock')
+
+        def fake(now):
+            with open(path, 'a+') as lk:
+                try:
+                    fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    calls.append('free')
+                    fcntl.flock(lk, fcntl.LOCK_UN)
+                except OSError:
+                    calls.append('LOCK HELD')
+            return None
+        return fake
+
+    def args(self, proj, **extra):
+        return type('A', (), dict({'repo': proj.dir, 'runs': ['r1'], 'timeout': 5, 'interval': 1}, **extra))()
+
+    def test_status_poll_and_wait_ask_for_the_limit_without_the_lock(self):
+        m = self.module()
+        proj = self.project(m)
+        calls = []
+        with mock.patch.object(m, 'account_limit', self.holder_check(m, proj, calls)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            m.cmd_status(self.args(proj))
+            m.cmd_poll(self.args(proj))
+            with self.assertRaises(SystemExit):
+                m.cmd_wait(self.args(proj))
+        self.assertGreaterEqual(len(calls), 3)
+        self.assertEqual(set(calls), {'free'}, calls)
+
+    def test_the_precomputed_limit_is_what_settle_uses(self):
+        m = self.module()
+        proj = self.project(m)
+        until = time.time() + 600
+        limit = {'until': until, 'what': 'five_hour', 'source': 'usage'}
+        with mock.patch.object(m, 'account_limit', side_effect=AssertionError('asked under the lock')):
+            with m.ledger(proj) as data:
+                now = time.time()
+                m.settle(proj, data, now, limit=limit)
+                self.assertEqual(data['limit'], limit)
+                self.assertEqual(m.note_limit(data, now, None), None)
+                self.assertNotIn('limit', data)
+                # a limit that ended between the computation and the lock is not kept
+                m.note_limit(data, now, {'until': now - 1, 'what': 'five_hour', 'source': 'usage'})
+                self.assertNotIn('limit', data)
+
+    def test_now_is_taken_after_the_lock_is_acquired(self):
+        m = self.module()
+        proj = self.project(m)
+        order = []
+        real_ledger = m.ledger
+
+        class Spy:
+            def __init__(self, cm):
+                self.cm = cm
+
+            def __enter__(self):
+                order.append('lock')
+                return self.cm.__enter__()
+
+            def __exit__(self, *a):
+                return self.cm.__exit__(*a)
+
+        real_time = m.time.time
+        seen = []
+
+        def clock():
+            seen.append(order[:])
+            return real_time()
+        with mock.patch.object(m, 'ledger', lambda p: Spy(real_ledger(p))), \
+                mock.patch.object(m.time, 'time', clock), contextlib.redirect_stdout(io.StringIO()):
+            m.cmd_poll(self.args(proj))
+        self.assertIn(['lock'], seen)   # a clock read happened after the lock was taken, the one for `now`
+        self.assertEqual(seen[0], [])   # the first read (for the limit) happened before it
+
+    def fake_account(self, scans):
+        class Fake:
+            @staticmethod
+            def usage():
+                return {'five_hour': {'utilization': 3}}
+
+            @staticmethod
+            def usage_limit(_data):
+                return None
+
+            @staticmethod
+            def transcript_limit(since):
+                scans.append(since)
+                time.sleep(0.2)
+                return None
+        return Fake
+
+    def test_the_transcript_scan_has_its_own_cache(self):
+        m = self.module()
+        scans = []
+        with mock.patch.object(m, '_account_switch', return_value=self.fake_account(scans)):
+            now = time.time()
+            self.assertIsNone(m._limit_from_account(now))
+            self.assertIsNone(m._limit_from_account(now + 30))
+            self.assertEqual(len(scans), 1)
+            self.assertIsNone(m._limit_from_account(now + m.TRANSCRIPT_CACHE_S + 1))   # stale: scanned again
+            self.assertEqual(len(scans), 2)
+
+    def test_concurrent_waiters_share_one_scan(self):
+        import threading
+        m = self.module()
+        scans = []
+        with mock.patch.object(m, '_account_switch', return_value=self.fake_account(scans)):
+            now = time.time()
+            threads = [threading.Thread(target=m._limit_from_account, args=(now,)) for _ in range(6)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(len(scans), 1, scans)
+
+    def test_a_found_limit_is_cached_until_it_ends(self):
+        m = self.module()
+        scans = []
+        now = time.time()
+
+        class Fake:
+            @staticmethod
+            def usage():
+                return None   # the endpoint does not answer: the refused turns of the last 6 h decide
+
+            @staticmethod
+            def transcript_limit(since):
+                scans.append(since)
+                return {'until': now + 100, 'what': 'five_hour'}
+        with mock.patch.object(m, '_account_switch', return_value=Fake):
+            first = m._limit_from_account(now)
+            self.assertEqual((first['source'], first['until']), ('refused-turns', now + 100))
+            self.assertEqual(m._limit_from_account(now + 50)['until'], now + 100)
+            self.assertIsNone(m._limit_from_account(now + 101))   # over: not returned from the cache
+        self.assertEqual(len(scans), 1)
+
+
 FAKE_GH = r'''#!/usr/bin/env python3
 """A fake `gh` for the build commands: logs every call and answers from files in $FAKE_GH_DIR."""
 import json, os, sys, time

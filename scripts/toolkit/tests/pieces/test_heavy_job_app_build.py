@@ -208,5 +208,33 @@ class ScriptResolutionTest(unittest.TestCase):
         self.assertIsNone(C.find_app_build('bash %s' % script, self.dir))
 
 
+class FalsePositiveTest(unittest.TestCase):
+    """Text that mentions a heavy command, and a script run only to preview, are not heavy work."""
+
+    def judge(self, command):
+        return C.classify_outside_semaphore(command, '/tmp'), C.find_app_build(command, '/tmp'), \
+            C.light_test_files(command, '/tmp')
+
+    def test_a_heredoc_inside_a_process_substitution_is_text(self):
+        for command in ('diff <(cat <<EOF\nnpm ci\nEOF\n) other.txt',
+                        'diff <(cat <<EOF\n./gradlew assembleRelease\nEOF\n) other.txt',
+                        'cat <<EOF\ngradlew assembleDebug\nEOF'):
+            with self.subTest(command=command):
+                self.assertEqual(self.judge(command)[:2], (None, None))
+
+    def test_a_release_script_with_dry_run_is_not_a_build(self):
+        for command in ('bash scripts/release/android.sh --dry-run', 'bash scripts/release/android.sh -n',
+                        './scripts/release/ios.sh --dry-run --track beta'):
+            with self.subTest(command=command):
+                self.assertEqual(self.judge(command)[:2], (None, None))
+
+    def test_unittest_is_not_a_runner_of_the_series_rule(self):
+        for command in ('python3 -m unittest scripts/test_a.py scripts/test_b.py scripts/test_c.py scripts/test_d.py '
+                        'scripts/test_e.py scripts/test_f.py', 'python -m unittest discover -s tests',
+                        'python3 -m unittest scripts.toolkit.tests.pieces.test_x'):
+            with self.subTest(command=command):
+                self.assertEqual(self.judge(command), (None, None, []))
+
+
 if __name__ == '__main__':
     unittest.main()

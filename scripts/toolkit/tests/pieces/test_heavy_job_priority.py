@@ -8,9 +8,11 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
-from scripts.toolkit.tests.pieces.test_heavy_job import SCRIPT, SlotTestCase
+from scripts.toolkit.tests.pieces.test_heavy_job import HJ, SCRIPT, SlotTestCase
 
 HAS_IONICE = shutil.which('ionice') is not None
 
@@ -134,6 +136,89 @@ class InvalidConfigTest(PriorityTestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(out.stdout.strip(), 'best-effort: prio 7')
         self.assertEqual(len([line for line in out.stderr.splitlines() if 'heavy-job' in line]), 1, out.stderr)
+
+
+class CgroupLimitsTest(unittest.TestCase):
+    """A detached job is its own systemd unit, so nice does not protect the desktop from it: the unit itself gets
+    CPUWeight, MemoryHigh (never MemoryMax) and IOWeight from the `cgroup` object of the config piece."""
+
+    def setUp(self):
+        self.config_dir = tempfile.mkdtemp(prefix='hj-cgroup-')
+        self.addCleanup(shutil.rmtree, self.config_dir, True)
+        patcher = mock.patch.dict(os.environ, {'CLAUDE_TOOLKIT_CONFIG_DIR': self.config_dir, 'HEAVY_JOB_DETACH_LAUNCHER': 'systemd'})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def configure(self, **values):
+        with open(os.path.join(self.config_dir, 'heavy-job.json'), 'w') as handle:
+            json.dump(values, handle)
+
+    def properties(self):
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, '', '')
+        with mock.patch.object(HJ.subprocess, 'run', fake_run):
+            self.assertEqual(HJ.start_runner('20261202-101010-abcdef', self.config_dir, 'build'), 'systemd')
+        self.assertEqual(len(calls), 1)
+        argv = calls[0]
+        self.assertEqual(argv[0], 'systemd-run')
+        return [a for a in argv if a.startswith('--property=')], argv
+
+    def test_defaults_are_a_low_cpu_and_io_weight_and_a_memory_high(self):
+        props, argv = self.properties()
+        self.assertEqual(props, ['--property=KillMode=control-group', '--property=CPUWeight=20',
+                                 '--property=MemoryHigh=70%', '--property=IOWeight=20'])
+        self.assertFalse([a for a in argv if 'MemoryMax' in a], 'a hard cap would kill a build half way')
+        self.assertIn('--unit=heavy-job-20261202-101010-abcdef', argv)
+        self.assertEqual(argv[-4:], [sys.executable, os.path.realpath(SCRIPT), '_detached', '20261202-101010-abcdef'])
+
+    def test_values_come_from_the_config_piece(self):
+        self.configure(cgroup={'cpu_weight': 5, 'memory_high': '6G', 'io_weight': 100})
+        props, _ = self.properties()
+        self.assertEqual(props[1:], ['--property=CPUWeight=5', '--property=MemoryHigh=6G', '--property=IOWeight=100'])
+
+    def test_null_leaves_a_property_out_and_a_missing_key_keeps_its_default(self):
+        self.configure(cgroup={'cpu_weight': None, 'memory_high': None})
+        props, _ = self.properties()
+        self.assertEqual(props[1:], ['--property=IOWeight=20'])
+        self.configure(cgroup={'memory_high': 'infinity'})
+        props, _ = self.properties()
+        self.assertEqual(props[1:], ['--property=CPUWeight=20', '--property=MemoryHigh=infinity', '--property=IOWeight=20'])
+
+    def test_all_null_adds_nothing(self):
+        self.configure(cgroup={'cpu_weight': None, 'memory_high': None, 'io_weight': None})
+        props, _ = self.properties()
+        self.assertEqual(props, ['--property=KillMode=control-group'])
+
+    def test_a_wrong_value_falls_back_to_its_default_with_one_line(self):
+        self.configure(cgroup={'cpu_weight': 0, 'memory_high': 'lots', 'io_weight': 'x'})
+        err = mock.MagicMock()
+        with mock.patch.object(HJ.sys, 'stderr', err):
+            props, _ = self.properties()
+        self.assertEqual(props[1:], ['--property=CPUWeight=20', '--property=MemoryHigh=70%', '--property=IOWeight=20'])
+        printed = ''.join(c.args[0] for c in err.write.call_args_list)
+        self.assertEqual(printed.count('config invalida'), 1, printed)
+
+    def test_a_cgroup_that_is_not_an_object_uses_the_defaults(self):
+        self.configure(cgroup='fast')
+        props, _ = self.properties()
+        self.assertEqual(len(props), 4)
+
+    def test_memory_max_cannot_be_configured_in(self):
+        self.configure(cgroup={'memory_max': '2G', 'memory_high': '4G'})
+        props, argv = self.properties()
+        self.assertFalse([a for a in argv if 'MemoryMax' in a])
+        self.assertIn('--property=MemoryHigh=4G', props)
+
+    def test_the_setsid_back_end_adds_no_unit_properties(self):
+        with mock.patch.dict(os.environ, {'HEAVY_JOB_DETACH_LAUNCHER': 'setsid'}), \
+                mock.patch.object(HJ.subprocess, 'Popen') as popen, \
+                mock.patch.object(HJ.subprocess, 'run') as run:
+            self.assertEqual(HJ.start_runner('20261202-101010-abcdef', self.config_dir, 'x'), 'setsid')
+        run.assert_not_called()
+        popen.assert_called_once()
 
 
 if __name__ == '__main__':

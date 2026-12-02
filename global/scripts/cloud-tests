@@ -195,6 +195,7 @@ def fallback_mode(now=None):
 # new deadline counted from the end of the limit, so a session that resumes by itself is waited for. If it stays silent
 # after that, it is a mute runner as before: a fresh runner and one more attempt.
 LIMIT_CACHE_S = 120          # the account's usage is asked at most this often (shared by every project)
+TRANSCRIPT_CACHE_S = 300     # the refused-turns scan of the transcripts (slow) is repeated at most this often
 LIMIT_FRESH_429_S = 15 * 60  # a refused turn this recent wins over a usage answer that says «not limited»
 LIMIT_LOOKBACK_S = 6 * 3600  # refused turns are looked for this far back when the usage endpoint does not answer
 LIMIT_HISTORY_S = 48 * 3600  # limit windows kept in the ledger
@@ -473,11 +474,66 @@ def _limit_from_account(now):
         lookback = LIMIT_FRESH_429_S
     else:
         lookback = LIMIT_LOOKBACK_S
-    try:
-        lim = acct.transcript_limit(now - lookback)
-    except Exception:
-        lim = None
+    lim = cached_transcript_limit(acct, now, lookback)
     return {'until': lim['until'], 'what': lim['what'], 'source': 'refused-turns'} if lim else None
+
+
+def cached_transcript_limit(acct, now, lookback):
+    """`acct.transcript_limit(now - lookback)`: it reads every transcript line of the window, which is slow, and when
+    the usage endpoint says «not limited» (the normal case) every waiter of every project asked for it again each time
+    the 120 s cache of the answer lapsed. Its own cache (TRANSCRIPT_CACHE_S, per lookback) and one scan at a time (a
+    flock: the others wait for the scan that is running and take its result) keep it from piling up. A limit that
+    already ended is not returned. Any failure means «no limit found»."""
+    path = os.path.join(STATE_DIR, 'transcript-limit.json')
+
+    def read():
+        try:
+            with open(path) as f:
+                entry = (json.load(f) or {}).get(str(lookback))
+            if isinstance(entry, dict) and 0 <= now - entry.get('time', 0) < TRANSCRIPT_CACHE_S:
+                lim = entry.get('limit')
+                return True, (lim if isinstance(lim, dict) and lim.get('until', 0) > now else None)
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+        return False, None
+
+    hit, lim = read()
+    if hit:
+        return lim
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        lock = open(os.path.join(STATE_DIR, 'transcript-limit.lock'), 'a+')
+    except OSError:
+        lock = None
+    try:
+        if lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            hit, lim = read()   # the scan we waited for has just stored its answer
+            if hit:
+                return lim
+        try:
+            lim = acct.transcript_limit(now - lookback)
+        except Exception:
+            lim = None
+        try:
+            try:
+                with open(path) as f:
+                    store = json.load(f)
+                if not isinstance(store, dict):
+                    store = {}
+            except (OSError, ValueError):
+                store = {}
+            store[str(lookback)] = {'time': now, 'limit': lim}
+            tmp = f'{path}.{os.getpid()}.tmp'
+            with open(tmp, 'w') as f:
+                json.dump(store, f)
+            os.replace(tmp, path)
+        except OSError:
+            pass
+        return lim
+    finally:
+        if lock:
+            lock.close()
 
 
 def account_limit(now):
@@ -510,9 +566,17 @@ def account_limit(now):
     return lim
 
 
-def note_limit(data, now):
-    """Records the current limit (data['limit']) and its window (data['limits']: [{from, until}]); returns it."""
-    lim = account_limit(now)
+_UNSET = object()
+
+
+def note_limit(data, now, lim=_UNSET):
+    """Records the current limit (data['limit']) and its window (data['limits']: [{from, until}]); returns it.
+    Callers that hold the ledger lock pass `lim`, computed BEFORE taking it (`account_limit` can read every transcript
+    line of the window: under the lock every other waiter of the project queued behind that scan)."""
+    if lim is _UNSET:
+        lim = account_limit(now)
+    elif lim and lim.get('until', 0) <= now:
+        lim = None
     windows = [w for w in data.get('limits') or [] if now - w.get('until', 0) < LIMIT_HISTORY_S]
     if lim:
         data['limit'] = lim
@@ -660,12 +724,12 @@ def dispatch(proj, data, now, fresh=None):
     return rid
 
 
-def settle(proj, data, now, fresh=None):
+def settle(proj, data, now, fresh=None, limit=_UNSET):
     """Moves runs along: sent -> done / mismatch (result found) or, past the deadline, back to the queue once with a
     new runner (dispatched runs) or expired (legacy runs, or a second time); queued -> expired when it waited too long;
     then dispatches the queue head. Returns the runs that changed."""
     changed = []
-    limited = note_limit(data, now)
+    limited = note_limit(data, now, limit)
     for rid, res in fetch_results(proj, data).items():
         e = data['runs'][rid]
         e['result'] = res
@@ -1235,9 +1299,10 @@ def cmd_request(args):
     if junit and (not isinstance(junit, str) or os.path.isabs(junit) or '..' in junit.split('/')):
         die(3, f'LOCAL suite {args.suite!r}: junit must be a path inside the checkout, got {junit!r}')
     key = run_key(tree, command)
-    now = time.time()
+    limit = account_limit(time.time())   # outside the lock: it can scan every transcript line of the window
     with ledger(proj) as data:
-        settle(proj, data, now)
+        now = time.time()
+        settle(proj, data, now, limit=limit)
         found = find_existing(data, key, now)
         pending = pending_runs(data)
     if found:
@@ -1247,10 +1312,11 @@ def cmd_request(args):
         stop_redundant(proj, {found[0]})  # only a queued, in-flight or green run stops anything (`blocking`)
         return
     run_preflight(proj, recipe, args.suite, suite, tree, args.skip_preflight)  # outside the lock: it can take minutes
-    now = time.time()
+    limit = account_limit(time.time())
     lines = []
     with ledger(proj) as data:
-        settle(proj, data, now)
+        now = time.time()
+        settle(proj, data, now, limit=limit)
         found = find_existing(data, key, now)  # another session may have asked for the same code meanwhile
         if not found:
             rid = new_run_id()
@@ -1288,9 +1354,10 @@ def cmd_request(args):
 
 def cmd_poll(args):
     proj = Project(args.repo)
-    now = time.time()
+    limit = account_limit(time.time())
     with ledger(proj) as data:
-        settle(proj, data, now)
+        now = time.time()
+        settle(proj, data, now, limit=limit)
         for rid, e in sorted(data['runs'].items(), key=lambda kv: kv[1]['created']):
             if now - e['created'] < 86400 or e.get('state') in ('sent', 'queued'):
                 print(describe(rid, e, now, data))
@@ -1331,8 +1398,9 @@ def cmd_pump(args):
                 print(f'pump stops: {proj.top} no longer exists')
                 return
             try:
+                limit = account_limit(time.time())
                 with ledger(proj) as data:
-                    settle(proj, data, time.time())
+                    settle(proj, data, time.time(), limit=limit)
                     pending = pending_runs(data)
                     lim = data.get('limit')
                 if lim and pending:  # a long limit (the weekly one) must not outlast the pump: it stays until after it
@@ -1355,9 +1423,10 @@ def cmd_wait(args):
     targets = list(args.runs)
     announced = set()
     while True:
-        now = time.time()
+        limit = account_limit(time.time())
         with ledger(proj) as data:
-            settle(proj, data, now)
+            now = time.time()
+            settle(proj, data, now, limit=limit)
             missing = [r for r in targets if r not in data['runs']]
             if missing:
                 die(3, f'UNKNOWN {" ".join(missing)}')
@@ -1496,8 +1565,9 @@ def cmd_record_local(args):
 
 def cmd_status(args):
     proj = Project(args.repo)
-    now = time.time()
+    limit = account_limit(time.time())
     with ledger(proj) as data:
+        now = time.time()
         r = data.get('runner')
         print(f"project={proj.key} repo={proj.slug} eligible={'yes' if not eligibility(proj) else 'no: ' + eligibility(proj)}")
         if r:
@@ -1506,7 +1576,7 @@ def cmd_status(args):
                   f"usable={'yes' if runner_usable(r, now) else 'no'} busy={'yes' if runner_busy(data) else 'no'}")
         else:
             print('runner=none')
-        lim = note_limit(data, now)
+        lim = note_limit(data, now, limit)
         if lim:
             print(f"account_limit={lim['what']} until={hhmm(lim['until'])} source={lim['source']}: nothing is launched, "
                   f"sent or expired until then; the queue moves by itself when it ends")
