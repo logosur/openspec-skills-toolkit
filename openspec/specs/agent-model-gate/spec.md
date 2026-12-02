@@ -2,7 +2,10 @@
 
 ## Purpose
 
-TBD - created by archiving change agent-model-gate. Update Purpose after archive.
+A deterministic hook in front of subagent launches, new-session starts and advisor calls: they must name a model, the
+most expensive models need a written reason, and advisor calls are capped per session. It exists because a subagent that
+names no model inherits the caller's, and a written rule alone does not keep expensive launches from using up a weekly
+quota; the gate ships disabled until a private config turns it on.
 
 ## Requirements
 
