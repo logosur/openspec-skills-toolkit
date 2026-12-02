@@ -422,7 +422,7 @@ python3 -m unittest discover -s scripts/toolkit/tests -t .
 ~/.claude/scripts/cloud-tests result <run>                                  # the stored result, to cite it
 ```
 
-`request` first runs the recipe's `preflight` (the validator and the privacy check, a few seconds) in the checkout that asks, and queues the run only when they pass. The cloud session checks out the exact pushed commit, runs `scripts/cloud/setup.sh` (installs `socat`, `sqlite3`, `zstd` and PyYAML only when missing) and then the suite. The same code and command are never run twice: a finished run is reused and one in flight is waited for. Only the validator and the privacy check are meant to run on a laptop; the `discover` suite and `try.sh` are heavy, and a cloud result for the same tree already stands for them.
+`request` first runs the recipe's `preflight` (the validator and the privacy check, a few seconds) in the checkout that asks, and queues the run only when they pass. The cloud session checks out the exact pushed commit, runs `scripts/cloud/setup.sh` (installs `socat`, `sqlite3`, `zstd`, `bubblewrap` and PyYAML only when missing) and then the suite. The same code and command are never run twice: a finished run is reused and one in flight is waited for. Only the validator and the privacy check are meant to run on a laptop; the `discover` suite and `try.sh` are heavy, and a cloud result for the same tree already stands for them.
 
 Licensed under [MIT](LICENSE).
 

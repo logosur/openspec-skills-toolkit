@@ -8,7 +8,7 @@ Tools for Claude Code cloud sessions (claude.ai/code). They belong to this repos
 | `android-env.sh` | **Android build preset**: SDK, NDK, CMake and JDK 17 for a cloud session, plus a Gradle runner with retries. |
 | `android-probe.sh` | Measures a cloud session and builds a release bundle of a throwaway Expo app with the preset. Not a gate. |
 | `full-suite.sh` | The `full` suite: the validator, the privacy check, the toolkit's `discover` tests and `examples/override-full/try.sh`. Runs every step and ends with a `tests/failures/errors` summary line. |
-| `setup.sh` | Setup of this repository's cloud suites (`.claude/cloud-tests.json`): installs `socat`, `sqlite3`, `zstd` and PyYAML only when missing; exits 97 when it cannot. |
+| `setup.sh` | Setup of this repository's cloud suites (`.claude/cloud-tests.json`): installs `socat`, `sqlite3`, `zstd`, `bubblewrap` and PyYAML only when missing; exits 97 when it cannot. |
 
 ## Android build preset
 
