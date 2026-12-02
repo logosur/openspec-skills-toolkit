@@ -20,7 +20,7 @@ Advisory: the caller logs any failure and prints nothing for it.
 """
 import os
 
-from . import closable, cloud, lock as lock_mod, providers, util
+from . import closable, cloud, lock as lock_mod, providers, subprojects, util
 
 ANSWERED_WINDOW_S = 24 * 3600   # an answer older than this is never announced
 ANSWERED_HOLD_S = 600           # an answer held while the questions session is busy fires alone after this long
@@ -28,23 +28,25 @@ ANSWERED_SETTLE_S = 5           # after busy -> idle, answers wait this long for
 
 
 def queue_source(project):
-    """(ask-queue module, the project's queue file), resolved once per wait (`project_root` runs git); (None, None)
-    when no ask-queue is installed."""
+    """(ask-queue module, the project's queue file, its scope), resolved once per wait (`project_root` runs git);
+    (None, None, None) when no ask-queue is installed. The scope is `main` or a subproject id for a scoped project
+    and None for an unscoped one (the whole queue, as before)."""
     try:
         q = providers.ask_queue_module()
     except (OSError, ImportError):
-        return None, None
-    return q, q.queue_path(q.project_root(project['checkout']))
+        return None, None, None
+    return q, q.queue_path(q.project_root(project['checkout'])), subprojects.queue_scope(project)
 
 
 def recent_answers(source, now):
-    """{id: answered epoch} for the items of the queue answered within ANSWERED_WINDOW_S."""
-    q, path = source
+    """{id: answered epoch} for the items of the queue answered within ANSWERED_WINDOW_S, of the source's scope."""
+    q, path = source[0], source[1]
+    scope = source[2] if len(source) > 2 else None
     if q is None or not path or not os.path.isfile(path):
         return {}
     found = {}
     for item in q.read_items(path):
-        if item.get('status') != 'answered':
+        if item.get('status') != 'answered' or (scope is not None and not q.in_scope(item, scope)):
             continue
         when = q.parse_ts(item.get('answered_ts'))
         if when is None:

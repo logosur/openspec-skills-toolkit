@@ -16,6 +16,17 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-01: subproyectos, varias supervisoras en un repositorio
+
+1. Lee `subproyectos.md` entero: una supervisora por ámbito (`main` más los subproyectos que declare el override de la
+   máquina), nunca dos en el mismo. Sin declaraciones no cambia nada y puedes seguir.
+2. Ejecuta `$L project --json` y mira tu `subproject`. Si tu cerrojo es de otro ámbito del que te toca (te abrieron en
+   la raíz para un subproyecto), no lo toques a mano: avisa en tu parte y sigue el reparto de la referencia.
+3. Asigna a propósito cada sesión tuya cuyo ámbito por carpeta y rama no sea el tuyo:
+   `$L assign --session <id> --subproject <id>`. Es deliberada y nadie la reescribe.
+4. Rearma el vigilante de tu ámbito con tu id (`$L wait --owner <id> …` y `$L wait-closer --session <id> …`): el código
+   nuevo reparte los avisos por ámbito y el que tenías armado puede seguir viendo el repositorio entero.
+
 ## 2026-11-29: modo reserva con Kimi al quedar un 15 % del plan
 
 1. Lee `modo-reserva.md` entero: es la orden del desarrollador de pasar a Kimi cuando el plan se agota.
