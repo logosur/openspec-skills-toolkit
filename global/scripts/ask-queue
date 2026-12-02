@@ -38,7 +38,9 @@ the registering session (`supervisor-lock project --session`, D3 membership) as 
 for main. An item with no such field (queued before, or in a repository with none declared) belongs to main. `list`,
 `asked`, `pending`, `answer` and `close` take `--subproject ID|main` (`list` also needs `--project`): a listing then
 holds only that scope's items, `list --due` computes its partial batch over them alone, and the other commands refuse
-an item of another scope (exit 2) and leave it as it is. Without the flag a read returns every item with its field.
+an item of another scope (exit 2) and leave it as it is. A `list --subproject` naming no scope of a repository that
+declares subprojects exits 2 with `UNKNOWN SUBPROJECT <id>; valid scopes: ...`, as `supervisor-lock project` does.
+Without the flag a read returns every item with its field.
 The same question text in two scopes is two items.
 
 The project key is the MAIN checkout root (git common dir), so a worktree shares its checkout's queue; a directory
@@ -363,6 +365,38 @@ def resolve_scope(directory, session):
     return {'subproject': value if isinstance(value, str) and value else None}
 
 
+def _supervisor_project(directory, *extra):
+    """(returncode, stdout, stderr) of `supervisor-lock project --dir DIRECTORY --json EXTRA...`; None when it cannot run."""
+    script = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'supervisor-lock')
+    command = [sys.executable, script, 'project', '--dir', os.path.realpath(os.path.expanduser(directory or os.getcwd())),
+               '--json', *extra]
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.returncode, done.stdout, done.stderr
+
+
+def unknown_scope_message(directory, subproject):
+    """`UNKNOWN SUBPROJECT <id>; valid scopes: ...` (the wording of `supervisor-lock project --subproject`) when
+    `subproject` names no scope of a repository that declares subprojects; None otherwise. An undeclared repository, a
+    scope that cannot be resolved and `main` keep today's behaviour: the listing is simply filtered."""
+    if not subproject or subproject == 'main' or not subprojects_declared():
+        return None
+    scoped = _supervisor_project(directory, '--subproject', subproject)
+    if scoped is None or scoped[0] != 2:
+        return None
+    found = re.search(r'UNKNOWN SUBPROJECT [^\n]*', scoped[2])
+    if not found:
+        return None
+    plain = _supervisor_project(directory)
+    try:
+        declared = plain is not None and plain[0] == 0 and 'subproject' in json.loads(plain[1])
+    except ValueError:
+        declared = False
+    return found.group(0) if declared else None
+
+
 def entry_subproject(directory, session):
     """The scope fields a new item records for its registering session: `{}` or `{'subproject': id or None}`."""
     return resolve_scope(directory, session)
@@ -448,6 +482,10 @@ def all_queue_files():
 def cmd_list(args):
     if args.subproject and not args.project:
         print('ask-queue: --subproject needs --project: a scope names one repository', file=sys.stderr)
+        return 2
+    unknown = unknown_scope_message(args.project, args.subproject) if args.project else None
+    if unknown:
+        print(f'ask-queue: {unknown}', file=sys.stderr)
         return 2
     paths = [queue_path(project_root(args.project))] if args.project else all_queue_files()
     if args.due:
