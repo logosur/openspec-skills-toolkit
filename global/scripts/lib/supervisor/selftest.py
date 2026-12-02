@@ -830,6 +830,10 @@ def cmd_self_test(args):
     reset()
     cli('local_n1', sessionId='cli-n1', status='idle')            # silent for 15 min, no hand-back: NOWAKE
     write_jsonl(tpath('cli-n1'), [typed(1000), said(900, 'Lanzado el trabajo; espero.')], age=900)
+    # its last activity half a second before a minute starts: a key rebuilt from the clock (now - idle_s) falls on
+    # either side of that minute from one re-arm to the next and announces the same silence twice
+    edge = (int(time.time()) - 900) // 60 * 60 - 0.5
+    os.utime(tpath('cli-n1'), (edge, edge))
     cli('local_n2', sessionId='cli-n2', status='busy')            # busy: working
     write_jsonl(tpath('cli-n2'), [typed(1000), said(900, 'Trabajando.')], age=900)
     cli('local_n3', sessionId='cli-n3', status='idle')            # idle and quiet, but a subagent is writing
@@ -837,14 +841,17 @@ def cmd_self_test(args):
     write_jsonl(spath('cli-n3', 'agent-1.jsonl'), [text_rec(1)])
     cli('local_n4', sessionId='cli-n4', status='idle')            # idle and quiet, but it handed the work back
     write_jsonl(tpath('cli-n4'), [typed(1000), said(900, 'Hecho.\n\nCuando me confirmes sigo con el resto.')], age=900)
-    cli('local_n5', sessionId='cli-n5', status='idle')            # idle, silent for 5 s only
-    write_jsonl(tpath('cli-n5'), [typed(1000), said(5, 'Esperando.')], age=5)
+    cli('local_n5', sessionId='cli-n5', status='idle')            # idle, silent for 1 s only (11 s left to 12)
+    write_jsonl(tpath('cli-n5'), [typed(1000), said(1, 'Esperando.')], age=1)
     code, lines = timed(timeout='3', settle=False)
     check('wait: NOWAKE for the idle session silent past nowake_min, also when others are busy and also at the start of '
           'the wait (not busy, not with a subagent working, not a hand-back, not a fresh one)',
           code == 0 and len(lines) == 1 and re.fullmatch(r'NOWAKE local_n1 \d+s', lines[0]) is not None)
-    code, lines = timed(timeout='3', settle=False)
-    check('wait: NOWAKE is announced once, not at every re-arm', not any(ln.startswith('NOWAKE') for ln in lines))
+    # local_n1 only: by now the fresh session and the subagent's may have gone silent past the 12 s, a new silence
+    # rightly announced (a check on every NOWAKE failed whenever the re-arms took longer than their margin)
+    rearms = [timed(timeout='3', settle=False)[1] for _ in range(2)]
+    check('wait: NOWAKE is announced once, not at every re-arm (also with the last activity at the edge of a minute)',
+          not any(ln.startswith('NOWAKE local_n1 ') for lines in rearms for ln in lines))
     with open(config_path, 'w') as fh:
         json.dump({'titles_sync': False}, fh)
     reset()

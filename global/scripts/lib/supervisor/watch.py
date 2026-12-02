@@ -251,6 +251,12 @@ def allidle_line(key, rows, now, base_s, cap_s, started, blocked=None):
 NOWAKE_REANNOUNCE_S = settings.QUEUED_REANNOUNCE_MIN * 60
 
 
+def nowake_minute(r):
+    """The minute of a row's last activity, the same in every re-armed wait while the session stays silent."""
+    last = r.get('last_activity')
+    return int(last) // 60 if last is not None else int(time.time() - (r.get('idle_s') or 0)) // 60
+
+
 def nowake_line(sid, r, found, now, quiet_s):
     """`NOWAKE <id> <idle>` for a live session that is idle and has been silent for `quiet_s` s with nothing that would
     wake the supervisor: not busy, no dialog (WAITING), no hand-back (HANDOFF) or on-guard IDLE already reported for it,
@@ -560,8 +566,10 @@ def wait_events(args):
         events.extend(line for key, line in current.items() if key not in quiet_levels and key[0] != 'NOWAKE')
         # NOWAKE is announced once per (session, last activity) and again every NOWAKE_REANNOUNCE_S while it lasts,
         # also when it already held at the start of the wait: a quiet level would never name a session that went
-        # silent before the supervisor re-armed, and a plain level would end every wait at once
-        silent = [(f'{key[1]}@{int(time.time() - after[key[1]]["idle_s"]) // 60}', line)
+        # silent before the supervisor re-armed, and a plain level would end every wait at once. The key is the
+        # recorded time of the last activity: one rebuilt as now - idle_s (whole seconds, read before this poll's
+        # work) drifted across a minute between two re-arms and announced the same silence again.
+        silent = [(f'{key[1]}@{nowake_minute(after[key[1]])}', line)
                   for key, line in current.items() if key[0] == 'NOWAKE' and key[1] in after]
         if silent:
             try:
