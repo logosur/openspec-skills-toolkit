@@ -16,6 +16,15 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-02: tres opciones de mensajes y diálogos, apagadas
+
+1. No hay nada que rehacer al recargar: el cambio añade `dialog_presence_min`, `prior_approval_min` y
+   `free_message_projects` a la pieza `supervision`, y las tres siguen apagadas hasta que el override de la máquina las
+   active. Mientras tanto tus preguntas y tus envíos se juzgan exactamente como antes.
+2. Si el override activa `dialog_presence_min`, un diálogo que el desarrollador contestó en una sesión cuenta como
+   presencia durante esos minutos: allí puede preguntársele, también a la supervisora. Las otras dos las activa él
+   mismo en el override; un agente no las enciende.
+
 ## 2026-12-01: subproyectos, varias supervisoras en un repositorio
 
 1. Lee `subproyectos.md` entero: una supervisora por ámbito (`main` más los subproyectos que declare el override de la
