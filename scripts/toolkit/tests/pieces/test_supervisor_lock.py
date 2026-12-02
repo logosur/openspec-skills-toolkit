@@ -2291,7 +2291,25 @@ print(json.dumps([lock._module('lock').subproject_of({}), lock._module('lock').s
         self.configure_two()
         listed = json.loads(self.run_cli('list', '--json').stdout)
         self.assertEqual(listed['locks'][0]['key'], key)
-        self.assertIsNone(listed['locks'][0]['subproject'])
+        self.assertEqual(listed['locks'][0]['subproject'], 'main')
+
+    def test_list_json_reports_main_for_the_main_lock_of_a_declaring_repository_and_keeps_an_undeclared_one(self):
+        # Scenario A: a repository that declares subprojects; its main lock (stored with a null scope) reads `main`.
+        repo = self.repo('demo-repo')
+        key = self.base_project(repo)['key']
+        self.configure_two()
+        for scope in ('main', 'app-web'):
+            r = self.run_cli('acquire', '--dir', repo, '--session', 'local_' + scope, '--subproject', scope)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        rows = {row['key']: row for row in json.loads(self.run_cli('list', '--json').stdout)['locks']}
+        self.assertEqual(rows[key]['subproject'], 'main')
+        self.assertEqual(rows[key + '--app-web']['subproject'], 'app-web')
+        # Scenario B: the same repository once its declarations are gone: the stored value comes back unchanged.
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            fh.write('{}')
+        rows = {row['key']: row for row in json.loads(self.run_cli('list', '--json').stdout)['locks']}
+        self.assertIsNone(rows[key]['subproject'])
+        self.assertEqual(rows[key + '--app-web']['subproject'], 'app-web')
 
     def test_scope_options_and_resolve_supervision_are_exported(self):
         for command in ('project', 'registry-dir', 'acquire', 'reclaim', 'beat', 'release', 'status', 'list', 'hold',
@@ -2430,7 +2448,7 @@ lock._module('lock').beat_owner(p, 'local_marketing')
         listed = json.loads(self.run_cli('list', '--json').stdout)
         self.assertEqual(len(listed['locks']), 3)
         self.assertEqual({row['key']: row['subproject'] for row in listed['locks']}, {
-            self.base['key']: None,
+            self.base['key']: 'main',
             self.base['key'] + '--app-web': 'app-web',
             self.base['key'] + '--marketing': 'marketing',
         })
@@ -3335,15 +3353,31 @@ print(lock._module('hook').hook_decide({json.dumps(payload)!r}))
         reason = self.ask('cli_local_own_app_web', os.path.join(self.repo_path, 'app'))
         self.assertIn('cerrojo ' + self.base['key'] + '--app-web', reason)
 
-    def stop(self, scope):
+    def stop(self, scope, env=None):
         owner = 'local_own_' + scope.replace('-', '_')
         payload = {'hook_event_name': 'Stop', 'session_id': 'cli_' + owner, 'cwd': self.repo_path,
                    'background_tasks': [{'status': 'running', 'command': f'supervisor-lock wait --owner {owner}'}]}
         out = self.python(LOADER + f"""
 lock = load('supervisor_lock')
 print(lock._module('hook').hook_decide({json.dumps(payload)!r}))
-""")
+""", env=env)
         return json.loads(out).get('reason', '') if out.strip() else ''
+
+    def test_the_skill_not_loaded_stop_message_names_the_scope_of_a_subproject_lock(self):
+        # Scenario: a fresh lock (no skill_seen) of each scope is told to load the skill; a subproject lock reads its
+        # scope (declared label, or the id when it has none), the main lock keeps the bare repository name.
+        skill = self.mkdir('fake-skill')
+        skill_file = os.path.join(skill, 'SKILL.md')
+        with open(skill_file, 'w') as fh:
+            fh.write('skill')
+        env = {'SUPERVISOR_SKILL_FILE': skill_file}
+        prefix = 'Tienes el cerrojo de supervisor de '
+        suffix = ' y no consta que hayas cargado la skill supervisa-sesiones.'
+        self.assertIn(prefix + 'demo-repo \u00b7 App and web' + suffix, self.stop('app-web', env))
+        self.assertIn(prefix + 'demo-repo \u00b7 marketing' + suffix, self.stop('marketing', env))
+        main = self.stop('main', env)
+        self.assertIn(prefix + 'demo-repo' + suffix, main)
+        self.assertNotIn('\u00b7', main)
 
     def test_an_owner_stop_only_sees_the_work_of_its_own_scope(self):
         for scope in ('app-web', 'marketing'):   # the watcher writes each lock's cache of finished sessions
