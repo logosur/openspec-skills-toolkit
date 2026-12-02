@@ -1,5 +1,6 @@
 """The question gate: may this session open a dialog to the developer now."""
 import json
+import math
 import os
 import re
 import time
@@ -97,6 +98,43 @@ def ask_gate_presence_minutes():
     return float(ASK_GATE_PRESENCE_MIN)
 
 
+def ask_gate_dialog_minutes():
+    """Minutes during which a dialog the developer answered in this session counts as their presence; 0 = off (the
+    default). Env ASK_GATE_DIALOG_PRESENCE_MIN wins over the config; a value that is not a finite number >= 0 is
+    ignored."""
+    try:
+        value = float(os.environ.get('ASK_GATE_DIALOG_PRESENCE_MIN', ''))
+        if math.isfinite(value) and value >= 0:
+            return value
+    except ValueError:
+        pass
+    return float(settings.DIALOG_PRESENCE_MIN)
+
+
+def dialog_clause():
+    """The sentence fragment the deny texts add about the dialog window; empty while the option is off."""
+    minutes = ask_gate_dialog_minutes()
+    return f' ni ha contestado un diálogo en esta sesión hace menos de {minutes:g} min' if minutes > 0 else ''
+
+
+def session_transcript(payload, session):
+    """The transcript file of this session, from the payload or from the session files, else None."""
+    path = payload.get('transcript_path')
+    if not (isinstance(path, str) and os.path.isfile(path)):
+        path = transcripts.session_files(session, payload.get('cwd'))[0]
+    return path or None
+
+
+def dialog_answer_age(path, now):
+    """Seconds since the developer answered a dialog of this session inside the dialog window, else None. Always None
+    while `dialog_presence_min` is off (nothing is read). Raises TimeoutError like the presence scan."""
+    minutes = ask_gate_dialog_minutes()
+    if minutes <= 0 or not path:
+        return None
+    when = human_turns.last_dialog_answer(path, now - minutes * 60)
+    return None if when is None else now - when
+
+
 def ask_gate_fresh_minutes():
     try:
         value = float(os.environ.get('ASK_GATE_FRESH_MIN', ''))
@@ -178,13 +216,14 @@ def developer_present(payload, session, now=None, minutes=None):
     there is no transcript or its scan runs over budget: unknown counts as away)."""
     now = time.time() if now is None else now
     minutes = ask_gate_presence_minutes() if minutes is None else minutes
-    path = payload.get('transcript_path')
-    if not (isinstance(path, str) and os.path.isfile(path)):
-        path = transcripts.session_files(session, payload.get('cwd'))[0]
+    path = session_transcript(payload, session)
     if not path:
         return None
     try:
-        return human_turns.last_human_input(path, now - minutes * 60)
+        seen = human_turns.last_human_input(path, now - minutes * 60)
+        if seen is None and ask_gate_dialog_minutes() > 0:   # the optional window of an answered dialog
+            seen = human_turns.last_dialog_answer(path, now - ask_gate_dialog_minutes() * 60)
+        return seen
     except TimeoutError:
         return None
 
@@ -193,23 +232,29 @@ def present_verdict(payload, session, now, minutes):
     """('dialog' | 'present', reason) when the developer is driving this session in person, else None. That is
     when their genuine message here is less than ASK_GATE_FRESH_MIN old, or inside the presence window and asks to be
     asked, or inside the presence window while another gate (cross-project) sent this session to a dialog for an order
-    given here. Used for supervised sessions and for the supervisor itself. Never raises
+    given here. With `dialog_presence_min` on, a dialog they answered here inside that window counts like a fresh
+    message. Used for supervised sessions and for the supervisor itself. Never raises
     TimeoutError: a transcript too big to scan in budget counts as away."""
-    path = payload.get('transcript_path')
-    if not (isinstance(path, str) and os.path.isfile(path)):
-        path = transcripts.session_files(session, payload.get('cwd'))[0]
+    path = session_transcript(payload, session)
+    answered_age = None
     try:
         seen = human_turns.last_human_input(path, now - minutes * 60, True) if path else None
+        if ask_gate_dialog_minutes() > 0 and not (seen and now - seen[0] < ask_gate_fresh_minutes() * 60):
+            answered_age = dialog_answer_age(path, now)  # a stale typed message newer than the dialog must not hide it
     except TimeoutError:
         ask_gate_error(f'{str(session)[:8]} presence scan over budget: counted as away')
-        seen = None  # unknown counts as away
-    if seen is None:
+        seen, answered_age = None, None  # unknown counts as away
+    if seen is None and answered_age is None:
         return None
-    age, said = now - seen[0], seen[1]
+    age, said = (now - seen[0], seen[1]) if seen is not None else (answered_age, '')
+    if answered_age is not None:
+        age = min(age, answered_age)
     if recent_deny_dialog(session, now):
         return 'dialog', f'cross-project dialog, developer input {int(age)} s ago'
-    if age < ask_gate_fresh_minutes() * 60 or asks_to_be_asked(said):
-        return 'present', f'developer input {int(age)} s ago'
+    if seen is not None and (now - seen[0] < ask_gate_fresh_minutes() * 60 or asks_to_be_asked(said)):
+        return 'present', f'developer input {int(now - seen[0])} s ago'
+    if answered_age is not None:
+        return 'present', f'developer answered a dialog {int(answered_age)} s ago'
     return None
 
 
@@ -265,6 +310,15 @@ def mailbox_lineage_decision(session, tool):
         return ''
     ask_gate_log(session, 'deny-mailbox-attached', tool, f'hangs from {parent}')
     return deny.deny_attached_mailbox(parent)
+
+
+def free_dialog_age(path, now, session):
+    """dialog_answer_age for a free session: a scan over budget counts as away (None) and is logged, never raised."""
+    try:
+        return dialog_answer_age(path, now)
+    except TimeoutError:
+        ask_gate_error(f'{str(session)[:8]} dialog scan over budget: counted as away')
+        return None
 
 
 def ask_gate_decide(payload, locks):
@@ -334,12 +388,20 @@ def ask_gate_decide(payload, locks):
             if asks_to_be_asked(said):
                 ask_gate_log(session, 'allow-requested', tool, f'developer asked to be asked, {int(age)} s ago')
                 return ''
+            answered_age = free_dialog_age(path, now, session)
+            if answered_age is not None:
+                ask_gate_log(session, 'allow-dialog-answered', tool, f'developer answered a dialog {int(answered_age)} s ago')
+                return ''
             if session_roles.is_mailbox_session(session, locks, payload.get('cwd')):
                 ask_gate_log(session, 'allow-mailbox', tool, 'question mailbox')
                 return ''
             ask_gate_log(session, 'deny-stale-presence', tool,
                          f'last developer input {int(age)} s ago (fresh window {fresh:g} min), no request to be asked')
             return deny.deny_absent(minutes, age, fresh)
+        answered_age = free_dialog_age(path, now, session)
+        if answered_age is not None:
+            ask_gate_log(session, 'allow-dialog-answered', tool, f'developer answered a dialog {int(answered_age)} s ago')
+            return ''
         if session_roles.is_mailbox_session(session, locks, payload.get('cwd')):
             ask_gate_log(session, 'allow-mailbox', tool, 'question mailbox')
             return ''
