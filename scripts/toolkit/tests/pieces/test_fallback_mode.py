@@ -1308,6 +1308,12 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         self.assertEqual(env['FALLBACK_MODE_VISIBLE'], 'yes')
         self.assertNotIn('synthetic-oauth', json.dumps(env))
 
+    def test_launcher_never_passes_the_ssh_agent_socket(self):
+        self.assertNotIn('SSH_AUTH_SOCK', C.load()['env_keep'])
+        out = self.run_launcher('-p', 'hi', env={'SSH_AUTH_SOCK': '/synthetic/agent.sock'})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn('SSH_AUTH_SOCK', self.fake_call()['env'])
+
     def test_launcher_wildcards_never_keep_sensitive_suffixes(self):
         sensitive = {'XDG_SESSION_TOKEN': 'synthetic-token', 'FALLBACK_MODE_API_KEY': 'synthetic-key',
                      'XDG_SESSION_SECRET': 'synthetic-secret', 'FALLBACK_MODE_PASSWORD': 'synthetic-password'}
@@ -1924,6 +1930,24 @@ class GateKimiTests(GateBase):
                         '~/.claude/scripts/test-account env-file'):
             with self.subTest(command=command):
                 self.denied(self.kimi('Bash', {'command': command}), 'test-account')
+
+    def test_gate_kimi_denies_remote_host_commands_even_when_the_allow_list_names_them(self):
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'},
+                         'command_allowlist': ['cat', 'git', 'grep', 'ssh', 'scp', 'sftp', 'rsync']})
+        for command in ('ssh user@example.test ls', 'scp file user@example.test:/tmp', 'sftp example.test',
+                        '/usr/bin/ssh -p 22 example.test', 'rsync -a src/ user@example.test:/srv/',
+                        'rsync -a src/ example.test:/srv/', 'rsync -a rsync://example.test/mod/ dst/',
+                        'rsync -e ssh -a src/ dst/', 'rsync --rsh=ssh -a src/ dst/', 'grep x file && ssh example.test'):
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), 'remote host')
+        # rsync between local folders, and the word `ssh` as an argument, are not a remote connection
+        os.makedirs(os.path.join(self.cwd, 'a'), exist_ok=True)
+        self.assertIsNone(self.kimi('Bash', {'command': 'rsync -a a/ b/'}))
+        self.assertIsNone(self.kimi('Bash', {'command': 'grep ssh a/notes.txt'}))
+
+    def test_gate_kimi_denies_ssh_with_the_default_allow_list_too(self):
+        out = self.kimi('Bash', {'command': 'ssh example.test ls'})
+        self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
 
     def test_gate_kimi_protected_push_is_denied_but_own_feature_push_passes(self):
         for command in ('git push origin HEAD:main', 'git push origin develop', 'git push origin :production'):
