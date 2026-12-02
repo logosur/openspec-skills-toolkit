@@ -357,16 +357,21 @@ def supervisor_locks():
     return [lock for lock in found if isinstance(lock, dict)]
 
 
-def beat_within(lock, window):
-    """True when the lock's heartbeat is at most `window` seconds old (and at most 300 s in the future)."""
+def beat_age(lock):
+    """Seconds since the lock's heartbeat (negative when it is in the future), or None when it cannot be read."""
     try:
         beat = datetime.datetime.fromisoformat(lock["heartbeat"])
         if beat.tzinfo is None:
             beat = beat.astimezone()
-        age = now() - beat.timestamp()
+        return now() - beat.timestamp()
     except (KeyError, TypeError, ValueError, OverflowError):
-        return False
-    return -300 <= age <= window
+        return None
+
+
+def beat_within(lock, window):
+    """True when the lock's heartbeat is at most `window` seconds old (and at most 300 s in the future)."""
+    age = beat_age(lock)
+    return age is not None and -300 <= age <= window
 
 
 def lock_roles():
@@ -393,16 +398,24 @@ ANY_SCOPE = object()   # a session of a lock with no scope field (a repository w
 
 def lock_scopes():
     """{local session id: declared subproject id, or None for main} of the owner, closer and questions session of every
-    supervisor lock that records a scope. A lock with no `subproject` field (a repository without subprojects) adds
-    nothing, so its sessions keep the legacy handling. Each scoped lock keeps its own entries: nothing is merged by
-    repository."""
+    live supervisor lock that records a scope: the same liveness windows as `lock_roles` (owner, closer: LOOKBACK) and
+    `mailbox_ids` (questions session: MAILBOX_LOOKBACK), so a stale lock never claims an id. A lock with no
+    `subproject` field (a repository without subprojects) adds nothing, so its sessions keep the legacy handling. Each
+    scoped lock keeps its own entries: nothing is merged by repository. When two live locks name the same session id
+    (a reused mailbox), the one with the most recent heartbeat wins, whatever the order of the files (an exact tie goes
+    to the first file by name)."""
     scopes = {}
+    freshest = {}
     for lock in supervisor_locks():
         if "subproject" not in lock:
             continue
+        age = beat_age(lock)
         scope = lock["subproject"] if isinstance(lock["subproject"], str) and lock["subproject"] else None
-        for key in ("closer", "mailbox", "session_id"):
-            if isinstance(lock.get(key), str) and lock[key]:
+        for key, window in (("closer", LOOKBACK), ("mailbox", MAILBOX_LOOKBACK), ("session_id", LOOKBACK)):
+            if not (isinstance(lock.get(key), str) and lock[key] and beat_within(lock, window)):
+                continue
+            if lock[key] not in freshest or age < freshest[lock[key]]:
+                freshest[lock[key]] = age
                 scopes[lock[key]] = scope
     return scopes
 

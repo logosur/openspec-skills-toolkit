@@ -120,6 +120,9 @@ integrate or fallback hand-off outside the isolated tests until section 8.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_subprojects_s5.SubprojectIntegrationTest` runs two
       timed synthetic commands without overlap, keeps unrelated repositories independent and propagates exit 23 before a
       successful sibling run.
+      Review fixes: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_subprojects_fix` proves the mutex outlives
+      the command group when the wrapper gets SIGTERM/SIGHUP/SIGINT (exit 128+signal) and that every wrapper failure prints a
+      `supervisor-lock integrate:` stderr line a command's own exit code never produces.
 - [x] 5.4 Verify invoking-worktree membership and preserve all existing command authorization. Do not claim semantic
       parsing of arbitrary shell targets; if stronger branch-target enforcement is requested, resolve design open
       question 2 before adding an interface.
@@ -140,6 +143,8 @@ integrate or fallback hand-off outside the isolated tests until section 8.
       questions session's ids and tell each owner/closer which scoped watcher to rearm.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_account_switch.SubprojectAccountSwitchTest` covers
       three owners, two closers and separate pending ids for two mailboxes.
+      Review fixes: stale locks no longer claim a session id (most recent live heartbeat wins) and a legacy item without
+      `subproject` stays main's (`test_a_stale_scoped_lock_…`, `test_a_legacy_item_without_a_scope_…`).
 - [x] 6.3 Change `project-pause.snapshot` to record all repository locks while retaining legacy singular-marker reads;
       pause all scopes, preserve every owner/mailbox in free, and include every active supervisor in resume wake planning.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_project_pause.SubprojectPauseTest` covers three-lock

@@ -89,7 +89,13 @@ def build_parser():
     p.add_argument('command', nargs=argparse.REMAINDER,
                    help='after `--`: the already authorized command, run from --dir (the invocation worktree, which '
                         'must belong to your subproject) under the integration lock shared by the repository; its exit '
-                        'status is returned. Holding the lock authorizes nothing')
+                        'status is returned. Holding the lock authorizes nothing. Exit codes 2, 5, 10 and 127 can be the '
+                        "command's own as well as the wrapper's: a failure of the wrapper itself (wrong scope, not the "
+                        'owner, mutex timeout, command not startable, or a signal that stopped the command) always '
+                        'prints one stderr line that starts with `supervisor-lock integrate:`; without that line the '
+                        'code is the command\'s. SIGTERM, SIGHUP and SIGINT sent to the wrapper are forwarded to the '
+                        "command's process group, the mutex is released only after it is gone, and the exit is "
+                        '128 plus the signal')
     add('skill-lint', lint.cmd_skill_lint, directory=False)
     p = add('wait-closer', closing.cmd_wait_closer, session=True, scoped=True)
     p.add_argument('--timeout', type=float, default=1800)
