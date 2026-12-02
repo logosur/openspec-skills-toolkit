@@ -1103,6 +1103,30 @@ class SubprojectQueueTest(SubprojectBase):
         self.assertEqual(r.returncode, 2)
         self.assertIn('--subproject needs --project', r.stderr)
 
+    def test_list_with_an_unknown_subproject_exits_2_naming_the_valid_scopes(self):
+        # Scenario A: a declaring repository and an id it does not declare.
+        self.three()
+        r = self.run_cli('list', '--project', self.repo, '--subproject', 'nope')
+        self.assertEqual((r.returncode, r.stdout), (2, ''))
+        self.assertIn('UNKNOWN SUBPROJECT nope; valid scopes: main, app-web, marketing', r.stderr)
+        for extra in (('--json',), ('--due',), ('--open',)):
+            self.assertEqual(self.run_cli('list', '--project', self.repo, '--subproject', 'nope', *extra).returncode, 2,
+                             extra)
+        # Scenario B: the known ids and main keep listing exactly their own items.
+        self.assertEqual(self.scopes('--project', self.repo, '--subproject', 'app-web'), {'web question': 'app-web'})
+        self.assertEqual(self.scopes('--project', self.repo, '--subproject', 'main'), {'main question': None})
+
+    def test_list_with_a_subproject_on_an_undeclared_repository_keeps_filtering_without_failing(self):
+        # Scenario C: nothing declared for this repository (the machine declares another one): no new refusal.
+        self.add(self.repo, 'plain question')
+        self.declare({'other-repo': {'app-web': {'paths': ['app']}}})
+        r = self.run_cli('list', '--project', self.repo, '--subproject', 'nope', '--json')
+        self.assertEqual((r.returncode, json.loads(r.stdout)), (0, []))
+        self.assertEqual(self.run_cli('list', '--project', self.repo, '--subproject', 'main', '--json').returncode, 0)
+        self.declare({})
+        r = self.run_cli('list', '--project', self.repo, '--subproject', 'nope', '--json')
+        self.assertEqual((r.returncode, json.loads(r.stdout)), (0, []))
+
     def test_the_same_question_in_two_scopes_is_two_items(self):
         first = self.add(self.web, 'shared question')
         second = self.add(self.marketing, 'shared question')
