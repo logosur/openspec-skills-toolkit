@@ -16,6 +16,20 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-02 (5): las apps Android se compilan en el corredor de la nube; Actions solo para iOS
+
+1. Lee de nuevo la regla `trabajos-pesados.md` (primera viñeta) y `piezas-opcionales.md`: `cloud-tests build <destino>`
+   pide ahora la compilación de Android al mismo corredor de Claude en la nube que corre los tests; `build-fetch <id>`
+   baja los ficheros verificados de una rama temporal del remoto y la borra.
+2. Si una receta de tu proyecto declara un destino Android con `workflow` (el formato anterior), reescríbela: el destino
+   lleva `suite` (una suite de la receta que compila), `platform: android` y `artifacts` (globs de los ficheros). Un
+   destino que solo tenía `workflow` y no es de iOS deja de valer y `build` contesta `BUILD_RECIPE_INVALID`.
+3. iOS sigue en el flujo de GitHub Actions del proyecto, con `platform: ios` y `workflow`: se lanza a mano y solo al
+   publicar una versión. El flujo de iOS debe arrancar solo con `workflow_dispatch`; con otro disparador, `build`
+   contesta `BUILD_WORKFLOW_NOT_MANUAL`. Los certificados de Apple los crea el desarrollador, nunca una sesión.
+4. Un repositorio público necesita `allow_public: true` en el destino Android, porque los ficheros viajan por una rama
+   que cualquiera puede leer.
+
 ## 2026-12-02 (4): rol de máquina (activa o en reserva)
 
 1. Lee de nuevo la tabla de salidas de `acquire` en `arranque.md`: hay una salida nueva, `11 STANDBY`, en una máquina
