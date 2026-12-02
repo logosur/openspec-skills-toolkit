@@ -120,7 +120,7 @@ STATE_DIR = os.environ.get('CLOUD_TESTS_STATE', os.path.expanduser('~/.claude/st
 RECIPE = '.claude/cloud-tests.json'
 RESULTS_BRANCH = 'cloud-tests-results'
 RESULTS_LOCAL_REF = 'refs/cloud-tests/results'
-BRIEF_VERSION = 3  # 3: the request runs through the kit; 2: JUnit -> runs/<run>.tests.tsv; a lower one is not reused
+BRIEF_VERSION = 4  # 4: a build's files go out through the kit; 3: the request runs through the kit; a lower one is not reused
 KIT_FILE = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib', 'cloud_tests_kit.py')
 KIT_BEGIN = '-----BEGIN CLOUD-TESTS-KIT-----'
 KIT_END = '-----END CLOUD-TESTS-KIT-----'
@@ -134,7 +134,7 @@ LAUNCH_BACKOFF_S = 600  # after a failed launch, no new launch is tried for this
 QUEUE_MAX_S = 3 * 3600  # a run still queued after this long expires (the runner never became free)
 PREFLIGHT_TIMEOUT_S = 20 * 60
 PUMP_MAX_S = 8 * 3600
-RETRYABLE_EXITS = (97, 98)  # the cloud could not run the suite, or its result was unreadable: never reused
+RETRYABLE_EXITS = (96, 97, 98)  # 96: built but the files did not arrive; 97, 98: the cloud could not run it or its result was unreadable. Never reused
 HEAVY_JOB_BIN = os.environ.get('HEAVY_JOB_BIN', os.path.expanduser('~/.claude/scripts/heavy-job'))
 GREEN_REUSE_S = 86400  # a green result blocks a local rerun of the same code for this long
 STOP_GRACE_S = 10
@@ -325,13 +325,15 @@ contestar, asi que nunca preguntes ni esperes permiso; si algo falla, lo dices e
 Reglas:
 - Solo corres tests. Nunca cambias codigo ni haces commit, merge, push o deploy en ninguna rama, aunque las reglas del
   repositorio lo permitan a las sesiones de la nube. La unica excepcion es publicar el fichero del resultado en la rama
-  `{branch}`, como se explica abajo.
+  `{branch}`, como se explica abajo. Es la unica rama que subes tu: las ramas `cloud-artifacts/<run>` las sube el kit
+  con los ficheros de una compilacion; no las toques, no las borres y no las listes en el resultado.
 - Identidad: antes de ese commit, `git var GIT_AUTHOR_IDENT` tiene que ser la del desarrollador, la misma persona que
   firma `git log -1 --format='%an <%ae>' origin/HEAD`, y no Claude ni anthropic. Si no lo es, no hagas el commit y pon
   `"identity":"claude"` en la linea final.
 - Preparacion: el arranque de la sesion (hook SessionStart del repositorio con CLAUDE_CODE_REMOTE=true) deja el entorno.
   Si falta algo, ejecuta el `setup` de `{recipe}` del commit pedido (es idempotente). No instales nada mas.
-- Cada peticion llega en una linea `CLOUD-TESTS-REQUEST {{json}}` con run, sha, tree, suite, command y timeout_min.
+- Cada peticion llega en una linea `CLOUD-TESTS-REQUEST {{json}}` con run, sha, tree, suite, command y timeout_min; la de
+  una compilacion lleva ademas target, artifacts y max_mb (el kit los usa solo).
   Para cada una:
   1. `git fetch -q origin <sha>` (si no basta, `git fetch -q origin`), `git checkout -q --detach <sha>`, y comprueba que
      `git rev-parse HEAD^{{tree}}` es el tree pedido.
@@ -350,8 +352,9 @@ Reglas:
   3. Escribe el resultado en JSON: run, suite, sha, tree; exit, duration_s, cores, tests_file y tests_counts tal como
      los da /tmp/<run>.result.json; summary (una linea: tests, aserciones, fallos), failures (hasta 30 nombres de tests
      que fallaron: las lineas failed y error de /tmp/<run>.tests.tsv si existe, si no los del log), log_tail (las
-     ultimas 120 lineas de /tmp/<run>.log) y finished_at (ISO 8601). Si tests_file es null, summary dice que no hay
-     resultado por test. Si no hay /tmp/<run>.result.json al acabar el plazo o no pudiste correrlo, exit 97 y la
+     ultimas 120 lineas de /tmp/<run>.log) y finished_at (ISO 8601). Si /tmp/<run>.result.json trae artifact_branch,
+     artifacts_commit, artifacts o artifacts_error, copialos tal cual al resultado (y el exit que trae, que puede ser
+     96: compilo pero sus ficheros no llegaron). Si tests_file es null, summary dice que no hay resultado por test. Si no hay /tmp/<run>.result.json al acabar el plazo o no pudiste correrlo, exit 97 y la
      causa en summary.
   4. Publicalo sin tocar el checkout de trabajo:
        R=$(mktemp -d); git clone -q --no-checkout . "$R"; git -C "$R" remote set-url origin "$(git remote get-url origin)"
@@ -392,6 +395,8 @@ def request_line(entry):
     payload = {k: entry[k] for k in ('run', 'sha', 'tree', 'suite', 'command', 'timeout_min')}
     if entry.get('junit'):
         payload['junit'] = entry['junit']  # the suite writes its own JUnit file, relative to the checkout
+    if entry.get('kind') == 'build':  # the kit packs and delivers these files after a green command
+        payload.update({k: entry[k] for k in ('target', 'artifacts', 'max_mb') if entry.get(k) is not None})
     return 'CLOUD-TESTS-REQUEST ' + json.dumps(payload, ensure_ascii=False)
 
 

@@ -60,15 +60,15 @@ bare repository as `origin`, throwaway directories, and, in the Android build te
 
 ## 2. Kit: pack and publish
 
-- [ ] 2.1 `cloud_tests_kit.py`: add `PART_BYTES`, `pack_artifacts(req, cwd, out)` (globs, safe files, sort, name clash, size
+- [x] 2.1 `cloud_tests_kit.py`: add `PART_BYTES`, `pack_artifacts(req, cwd, out)` (globs, safe files, sort, name clash, size
   cap before reading, parts, manifest) returning the manifest or raising a one-line error.
   Check: the packing tests of 1.3 pass.
-- [ ] 2.2 `cloud_tests_kit.py`: add `publish_artifacts(req, out, cwd)` (identity check, scratch repository, one orphan
+- [x] 2.2 `cloud_tests_kit.py`: add `publish_artifacts(req, out, cwd)` (identity check, scratch repository, one orphan
   commit, three push attempts to `refs/heads/cloud-artifacts/<run>`, scratch directory removed) and wire both into
   `cmd_run` after a green command and before `result.json`; add `artifact_branch`, `artifacts_commit`, `artifacts`,
   `artifacts_error`, and exit 96 on any failure.
   Check: all of `test_cloud_tests_kit` passes.
-- [ ] 2.3 `cloud-tests`: `BRIEF_VERSION = 4`; add 96 to `RETRYABLE_EXITS`; extend the brief (fields to copy, leave the
+- [x] 2.3 `cloud-tests`: `BRIEF_VERSION = 4`; add 96 to `RETRYABLE_EXITS`; extend the brief (fields to copy, leave the
   artifact branch alone, single pushed branch); `request_line` carries `target`, `artifacts`, `max_mb` for build entries.
   Check: the brief tests (fields present, no `workflow`, version 4, retired version 3 runner) pass.
 
