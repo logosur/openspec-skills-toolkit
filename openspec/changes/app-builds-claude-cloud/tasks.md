@@ -174,11 +174,11 @@ bare repository as `origin`, throwaway directories, and, in the Android build te
 
 ## 8. This repository's own build target and the real build
 
-- [ ] 8.1 `scripts/cloud/android-probe.sh`: when `ANDROID_PROBE_OUT` is set and an `.aab` exists, copy it there; print its
+- [x] 8.1 `scripts/cloud/android-probe.sh`: when `ANDROID_PROBE_OUT` is set and an `.aab` exists, copy it there; print its
   path in the summary. Nothing else changes (exit 0 whatever it finds).
   Check: `bash -n scripts/cloud/android-probe.sh`; a small shell test in a temp folder with a fake bundle path (the probe's
   tail is wrapped in a function that the test sources) shows the copy happens only with the variable.
-- [ ] 8.2 `.claude/cloud-tests.json`: suite `android-build-probe` (`ANDROID_PROBE_OUT=build-out bash
+- [x] 8.2 `.claude/cloud-tests.json`: suite `android-build-probe` (`ANDROID_PROBE_OUT=build-out bash
   scripts/cloud/android-probe.sh`, `timeout_min` 75) and target `android-probe` (`platform: android`, `suite`, `artifacts:
   ["build-out/*.aab"]`, `timeout_min` 75, `allow_public: true`, a `note` that it builds a throwaway app).
   Check: the recipe validates in the unit test of 1.1 (invalid-recipe rejection is tested there, against a local bare
@@ -186,7 +186,7 @@ bare repository as `origin`, throwaway directories, and, in the Android build te
   probed: with the commit unpushed, `python3 global/scripts/cloud-tests build android-probe` answers `NOT_PUSHED` (exit 4).
   Note for the implementer: today `cmd_build` checks the target against the working-tree recipe (exit 3) before the push
   check; with the pushed-commit rule the push check comes first, then recipe validity, then the target lookup.
-- [ ] 8.3 Gates before the real build: `openspec validate app-builds-claude-cloud --strict`; `python3 -m unittest
+- [x] 8.3 Gates before the real build: `openspec validate app-builds-claude-cloud --strict`; `python3 -m unittest
   scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py`; the module runs of tasks 1 to 6, each as its own command (never several test files in one command, which would count as a
   suite);
   `python3 scripts/privacy-check.py --staged --require-private`. The toolkit's complete test suite is not run on this
@@ -225,7 +225,7 @@ configuration session of the machine does the following after this change is ins
 
 ## 10. Closing
 
-- [ ] 10.1 `openspec validate app-builds-claude-cloud --strict` exits 0.
-- [ ] 10.2 `python3 scripts/privacy-check.py --staged --require-private` and `--message <file>` exit 0.
-- [ ] 10.3 One commit per task group, English messages, the configured identity, no hook skipped; push the branch; open no
+- [x] 10.1 `openspec validate app-builds-claude-cloud --strict` exits 0.
+- [x] 10.2 `python3 scripts/privacy-check.py --staged --require-private` and `--message <file>` exit 0.
+- [x] 10.3 One commit per task group, English messages, the configured identity, no hook skipped; push the branch; open no
   pull request from this change's authoring session.
