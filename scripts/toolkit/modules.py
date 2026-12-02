@@ -37,6 +37,7 @@ class Module:
     optional: dict
     files: list[FileEntry] = field(default_factory=list)
     hooks: list[Path] = field(default_factory=list)
+    settings: list[Path] = field(default_factory=list)   # base layers for the non-hook keys of settings.json
     config: list[str] = field(default_factory=list)
     depends: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -90,6 +91,11 @@ def load(name: str) -> Module:
         if not fpath.is_file():
             raise ManifestError(f'{name}: hook fragment {frag} does not exist')
         mod.hooks.append(fpath)
+    for base in data.get('settings') or []:
+        bpath = REPO_ROOT / base
+        if not bpath.is_file():
+            raise ManifestError(f'{name}: settings layer {base} does not exist')
+        mod.settings.append(bpath)
     return mod
 
 

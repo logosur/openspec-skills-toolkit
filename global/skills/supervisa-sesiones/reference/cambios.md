@@ -16,7 +16,7 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
-## 2026-12-02: auditoría de la supervisión (NOWAKE, recarga por contenido, mensajes y propagación)
+## 2026-12-02 (3): auditoría de la supervisión (NOWAKE, recarga por contenido, mensajes y propagación)
 
 1. Lee de nuevo `vigilancia.md`: hay un evento nuevo, `NOWAKE <id> <s>s`, para una sesión ociosa y callada más de
    `nowake_min` (20 min) a la que nada despertará. Mira qué espera; si eso murió, relánzalo o ciérrala.
@@ -29,6 +29,15 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
 4. `handoff-guard` vigila ahora todas las reglas globales (`~/.claude/rules/*.md`) y `~/.claude/CLAUDE.md` para cada
    sesión, no solo las tres de su lista, y juzga por contenido (sha256 desde que la sesión empezó): si te para al
    terminar un turno por «Cambió al menos una regla global», relee la regla que nombra antes de seguir.
+
+## 2026-12-02 (2): las apps se compilan en la nube, no en esta máquina
+
+1. Lee el bloque del corredor de la nube en `piezas-opcionales.md`: compilar una app (Android, iOS, lo que sea) se
+   deniega en local, con `heavy-job` o sin él, y se hace con `cloud-tests build <objetivo>`.
+2. Lee `.claude/cloud-tests.json` de tu proyecto. Si el
+   proyecto compila apps y no tiene la sección `builds`, pide a una sesión que la añada (flujo de GitHub Actions que
+   compila en depuración o sin firmar y sube el artefacto) y aparca mientras tanto cualquier paso de build local.
+3. En el próximo encargo que compile una app, da el comando de la nube en vez de uno local.
 
 ## 2026-12-02: tres opciones de mensajes y diálogos, apagadas
 

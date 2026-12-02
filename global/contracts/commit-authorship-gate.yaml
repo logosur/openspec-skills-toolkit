@@ -16,3 +16,36 @@ probes:
     stdin_raw: "{not json"
     exit: [0]
     stdout: empty
+  - name: skipping git hooks through Monitor is denied
+    stdin: {tool_name: Monitor, tool_input: {command: "git commit --no-verify -m x"}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: skipping git hooks through a terminal connector is denied
+    stdin: {tool_name: mcp__terminal__run_in_terminal, tool_input: {command: "git commit -n -m x"}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: an identity variable in front of another program is denied
+    stdin: {tool_name: Bash, tool_input: {command: "GIT_AUTHOR_NAME=someone make release"}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: a config override through the environment is denied
+    stdin: {tool_name: Bash, tool_input: {command: "GIT_CONFIG_COUNT=1 git commit -m x"}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: attribution in a commit message is denied
+    stdin: {tool_name: Bash, tool_input: {command: "git commit -m \"x\" -m \"Co-Authored-By: Someone <a@example.test>\""}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: a heredoc that only writes text about these options passes
+    stdin: {tool_name: Bash, tool_input: {command: "cat >> note.md <<'EOF'\nUse GIT_AUTHOR_NAME=x with git commit --no-verify\nEOF"}}
+    exit: [0]
+    stdout: empty
+  - name: a tool input without a command fails open
+    stdin: {tool_name: Monitor, tool_input: {ws: {url: "wss://example.test/x"}}}
+    exit: [0]
+    stdout: empty

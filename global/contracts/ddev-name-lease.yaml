@@ -1,0 +1,18 @@
+piece: ddev-name-lease
+dest: scripts/ddev-name-lease
+kind: cli
+probes:
+  - name: list on an empty state dir exits 0
+    args: [list]
+    exit: [0]
+    stdout: any
+    contains: "No leases."
+  - name: a bad subcommand fails cleanly
+    args: [no-such-subcommand]
+    exit: [2]
+    stdout: any
+  - name: claim outside a project is refused
+    args: [claim]
+    exit: [1]
+    stdout: any
+    stderr_contains: "Not inside a DDEV project."
