@@ -11,9 +11,18 @@ in /tmp/<run>.log, and hooks that record every test without touching PYTEST_ADDO
   - otherwise, JUnit XML files written during the run.
 It writes /tmp/<run>.tests.tsv (one `outcome<TAB>id` line per test: passed, failed, error, skipped) and
 /tmp/<run>.result.json, and prints that JSON as its last line. Stdlib only.
+
+A request that carries `artifacts` (a build) also has its files delivered after a green command: they are packed into
+parts of PART_BYTES plus a manifest in /tmp/<run>.artifacts/ and pushed as one orphan commit to the branch
+`cloud-artifacts/<run>` of the checkout's origin. The result then has `artifact_branch`, `artifacts_commit` and
+`artifacts`; if the files did not arrive it has `artifacts_error` and exit 96 (built, not delivered).
 """
+import glob
+import hashlib
 import json
 import os
+import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -23,6 +32,11 @@ import xml.etree.ElementTree as ET
 MAX_LINES = 50000
 TMP = os.environ.get('CLOUD_TESTS_KIT_TMP', '/tmp')
 OUTCOMES = ('passed', 'failed', 'error', 'skipped')
+PART_BYTES = 40 * 1024 * 1024       # one part of a delivered file (a module constant so tests can shrink it)
+PUSH_ATTEMPTS = 3
+PUSH_RETRY_S = 5
+ARTIFACT_BRANCH = 'cloud-artifacts/%s'
+ASSISTANT_IDENT = re.compile(r'claude|anthropic', re.I)
 SKIP_DIRS = {'node_modules', '.git', '.venv', 'venv', '__pycache__', '.tox', '.mypy_cache', '.pytest_cache'}
 
 PYTEST_PLUGIN = r'''"""cloud-tests: one outcome per test, written as TSV in CLOUD_TESTS_RESULTS_DIR (outermost session only)."""
@@ -264,6 +278,140 @@ def run_command(command, env, cwd, log_path, timeout_s):
     return 128 - code if code < 0 else code
 
 
+class ArtifactError(Exception):
+    """The build's files could not be packed or delivered; the message is one line."""
+
+
+def _one_line(text, limit=300):
+    text = re.sub(r'(://)[^/@\s]+@', r'\1', ' '.join(str(text or '').split()))   # never echo credentials of a URL
+    return text if len(text) <= limit else text[:limit - 3] + '...'
+
+
+def _expand(patterns, cwd):
+    """Sorted, deduplicated [(name, relative path, real path)] of the regular files the patterns match in the checkout."""
+    root = os.path.realpath(cwd)
+    found = {}
+    for pattern in patterns:
+        if not isinstance(pattern, str) or not pattern or os.path.isabs(pattern) or '..' in pattern.split('/'):
+            raise ArtifactError(f'artifact pattern {pattern!r} must be relative and stay inside the checkout')
+        matched = False
+        for hit in sorted(glob.glob(os.path.join(glob.escape(root), pattern), recursive=True)):
+            real = os.path.realpath(hit)
+            if real != root and not real.startswith(root + os.sep):
+                raise ArtifactError(f'{pattern}: a match resolves outside the checkout')
+            if not os.path.isfile(real):
+                continue
+            matched = True
+            found[os.path.relpath(hit, root)] = real
+        if not matched:
+            raise ArtifactError(f'no file matches {pattern}')
+    files = sorted(((os.path.basename(rel), rel, real) for rel, real in found.items()))
+    names = [name for name, _, _ in files]
+    for name in sorted(set(names)):
+        if names.count(name) > 1:
+            raise ArtifactError(f'two files are named {name}: artifacts are stored by name')
+    return files
+
+
+def pack_artifacts(req, cwd, out):
+    """Pack the files `req['artifacts']` matches under `cwd` into `out` (parts and manifest.json); return the manifest."""
+    files = _expand(req.get('artifacts') or [], cwd)
+    cap = int(float(req.get('max_mb') or 300) * 1024 * 1024)
+    total = sum(os.path.getsize(real) for _, _, real in files)
+    if total > cap:
+        raise ArtifactError(f'the files add up to {total} bytes, over max_mb ({req.get("max_mb") or 300})')
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    entries = []
+    for name, rel, real in files:
+        digest = hashlib.sha256()
+        size = 0
+        parts = 0
+        with open(real, 'rb') as source:
+            while True:
+                chunk_len = 0
+                parts += 1
+                if parts > 99:
+                    raise ArtifactError(f'{name} needs more than 99 parts')
+                with open(os.path.join(out, '%s.part.%02d' % (name, parts)), 'wb') as part:
+                    while chunk_len < PART_BYTES:
+                        block = source.read(min(1024 * 1024, PART_BYTES - chunk_len))
+                        if not block:
+                            break
+                        part.write(block)
+                        digest.update(block)
+                        chunk_len += len(block)
+                size += chunk_len
+                if chunk_len < PART_BYTES:
+                    break
+        if parts > 1 and chunk_len == 0:      # a size that is an exact multiple leaves one empty trailing part
+            os.remove(os.path.join(out, '%s.part.%02d' % (name, parts)))
+            parts -= 1
+        entries.append({'name': name, 'path': rel, 'bytes': size, 'sha256': digest.hexdigest(), 'parts': parts})
+    manifest = {'version': 1, 'run': req['run'], 'target': req.get('target'), 'commit': req.get('sha'),
+                'tree': req.get('tree'), 'files': entries}
+    with open(os.path.join(out, 'manifest.json'), 'w', encoding='utf-8') as handle:
+        json.dump(manifest, handle, indent=1)
+    return manifest
+
+
+def _git(args, cwd, check=True):
+    done = subprocess.run(['git', *args], cwd=cwd, capture_output=True, text=True, timeout=600)
+    if check and done.returncode != 0:
+        raise ArtifactError(_one_line('git %s failed: %s' % (args[0], done.stderr or done.stdout)))
+    return done
+
+
+def publish_artifacts(req, out, cwd):
+    """Push `out` as one orphan commit to cloud-artifacts/<run> of the checkout's origin; return the result fields."""
+    try:
+        with open(os.path.join(out, 'manifest.json'), encoding='utf-8') as handle:
+            manifest = json.load(handle)
+    except (OSError, ValueError) as error:
+        raise ArtifactError(_one_line(f'no manifest to publish: {error}'))
+    branch = ARTIFACT_BRANCH % req['run']
+    origin = _git(['remote', 'get-url', 'origin'], cwd).stdout.strip()
+    git_dir = os.path.join(out, '.git')
+    try:
+        _git(['init', '-q'], out)
+        done = _git(['var', 'GIT_AUTHOR_IDENT'], out, check=False)
+        if done.returncode != 0 or not done.stdout.strip():
+            raise ArtifactError('no git identity is configured for the commit of the artifacts')
+        if ASSISTANT_IDENT.search(done.stdout):
+            raise ArtifactError('the git identity of the artifacts commit is the assistant\'s: the identity must be the developer\'s')
+        _git(['add', '-A', '-f'], out)
+        _git(['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', f'cloud-artifacts {req["run"]}'], out)
+        commit = _git(['rev-parse', 'HEAD'], out).stdout.strip()
+        last = ''
+        for attempt in range(PUSH_ATTEMPTS):
+            if attempt and PUSH_RETRY_S:
+                time.sleep(PUSH_RETRY_S)
+            done = _git(['push', '-q', origin, f'HEAD:refs/heads/{branch}'], out, check=False)
+            if done.returncode == 0:
+                break
+            last = done.stderr or done.stdout
+        else:
+            raise ArtifactError(_one_line(f'push of {branch} failed {PUSH_ATTEMPTS} times: {last}'))
+    except subprocess.TimeoutExpired:
+        raise ArtifactError('git timed out while publishing the artifacts')
+    finally:
+        shutil.rmtree(git_dir, ignore_errors=True)
+    return {'artifact_branch': branch, 'artifacts_commit': commit,
+            'artifacts': [{'name': f['name'], 'bytes': f['bytes'], 'sha256': f['sha256']} for f in manifest['files']]}
+
+
+def deliver_artifacts(req, cwd, base):
+    """Pack and publish; return the fields to add to the result. A failure is {'artifacts_error': ..., 'exit': 96}."""
+    try:
+        out = base + '.artifacts'
+        pack_artifacts(req, cwd, out)
+        return publish_artifacts(req, out, cwd)
+    except ArtifactError as error:
+        return {'artifacts_error': str(error), 'exit': 96}
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return {'artifacts_error': _one_line(f'{type(error).__name__}: {error}'), 'exit': 96}
+
+
 def cmd_run(request_path):
     with open(request_path, encoding='utf-8') as fh:
         req = json.load(fh)
@@ -286,6 +434,8 @@ def cmd_run(request_path):
     result = {'run': rid, 'exit': code, 'duration_s': int(round(finished - started)), 'cores': os.cpu_count(),
               'tests_file': tests_file, 'tests_counts': counts_of(lines) if lines else None, 'tests_source': source,
               'log': base + '.log'}
+    if code == 0 and req.get('artifacts'):
+        result.update(deliver_artifacts(req, cwd, base))
     with open(base + '.result.json', 'w', encoding='utf-8') as fh:
         json.dump(result, fh)
     print(json.dumps(result))
