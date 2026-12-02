@@ -3,7 +3,13 @@
 Is this command line heavy, of which kind, and which pool does it take? It reads the command and, besides, only
 small files the command names: the directory a test runner targets (to count its test files), a shell script the
 command executes (at most SCRIPT_MAX_BYTES, to judge its own commands) and the project's cloud recipe
-(`.claude/cloud-tests.json`, whose `local_commands` are heavy). No state, no /proc, no config.
+(`.claude/cloud-tests.json`, whose `local_commands` are heavy), plus the package.json and the Makefile a
+`npm run X` or `make X` resolves through (kind `app-build`). No state, no /proc, no config.
+
+Kind `app-build`: a command that produces an app artifact (an APK, an AAB, an IPA, a native build). Apps are built
+in the cloud, never on this machine; heavy-job-gate and heavy-job refuse it. It is judged by `find_app_build`,
+which also looks inside `heavy-job run|hold` and inside scripts that gate themselves, because a slot does not make
+a local build acceptable.
 """
 import fnmatch
 import glob
@@ -119,6 +125,25 @@ PY_RUNNER_VALUE_OPTS = {'--with', '--project', '--python', '-p', '--directory', 
                         '--env-file', '--with-requirements', '-C'}
 ML_PROGS = {'whisper', 'faster-whisper', 'faster_whisper', 'whisperx', 'whisper-ctranslate2', 'torchrun',
             'torch.distributed.run', 'accelerate.commands.launch'}
+APP_BUILD = 'app-build'
+# Gradle tasks that produce an app: assemble*, bundle*, install* (`:app:assembleRelease`, `installDebug`). A test
+# task (`testDebugUnitTest`) and `build` are not named here: they stay what they were.
+GRADLE_APP_TASK_RE = re.compile(r'^(?::?[A-Za-z0-9_.-]+:)*(assemble|bundle|install)([A-Z][A-Za-z0-9_]*)?$')
+GRADLE_NOT_APP_TASKS = {'installDist', 'installShadowDist', 'installFrontend'}
+XCODEBUILD_INFO_OPTS = {'-version', '-help', '-usage', '-showsdks', '-list', '-showBuildSettings', '-license',
+                        '-checkFirstLaunchStatus', '-runFirstLaunch', '-showdestinations', '-showTestPlans',
+                        '-downloadPlatform', '-downloadAllPlatforms', '-exportLocalizations',
+                        '-importLocalizations', '-resolvePackageDependencies'}
+FASTLANE_APP_ACTIONS = {'gym', 'build_app', 'build_ios_app', 'build_mac_app', 'build_android_app', 'gradle'}
+# Name fallbacks, used only when the package.json or the Makefile that would say what the script does is not found.
+APP_SCRIPT_RE = re.compile(r'^(android|ios|apk|aab|ipa|run:(android|ios)|(build|release|assemble|bundle|archive)'
+                           r'[:_-](android|ios|apk|aab|ipa)([:_-][a-z0-9:_-]+)?|(android|ios)[:_-](build|release|'
+                           r'debug|apk|aab|run)|(apk|aab|ipa)([:_-][a-z0-9:_-]+)?)$')
+APP_MAKE_RE = re.compile(r'^(apk|aab|ipa|android|ios|app-(android|ios)-(build|release|debug|apk|aab)|'
+                         r'(build|release)-(android|ios|apk|aab|ipa)|(android|ios)-(build|release|debug|apk|aab))$')
+DRY_RUN_FLAGS = {'--dry-run', '--dryrun', '--help', '-h', '--version', '--list', '--check-only'}
+RESOLVE_MAX_DEPTH = 4
+RECIPE_FILE_MAX_BYTES = 256 * 1024
 DOCKER_GLOBAL_OPTS = {'--context', '-c', '-H', '--host', '--config', '-l', '--log-level', '--project-name', '-p',
                       '--file', '-f', '--profile', '--env-file', '--project-directory'}
 
@@ -418,6 +443,10 @@ def _wrapper_step(prog, args):
         if pos and pos[0] == 'run':
             return ('argv', _skip_opts(args[args.index('run') + 1:], PY_RUNNER_VALUE_OPTS))
         return None
+    if prog == 'bundle' and args[:1] == ['exec']:
+        return ('argv', _skip_opts(args[1:]))
+    if prog == 'xcrun':
+        return ('argv', _skip_opts(args, {'--sdk', '-sdk', '--toolchain', '-toolchain'}))
     if prog == 'worktree-slot.sh':
         if args and args[0] == 'exec':
             rest = args[1:]
@@ -464,6 +493,8 @@ _VARS = {}        # variables assigned earlier in the line being classified (`S=
 _LOOP = 0         # depth of the shell loops (`for`/`while`/`until`) around the simple command being classified
 _LOOPS = []       # one flag per open loop: True when it counts (see `_loop_counts`)
 _COLLECT = None   # list: light test runs (runner, {path: test files}) found by `light_test_files`
+_FIND_APP = False  # True while `find_app_build` runs: only an app-build verdict stops the walk
+_RESOLVE = 0      # depth of the package.json / Makefile resolutions in progress
 _RECIPES = {}     # directory -> its cloud recipe's local commands (argv lists), cached for one process
 
 
@@ -652,7 +683,7 @@ def _script_check(path_arg, via_shell, depth, outside):
     if data.startswith(b'#!') and not SHELL_SHEBANG_RE.match(data) and not via_shell:
         return None
     text = data.decode('utf-8', 'replace')
-    if _runs_heavy_job(text):
+    if _runs_heavy_job(text) and not _FIND_APP:
         return None
     saved = _VARS
     _VARS = {}
@@ -713,6 +744,173 @@ def _declared_heavy(argv):
     return None
 
 
+def _gradle_verdict(tasks, via_client=False):
+    """Kind of a Gradle run with these tasks: app-build when one assembles, bundles or installs an app."""
+    who = 'cliente Gradle' if via_client else 'Gradle'
+    for task in tasks:
+        name = task.rsplit(':', 1)[-1]
+        if GRADLE_APP_TASK_RE.match(task) and name not in GRADLE_NOT_APP_TASKS:
+            return (APP_BUILD, f'{who} {task}: compila una app (assemble, bundle o install)')
+    return ('build', f'{who} con tareas (compilación)')
+
+
+def _app_tool_build(prog, args):
+    """('app-build', reason) when this program, with these arguments, produces an app artifact, else None."""
+    pos = _positionals(args)
+    first = pos[0] if pos else None
+    second = pos[1] if len(pos) > 1 else None
+    if prog == 'expo' and first in ('run:android', 'run:ios'):
+        return (APP_BUILD, f'expo {first}: compila la app en esta máquina')
+    if prog in ('react-native', 'rn') and first in ('run-android', 'run-ios', 'build-android', 'build-ios'):
+        return (APP_BUILD, f'react-native {first}: compila la app en esta máquina')
+    if prog == 'eas' and first == 'build' and ('--local' in args or any(a.startswith('--local=') for a in args)):
+        return (APP_BUILD, 'eas build --local: compila la app en esta máquina')
+    if prog == 'flutter' and first in ('build', 'run'):
+        return (APP_BUILD, f'flutter {first}: compila la app en esta máquina')
+    if prog == 'xcodebuild' and not (set(args) & XCODEBUILD_INFO_OPTS):
+        return (APP_BUILD, 'xcodebuild: compila la app en esta máquina')
+    if prog == 'fastlane' and (first in FASTLANE_APP_ACTIONS or (first == 'run' and second in FASTLANE_APP_ACTIONS)):
+        return (APP_BUILD, f'fastlane {second if first == "run" else first}: compila la app en esta máquina')
+    if prog in ('cap', 'capacitor') and first in ('run', 'build'):
+        return (APP_BUILD, f'cap {first}: compila la app nativa en esta máquina')
+    if prog in ('cordova', 'phonegap') and first in ('build', 'run', 'compile'):
+        return (APP_BUILD, f'cordova {first}: compila la app en esta máquina')
+    if prog == 'ionic' and first in ('capacitor', 'cap', 'cordova') and second in ('build', 'run'):
+        return (APP_BUILD, f'ionic {first} {second}: compila la app nativa en esta máquina')
+    if prog == 'tauri' and first in ('android', 'ios') and second in ('build', 'dev', 'run'):
+        return (APP_BUILD, f'tauri {first} {second}: compila la app en esta máquina')
+    return None
+
+
+def _app_build_in_text(text, cwd):
+    """The first app-build verdict of a shell text (a package script, a Makefile recipe) run in `cwd`, or None.
+    Bounded: resolutions nest at most RESOLVE_MAX_DEPTH deep, so a script that calls itself ends."""
+    global _FIND_APP, _RESOLVE, _VARS, _LOOP
+    if _RESOLVE >= RESOLVE_MAX_DEPTH:
+        return None
+    saved = (_FIND_APP, _RESOLVE, _VARS, _LOOP)
+    _FIND_APP, _RESOLVE, _VARS, _LOOP = True, _RESOLVE + 1, {}, 0
+    try:
+        return classify_command(text, 0, False, cwd)
+    finally:
+        _FIND_APP, _RESOLVE, _VARS, _LOOP = saved
+
+
+def _read_small(path):
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) > RECIPE_FILE_MAX_BYTES:
+            return None
+        with open(path, 'rb') as handle:
+            data = handle.read(RECIPE_FILE_MAX_BYTES + 1)
+    except OSError:
+        return None
+    return None if b'\0' in data[:4096] else data.decode('utf-8', 'replace')
+
+
+def _find_up(start, names):
+    """The first existing `name` of `names` in `start` or a parent (up to the checkout root), as a path, else None."""
+    cursor = os.path.realpath(start)
+    for _ in range(RECIPE_MAX_UP):
+        for name in names:
+            candidate = os.path.join(cursor, name)
+            if os.path.isfile(candidate):
+                return candidate
+        if os.path.exists(os.path.join(cursor, '.git')):
+            break
+        parent = os.path.dirname(cursor)
+        if parent == cursor:
+            break
+        cursor = parent
+    return None
+
+
+def _package_script_build(prog, script, args):
+    """app-build when the package.json script `script` ends up building an app (`npm run android` ->
+    `expo run:android`). Without a package.json or without that script, the name decides."""
+    start = _CWD or os.getcwd()
+    for opt in ('--prefix', '-C', '--cwd', '--dir'):
+        if opt in args and args.index(opt) + 1 < len(args):
+            start = os.path.normpath(_resolve_path(args[args.index(opt) + 1]))
+    path = _find_up(start, ('package.json',))
+    body = None
+    if path:
+        text = _read_small(path)
+        try:
+            import json
+            body = ((json.loads(text) or {}).get('scripts') or {}).get(script) if text else None
+        except (ValueError, AttributeError):
+            body = None
+        if isinstance(body, str):
+            hit = _app_build_in_text(body, os.path.dirname(path))
+            if hit:
+                return (APP_BUILD, f'{prog} run {script} (el script del package.json llama a: {hit[1]})')
+            return None
+    if APP_SCRIPT_RE.match(script) and not isinstance(body, str):
+        return (APP_BUILD, f'{prog} run {script} (por su nombre: compila una app)')
+    return None
+
+
+def _make_rules(text):
+    """{target: (prerequisites, recipe lines)} of a Makefile text; good enough to follow a target to its commands."""
+    rules = {}
+    current = []
+    lines = text.replace('\\\n', ' ').split('\n')
+    for line in lines:
+        if line.startswith('\t'):
+            for t in current:
+                rules[t][1].append(line.strip())
+            continue
+        m = re.match(r'^([^\s#:=$][^:=#]*?)\s*::?(?!=)\s*([^#]*)$', line)
+        if not m or line.lstrip().startswith(('.PHONY', 'ifeq', 'ifdef', 'ifndef', 'else', 'endif', 'include')):
+            current = []
+            continue
+        prereqs_text, _, inline = m.group(2).partition(';')
+        prereqs = [p for p in prereqs_text.replace('|', ' ').split() if not p.startswith('$')]
+        current = m.group(1).split()
+        for t in current:
+            rules.setdefault(t, ([], []))[0].extend(prereqs)
+            if inline.strip():
+                rules[t][1].append(inline.strip())
+    return rules
+
+
+def _make_target_build(target, makefile_args):
+    """app-build when `make TARGET` ends up building an app: the recipe (and its prerequisites') commands decide;
+    without a Makefile or a rule for the target, the name decides."""
+    start = _CWD or os.getcwd()
+    names = ('GNUmakefile', 'makefile', 'Makefile')
+    explicit = None
+    for i, a in enumerate(makefile_args):
+        if a in ('-C', '--directory') and i + 1 < len(makefile_args):
+            start = os.path.normpath(_resolve_path(makefile_args[i + 1]))
+        elif a in ('-f', '--file', '--makefile') and i + 1 < len(makefile_args):
+            explicit = os.path.normpath(_resolve_path(makefile_args[i + 1]))
+    path = explicit or _find_up(start, names)
+    text = _read_small(path) if path else None
+    rules = _make_rules(text) if text is not None else {}
+    if target in rules:
+        seen = set()
+        todo = [(target, 0)]
+        while todo:
+            name, depth = todo.pop()
+            if name in seen or name not in rules or depth > RESOLVE_MAX_DEPTH:
+                continue
+            seen.add(name)
+            prereqs, recipe = rules[name]
+            for line in recipe:
+                line = re.sub(r'^[@+\-]+\s*', '', line)
+                line = re.sub(r'\$[({]MAKE[)}]', 'make', line)
+                line = re.sub(r'\$\([^)]*\)', 'X', line)   # other make variables: unknown text, no verdict
+                hit = _app_build_in_text(line, os.path.dirname(path))
+                if hit:
+                    return (APP_BUILD, f'make {target} (la receta llama a: {hit[1]})')
+            todo.extend((p, depth + 1) for p in prereqs)
+        return None
+    if APP_MAKE_RE.match(target):
+        return (APP_BUILD, f'make {target} (por su nombre: compila una app)')
+    return None
+
+
 def _check(argv):
     """Apply the heavy rules to a fully unwrapped argv. Returns (kind, reason) or None."""
     prog = _base(argv[0])
@@ -725,11 +923,15 @@ def _check(argv):
         return ('emulator', 'proceso qemu del emulador de Android')
 
     if prog in ('gradlew', 'gradle', 'gradlew.bat'):
-        return ('build', 'Gradle con tareas (compilación)') if _gradle_tasks(args) else None
+        tasks = _gradle_tasks(args)
+        return _gradle_verdict(tasks) if tasks else None
     for main in GRADLE_MAINS:
         if main in argv:
             tasks = _gradle_tasks(argv[argv.index(main) + 1:])
-            return ('build', 'cliente Gradle con tareas (compilación)') if tasks else None
+            return _gradle_verdict(tasks, True) if tasks else None
+    hit = _app_tool_build(prog, args)
+    if hit:
+        return hit
     if 'maestro.cli.AppKt' in joined and 'test' in args:
         return ('e2e', 'maestro test (flujos e2e en el emulador)')
 
@@ -884,12 +1086,17 @@ def _check_node_pm(prog, args):
     if sub in ('install', 'i') and len(pos) == 1:
         return ('install', f'{prog} {sub} sin paquetes (instalación completa de dependencias)')
     if sub in ('test', 't', 'tst'):
-        return ('tests', f'{prog} test (suite completa)')
+        hit = _package_script_build(prog, 'test', args)
+        return hit or ('tests', f'{prog} test (suite completa)')
     script = None
     if sub in ('run', 'run-script', 'rum', 'urn') and len(pos) > 1:
         script = pos[1]
     elif prog in ('yarn', 'pnpm') and sub not in ('install', 'i', 'add', 'remove', 'exec', 'dlx'):
         script = sub
+    if script:
+        hit = _package_script_build(prog, script, args)
+        if hit:
+            return hit
     if script and TEST_SCRIPT_RE.match(script) and script not in NOT_HEAVY_SCRIPTS:
         return ('tests', f'{prog} run {script} (suite de tests)')
     return None
@@ -943,6 +1150,9 @@ def _check_make(args):
     for t in targets:
         if t in MAKE_NOT_HEAVY or t.endswith(MAKE_NOT_HEAVY_SUFFIX):
             continue
+        hit = _make_target_build(t, args)
+        if hit:
+            return hit
         if MAKE_RENDER_RE.match(t):
             return ('render', f'make {t} (render de vídeo: todos los núcleos durante minutos)')
         if MAKE_HEAVY_RE.match(t):
@@ -999,7 +1209,7 @@ def _judge(argv, batched, via_shell, depth, outside):
             _COLLECT.pop()      # it is not a light run after all
         return ('e2e' if runner == 'playwright' else 'tests',
                 f'{runner} {how}: lote tras lote es la suite entera')
-    if not runner:
+    if not runner and not (set(argv[1:]) & DRY_RUN_FLAGS):   # `release.sh --dry-run` builds nothing
         hit = _script_check(argv[0], via_shell, depth, outside)
         if hit:
             return hit
@@ -1053,13 +1263,27 @@ def classify_command(command, _depth=0, _outside=False, cwd=None):
                         _VARS[name] = expanded
                 continue
             result = classify_argv(argv, _depth, _outside)
-            if result:
+            if result and (not _FIND_APP or result[0] == APP_BUILD):
                 return result
         return None
     finally:
         _CWD = saved
         _LOOP = saved_loop
         del _LOOPS[saved_depth:]
+
+
+def find_app_build(command, cwd=None):
+    """('app-build', reason) when any simple command of this line produces an app artifact, else None. Unlike
+    `classify_outside_semaphore` it looks inside `heavy-job run|hold` and inside scripts that gate themselves: a
+    slot does not make a local app build acceptable. `cd X &&`, `bash -c`, `nohup`, `npx`, package scripts and
+    make targets are followed like everywhere else; other heavy kinds are ignored here."""
+    global _FIND_APP, _VARS, _RESOLVE
+    saved = (_FIND_APP, _VARS, _RESOLVE)
+    _FIND_APP, _VARS, _RESOLVE = True, {}, 0
+    try:
+        return classify_command(command, 0, False, cwd)
+    finally:
+        _FIND_APP, _VARS, _RESOLVE = saved
 
 
 def classify_outside_semaphore(command, cwd=None):
