@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""ddev-name-guard: one directory owns a DDEV project name at a time.
+
+Why: DDEV identifies a project by its name, and names its containers and volumes `ddev-<name>_*` after it. A git
+worktree (or any copy) of a DDEV project checks out the same `.ddev/config.yaml`, so a `ddev start` there takes over
+the containers and the database volume of the original checkout, and a `ddev stop <name>` or `ddev stop --unlist
+<name>` from the copy switches the original off. This guard gives every name a lease: the directory that first runs
+`ddev start` owns the name until a `ddev delete` succeeds there (or the lease is released by hand).
+
+How it is used: a `ddev` wrapper that comes first in PATH runs this file and passes it all its arguments, e.g.
+
+    #!/bin/sh
+    exec python3 -B "$HOME/.claude/scripts/ddev-name-guard" "$@"
+
+The guard decides, then runs the real ddev. The real ddev is $DDEV_NAME_GUARD_REAL when set, else /usr/local/bin/ddev
+when executable, else the first `ddev` in PATH that is neither the guard nor a wrapper in ~/.local/bin. Without such
+a wrapper the guard never runs: nothing else calls it.
+
+What it decides (names are the `name:` of `.ddev/config.yaml`, overridden by `.ddev/config.*.yaml`, else the
+directory name):
+  start | restart            in a project, without names: no lease or a stale one -> the directory takes the lease and
+                             ddev runs; a lease held by another live directory -> refused (exit 3), ddev not run.
+  start|restart|stop|delete|pause NAME... | --all | no names (the project of the current directory)
+                             refused (exit 3) when the current directory is a DDEV project whose name is leased to a
+                             different, live directory: another copy must not act on the owner by name. Anything
+                             else passes.
+  delete                     runs as a child; when it succeeds, the lease of every name it deleted is removed.
+  everything else            runs the real ddev untouched.
+
+A lease is stale when its directory is no longer a DDEV project with that name. DDEV_NAME_GUARD=off passes every
+command through. The guard fails open: an internal error prints one warning line and runs the real ddev. A refusal is
+final, so do not work around it; `ddev-name-lease list|release NAME|claim` shows and manages the leases.
+
+Exit codes: ddev's own; 3 refused by the guard; 127 no real ddev found.
+"""
+import contextlib
+import fcntl
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+
+PROG = 'ddev-name-guard'
+DEFAULT_REAL = '/usr/local/bin/ddev'
+LEASES = os.path.join(os.environ.get('XDG_STATE_HOME') or os.path.join(os.path.expanduser('~'), '.local', 'state'),
+                      'ddev-name-guard', 'leases')
+
+START_COMMANDS = {'start': 'start', 'add': 'start', 'restart': 'restart'}
+STOP_COMMANDS = {'stop': 'stop', 'rm': 'stop', 'remove': 'stop', 'pause': 'pause'}
+CHECKED = {**START_COMMANDS, **STOP_COMMANDS, 'delete': 'delete'}
+VALUE_FLAGS = {'--profiles', '--seed-snapshot'}
+HELP_FLAGS = {'-h', '--help'}
+
+
+# ---------------------------------------------------------------------------------------------------- projects
+
+def is_project(root):
+    return bool(root) and os.path.isfile(os.path.join(root, '.ddev', 'config.yaml'))
+
+
+def project_root(cwd):
+    """The nearest directory at or above CWD with `.ddev/config.yaml`, as a real path; None outside a project."""
+    cur = os.path.realpath(cwd)
+    while True:
+        if is_project(cur):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
+_NAME = re.compile(r'''^name:[ \t]*(?:"([^"]*)"|'([^']*)'|([^#\s][^#]*?))?[ \t]*(?:#.*)?$''')
+
+
+def _name_in(path):
+    found = None
+    try:
+        with open(path, encoding='utf-8', errors='replace') as fh:
+            for line in fh:
+                m = _NAME.match(line.rstrip('\r\n'))
+                if m:
+                    value = next((g for g in m.groups() if g is not None), '').strip()
+                    found = value or None
+    except OSError:
+        pass
+    return found
+
+
+def config_name(root):
+    """The DDEV project name of ROOT: config.yaml, then config.*.yaml in sorted order, else the directory name."""
+    config_dir = os.path.join(root, '.ddev')
+    name = _name_in(os.path.join(config_dir, 'config.yaml'))
+    for extra in sorted(glob.glob(os.path.join(glob.escape(config_dir), 'config.*.yaml'))):
+        name = _name_in(extra) or name
+    return name or os.path.basename(os.path.realpath(root))
+
+
+# ------------------------------------------------------------------------------------------------------ leases
+
+def _safe(name):
+    safe = re.sub(r'[^A-Za-z0-9._-]', '_', name)
+    return ('_' + safe) if safe.startswith('.') or not safe else safe
+
+
+def lease_path(name):
+    return os.path.join(LEASES, _safe(name) + '.json')
+
+
+def read_lease(name):
+    """The lease of NAME as {approot, since}, None when there is none. A damaged file raises ValueError."""
+    try:
+        with open(lease_path(name), encoding='utf-8') as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise ValueError(f'unreadable lease for "{name}": {exc}')
+    if not isinstance(data, dict) or not isinstance(data.get('approot'), str):
+        raise ValueError(f'unreadable lease for "{name}": no approot')
+    return data
+
+
+@contextlib.contextmanager
+def lease_lock():
+    os.makedirs(LEASES, exist_ok=True)
+    with open(os.path.join(LEASES, '.lock'), 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def write_lease(name, root, since=None):
+    """Atomically write the lease of NAME for ROOT. The caller holds lease_lock()."""
+    os.makedirs(LEASES, exist_ok=True)
+    data = {'name': name, 'approot': root, 'since': since or time.strftime('%Y-%m-%dT%H:%M:%S%z')}
+    fd, tmp = tempfile.mkstemp(dir=LEASES, prefix='.tmp-', suffix='.json')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            json.dump(data, fh)
+            fh.write('\n')
+        os.replace(tmp, lease_path(name))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def remove_lease(name):
+    """Remove the lease of NAME; True when there was a file. The caller holds lease_lock()."""
+    try:
+        os.unlink(lease_path(name))
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def is_stale(name, lease):
+    """A lease whose directory is no longer a DDEV project with that name."""
+    root = lease.get('approot')
+    return not is_project(root) or config_name(root) != name
+
+
+def same_dir(a, b):
+    return os.path.realpath(a) == os.path.realpath(b)
+
+
+def foreign_owner(name, root):
+    """The live lease of NAME when it belongs to a directory other than ROOT, else None."""
+    lease = read_lease(name)
+    if lease and not same_dir(lease['approot'], root) and not is_stale(name, lease):
+        return lease
+    return None
+
+
+# ---------------------------------------------------------------------------------------------------- argv
+
+def parse(argv):
+    """Split ddev's argv into (command, names, all_projects), or None when the guard has nothing to say.
+
+    Global flags come before the command. After it, flags are skipped (the two that take a value consume it), `--`
+    ends them, and the rest are project names. Help, `ddev delete images` and the interactive `stop --select`
+    are not the guard's business.
+    """
+    i = 0
+    while i < len(argv) and argv[i].startswith('-') and argv[i] != '--':
+        if argv[i] in HELP_FLAGS:
+            return None
+        i += 1
+    if i >= len(argv):
+        return None
+    command, rest = argv[i], argv[i + 1:]
+    if command not in CHECKED:
+        return None
+    names, all_projects, only_args = [], False, False
+    j = 0
+    while j < len(rest):
+        arg = rest[j]
+        j += 1
+        if only_args or not arg.startswith('-') or arg == '-':
+            names.append(arg)
+        elif arg == '--':
+            only_args = True
+        elif arg in HELP_FLAGS:
+            return None
+        elif arg in VALUE_FLAGS:
+            j += 1
+        elif arg.startswith('--'):
+            if arg == '--all':
+                all_projects = True
+            elif arg == '--select':
+                return None
+        elif 'a' in arg[1:]:
+            all_projects = True
+        elif 's' in arg[1:] and command in STOP_COMMANDS:
+            return None
+    if command == 'delete' and names[:1] == ['images']:
+        return None
+    return CHECKED[command], names, all_projects
+
+
+# --------------------------------------------------------------------------------------------------- decision
+
+def refusal(name, root, lease):
+    return (f'{PROG}: the DDEV project name "{name}" is leased to {lease["approot"]} (since {lease.get("since", "?")}); '
+            f'this copy ({root}) cannot act on it. `ddev-name-lease list` shows the leases.')
+
+
+def decide(argv, cwd):
+    """What to do with ARGV run from CWD: ('pass', None), ('refuse', message) or ('delete', names or None for all)."""
+    parsed = parse(argv)
+    if parsed is None:
+        return 'pass', None
+    command, names, all_projects = parsed
+    root = project_root(cwd)
+    own = config_name(root) if root else None
+    targets = names or ([own] if own else [])
+    if root is None:  # not inside a project: nothing to take or to protect
+        return ('delete', (None if all_projects else targets)) if command == 'delete' else ('pass', None)
+    with lease_lock():
+        if command in ('start', 'restart') and not names and not all_projects:
+            lease = foreign_owner(own, root)
+            if lease:
+                return 'refuse', refusal(own, root, lease)
+            current = read_lease(own)
+            if not (current and same_dir(current['approot'], root)):
+                write_lease(own, root)
+            return 'pass', None
+        if all_projects or own in targets:
+            lease = foreign_owner(own, root)
+            if lease:
+                return 'refuse', refusal(own, root, lease)
+    if command == 'delete':
+        return 'delete', (None if all_projects else targets)
+    return 'pass', None
+
+
+def release_deleted(names):
+    """After a successful delete: drop the lease of every deleted name (all leases for --all)."""
+    with lease_lock():
+        if names is None:
+            names = [f[:-5] for f in os.listdir(LEASES) if f.endswith('.json') and not f.startswith('.')]
+        for name in names:
+            remove_lease(name)
+
+
+# ------------------------------------------------------------------------------------------------- real ddev
+
+def _is_exec(path):
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def find_real():
+    explicit = os.environ.get('DDEV_NAME_GUARD_REAL')
+    if explicit:
+        return explicit if _is_exec(explicit) else None
+    if _is_exec(DEFAULT_REAL) and not same_dir(DEFAULT_REAL, __file__):
+        return DEFAULT_REAL
+    wrappers = os.path.realpath(os.path.join(os.path.expanduser('~'), '.local', 'bin'))
+    me = os.path.realpath(__file__)
+    for folder in os.environ.get('PATH', '').split(os.pathsep):
+        candidate = os.path.join(folder or '.', 'ddev')
+        if not _is_exec(candidate):
+            continue
+        if os.path.realpath(candidate) == me or os.path.realpath(os.path.dirname(candidate)) == wrappers:
+            continue
+        return candidate
+    return None
+
+
+def warn(message):
+    print(f'{PROG}: warning: {message}', file=sys.stderr)
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    real = find_real()
+    if not real:
+        print(f'{PROG}: cannot find the real ddev (set DDEV_NAME_GUARD_REAL, or install it as /usr/local/bin/ddev).',
+              file=sys.stderr)
+        return 127
+    raw_depth = os.environ.get('DDEV_NAME_GUARD_DEPTH', '')
+    depth = int(raw_depth) if raw_depth.isdigit() else 0
+    if depth > 8 or same_dir(real, __file__):
+        print(f'{PROG}: the real ddev resolves to a wrapper that calls the guard again; set DDEV_NAME_GUARD_REAL.',
+              file=sys.stderr)
+        return 127
+    os.environ['DDEV_NAME_GUARD_DEPTH'] = str(depth + 1)
+    outcome, detail = 'pass', None
+    if os.environ.get('DDEV_NAME_GUARD', '').lower() != 'off':
+        try:
+            outcome, detail = decide(argv, os.getcwd())
+        except Exception as exc:  # fail open: the guard must never be the reason ddev does not run
+            warn(f'{exc}; running ddev without the lease check')
+            outcome, detail = 'pass', None
+    if outcome == 'refuse':
+        print(detail, file=sys.stderr)
+        return 3
+    if outcome == 'delete':
+        try:
+            code = subprocess.call([real] + argv)
+        except KeyboardInterrupt:
+            return 130
+        except OSError as exc:
+            print(f'{PROG}: cannot run {real}: {exc}', file=sys.stderr)
+            return 127
+        if code == 0:
+            try:
+                release_deleted(detail)
+            except Exception as exc:
+                warn(f'delete succeeded but the lease was not released: {exc}')
+        return code
+    try:
+        os.execv(real, [real] + argv)
+    except OSError as exc:
+        print(f'{PROG}: cannot run {real}: {exc}', file=sys.stderr)
+        return 127
+
+
+if __name__ == '__main__':
+    sys.exit(main())

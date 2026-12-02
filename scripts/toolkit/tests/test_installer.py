@@ -216,7 +216,8 @@ class SettingsMerge(Sandbox):
                 'hooks': {'PreToolUse': [
                     {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '~/bin/my-hook'}]},
                     # same command as a toolkit entry, without the interpreter prefix
-                    {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': f'{self.home}/.claude/hooks/process-kill-gate'}]},
+                    {'matcher': 'Bash|Monitor|mcp__.*__run_in_terminal',
+                     'hooks': [{'type': 'command', 'command': f'{self.home}/.claude/hooks/process-kill-gate'}]},
                 ]}}
         self.write('settings.json', json.dumps(user))
         self.assertEqual(self.run_cli('install')[0], 0)

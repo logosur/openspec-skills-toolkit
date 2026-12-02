@@ -8,6 +8,13 @@ probes:
   - name: a status query is light
     args: [classify, --, "git status"]
     exit: [1]
+  - name: an app build is classified as its own kind
+    args: [classify, --, "./gradlew :app:assembleRelease"]
+    exit: [0]
+    contains: app-build
+  - name: reading about an app build is light
+    args: [classify, --, "grep -r assembleRelease docs/"]
+    exit: [1]
   - name: a corrupt config keeps the classifier working
     args: [classify, --, "npm ci"]
     corrupt_config: true

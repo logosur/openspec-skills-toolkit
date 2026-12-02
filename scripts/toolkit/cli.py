@@ -51,6 +51,14 @@ def print_plan(p: plan_mod.Plan, verbose: bool) -> None:
         print(f'{a.kind:<11} {a.dest}{src}{flag}')
     for rec in p.hooks_to_add:
         print(f'hook-add    {rec["event"]} {rec.get("matcher") or "*"} -> {rec["hook"]["command"]}')
+    for event, cmd, old, new in p.hook_result.get('retarget', []):
+        print(f'hook-set    {event} {old or "*"} -> {new or "*"} for {cmd}  (matcher updated in place)')
+    for event, cmd, matcher in p.hook_result.get('drop', []) + p.hook_result.get('dedupe', []):
+        print(f'hook-drop   {event} {matcher or "*"} for {cmd}  (stale or duplicate entry the toolkit wrote)')
+    for ch in p.settings_changes:
+        print(f'{"setting-" + ch.op:<11} {ch.label()}  (settings.json{", replaces the live value" if ch.op == "set" else ""})')
+    for w in p.warnings:
+        print(f'WARN {w}')
     c = p.counts()
     print('summary  ' + ', '.join(f'{k} {v}' for k, v in sorted(c.items())))
     for note in p.notes:
@@ -81,6 +89,13 @@ def report_access_setup(p: plan_mod.Plan) -> None:
         print(f'note     the access setup was not checked ({type(exc).__name__})')
 
 
+def _record_bases(p: plan_mod.Plan, ov) -> None:
+    from . import drift
+    added = drift.record_bases(ov.root, p.desired)
+    if added:
+        print(f'lock     recorded the toolkit base of {len(added)} override file(s) in {ov.root / drift.LOCK}')
+
+
 def cmd_install(args) -> int:
     target, ov, mods = _context(args)
     errors, warnings = deps.check(mods)
@@ -107,6 +122,7 @@ def cmd_install(args) -> int:
         return 0
     if not p.changes() and p.previous:
         print('already installed: nothing to do')
+        _record_bases(p, ov)
         report_access_setup(p)
         return 0
     from . import contracts
@@ -121,6 +137,7 @@ def cmd_install(args) -> int:
     target.mkdir(parents=True, exist_ok=True)
     apply_mod.install(p, toolkit_version())
     print(f'installed into {target}')
+    _record_bases(p, ov)
     report_access_setup(p)
     return 0
 
@@ -164,8 +181,10 @@ def main(argv: list[str] | None = None) -> int:
     _common(p_status)
     p_status.set_defaults(func=cmd_status)
     try:
-        from . import contracts, drift, equivalence  # noqa: F401  (optional commands)
+        from . import contracts, doctor, drift, equivalence, services  # noqa: F401  (optional commands)
         contracts.register(sub, _common)
+        services.register(sub, _common)
+        doctor.register(sub, _common)
         drift.register(sub, _common)
         equivalence.register(sub, _common)
     except ImportError:
