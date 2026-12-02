@@ -8,6 +8,7 @@ import sys
 from . import collect as collect_mod
 from . import config as C
 from . import report, rules, store, timer
+from .data import Data
 
 # Exit codes (design D13).
 OK, USAGE, REFUSED, TOO_EARLY, NOT_HOLDER, NO_SUPERVISION = 0, 2, 3, 4, 5, 6
@@ -19,8 +20,8 @@ def cmd_collect(args, cfg, now):
     return OK
 
 
-def _merge(cfg, now):
-    plan = rules.plan(cfg, now)
+def _merge(cfg, now, data=None):
+    plan = rules.plan(cfg, now, data)
     return store.merge(cfg, plan['candidates'], now, floor=plan['floor'], retire=plan['retire'])
 
 
@@ -56,8 +57,9 @@ def cmd_agents(args, cfg, now):
 
 def cmd_tick(args, cfg, now):
     collect_mod.collect(cfg, now)
-    _merge(cfg, now)
-    report.write_page(cfg, now)
+    data = Data(cfg, now)   # built once: detect and the page read the same store
+    _merge(cfg, now, data)
+    report.write_page(cfg, now, data)
     return OK
 
 
