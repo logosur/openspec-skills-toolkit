@@ -41,9 +41,15 @@ every module with every option on into a throwaway `HOME`, runs every check the 
 
 What the installer guarantees:
 
-- **Only the `hooks` key of `settings.json` is touched**, and an entry that is already there (same
-  event, matcher and command) is never duplicated. A `settings.json` that is not valid JSON stops the
-  install with exit 2 and nothing written.
+- **In `settings.json` it touches only the `hooks` key and the keys of its settings layer.** A hook entry that is
+  already there (same event, matcher and command) is never duplicated. The settings layer is the toolkit's base
+  (`global/settings/base.*.json`: today the authorship rule, empty `attribution` and `includeCoAuthoredBy: false`) plus
+  the override's optional `settings.json`, `{"defaults": {...}, "managed": {...}}`: a **default** is written only when the
+  live file lacks that key (objects merge leaf by leaf; a value you set is never overwritten), a **managed** value is
+  written even over a different one, and `uninstall` removes exactly what install added and puts back what a managed
+  value replaced (a value you changed after install is kept). Install prints key paths, never values. A
+  `settings.json` or an override `settings.json` that is not valid JSON stops the install with exit 2 and nothing
+  written.
 - **Every file it replaces is backed up** (`~/.claude/backups/toolkit-<stamp>/`) and recorded in
   `~/.claude/toolkit/installed.json` with its hash, so `uninstall` can put it back.
 - **An edit made in place after an install is never lost.** If a file the last install wrote has changed

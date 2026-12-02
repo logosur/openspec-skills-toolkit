@@ -51,6 +51,10 @@ def print_plan(p: plan_mod.Plan, verbose: bool) -> None:
         print(f'{a.kind:<11} {a.dest}{src}{flag}')
     for rec in p.hooks_to_add:
         print(f'hook-add    {rec["event"]} {rec.get("matcher") or "*"} -> {rec["hook"]["command"]}')
+    for ch in p.settings_changes:
+        print(f'{"setting-" + ch.op:<11} {ch.label()}  (settings.json{", replaces the live value" if ch.op == "set" else ""})')
+    for w in p.warnings:
+        print(f'WARN {w}')
     c = p.counts()
     print('summary  ' + ', '.join(f'{k} {v}' for k, v in sorted(c.items())))
     for note in p.notes:
