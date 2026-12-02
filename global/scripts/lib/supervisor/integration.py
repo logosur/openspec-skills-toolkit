@@ -6,6 +6,7 @@ adds a guarantee and no permission: it does not parse the command, it never deci
 mutex authorizes nothing (the project rules and the hard limits still decide that before it is invoked)."""
 import fcntl
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -17,6 +18,9 @@ INTEGRATE_TIMEOUT_S = 3600     # the same patience as the repository-wide `flock
 INTEGRATE_POLL_S = 0.2
 TIMED_OUT = 10                 # exit code when the mutex was not free in time (the command did not start)
 WRONG_SCOPE = 2
+TERM_GRACE_S = 10              # a signalled command gets this long to leave before its process group is killed
+FORWARDED = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+PREFIX = 'supervisor-lock integrate:'   # every failure that comes from the wrapper (not from the command) carries it
 
 
 def integration_lock_path(project):
@@ -47,6 +51,73 @@ def _invocation_scope_error(project, directory):
             f'from a worktree of your own subproject (--dir)')
 
 
+def _fail(message, code):
+    """A failure of the wrapper itself. The numeric codes (2, 5, 10, 127) can also be the command's own, so the one
+    stderr line that starts with PREFIX is what tells the two apart."""
+    print(f'{PREFIX} {message}', file=sys.stderr)
+    return code
+
+
+def _alive(group):
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _signal_group(group, signum):
+    try:
+        os.killpg(group, signum)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _run_guarded(command, directory):
+    """Run `command` in a process group of its own and return `(exit code, signal received or None)`.
+
+    The mutex must never be released while the command (or anything it started in its group) is alive: a signal sent
+    to the wrapper is forwarded to the whole group, the group is waited for, and only then does the caller release the
+    mutex. A command that ignores the signal is killed after TERM_GRACE_S."""
+    received = []
+    child = []
+
+    def handler(signum, frame):
+        received.append(signum)
+        if child:
+            _signal_group(child[0].pid, signum)
+
+    previous = {sig: signal.signal(sig, handler) for sig in FORWARDED}
+    try:
+        proc = subprocess.Popen(command, cwd=directory, start_new_session=True)
+        child.append(proc)
+        if received:                      # a signal that arrived between acquiring the mutex and starting the command
+            _signal_group(proc.pid, received[0])
+        deadline = None
+        while True:
+            try:
+                code = proc.wait(timeout=0.2)
+                break
+            except subprocess.TimeoutExpired:
+                if received and deadline is None:
+                    deadline = time.monotonic() + TERM_GRACE_S
+                if deadline is not None and time.monotonic() >= deadline:
+                    _signal_group(proc.pid, signal.SIGKILL)
+        if received:
+            # the leader is gone; whatever it started in its group goes too before the mutex is released
+            deadline = deadline or time.monotonic() + TERM_GRACE_S
+            while _alive(proc.pid):
+                if time.monotonic() >= deadline:
+                    _signal_group(proc.pid, signal.SIGKILL)
+                time.sleep(0.05)
+        return code, (received[0] if received else None)
+    finally:
+        for sig, old in previous.items():
+            signal.signal(sig, old)
+
+
 def cmd_integrate(args):
     command = list(args.command or [])
     if command and command[0] == '--':
@@ -54,15 +125,22 @@ def cmd_integrate(args):
     if not command:
         print('USAGE: supervisor-lock integrate --session ID [--dir WORKTREE] [--subproject ID] [--timeout S] -- '
               '<command> [args...]', file=sys.stderr)
-        return 2
-    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
+        return _fail('no command given after `--`', 2)
+    try:
+        project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
+    except SystemExit as exit_:
+        code = exit_.code if isinstance(exit_.code, int) else 1
+        return _fail(f'the repository or the scope could not be resolved (see the line above); the command did not '
+                     f'start', code)
     directory = os.path.realpath(args.dir or os.getcwd())
     if not _owns(project, args.session):
-        return lock_mod.not_owner(project['key'])
+        lock_mod.not_owner(project['key'])
+        return _fail(f'{args.session} does not own the supervision lock of {project["key"]}; the command did not '
+                     f'start', 5)
     wrong = _invocation_scope_error(project, directory)
     if wrong:
         print(f'WRONG SCOPE {project["key"]}: {wrong}', file=sys.stderr)
-        return WRONG_SCOPE
+        return _fail(f'wrong scope for {project["key"]}; the command did not start', WRONG_SCOPE)
     path = integration_lock_path(project)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     deadline = time.monotonic() + args.timeout
@@ -76,7 +154,8 @@ def cmd_integrate(args):
                 if time.monotonic() >= deadline:
                     print(f'INTEGRATE TIMEOUT {project["key"]}: another supervisor of this repository held the '
                           f'integration lock for {args.timeout:g} s; the command did not start', file=sys.stderr)
-                    return TIMED_OUT
+                    return _fail(f'timed out waiting for the integration lock of {project["key"]}; the command did '
+                                 f'not start', TIMED_OUT)
                 if not announced:
                     print(f'INTEGRATE WAIT {project["key"]}: another supervisor of this repository is integrating',
                           file=sys.stderr)
@@ -85,12 +164,18 @@ def cmd_integrate(args):
         try:
             # the wait can be long: the lock may have changed hands meanwhile
             if not _owns(project, args.session):
-                return lock_mod.not_owner(project['key'])
+                lock_mod.not_owner(project['key'])
+                return _fail(f'{args.session} lost the supervision lock of {project["key"]} while waiting; the '
+                             f'command did not start', 5)
             try:
-                code = subprocess.run(command, cwd=directory).returncode
+                code, signum = _run_guarded(command, directory)
             except OSError as exc:
                 print(f'INTEGRATE COULD NOT START {command[0]}: {exc}', file=sys.stderr)
-                return 127
+                return _fail(f'could not start {command[0]}: {exc}', 127)
+            if signum is not None:
+                # the wrapper was signalled: the command's group is gone, the mutex is released just below
+                _fail(f'received signal {signum}; the command was stopped', 128 + signum)
+                return 128 + signum
             return 128 - code if code < 0 else code
         finally:
             fcntl.flock(mutex, fcntl.LOCK_UN)
