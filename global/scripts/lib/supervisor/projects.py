@@ -65,20 +65,82 @@ def resolve(directory):
     util.die(f'NOT A GIT REPOSITORY: {directory}')
 
 
+def _registered_subproject(project, session):
+    """The scope whose live record names this owner/helper, else None; consulted only with valid declarations."""
+    if not session:
+        return None
+    from . import census, lock as lock_mod  # local: lock imports this module
+
+    aliases = census.session_aliases(session)
+    for owner in lock_mod.all_lock_files():
+        if owner.get('common_dir') != project.get('common_dir') or owner.get('checkout') != project.get('checkout'):
+            continue
+        if any(alias in (owner.get('session_id'), owner.get('mailbox'), owner.get('closer')) for alias in aliases):
+            return owner.get('subproject') or 'main'
+    return None
+
+
+def resolve_supervision(directory, subproject=None, session=None):
+    """Resolve the repository and its selected supervision scope without changing the legacy resolve() result."""
+    from . import subprojects  # local: the resolver calls back into this module's git helpers
+
+    project = resolve(directory)
+    declared = subprojects.declarations(project)
+    if subproject is not None and subproject != 'main' and subproject not in declared:
+        choices = ', '.join(['main', *sorted(declared)])
+        util.die(f'UNKNOWN SUBPROJECT {subproject}; valid scopes: {choices}', 2)
+    if not declared:
+        return project
+    if subproject is not None:
+        selected = None if subproject == 'main' else subproject
+    else:
+        assigned = subprojects.read_assignment(project, session)
+        registered = _registered_subproject(project, session) if assigned is None else None
+        if assigned is not None:
+            selected = assigned if assigned in declared and assigned != 'main' else None
+        elif registered is not None:
+            selected = registered if registered in declared and registered != 'main' else None
+        else:
+            selected = subprojects.session_subproject(project, session, directory or os.getcwd())
+    scoped = dict(project, base_key=project['key'], subproject=selected)
+    if selected is not None:
+        scoped['key'] = f'{project["key"]}--{selected}'
+        scoped['registry_dir'] = os.path.join(project['registry_dir'], selected)
+    return scoped
+
+
+def project_of_lock(owner):
+    """The scoped project view of a lock record: its checkout and the scope the lock was taken for.
+
+    A legacy record with no scope field is main. A scope that is no longer declared falls back to main, like any
+    resolver failure (it never grants another supervisor)."""
+    checkout = owner.get('checkout')
+    try:
+        return resolve_supervision(checkout, owner.get('subproject') or 'main')
+    except SystemExit as exit_:
+        if exit_.code != 2:
+            raise
+        return resolve_supervision(checkout, 'main')
+
+
 # ---------------------------------------------------------------- subcommands
 
 def cmd_project(args):
-    project = resolve(args.dir)
+    project = resolve_supervision(args.dir, getattr(args, 'subproject', None), getattr(args, 'session', None))
     if args.json:
         print(json.dumps(project, indent=2, sort_keys=True))
     else:
-        for field in ('kind', 'key', 'name', 'checkout', 'common_dir', 'registry_dir'):
+        fields = ['kind', 'key']
+        if 'subproject' in project:
+            fields.extend(('base_key', 'subproject'))
+        fields.extend(('name', 'checkout', 'common_dir', 'registry_dir'))
+        for field in fields:
             print(f'{field}={project[field] if project[field] is not None else "-"}')
     return 0
 
 
 def cmd_registry_dir(args):
-    project = resolve(args.dir)
+    project = resolve_supervision(args.dir, getattr(args, 'subproject', None))
     os.makedirs(project['registry_dir'], exist_ok=True)
     if project['kind'] == 'workspace':
         print(f'supervisor-lock: {project["checkout"]} is a workspace (not a git repo): nothing to git-exclude',
