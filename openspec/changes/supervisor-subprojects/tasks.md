@@ -210,14 +210,17 @@ integrate or fallback hand-off outside the isolated tests until section 8.
       `--all-subprojects` lists all; the ask gate denies a worker and lets only its own questions session ask (first
       run). Not verified: the Stop hook's scoped target list (it stops first on "skill not loaded" for test supervisors
       that may not load the skill), and a closer actually closing a closable worker (no worker reached closable).
-- [ ] 8.4 **[prod-verify]** Register synthetic questions and OpenSpec changes for all three scopes, including one legacy
+- [x] 8.4 **[prod-verify]** Register synthetic questions and OpenSpec changes for all three scopes, including one legacy
       queue entry with no field, then exercise list/due/answered and backlog/park behavior.
       Check: old entries appear only in main; every new question and change appears only in its assigned scope; a due or
       answered item wakes only its owner; cross-scope park/asked actions refuse without changing state.
-      Result: PARTIAL, left open. PASS: new questions and changes only in their scope, cross-scope
-      `answer`/`asked`/park refuse with exit 2 and no change, `pending` reports `other-subproject`, an answered
-      marketing item reaches only the marketing watcher. Not verified live: a legacy queue entry with no scope field
-      showing only in main, and a due item waking only its owner (no item reached the 24 h due age during the run).
+      Result: PASS. New questions and changes only in their scope, cross-scope `answer`/`asked`/park refuse with
+      exit 2 and no change, `pending` reports `other-subproject`, an answered marketing item reaches only the
+      marketing watcher (second run). Third pass (2026-12-02, installed code, synthetic repo re-declared): a queue line
+      with no scope field lists only under `--subproject main`; a blocking app-web item aged 25 h lists under
+      `list --due --subproject app-web` only, and `askdue_line` over `projects.resolve_supervision` (the view the
+      watcher polls) returns ASKDUE for app-web and nothing for main and marketing. The due check ran through the
+      watcher's code path, not through a running watcher with a held lock.
 - [x] 8.5 **[prod-verify]** From app-web and marketing worktrees, run two authorized harmless `integrate` commands that
       append start/end markers and overlap only if the mutex fails. Include a cross-scope worktree refusal and a failing
       child followed by a successful one. Do not perform a real merge, push or deployment for this check.
