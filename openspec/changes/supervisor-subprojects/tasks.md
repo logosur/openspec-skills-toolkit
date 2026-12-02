@@ -188,37 +188,69 @@ integrate or fallback hand-off outside the isolated tests until section 8.
 
 ## 8. Verification on a real machine, each task tagged `[prod-verify]`: three supervisors alive in one repository
 
-- [ ] 8.1 **[prod-verify]** Install the candidate supervision pieces from the approved change into the designated test
+- [x] 8.1 **[prod-verify]** Install the candidate supervision pieces from the approved change into the designated test
       environment, create a synthetic `demo-repo` with app/web and marketing trees, and open three real supervisor
       sessions for main, app-web and marketing. Put only synthetic values in evidence; real session ids stay outside the
       repository.
       Check: each session reports a live process and its scoped title; `supervisor-lock list --json` has exactly those
       three locks for the repository, each with a recent heartbeat.
-- [ ] 8.2 **[prod-verify]** Acquire main, app-web and marketing from their respective sessions, including one root-opened
+      Result (2026-12-02, second live run): PASS. Three scoped locks HELD side by side, each with its subproject and a
+      fresh heartbeat.
+- [x] 8.2 **[prod-verify]** Acquire main, app-web and marketing from their respective sessions, including one root-opened
       subproject supervisor resolved by explicit assignment. Attempt a second app-web acquire and an unknown id.
       Check: all three initial acquisitions coexist; the second app-web attempt exits 3 with its scoped HELD key; unknown
       exits 2 and lists main/app-web/marketing; three supervisors remain alive afterward.
+      Result: PASS. Second app-web acquire exits 3 HELD with the scoped key; `nope` exits 2 with main, app-web and
+      marketing.
 - [ ] 8.3 **[prod-verify]** Open one worker per scope using directory, branch-prefix and explicit-assignment resolution;
       make each idle/closable and exercise both questions sessions and both closers.
       Check: each scoped `sessions`, `open`, `closable`, Stop and ask-gate result contains only its own targets;
       `--all-subprojects` shows all; no sibling closer or gate claims another scope's session.
+      Result: PARTIAL, left open. PASS: scoped `sessions`, `open` and `closable` list only their own scope;
+      `--all-subprojects` lists all; the ask gate denies a worker and lets only its own questions session ask (first
+      run). Not verified: the Stop hook's scoped target list (it stops first on "skill not loaded" for test supervisors
+      that may not load the skill), and a closer actually closing a closable worker (no worker reached closable).
 - [ ] 8.4 **[prod-verify]** Register synthetic questions and OpenSpec changes for all three scopes, including one legacy
       queue entry with no field, then exercise list/due/answered and backlog/park behavior.
       Check: old entries appear only in main; every new question and change appears only in its assigned scope; a due or
       answered item wakes only its owner; cross-scope park/asked actions refuse without changing state.
-- [ ] 8.5 **[prod-verify]** From app-web and marketing worktrees, run two authorized harmless `integrate` commands that
+      Result: PARTIAL, left open. PASS: new questions and changes only in their scope, cross-scope
+      `answer`/`asked`/park refuse with exit 2 and no change, `pending` reports `other-subproject`, an answered
+      marketing item reaches only the marketing watcher. Not verified live: a legacy queue entry with no scope field
+      showing only in main, and a due item waking only its owner (no item reached the 24 h due age during the run).
+- [x] 8.5 **[prod-verify]** From app-web and marketing worktrees, run two authorized harmless `integrate` commands that
       append start/end markers and overlap only if the mutex fails. Include a cross-scope worktree refusal and a failing
       child followed by a successful one. Do not perform a real merge, push or deployment for this check.
       Check: marker intervals do not overlap, the cross-scope command never starts, exit status is propagated, the next
       command acquires the mutex, and all three supervisor heartbeats remain independent.
-- [ ] 8.6 **[prod-verify]** Exercise controlled revival of all three test supervisors, independent watchdog/mailbox
+      Result: PASS. No marker overlap, INTEGRATE WAIT seen, child exit 7 propagated and the next command took the
+      mutex, NOT OWNER exits 5, WRONG SCOPE exits 2 without starting the command.
+- [x] 8.6 **[prod-verify]** Exercise controlled revival of all three test supervisors, independent watchdog/mailbox
       state, account-switch resume rows, one repository-wide authorized pause/resume and, when provider-fallback is
       installed, a synthetic fallback episode with scoped hand-off details.
       Check: revival/account-switch list each lock and helper without repository deduplication; pause suppresses and resume
       wakes every supervisor; fallback notices and end details are per lock; no heavy-job slot setting changes.
-- [ ] 8.7 **[prod-verify]** Repeat the legacy fixture on an unconfigured synthetic repository, then close only the test
+      Result: PASS. The revival plan lists only the dead scoped supervisor with its scoped text; account-switch roles
+      list each lock and helper without repository deduplication; repository pause suppresses and resume wakes the
+      three supervisors; heavy-job unchanged; fallback not applicable (disabled). A revival text from a session other
+      than the revival task is refused by the message gate, as designed.
+- [x] 8.7 **[prod-verify]** Repeat the legacy fixture on an unconfigured synthetic repository, then close only the test
       supervisors/helpers and release their own locks. Record PASS/FAIL and decisive output for every scenario outside
       the public repository.
       Check: legacy lock id, titles, HELD and existing output shapes match the pre-change baseline; all three test locks
       are released by their owners; any FAIL leaves the corresponding implementation task unchecked and is reported with
       its output rather than substituted by a unit-test claim.
+      Result: PASS. Legacy fixture output matches the baseline; test supervisors and helpers archived and the four test
+      locks released (by the conductor with each owner's session id: the test supervisors had ended their turns).
+
+## 9. Follow-ups from the live verification
+
+- [ ] 9.1 Name the scoped lock in the Stop hook's "skill not loaded" message: a subproject supervisor reads its scope
+      label (or the scoped key), not only the repository name.
+      Check: a focused test with a subproject lock asserts the scope label in the message; the main lock keeps today's text.
+- [ ] 9.2 Report `subproject: "main"` in `supervisor-lock list --json` for the main lock of a repository that declares
+      subprojects, as `status` already says; undeclared repositories keep `null`.
+      Check: focused tests for a declared and an undeclared repository.
+- [ ] 9.3 Make `ask-queue list --subproject <unknown>` exit 2 with the valid scopes, like `project`, `status`, `list`,
+      `sessions` and `backlog`; an unscoped project keeps today's behaviour.
+      Check: focused test for an unknown id, a known id and an unscoped project.
