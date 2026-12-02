@@ -10,7 +10,7 @@ from datetime import datetime
 from . import (
     ask_gate, backlog, census, closable, closing, cloud,
     deny, developer, guard_report, interrupted, language, lint,
-    lock as lock_mod, providers, supervised, util,
+    lock as lock_mod, providers, subprojects, supervised, util,
 )
 
 
@@ -176,7 +176,7 @@ def hook_decide(raw):
     if event == 'Stop' and not payload.get('stop_hook_active'):
         mtime = lint.skill_newer(owner)  # before the watcher check: an old watcher runs old code and never says so
         if mtime is not None and util.num(owner.get('skill_seen')) is None:
-            reason = (f'Tienes el cerrojo de supervisor de {owner.get("project")} y no consta que hayas cargado la skill '
+            reason = (f'Tienes el cerrojo de supervisor de {subprojects.lock_project_name(owner)} y no consta que hayas cargado la skill '
                       f'supervisa-sesiones. Antes de terminar el turno: invócala con la herramienta Skill, sigue su '
                       f'arranque (incluido abrir la sesión de preguntas y registrarla con beat --mailbox) y confirma con '
                       f'supervisor-lock beat --session {local} --skill-seen. Si no vas a supervisar, libera el cerrojo '
