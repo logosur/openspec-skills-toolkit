@@ -354,7 +354,7 @@ Once approved, the deploy is **delegated** to the consuming project's `/deploy` 
 
 ## Validate the catalog
 
-`scripts/validate-toolkit.py` checks the catalog rules that used to be kept by hand, and CI (`.github/workflows/validate-toolkit.yml`) runs it with its tests on every push and pull request. It needs Python 3 and PyYAML (`pip install pyyaml`). Nothing in `scripts/` is exported to consumer projects.
+`scripts/validate-toolkit.py` checks the catalog rules that used to be kept by hand, and CI (`.github/workflows/validate-toolkit.yml`) runs it with its tests on every pull request and on every push to `main` and `develop` (see «How CI is organised» below). It needs Python 3 and PyYAML (`pip install pyyaml`). Nothing in `scripts/` is exported to consumer projects.
 
 ```bash
 python3 -m unittest scripts/test_validate_toolkit.py
@@ -407,6 +407,18 @@ The installer, contract, drift and equivalence tests run in throwaway `HOME`s:
 ```bash
 python3 -m unittest discover -s scripts/toolkit/tests -t .
 ```
+
+**How CI is organised.** The workflow is split so that it finishes in the time of its slowest piece instead of the sum of all of them:
+
+| Job | What it does |
+|-----|--------------|
+| `quick` | The validator and its tests, the privacy check and its tests, the tests of the test splitter (about 15 s) |
+| `tests` (matrix of 5) | The `discover -s scripts/toolkit/tests -t .` suite above, split over 5 runners by `scripts/ci-shard.py` |
+| `try-from-zero` | `bash examples/override-full/try.sh`, in parallel with the shards |
+| `gate` (pull requests only) | Skips `tests` and `try-from-zero` when the merged tree equals the tree of the head commit and a push run of this workflow already passed on that commit (develop → main right after develop's own run) |
+| `validate` | The single result to require: it needs all the others, fails if any failed or was cancelled, and checks that the shards together ran exactly the discovered suite |
+
+`scripts/ci-shard.py` groups the suite by test class and never splits a class. It spreads the classes over the shards by their measured seconds from `scripts/ci-shard-weights.json` when that file exists; until it does, every test weighs the same and the split is by test count. Nothing is lost or run twice either way: each shard refuses to start if the split is not an exact cover of the discovered tests, writes the list of tests it ran, and the `validate` job compares the union of those lists with a fresh discovery. A stale or incomplete weights file only makes the balance worse. To rebalance (for example after adding many tests), take the `ci-shard-weights` artifact of a green run of this workflow (the `validate` job writes it) and commit it as `scripts/ci-shard-weights.json`; `python3 scripts/ci-shard.py plan 5` shows the resulting split without running anything. To change the number of shards, edit `matrix.shard` in the workflow; the count is read from the matrix. A feature branch is tested once, through its pull request (`push` only triggers on `main` and `develop`), and a new push to a pull request cancels the superseded run. The `gate` shortcut only applies when the push run of the head commit has already succeeded when the pull request starts; a pull request opened earlier simply runs everything.
 
 Licensed under [MIT](LICENSE).
 
