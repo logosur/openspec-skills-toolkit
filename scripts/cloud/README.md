@@ -35,6 +35,35 @@ root, no KVM, Java 21 and Node 22 preinstalled, no Android SDK, no Java 17):
   not compiling. A cloud-tests runner keeps its disk while it lives, also across a restart of its
   machine, so the SDK and the Gradle cache survive from one run to the next; a new runner starts cold.
 
+## Getting a build back
+
+An Android build is a request to the project's cloud runner, like a test suite: `cloud-tests build <target>` queues it
+and prints `BUILD_RUN <id>`, `cloud-tests build-wait <id>` waits (run it in the background) and `cloud-tests build-fetch
+<id>` brings the files. The target is a `builds` entry of `.claude/cloud-tests.json` that names a recipe suite (the one
+that compiles), the `artifacts` globs to keep, and optionally `max_mb` (default 300), `allow_public` and `note`.
+
+- **How the files travel.** The runner packs the files into parts of at most 40 MiB, with a manifest of their sha256
+  sums, and pushes them as an orphan branch `cloud-artifacts/<run>` of the project's own remote. Nothing else leaves the
+  cloud session and no `gh` is needed.
+- **Verification.** `build-fetch` fetches only that branch into a scratch repository and checks the branch tip, the run,
+  the commit and the tree against the ledger entry, then every size and sha256. Only then are the files moved to
+  `.claude/context/cloud-builds/<id>/` (or `--dir`). A failed check writes nothing and keeps the branch as evidence.
+- **Deletion.** After a good fetch the branch is deleted from the remote (`--keep-branch` leaves it). A branch nobody
+  fetched is pruned by the next `build` after 3 days, and `status` lists it with its age.
+- **Public repositories.** The files would be world readable, so a public repository needs `"allow_public": true` in
+  the target; without it `build` answers `BUILD_PUBLIC_REPO`.
+- **Domains.** The cloud environment needs the domains of the next section; the build itself only talks to the
+  project's remote through the runner's own git access.
+- **Signing.** The files are unsigned or debug builds. A release is signed on this machine, on the downloaded file.
+
+### iOS
+
+Only macOS compiles iOS, so an iOS target (`"platform": "ios"`, with `workflow`, optionally `inputs`, `ref` and
+`artifact`) starts the project's own GitHub Actions workflow on a macOS runner and needs `gh`. It is launched by hand and
+only when publishing a version, never as a routine check, and the workflow may start only by hand: `build` refuses one
+with another trigger (`BUILD_WORKFLOW_NOT_MANUAL`). The Apple signing certificates are the developer's: no session
+creates them or stores them as secrets of the project's Actions.
+
 ## Network the cloud environment needs
 
 The environment's network access is **Limited** with package managers allowed. An Android build also needs these

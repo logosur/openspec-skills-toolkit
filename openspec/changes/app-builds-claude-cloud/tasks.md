@@ -144,31 +144,31 @@ bare repository as `origin`, throwaway directories, and, in the Android build te
 
 ## 7. Texts of this repository
 
-- [ ] 7.1 `global/rules/trabajos-pesados.md`: first bullet describes the Claude cloud runner for Android (`cloud-tests build`,
+- [x] 7.1 `global/rules/trabajos-pesados.md`: first bullet describes the Claude cloud runner for Android (`cloud-tests build`,
   `build-wait <run>`, `build-fetch <run>`, unsigned or debug builds, signing local, no `builds` means park and tell the
   supervisor, exit 77, exclusions) and, in its own sentence, iOS: the project's manual Actions workflow on macOS, launched by
   hand and only when publishing a version, the only use of Actions that remains, signing credentials created by the
   developer; the load-test bullet sends load tests to `cloud-tests` (a suite the project
   declares) and never to a CI workflow or `heavy-job`.
   Check: `test_no_actions_in_builds` passes for this file.
-- [ ] 7.2 Docstrings: the "App builds are not test suites" paragraph and the `build` lines of `cloud-tests --help`
+- [x] 7.2 Docstrings: the "App builds are not test suites" paragraph and the `build` lines of `cloud-tests --help`
   (recipe keys for both platforms, artifact branch, new exit codes, `BUILD_NO_ROUTE`, `BUILD_WORKFLOW_NOT_MANUAL`); the
   `app-build` kind line of `heavy-job` if it names the route.
   Check: `python3 global/scripts/cloud-tests --help` mentions Actions only in lines about iOS (`| grep -i actions | grep -vci
   ios` prints 0) and `| grep -c BUILD_NO_ROUTE` prints at least 1.
-- [ ] 7.3 `global/modules/heavy-jobs.yaml` note on apps (Claude cloud runner and artifact branch for Android, the manual iOS
+- [x] 7.3 `global/modules/heavy-jobs.yaml` note on apps (Claude cloud runner and artifact branch for Android, the manual iOS
   workflow, `gh` needed only for iOS).
   Check: `validate-toolkit.py` exits 0; `test_no_actions_in_builds` passes for the file.
-- [ ] 7.4 `global/skills/supervisa-sesiones/reference/piezas-opcionales.md` (row and paragraph) and a new dated entry at
+- [x] 7.4 `global/skills/supervisa-sesiones/reference/piezas-opcionales.md` (row and paragraph) and a new dated entry at
   the top of `reference/cambios.md` (what the supervisor does when it reloads: read the new bullet, rewrite Android recipes
   that carry `workflow`, point targets at suites, keep an iOS workflow manual-only). The 2026-12-02 entry that describes Actions is left untouched.
   Check: `test_no_actions_in_builds` passes for the two files; `git diff` of `cambios.md` only adds lines.
-- [ ] 7.5 `scripts/cloud/README.md`: a section "Getting a build back" with the artifact branch, the 40 MiB parts, `max_mb`,
+- [x] 7.5 `scripts/cloud/README.md`: a section "Getting a build back" with the artifact branch, the 40 MiB parts, `max_mb`,
   the verification and deletion, the public-repository opt-in and the domains an Android build needs, plus a short "iOS"
   paragraph (manual workflow on macOS, by hand and only when publishing, signing credentials are the developer's).
   `README.md` of the repository: rewrite any build mention that sends Android builds to Actions.
   Check: every sentence of those two files that mentions GitHub Actions for builds is about iOS.
-- [ ] 7.6 Add one line to `openspec/changes/multiagent-audit-2026-12/proposal.md` under its §2: "Superseded by
+- [x] 7.6 Add one line to `openspec/changes/multiagent-audit-2026-12/proposal.md` under its §2: "Superseded by
   `app-builds-claude-cloud`" and tick nothing there.
   Check: `openspec validate multiagent-audit-2026-12` gives the same verdict as before the edit.
 
