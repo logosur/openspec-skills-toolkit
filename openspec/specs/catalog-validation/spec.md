@@ -2,7 +2,9 @@
 
 ## Purpose
 
-TBD - created by archiving change global-claude-toolkit. Update Purpose after archive.
+One validator command that checks the whole catalog: parity between the Cursor and Claude Code trees, valid frontmatter
+and skill folders, documentation coverage, and the consistency of the global tree. It exists so a broken or drifting
+catalog is caught in a single run, locally and in the full cloud test suite, with every finding reported at once.
 
 ## Requirements
 

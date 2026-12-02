@@ -2,7 +2,9 @@
 
 ## Purpose
 
-TBD - created by archiving change questions-resume-after-switch. Update Purpose after archive.
+Makes the session that presents queued questions to the developer pick them up again after an account switch. The switch
+closes the app's CLI processes and rejects any question dialog that was open, so without this the unanswered questions
+would stay hidden until the ask queue's re-ask threshold, hours later.
 
 ## Requirements
 

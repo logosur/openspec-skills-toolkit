@@ -2,7 +2,10 @@
 
 ## Purpose
 
-TBD - created by archiving change app-builds-claude-cloud. Update Purpose after archive.
+Defines how a project declares and requests app builds that run in the Claude cloud runner instead of on the developer's
+machine: Android builds are cloud test suites that return their declared artifacts, and iOS builds, which need macOS,
+use the project's manual GitHub Actions workflow only when a version is published. It exists because the earlier route
+through GitHub Actions was ruled out for Android, so builds reuse the runner that already runs the tests.
 
 ## Requirements
 
