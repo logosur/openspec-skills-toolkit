@@ -16,6 +16,20 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-02: auditoría de la supervisión (NOWAKE, recarga por contenido, mensajes y propagación)
+
+1. Lee de nuevo `vigilancia.md`: hay un evento nuevo, `NOWAKE <id> <s>s`, para una sesión ociosa y callada más de
+   `nowake_min` (20 min) a la que nada despertará. Mira qué espera; si eso murió, relánzalo o ciérrala.
+2. `SKILL_CHANGED` ya no depende solo de la fecha de `SKILL.md` y las referencias: cambia también cuando cambia el
+   CONTENIDO de una regla global, del código de `supervisor-lock` o de `supervision.json`. Confirma con
+   `beat --skill-seen` como siempre; el cerrojo guarda ahora `skill_seen_hash`.
+3. Una declaración de subproyectos inválida se anota en `hook-errors.log` y `supervisor-lock list` marca esos cerrojos
+   como `SCOPE-LOST`: si lo ves, avisa al desarrollador en la tanda final, porque el ámbito de tus sesiones se ha
+   perdido y todas parecen `main`.
+4. `handoff-guard` vigila ahora todas las reglas globales (`~/.claude/rules/*.md`) y `~/.claude/CLAUDE.md` para cada
+   sesión, no solo las tres de su lista, y juzga por contenido (sha256 desde que la sesión empezó): si te para al
+   terminar un turno por «Cambió al menos una regla global», relee la regla que nombra antes de seguir.
+
 ## 2026-12-02: tres opciones de mensajes y diálogos, apagadas
 
 1. No hay nada que rehacer al recargar: el cambio añade `dialog_presence_min`, `prior_approval_min` y
