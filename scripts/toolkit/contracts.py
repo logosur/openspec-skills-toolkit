@@ -40,6 +40,7 @@ import yaml
 from .paths import REPO_ROOT, is_sandbox
 
 CONTRACTS_DIR = REPO_ROOT / 'global' / 'contracts'
+CONFIG_DEFAULTS = REPO_ROOT / 'global' / 'config'
 
 
 # Variables that can point a piece at the machine's own state: a probe never inherits them (it sets what it needs in `env`).
@@ -100,6 +101,18 @@ def _repo(parent: Path, name: str) -> Path:
     return path
 
 
+def _default_config_dir(scratch: Path, number: int, piece: str, probe: dict) -> Path:
+    """A config dir of its own for one probe: the toolkit's shipped defaults, plus the probe's `config_json` for its
+    piece. A probe never reads the machine's installed config, so a value the override tuned (a switch turned on, a
+    threshold, a price table) cannot make a contract probe fail: verify then answers "does the piece keep its
+    contract" and not "does this machine still have the defaults"."""
+    path = scratch / f'config-{number}'
+    shutil.copytree(CONFIG_DEFAULTS, path)
+    if probe.get('config_json') is not None:
+        (path / f'{piece}.json').write_text(json.dumps(probe['config_json']))
+    return path
+
+
 def run_probes(target: Path, only_sources: set[str] | None = None, manifest: dict | None = None) -> tuple[int, list[Failure]]:
     if not is_sandbox(target):
         raise RuntimeError(f'refusing to execute pieces: HOME is not a sandbox or {target} is not $HOME/.claude')
@@ -133,6 +146,9 @@ def run_probes(target: Path, only_sources: set[str] | None = None, manifest: dic
                     if probe.get('config_json') is not None:
                         (config / f'{contract.get("config", contract["piece"])}.json').write_text(json.dumps(probe['config_json']))
                     env.update(CLAUDE_TOOLKIT_CONFIG_DIR=str(config), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+                elif not probe.get('corrupt_config') and 'CLAUDE_TOOLKIT_CONFIG_DIR' not in (probe.get('env') or {}):
+                    env['CLAUDE_TOOLKIT_CONFIG_DIR'] = str(_default_config_dir(
+                        scratch, ran, contract.get('config', contract['piece']), probe))
                 if probe.get('corrupt_config'):
                     env['CLAUDE_TOOLKIT_CONFIG_DIR'] = str(corrupt)
                 stdin = probe['stdin_raw'] if 'stdin_raw' in probe else (json.dumps(probe['stdin']) if 'stdin' in probe else '')
