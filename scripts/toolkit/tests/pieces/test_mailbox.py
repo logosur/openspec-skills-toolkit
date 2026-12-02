@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -3761,10 +3762,18 @@ class HeaderIndexSearch(HeaderFilterBase):
         forget_header_index(db_path)
         connect = sqlite3.connect
 
+        read_only = []
+
         def impatient(*args, **kwargs):
+            if read_only and os.fspath(args[0]) == os.fspath(db_path):
+                # chmod 0o400 does not stop root (a cloud session): open the file through SQLite's own read-only
+                # mode, so that the code under test meets "attempt to write a readonly database" whoever runs it
+                uri = 'file:' + urllib.parse.quote(os.fspath(db_path)) + '?mode=ro'
+                return connect(uri, *args[1:], **dict(kwargs, timeout=0.05, uri=True))
             return connect(*args, **dict(kwargs, timeout=0.05))
 
         for case in ('held by another process', 'read only'):
+            read_only[:] = [True] if case == 'read only' else []
             holder = connect(db_path, isolation_level=None)
             self.addCleanup(holder.close)
             if case == 'held by another process':

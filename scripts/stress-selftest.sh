@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Run the supervisor-lock self-test RUNS times at once next to BURNERS busy loops, to catch the cases that only fail
 # under load (a slow hook, a timer that fires late, a watcher that misses a beat).
-# CI only (.github/workflows/selftest-stress.yml): it fills every core on purpose, so it refuses to run outside CI.
+# Cloud only (suite `stress` of .claude/cloud-tests.json): it fills every core on purpose, so it refuses to run anywhere
+# but a Claude Code cloud session (CLAUDE_CODE_REMOTE=true) and never on a laptop.
 # Usage: bash scripts/stress-selftest.sh [RUNS] [BURNERS]   (logs in $STRESS_LOGS, else a temporary folder)
 set -u
 runs=${1:-6}
 burners=${2:-4}
-if [ -z "${CI:-}" ]; then
-  echo "stress-selftest: it fills every core on purpose, so it runs in CI only (.github/workflows/selftest-stress.yml)" >&2
+if [ "${CLAUDE_CODE_REMOTE:-}" != "true" ]; then
+  echo "stress-selftest: it fills every core on purpose, so it runs in a cloud session only: ~/.claude/scripts/cloud-tests request --suite stress" >&2
   exit 2
 fi
 root=$(cd "$(dirname "$0")/.." && pwd)
