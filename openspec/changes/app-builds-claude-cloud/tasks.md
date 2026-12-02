@@ -3,7 +3,8 @@
 Rules for every task: nothing here compiles an app or runs a whole suite on the developer's machine. Module-level test
 runs below are single files (light). The one real build is task 8.4, in a cloud session. Run a module with
 `python3 -m unittest scripts.toolkit.tests.pieces.<module>[.<Class>]`. Tests never contact GitHub: a fake `claude`, a local
-bare repository as `origin`, throwaway directories, and a fake `gh` that fails if it is ever run.
+bare repository as `origin`, throwaway directories, and, in the Android build tests, a fake `gh` that fails if it is ever run
+(the iOS tests use a working fake `gh`). GitHub Actions is used only by the iOS route (design D9, D13).
 
 ## 0. Before starting
 
@@ -14,18 +15,18 @@ bare repository as `origin`, throwaway directories, and a fake `gh` that fails i
   Check: `git log origin/develop --oneline -3` read; `git diff --stat origin/develop` lists only this change's files.
 - [ ] 0.2 Read, do not change, the list of what `gh` is used for: `grep -n "gh(\|gh_bin\|CLOUD_TESTS_GH" global/scripts/cloud-tests`.
   Check: every hit is inside the "app builds" section; if any is outside it, stop and record it in `design.md` before
-  continuing.
+  continuing. These helpers are not deleted: they stay as the iOS route (task 3.4).
 
 ## 1. Tests first (they must fail on the old code)
 
 - [ ] 1.1 Rewrite `TestBuilds` in `scripts/toolkit/tests/pieces/test_cloud_tests.py` for the new recipe and commands
   (replace `FAKE_GH` by a fake `gh` that records its call in a file and exits 99; replace the Actions scenarios by the
-  scenarios of `cloud-app-builds`: recipe validation (good, missing suite, each bad value, iOS placeholder), legacy
-  `workflow` key, `build` to `SENT` and `QUEUED`, `NOT_PUSHED`, no builds, unknown target, suite-only preflight,
+  Android scenarios of `cloud-app-builds`: recipe validation (good, missing suite, each bad value, the iOS keys and the
+  iOS target without a workflow, a key of the other platform), legacy `workflow` key on a target without `platform`, `build` to `SENT` and `QUEUED`, `NOT_PUSHED`, no builds, unknown target, suite-only preflight,
   deduplication (`WAIT`, `REUSE` with the branch or the local files, no `REUSE` when both are gone, test run does not satisfy
-  a build, build does not supersede a test run), `build-wait` (every outcome and exit code), iOS, public repository
+  a build, build does not supersede a test run), `build-wait` (every outcome and exit code, ids of neither format), the iOS target without a workflow (exit 7), public repository
   (probe URL replaced by an env variable pointing to a local bare repository or to a missing path), excluded and
-  fallback, the no-`gh` guarantee).
+  fallback, the no-`gh` guarantee for Android).
   Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_cloud_tests.TestBuilds` fails, with assertion errors and
   no import or setup error.
 - [ ] 1.2 Add `TestBuildFetch` and `TestBuildPrune` in the same file for the `cloud-build-artifacts` scenarios of fetch,
@@ -38,12 +39,24 @@ bare repository as `origin`, throwaway directories, and a fake `gh` that fails i
   rejected push with three attempts, exit 96 result) with `PART_BYTES` lowered.
   Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_cloud_tests_kit` fails only in the new tests.
 - [ ] 1.4 Add policy and text tests: in a new `scripts/toolkit/tests/pieces/test_app_build_refusal.py` the refusal
-  text for an Android project, a project with no builds and an iOS tool, from `heavy-job` and from the gate (the existing
-  `test_heavy_job_app_build.py` only covers the classifier table); a second new small
-  test module `scripts/toolkit/tests/pieces/test_no_actions_in_builds.py` that searches the listed shipped files for
-  `github actions`, `workflow_dispatch`, `un workflow`, `CI del proyecto` and checks the first bullet and the load-test
-  bullet of the rule.
+  text for an Android project, a project with no builds, an iOS tool with an iOS workflow declared and an iOS tool without
+  one, from `heavy-job` and from the gate (the existing `test_heavy_job_app_build.py` only covers the classifier table); a
+  second new small test module `scripts/toolkit/tests/pieces/test_no_actions_in_builds.py` that searches the listed shipped files for
+  `github actions`, `workflow_dispatch` and `un workflow` (each match must sit in a sentence that also contains `iOS`; for
+  `cambios.md` only the new entry is checked) and for `CI del proyecto` (no match), and checks the first bullet and the load-test bullet of the rule.
   Check: both fail on the old texts.
+- [ ] 1.5 Add `TestIosBuilds` in the same file for the iOS route, with the working fake `gh` of the old tests: dispatch of a
+  manual workflow (`on: workflow_dispatch`, a block with only that key, a flow list of one), refusal of every other trigger
+  and of an unreadable `on:` or a missing file (exit 2, `BUILD_WORKFLOW_NOT_MANUAL`, `gh` not called), the workflow read at
+  the pushed commit and not in the working tree, `--ref` and the recipe's `ref`, run lookup (old runs and other events are
+  not taken for the new one), `BUILD_DISPATCH_FAILED`, `BUILD_RUN_NOT_FOUND`, `NOT_PUSHED`, excluded and fallback, no
+  ledger and no `claude`, `build-wait` on a numeric id (success, failure, timeout 75, repeated `gh` failures), `build-fetch`
+  (named artifact, `--dir`, failure, empty, record or `--target`), the `BUILD_RUN` output saying by hand and only when
+  publishing, no ledger file and no slot taken, and that the Android route never reaches this code.
+  The tests give the manual workflow shapes real projects use: a `workflow_dispatch:` block with nested `inputs:` three levels
+  deep, a trailing comment, a quoted `"on":` key, comments and blank lines inside the block.
+  Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_cloud_tests.TestIosBuilds` fails (assertion errors, no setup
+  error) on the old code, which has no manual-only check.
 
 ## 2. Kit: pack and publish
 
@@ -61,9 +74,10 @@ bare repository as `origin`, throwaway directories, and a fake `gh` that fails i
 
 ## 3. cloud-tests: recipe, request, build
 
-- [ ] 3.1 Replace `validate_builds` and `BUILD_KEYS` with the schema of `cloud-app-builds` (suite, platform, artifacts,
-  timeout_min, max_mb, allow_public, note; the legacy-key message; iOS placeholder). Read the recipe at the pushed commit
-  (`load_recipe`), not from the working tree.
+- [ ] 3.1 Replace `validate_builds` and `BUILD_KEYS` with the schema of `cloud-app-builds`: the Android keys (suite,
+  platform, artifacts, timeout_min, max_mb, allow_public, note) and the iOS keys (platform, workflow, inputs, ref, artifact,
+  timeout_min, note), the legacy-key message for a non-iOS target, an iOS target without `workflow` accepted. Read the
+  recipe at the pushed commit (`load_recipe`), not from the working tree.
   Check: the recipe tests of `TestBuilds` pass.
 - [ ] 3.2 Factor the body of `cmd_request` into a function both `request` and `build` call (resolve ref, eligibility,
   find existing, preflight, supersede, enqueue, dispatch, pump, stop redundant), taking the optional build fields; the
@@ -74,30 +88,38 @@ bare repository as `origin`, throwaway directories, and a fake `gh` that fails i
 - [ ] 3.3 `cmd_build`: print `BUILD_RUN <run>` then the request lines then the wait/fetch hint; exit codes 3, 4, 5, 6;
   call the prune step first (task 4.3) and the public-repository check (5.2) before queuing.
   Check: the `build` tests of `TestBuilds` pass.
-- [ ] 3.4 Remove `gh_bin`, `gh`, `GH_*`, `BUILD_ID_RE` (numeric), `build_record_path` and the dispatch/lookup code; add the
-  ledger-format id check.
-  Check: `grep -nE "CLOUD_TESTS_GH|gh_bin|workflow_dispatch|gh run" global/scripts/cloud-tests` prints nothing.
+- [ ] 3.4 Keep `gh_bin`, `gh`, `GH_*`, `BUILD_ID_RE` (numeric), `build_record_path` and the dispatch and run lookup, but only
+  as the iOS route: one section whose banner says so, reached through `build_route('ios')`; add the ledger-format id check
+  and the dispatch on the id's format. Add the manual-only check of the workflow file (design D13).
+  Check: every match of `grep -nE "gh\(|gh_bin|CLOUD_TESTS_GH|workflow_dispatch|gh run" global/scripts/cloud-tests` is inside
+  that section, and `grep -c DECISION-PENDING global/scripts/cloud-tests` prints 0.
 
 ## 4. cloud-tests: build-wait, build-fetch, prune
 
-- [ ] 4.1 `cmd_build_wait` over the ledger (follows supersede, exits 0, 1, 5, 8, 75, 3, 2 as specified).
-  Check: the `build-wait` tests pass.
+- [ ] 4.1 `cmd_build_wait` over the ledger for a ledger id (follows supersede, exits 0, 1, 5, 8, 75, 3, 2 as specified), and
+  over `gh` for a numeric id (the iOS route).
+  Check: the `build-wait` tests of `TestBuilds` and `TestIosBuilds` pass.
 - [ ] 4.2 `cmd_build_fetch`: scratch bare repository, single-ref fetch, extraction, manifest and tip checks, join and
   verify, move, ledger record, hash lines, `BUILD_FETCHED`, delete the branch unless `--keep-branch`, idempotent second
-  call, `BUILD_BRANCH_GONE`, `BUILD_VERIFY_FAILED`, `BUILD_NOT_READY`, `BUILD_NO_ARTIFACT`, scratch cleanup on every path.
-  Check: `TestBuildFetch` passes.
+  call, `BUILD_BRANCH_GONE`, `BUILD_VERIFY_FAILED`, `BUILD_NOT_READY`, `BUILD_NO_ARTIFACT`, scratch cleanup on every path;
+  a numeric id goes to the iOS download.
+  Check: `TestBuildFetch` passes, and the fetch tests of `TestIosBuilds`.
 - [ ] 4.3 Pruning: `prune_artifact_branches(proj, data)` (runs of this ledger only, older than `BUILD_BRANCH_TTL_S`, never
   fetched, plain `git push origin --delete`), called by `build`; `status` lists unfetched artifact branches with age.
   Check: `TestBuildPrune` passes, including the foreign-branch test.
 
 ## 5. iOS, public repositories, modes
 
-- [ ] 5.1 `build_route(platform)` with the single `DECISION-PENDING(ios)` comment; `build` answers `BUILD_NO_ROUTE ios` with
-  exit 7 before any ledger or `claude` use.
-  Check: the iOS tests pass; `grep -c "DECISION-PENDING(ios)" global/scripts/cloud-tests` prints 1.
+- [ ] 5.1 `build_route(platform)` returns `cloud-session` for `android` and `actions` for `ios`; `cmd_build` branches on it
+  after resolving the pushed commit and reading the recipe there. The iOS branch reads `.github/workflows/<workflow>` at the
+  commit of the ref, extracts the triggers of `on:` and refuses unless
+  they are exactly `workflow_dispatch` (`BUILD_WORKFLOW_NOT_MANUAL`, exit 2), then dispatches with `gh`; a target without
+  `workflow` answers `BUILD_NO_ROUTE ios` (exit 7); neither route touches the other's state.
+  Check: `TestIosBuilds` passes and the iOS tests of `TestBuilds` pass; `grep -c "DECISION-PENDING" global/scripts/cloud-tests`
+  prints 0.
 - [ ] 5.2 `repo_is_public(proj)` (anonymous `ls-remote`, global and system git config ignored, no credential helper, no
   prompt, 20 s; the URL replaceable by `CLOUD_TESTS_PUBLIC_PROBE_URL` for tests); `BUILD_PUBLIC_REPO` (exit 3) without
-  `allow_public`.
+  `allow_public`, for an Android target only.
   Check: the three public-repository tests pass.
 - [ ] 5.3 `main`: fallback mode answers `LOCAL fallback mode` for `build` too; the excluded-project check stays first.
   Check: the excluded and fallback tests pass.
@@ -108,38 +130,44 @@ bare repository as `origin`, throwaway directories, and a fake `gh` that fails i
 
 ## 6. Policy text and contract
 
-- [ ] 6.1 `app_build_policy.py`: new `refusal` texts (Android targets, no builds, iOS tool), `builds_of` returns the
-  platform; no mention of workflow or Actions; docstring updated.
+- [ ] 6.1 `app_build_policy.py`: new `refusal` texts (Android targets, no builds, an iOS tool with and without an iOS
+  workflow declared), `builds_of` returns the platform and whether an iOS target has a `workflow`; the Android texts do not
+  mention a workflow or Actions, the iOS text says by hand, only when publishing, and who creates the signing credentials;
+  docstring updated.
   Check: the refusal tests of 1.4 pass for `heavy-job` and for the gate; `heavy-job-gate` tests still pass
   (`python3 -m unittest scripts.toolkit.tests.pieces.test_heavy_job_gate`).
 - [ ] 6.2 `global/contracts/cloud-tests.yaml`: probes for `build` of a missing recipe (exit 3, `LOCAL`), `build-wait
-  not-a-run` (exit 2, `BUILD_USAGE`, kept), `build-fetch not-a-run` (exit 2), the help text listing `build-fetch` and
-  `BUILD_NO_ROUTE`.
+  not-a-run` (exit 2, `BUILD_USAGE`, kept), `build-fetch not-a-run` (exit 2), the help text listing `build-fetch`,
+  `BUILD_NO_ROUTE` and `BUILD_WORKFLOW_NOT_MANUAL`.
   Check: `python3 scripts/validate-toolkit.py` exits 0 and each new probe's `args` run by hand against
   `global/scripts/cloud-tests` give the exit code and text the probe declares.
 
 ## 7. Texts of this repository
 
-- [ ] 7.1 `global/rules/trabajos-pesados.md`: first bullet describes the Claude cloud runner (`cloud-tests build`,
-  `build-wait <run>`, `build-fetch <run>`, unsigned or debug builds, signing local, iOS parked, no `builds` means park and
-  tell the supervisor, exit 77, exclusions); the load-test bullet sends load tests to `cloud-tests` (a suite the project
+- [ ] 7.1 `global/rules/trabajos-pesados.md`: first bullet describes the Claude cloud runner for Android (`cloud-tests build`,
+  `build-wait <run>`, `build-fetch <run>`, unsigned or debug builds, signing local, no `builds` means park and tell the
+  supervisor, exit 77, exclusions) and, in its own sentence, iOS: the project's manual Actions workflow on macOS, launched by
+  hand and only when publishing a version, the only use of Actions that remains, signing credentials created by the
+  developer; the load-test bullet sends load tests to `cloud-tests` (a suite the project
   declares) and never to a CI workflow or `heavy-job`.
   Check: `test_no_actions_in_builds` passes for this file.
 - [ ] 7.2 Docstrings: the "App builds are not test suites" paragraph and the `build` lines of `cloud-tests --help`
-  (recipe keys, artifact branch, new exit codes, `BUILD_NO_ROUTE`); the `app-build` kind line of `heavy-job` if it names
-  the route.
-  Check: `python3 global/scripts/cloud-tests --help | grep -ci "actions"` prints 0 and `| grep -c BUILD_NO_ROUTE` prints at
-  least 1.
-- [ ] 7.3 `global/modules/heavy-jobs.yaml` note on apps (Claude cloud runner, artifact branch, iOS parked, no `gh` needed).
-  Check: `validate-toolkit.py` exits 0; `grep -ci "github actions" global/modules/heavy-jobs.yaml` prints 0.
+  (recipe keys for both platforms, artifact branch, new exit codes, `BUILD_NO_ROUTE`, `BUILD_WORKFLOW_NOT_MANUAL`); the
+  `app-build` kind line of `heavy-job` if it names the route.
+  Check: `python3 global/scripts/cloud-tests --help` mentions Actions only in lines about iOS (`| grep -i actions | grep -vci
+  ios` prints 0) and `| grep -c BUILD_NO_ROUTE` prints at least 1.
+- [ ] 7.3 `global/modules/heavy-jobs.yaml` note on apps (Claude cloud runner and artifact branch for Android, the manual iOS
+  workflow, `gh` needed only for iOS).
+  Check: `validate-toolkit.py` exits 0; `test_no_actions_in_builds` passes for the file.
 - [ ] 7.4 `global/skills/supervisa-sesiones/reference/piezas-opcionales.md` (row and paragraph) and a new dated entry at
-  the top of `reference/cambios.md` (what the supervisor does when it reloads: read the new bullet, rewrite recipes that
-  carry `workflow`, point targets at suites). The 2026-12-02 entry that describes Actions is left untouched.
+  the top of `reference/cambios.md` (what the supervisor does when it reloads: read the new bullet, rewrite Android recipes
+  that carry `workflow`, point targets at suites, keep an iOS workflow manual-only). The 2026-12-02 entry that describes Actions is left untouched.
   Check: `test_no_actions_in_builds` passes for the two files; `git diff` of `cambios.md` only adds lines.
 - [ ] 7.5 `scripts/cloud/README.md`: a section "Getting a build back" with the artifact branch, the 40 MiB parts, `max_mb`,
-  the verification and deletion, the public-repository opt-in and the domains an Android build needs. `README.md` of the
-  repository: replace any build mention that refers to Actions.
-  Check: `grep -ci "github actions" scripts/cloud/README.md README.md` prints 0 for the sentences about builds.
+  the verification and deletion, the public-repository opt-in and the domains an Android build needs, plus a short "iOS"
+  paragraph (manual workflow on macOS, by hand and only when publishing, signing credentials are the developer's).
+  `README.md` of the repository: rewrite any build mention that sends Android builds to Actions.
+  Check: every sentence of those two files that mentions GitHub Actions for builds is about iOS.
 - [ ] 7.6 Add one line to `openspec/changes/multiagent-audit-2026-12/proposal.md` under its §2: "Superseded by
   `app-builds-claude-cloud`" and tick nothing there.
   Check: `openspec validate multiagent-audit-2026-12` gives the same verdict as before the edit.
@@ -184,14 +212,16 @@ This repository does not carry the machine's private copies of rules, rule detai
 configuration session of the machine does the following after this change is installed, and records it in the vault:
 
 - [ ] 9.1 Update the same two passages in the private override's copy of the rule `trabajos-pesados` (the first bullet about
-  app builds and the load-test sentence): the cloud runner route instead of Actions, and load tests to `cloud-tests`,
-  never to a project CI workflow. Run `./install.sh drift` and expect the rule `in-sync` (no `override-base-changed`).
+  app builds and the load-test sentence): the cloud runner route for Android instead of Actions; iOS through the project's
+  manual Actions workflow, launched by hand and only when publishing a version (the one use of Actions that remains), its
+  Apple signing credentials created by the developer; and load tests to `cloud-tests`, never to a project CI workflow. Run `./install.sh drift` and expect the rule `in-sync` (no `override-base-changed`).
 - [ ] 9.2 Update the machine's private detail file for that rule and the private supervisor reference on cloud tests
-  (the section "Builds de apps"): the same route, the artifact branch, the exit codes, and that the earlier text about
-  Actions is replaced. Neither file is part of this repository.
+  (the section "Builds de apps"): the same two routes (Android in the cloud runner with the artifact branch, iOS in the manual
+  Actions workflow), the exit codes, and that the earlier text sending Android builds to Actions is replaced. Neither file is part of this repository.
 - [ ] 9.3 Reload the supervisor skills (the global session's `[recarga de skill]` message) so each supervisor reads the new
-  entry of `cambios.md`, and tell the supervisors of the paused projects that their Actions build workflows and `builds`
-  recipes are to be rewritten when they resume.
+  entry of `cambios.md`, and tell the supervisors of the paused projects that their Android build workflows and `builds`
+  recipes are to be rewritten when they resume, and that an iOS workflow stays but must be manual-only (`workflow_dispatch`
+  and no other trigger).
 
 ## 10. Closing
 
