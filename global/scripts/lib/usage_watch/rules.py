@@ -60,6 +60,10 @@ class Detector:
         self.by_session = defaultdict(lambda: defaultdict(list))   # session -> kind -> calls (last 24 h)
         for c in self.d.since(self.day_start):
             self.by_session[c['session']][c['kind']].append(c)
+        self.mains = defaultdict(list)     # session -> all its main calls, in time order (idle-rewrite needs the one before the window)
+        for c in self.d.calls:
+            if c['kind'] == 'main':
+                self.mains[c['session']].append(c)
         self.turns = defaultdict(list)
         for t in self.d.turns.values():
             if self.day_start < t['ts'] <= now_ts:
@@ -264,7 +268,7 @@ class Detector:
     def idle_rewrite(self, sid):
         cfg = self.cfg
         prev_by_file, hits = {}, []
-        for c in (c for c in self.d.calls if c['session'] == sid and c['kind'] == 'main'):
+        for c in self.mains.get(sid, ()):
             path = (c.get('loc') or '').rsplit(':', 1)[0]
             prev = prev_by_file.get(path)
             prev_by_file[path] = c['ts']
@@ -431,7 +435,7 @@ def detect(cfg: dict, now_ts: float) -> list[dict]:
     return Detector(cfg, now_ts).run()
 
 
-def plan(cfg: dict, now_ts: float) -> dict:
+def plan(cfg: dict, now_ts: float, data: Data | None = None) -> dict:
     """What `store.merge` needs: the candidates, the materiality floor and the retire hook for stored findings."""
-    det = Detector(cfg, now_ts)
+    det = Detector(cfg, now_ts, data)
     return {'candidates': det.run(), 'floor': det.floor, 'retire': det.retire}
