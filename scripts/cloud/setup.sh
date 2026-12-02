@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Setup of the cloud suites of this repository (.claude/cloud-tests.json): `full` and `stress` need what the GitHub
 # Ubuntu runner used to bring, and a cloud session may not have it. This installs, only when missing and idempotently:
-#   - socat, sqlite3 and zstd (apt), and PyYAML (pip; apt's python3-yaml when pip refuses an externally managed Python).
+#   - socat, sqlite3, zstd and bubblewrap (apt; the fallback launcher's tests need `bwrap`), and PyYAML (pip; apt's
+#     python3-yaml when pip refuses an externally managed Python).
 # It also checks, without installing anything, what the suites cannot work without: git and Python 3 (3.12 is the
 # version the retired CI used; an older one only gets a warning). The android and network probes prepare what they
 # measure themselves.
@@ -20,6 +21,7 @@ missing_packages=()
 command -v socat >/dev/null 2>&1 || missing_packages+=(socat)
 command -v sqlite3 >/dev/null 2>&1 || missing_packages+=(sqlite3)
 command -v zstd >/dev/null 2>&1 || missing_packages+=(zstd)
+command -v bwrap >/dev/null 2>&1 || missing_packages+=(bubblewrap)
 
 if [ "${#missing_packages[@]}" -gt 0 ]; then
   if [ "$(id -u)" -eq 0 ]; then
@@ -42,4 +44,12 @@ if ! python3 -c 'import yaml' >/dev/null 2>&1; then
     fail "could not install PyYAML"
   python3 -c 'import yaml' >/dev/null 2>&1 || fail "PyYAML installed but cannot be imported"
 fi
+
+# One diagnostic line: who runs the suite and whether bubblewrap can create the namespaces the sandbox tests need.
+if command -v bwrap >/dev/null 2>&1; then
+  if bwrap --ro-bind / / true >/dev/null 2>&1; then bwrap_state="works"; else bwrap_state="cannot create namespaces"; fi
+else
+  bwrap_state="not installed"
+fi
+echo "cloud setup: uid=$(id -u) bwrap --ro-bind / / true: $bwrap_state"
 exit 0
