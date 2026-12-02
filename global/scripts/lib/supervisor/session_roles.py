@@ -5,7 +5,7 @@ import os
 import re
 import time
 
-from . import census, lock as lock_mod, settings, subprojects, util
+from . import appindex, census, lock as lock_mod, settings, subprojects, util
 
 
 def mailbox_alive(mailbox):
@@ -78,19 +78,16 @@ def hangs_from(record):
 
 def app_record_of_cli(cli_session_id):
     """The newest non-archived app record whose `cliSessionId` is `cli_session_id` (newest by `lastActivityAt`), else
-    None. A file whose text does not contain the id is skipped before parsing (one substring test per record), and a
-    file that is not valid JSON reads as no record. Never raises."""
+    None. The candidates come from the record index (appindex), never from a scan of every record, and a file that is
+    not valid JSON reads as no record. Never raises."""
     found = None
     try:
         if not isinstance(cli_session_id, str) or not cli_session_id:
             return None
-        for path in glob.glob(census.app_glob()):
+        for hit in appindex.by_cli(cli_session_id, census.app_glob()):
             try:
-                with open(path) as fh:
-                    text = fh.read()
-                if cli_session_id not in text:
-                    continue
-                rec = json.loads(text)
+                with open(hit['path']) as fh:
+                    rec = json.load(fh)
             except (OSError, ValueError):
                 continue
             if not isinstance(rec, dict) or rec.get('cliSessionId') != cli_session_id or rec.get('isArchived'):
@@ -187,19 +184,15 @@ def is_mailbox_session(session, locks, cwd=None):
             local = rec.get('hostSessionId') or local
             titles.append(rec.get('name'))
     if local is None or not any(titles):
-        for path in glob.glob(census.app_glob()):
-            try:
-                with open(path) as fh:
-                    text = fh.read()
-                if session not in text:
-                    continue
-                rec = json.loads(text)
-            except (OSError, ValueError):
-                continue
-            if isinstance(rec, dict) and rec.get('cliSessionId') == session:
-                local = rec.get('sessionId') or local
-                titles += [rec.get('title'), rec.get('name')]
-                break
+        # never a scan of every app record (thousands of files): the session's own record by its local id, else the
+        # index of the records (appindex), which reads a file only when it changed
+        rec = appindex.by_local(local, census.app_glob()) if local else None
+        if rec is None or rec.get('cli') != session:
+            found = appindex.by_cli(session, census.app_glob())
+            rec = found[0] if found else None
+        if rec is not None:
+            local = rec.get('local') or local
+            titles += [rec.get('title'), rec.get('name')]
     for title in titles:
         if isinstance(title, str) and any(util.fold_text(m) in util.fold_text(title) for m in ASK_GATE_MAILBOX_TITLES) \
                 and mailbox_title_in_scope(title, cwd, session):
@@ -218,7 +211,23 @@ def registered_mailbox_lock(session, locks):
     return next((lock for lock in locks.values() if lock.get('mailbox') in aliases), None)
 
 
+# One hook run asks for the same session's role from several checks (Stop: the question check and the language check).
+# `hook_decide` sets this to a dict for the length of one run, so the lock files and records are read once; outside a
+# run it is None and nothing is cached (a long-lived caller sees every change).
+MEMO = None
+
+
 def session_role(session, cwd):
+    """(role, lock) of a CLI session, once per hook run (see MEMO); see _session_role."""
+    if MEMO is None:
+        return _session_role(session, cwd)
+    key = (session, cwd)
+    if key not in MEMO:
+        MEMO[key] = _session_role(session, cwd)
+    return MEMO[key]
+
+
+def _session_role(session, cwd):
     """(role, lock) of a CLI session in the project of `cwd`, judged by supervisor locks (live, or stale <= 24 h old).
 
     'owner': holds a live lock. 'mailbox': the questions session (title, recorded in a live lock, or in a recently released one). 'supervised':

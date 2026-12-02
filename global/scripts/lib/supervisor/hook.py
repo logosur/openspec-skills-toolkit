@@ -10,7 +10,7 @@ from datetime import datetime
 from . import (
     ask_gate, backlog, census, closable, closing, cloud,
     deny, developer, guard_report, interrupted, language, lint,
-    lock as lock_mod, providers, subprojects, supervised, util,
+    lock as lock_mod, providers, session_roles, subprojects, supervised, util,
 )
 
 
@@ -82,6 +82,14 @@ def paused_limit_block(owner, local):
 
 def hook_decide(raw):
     """What the hook prints for a payload (a json string): '' or a json document."""
+    session_roles.MEMO = {}  # one role lookup per session in this run
+    try:
+        return _hook_decide(raw)
+    finally:
+        session_roles.MEMO = None
+
+
+def _hook_decide(raw):
     payload = json.loads(raw)
     if not isinstance(payload, dict):
         raise ValueError('hook payload is not a json object')
