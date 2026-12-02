@@ -85,6 +85,13 @@ def report_access_setup(p: plan_mod.Plan) -> None:
         print(f'note     the access setup was not checked ({type(exc).__name__})')
 
 
+def _record_bases(p: plan_mod.Plan, ov) -> None:
+    from . import drift
+    added = drift.record_bases(ov.root, p.desired)
+    if added:
+        print(f'lock     recorded the toolkit base of {len(added)} override file(s) in {ov.root / drift.LOCK}')
+
+
 def cmd_install(args) -> int:
     target, ov, mods = _context(args)
     errors, warnings = deps.check(mods)
@@ -111,6 +118,7 @@ def cmd_install(args) -> int:
         return 0
     if not p.changes() and p.previous:
         print('already installed: nothing to do')
+        _record_bases(p, ov)
         report_access_setup(p)
         return 0
     from . import contracts
@@ -125,6 +133,7 @@ def cmd_install(args) -> int:
     target.mkdir(parents=True, exist_ok=True)
     apply_mod.install(p, toolkit_version())
     print(f'installed into {target}')
+    _record_bases(p, ov)
     report_access_setup(p)
     return 0
 
