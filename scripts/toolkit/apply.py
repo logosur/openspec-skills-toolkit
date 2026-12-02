@@ -107,7 +107,8 @@ def uninstall(target: Path, dry_run: bool = False) -> list[str]:
     manifest = read_manifest(target)
     if not manifest:
         return ['nothing to uninstall: no toolkit manifest in ' + str(target)]
-    report: list[str] = []
+    from . import services      # the units `services` wrote are undone first: their pieces are still installed
+    report: list[str] = services.undo(target, dry_run)
     originals = manifest.get('originals', {})
     for dest, info in sorted(manifest.get('files', {}).items()):
         path = target / dest

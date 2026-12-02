@@ -495,7 +495,7 @@ class Validator:
 
 
 GLOBAL_DIR = 'global'
-GLOBAL_META = ('modules', 'settings', 'contracts', 'config')   # referenced by manifests, not installed as files
+GLOBAL_META = ('modules', 'settings', 'contracts', 'config', 'systemd')   # referenced by manifests, not installed as files
 CITATION_RE = re.compile(r'~/\.claude/((?:rules|scripts|hooks|skills)/[A-Za-z0-9_.\-/]+)')
 
 
@@ -579,7 +579,7 @@ class GlobalTree:
                 continue
             top = path.relative_to(self.base).parts[0]
             rel = self.v.rel(path)
-            if top == 'modules' or top == 'contracts':
+            if top in ('modules', 'contracts', 'systemd'):   # systemd/: unit templates read by `install.sh services`
                 continue
             if top == 'settings':
                 if path not in frags and path not in layers:
