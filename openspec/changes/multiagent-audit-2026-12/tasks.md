@@ -5,7 +5,7 @@
 - [x] 1.4 heavy-job run/hold/run --detach refuse `app-build` (exit 77) except excluded projects
 - [x] 1.5 cloud-tests `builds` recipe section + `build`, `build-wait`, `build-fetch` with a fake `gh` in tests (dispatch, run lookup, failure, sha256): `TestBuilds`, 20 tests
 - [x] 1.6 Rules: toolkit `global/rules/trabajos-pesados.md`, the supervision skill's cloud-tests reference, README and contracts (toolkit part); the private copies belong to the override and are done by the session that owns it
-- [ ] 1.7 Override cloud-tests config piece: `excluded_paths` for the closed project (private, not in this repository)
+- [x] 1.7 Override cloud-tests config piece: `excluded_paths` for the closed project (private, not in this repository); present in the override and in the installed piece
 ## 2. Heavy-jobs fixes
 - [x] 2.1 cgroup properties for detached jobs from config (`cgroup` key of the heavy-job piece: `cpu_weight`, `memory_high`, `io_weight`, null disables each, never MemoryMax) with tests of the systemd-run argv (`CgroupLimitsTest`)
 - [x] 2.2 cloud-tests: account_limit outside the ledger lock, `now` after the lock, transcript scan with its own single-flight cache, with tests (`TestLimitOutsideTheLock`, 6 tests: the lock is free while `account_limit` runs for status, poll and wait; the scan runs once for concurrent waiters)
@@ -14,16 +14,16 @@
 - [x] 2.5 A job's processes that do not inherit its environment are found too (Playwright's browsers drop `HEAVY_JOB_ID`): the `run` wrapper is the child subreaper of its command and collects the orphans it adopts by pid; `processes_of_job` adds the live descendants of the marked processes and of the wrapper and, for `--detach`, the processes in the unit's cgroup; `scan` folds the unmarked descendants of an orphan into its group and its `kill`. Tests in `test_heavy_job_orphans.py` (a grandchild started with `env -i` whose parent dies is stopped and the exit code kept; the unmarked child of a live marked server is stopped; `scan` lists both pids; the unit match), failing on the previous version; checked once by hand under real systemd
 - [x] 2.6 Load tests never on the work machine: rule line in `trabajos-pesados` (PR 107) and the CI-only workflow `Self-test under load` with `scripts/stress-selftest.sh`, which refuses to run outside CI (PR 106; first run 6 of 6 green next to 4 busy loops)
 ## 3. Portability
-- [ ] 3.1 Settings base layer for non-hook keys, merged only where absent
-- [ ] 3.2 `install.sh services` for units and links, with generators for the routines, remote-control and supervisor-watchdog units, and a warning when the DDEV name guard is missing
-- [ ] 3.3 Host layer and a single primary machine for supervision, routines and deploys
-- [ ] 3.4 `install.sh doctor` (runtime dependencies) and parity manifest; contract probes independent of the override
-- [ ] 3.5 Bootstrap calls install.sh; override as a private git repository and backup sources; manifest of third-party pieces
+- [x] 3.1 Settings base layer for non-hook keys, merged only where absent: `global/settings/base.*.json` plus the override's `settings.json` (`defaults` only when absent, `managed` always), `test_settings_layer.py` (PR 93)
+- [x] 3.2 `install.sh services` for units and links, with generators for the routines, remote-control and supervisor-watchdog units (`global/systemd/*.in`, `%h` paths, `test_services.py`, PR 93); the DDEV name guard is now a toolkit piece (`ddev-name-guard` and `ddev-name-lease` in the devtools module, PR 97) and `doctor` checks the wrappers the override declares
+- [x] 3.3 A single active machine: the per-host `machine-role` piece (`active` or `standby`); on standby the routines tick, the supervisor watchdog and claims, the remote-control unit, the fallback switch and the usage role claim are held (`test_machine_role.py`, contract probes, PR 99)
+- [x] 3.4 `install.sh doctor` (runtime dependencies, units, wrappers, machine role, skill lint) and `install.sh manifest` (parity manifest without secrets, `doctor --against` lists the differences); contract probes use the toolkit's shipped config (PR 93, PR 100)
+- [x] 3.5 Bootstrap: the new-machine setup script (private, outside this repository) restores the override from the encrypted backup on every run, then clones the toolkit and runs `doctor`, `install`, `services --enable` and `doctor --against <manifest>`. The override stays a private folder carried by that backup, not a git repository. Third-party pieces are named in the override (`excluded` for skills the toolkit never manages, `machine` for wrappers and tools, checked by `doctor` and recorded by `manifest`) and travel in the `~/.claude` backup. Not verified yet: the whole flow on a clean machine
 ## 4. Remaining audit
-- [ ] 4.1 Supervision module audit and a propagation proof per active supervisor
-- [ ] 4.2 Remaining hooks, usage-watch, routines, fallback audit
+- [x] 4.1 Supervision module audit (findings B-01 to B-10) fixed in PR 95: faster hooks, reload by content, NOWAKE, rule-change watch in handoff-guard
+- [x] 4.2 Remaining hooks, usage-watch, routines, fallback audit (findings D-01 to D-16): guard-hook bypasses in PR 91, usage-watch, routines, sessions-sync and fallback in PR 90
 - [x] 4.3 usage-watch tick cost: one app record per session with only the read fields, cached by path, mtime and size; one `Data` per tick; an index for `idle-rewrite` (PR 107; 6-7 min of CPU per tick down to 20-26 s, 450 MB)
 ## 5. Close
-- [ ] 5.1 PRs to develop with CI green; integration and install by the toolkit supervisor
-- [ ] 5.2 Proof of reload in each active supervisor's transcript; paused projects named
-- [ ] 5.3 Notes in the knowledge vault
+- [x] 5.1 PRs to develop with CI green; integration and install by the toolkit supervisor (this change's PRs, the last ones 110 and 111, released to main and installed)
+- [x] 5.2 Proof of reload: the six live supervisor locks hold `skill_seen_hash` equal to the current reload digest (skill, references, global rules, supervisor code and config), so none has a pending `SKILL_CHANGED`; paused projects reload when they resume
+- [x] 5.3 Notes in the knowledge vault
