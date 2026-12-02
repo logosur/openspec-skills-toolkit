@@ -145,7 +145,14 @@ python3 scripts/privacy-check.py --range origin/main..HEAD       # a branch's co
 ## Keeping the live dir, the override and the toolkit in sync
 
 - `./install.sh drift` lists files that are `missing`, `live-changed`, `toolkit-changed`,
-  `override-base-changed` (the toolkit moved on since you replaced its file) or `untracked`.
+  `override-base-changed`, `override-unlocked` or `untracked`, and exits non-zero on any of them. The last three
+  guard the override: each file of `override/files/` that **replaces a toolkit file** has a base in
+  `override/override.lock.json`, the sha256 of the toolkit file it was last ported from. `install` and `pull` record a
+  base for a file that has none and never move an existing one. `override-base-changed` means the toolkit moved on under
+  that file (the toolkit commits since the base are listed, when this is a git checkout): port the change into the
+  override by hand. `override-unlocked` means the override file has no base yet, so drift cannot see toolkit changes
+  under it. After porting, `./install.sh drift --adopt [PATH...]` records the current toolkit version as the base of the
+  named files (all of them with no PATH); it moves only the marker, never a file (`--dry-run` shows).
 - `./install.sh pull <dest>` copies a live file into the override (private, the default) and records
   the toolkit version it was based on; `--to toolkit` copies it into the repo only if the privacy check
   is clean.
