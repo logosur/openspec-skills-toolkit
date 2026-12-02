@@ -408,7 +408,7 @@ The installer, contract, drift and equivalence tests run in throwaway `HOME`s:
 python3 -m unittest discover -s scripts/toolkit/tests -t .
 ```
 
-**How the suites run.** There is no GitHub Actions workflow in this repository. The suites run in Claude Code cloud sessions, started with `cloud-tests` from the toolkit's `heavy-jobs` module, and the recipe lives in `.claude/cloud-tests.json`:
+**How the suites run.** This repository has no CI workflow of its own. The suites run in Claude Code cloud sessions, started with `cloud-tests` from the toolkit's `heavy-jobs` module, and the recipe lives in `.claude/cloud-tests.json`:
 
 | Suite | What it does |
 |-------|--------------|

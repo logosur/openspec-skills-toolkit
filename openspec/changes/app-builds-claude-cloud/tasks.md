@@ -8,12 +8,12 @@ bare repository as `origin`, throwaway directories, and, in the Android build te
 
 ## 0. Before starting
 
-- [ ] 0.1 Rebase or merge the branch of the change that adds the toolkit's own cloud suites (it edits
+- [x] 0.1 Rebase or merge the branch of the change that adds the toolkit's own cloud suites (it edits
   `.claude/cloud-tests.json` and may edit the load-test sentence of `global/rules/trabajos-pesados.md`) if it has been
   merged; otherwise apply tasks 7.1 and 8.1 on top of whatever is there and make the edit idempotent (skip the sentence if it
   already names `cloud-tests` only).
   Check: `git log origin/develop --oneline -3` read; `git diff --stat origin/develop` lists only this change's files.
-- [ ] 0.2 Read, do not change, the list of what `gh` is used for: `grep -n "gh(\|gh_bin\|CLOUD_TESTS_GH" global/scripts/cloud-tests`.
+- [x] 0.2 Read, do not change, the list of what `gh` is used for: `grep -n "gh(\|gh_bin\|CLOUD_TESTS_GH" global/scripts/cloud-tests`.
   Check: every hit is inside the "app builds" section; if any is outside it, stop and record it in `design.md` before
   continuing. These helpers are not deleted: they stay as the iOS route (task 3.4).
 
