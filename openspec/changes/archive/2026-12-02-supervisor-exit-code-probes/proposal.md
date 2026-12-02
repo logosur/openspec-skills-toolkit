@@ -58,7 +58,7 @@ rows (S3e), and the beat that is refused for both the skill and the pause (S8b).
 - `global/scripts/lib/supervisor/selftest.py`: new checks only (design D3). No existing check is removed or loosened.
 - `scripts/toolkit/tests/pieces/test_supervisor_lock.py`: the floor of the number of `ok` lines (today 558 with the skill
   shipped, 557 without) is raised by the number of checks added, so a later removal is noticed.
-- `openspec/changes/supervisor-exit-code-probes/evidence/mutations.md`: the mutation record.
+- `openspec/changes/archive/2026-12-02-supervisor-exit-code-probes/evidence/mutations.md`: the mutation record.
 
 No product code changes: every other file under `global/scripts/` stays byte-identical at the end (task 4.3).
 
