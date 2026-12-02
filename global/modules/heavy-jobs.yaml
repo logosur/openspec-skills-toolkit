@@ -22,8 +22,12 @@ notes:
     Apps are built in the cloud, never on this machine: the gate and `heavy-job run|hold` refuse a command that
     produces an app artifact (kind app-build, exit 77), wrapped in heavy-job or not, except in a project excluded in
     the cloud-tests config piece. A project declares how in the `builds` section of its `.claude/cloud-tests.json`
-    (a GitHub Actions workflow) and uses `cloud-tests build`, `build-wait` and `build-fetch`; without it the refusal
-    tells the session to park the step and tell the project's supervisor.
+    and uses `cloud-tests build`, `build-wait` and `build-fetch`. An Android build is a request to the cloud runner:
+    it compiles a suite of the recipe, pushes the files to a temporary branch `cloud-artifacts/<run>` of the project's
+    remote and `build-fetch` verifies them, moves them into the checkout and deletes the branch; `gh` is not needed.
+    The one exception is iOS, which only macOS can compile: a target with `platform: ios` starts the project's manual
+    GitHub Actions workflow, only to publish a version, and needs `gh`. Without a declared target the refusal tells
+    the session to park the step and tell the project's supervisor.
   - "`install` writes no timer: `cloud-tests sweep` (stops this machine's idle cloud runners) runs from the supervisor watchdog unit that `./install.sh services` writes when the supervision module is installed too."
   - >-
     Only with the provider-fallback module installed, cloud-tests reads fresh machine-wide fallback state and answers

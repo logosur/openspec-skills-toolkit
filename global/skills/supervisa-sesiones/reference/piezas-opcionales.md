@@ -16,7 +16,7 @@ el informe y se sigue sin ella, sin imitarla a mano.
 | Vigía externo | Avisa al desarrollador si el proceso de la supervisora muere | Lo descubre el desarrollador al abrirla |
 | Tarea programada de reanimación (su prompt viene con `supervision`; la tarea se crea en la app) | Despierta una supervisora sin proceso, y una viva cuyo turno se cortó (límite de uso, error de la API) y lleva 45 min sin latido fuera de la guardia (el corte por el límite de uso cuenta también en la guardia), y una viva cuyo cerrojo sigue en pausa por el límite de uso, en cuanto la cuenta vuelve a tener uso | Igual que la anterior |
 | Detector de devoluciones de trabajo (`handoff-guard`, con `supervision`) | Reconoce textos que dejan trabajo al desarrollador (`HANDOFF`) | `IDLE` en guardia y la lectura del último mensaje |
-| Corredor de pruebas y builds en la nube (`cloud-tests`, módulo `heavy-jobs`) | Lanza suites fuera de la máquina y compila las apps en el flujo de GitHub Actions del proyecto | Las suites se corren en local; un build de app se deniega y el paso se aparca |
+| Corredor de pruebas y builds en la nube (`cloud-tests`, módulo `heavy-jobs`) | Lanza suites fuera de la máquina y compila las apps Android en el mismo corredor de la nube; iOS, solo a mano al publicar una versión, en el flujo manual de GitHub Actions del proyecto | Las suites se corren en local; un build de app se deniega y el paso se aparca |
 | Lector de sesiones en la nube | `$L cloud` y señales `CLOUD` | Esas sesiones no se ven; se dice |
 | Cambio automático de cuenta (`account-switch`, módulo `accounts`) | Reanuda sesiones cortadas por un límite en otra cuenta | `CUT` y el mensaje de reanudación de la supervisora |
 | Pausa de proyectos (`project-pause`, con `supervision`) | Duerme un proyecto entero (`RESUMED` al volver) | No hay pausas |
@@ -30,8 +30,11 @@ Con el corredor de pruebas en la nube, al dar un encargo (F2, F6) que vaya a cor
   proyecto la declara, o a una sola pasada con `heavy-job run`;
 - ningún encargo prohíbe `cloud-tests` a una sesión o a un subagente;
 - compilar una app (Android, iOS, lo que sea) nunca se encarga en local: el encargo dice `cloud-tests build <objetivo>`
-  (después `build-wait` y `build-fetch`). Si el proyecto no declara `builds` en `.claude/cloud-tests.json`, añadirlo
-  es trabajo del proyecto y el paso se aparca hasta entonces; la firma sigue siendo local;
+  (después `build-wait` y `build-fetch`). Un destino Android apunta a una suite de la receta y baja sus ficheros de una
+  rama temporal del remoto, sin `gh`. Si el proyecto no declara `builds` en `.claude/cloud-tests.json`, añadirlo es
+  trabajo del proyecto y el paso se aparca hasta entonces; la firma sigue siendo local. iOS solo lo compila macOS: es el
+  único uso de GitHub Actions que queda, un flujo manual que se lanza a mano y solo al publicar una versión, nunca como
+  comprobación rutinaria, y los certificados de Apple los crea el desarrollador;
 - un run en verde de la nube para el mismo commit se cita como evidencia (`cloud-tests result <run>`, por test con
   `--tests --grep <patrón>`) en vez de repetirlo en local.
 
