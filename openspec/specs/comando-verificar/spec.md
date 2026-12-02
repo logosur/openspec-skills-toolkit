@@ -1,8 +1,10 @@
 # Spec — comando-verificar
 
-Capability: **Deep combinatorial verification** — Cursor command `/comando-verificar`, skill, L2 rule, matrix artifacts under `.cursor/context/verification/`.
+## Purpose
 
-## ADDED Requirements
+Deep combinatorial verification: the Cursor command `/comando-verificar`, its skill, its L2 rule and the matrix artifacts under `.cursor/context/verification/`.
+
+## Requirements
 
 ### Requirement: REQ-CV-CMD-01 — Deep verification command and skill exist
 
