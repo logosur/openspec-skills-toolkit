@@ -161,6 +161,9 @@ def refuse_title(title):
 
 
 def cmd_acquire(args):
+    standby = providers.standby_refusal('acquire')
+    if standby:
+        return standby
     refused = refuse_title(args.title)
     if refused:
         return refused
@@ -185,6 +188,9 @@ def cmd_acquire(args):
 
 
 def cmd_reclaim(args):
+    standby = providers.standby_refusal('reclaim')
+    if standby:
+        return standby
     refused = refuse_title(args.title)
     if refused:
         return refused

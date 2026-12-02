@@ -5,7 +5,8 @@ modules that are installed:
 
 - units this toolkit has no generator in the pieces for are rendered from `global/systemd/*.in` (always with `%h`,
   never a home path): `claude-routines` (module routines), `supervisor-watchdog` (module supervision) and, only when
-  the override declares the script that keeps the remote-control sessions alive, `claude-rc`;
+  the override declares the script that keeps the remote-control sessions alive, `claude-rc` (its ExecStart runs
+  through `machine-role exec-if-active`, so a machine on standby starts nothing);
 - the pieces that already know how to install themselves are asked to: `claude-sessions-sync install` (accounts),
   `usage-watch timer install` (usage) and `fallback-mode install` (provider-fallback, only once its config turns
   it on). Nothing here repeats what they write.
@@ -126,8 +127,11 @@ def collect(target: Path, ov, installed: dict) -> list[Entry]:
         if why:
             out.append(Entry('claude-rc', 'own', skip=why))
         else:
+            rc = '%h/.local/bin/rc autostart'
+            if 'scripts/machine-role' in files:     # a standby machine keeps no remote-control session alive
+                rc = f'/usr/bin/env python3 {cdir}/scripts/machine-role exec-if-active -- {rc}'
             out.append(Entry('claude-rc', 'own', {
-                'claude-rc.service': render('claude-rc.service.in', {'RC_EXEC': '%h/.local/bin/rc autostart'}),
+                'claude-rc.service': render('claude-rc.service.in', {'RC_EXEC': rc}),
                 'claude-rc.timer': render('claude-rc.timer.in', {})}, ['claude-rc.timer']))
     if 'accounts' in mods:
         script = str(target / 'scripts' / 'claude-sessions-sync')
