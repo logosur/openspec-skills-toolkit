@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import time
 
 from . import projects, settings, util
@@ -131,6 +132,28 @@ def fallback_of(now=None):
             and forced['until'] > now:
         return state
     return None
+
+
+STANDBY_REFUSED = 11   # exit code of a claim refused because this machine's role is standby
+
+
+def machine_standby():
+    """True when this machine's role is standby (config piece machine-role, helper lib/machine_role.py). Any error,
+    or a copy of the package without the helper, reads as active."""
+    try:
+        import machine_role
+        return machine_role.is_standby()
+    except Exception:
+        return False
+
+
+def standby_refusal(what):
+    """None while the machine is active; on standby, prints why `what` is refused and returns the exit code."""
+    if not machine_standby():
+        return None
+    import machine_role
+    print(f'STANDBY {what}: {machine_role.MESSAGE}', file=sys.stderr)
+    return STANDBY_REFUSED
 
 
 def heavy_job_busy(project):

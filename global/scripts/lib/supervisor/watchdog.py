@@ -191,6 +191,13 @@ def nudge_stuck():
 
 
 def cmd_watchdog_with_nudge(args):
+    if providers.machine_standby():
+        # a standby machine only reports: no wake-up, no desktop notice, no rename of the remote copies
+        args.nudge = args.notify = False
+        import machine_role   # providers.machine_standby() found it
+        machine_role.notice('STANDBY this machine is on standby: the watchdog only reports, it wakes, notifies and '
+                            'renames nothing', os.path.join(util.home(), 'standby-watchdog.stamp'))
+        return cmd_watchdog(args)
     # nudge first, so the alert of an incident can say the session was already pushed; its lines still print after
     # the watchdog's own
     woken, lines = frozenset(), []
