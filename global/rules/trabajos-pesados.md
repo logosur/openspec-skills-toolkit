@@ -34,6 +34,11 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   trabajo que espera, y `run|hold --priority-order '<sus palabras>'` lo lanza ya primero. Exige que el desarrollador
   haya escrito en esa misma sesión en los últimos `presence_min` minutos (necesita el módulo `supervision`; sin él no
   hay prioridad). Lo que ya corre no se para.
+- **Prioridad baja de CPU y de disco:** todo lo que lanza `heavy-job` (`run`, `hold` y `--detach`) arranca con `nice` 10
+  y prioridad de E/S 7 (la más baja de «best-effort»), y sus procesos hijos la heredan: con el portátil libre va igual de
+  rápido y, si el desarrollador lo usa, el escritorio va primero. Se ajusta en la pieza de configuración `heavy-job`:
+  `nice` (0–19; 0 no lo toca), `io_priority` (0–7; `null` no la toca) y `nice_by_kind` (un `nice` distinto por
+  `--kind`, p. ej. `{"emulator": 0}`). Un valor inválido vuelve al de por defecto con un aviso.
 - **Ningún proceso sobrevive a su trabajo:** todo proceso de un trabajo lleva su marca (`HEAVY_JOB_ID`) y, al terminar
   o al pararlo (`run`, también `--detach`), `heavy-job` para los que queden vivos. Un daemon que un build deja «para el
   siguiente» muere con él.
