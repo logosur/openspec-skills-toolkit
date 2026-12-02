@@ -13,13 +13,16 @@
 - **`start_session` con `prompt`:** `model` explícito; un id de Opus o Fable lleva la marca en `prompt` o `background`.
   Una oferta de solo título o un `proposal_id` no se tocan.
 - **Asesor:** como mucho `advisor_max_per_day` llamadas por sesión en 24 horas móviles; pasado el tope se sigue sin él.
-  El cliente no llama al hook para el asesor (es una herramienta del servidor), así que ese tope no actúa: con el
-  módulo `usage`, `usage-watch` lo mide (`advisor-excess`).
-- **Lo impone `~/.claude/hooks/agent-model-gate`, que se instala desactivado** (`enabled: false`: permite todo y no
+  **Ese tope se mide, no se impone:** el cliente no llama al hook para el asesor (es una herramienta del servidor), así
+  que `agent-model-gate` no puede denegarlo. Con el módulo `usage`, `usage-watch` lo mide (`advisor-excess`) leyendo
+  el valor de la pieza `agent-model-gate` (1 con austeridad).
+- **Lo impone `~/.claude/hooks/agent-model-gate`, salvo el tope del asesor; se instala desactivado** (`enabled: false`: permite todo y no
   escribe nada hasta que la pieza de config privada ponga `enabled: true`) (deniega antes de ejecutar y dice cómo reenviar). Es un hook
   `PreToolUse`.
 - **Austeridad:** con `austerity: true` en la pieza de config `agent-model-gate` se deniegan Opus y Fable aunque lleven
-  marca (salvo el panel) y el tope del asesor pasa a 1. Se enciende cuando la cuota va justa y se apaga al acabar.
+  marca (salvo el panel) y el tope del asesor pasa a 1. Las piezas que irían a Opus (redactar o rehacer una spec,
+  rehacer lo rechazado, una pieza compleja) van entonces a Sonnet con el asesor, si no ha llegado a su tope; el panel
+  sigue en Opus. Se enciende cuando la cuota va justa y se apaga al acabar.
 - Ajustes en la misma pieza: `enabled`, `require_explicit_model`, `opus_needs_marker`, `panel_pattern`,
   `advisor_max_per_day` y `exempt_paths` (carpetas donde no aplica). El valor real va al override, no al repositorio.
 - No se esquiva la guardia con una marca sin motivo real: la marca existe para que la decisión quede escrita.
