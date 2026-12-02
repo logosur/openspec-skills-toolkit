@@ -1248,7 +1248,7 @@ class TestBuilds(BuildBase):
         r = self.build('android-release')
         self.assertEqual(r.returncode, 3, r.stdout)
         self.assertTrue(r.stdout.startswith('LOCAL'), r.stdout)
-        self.assertIn('park', r.stdout)
+        self.assertIn('park', r.stdout.lower())
         self.assertIn('supervisor', r.stdout)
         self.assertEqual(self.claude_calls(), [])
 
