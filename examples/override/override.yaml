@@ -11,3 +11,11 @@ excluded:
 
 # Intended differences between an install and your live dir, each with a reason and its proof.
 equivalence: []
+
+# What this machine needs that the toolkit does not install. `./install.sh doctor` checks it and
+# `./install.sh manifest` records it, so a second machine can be compared with this one.
+machine:
+  bin:                      # wrappers you keep in ~/.local/bin
+    - {name: my-wrapper, why: example wrapper that starts my editor}
+  tools:                    # binaries your own pieces call
+    jq: parses JSON in my hooks

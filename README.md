@@ -18,14 +18,20 @@ documents its own stack (commands, tests, URLs) in its `CLAUDE.md`; the toolkit 
 
 ## Install on a machine
 
-Needs Linux, Python 3.10+, PyYAML and git.
+Needs Linux, Python 3.10+, PyYAML and git. `./install.sh doctor` checks the rest (below).
 
 ```bash
 git clone https://github.com/<org>/openspec-skills-toolkit.git
 cd openspec-skills-toolkit
 ./install.sh install --dry-run     # what would change, nothing written
-./install.sh install
+./install.sh install               # files, hooks, settings.json keys
+./install.sh services --enable     # the systemd --user units and timers the installed modules need
+./install.sh doctor                # every dependency and service, one OK/WARN/FAIL line each
 ```
+
+`install` writes only under `~/.claude`. `services` is the one step that writes outside it (`~/.config/systemd/user`),
+and only for the modules you installed. Then do by hand what no installer can: `claude auth login`, `gh auth login`,
+`routines login`, the desktop app's sign-in per account and its connectors (`doctor --manual` lists them).
 
 To try all of it first without touching your own `~/.claude`, run `bash examples/override-full/try.sh`: it installs
 every module with every option on into a throwaway `HOME`, runs every check the toolkit has and cleans up
@@ -33,10 +39,13 @@ every module with every option on into a throwaway `HOME`, runs every check the 
 
 | Command | What it does |
 |---|---|
-| `install [--modules a,b] [--override DIR] [--target DIR] [--dry-run] [-v] [--overwrite-edited]` | copies the modules' files, writes per-piece config, merges hook entries into `settings.json`; idempotent |
-| `uninstall` | removes what the last install wrote (files you edited since are kept) and the bytecode Python compiled from it, restores the files it replaced, removes its hook entries and its block in `CLAUDE.md`; the logs and state the pieces wrote while they ran are yours and stay |
+| `install [--modules a,b] [--override DIR] [--target DIR] [--dry-run] [-v] [--overwrite-edited]` | copies the modules' files, writes per-piece config, merges hook entries and the settings layer into `settings.json`; idempotent |
+| `uninstall` | removes what the last install wrote (files you edited since are kept) and the bytecode Python compiled from it, restores the files it replaced, removes its hook entries and settings keys, its block in `CLAUDE.md` and the units `services` wrote; the logs and state the pieces wrote while they ran are yours and stay |
 | `status` | modules, files and hooks currently installed |
-| `verify` | runs each installed piece's contract probes; only inside a sandbox `HOME` |
+| `services [--enable] [--dry-run]` | writes the `systemd --user` units and timers of the installed modules (`claude-routines`, `supervisor-watchdog`, `claude-rc` if your override provides its script) and asks `claude-sessions-sync`, `usage-watch` and `fallback-mode` to install theirs; `--enable` also runs `daemon-reload` and `enable --now`. Units use `%h`, never a home path. Reports a missing linger instead of running sudo |
+| `doctor [--against FILE] [--manual]` | read-only checks: runtime dependencies per installed module (flock, jq, gh, sqlite3, node, npm, claude, bwrap + socat + user namespaces, systemd session, linger), units written and enabled, authorship keys, and the wrappers and tools your override declares. Exit 1 on a `FAIL`. `--against` compares with another machine's manifest and lists the manual steps |
+| `manifest [--out FILE]` | this machine's parity manifest: toolkit commit, override content hash, modules, installed file hashes, settings key names, enabled units, declared `~/.local/bin` entries, binary versions, host name. No secret, no file content |
+| `verify` | runs each installed piece's contract probes with the toolkit's shipped config (never the machine's); only inside a sandbox `HOME` |
 | `drift`, `pull`, `equivalence` | keep the live dir, the override and the toolkit in sync (see below) |
 
 What the installer guarantees:
@@ -58,9 +67,11 @@ What the installer guarantees:
   backups folder before replacing it. Outside its markers, `CLAUDE.md` is yours and never counts as edited.
 - Your own `~/.claude/CLAUDE.md` is kept: the toolkit's global rules go in a **managed block**
   between `<!-- claude-toolkit:begin … -->` and `<!-- claude-toolkit:end -->`.
-- It never installs symlinks, never touches systemd or the desktop app, and never runs a piece outside
-  a throwaway `HOME`. A missing required binary stops it with exit 2; a missing optional one is a
-  warning.
+- `install` never installs symlinks, never touches systemd or the desktop app, and never runs a piece outside a
+  throwaway `HOME`. A missing required binary stops it with exit 2; a missing optional one is a warning. Only
+  `services` writes outside `~/.claude`, and it records every unit so `uninstall` removes exactly those.
+- An override file named `*.bak*`, or an empty file under `agents/`, is not installed (a warning says so) unless
+  `override.yaml` lists it under `include:`.
 
 ## Modules
 
@@ -107,6 +118,17 @@ Precedence, highest first:
 Each configurable piece reads only its own small file, `~/.claude/toolkit/config/<piece>.json`, through
 `scripts/lib/toolkit_config.py`; a missing or corrupt file falls back to the defaults, so hooks fail
 open. No piece hard-codes a path, host or project of a particular machine.
+
+**Settings, machine facts and leftovers.** Three more things the override can carry:
+
+- `override/settings.json`: `{"defaults": {...}, "managed": {...}}`, the non-hook keys of your own `settings.json`
+  (model, permissions, env, status line...). Defaults only fill a key that is absent; list a key under `managed` when
+  the machine must always have your value.
+- `machine:` in `override.yaml`: what the machine needs that the toolkit does not install. `bin:` lists the
+  `~/.local/bin` wrappers (a name, or `{name, requires, why}`), `tools:` maps a binary to why you need it, and
+  `services:` lists extra units (`claude-rc`). `doctor` checks every one and `manifest` records them.
+- `include:` in `override.yaml`: globs of override files to install on purpose even though they look like leftovers.
+  Files named `*.bak*` and empty files under `agents/` are skipped with a warning otherwise.
 
 **Subprojects.** Each configurable piece keeps its own file, and `config/supervision.json` can carry a `subprojects` map,
 shipped empty: `{"<repository name or real path>": {"<id>": {"paths": [...], "branch_prefixes": [...], "changes": [...],
@@ -161,6 +183,29 @@ python3 scripts/privacy-check.py --range origin/main..HEAD       # a branch's co
   file is an earlier version from this repo's history), `neutral-text` (same Python AST), `declared`
   (in `override.yaml` with reason and proof), `added`, `excluded`. Anything else is `unexplained` and
   makes it exit 1.
+
+## Move to another machine
+
+One ordered path, the same for a new laptop, a repaired one or a fresh VPS. Nothing here copies a secret.
+
+1. **On the old machine**, write the parity manifest: `./install.sh manifest --out ~/machine-manifest.json` (key names
+   and hashes only, safe to carry). Make sure your override is committed in your private repository.
+2. **On the new machine** install Python 3.10+, PyYAML, git, Node, `gh`, `jq` and `flock`, then the Claude Code CLI.
+3. Clone the toolkit at the commit the manifest names, and clone or copy your private override to
+   `~/.config/claude-toolkit/` (without its `secrets/` folder).
+4. `./install.sh install --dry-run`, then `./install.sh install`. Exit 3 means a piece your override replaces no longer
+   behaves like the toolkit's contract; exit 4 means a live file was edited by hand.
+5. `./install.sh services --enable`, and once, `sudo loginctl enable-linger $USER` so the timers run without a login
+   (the toolkit prints this line and never runs sudo).
+6. Put the `~/.local/bin` wrappers your override declares under `machine.bin` in place (they are yours, not the
+   toolkit's).
+7. `./install.sh doctor --against ~/machine-manifest.json` lists every difference with the fix and the manual steps.
+   Repeat 4-7 until it prints no `WARN` or `FAIL` you care about.
+8. Do by hand what no installer may: `claude auth login`, `gh auth login`, `routines login`, the desktop app's sign-in
+   and connectors per account, and its two scheduled tasks.
+
+Two machines can run the same toolkit and override and still differ by role (which one hosts the supervisors, which one
+runs the desktop app). That per-host layer is not part of the toolkit yet.
 
 ## Migrating a machine that already has its own `~/.claude`
 

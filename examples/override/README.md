@@ -18,7 +18,8 @@ cp -r examples/override ~/.config/claude-toolkit
 | `append/<dest>` | text appended to the toolkit file at `<dest>` |
 | `hooks/*.json` | extra hook entries, merged into the `hooks` key of `settings.json` |
 | `privacy-denylist.txt` | private terms (one per line) the privacy check must never let into the toolkit repo |
-| `override.lock.json` | written by `pull`: the toolkit version each replaced file was based on |
+| `settings.json` | `{"defaults": {...}, "managed": {...}}`: the non-hook keys of your own settings; defaults fill only absent keys, managed values always win |
+| `override.lock.json` | written by `install` and `pull`, refreshed by `drift --adopt`: the toolkit version each replaced file was based on |
 | `archive/` | literal copies kept only for reference; never installed |
 
 A replacement must keep the contract of the piece it replaces (`global/contracts/`): `install` runs
