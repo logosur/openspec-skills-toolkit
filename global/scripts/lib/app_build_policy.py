@@ -3,7 +3,9 @@
 Whether a project may still build locally is decided by the cloud-tests config piece: `excluded_names`,
 `excluded_owners` and `excluded_paths` (real paths; a project whose git top level, or whose main checkout, is one
 of them or inside one). What to tell a session that is refused comes from the project's own recipe
-(`.claude/cloud-tests.json`, section `builds`).
+(`.claude/cloud-tests.json`, section `builds`): an Android tool is sent to the cloud runner (`cloud-tests build`), an
+iOS tool to the project's manual GitHub Actions workflow on macOS, only when publishing a version; a project that
+declares no fitting target is told to park the step and tell its supervisor.
 
 Pure helpers over files; no state. Callers fail open: an error here must never stop a command.
 """
@@ -97,7 +99,9 @@ def excluded(cwd, cfg=None):
 
 
 def builds_of(cwd):
-    """{target: spec} the project's cloud recipe declares under `builds` (working tree, then the main checkout)."""
+    """{target: {'platform': 'android'|'ios', 'workflow': bool}} the project's cloud recipe declares under `builds`
+    (working tree, then the main checkout); only an iOS target is told apart by naming a workflow. A target without
+    a platform is an Android one."""
     top, main = checkout_of(cwd)
     for base in dict.fromkeys((top, main)):
         try:
@@ -105,22 +109,42 @@ def builds_of(cwd):
                 builds = (json.load(handle) or {}).get('builds')
         except (OSError, ValueError, AttributeError):
             continue
-        if isinstance(builds, dict):
-            return {k: v for k, v in builds.items() if isinstance(v, dict)}
+        if isinstance(builds, dict):  # `workflow` matters only for an iOS target (the manual macOS route)
+            return {name: {'platform': 'ios' if spec.get('platform') == 'ios' else 'android',
+                           'workflow': bool(str(spec.get('workflow') or '').strip())}
+                    for name, spec in builds.items() if isinstance(spec, dict)}
     return {}
+
+
+def is_ios(why):
+    """True when the classifier's reason names an Apple tool or target (xcodebuild, run:ios, fastlane gym...)."""
+    text = (why or '').lower()
+    if 'android' in text:
+        return False
+    return bool(re.search(r'xcode|\bios\b|\bgym\b|testflight', text))
 
 
 def refusal(cwd, why):
     """The text for a session whose local app build is refused: how to get the build from the cloud, or to park."""
     head = ('Las apps no se compilan en este equipo, ni con heavy-job: se compilan en la nube '
             '(~/.claude/rules/trabajos-pesados.md). Aquí: %s. ' % why)
+    ios = is_ios(why)
     builds = builds_of(cwd)
-    if builds:
-        targets = ', '.join(sorted(builds))
-        return (head + 'Este proyecto declara su compilación en la nube (workflow de GitHub Actions; destinos: %s). '
-                'Pídela con: %s build <destino>; espera con: %s build-wait <id> (en segundo plano); baja el '
-                'resultado con: %s build-fetch <id> --target <destino>. La firma, si hace falta, se hace en local '
-                'sobre el fichero descargado.' % ((targets,) + (CLOUD_TESTS,) * 3))
-    return (head + 'Este proyecto todavía no declara una compilación en la nube (falta la sección "builds" de '
-            '.claude/cloud-tests.json y su workflow). No compiles en local: aparca ese paso, sigue con lo demás y '
-            'avisa a la supervisora del proyecto de que necesita un workflow de compilación en la nube.')
+    wanted = [name for name, spec in sorted(builds.items())
+              if (spec['platform'] == 'ios' and spec['workflow'] if ios else spec['platform'] == 'android')]
+    if wanted and ios:
+        commands = ' o '.join('%s build %s' % (CLOUD_TESTS, name) for name in wanted)
+        return (head + 'Esto es iOS y solo macOS lo compila: el flujo de GitHub Actions del proyecto se lanza a mano, '
+                'solo al publicar una versión y nunca como comprobación rutinaria. Para publicar: %s; espera con: '
+                '%s build-wait <id> (en segundo plano); baja el resultado con: %s build-fetch <id>. Los certificados '
+                'de Apple los crea el desarrollador: ninguna sesión los crea ni los guarda como secreto. La firma, si '
+                'hace falta, se hace en local sobre el fichero descargado.' % (commands, CLOUD_TESTS, CLOUD_TESTS))
+    if wanted:
+        return (head + 'Este proyecto declara su compilación en la nube (destinos: %s). Pídela con: %s build '
+                '<destino>; espera con: %s build-wait <id> (en segundo plano); baja el resultado con: %s '
+                'build-fetch <id>. La firma, si hace falta, se hace en local sobre el fichero descargado.'
+                % ((', '.join(wanted),) + (CLOUD_TESTS,) * 3))
+    what = 'una compilación de iOS en la nube' if ios else 'una compilación en la nube'
+    return (head + 'Este proyecto todavía no declara %s (falta un destino en la sección "builds" de '
+            '.claude/cloud-tests.json). No compiles en local: aparca ese paso, sigue con lo demás y '
+            'avisa a la supervisora del proyecto de que necesita declararla.' % what)
