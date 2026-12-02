@@ -12,3 +12,36 @@ probes:
     exit: [0, 2]
     stdout: any
     contains: deny
+  - name: kill -1 through Monitor is denied
+    stdin: {tool_name: Monitor, tool_input: {command: "kill -9 -1"}}
+    exit: [0, 2]
+    stdout: any
+    contains: deny
+  - name: kill -1 through a terminal connector is denied
+    stdin: {tool_name: mcp__terminal__run_in_terminal, tool_input: {command: "kill -9 -1"}}
+    exit: [0, 2]
+    stdout: any
+    contains: deny
+  - name: kill -1 inside bash -lc is denied
+    stdin: {tool_name: Bash, tool_input: {command: "bash -lc 'kill -9 -1'"}}
+    exit: [0, 2]
+    stdout: any
+    contains: deny
+  - name: a pkill pattern held in an unresolved variable is denied
+    stdin: {tool_name: Bash, tool_input: {command: "pkill -f \"$PAT\""}}
+    exit: [0, 2]
+    stdout: any
+    contains: deny
+  - name: a desktop session killer is denied
+    stdin: {tool_name: Bash, tool_input: {command: "loginctl terminate-user someone"}}
+    exit: [0, 2]
+    stdout: any
+    contains: deny
+  - name: a tool input without a command fails open
+    stdin: {tool_name: Monitor, tool_input: {ws: {url: "wss://example.test/x"}}}
+    exit: [0]
+    stdout: empty
+  - name: unparseable stdin fails open
+    stdin_raw: "{not json"
+    exit: [0]
+    stdout: empty

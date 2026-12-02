@@ -6,6 +6,9 @@
   "page_path": "~/.claude/state/usage-watch/usage.html",
   "page_refresh_s": 300,
   "retention_days": 15,
+  "read_chunk_bytes": 8388608,
+  "max_bytes_per_file_tick": 134217728,
+  "service_memory_high": "1G",
   "prices": {
     ".": [
       1,
@@ -93,7 +96,7 @@
       "undo": "Set agent-model-gate enabled back to false."
     },
     "advisor-excess": {
-      "proposal": "Turn on agent-model-gate, which caps advisor calls per day.",
+      "proposal": "Turn on agent-model-gate, which keeps subagents on explicit cheaper models (the advisor cap itself is only measured here: no hook can enforce it).",
       "undo": "Set agent-model-gate enabled back to false."
     },
     "large-context": {

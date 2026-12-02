@@ -34,4 +34,7 @@ files:
   - {src: global/skills/panel-de-decision/SKILL.md, dest: skills/panel-de-decision/SKILL.md}
 hooks:
   - global/settings/hooks.core.json
+# Non-hook keys of settings.json every machine needs: the authorship rule (empty attribution, no co-author line).
+settings:
+  - global/settings/base.core.json
 config: [worktree-location, agent-model-gate, mail-send-gate]

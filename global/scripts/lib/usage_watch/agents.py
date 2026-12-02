@@ -40,11 +40,14 @@ def local_day(ts: float) -> str:
 
 
 def advisor_cap(cfg: dict) -> int:
-    """The cap the sessions are told about: the gate piece's, when it is installed with a usable value."""
-    installed = _load_piece(GATE_PIECE, {}).get(CAP_KEY)
-    if isinstance(installed, int) and not isinstance(installed, bool) and installed >= 1:
-        return installed
-    return cfg[CAP_KEY]
+    """The advisor cap, from one source: the `agent-model-gate` piece (its own value, 1 while its `austerity` is on);
+    only without a usable piece value does the usage-watch key apply. No hook enforces it (the client does not fire
+    PreToolUse for the server-side advisor), so usage-watch measures it: the `advisor-excess` rule and the `agents`
+    report both read it here."""
+    piece = _load_piece(GATE_PIECE, {})
+    installed = piece.get(CAP_KEY)
+    cap = installed if isinstance(installed, int) and not isinstance(installed, bool) and installed >= 1 else cfg[CAP_KEY]
+    return min(cap, 1) if piece.get('austerity') is True else cap
 
 
 def records(d: Data, cfg: dict, start: float, end: float, project: str | None = None,

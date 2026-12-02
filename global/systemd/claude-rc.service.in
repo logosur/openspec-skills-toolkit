@@ -1,0 +1,14 @@
+[Unit]
+Description=Claude Code Remote Control sessions for the active projects
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# rc detaches each session with setsid; kill only the launcher, never the sessions.
+KillMode=process
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=@RC_EXEC@
+
+[Install]
+WantedBy=default.target
