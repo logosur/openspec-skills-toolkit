@@ -26,6 +26,9 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
    `$L assign --session <id> --subproject <id>`. Es deliberada y nadie la reescribe.
 4. Rearma el vigilante de tu ámbito con tu id (`$L wait --owner <id> …` y `$L wait-closer --session <id> …`): el código
    nuevo reparte los avisos por ámbito y el que tenías armado puede seguir viendo el repositorio entero.
+5. Si eres la `main` de un repositorio con subproyectos declarados y `$L list` no enseña cerrojo vivo para alguno,
+   aplica «Supervisoras que faltan» de `subproyectos.md`: en el siguiente turno del desarrollador abres una sesión por
+   cada ámbito sin supervisora, y nunca una segunda donde ya hay cerrojo vivo.
 
 ## 2026-11-29: modo reserva con Kimi al quedar un 15 % del plan
 
