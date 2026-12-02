@@ -130,13 +130,13 @@ bare repository as `origin`, throwaway directories, and, in the Android build te
 
 ## 6. Policy text and contract
 
-- [ ] 6.1 `app_build_policy.py`: new `refusal` texts (Android targets, no builds, an iOS tool with and without an iOS
+- [x] 6.1 `app_build_policy.py`: new `refusal` texts (Android targets, no builds, an iOS tool with and without an iOS
   workflow declared), `builds_of` returns the platform and whether an iOS target has a `workflow`; the Android texts do not
   mention a workflow or Actions, the iOS text says by hand, only when publishing, and who creates the signing credentials;
   docstring updated.
   Check: the refusal tests of 1.4 pass for `heavy-job` and for the gate; `heavy-job-gate` tests still pass
   (`python3 -m unittest scripts.toolkit.tests.pieces.test_heavy_job_gate`).
-- [ ] 6.2 `global/contracts/cloud-tests.yaml`: probes for `build` of a missing recipe (exit 3, `LOCAL`), `build-wait
+- [x] 6.2 `global/contracts/cloud-tests.yaml`: probes for `build` of a missing recipe (exit 3, `LOCAL`), `build-wait
   not-a-run` (exit 2, `BUILD_USAGE`, kept), `build-fetch not-a-run` (exit 2), the help text listing `build-fetch`,
   `BUILD_NO_ROUTE` and `BUILD_WORKFLOW_NOT_MANUAL`.
   Check: `python3 scripts/validate-toolkit.py` exits 0 and each new probe's `args` run by hand against

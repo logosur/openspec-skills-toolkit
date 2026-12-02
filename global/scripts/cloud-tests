@@ -3385,10 +3385,21 @@ def self_test():
     return 1 if failures else 0
 
 
+HELP_BUILDS = """App builds (never on this machine; the files are unsigned or debug builds):
+  build TARGET [--ref R]   Android: a request to the cloud runner like a suite; prints BUILD_RUN <id>.
+                           iOS: starts the project's manual GitHub Actions workflow (macOS), only to publish a version
+  build-wait ID            0 BUILD_DONE, 1 BUILD_FAILED, 8 BUILD_NO_ARTIFACT, 75 BUILD_TIMEOUT
+  build-fetch ID           verifies the artifacts branch against the ledger, moves the files, deletes the branch
+  exit codes of build:     2 BUILD_USAGE / BUILD_RECIPE_INVALID / BUILD_WORKFLOW_NOT_MANUAL (an iOS workflow with a
+                           trigger other than workflow_dispatch), 3 LOCAL / BUILD_PUBLIC_REPO, 4 NOT_PUSHED,
+                           5 LAUNCH_FAILED / BUILD_EXPIRED, 7 BUILD_NO_ROUTE (an iOS target without a workflow)"""
+
+
 # ------------------------------------------------------------------------------------------------------------- main
 
 def main():
-    ap = argparse.ArgumentParser(prog='cloud-tests', description=__doc__.split('\n')[0])
+    ap = argparse.ArgumentParser(prog='cloud-tests', description=__doc__.split('\n')[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=HELP_BUILDS)
     ap.add_argument('--repo', help='checkout or worktree of the project (default: current directory)')
     sub = ap.add_subparsers(dest='cmd', required=True)
     sub.add_parser('check')
