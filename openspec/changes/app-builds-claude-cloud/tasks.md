@@ -74,21 +74,21 @@ bare repository as `origin`, throwaway directories, and, in the Android build te
 
 ## 3. cloud-tests: recipe, request, build
 
-- [ ] 3.1 Replace `validate_builds` and `BUILD_KEYS` with the schema of `cloud-app-builds`: the Android keys (suite,
+- [x] 3.1 Replace `validate_builds` and `BUILD_KEYS` with the schema of `cloud-app-builds`: the Android keys (suite,
   platform, artifacts, timeout_min, max_mb, allow_public, note) and the iOS keys (platform, workflow, inputs, ref, artifact,
   timeout_min, note), the legacy-key message for a non-iOS target, an iOS target without `workflow` accepted. Read the
   recipe at the pushed commit (`load_recipe`), not from the working tree.
   Check: the recipe tests of `TestBuilds` pass.
-- [ ] 3.2 Factor the body of `cmd_request` into a function both `request` and `build` call (resolve ref, eligibility,
+- [x] 3.2 Factor the body of `cmd_request` into a function both `request` and `build` call (resolve ref, eligibility,
   find existing, preflight, supersede, enqueue, dispatch, pump, stop redundant), taking the optional build fields; the
   build key, the REUSE rule (branch exists or recorded files verify), supersede limited to the same kind and target, and
   the suite-only preflight live in that function.
   Check: the whole of `TestRequest*` classes of the module still pass (no behavior change for tests) and the dedupe tests
   of `TestBuilds` pass.
-- [ ] 3.3 `cmd_build`: print `BUILD_RUN <run>` then the request lines then the wait/fetch hint; exit codes 3, 4, 5, 6;
+- [x] 3.3 `cmd_build`: print `BUILD_RUN <run>` then the request lines then the wait/fetch hint; exit codes 3, 4, 5, 6;
   call the prune step first (task 4.3) and the public-repository check (5.2) before queuing.
   Check: the `build` tests of `TestBuilds` pass.
-- [ ] 3.4 Keep `gh_bin`, `gh`, `GH_*`, `BUILD_ID_RE` (numeric), `build_record_path` and the dispatch and run lookup, but only
+- [x] 3.4 Keep `gh_bin`, `gh`, `GH_*`, `BUILD_ID_RE` (numeric), `build_record_path` and the dispatch and run lookup, but only
   as the iOS route: one section whose banner says so, reached through `build_route('ios')`; add the ledger-format id check
   and the dispatch on the id's format. Add the manual-only check of the workflow file (design D13).
   Check: every match of `grep -nE "gh\(|gh_bin|CLOUD_TESTS_GH|workflow_dispatch|gh run" global/scripts/cloud-tests` is inside
@@ -96,34 +96,34 @@ bare repository as `origin`, throwaway directories, and, in the Android build te
 
 ## 4. cloud-tests: build-wait, build-fetch, prune
 
-- [ ] 4.1 `cmd_build_wait` over the ledger for a ledger id (follows supersede, exits 0, 1, 5, 8, 75, 3, 2 as specified), and
+- [x] 4.1 `cmd_build_wait` over the ledger for a ledger id (follows supersede, exits 0, 1, 5, 8, 75, 3, 2 as specified), and
   over `gh` for a numeric id (the iOS route).
   Check: the `build-wait` tests of `TestBuilds` and `TestIosBuilds` pass.
-- [ ] 4.2 `cmd_build_fetch`: scratch bare repository, single-ref fetch, extraction, manifest and tip checks, join and
+- [x] 4.2 `cmd_build_fetch`: scratch bare repository, single-ref fetch, extraction, manifest and tip checks, join and
   verify, move, ledger record, hash lines, `BUILD_FETCHED`, delete the branch unless `--keep-branch`, idempotent second
   call, `BUILD_BRANCH_GONE`, `BUILD_VERIFY_FAILED`, `BUILD_NOT_READY`, `BUILD_NO_ARTIFACT`, scratch cleanup on every path;
   a numeric id goes to the iOS download.
   Check: `TestBuildFetch` passes, and the fetch tests of `TestIosBuilds`.
-- [ ] 4.3 Pruning: `prune_artifact_branches(proj, data)` (runs of this ledger only, older than `BUILD_BRANCH_TTL_S`, never
+- [x] 4.3 Pruning: `prune_artifact_branches(proj, data)` (runs of this ledger only, older than `BUILD_BRANCH_TTL_S`, never
   fetched, plain `git push origin --delete`), called by `build`; `status` lists unfetched artifact branches with age.
   Check: `TestBuildPrune` passes, including the foreign-branch test.
 
 ## 5. iOS, public repositories, modes
 
-- [ ] 5.1 `build_route(platform)` returns `cloud-session` for `android` and `actions` for `ios`; `cmd_build` branches on it
+- [x] 5.1 `build_route(platform)` returns `cloud-session` for `android` and `actions` for `ios`; `cmd_build` branches on it
   after resolving the pushed commit and reading the recipe there. The iOS branch reads `.github/workflows/<workflow>` at the
   commit of the ref, extracts the triggers of `on:` and refuses unless
   they are exactly `workflow_dispatch` (`BUILD_WORKFLOW_NOT_MANUAL`, exit 2), then dispatches with `gh`; a target without
   `workflow` answers `BUILD_NO_ROUTE ios` (exit 7); neither route touches the other's state.
   Check: `TestIosBuilds` passes and the iOS tests of `TestBuilds` pass; `grep -c "DECISION-PENDING" global/scripts/cloud-tests`
   prints 0.
-- [ ] 5.2 `repo_is_public(proj)` (anonymous `ls-remote`, global and system git config ignored, no credential helper, no
+- [x] 5.2 `repo_is_public(proj)` (anonymous `ls-remote`, global and system git config ignored, no credential helper, no
   prompt, 20 s; the URL replaceable by `CLOUD_TESTS_PUBLIC_PROBE_URL` for tests); `BUILD_PUBLIC_REPO` (exit 3) without
   `allow_public`, for an Android target only.
   Check: the three public-repository tests pass.
-- [ ] 5.3 `main`: fallback mode answers `LOCAL fallback mode` for `build` too; the excluded-project check stays first.
+- [x] 5.3 `main`: fallback mode answers `LOCAL fallback mode` for `build` too; the excluded-project check stays first.
   Check: the excluded and fallback tests pass.
-- [ ] 5.4 Update the self-test (`cloud-tests self-test`) with one build round trip against its fake `claude` and local
+- [x] 5.4 Update the self-test (`cloud-tests self-test`) with one build round trip against its fake `claude` and local
   origin: build to `SENT`, simulated result with the artifact branch made by the kit, `build-wait`, `build-fetch`.
   Check: `python3 global/scripts/cloud-tests self-test` exits 0 (offline: fake `claude`, local origin; it needs `script(1)`)
   and `python3 -m unittest scripts.toolkit.tests.pieces.test_cloud_tests.TestSelfTest` passes.
