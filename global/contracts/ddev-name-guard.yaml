@@ -1,0 +1,20 @@
+piece: ddev-name-guard
+dest: scripts/ddev-name-guard
+kind: cli
+probes:
+  - name: a command outside any project reaches the real ddev
+    args: [version]
+    env: {DDEV_NAME_GUARD_REAL: /bin/true}
+    exit: [0]
+    stdout: any
+  - name: a missing real ddev is a clear error
+    args: [version]
+    env: {DDEV_NAME_GUARD_REAL: /nonexistent/ddev}
+    exit: [127]
+    stdout: any
+    stderr_contains: "cannot find the real ddev"
+  - name: the off switch passes everything through
+    args: [start, some-project]
+    env: {DDEV_NAME_GUARD: "off", DDEV_NAME_GUARD_REAL: /bin/true}
+    exit: [0]
+    stdout: any
