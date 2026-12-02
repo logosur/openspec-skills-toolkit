@@ -73,6 +73,24 @@ class Dependencies(DoctorBase):
         for line in out.splitlines():
             self.assertRegex(line, r'^(OK|WARN|FAIL) |^doctor: ')
 
+    def test_the_role_of_the_machine_is_printed_active_by_default_and_standby_when_set(self):
+        self.run_cli('install')
+        os.environ.pop('MACHINE_ROLE_HOST', None)
+        code, lines, out = self.doctor()
+        self.assertEqual(self.level_of(lines, 'machine role: active'), 'OK')
+        host = 'doctor-test-host'
+        piece = self.target / 'toolkit/config/machine-role.json'
+        piece.write_text(json.dumps({'hosts': {host: 'standby'}, 'default': 'active'}))
+        os.environ['MACHINE_ROLE_HOST'] = host
+        self.addCleanup(os.environ.pop, 'MACHINE_ROLE_HOST', None)
+        code, lines, out = self.doctor()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.level_of(lines, 'machine role: standby'), 'OK')
+        self.assertIn('machine-role set active', out)
+        piece.write_text('{broken')
+        code, lines, out = self.doctor()
+        self.assertEqual(self.level_of(lines, 'machine role: active'), 'OK')
+
     def test_a_missing_helper_of_an_installed_module_is_a_warning_and_a_fix(self):
         self.modules = 'core,supervision'
         self.run_cli('install')
@@ -182,6 +200,28 @@ class OverrideDeclarations(DoctorBase):
         self.run_cli('install', override=True)
         code, lines, out = self.doctor(override=True)
         self.assertEqual(self.level_of(lines, 'override files/rules/old.md.bak-1 is a backup copy'), 'WARN')
+
+
+class SupervisionSkillLint(DoctorBase):
+    modules = 'core,supervision'
+
+    def test_the_installed_skill_passes_and_an_override_past_the_compaction_cut_fails(self):
+        self.run_cli('install')
+        code, lines, out = self.doctor()
+        self.assertEqual(self.level_of(lines, 'supervision skill passes skill-lint'), 'OK', out)
+        shipped = (self.target / 'skills/supervisa-sesiones/SKILL.md').read_text(encoding='utf-8')
+        self.write('files/skills/supervisa-sesiones/SKILL.md', shipped + '\n' + 'x' * 18000 + '\n', self.override)
+        self.run_cli('install', override=True)
+        code, lines, out = self.doctor(override=True)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.level_of(lines, 'supervision skill fails skill-lint: CORE_TOO_LONG'), 'FAIL', out)
+        self.assertIn('reference/', out)
+
+    def test_without_the_supervision_module_there_is_no_skill_check(self):
+        self.modules = 'core'
+        self.run_cli('install')
+        code, lines, out = self.doctor()
+        self.assertIsNone(self.level_of(lines, 'supervision skill'), out)
 
 
 class Manifest(DoctorBase):

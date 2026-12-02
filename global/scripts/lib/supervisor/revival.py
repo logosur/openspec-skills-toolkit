@@ -227,6 +227,14 @@ def cmd_revive(args):
         print(f'unknown target {args.sent}', file=sys.stderr)
         return 2
     targets, lines = [], []
+    if providers.machine_standby():
+        lines.append('HOLD this machine is on standby (machine-role): no supervisor is woken from here')
+        if args.json:
+            print(json.dumps({'targets': targets, 'notes': lines}, ensure_ascii=False, indent=1))
+        else:
+            print('\n'.join(lines))
+            print('NONE nothing to revive')
+        return 0
     if providers.fallback_of():
         lines.append('HOLD fallback mode: no supervisor is woken until the episode ends')
         if args.json:

@@ -3453,5 +3453,65 @@ class SessionUsageDoctorTests(SessionUsageBase):
         self.assertIn('warn  app get_usage source: file not found', out.stdout)
 
 
+class MachineRoleTickTests(CliBase):
+    """A machine whose role is standby (config piece machine-role) switches no provider: its tick changes no mode,
+    writes no state or flag, sends no notice, and says so once an hour. Everything read-only still works."""
+
+    HOST = {'MACHINE_ROLE_HOST': 'this-host'}
+
+    def role(self, value):
+        with open(os.path.join(self.config_dir, 'machine-role.json'), 'w') as fh:
+            fh.write(value if value.startswith('{') else json.dumps({'hosts': {'this-host': value}, 'default': 'active'}))
+
+    def hot(self):
+        self.enable()
+        self.account(usage=usage_answer(five=99, seven=40))
+
+    def test_a_standby_tick_holds_the_provider_switch(self):
+        self.hot()
+        self.role('standby')
+        out = self.run_cli('tick', env=self.HOST)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('standby', out.stdout)
+        self.assertFalse(os.path.exists(S.state_file()))
+        self.assertFalse(os.path.exists(S.flag_file()))
+        self.assertEqual(self.notices(), [])
+        self.assertEqual(self.calls(), [])        # not even the usage helpers
+        self.assertNotIn('enter', slurp(S.flips_log()) if os.path.exists(S.flips_log()) else '')
+
+    def test_a_standby_tick_leaves_a_state_written_before_untouched(self):
+        self.hot()
+        self.run_cli('tick', env=self.HOST)       # active: enters fallback
+        before = slurp(S.state_file())
+        self.role('standby')
+        self.assertEqual(self.run_cli('tick', now=NOW + 60, env=self.HOST).returncode, 0)
+        self.assertEqual(slurp(S.state_file()), before)
+
+    def test_the_standby_line_comes_once_an_hour_and_status_keeps_working(self):
+        self.hot()
+        self.role('standby')
+        first = self.run_cli('tick', env=self.HOST)
+        again = self.run_cli('tick', env=self.HOST)
+        self.assertIn('standby', first.stdout)
+        self.assertEqual(again.stdout, '')
+        status = self.run_cli('status', env=self.HOST)
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertIn('anthropic', status.stdout)
+
+    def test_the_same_tick_enters_fallback_when_the_host_is_active(self):
+        self.hot()
+        self.role('active')
+        self.assertEqual(self.run_cli('tick', env=self.HOST).returncode, 0)
+        self.assertEqual(self.state()['mode'], 'fallback')
+
+    def test_an_unknown_value_or_a_broken_piece_never_holds_the_tick(self):
+        self.hot()
+        for raw in ('paused', '{broken'):
+            self.role(raw)
+            shutil.rmtree(self.state_dir, ignore_errors=True)
+            self.assertEqual(self.run_cli('tick', env=self.HOST).returncode, 0)
+            self.assertEqual(self.state()['mode'], 'fallback', raw)
+
+
 if __name__ == '__main__':
     unittest.main()

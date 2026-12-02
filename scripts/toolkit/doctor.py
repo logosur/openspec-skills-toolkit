@@ -21,7 +21,7 @@ from pathlib import Path
 
 from . import manifest as manifest_mod, overlay, plan as plan_mod, services
 from .modules import ManifestError
-from .paths import resolve_override, resolve_target
+from .paths import REPO_ROOT, resolve_override, resolve_target
 
 
 @dataclass
@@ -56,9 +56,9 @@ def _has(binary: str) -> bool:
     return shutil.which(binary) is not None
 
 
-def _run(argv: list[str], timeout: int = 15) -> subprocess.CompletedProcess | None:
+def _run(argv: list[str], timeout: int = 15, env: dict | None = None) -> subprocess.CompletedProcess | None:
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, env=env)
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -69,6 +69,24 @@ def userns_ok() -> tuple[bool, str]:
     if r is None:
         return False, 'bwrap could not be run'
     return r.returncode == 0, (r.stderr.strip().splitlines() or [''])[-1][:120]
+
+
+def machine_role_check(target: Path) -> Check:
+    """The role of this host (`machine-role` piece, global/scripts/lib/machine_role.py). Standby is on purpose, so it is
+    not a problem, but the line says what the machine is not doing."""
+    import importlib.util
+    try:
+        spec = importlib.util.spec_from_file_location('machine_role_for_doctor', REPO_ROOT / 'global' / 'scripts' / 'lib' / 'machine_role.py')
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        values = json.loads((target / 'toolkit' / 'config' / 'machine-role.json').read_text(encoding='utf-8'))
+        role, why = helper.resolve_from(values, helper.hostname())
+    except Exception:
+        return Check('OK', 'machine role: active (no machine-role piece installed, the default)')
+    if role == helper.STANDBY:
+        return Check('OK', 'machine role: standby (this machine holds the routines, the supervisor wake-ups and locks, the '
+                     'provider switch and the remote-control unit; `machine-role set active` changes it)')
+    return Check('OK', f'machine role: active ({why})')
 
 
 def toolkit_checks(target: Path, ov, installed: dict) -> list[Check]:
@@ -136,6 +154,8 @@ def toolkit_checks(target: Path, ov, installed: dict) -> list[Check]:
             out.append(Check('WARN', 'settings.json lacks the authorship keys (attribution, includeCoAuthoredBy)', './install.sh install'))
         else:
             out.append(Check('OK', 'settings.json keeps attribution empty and no co-author line'))
+    if 'core' in mods:
+        out.append(machine_role_check(target))
     # pending changes: files, hooks, settings keys
     try:
         from . import modules as modules_mod
@@ -146,6 +166,7 @@ def toolkit_checks(target: Path, ov, installed: dict) -> list[Check]:
                    if todo else Check('OK', 'files, hooks and settings keys match toolkit + override'))
     except (ManifestError, overlay.OverrideError) as exc:
         out.append(Check('FAIL', f'cannot plan an install: {exc}', 'fix the override'))
+    out.extend(skill_lint_checks(target, mods))
     # services
     for e in services.collect(target, ov, installed):
         if e.skip:
@@ -189,6 +210,26 @@ def toolkit_checks(target: Path, ov, installed: dict) -> list[Check]:
     for w in ov.warnings:
         out.append(Check('WARN', w))
     return out
+
+
+def skill_lint_checks(target: Path, mods: set[str]) -> list[Check]:
+    """The supervision skill as installed (an override may shadow it): its core must stay under the part the app keeps
+    after a compaction, and no file may keep text a fix replaced. Only the long self-test ran this before."""
+    lint = target / 'scripts' / 'supervisor-lock'
+    skill = target / 'skills' / 'supervisa-sesiones' / 'SKILL.md'
+    if 'supervision' not in mods or not lint.is_file() or not skill.is_file():
+        return []
+    roots = [skill.parent, target / 'rules', target / 'commands' / 'supervisa-sesiones.md']
+    env = dict(os.environ, SUPERVISOR_SKILL_FILE=str(skill), SUPERVISOR_LINT_ROOTS=os.pathsep.join(map(str, roots)))
+    r = _run([sys.executable, str(lint), 'skill-lint'], timeout=30, env=env)
+    if r is None:
+        return [Check('WARN', 'could not run supervisor-lock skill-lint', f'{lint} skill-lint')]
+    if r.returncode == 0:
+        return [Check('OK', 'supervision skill passes skill-lint')]
+    problems = [line for line in r.stdout.splitlines() if line.strip() and not line.startswith('SKILL_LINT')]
+    return [Check('FAIL', f'supervision skill fails skill-lint: {problem}',
+                  'shorten the core or move the detail to reference/ (in your override if it shadows the skill), then install')
+            for problem in problems or [(r.stdout + r.stderr).strip()[:200] or f'exit {r.returncode}']]
 
 
 def cmd_doctor(args) -> int:
