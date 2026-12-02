@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse(Bash): a session's pkill/killall/kill can only reach its own processes.
+"""PreToolUse(Bash, Monitor, a terminal connector's run_in_terminal): a session's pkill/killall/kill can only reach its own processes.
 
 Why: `pkill -f` matches the command line of every process of the user. A pattern meant for a
 session's own wait loop (say "monitor") also matches desktop-session monitors, file-system volume
@@ -19,10 +19,17 @@ What it does, at hook time, before the command runs:
 - Explicit PIDs pass (the agent named them), except `-1` as a target (every process of the user) and
   critical processes: the desktop session, the Claude app, other Claude sessions and Docker containers.
 
-What it does not cover: patterns built from variables (`pkill -f "$PAT"`, `kill $p` in a loop) cannot be
-evaluated and pass (logged as `unevaluated`); commands run through ddev/docker/ssh/adb run elsewhere and
-are skipped; scripts that call pkill internally are not seen. Processes that start between the hook and
-the command are not seen either.
+Variables: `VAR=literal` and `export VAR=literal` earlier in the same command line are resolved before the
+command is evaluated (`PAT=monitor; pkill -f "$PAT"`). A pattern kill (`pkill`, `killall`, `kill $(pgrep …)`,
+`pgrep … | xargs kill`) whose pattern still holds a variable or a command substitution that cannot be resolved is
+denied: the pattern must be literal. `kill $PID`, `kill $(cat file.pid)` and `pkill -P $PID` are the documented
+own-PID path and pass. Desktop and session killers (`loginctl terminate-*|kill-*`, `gnome-session-quit`,
+`killall5`, `systemctl stop|kill|restart` of gnome-shell, gnome-session, gdm or the user manager) are denied.
+
+What it does not cover: a loop variable fed to `kill $p` cannot be evaluated and passes (logged as `unevaluated`);
+commands run through ddev/docker/ssh/adb run elsewhere and are skipped; scripts that call pkill internally and a
+shell fed through a here-string are not seen. Processes that start between the hook and the command are not seen
+either.
 
 Plain deny, no dialog: the remedy is in the agent's hands (kill by PID, or a unique marker). It fails
 open: any error is logged to errors.log and the command goes ahead.
@@ -40,19 +47,42 @@ import traceback
 
 STATE_DIR = os.environ.get('PROCESS_KILL_GATE_STATE') or os.path.expanduser('~/.claude/state/process-kill-gate')
 UID = os.getuid()
-PREFILTER = re.compile(r'\b(pkill|killall|kill|fuser)\b')
+PREFILTER = re.compile(r'\b(pkill|killall|kill|fuser|loginctl|gnome-session-quit|killall5|systemctl)\b')
+SHELL_TOOLS = {'Bash', 'Monitor'}
+# A terminal connector's tool (`mcp__<server>__run_in_terminal`): its `command` runs in a shell like Bash's.
+SHELL_MCP_TOOL = re.compile(r'^mcp__.+__run_in_terminal$')
 
 HEREDOC = re.compile(r"(?m)^([^\n]*?)<<-?\s*(['\"]?)(\w+)\2[^\n]*\n(.*?)^\s*\3\s*$", re.S)
-SHELLS = re.compile(r"(?<![\w.-])(bash|sh|zsh|dash|ssh|sudo|su|docker|systemd-run)(?![\w.-])")
+SHELLS = re.compile(r"(?<![\w.-])(bash|sh|zsh|dash|ksh|ash|fish|ssh|sudo|su|docker|systemd-run)(?![\w.-])")
 
 # Words that only prefix the real command.
 PREFIXES = {'sudo', 'nohup', 'command', 'exec', 'time', 'then', 'do', 'else', 'elif', '{', '(', '!', 'if',
             'while', 'until', 'builtin'}
+# Prefixes that take options of their own (`command -p`, `exec -a name`, `time -p`).
+PREFIX_OPTIONS = {'command', 'exec', 'time', 'builtin', 'nohup'}
 PREFIX_WITH_ARGS = {'timeout', 'nice', 'ionice', 'setsid', 'stdbuf', 'env'}
+# Options of those wrappers whose value is the next word.
+WRAPPER_VALUE_OPTIONS = {
+    'timeout': ('-s', '-k', '--signal', '--kill-after'),
+    'nice': ('-n', '--adjustment'),
+    'ionice': ('-c', '-n', '-p', '-P', '-u', '--class', '--classdata'),
+    'stdbuf': ('-i', '-o', '-e', '--input', '--output', '--error'),
+    'env': ('-u', '-C', '--unset', '--chdir'),
+    'setsid': (),
+}
 # The rest of the simple command runs in another machine, container or device.
 ELSEWHERE = {'ddev', 'docker', 'podman', 'ssh', 'kubectl', 'adb', 'vagrant', 'lando', 'distrobox',
              'toolbox', 'flatpak-spawn'}
-SHELL_C = {'bash', 'sh', 'zsh', 'dash'}
+SHELL_C = {'bash', 'sh', 'zsh', 'dash', 'ksh', 'ash', 'fish', 'su'}
+# Units whose stop, kill or restart ends the desktop session (and every app and agent session in it).
+SESSION_UNITS = re.compile(r'^(gnome-shell|org\.gnome\.shell|gnome-session|gdm|user@\d*|user-\d+\.slice|'
+                           r'session-[\w-]+\.scope)', re.I)
+SESSION_VERBS = {'stop', 'kill', 'restart', 'try-restart', 'reload-or-restart', 'isolate', 'disable'}
+LOGINCTL_KILLS = {'terminate-user', 'terminate-session', 'kill-user', 'kill-session'}
+# Producers whose output picks processes by pattern: a variable inside one cannot be left unevaluated.
+PATTERN_PRODUCER = re.compile(r'\b(pgrep|pidof|ps|lsof|fuser|pkill)\b')
+ASSIGN = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)=(.*)$', re.S)
+VAR_REF = re.compile(r'\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))')
 # Commands allowed in a PID producer we run ourselves at hook time (all read-only).
 PRODUCERS = {'ps', 'pgrep', 'pidof', 'grep', 'egrep', 'fgrep', 'awk', 'gawk', 'mawk', 'cut', 'head', 'tail',
              'sed', 'sort', 'uniq', 'tr', 'cat', 'lsof', 'fuser', 'echo'}
@@ -353,12 +383,14 @@ def strip_prefixes(toks):
             if base == 'sudo':
                 while i < len(toks) and toks[i].startswith('-'):
                     i += 2 if toks[i] in ('-u', '-g', '-C', '-p') else 1
+            elif base in PREFIX_OPTIONS:
+                while i < len(toks) and toks[i].startswith('-') and len(toks[i]) > 1:
+                    i += 2 if (base == 'exec' and toks[i] == '-a') else 1
             continue
         if base in PREFIX_WITH_ARGS:
             i += 1
             while i < len(toks) and (toks[i].startswith('-') or re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', toks[i])):
-                i += 2 if (base in ('nice', 'ionice', 'timeout') and
-                           toks[i] in ('-n', '-c', '-p', '-s', '-k', '--signal', '--kill-after')) else 1
+                i += 2 if toks[i] in WRAPPER_VALUE_OPTIONS.get(base, ()) else 1
             if base == 'timeout' and i < len(toks):
                 i += 1  # duration
             continue
@@ -367,7 +399,124 @@ def strip_prefixes(toks):
 
 
 def unevaluable(text):
-    return bool(re.search(r'\$[A-Za-z_{$!?@*#0-9]', text))
+    return bool(re.search(r'\$[A-Za-z_{$!?@*#0-9]', text)) or '__SUBST' in text
+
+
+def initial_env(cwd=None):
+    env = {'UID': str(UID), 'EUID': str(UID)}
+    for name in ('HOME', 'USER', 'LOGNAME'):
+        if os.environ.get(name):
+            env[name] = os.environ[name]
+    return env
+
+
+def expand_vars(text, env):
+    """Replace `$VAR` and `${VAR}` that env knows, outside single quotes. Unknown ones stay as they are."""
+    if '$' not in text:
+        return text
+    out, i, n, sq, dq = [], 0, len(text), False, False
+    while i < n:
+        c = text[i]
+        if c == '\\' and not sq and i + 1 < n:
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if c == "'" and not dq:
+            sq = not sq
+        elif c == '"' and not sq:
+            dq = not dq
+        elif c == '$' and not sq:
+            m = VAR_REF.match(text, i)
+            if m and (m.group(1) or m.group(2)) in env:
+                out.append(env[m.group(1) or m.group(2)])
+                i = m.end()
+                continue
+        out.append(c)
+        i += 1
+    return ''.join(out)
+
+
+def track_assignments(toks, env):
+    """Record `VAR=literal` / `export VAR=literal` in env; a value that cannot be known forgets the variable.
+    Returns True when the whole simple command was only assignments (or other variable bookkeeping)."""
+    if not toks:
+        return False
+    head = os.path.basename(toks[0])
+    if head in ('unset', 'read', 'local', 'declare', 'typeset', 'readonly', 'export', 'for', 'getopts', 'mapfile',
+                'readarray'):
+        names = []
+        for t in toks[1:]:
+            if head in ('local', 'declare', 'typeset', 'readonly', 'export') and t.startswith('-'):
+                continue
+            if head == 'for' and t == 'in':
+                break
+            m = ASSIGN.match(t)
+            if m and head in ('local', 'declare', 'typeset', 'readonly', 'export'):
+                if unevaluable(m.group(2)) or '`' in m.group(2):
+                    env.pop(m.group(1), None)
+                else:
+                    env[m.group(1)] = m.group(2)
+                continue
+            if re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', t):
+                names.append(t)
+        if head in ('unset', 'read', 'for', 'getopts', 'mapfile', 'readarray'):
+            for name in names:
+                env.pop(name, None)
+        return head in ('export', 'local', 'declare', 'typeset', 'readonly', 'unset', 'read')
+    if not all(ASSIGN.match(t) for t in toks):
+        return False
+    for t in toks:
+        m = ASSIGN.match(t)
+        if unevaluable(m.group(2)) or '`' in m.group(2):
+            env.pop(m.group(1), None)
+        else:
+            env[m.group(1)] = m.group(2)
+    return True
+
+
+def shell_c_script(base, args):
+    """The script of `bash -c`, `sh -lc`, `bash -o pipefail -ec`, `su -c`; None when the shell is not given one."""
+    if base == 'su':
+        for k, a in enumerate(args):
+            if a in ('-c', '--command') and k + 1 < len(args):
+                return args[k + 1]
+            if a.startswith('--command='):
+                return a.split('=', 1)[1]
+        return None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ('-o', '+o', '-O', '+O', '--rcfile', '--init-file'):
+            i += 2
+            continue
+        if re.match(r'^-[A-Za-z]+$', a):
+            if 'c' in a[1:]:
+                return args[i + 1] if i + 1 < len(args) else None
+            i += 1
+            continue
+        if a.startswith('--') and len(a) > 2:
+            i += 1
+            continue
+        if re.match(r'^\+[A-Za-z]+$', a):
+            i += 1
+            continue
+        break
+    return None
+
+
+def session_killer(base, args):
+    """Why this command ends the desktop session, or None."""
+    if base == 'loginctl' and any(a in LOGINCTL_KILLS for a in args):
+        return '`loginctl %s` cierra la sesión de escritorio' % next(a for a in args if a in LOGINCTL_KILLS)
+    if base in ('gnome-session-quit',):
+        return '`gnome-session-quit` cierra la sesión de escritorio'
+    if base == 'killall5':
+        return '`killall5` manda la señal a todos los procesos'
+    if base == 'systemctl' and any(a in SESSION_VERBS for a in args):
+        for a in args:
+            if SESSION_UNITS.match(a.lower()):
+                return '`systemctl` para o reinicia %s, y con él la sesión de escritorio' % a
+    return None
 
 
 # ---------------------------------------------------------------- evaluation
@@ -379,6 +528,9 @@ class Verdict:
         self.kill_all = False
         self.elevated = False  # sudo: other users' processes count too
         self.notes = []        # pieces that could not be evaluated
+        self.unresolved = []   # pattern kills whose pattern holds a variable or substitution we cannot resolve
+        self.session_kills = []  # desktop/session killers
+        self.env = initial_env()
 
 
 def run(argv, cwd=None, timeout=4):
@@ -395,9 +547,26 @@ def pids_from(text):
 
 
 def eval_pkill(args, verdict, raw, cwd):
-    if any(unevaluable(a) for a in args):
+    # `pkill -P $PID` / `--parent` / `--pidfile` name a PID of the agent's own: the documented path.
+    rest, kept, k, unknown_pid = [], [], 0, False
+    while k < len(args):
+        if args[k] in ('-P', '--parent', '-F', '--pidfile') and k + 1 < len(args):
+            if unevaluable(args[k + 1]):
+                unknown_pid = True
+            else:
+                kept += args[k:k + 2]
+            k += 2
+            continue
+        rest.append(args[k])
+        kept.append(args[k])
+        k += 1
+    if any(unevaluable(a) for a in rest):
+        verdict.unresolved.append(raw)
+        return
+    if unknown_pid:  # `pkill -P $PID`: the children of a PID the agent holds
         verdict.notes.append(raw)
         return
+    args = kept
     out, i = [], 0
     while i < len(args):
         a = args[i]
@@ -425,7 +594,7 @@ def eval_pkill(args, verdict, raw, cwd):
 
 def eval_killall(args, verdict, raw):
     if any(unevaluable(a) for a in args):
-        verdict.notes.append(raw)
+        verdict.unresolved.append(raw)
         return
     names, regex, icase, users, i = [], False, False, [], 0
     while i < len(args):
@@ -503,7 +672,11 @@ def producer_ok(text):
 
 def eval_producer(text, verdict, raw, cwd):
     if not producer_ok(text):
-        verdict.notes.append(raw)
+        own_pid = re.sub(r'(?:-P|--ppid|--parent|-p|--pid)\s*"?\$[{A-Za-z_$!?]\w*\}?"?', '', text)
+        if unevaluable(own_pid) and PATTERN_PRODUCER.search(text):
+            verdict.unresolved.append(raw)
+        else:
+            verdict.notes.append(raw)
         return
     code, stdout, _ = run(['bash', '-c', text], cwd, timeout=5)
     if code is None:
@@ -556,7 +729,7 @@ def analyse(command, verdict=None, depth=0, cwd=None):
     command = strip_data_heredocs(command)
     for pipeline in split_top(command):
         for idx, simple in enumerate(pipeline):
-            simple = balance_strip(simple)
+            simple = expand_vars(balance_strip(simple), verdict.env)
             if re.match(r'^cd\s', simple):
                 try:
                     target = shlex.split(simple)[1:]
@@ -565,7 +738,13 @@ def analyse(command, verdict=None, depth=0, cwd=None):
                 if len(target) == 1 and not unevaluable(target[0]):
                     cwd = os.path.join(cwd or os.getcwd(), os.path.expanduser(target[0]))
                 continue
-            if not PREFILTER.search(simple):
+            if '=' in simple or re.match(r'^\s*(unset|read|for|local|declare|typeset|readonly|export|getopts)\b', simple):
+                atoks, _ = tokens_of(simple)
+                if track_assignments(atoks, verdict.env):
+                    continue
+            piped_shell = idx > 0 and re.match(r'^(bash|sh|zsh|dash|ksh|ash|fish)\b', simple) and \
+                PREFILTER.search(' '.join(pipeline[:idx]))
+            if not PREFILTER.search(simple) and not piped_shell:
                 continue
             toks, subs = tokens_of(simple)
             for sub in subs:
@@ -577,6 +756,12 @@ def analyse(command, verdict=None, depth=0, cwd=None):
             verdict.elevated = verdict.elevated or elevated
             base = os.path.basename(toks[0])
             args = toks[1:]
+            if base == 'busybox' and args:
+                base, args = os.path.basename(args[0]), args[1:]
+            why = session_killer(base, args)
+            if why:
+                verdict.session_kills.append(why)
+                continue
             if base in ELSEWHERE:
                 continue
             if base == 'trap' and args:
@@ -598,13 +783,16 @@ def analyse(command, verdict=None, depth=0, cwd=None):
                                                           'sh', 'zsh', 'dash', 'timeout', 'sudo', 'env', 'nohup'):
                     analyse(rebuild(tail, subs), verdict, depth + 1, cwd)
                     continue
-            if base in SHELL_C and '-c' in args:
-                k = args.index('-c')
-                if k + 1 < len(args):
-                    inner = args[k + 1]
-                    for j, s in enumerate(subs):
-                        inner = inner.replace('__SUBST%d__' % j, '$(%s)' % s)
-                    analyse(inner, verdict, depth + 1, cwd)
+            if base in SHELL_C:
+                inner = shell_c_script(base, args)
+                if inner is not None:
+                    analyse(restore(inner, subs), verdict, depth + 1, cwd)
+                    continue
+                if idx > 0 and base != 'su':  # `echo 'pkill -f x' | bash`: the producer's text is the script
+                    for prev in pipeline[:idx]:
+                        ptoks, psubs = tokens_of(prev)
+                        if ptoks and os.path.basename(ptoks[0]) in ('echo', 'printf', 'cat'):
+                            analyse(restore(' '.join(ptoks[1:]), psubs), verdict, depth + 1, cwd)
                 continue
             if base == 'eval':
                 analyse(' '.join(args), verdict, depth + 1, cwd)
@@ -629,6 +817,8 @@ def analyse(command, verdict=None, depth=0, cwd=None):
                     x += 2 if rest[x] in ('-n', '-P', '-I', '-L', '-d', '-s', '-E', '-a') else 1
                 if x < len(rest) and os.path.basename(rest[x]) in ('kill', 'pkill') and idx > 0:
                     eval_producer(' | '.join(pipeline[:idx]), verdict, ' | '.join(pipeline[:idx + 1]), cwd)
+                elif x < len(rest) and os.path.basename(rest[x]) in SHELL_C | {'env', 'sudo', 'timeout', 'nohup'}:
+                    analyse(rebuild(rest[x:], subs), verdict, depth + 1, cwd)
     return verdict
 
 
@@ -662,6 +852,19 @@ def decide(command, own_root=None, session_id=None, table=None, hook_pid=None, c
     if not PREFILTER.search(command):
         return None, None
     verdict = analyse(command, cwd=cwd)
+    if verdict.session_kills or verdict.unresolved:
+        reason = 'process-kill-gate: '
+        if verdict.session_kills:
+            reason += verdict.session_kills[0] + ' (todas las apps y sesiones de agente con ella). Una sesión no la termina: ' \
+                      'lo decide el desarrollador. '
+        else:
+            reason += ('el patrón de `%s` lleva una variable o una sustitución que no puede evaluarse antes de '
+                       'ejecutarse, y un patrón de pkill/killall puede alcanzar procesos de todo el usuario. ' %
+                       verdict.unresolved[0][:80])
+            reason += ('Escribe el patrón literal con una marca única de tu orden, o mata por PID '
+                       '(`kill <PID>`, `kill $(cat servidor.pid)`, `pkill -P <PID>`). '
+                       '(~/.claude/rules/matar-procesos-solo-propios.md)')
+        return reason, 'deny-session' if verdict.session_kills else 'deny-unresolved'
     if not verdict.targets and not verdict.explicit and not verdict.kill_all:
         return None, ('unevaluated' if verdict.notes else None)
     table = table or proc_table()
@@ -724,9 +927,11 @@ def decide(command, own_root=None, session_id=None, table=None, hook_pid=None, c
 def main():
     try:
         payload = json.load(sys.stdin)
-        if not isinstance(payload, dict) or payload.get('tool_name') != 'Bash':
+        tool = payload.get('tool_name') if isinstance(payload, dict) else None
+        if not isinstance(tool, str) or not (tool in SHELL_TOOLS or SHELL_MCP_TOOL.match(tool)):
             return 0
-        command = (payload.get('tool_input') or {}).get('command')
+        tool_input = payload.get('tool_input')
+        command = tool_input.get('command') if isinstance(tool_input, dict) else None
         if not isinstance(command, str) or not PREFILTER.search(command):
             return 0
         reason, tag = decide(command, session_id=payload.get('session_id'), cwd=payload.get('cwd'))
@@ -807,7 +1012,47 @@ def self_test():
         check('killall of a long gvfs name is denied', 'killall gvfs-udisks2-volume-monitor', True)
         check('killall -r regex is denied', "killall -r 'gvfs.*'", True)
         check('pkill -u self is denied', 'pkill -u %d' % UID, True)
-        check('variable pattern passes (unevaluated)', 'pkill -f "$PAT"', False)
+        check('unresolved variable pattern is denied', 'pkill -f "$PAT"', True)
+        check('unresolved command substitution pattern is denied', 'pkill -f "$(cat pat.txt)"', True)
+        check('unresolved killall variable is denied', 'killall "$NAME"', True)
+        check('literal assignment is resolved (foreign marker)', "PAT='^%s-other'; pkill -f \"$PAT\"" % marker, True)
+        check('exported assignment is resolved (foreign marker)', "export PAT='^%s-other' && pkill -f $PAT" % marker,
+              True)
+        check('literal assignment is resolved (own marker)', "M='^%s 120'; pkill -f \"$M\"" % marker, False)
+        check('assignment from a substitution stays unresolved', 'PAT=$(cat x); pkill -f "$PAT"', True)
+        check('pkill -P of a variable PID passes', 'pkill -P $PID', False)
+        check('kill $PID passes', 'kill $PID', False)
+        check('kill $(cat $PIDFILE) passes', 'kill $(cat "$PIDFILE")', False)
+        check('kill $(pgrep -f $X) is denied', 'kill $(pgrep -f "$X")', True)
+        check('kill $(pgrep -P $$) passes', 'kill $(pgrep -P $$)', False)
+        check('pgrep $X | xargs kill is denied', 'pgrep -f "$X" | xargs kill', True)
+        for form in ('bash -lc', 'sh -ic', 'bash -ec', 'zsh -c', 'bash -o pipefail -c', 'bash --norc -c',
+                     'env FOO=1 bash -c', 'env -u FOO bash -c', 'nohup bash -c', 'setsid -f bash -c',
+                     'timeout 5 bash -c', 'timeout -s KILL 5 sh -c', 'stdbuf -oL bash -c', 'nice -n 5 bash -c',
+                     'ionice -c 3 bash -c', 'sudo -n bash -lc', 'command -p bash -c', 'exec -a x bash -c',
+                     'busybox sh -c'):
+            check('%s wraps a foreign pkill' % form, "%s \"pkill -f '^%s-other'\"" % (form, marker), True)
+        check('command -p pkill is seen', "command -p pkill -f '^%s-other'" % marker, True)
+        check('busybox pkill is seen', "busybox pkill -f '^%s-other'" % marker, True)
+        check('busybox killall is seen', 'busybox killall gvfs-udisks2-volume-monitor', True)
+        check('echo piped to bash is seen', "echo \"pkill -f '^%s-other'\" | bash" % marker, True)
+        check('xargs bash -c is seen', "echo x | xargs bash -c \"pkill -f '^%s-other'\"" % marker, True)
+        check('su -c is seen', "su -c \"pkill -f '^%s-other'\" root" % marker, True)
+        check('loginctl terminate-user is denied', 'loginctl terminate-user $USER', True)
+        check('loginctl kill-session is denied', 'sudo loginctl kill-session 2', True)
+        check('loginctl terminate-session is denied', 'loginctl terminate-session self', True)
+        check('gnome-session-quit is denied', 'gnome-session-quit --force --no-prompt', True)
+        check('killall5 is denied', 'sudo killall5 -9', True)
+        check('systemctl --user restart gnome-shell is denied', 'systemctl --user restart gnome-shell', True)
+        check('systemctl --user stop org.gnome.Shell.service is denied',
+              'systemctl --user stop org.gnome.Shell.service', True)
+        check('systemctl --user kill gnome-session is denied', 'systemctl --user kill gnome-session.target', True)
+        check('systemctl stop gdm is denied', 'sudo systemctl stop gdm', True)
+        check('systemctl --user restart another unit passes', 'systemctl --user restart pipewire.service', False)
+        check('systemctl status of gnome-shell passes', 'systemctl --user status gnome-shell', False)
+        check('loginctl list-sessions passes', 'loginctl list-sessions', False)
+        check('echo of loginctl terminate passes', 'echo "loginctl terminate-user x"', False)
+        check('grep for loginctl passes', 'grep -rn "loginctl terminate-user" docs/', False)
         check('loop variable passes (unevaluated)', 'for p in $(pgrep -f monitor); do kill $p; done', False)
         check('kill of an own PID passes', 'kill %d' % own.pid, False)
         check('kill $(cat own pidfile) passes', 'kill $(cat %s)' % pidfile, False)
