@@ -277,7 +277,7 @@ Not held: the `cloud-tests sweep` line of the `supervisor-watchdog` unit, and `h
 - **One machine's routines and app tasks** (their prompts and schedules) and its own browser launcher: personal by
   nature. The `routines` module ships the engine that runs routines, with no routine in it.
 - Pieces that still carry machine values (deploy gates, a desktop engine guard): listed one by one, with what each needs to enter, in
-  `openspec/changes/global-claude-toolkit/evidence/core-scope.md`.
+  `openspec/changes/archive/2026-12-02-global-claude-toolkit/evidence/core-scope.md`.
 - **Third-party skills** are never redistributed; install them from their own source.
 
 ## Contents
@@ -293,7 +293,7 @@ Not held: the `cloud-tests sweep` line of the `supervisor-watchdog` unit, and `h
 | `.cursor/commands/`, `.cursor/skills/`, `.cursor/rules/` | The same catalog as a Cursor package (secondary target), kept in parity, exported per project. |
 | `docs/openspec/` | Index, master prompts, GAPS + RUN-LOOP templates, operator notes. |
 | `scripts/` | Repo tooling, never installed: catalog validator, privacy check, their tests and declared exceptions. |
-| `openspec/` | The toolkit's own OpenSpec changes (e.g. `openspec/changes/global-claude-toolkit/`). It ships no product `openspec/` tree for consuming applications. |
+| `openspec/` | The toolkit's own OpenSpec changes (e.g. `openspec/changes/archive/2026-12-02-global-claude-toolkit/`). It ships no product `openspec/` tree for consuming applications. |
 
 ## Use the catalog in one project only (Cursor or Claude Code)
 
