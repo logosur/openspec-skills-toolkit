@@ -183,10 +183,10 @@ def build(target: Path, mods: list[Module], ov: Override) -> Plan:
             actions.append(Action('remove', dest))
     records = hook_records(mods, ov, target)
     settings = settings_merge.read(target / 'settings.json')
-    hook_result = settings_merge.preview(settings, records, settings_merge.owned_groups(previous.get('hooks_added', [])))
+    hook_result = settings_merge.preview(settings, records)
     to_add = hook_result['add']
     layers = [settings_layer.load_layer(path) for m in mods for path in m.settings] + [ov.settings]
     settings_changes = settings_layer.plan(settings, settings_layer.combine(layers))
     notes = [n for m in mods for n in m.notes]
     return Plan(target, [m.name for m in mods], desired, actions, records, to_add, previous, configs, notes,
-                settings_changes, list(ov.warnings) + hook_result['warn'], hook_result)
+                settings_changes, list(ov.warnings), hook_result)
