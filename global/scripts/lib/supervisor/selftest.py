@@ -464,7 +464,7 @@ def cmd_self_test(args):
               bool(sub_base) and all(r.returncode == 0 and r.stdout.strip() == 'ACQUIRED ' + sub_keys[scope]
                                      for scope, r in acquired.items())
               and all(os.path.isfile(os.path.join(lock_home, 'locks', key + '.json')) for key in sub_keys.values())
-              and listed_scopes == {sub_keys['main']: None, sub_keys['app-web']: 'app-web',
+              and listed_scopes == {sub_keys['main']: 'main', sub_keys['app-web']: 'app-web',
                                     sub_keys['marketing']: 'marketing'})
         second = run('acquire', '--dir', sub_repo, '--session', 'local_sub_second', '--subproject', 'app-web')
         unknown = run('acquire', '--dir', sub_repo, '--session', 'local_sub_unknown', '--subproject', 'unknown')

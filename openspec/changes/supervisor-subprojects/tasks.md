@@ -245,12 +245,19 @@ integrate or fallback hand-off outside the isolated tests until section 8.
 
 ## 9. Follow-ups from the live verification
 
-- [ ] 9.1 Name the scoped lock in the Stop hook's "skill not loaded" message: a subproject supervisor reads its scope
+- [x] 9.1 Name the scoped lock in the Stop hook's "skill not loaded" message: a subproject supervisor reads its scope
       label (or the scoped key), not only the repository name.
       Check: a focused test with a subproject lock asserts the scope label in the message; the main lock keeps today's text.
-- [ ] 9.2 Report `subproject: "main"` in `supervisor-lock list --json` for the main lock of a repository that declares
+      Result: PASS. A subproject lock's «no consta» Stop message now reads `demo-repo · <label>` (or the id when it has
+      no label); the main lock keeps the bare repository name. Test: `SubprojectGateTest`.
+- [x] 9.2 Report `subproject: "main"` in `supervisor-lock list --json` for the main lock of a repository that declares
       subprojects, as `status` already says; undeclared repositories keep `null`.
       Check: focused tests for a declared and an undeclared repository.
-- [ ] 9.3 Make `ask-queue list --subproject <unknown>` exit 2 with the valid scopes, like `project`, `status`, `list`,
+      Result: PASS. `list --json` reports `main` for the main lock of a declaring repository and the stored value
+      unchanged for an undeclared one. Tests: `SubprojectLockKeyTest`.
+- [x] 9.3 Make `ask-queue list --subproject <unknown>` exit 2 with the valid scopes, like `project`, `status`, `list`,
       `sessions` and `backlog`; an unscoped project keeps today's behaviour.
       Check: focused test for an unknown id, a known id and an unscoped project.
+      Result: PASS. `ask-queue list --project D --subproject <unknown>` exits 2 with `UNKNOWN SUBPROJECT <id>; valid
+      scopes: main, ...` for a declaring repository; known ids, main and undeclared repositories list as before. Tests:
+      `SubprojectQueueTest`.
