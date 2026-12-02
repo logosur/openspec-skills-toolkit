@@ -17,7 +17,7 @@ HOOK = str(REPO_ROOT / 'global/hooks/heavy-job-gate')
 SCRIPT = str(REPO_ROOT / 'global/scripts/heavy-job')
 
 
-class GateTest(unittest.TestCase):
+class GateHelpers:
     def setUp(self):
         self.state = tempfile.mkdtemp(prefix='heavy-job-gate-test-')
         self.addCleanup(shutil.rmtree, self.state, True)
@@ -54,6 +54,15 @@ class GateTest(unittest.TestCase):
         self.assertIn('heavy-job run', data['permissionDecisionReason'])
         return data['permissionDecisionReason']
 
+    def assert_app_build_denied(self, result):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)['hookSpecificOutput']
+        self.assertEqual(data['permissionDecision'], 'deny')
+        self.assertNotIn('heavy-job run --kind', data['permissionDecisionReason'])
+        return data['permissionDecisionReason']
+
+
+class GateTest(GateHelpers, unittest.TestCase):
     def test_heavy_command_denied(self):
         reason = self.assert_denied(self.bash('npm ci'))
         self.assertIn('--kind install', reason)
@@ -88,8 +97,7 @@ class GateTest(unittest.TestCase):
     def test_mentioning_heavy_job_is_not_a_bypass(self):
         for command in ('make -C /tmp/heavy-job-probe ci',
                         'echo heavy-job; npm ci',
-                        '~/.claude/scripts/heavy-job run -- npm ci && npm test',
-                        'heavy-job status && ./gradlew assembleDebug'):
+                        '~/.claude/scripts/heavy-job run -- npm ci && npm test'):
             with self.subTest(command=command):
                 self.assert_denied(self.bash(command))
 
@@ -104,8 +112,10 @@ class GateTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assert_allowed(self.bash(command))
 
-    def test_gradle_denied(self):
-        self.assert_denied(self.bash('cd android && ./gradlew :app:assembleRelease'))
+    def test_gradle_app_build_denied_as_a_cloud_build(self):
+        reason = self.assert_app_build_denied(self.bash('cd android && ./gradlew :app:assembleRelease'))
+        self.assertIn('kind=app-build', self.read_log('decisions.log'))
+        self.assertIn('en la nube', reason)
 
     def test_worktree_slot_make_ci_denied(self):
         self.assert_denied(self.bash('tools/worktree-slot.sh make ci'))
@@ -200,3 +210,163 @@ class GateTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ShellToolsTest(GateHelpers, unittest.TestCase):
+    """The semaphore and the cloud-only app build rule also cover the Monitor tool and the app terminal tool."""
+
+    def call(self, tool, tool_input):
+        return self.run_hook({'tool_name': tool, 'tool_input': tool_input, 'session_id': 'sess-1', 'cwd': '/tmp/proj'})
+
+    def test_monitor_and_terminal_tools_are_judged_like_bash(self):
+        for tool in ('Monitor', 'mcp__terminal__run_in_terminal', 'mcp__other_app__run_in_terminal'):
+            with self.subTest(tool=tool):
+                reason = self.assert_denied(self.call(tool, {'command': 'npm ci'}))
+                self.assertIn('--kind install', reason)
+
+    def test_an_app_build_through_monitor_or_terminal_is_denied(self):
+        for tool in ('Monitor', 'mcp__terminal__run_in_terminal'):
+            with self.subTest(tool=tool):
+                self.assert_app_build_denied(self.call(tool, {'command': './gradlew assembleDebug'}))
+
+    def test_light_commands_pass_through_every_shell_tool(self):
+        for tool in ('Monitor', 'mcp__terminal__run_in_terminal'):
+            with self.subTest(tool=tool):
+                self.assert_allowed(self.call(tool, {'command': 'git status'}))
+
+    def test_other_tools_and_unknown_shapes_fail_open(self):
+        for payload in (
+                {'tool_name': 'Read', 'tool_input': {'command': 'npm ci'}},
+                {'tool_name': 'mcp__terminal__read_terminal', 'tool_input': {'command': 'npm ci'}},
+                {'tool_name': 'mcp__terminal__run_in_terminal', 'tool_input': {'cmd': 'npm ci'}},
+                {'tool_name': 'mcp__terminal__run_in_terminal', 'tool_input': 'npm ci'},
+                {'tool_name': 'Monitor', 'tool_input': {'command': ['npm', 'ci']}},
+                {'tool_name': 'Monitor', 'tool_input': None},
+                {'tool_name': 'Monitor'},
+                {'tool_name': 7, 'tool_input': {'command': 'npm ci'}}):
+            with self.subTest(payload=payload):
+                self.assert_allowed(self.run_hook(payload))
+
+    def test_the_settings_matcher_names_every_shell_tool(self):
+        path = os.path.join(os.path.dirname(HOOK), '..', 'settings', 'hooks.heavy-jobs.json')
+        with open(path) as handle:
+            matcher = json.load(handle)['PreToolUse'][0]['matcher']
+        import re
+        for tool in ('Bash', 'Monitor', 'mcp__terminal__run_in_terminal'):
+            self.assertTrue(re.fullmatch(matcher, tool), tool)
+        self.assertFalse(re.fullmatch(matcher, 'Read'))
+
+
+class AppBuildGateTest(GateHelpers, unittest.TestCase):
+    """Apps are built in the cloud: denied wrapped in heavy-job or not, unless the project is excluded."""
+
+    def setUp(self):
+        super().setUp()
+        self.config = os.path.join(self.state, 'config')
+        os.makedirs(self.config)
+        self.proj = os.path.join(self.state, 'proj')
+        os.makedirs(os.path.join(self.proj, '.git'))
+        os.makedirs(os.path.join(self.proj, '.claude'))
+
+    def write_cloud_config(self, **values):
+        with open(os.path.join(self.config, 'cloud-tests.json'), 'w') as handle:
+            json.dump(values, handle)
+
+    def write_recipe(self, recipe):
+        with open(os.path.join(self.proj, '.claude', 'cloud-tests.json'), 'w') as handle:
+            json.dump(recipe, handle)
+
+    def app(self, command):
+        return self.bash(command, cwd=self.proj)
+
+    COMMANDS = ('./gradlew :app:assembleRelease', 'cd android && ./gradlew bundleRelease', 'npx expo run:android',
+                'flutter build appbundle', 'xcodebuild -scheme App archive', 'fastlane gym',
+                '~/.claude/scripts/heavy-job run --kind build -- ./gradlew assembleDebug',
+                '~/.claude/scripts/heavy-job hold --kind build -- ./gradlew assembleDebug',
+                'nohup ~/.claude/scripts/heavy-job run --kind build --label apk -- ./gradlew assembleRelease &',
+                'heavy-job status && ./gradlew assembleDebug')
+
+    def test_denied_wrapped_or_not(self):
+        for command in self.COMMANDS:
+            with self.subTest(command=command):
+                self.assert_app_build_denied(self.app(command))
+
+    def test_without_builds_in_the_recipe_the_text_says_to_park_and_tell_the_supervisor(self):
+        reason = self.assert_app_build_denied(self.app('./gradlew assembleDebug'))
+        self.assertIn('aparca ese paso', reason)
+        self.assertIn('supervisora', reason)
+        self.assertNotIn('cloud-tests build', reason)
+
+    def test_with_builds_in_the_recipe_the_text_gives_the_exact_commands(self):
+        self.write_recipe({'suites': {}, 'builds': {'android-debug': {'workflow': 'app.yml'},
+                                                    'ios': {'workflow': 'ios.yml'}}})
+        reason = self.assert_app_build_denied(self.app('./gradlew assembleDebug'))
+        self.assertIn('cloud-tests build <destino>', reason)
+        self.assertIn('android-debug, ios', reason)
+        self.assertIn('build-wait', reason)
+        self.assertIn('build-fetch', reason)
+
+    def test_a_gradle_test_task_and_reading_commands_pass(self):
+        for command in ('~/.claude/scripts/heavy-job run --kind build -- ./gradlew testDebugUnitTest', 'git status',
+                        'cat android/build.gradle', 'grep -r assembleRelease docs/', 'git log -- android/',
+                        'expo prebuild', 'eas build -p ios', 'gh workflow run app.yml',
+                        'gh run download 12 -n apk', 'bash scripts/release/android.sh --dry-run'):
+            with self.subTest(command=command):
+                self.assert_allowed(self.app(command))
+
+    def test_excluded_by_name_owner_and_path_may_build_locally_through_heavy_job(self):
+        for values in ({'excluded_names': ['proj']}, {'excluded_names': ['PROJ']},
+                       {'excluded_paths': [self.proj]}, {'excluded_paths': [os.path.dirname(self.proj)]}):
+            self.write_cloud_config(**values)
+            with self.subTest(config=values):
+                self.assert_allowed(self.app('~/.claude/scripts/heavy-job run --kind app-build -- '
+                                             './gradlew assembleDebug'))
+                reason = self.assert_denied(self.app('./gradlew assembleDebug'))   # still needs a slot
+                self.assertIn('--kind app-build', reason)
+
+    def test_excluded_by_owner(self):
+        with open(os.path.join(self.proj, '.git', 'config'), 'w') as handle:
+            handle.write('[remote "origin"]\n\turl = https://github.com/closed-org/app.git\n')
+        self.write_cloud_config(excluded_owners=['Closed-Org'])
+        self.assert_allowed(self.app('~/.claude/scripts/heavy-job run --kind app-build -- ./gradlew assembleDebug'))
+
+    def test_a_path_that_does_not_match_does_not_exclude(self):
+        self.write_cloud_config(excluded_paths=[os.path.join(self.state, 'other')], excluded_names=['elsewhere'])
+        self.assert_app_build_denied(self.app('./gradlew assembleDebug'))
+
+    def test_worktree_of_an_excluded_checkout_is_excluded(self):
+        wt = os.path.join(self.state, 'wt')
+        gitdir = os.path.join(self.proj, '.git', 'worktrees', 'wt')
+        os.makedirs(gitdir)
+        os.makedirs(wt)
+        with open(os.path.join(wt, '.git'), 'w') as handle:
+            handle.write('gitdir: ' + gitdir + '\n')
+        with open(os.path.join(gitdir, 'commondir'), 'w') as handle:
+            handle.write('../..\n')
+        self.write_cloud_config(excluded_paths=[self.proj])
+        self.assert_allowed(self.bash('~/.claude/scripts/heavy-job run --kind app-build -- ./gradlew assembleDebug',
+                                      cwd=wt))
+        self.write_cloud_config()
+        self.assert_app_build_denied(self.bash('./gradlew assembleDebug', cwd=wt))
+
+    def test_a_corrupt_config_still_denies(self):
+        with open(os.path.join(self.config, 'cloud-tests.json'), 'w') as handle:
+            handle.write('{broken')
+        self.assert_app_build_denied(self.app('./gradlew assembleDebug'))
+
+    def test_an_internal_error_fails_open(self):
+        # a classifier that crashes in the app-build check: the command goes ahead, the error is logged
+        script = os.path.join(self.state, 'heavy-job')
+        os.makedirs(os.path.join(self.state, 'lib'))
+        with open(os.path.join(self.state, 'lib', 'heavy_job_classifier.py'), 'w') as handle:
+            handle.write('def classify_outside_semaphore(command, cwd=None):\n    return None\n'
+                         'def light_test_files(command, cwd=None):\n    return []\n'
+                         'def find_app_build(command, cwd=None):\n    raise RuntimeError("find boom")\n')
+        with open(SCRIPT) as source, open(script, 'w') as handle:
+            handle.write(source.read())
+        os.chmod(script, 0o755)
+        self.assert_allowed(self.run_hook({'tool_name': 'Bash', 'cwd': self.proj, 'session_id': 's',
+                                           'tool_input': {'command': './gradlew assembleDebug'}},
+                                          {'HEAVY_JOB_SCRIPT': script}))
+        self.assertIn('app-build', self.read_log('errors.log'))
+        self.assertIn('find boom', self.read_log('errors.log'))
