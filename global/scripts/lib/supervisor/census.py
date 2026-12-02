@@ -169,6 +169,7 @@ def collect_sessions(project, include_all, cache, all_scopes=False):
         entry['transcript'] = main
         newest = max([newest] + [util.file_mtime(p) for p in ([main] if main else []) + subs])
         entry['idle_s'] = max(0, int(now_ms / 1000 - newest)) if newest else None
+        entry['last_activity'] = int(newest) if newest else None  # epoch s: a key that does not move with the clock
         rows.append(entry)
     return sorted(rows, key=lambda r: (not r['live'], r['id']))
 
