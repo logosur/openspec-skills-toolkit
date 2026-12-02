@@ -1,0 +1,39 @@
+name: Self-test under load
+
+# The supervisor-lock self-test, several copies at once next to busy loops: the load check that must never run on a
+# laptop. Start it from the Actions tab (inputs below) or by pushing a branch named stress/<anything>.
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Self-tests at once
+        default: '6'
+      burners:
+        description: Busy loops next to them
+        default: '4'
+  push:
+    branches: ['stress/**']
+
+permissions:
+  contents: read
+
+jobs:
+  stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: supervisor-lock self-test, several at once next to busy loops
+        env:
+          RUNS: ${{ inputs.runs || '6' }}
+          BURNERS: ${{ inputs.burners || '4' }}
+          STRESS_LOGS: ${{ runner.temp }}/stress-logs
+        run: bash scripts/stress-selftest.sh "$RUNS" "$BURNERS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stress-logs
+          path: ${{ runner.temp }}/stress-logs
