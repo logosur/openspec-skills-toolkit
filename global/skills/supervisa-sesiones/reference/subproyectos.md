@@ -65,6 +65,19 @@ $L project --subproject app-web --json     # lo que sería ese ámbito, sin toca
   sesión que las llama (`--session`, y `--owner` en `wait`) o el que fijas con `--subproject`. `list` enseña todos los cerrojos del repositorio, cada uno
   con su `subproject`. El título del cerrojo es `<proyecto> · <etiqueta>` en un subproyecto y el de siempre en `main`.
 
+## Supervisoras que faltan
+
+Si eres la supervisora `main` de un repositorio con subproyectos declarados y `$L list` no enseña un cerrojo vivo para
+alguno de ellos (por ejemplo `app-web` o `marketing` en `demo-repo`), ese ámbito no tiene quien lo supervise.
+
+- En el siguiente turno del desarrollador en tu sesión abres una sesión por cada subproyecto que falta, con
+  `start_session` (`initiation: "user_asked"`, el mismo repositorio, y el modelo y el esfuerzo de la fila Supervisor de
+  la regla de modelos por rol). El prompt es `/supervisa-sesiones --subproject <id>`; el título, «Supervisora de » seguido del título
+  de su cerrojo (`<proyecto> · <etiqueta>`, §1). Cada una toma su propio cerrojo con `--subproject <id>` (§1).
+- Hasta que exista no censas ese ámbito, y lo dices en tu parte.
+- Nunca abres una segunda supervisora para un ámbito que ya tiene cerrojo vivo: su `acquire` saldría con `3 HELD`.
+- Fuera del turno del desarrollador `start_session` no arranca: lo anotas y sigues con lo tuyo.
+
 ## 2. Qué es de tu ámbito
 
 | Asunto | Qué ves y qué haces |

@@ -64,6 +64,15 @@ class SubprojectSkillLintTest(sl.Base):
         for link in reference_names(text):
             self.assertTrue((SKILL_DIR / 'reference' / link).is_file(), link)
 
+    def test_the_reference_says_who_opens_the_missing_supervisors(self):
+        text = REFERENCE.read_text(encoding='utf-8')
+        self.assertIn('## Supervisoras que faltan', text)
+        section = text.split('## Supervisoras que faltan', 1)[1].split('\n## ', 1)[0]
+        for needle in ('start_session', '--subproject', 'HELD'):
+            self.assertIn(needle, section)
+        entry = (SKILL_DIR / 'reference/cambios.md').read_text(encoding='utf-8').split('\n## 20', 1)[1].split('\n## 20', 1)[0]
+        self.assertIn('Supervisoras que faltan', entry)
+
     def test_the_newest_reload_entry_tells_a_running_supervisor_what_to_do(self):
         text = (SKILL_DIR / 'reference/cambios.md').read_text(encoding='utf-8')
         headings = re.findall(r'^## (20\d\d-.+)$', text, re.M)   # the template in the opening fence is not an entry
