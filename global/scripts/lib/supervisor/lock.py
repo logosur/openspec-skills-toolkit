@@ -481,14 +481,15 @@ def cmd_status(args):
 
 
 def _display_scope(owner):
-    """Add null to a legacy main record only when its repository now has valid declarations."""
-    if 'subproject' in owner or not os.path.isdir(owner.get('checkout') or ''):
+    """Report `main` for the main lock of a repository that declares subprojects, as `status` does; an undeclared
+    repository keeps its record exactly as stored (no new key, same value)."""
+    if owner.get('subproject') or not os.path.isdir(owner.get('checkout') or ''):
         return owner
     try:
         project = projects.resolve(owner['checkout'])
     except (OSError, SystemExit):
         return owner
-    return dict(owner, subproject=subproject_of(owner)) if subprojects.declarations(project) else owner
+    return dict(owner, subproject='main') if subprojects.declarations(project) else owner
 
 
 def cmd_list(args):
