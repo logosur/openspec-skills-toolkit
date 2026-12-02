@@ -1,0 +1,452 @@
+"""The two optional exceptions of global/hooks/cross-project-message-gate (change message-gate-dialog-presence).
+
+`prior_approval_min` lets a yes the developer gave BEFORE the denial open one send; `free_message_projects` lets the
+sessions of a declared project write to any session. Both are off in the shipped config, and with the defaults the
+gate must behave exactly as it did: the first group of tests pins that. Every path lives in a temp dir (HOME
+included), the projects are temp git repos, and each test writes the config piece it needs.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime, timezone
+
+from scripts.toolkit.paths import REPO_ROOT
+
+HOOK = str(REPO_ROOT / 'global/hooks/cross-project-message-gate')
+TOOL = 'mcp__ccd_session_mgmt__send_message'
+SENDER = 'cccccccc-1111-4111-8111-111111111111'
+TARGET = 'eeeeeeee-3333-4333-8333-333333333333'
+ELSEWHERE = 'ffffffff-4444-4444-8444-444444444444'
+UNKNOWN = 'aaaaaaaa-5555-4555-8555-555555555555'
+MARKER = '[cambio de cuenta] Sigue donde lo dejaste.'
+RESUME = '[reanudar proyecto] Sigue.'
+GIT = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t']
+
+
+class GateBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix='gate-options-'))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.home = self.mkdir('home')
+        self.state = self.mkdir('state')
+        self.registry = self.mkdir('registry')
+        self.app = self.mkdir('app')
+        self.switch = self.mkdir('switch')
+        self.config = self.mkdir('config')
+        self.sender_repo = self.repo('project-a')
+        self.target_repo = self.repo('project-b')
+        self.other_repo = self.repo('project-c')
+        self.row('target', TARGET, self.target_repo)
+        self.row('elsewhere', ELSEWHERE, self.other_repo)
+        self.counter = 0
+
+    def mkdir(self, name):
+        path = os.path.join(self.tmp, name)
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def repo(self, name, parent=None):
+        path = os.path.join(parent or self.tmp, name)
+        os.makedirs(path)
+        subprocess.run(['git', 'init', '-q', path], check=True)
+        subprocess.run(GIT + ['commit', '-q', '--allow-empty', '-m', 'i'], cwd=path, check=True, capture_output=True)
+        return os.path.realpath(path)
+
+    def row(self, name, session_id, cwd):
+        with open(os.path.join(self.registry, f'{name}.json'), 'w') as fh:
+            json.dump({'pid': os.getpid(), 'sessionId': session_id, 'cwd': cwd, 'name': name}, fh)
+
+    def options(self, **values):
+        """Write the config piece: every exception on (as the other gate tests do) plus the options under test."""
+        values.setdefault('message_exceptions', ['account_switch', 'project_resume', 'skill_reload', 'supervisor_revive'])
+        raw = values.pop('_raw', None)
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            fh.write(raw if raw is not None else json.dumps(values))
+
+    def env(self):
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(('CROSS_PROJECT_GATE_', 'ACCOUNT_SWITCH_', 'SUPERVISOR_LOCK_'))}
+        env.update(HOME=self.home, CLAUDE_TOOLKIT_CONFIG_DIR=self.config, PROJECT_PAUSE_BIN=os.path.join(self.tmp, 'none'),
+                   CROSS_PROJECT_GATE_STATE=self.state, CROSS_PROJECT_GATE_REGISTRY=self.registry,
+                   CROSS_PROJECT_GATE_APP_SESSIONS=self.app, ACCOUNT_SWITCH_STATE=self.switch,
+                   ACCOUNT_SWITCH_PROJECTS=self.mkdir('projects'))
+        return env
+
+    def send(self, to=TARGET, transcript='', cwd=None, proc_cwd=None, mode='bypassPermissions', sid=SENDER, text='hola'):
+        payload = {'tool_name': TOOL, 'session_id': sid, 'cwd': cwd or self.sender_repo, 'permission_mode': mode,
+                   'transcript_path': transcript, 'tool_input': {'session_id': to, 'message': text}}
+        out = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True, text=True,
+                             env=self.env(), timeout=30, cwd=proc_cwd or self.tmp)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)['hookSpecificOutput'] if out.stdout.strip() else None
+
+    def actions(self):
+        try:
+            with open(os.path.join(self.state, 'decisions.log')) as fh:
+                return [ln.split('\t')[2] for ln in fh.read().splitlines()]
+        except OSError:
+            return []
+
+    def state_of(self, sid=SENDER):
+        try:
+            with open(os.path.join(self.state, f'{sid}.json')) as fh:
+                return json.load(fh)
+        except OSError:
+            return {}
+
+    def write_state(self, state, sid=SENDER):
+        with open(os.path.join(self.state, f'{sid}.json'), 'w') as fh:
+            json.dump(state, fh)
+
+    def assertDenied(self, out):
+        self.assertIsNotNone(out)
+        self.assertEqual(out['permissionDecision'], 'deny')
+
+    # --- transcripts -------------------------------------------------------------------------------------------
+    @staticmethod
+    def stamp(ago_min):
+        return datetime.fromtimestamp(time.time() - ago_min * 60, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+
+    def question(self, text='¿Envío el aviso a la sesión del proyecto project-b?', header='Aviso', options=None):
+        return {'question': text, 'header': header, 'multiSelect': False,
+                'options': options or [{'label': 'Sí, envíalo', 'description': 'Se manda ahora.'},
+                                       {'label': 'No', 'description': 'No se manda.'}]}
+
+    def dialog(self, answered_ago=2, answer='Sí, envíalo', tid='toolu_a1', error=False, question=None, parsed=True, gap=0.5):
+        """The two transcript records of an AskUserQuestion: the call and its result."""
+        question = question or self.question()
+        use = {'type': 'assistant', 'timestamp': self.stamp(answered_ago + gap),
+               'message': {'role': 'assistant', 'content': [
+                   {'type': 'tool_use', 'id': tid, 'name': 'AskUserQuestion', 'input': {'questions': [question]}}]}}
+        item = {'type': 'tool_result', 'tool_use_id': tid, 'content': f'User has answered: "{answer}"'}
+        if error:
+            item['is_error'] = True
+        result = {'type': 'user', 'timestamp': self.stamp(answered_ago), 'message': {'role': 'user', 'content': [item]}}
+        if parsed and not error:
+            result['toolUseResult'] = {'questions': [question], 'answers': {question['question']: answer}}
+        return [use, result]
+
+    def transcript(self, *records):
+        self.counter += 1
+        path = os.path.join(self.tmp, f'sender-{self.counter}.jsonl')
+        with open(path, 'w') as fh:
+            for rec in records:
+                fh.write(json.dumps(rec, separators=(',', ':')) + '\n')
+        return path
+
+    def prior(self, **kw):
+        """A transcript holding one answered dialog (see `dialog`)."""
+        return self.transcript(*self.dialog(**kw))
+
+    def age_approval(self, to=TARGET):
+        """Make the approval window of this recipient run out, without waiting for it."""
+        state = self.state_of()
+        state['approved'] = {to: time.time() - 600}
+        self.write_state(state)
+
+
+class DefaultsTest(GateBase):
+    """With the shipped defaults the gate is what it was: nothing of the new options is reachable."""
+
+    def test_a_prior_answered_dialog_naming_the_project_does_not_allow(self):
+        for config in ({}, {'prior_approval_min': 0}, {'_raw': '{not json'}):
+            with self.subTest(config=config):
+                self.options(**config)
+                self.assertDenied(self.send(transcript=self.prior()))
+        self.assertNotIn('allow-prior-dialog', self.actions())
+        self.assertNotIn('consumed', self.state_of())
+
+    def test_a_sender_of_the_project_is_not_free_with_an_empty_list(self):
+        for config in ({}, {'free_message_projects': []}):
+            with self.subTest(config=config):
+                self.options(**config)
+                self.assertDenied(self.send())
+        self.assertNotIn('allow-free-project', self.actions())
+
+    def test_a_wrongly_typed_config_allows_nothing(self):
+        for value in ('abc', 7, {'x': 1}, [1], ['  '], None):
+            with self.subTest(value=value):
+                self.options(free_message_projects=value, prior_approval_min='ten')
+                self.assertDenied(self.send(transcript=self.prior()))
+        self.assertEqual([a for a in self.actions() if a.startswith('allow')], [])
+
+    def test_deny_then_dialog_then_allow_is_unchanged_and_leaves_no_trace_of_the_new_state(self):
+        self.options()
+        first = self.send()
+        self.assertDenied(first)
+        self.assertNotIn('diálogo de esta sesión en los últimos', first['permissionDecisionReason'])
+        self.assertNotIn('una sola vez', first['permissionDecisionReason'])
+        time.sleep(1.1)   # the dialog must start after the denial, to the second
+        self.assertIsNone(self.send(transcript=self.prior(answered_ago=0, gap=0)))
+        self.assertEqual(self.actions(), ['deny-dialog', 'allow-after-dialog'])
+        self.assertNotIn('consumed', self.state_of())
+
+
+class PriorApprovalTest(GateBase):
+    def setUp(self):
+        super().setUp()
+        self.options(prior_approval_min=10)
+
+    def test_a_prior_answered_dialog_naming_the_recipients_project_allows(self):
+        self.assertIsNone(self.send(transcript=self.prior()))
+        self.assertEqual(self.actions(), ['allow-prior-dialog'])
+        self.assertIn('toolu_a1', self.state_of()['consumed'])
+        self.assertIn(TARGET, self.state_of()['approved'])
+
+    def test_the_second_firing_of_the_hook_for_the_same_send_passes_inside_the_window(self):
+        path = self.prior()
+        self.assertIsNone(self.send(transcript=path))
+        self.assertIsNone(self.send(transcript=path))
+        self.assertEqual(self.actions(), ['allow-prior-dialog', 'allow-approved-window'])
+
+    def test_the_dialog_is_not_accepted_again_once_the_window_ran_out(self):
+        path = self.prior()
+        self.assertIsNone(self.send(transcript=path))
+        self.age_approval()
+        out = self.send(transcript=path)
+        self.assertDenied(out)
+        self.assertEqual(self.actions(), ['allow-prior-dialog', 'deny-dialog'])
+
+    def test_one_dialog_authorises_one_recipient(self):
+        """A second session of the same project is a second recipient: it needs its own yes."""
+        second = 'bbbbbbbb-6666-4666-8666-666666666666'
+        self.row('second', second, self.target_repo)
+        path = self.prior()
+        self.assertIsNone(self.send(transcript=path))
+        self.assertDenied(self.send(to=second, transcript=path))
+
+    def test_a_dialog_about_another_project_does_not_open_this_recipient(self):
+        other = self.prior(question=self.question('¿Envío el aviso a la sesión del proyecto project-c?'))
+        self.assertDenied(self.send(transcript=other))
+        self.assertDenied(self.send(to=ELSEWHERE, transcript=self.prior()))   # project-b's yes does not open project-c
+
+    def test_a_dialog_older_than_the_window_does_not_allow(self):
+        self.assertDenied(self.send(transcript=self.prior(answered_ago=11)))
+        self.assertIsNone(self.send(transcript=self.prior(answered_ago=9)))
+
+    def test_the_age_counts_from_the_answer_not_from_the_question(self):
+        # asked 40 minutes ago, answered 2 minutes ago: the yes is 2 minutes old
+        records = self.dialog(answered_ago=2)
+        records[0]['timestamp'] = self.stamp(40)
+        self.assertIsNone(self.send(transcript=self.transcript(*records)))
+
+    def test_a_dialog_that_does_not_name_the_project_or_the_recipient_does_not_allow(self):
+        generic = self.question('¿Envío el aviso que acabamos de redactar?')
+        self.assertDenied(self.send(transcript=self.prior(question=generic)))
+
+    def test_the_name_must_be_a_whole_token(self):
+        for text in ('¿Envío el aviso al proyecto myproject-b?', '¿Envío el aviso al proyecto my-project-b?',
+                     '¿Envío el aviso al proyecto project-bis?', '¿Envío el aviso al proyecto project-b2?',
+                     '¿Envío el aviso al proyecto project_b?'):
+            with self.subTest(text=text):
+                self.assertDenied(self.send(transcript=self.prior(question=self.question(text))))
+        for text in ('¿Envío el aviso al proyecto Project-B?', '¿Envío el aviso (project-b)?', 'Aviso a project-b.'):
+            with self.subTest(text=text):
+                self.write_state({})
+                self.assertIsNone(self.send(transcript=self.prior(question=self.question(text), tid='toolu_' + str(len(text)))))
+
+    def test_the_name_may_appear_in_the_header_or_an_option(self):
+        in_header = self.question('¿Lo envío?', header='project-b')
+        in_option = self.question('¿Lo envío?', options=[{'label': 'Sí, a project-b', 'description': ''},
+                                                         {'label': 'No', 'description': ''}])
+        self.assertIsNone(self.send(transcript=self.prior(question=in_header)))
+        self.write_state({})
+        self.assertIsNone(self.send(transcript=self.prior(question=in_option, tid='toolu_a2')))
+
+    def test_a_result_that_is_an_error_is_no_yes(self):
+        self.assertDenied(self.send(transcript=self.prior(error=True)))
+        self.assertDenied(self.send(transcript=self.prior(error=True, answer="The user doesn't want to proceed")))
+
+    def test_a_dialog_without_an_answer_yet_is_no_yes(self):
+        path = self.transcript(self.dialog()[0])
+        self.assertDenied(self.send(transcript=path))
+
+    def test_an_answer_that_starts_with_no_is_no_yes(self):
+        for answer in ('No', 'no', 'NO', 'No, mejor no', 'Nó', '  No envíes nada', 'No, gracias'):
+            with self.subTest(answer=answer):
+                self.assertDenied(self.send(transcript=self.prior(answer=answer)))
+        self.assertNotIn('allow-prior-dialog', self.actions())
+
+    def test_an_empty_or_unparsed_answer_is_no_yes(self):
+        self.assertDenied(self.send(transcript=self.prior(answer='')))
+        self.assertDenied(self.send(transcript=self.prior(parsed=False)))   # no toolUseResult.answers: not understood
+
+    def test_the_newest_dialog_about_the_recipient_decides(self):
+        refused = self.dialog(answered_ago=1, answer='No', tid='toolu_a2')
+        yes = self.dialog(answered_ago=5, answer='Sí, envíalo', tid='toolu_a1')
+        self.assertDenied(self.send(transcript=self.transcript(*(yes + refused))))
+        self.assertEqual(self.actions(), ['deny-dialog'])
+
+    def test_with_several_questions_every_one_that_names_the_project_must_be_a_yes(self):
+        other = self.question('¿Envío el aviso a project-b?')
+        second = self.question('¿Copio el aviso también a project-b?')
+        question = [other, second]
+        records = self.dialog(question=other)
+        records[0]['message']['content'][0]['input']['questions'] = question
+        records[1]['toolUseResult'] = {'questions': question, 'answers': {other['question']: 'Sí, envíalo',
+                                                                          second['question']: 'No'}}
+        self.assertDenied(self.send(transcript=self.transcript(*records)))
+
+    def test_a_unknown_recipient_binds_only_through_its_own_id(self):
+        """The project of an unknown session cannot be known, so the project name binds nothing."""
+        self.assertDenied(self.send(to=UNKNOWN, transcript=self.prior()))
+        named = self.question(f'¿Envío el aviso a la sesión {UNKNOWN}?')
+        self.assertIsNone(self.send(to=UNKNOWN, transcript=self.prior(question=named)))
+        self.assertEqual(self.actions()[-1], 'allow-prior-dialog')
+
+    def test_the_dialog_that_opened_after_the_denial_is_spent_too(self):
+        first = self.send()
+        self.assertDenied(first)
+        time.sleep(1.1)
+        path = self.prior(answered_ago=0, gap=0)
+        self.assertIsNone(self.send(transcript=path))
+        self.assertEqual(self.actions(), ['deny-dialog', 'allow-after-dialog'])
+        self.assertIn('toolu_a1', self.state_of()['consumed'])
+        self.age_approval()
+        self.assertDenied(self.send(transcript=path))   # the same dialog cannot be replayed through the prior path
+
+    def test_spent_ids_older_than_a_day_are_forgotten(self):
+        self.write_state({'consumed': {'toolu_old': time.time() - 90000, 'toolu_new': time.time() - 60}})
+        self.assertIsNone(self.send(transcript=self.prior()))
+        self.assertEqual(sorted(self.state_of()['consumed']), ['toolu_a1', 'toolu_new'])
+
+    def test_a_mistyped_consumed_entry_is_ignored(self):
+        self.write_state({'consumed': 'oops'})
+        self.assertIsNone(self.send(transcript=self.prior()))
+
+    def test_a_missing_transcript_finds_nothing(self):
+        self.assertDenied(self.send(transcript=os.path.join(self.tmp, 'absent.jsonl')))
+        self.assertDenied(self.send(transcript=''))
+
+    def test_outside_bypass_the_prior_yes_also_lets_the_send_through(self):
+        self.assertIsNone(self.send(transcript=self.prior(), mode='default'))
+
+    def test_the_deny_text_tells_about_the_prior_yes_only_while_the_option_is_on(self):
+        text = self.send()['permissionDecisionReason']
+        self.assertIn('hace menos de 10 minutos', text)
+        self.assertIn('una sola vez', text)
+
+
+class DialogPresenceTextTest(GateBase):
+    def test_the_deny_text_mentions_an_answered_dialog_only_when_that_option_is_on(self):
+        self.options()
+        off = self.send()['permissionDecisionReason']
+        self.options(dialog_presence_min=15)
+        on = self.send(sid='dddddddd-2222-4222-8222-222222222222')['permissionDecisionReason']
+        self.assertIn('no ha escrito en los últimos 20 minutos, NO lo abre', off)
+        self.assertNotIn('contestado un diálogo', off)
+        self.assertIn('no ha escrito en los últimos 20 minutos ni ha contestado un diálogo de esta sesión en los '
+                      'últimos 15 minutos, NO lo abre', on)
+
+
+class FreeProjectsTest(GateBase):
+    def free(self, *entries):
+        self.options(free_message_projects=list(entries))
+
+    def test_an_absolute_entry_equal_to_the_senders_project_allows_every_recipient(self):
+        self.free(self.sender_repo)
+        self.assertIsNone(self.send())
+        self.assertIsNone(self.send(to=UNKNOWN))   # not even resolvable
+        self.assertEqual(self.actions(), ['allow-free-project', 'allow-free-project'])
+
+    def test_a_subfolder_of_the_project_is_the_same_project(self):
+        sub = os.path.join(self.sender_repo, 'app', 'deep')
+        os.makedirs(sub)
+        self.free(self.sender_repo)
+        self.assertIsNone(self.send(cwd=sub))
+        self.free(sub)   # the entry may be a subfolder as well
+        self.assertIsNone(self.send(cwd=self.sender_repo))
+
+    def test_a_worktree_of_the_project_is_the_same_project(self):
+        worktree = os.path.join(self.tmp, 'wt-a')
+        subprocess.run(GIT + ['worktree', 'add', '-q', '-b', 'topic', worktree], cwd=self.sender_repo, check=True,
+                       capture_output=True)
+        self.free(self.sender_repo)
+        self.assertIsNone(self.send(cwd=worktree))
+        self.free(worktree)
+        self.assertIsNone(self.send(cwd=self.sender_repo))
+
+    def test_the_home_shorthand_expands(self):
+        mine = self.repo('listed', parent=self.home)
+        self.free('~/listed')
+        self.assertIsNone(self.send(cwd=mine))
+
+    def test_another_project_is_not_free(self):
+        self.free(self.other_repo)
+        self.assertDenied(self.send())
+        self.assertNotIn('allow-free-project', self.actions())
+
+    def test_a_relative_entry_never_allows_whatever_the_working_directory(self):
+        # each of these resolves to the sender's project when read against the process working directory
+        for entry, proc_cwd in (('.', self.sender_repo), ('project-a', self.tmp), ('../project-a', self.target_repo),
+                                ('', self.sender_repo), ('project-a/', self.tmp)):
+            with self.subTest(entry=entry, cwd=os.path.basename(proc_cwd)):
+                self.free(entry)
+                self.assertDenied(self.send(proc_cwd=proc_cwd))
+        self.assertNotIn('allow-free-project', self.actions())
+
+    def test_a_relative_entry_does_not_hide_an_absolute_one(self):
+        self.free('project-a', self.sender_repo)
+        self.assertIsNone(self.send(proc_cwd=self.tmp))
+
+    def test_a_stale_account_switch_marker_is_still_refused_for_a_free_project(self):
+        self.free(self.sender_repo)
+        out = self.send(text=MARKER)   # no switch event: nothing pending
+        self.assertDenied(out)
+        self.assertIn('ya no es tuyo', out['permissionDecisionReason'])
+        self.assertEqual(self.actions(), ['deny-stale-account-switch'])
+
+    def test_a_repeated_account_switch_marker_is_still_refused_for_a_free_project(self):
+        now = time.time()
+        projects = self.mkdir('projects')
+        os.makedirs(os.path.join(projects, 'p'), exist_ok=True)
+        with open(os.path.join(projects, 'p', f'{TARGET}.jsonl'), 'w') as fh:
+            fh.write(json.dumps({'type': 'user', 'isMeta': True, 'timestamp': self.stamp(1),
+                                 'origin': {'kind': 'peer', 'body': MARKER}, 'message': {}}) + '\n')
+        with open(os.path.join(self.switch, 'event.json'), 'w') as fh:
+            json.dump({'id': 't', 'at': now - 300, 'claimed_by': SENDER, 'claimed_at': now - 60, 'done': False,
+                       'sessions': [{'sessionId': f'local_{TARGET}', 'cliSessionId': TARGET, 'title': 't', 'kind': 'hard'}]}, fh)
+        self.free(self.sender_repo)
+        out = self.send(text=MARKER)
+        self.assertDenied(out)
+        self.assertIn('ya recibió el aviso', out['permissionDecisionReason'])
+        self.assertEqual(self.actions(), ['deny-duplicate-account-switch'])
+
+    def test_a_resume_marker_nobody_listed_is_still_refused_for_a_free_project(self):
+        self.free(self.sender_repo)
+        self.assertDenied(self.send(text=RESUME))
+        self.assertEqual(self.actions(), ['deny-project-resume'])
+
+    def test_a_valid_account_switch_resume_still_passes_and_is_logged_as_itself(self):
+        now = time.time()
+        with open(os.path.join(self.switch, 'event.json'), 'w') as fh:
+            json.dump({'id': 't', 'at': now - 300, 'claimed_by': SENDER, 'claimed_at': now - 60, 'done': False,
+                       'sessions': [{'sessionId': f'local_{TARGET}', 'cliSessionId': TARGET, 'title': 't', 'kind': 'hard'}]}, fh)
+        self.free(self.sender_repo)
+        self.assertIsNone(self.send(text=MARKER))
+        self.assertEqual(self.actions(), ['allow-account-switch'])
+
+    def test_a_non_list_value_allows_nothing(self):
+        for value in (self.sender_repo, True, {self.sender_repo: 1}, [self.sender_repo, 3], 'all'):
+            with self.subTest(value=value):
+                self.options(free_message_projects=value)
+                self.assertDenied(self.send())
+
+    def test_a_workspace_entry_frees_the_projects_inside_it(self):
+        workspace = self.mkdir('ws')
+        os.makedirs(os.path.join(workspace, 'openspec'))   # a non-git folder that groups projects
+        inside = self.repo('member', parent=workspace)
+        self.free(workspace)
+        self.assertIsNone(self.send(cwd=inside))
+        self.assertDenied(self.send())   # project-a lies outside it
+
+    def test_free_projects_and_prior_approval_do_not_depend_on_each_other(self):
+        self.options(free_message_projects=[self.other_repo], prior_approval_min=10)
+        self.assertDenied(self.send())                       # not listed, no dialog
+        self.assertIsNone(self.send(transcript=self.prior()))   # not listed, but a prior yes
+        self.assertEqual(self.actions(), ['deny-dialog', 'allow-prior-dialog'])
