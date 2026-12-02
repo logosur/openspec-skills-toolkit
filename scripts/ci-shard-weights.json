@@ -1,0 +1,1618 @@
+{
+ "scripts.toolkit.tests.pieces.test_access_helpers.Output": {
+  "seconds": 0.0,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_access_helpers.OverrideLayer": {
+  "seconds": 0.01,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_access_helpers.Placeholders": {
+  "seconds": 0.0,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_access_helpers.Settings": {
+  "seconds": 0.01,
+  "tests": 12
+ },
+ "scripts.toolkit.tests.pieces.test_access_setup.CheckMode": {
+  "seconds": 0.65,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_access_setup.Contract": {
+  "seconds": 0.32,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_access_setup.CreatePiece": {
+  "seconds": 1.26,
+  "tests": 14
+ },
+ "scripts.toolkit.tests.pieces.test_access_setup.ExceptionNamed": {
+  "seconds": 0.0,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_access_setup.InstallerReport": {
+  "seconds": 1.24,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_access_setup.MissingItems": {
+  "seconds": 0.01,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_access_setup.NotConfiguredLine": {
+  "seconds": 0.01,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_access_setup.Opening": {
+  "seconds": 5.36,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_access_setup.SkillText": {
+  "seconds": 0.01,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_access_setup.Skip": {
+  "seconds": 0.47,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_account_switch.AccountSwitchTest": {
+  "seconds": 10.41,
+  "tests": 92
+ },
+ "scripts.toolkit.tests.pieces.test_account_switch.ModuleTest": {
+  "seconds": 0.15,
+  "tests": 61
+ },
+ "scripts.toolkit.tests.pieces.test_account_switch.SubprojectAccountSwitchTest": {
+  "seconds": 1.7,
+  "tests": 11
+ },
+ "scripts.toolkit.tests.pieces.test_agent_model_gate.GateTest": {
+  "seconds": 4.22,
+  "tests": 33
+ },
+ "scripts.toolkit.tests.pieces.test_ask_gate_dialog_presence.FreeSessionTest": {
+  "seconds": 1.6,
+  "tests": 12
+ },
+ "scripts.toolkit.tests.pieces.test_ask_gate_dialog_presence.OwnerTest": {
+  "seconds": 0.61,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_ask_gate_dialog_presence.StopHookHelperTest": {
+  "seconds": 0.33,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_ask_gate_dialog_presence.SupervisedSessionTest": {
+  "seconds": 0.89,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_ask_queue.AskQueuePromptHookTest": {
+  "seconds": 8.79,
+  "tests": 31
+ },
+ "scripts.toolkit.tests.pieces.test_ask_queue.AskQueueTest": {
+  "seconds": 6.24,
+  "tests": 22
+ },
+ "scripts.toolkit.tests.pieces.test_ask_queue.BlockingDueTest": {
+  "seconds": 4.23,
+  "tests": 14
+ },
+ "scripts.toolkit.tests.pieces.test_ask_queue.OriginRecordTest": {
+  "seconds": 1.26,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_ask_queue.SubprojectPromptTest": {
+  "seconds": 2.16,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_ask_queue.SubprojectQueueTest": {
+  "seconds": 5.99,
+  "tests": 11
+ },
+ "scripts.toolkit.tests.pieces.test_ask_queue.SupervisedProjectRootTest": {
+  "seconds": 1.54,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_claude_sessions_sync.ClaudeSessionsSync": {
+  "seconds": 0.62,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_claude_sessions_sync.WaiterTest": {
+  "seconds": 2.07,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_cloud_tests.TestBuilds": {
+  "seconds": 3.78,
+  "tests": 21
+ },
+ "scripts.toolkit.tests.pieces.test_cloud_tests.TestConfig": {
+  "seconds": 0.31,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_cloud_tests.TestFallback": {
+  "seconds": 0.46,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_cloud_tests.TestLimitOutsideTheLock": {
+  "seconds": 2.62,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_cloud_tests.TestLocalGuard": {
+  "seconds": 1.19,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_cloud_tests.TestOptionalPieces": {
+  "seconds": 0.25,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_cloud_tests.TestPerTestResults": {
+  "seconds": 1.46,
+  "tests": 11
+ },
+ "scripts.toolkit.tests.pieces.test_cloud_tests.TestRunnerTitles": {
+  "seconds": 0.67,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_cloud_tests.TestSelfTest": {
+  "seconds": 26.11,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_cloud_tests.TestStatuses": {
+  "seconds": 0.58,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_cloud_tests.TestSupervisorLockProvider": {
+  "seconds": 0.08,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_cloud_tests_kit.CollectTest": {
+  "seconds": 0.03,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_cloud_tests_kit.NodePreloadTest": {
+  "seconds": 1.88,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_cloud_tests_kit.PluginTest": {
+  "seconds": 0.03,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_cloud_tests_kit.RunTest": {
+  "seconds": 1.35,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_commit_authorship_gate.TestAttributionInTexts": {
+  "seconds": 2.0,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_commit_authorship_gate.TestFileTools": {
+  "seconds": 0.38,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_commit_authorship_gate.TestHooksAndIdentity": {
+  "seconds": 2.12,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_commit_authorship_gate.TestMentionsAreNotExecution": {
+  "seconds": 1.14,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_commit_authorship_gate.TestReusedMessages": {
+  "seconds": 0.65,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_commit_authorship_gate.TestTools": {
+  "seconds": 0.58,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_cross_project_gate_options.DefaultsTest": {
+  "seconds": 1.95,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_cross_project_gate_options.DialogPresenceTextTest": {
+  "seconds": 0.14,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_cross_project_gate_options.FreeProjectsTest": {
+  "seconds": 1.46,
+  "tests": 14
+ },
+ "scripts.toolkit.tests.pieces.test_cross_project_gate_options.PriorApprovalTest": {
+  "seconds": 4.41,
+  "tests": 23
+ },
+ "scripts.toolkit.tests.pieces.test_cross_project_message_gate.CrossProjectGateTest": {
+  "seconds": 8.45,
+  "tests": 33
+ },
+ "scripts.toolkit.tests.pieces.test_cross_project_message_gate.DefaultsTest": {
+  "seconds": 1.05,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_cross_project_message_gate.SkillReloadExceptionTest": {
+  "seconds": 1.04,
+  "tests": 15
+ },
+ "scripts.toolkit.tests.pieces.test_cross_project_message_gate.SubprojectMessageGateTest": {
+  "seconds": 0.77,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_cross_project_message_gate.SupervisorReviveExceptionTest": {
+  "seconds": 0.55,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_ddev_name_guard.DeleteTests": {
+  "seconds": 0.32,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_ddev_name_guard.LeaseToolTests": {
+  "seconds": 0.95,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_ddev_name_guard.NameTests": {
+  "seconds": 0.09,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_ddev_name_guard.ParseTests": {
+  "seconds": 0.0,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_ddev_name_guard.RealDdevLookupTests": {
+  "seconds": 0.0,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_ddev_name_guard.StartTests": {
+  "seconds": 0.62,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_ddev_name_guard.StopTests": {
+  "seconds": 1.31,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_ddev_name_guard.SwitchAndFailOpenTests": {
+  "seconds": 0.45,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.AppHistoryReaderTests": {
+  "seconds": 0.11,
+  "tests": 10
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.AppHistoryTickTests": {
+  "seconds": 4.66,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.CliTests": {
+  "seconds": 16.5,
+  "tests": 30
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.ConfigTests": {
+  "seconds": 2.6,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.DecideTests": {
+  "seconds": 0.01,
+  "tests": 42
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.DesktopProviderTests": {
+  "seconds": 0.09,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.GateDesktopTests": {
+  "seconds": 1.77,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.GateExemptTests": {
+  "seconds": 0.64,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.GateFailopenTests": {
+  "seconds": 0.45,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.GateHookSettingsTests": {
+  "seconds": 13.71,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.GateKimiTests": {
+  "seconds": 6.43,
+  "tests": 20
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.GatePromptTests": {
+  "seconds": 0.74,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.InstallTests": {
+  "seconds": 1.7,
+  "tests": 15
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.LauncherAuthTests": {
+  "seconds": 0.0,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.LauncherTests": {
+  "seconds": 8.27,
+  "tests": 15
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.MachineRoleTickTests": {
+  "seconds": 2.85,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.NoticeTests": {
+  "seconds": 0.02,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.ProviderTests": {
+  "seconds": 5.05,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.ReaderTests": {
+  "seconds": 0.02,
+  "tests": 10
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.RefusalEvidenceReaderTests": {
+  "seconds": 0.1,
+  "tests": 15
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.RefusalEvidenceTickTests": {
+  "seconds": 3.05,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.RunAddTests": {
+  "seconds": 3.46,
+  "tests": 12
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.RunEpisodeTests": {
+  "seconds": 2.69,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.RunExecTests": {
+  "seconds": 10.84,
+  "tests": 15
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.RunWaitTests": {
+  "seconds": 2.8,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.SessionUsageCaptureTests": {
+  "seconds": 0.02,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.SessionUsageDoctorTests": {
+  "seconds": 0.66,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.SessionUsageHookTests": {
+  "seconds": 0.09,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.SessionUsageInspectTests": {
+  "seconds": 0.01,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.SessionUsageReaderTests": {
+  "seconds": 0.02,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.StateTests": {
+  "seconds": 0.01,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_fallback_mode.SubprojectFallbackGateTest": {
+  "seconds": 0.9,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_fastlane.CommandOrder": {
+  "seconds": 7.3,
+  "tests": 10
+ },
+ "scripts.toolkit.tests.pieces.test_fastlane.CommandRuns": {
+  "seconds": 2.86,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_fastlane.Credentials": {
+  "seconds": 5.04,
+  "tests": 14
+ },
+ "scripts.toolkit.tests.pieces.test_fastlane.Doctor": {
+  "seconds": 3.46,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_fastlane.Failures": {
+  "seconds": 1.71,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_fastlane.Help": {
+  "seconds": 0.55,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_fastlane.Isolation": {
+  "seconds": 0.28,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_fastlane.LinkedFiles": {
+  "seconds": 1.6,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_fastlane.PolicyArguments": {
+  "seconds": 0.0,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_fastlane.PolicyRefusals": {
+  "seconds": 0.0,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_fastlane.Redaction": {
+  "seconds": 0.0,
+  "tests": 10
+ },
+ "scripts.toolkit.tests.pieces.test_handoff_guard.ConfigTests": {
+  "seconds": 0.11,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_handoff_guard.DialogTests": {
+  "seconds": 0.05,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_handoff_guard.FallbackTests": {
+  "seconds": 0.02,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_handoff_guard.PatternTests": {
+  "seconds": 0.04,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_handoff_guard.ProcessTests": {
+  "seconds": 1.59,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_handoff_guard.QuestionSessionTests": {
+  "seconds": 0.07,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_handoff_guard.RulesChangedTests": {
+  "seconds": 0.23,
+  "tests": 14
+ },
+ "scripts.toolkit.tests.pieces.test_handoff_guard.StopTests": {
+  "seconds": 0.04,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.AdmissionPureTest": {
+  "seconds": 0.0,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.AdmissionTest": {
+  "seconds": 5.76,
+  "tests": 12
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.AppBuildGuardTest": {
+  "seconds": 1.18,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.ClassifierTest": {
+  "seconds": 0.44,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.DetachTest": {
+  "seconds": 5.97,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.EnqueueRaceTest": {
+  "seconds": 0.0,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.LightPoolScanTest": {
+  "seconds": 1.36,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.LightPoolTest": {
+  "seconds": 1.99,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.NestedRunTest": {
+  "seconds": 0.69,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.OrphanWorkerTest": {
+  "seconds": 0.0,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.PausedProjectPriorityTest": {
+  "seconds": 0.0,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.PoolRoutingTest": {
+  "seconds": 0.09,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.QueueTest": {
+  "seconds": 8.66,
+  "tests": 10
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.ScanTest": {
+  "seconds": 6.03,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.SlotCountTest": {
+  "seconds": 0.0,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.SlotTest": {
+  "seconds": 16.6,
+  "tests": 16
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.SmallTestTargetTest": {
+  "seconds": 0.03,
+  "tests": 12
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.TwoSlotTest": {
+  "seconds": 0.38,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job.WeightTest": {
+  "seconds": 4.27,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_app_build.AppBuildTableTest": {
+  "seconds": 0.01,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_app_build.FalsePositiveTest": {
+  "seconds": 0.0,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_app_build.ScriptResolutionTest": {
+  "seconds": 0.01,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_batches.LightTestFilesTest": {
+  "seconds": 0.0,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_batches.LoopTest": {
+  "seconds": 0.0,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_batches.ManyFilesTest": {
+  "seconds": 0.0,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_batches.RecipeTest": {
+  "seconds": 0.0,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_batches.ScriptTest": {
+  "seconds": 0.01,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_batches.SeriesGateTest": {
+  "seconds": 0.88,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_gate.AppBuildGateTest": {
+  "seconds": 1.38,
+  "tests": 10
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_gate.GateTest": {
+  "seconds": 1.82,
+  "tests": 24
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_gate.ShellToolsTest": {
+  "seconds": 0.56,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_orphans.LegacyOrphanTest": {
+  "seconds": 1.88,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_orphans.MarkTest": {
+  "seconds": 1.11,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_orphans.OrphanScanTest": {
+  "seconds": 3.1,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_orphans.SweepTest": {
+  "seconds": 9.1,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_orphans.UnitMatchTest": {
+  "seconds": 0.0,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_priority.CgroupLimitsTest": {
+  "seconds": 0.01,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_priority.DetachPriorityTest": {
+  "seconds": 0.35,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_priority.InvalidConfigTest": {
+  "seconds": 0.36,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_priority.IoPriorityTest": {
+  "seconds": 0.39,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_heavy_job_priority.NicenessTest": {
+  "seconds": 0.85,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_machine_role.ExecIfActiveTest": {
+  "seconds": 0.14,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_machine_role.HelperTest": {
+  "seconds": 0.03,
+  "tests": 10
+ },
+ "scripts.toolkit.tests.pieces.test_machine_role.HookTest": {
+  "seconds": 0.09,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_machine_role.Installed": {
+  "seconds": 0.73,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_machine_role.SetTest": {
+  "seconds": 0.42,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_machine_role.StatusTest": {
+  "seconds": 0.13,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_mail_send_gate.GateTest": {
+  "seconds": 29.24,
+  "tests": 38
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.Accounts": {
+  "seconds": 1.47,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.BuildAnnouncement": {
+  "seconds": 1.27,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.CompatibilityImap": {
+  "seconds": 0.08,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.CompatibilityLocal": {
+  "seconds": 1.0,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.Connector": {
+  "seconds": 2.66,
+  "tests": 15
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.ConnectorCompatibility": {
+  "seconds": 1.27,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.ConnectorReadCall": {
+  "seconds": 2.74,
+  "tests": 12
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.ConnectorSearchCall": {
+  "seconds": 1.92,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.ConnectorSelfTestDrift": {
+  "seconds": 0.3,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.ConnectorSettings": {
+  "seconds": 9.13,
+  "tests": 10
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.ConnectorWhoami": {
+  "seconds": 0.39,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.Contract": {
+  "seconds": 0.67,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.Fallback": {
+  "seconds": 0.87,
+  "tests": 12
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.HeaderFilterOrder": {
+  "seconds": 0.99,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.HeaderFilterSemantics": {
+  "seconds": 2.17,
+  "tests": 12
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.HeaderIndexInterruptedAndConcurrent": {
+  "seconds": 0.24,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.HeaderIndexProgress": {
+  "seconds": 0.28,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.HeaderIndexSchema": {
+  "seconds": 0.18,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.HeaderIndexSearch": {
+  "seconds": 0.4,
+  "tests": 10
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.HeaderIndexTwoProcesses": {
+  "seconds": 1.2,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.HeaderLookup": {
+  "seconds": 0.4,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.HeaderScanSetting": {
+  "seconds": 1.83,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.IdentifierBothBackends": {
+  "seconds": 0.23,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.IdentifierCostsNothing": {
+  "seconds": 0.12,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.IdentifierLocal": {
+  "seconds": 1.17,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.ImapCredentials": {
+  "seconds": 0.45,
+  "tests": 13
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.ImapReadOnly": {
+  "seconds": 0.47,
+  "tests": 21
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.Index": {
+  "seconds": 1.23,
+  "tests": 20
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.IndexHeadersSetting": {
+  "seconds": 0.71,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.LocalCommands": {
+  "seconds": 12.46,
+  "tests": 36
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.MessageReading": {
+  "seconds": 0.07,
+  "tests": 13
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.Neutrality": {
+  "seconds": 0.06,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.NotConfiguredAccounts": {
+  "seconds": 2.11,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.NotConfiguredImap": {
+  "seconds": 0.43,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.ReadOnlyByConstruction": {
+  "seconds": 0.0,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.Resolver": {
+  "seconds": 0.13,
+  "tests": 17
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.SelfTest": {
+  "seconds": 0.78,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.TwoPaths": {
+  "seconds": 2.35,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_mailbox.Undecodable": {
+  "seconds": 0.03,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_process_kill_gate.TestDesktopKillers": {
+  "seconds": 0.53,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_process_kill_gate.TestShapesTheGateSees": {
+  "seconds": 0.42,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_process_kill_gate.TestToolsListenedTo": {
+  "seconds": 0.85,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_process_kill_gate.TestVariables": {
+  "seconds": 0.07,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_project_pause.CycleTests": {
+  "seconds": 1.27,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_project_pause.HookTests": {
+  "seconds": 0.24,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_project_pause.MarkerTests": {
+  "seconds": 0.55,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_project_pause.ResumeGateTests": {
+  "seconds": 0.08,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_project_pause.SelfTestTests": {
+  "seconds": 0.19,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_project_pause.SubprojectPauseTest": {
+  "seconds": 0.8,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_routines.AddTest": {
+  "seconds": 0.0,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_routines.CatchupTest": {
+  "seconds": 0.02,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_routines.CommandLineTest": {
+  "seconds": 0.01,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_routines.CommandsTest": {
+  "seconds": 0.01,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_routines.ConfigTest": {
+  "seconds": 0.02,
+  "tests": 10
+ },
+ "scripts.toolkit.tests.pieces.test_routines.FailureAlertOnceTest": {
+  "seconds": 0.04,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_routines.FallbackTest": {
+  "seconds": 0.04,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_routines.LockTest": {
+  "seconds": 0.0,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_routines.MachineRoleTickTest": {
+  "seconds": 0.02,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_routines.PrecheckTest": {
+  "seconds": 1.04,
+  "tests": 13
+ },
+ "scripts.toolkit.tests.pieces.test_routines.PublishProfileTest": {
+  "seconds": 0.01,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_routines.StateRaceTest": {
+  "seconds": 0.1,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_routines.UnknownProfileTest": {
+  "seconds": 0.0,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_routines.UsageLimitTest": {
+  "seconds": 0.08,
+  "tests": 10
+ },
+ "scripts.toolkit.tests.pieces.test_routines.UsagePauseTickTest": {
+  "seconds": 0.0,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_routines.UsageResetsAtTest": {
+  "seconds": 0.0,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_session_nudge.SubprojectNudgeTest": {
+  "seconds": 1.81,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_session_nudge.TestApiErrors": {
+  "seconds": 3.35,
+  "tests": 13
+ },
+ "scripts.toolkit.tests.pieces.test_session_nudge.TestCommandLine": {
+  "seconds": 0.16,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_session_nudge.TestConfig": {
+  "seconds": 1.32,
+  "tests": 11
+ },
+ "scripts.toolkit.tests.pieces.test_session_nudge.TestEnvelopeAndReset": {
+  "seconds": 0.01,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_session_nudge.TestFallback": {
+  "seconds": 0.16,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_session_nudge.TestHandoff": {
+  "seconds": 0.86,
+  "tests": 10
+ },
+ "scripts.toolkit.tests.pieces.test_session_nudge.TestLimitWithAccountUsage": {
+  "seconds": 0.83,
+  "tests": 10
+ },
+ "scripts.toolkit.tests.pieces.test_session_nudge.TestOpenDialog": {
+  "seconds": 2.28,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_session_nudge.TestOptionalPieces": {
+  "seconds": 0.67,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_session_nudge.TestScan": {
+  "seconds": 0.67,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_session_nudge.TestSend": {
+  "seconds": 1.86,
+  "tests": 10
+ },
+ "scripts.toolkit.tests.pieces.test_session_nudge.TestStuckDetection": {
+  "seconds": 0.12,
+  "tests": 15
+ },
+ "scripts.toolkit.tests.pieces.test_session_nudge.TestStuckSending": {
+  "seconds": 12.2,
+  "tests": 14
+ },
+ "scripts.toolkit.tests.pieces.test_stores.AppStoreReadsTest": {
+  "seconds": 6.03,
+  "tests": 10
+ },
+ "scripts.toolkit.tests.pieces.test_stores.ConfigAndAppsTest": {
+  "seconds": 3.56,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_stores.ContractTest": {
+  "seconds": 1.5,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_stores.DerConversionTest": {
+  "seconds": 0.0,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_stores.DoctorTest": {
+  "seconds": 4.76,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_stores.GooglePlayReadsTest": {
+  "seconds": 6.15,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_stores.NotConfiguredApps": {
+  "seconds": 5.67,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_stores.NotConfiguredKeys": {
+  "seconds": 5.51,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_stores.PublicListingTest": {
+  "seconds": 3.7,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_stores.ReadOnlyAndSecretsTest": {
+  "seconds": 6.99,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_stores.RedirectCommandTest": {
+  "seconds": 1.5,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_stores.RedirectTest": {
+  "seconds": 1.51,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_stores.SelfTestTest": {
+  "seconds": 3.51,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_stores.SigningTest": {
+  "seconds": 0.38,
+  "tests": 10
+ },
+ "scripts.toolkit.tests.pieces.test_stores.TokenExchangeTest": {
+  "seconds": 2.57,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_stores.UrlTest": {
+  "seconds": 3.51,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_audit_fixes.AppIndexTest": {
+  "seconds": 0.01,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_audit_fixes.GateNeverCrashesTest": {
+  "seconds": 0.36,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_audit_fixes.NoWakeTest": {
+  "seconds": 0.01,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_audit_fixes.ProjectPauseResumeTest": {
+  "seconds": 0.01,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_audit_fixes.ReloadDigestTest": {
+  "seconds": 6.43,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_audit_fixes.RoleLookupSpeedTest": {
+  "seconds": 4.36,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_audit_fixes.ScopeAndModeTest": {
+  "seconds": 1.01,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.AllIdleBackoffTest": {
+  "seconds": 0.91,
+  "tests": 11
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.AnsweredWatchTest": {
+  "seconds": 24.93,
+  "tests": 12
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.AskDueTest": {
+  "seconds": 2.8,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.AskDueTextsTest": {
+  "seconds": 0.12,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.AskGateDetachOnceTest": {
+  "seconds": 1.31,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.ConfigTest": {
+  "seconds": 1.39,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.DegradationTest": {
+  "seconds": 3.66,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.EntryPointTest": {
+  "seconds": 1.51,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.FallbackWatchTest": {
+  "seconds": 2.61,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.LineageRuleTest": {
+  "seconds": 0.04,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.LockTitleTest": {
+  "seconds": 3.5,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.MachineRoleStandbyTest": {
+  "seconds": 1.65,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.QueuedJobSuppressesAllIdleTest": {
+  "seconds": 8.38,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.ReannounceIntervalTest": {
+  "seconds": 0.25,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.RenameHintTest": {
+  "seconds": 0.71,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.ReportStampHookTest": {
+  "seconds": 2.69,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.SelfTestTest": {
+  "seconds": 162.62,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectAcquireTest": {
+  "seconds": 0.77,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectAssignTest": {
+  "seconds": 2.28,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectCensusTest": {
+  "seconds": 2.0,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectClosingTest": {
+  "seconds": 2.72,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectCloudTest": {
+  "seconds": 1.49,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectCompatibilityTest": {
+  "seconds": 0.74,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectConfigTest": {
+  "seconds": 0.45,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectGateTest": {
+  "seconds": 5.3,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectLockCommandsTest": {
+  "seconds": 2.74,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectLockKeyTest": {
+  "seconds": 1.16,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectQuestionsWakeTest": {
+  "seconds": 2.07,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectRegistryTest": {
+  "seconds": 0.8,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectResolutionTest": {
+  "seconds": 0.55,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectRoleTest": {
+  "seconds": 1.52,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectTitleTest": {
+  "seconds": 2.43,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectValidationTest": {
+  "seconds": 1.18,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.SubprojectWatchTest": {
+  "seconds": 14.81,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.TitlesCommandTest": {
+  "seconds": 5.25,
+  "tests": 13
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.WakeJournalTest": {
+  "seconds": 8.32,
+  "tests": 10
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_lock.WatchdogTitlesTest": {
+  "seconds": 0.9,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_subprojects_fix.IntegrateExitCodeTest": {
+  "seconds": 3.98,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_subprojects_fix.IntegrateSignalTest": {
+  "seconds": 12.14,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_subprojects_s5.SubprojectBacklogCliTest": {
+  "seconds": 4.53,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_subprojects_s5.SubprojectBacklogTest": {
+  "seconds": 1.74,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_subprojects_s5.SubprojectIntegrationTest": {
+  "seconds": 19.76,
+  "tests": 18
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_subprojects_s6.SubprojectFallbackTest": {
+  "seconds": 2.12,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_subprojects_s6.SubprojectRevivalTest": {
+  "seconds": 3.23,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_subprojects_s7.SubprojectDocumentationTest": {
+  "seconds": 0.03,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_subprojects_s7.SubprojectExampleTest": {
+  "seconds": 0.17,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_subprojects_s7.SubprojectSkillLintTest": {
+  "seconds": 0.09,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_supervisor_subprojects_selector.SelectorCwdTest": {
+  "seconds": 1.37,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_toolkit_config.LoadChecked": {
+  "seconds": 0.01,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.AdvisorExcessCapTest": {
+  "seconds": 0.01,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.AgentsCommandTest": {
+  "seconds": 1.04,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.AgentsReportTest": {
+  "seconds": 0.04,
+  "tests": 13
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.AggregateCollectTest": {
+  "seconds": 0.02,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.AggregateTest": {
+  "seconds": 0.01,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.AnswerRuleTest": {
+  "seconds": 1.12,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.ApplyRefusalTest": {
+  "seconds": 4.06,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.AskTest": {
+  "seconds": 1.03,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.AttributionTest": {
+  "seconds": 0.13,
+  "tests": 11
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.BacklogTest": {
+  "seconds": 0.67,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.BoundedReadTest": {
+  "seconds": 1.37,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.ConcurrentPageTest": {
+  "seconds": 0.02,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.ConfigApplyTest": {
+  "seconds": 0.77,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.ContractTest": {
+  "seconds": 0.56,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.CountingTest": {
+  "seconds": 1.12,
+  "tests": 15
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.DecideTest": {
+  "seconds": 1.71,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.FirstPromptTest": {
+  "seconds": 0.03,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.FixtureSmokeTest": {
+  "seconds": 0.02,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.GateContractTest": {
+  "seconds": 0.23,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.GroupingTest": {
+  "seconds": 0.16,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.InEffectTest": {
+  "seconds": 1.94,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.MachineRoleStandbyTest": {
+  "seconds": 0.32,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.MaterialityFloorTest": {
+  "seconds": 0.69,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.MeasureTest": {
+  "seconds": 0.43,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.NoSupervisionTest": {
+  "seconds": 0.07,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.OldStateTest": {
+  "seconds": 0.19,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.OpenQuestionsCapTest": {
+  "seconds": 8.98,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.OrchestrationConfigTest": {
+  "seconds": 0.01,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.PaceDedupeTest": {
+  "seconds": 0.02,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.PageTest": {
+  "seconds": 0.18,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.ProposalTextRefreshTest": {
+  "seconds": 0.05,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.RedecideTest": {
+  "seconds": 1.94,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.RetentionTest": {
+  "seconds": 0.0,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.RoleSelfTestTest": {
+  "seconds": 11.13,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.RuleCasesTest": {
+  "seconds": 0.1,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.SessionTitleTest": {
+  "seconds": 0.02,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.ShowListTest": {
+  "seconds": 0.33,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.SkeletonTest": {
+  "seconds": 0.5,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.StatusAggregateTest": {
+  "seconds": 2.6,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.StatusSpeedTest": {
+  "seconds": 0.93,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.StatusTest": {
+  "seconds": 0.65,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.StoreTest": {
+  "seconds": 0.33,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.SubagentChurnTest": {
+  "seconds": 0.45,
+  "tests": 11
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.TicketApplyTest": {
+  "seconds": 0.96,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.TicketGateTest": {
+  "seconds": 0.88,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.TimerTest": {
+  "seconds": 0.2,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.TurnTest": {
+  "seconds": 0.01,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.UsageRoleTest": {
+  "seconds": 0.82,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.WaitTest": {
+  "seconds": 9.02,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.WalkTest": {
+  "seconds": 0.87,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.WeightTest": {
+  "seconds": 0.13,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.pieces.test_usage_watch.WriteScopeTest": {
+  "seconds": 10.92,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.pieces.test_worktree_location_gate.TestDenied": {
+  "seconds": 2.86,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.pieces.test_worktree_location_gate.TestFailsOpen": {
+  "seconds": 0.89,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.pieces.test_worktree_location_gate.TestPasses": {
+  "seconds": 0.7,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.test_doctor.Against": {
+  "seconds": 0.43,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.test_doctor.Dependencies": {
+  "seconds": 0.93,
+  "tests": 9
+ },
+ "scripts.toolkit.tests.test_doctor.Manifest": {
+  "seconds": 0.58,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.test_doctor.OverrideDeclarations": {
+  "seconds": 0.19,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.test_doctor.ServicesState": {
+  "seconds": 0.09,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.test_doctor.SupervisionSkillLint": {
+  "seconds": 0.41,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.test_drift_lock.CommitsSinceTheBase": {
+  "seconds": 0.01,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.test_drift_lock.LockedAndUnlocked": {
+  "seconds": 0.6,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.test_hook_identity.HookIdentity": {
+  "seconds": 1.06,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.test_installer.DefaultModules": {
+  "seconds": 1.12,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.test_installer.InstallBasics": {
+  "seconds": 2.56,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.test_installer.ManagedBlock": {
+  "seconds": 0.0,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.test_installer.OverrideLayer": {
+  "seconds": 11.5,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.test_installer.PiecesInSandbox": {
+  "seconds": 1.59,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.test_installer.SettingsMerge": {
+  "seconds": 0.36,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.test_installer.SupervisorSubprojectContractTest": {
+  "seconds": 2.59,
+  "tests": 4
+ },
+ "scripts.toolkit.tests.test_installer.Uninstall": {
+  "seconds": 1.76,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.test_override_hygiene.Leftovers": {
+  "seconds": 0.34,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.test_override_hygiene.ProbesIgnoreTheMachineConfig": {
+  "seconds": 2.91,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.test_services.Enable": {
+  "seconds": 0.54,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.test_services.FallbackIsGatedByItsConfig": {
+  "seconds": 0.58,
+  "tests": 1
+ },
+ "scripts.toolkit.tests.test_services.RemoteControl": {
+  "seconds": 0.5,
+  "tests": 5
+ },
+ "scripts.toolkit.tests.test_services.Templates": {
+  "seconds": 0.0,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.test_services.Uninstall": {
+  "seconds": 1.0,
+  "tests": 2
+ },
+ "scripts.toolkit.tests.test_services.Write": {
+  "seconds": 1.58,
+  "tests": 7
+ },
+ "scripts.toolkit.tests.test_settings_layer.Installed": {
+  "seconds": 0.75,
+  "tests": 8
+ },
+ "scripts.toolkit.tests.test_settings_layer.PureMerge": {
+  "seconds": 0.0,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.test_sync.Contracts": {
+  "seconds": 33.7,
+  "tests": 6
+ },
+ "scripts.toolkit.tests.test_sync.Drift": {
+  "seconds": 0.7,
+  "tests": 3
+ },
+ "scripts.toolkit.tests.test_sync.Equivalence": {
+  "seconds": 0.91,
+  "tests": 4
+ }
+}
