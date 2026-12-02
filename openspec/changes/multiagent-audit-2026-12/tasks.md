@@ -1,9 +1,9 @@
 ## 1. App builds cloud-only
-- [x] 1.1 Classifier kind `app-build` with a table test of every form in proposal §1 and of the commands that must not match (`cat android/build.gradle`, `grep -r assembleRelease docs/`, `git log -- android/`, `./gradlew testDebugUnitTest`, `expo prebuild`, `eas build -p ios`, `gh workflow run`, `gh run download`)
+- [x] 1.1 Classifier kind `app-build` with a table test (`test_heavy_job_app_build.py`: 43 forms that match, 40 that must not) of every form in proposal §1 and of the commands that must not match (`cat android/build.gradle`, `grep -r assembleRelease docs/`, `git log -- android/`, `./gradlew testDebugUnitTest`, `expo prebuild`, `eas build -p ios`, `gh workflow run`, `gh run download`)
 - [ ] 1.2 Replay the new classifier over real recent Bash commands of every project's transcripts before installing; zero hits on reading commands (counts in the evidence below)
 - [x] 1.3 heavy-job-gate denies `app-build` wrapped or not, except excluded projects; per-project deny text (route or park-and-tell); fails open on an internal error
 - [x] 1.4 heavy-job run/hold/run --detach refuse `app-build` (exit 77) except excluded projects
-- [ ] 1.5 cloud-tests `builds` recipe section + `build`, `build-wait`, `build-fetch` with a fake `gh` in tests (dispatch, run lookup, failure, sha256)
+- [x] 1.5 cloud-tests `builds` recipe section + `build`, `build-wait`, `build-fetch` with a fake `gh` in tests (dispatch, run lookup, failure, sha256): `TestBuilds`, 20 tests
 - [ ] 1.6 Rules: toolkit `global/rules/trabajos-pesados.md`, the supervision skill's cloud-tests reference, README and contracts (toolkit part); the private copies belong to the override and are done by the session that owns it
 - [ ] 1.7 Override cloud-tests config piece: `excluded_paths` for the closed project (private, not in this repository)
 ## 2. Heavy-jobs fixes

@@ -50,6 +50,11 @@ How it works (all from Bash, so it also works in a supervisor's automated tick, 
         already running or queued in heavy-job are stopped: the wrapper's whole process tree and, for `ddev exec` /
         `docker exec`, the matching exec in the container. The wrapper prints why and exits 76.
 
+App builds are not test suites and do not use cloud sessions: apps are compiled by the project's own GitHub Actions
+workflow (recipe section `builds`: {"<target>": {"workflow": "app.yml", "ref": "<optional branch>", "inputs": {"k":
+"v"}, "artifact": "<name>", "timeout_min": 60}}), never on this machine (`heavy-job` refuses them with exit 77). CI
+builds are unsigned or debug; signing stays local, on the downloaded file. `gh` must be installed and logged in.
+
 Commands (run inside the project's checkout or a worktree of it, or pass --repo):
   check                         ELIGIBLE <owner/name> (exit 0) or LOCAL <reason> (exit 3)
   request --suite S [--ref BR] [--skip-preflight]
@@ -66,6 +71,12 @@ Commands (run inside the project's checkout or a worktree of it, or pass --repo)
   record-local --suite S --exit N --summary TEXT [--ref BR]   a local fallback run, so others reuse it
   status                        runner and runs
   runner [--forget]             show or drop the project's runner
+  build TARGET [--ref R]        app build in the cloud: dispatches the GitHub Actions workflow the recipe's `builds.TARGET`
+                                names and prints BUILD_RUN <id> (exit 3 LOCAL, 4 NOT_PUSHED, 5 dispatch or lookup failed)
+  build-wait ID [--timeout-min N]
+                                polls the run every 30 s: 0 BUILD_DONE, 1 BUILD_FAILED (conclusion and URL), 75 timeout
+  build-fetch ID [--target T] [--dir D]
+                                downloads the artifact (`gh run download`) and prints sha256, size and path of each file
   local-guard [--cwd D] -- CMD  exit 3 + why when CMD here is redundant with a cloud run (heavy-job calls it), else 0
   stop-local [RUN...]           stop the redundant local jobs of these runs (of all in-flight runs without RUN)
   brief                         the runner brief (what the cloud session is told; BRIEF_VERSION says which one)
@@ -89,6 +100,7 @@ limited), supervisor-lock (the project key; without it the key is the checkout n
 force is ignored).
 """
 import argparse
+import calendar
 import contextlib
 import fcntl
 import hashlib
@@ -1508,6 +1520,252 @@ def cmd_status(args):
                 print('  ' + describe(rid, data['runs'][rid], now, data))
 
 
+# ------------------------------------------------------------------------------------------------------ app builds
+# Apps (APK, AAB, IPA, any native build) are compiled in the cloud, never on this machine. The cloud here is the
+# project's own GitHub Actions workflow, not a Claude cloud session: it is the one route that also exists for iOS
+# (macOS runners), it hands back artifacts and it spends none of the Claude plan. The recipe's `builds` section names
+# the workflow; `build` dispatches it, `build-wait` waits for the run, `build-fetch` downloads and hashes the artifact.
+# Builds in CI are unsigned or debug: signing stays local, on the downloaded file. All three are light (no slot).
+
+GH_FIND_S = float(os.environ.get('CLOUD_TESTS_BUILD_FIND_S', '90'))   # how long to look for the run just dispatched
+GH_POLL_S = float(os.environ.get('CLOUD_TESTS_BUILD_POLL_S', '30'))   # build-wait polling interval
+GH_SKEW_S = 10             # GitHub's clock may run a little behind ours when the new run is told apart from older ones
+BUILD_DEFAULT_TIMEOUT_MIN = 60
+BUILD_MAX_GH_FAILURES = 5  # consecutive failed `gh run view` before build-wait gives up
+BUILD_KEYS = {'workflow', 'ref', 'inputs', 'artifact', 'timeout_min'}
+BUILD_ID_RE = re.compile(r'^[0-9]{1,20}$')
+
+
+def gh_bin():
+    """The GitHub CLI; $CLOUD_TESTS_GH replaces it (tests use a fake)."""
+    return os.environ.get('CLOUD_TESTS_GH') or shutil.which('gh') or 'gh'
+
+
+def gh(args, cwd, timeout=120):
+    try:
+        return run([gh_bin(), *args], cwd=cwd, check=False, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return subprocess.CompletedProcess(args, 127, '', str(e))
+
+
+def validate_builds(recipe):
+    """The recipe's `builds` section, normalised: {target: {workflow, ref, inputs{str: str}, artifact, timeout_min}}.
+    Raises ValueError saying what is wrong. A missing section is {}."""
+    builds = recipe.get('builds') if isinstance(recipe, dict) else None
+    if builds is None:
+        return {}
+    if not isinstance(builds, dict):
+        raise ValueError('"builds" must be an object of targets')
+    out = {}
+    for target, spec in builds.items():
+        where = f'builds.{target}'
+        if not re.match(r'^[A-Za-z0-9][A-Za-z0-9._-]*$', str(target)):
+            raise ValueError(f'{where}: the target name may only have letters, digits, ".", "_" and "-"')
+        if not isinstance(spec, dict):
+            raise ValueError(f'{where} must be an object')
+        extra = set(spec) - BUILD_KEYS
+        if extra:
+            raise ValueError(f'{where}: unknown key(s) {", ".join(sorted(extra))} (allowed: {", ".join(sorted(BUILD_KEYS))})')
+        wf = spec.get('workflow')
+        if not isinstance(wf, str) or not wf.strip():
+            raise ValueError(f'{where}.workflow must be the workflow file name, e.g. "app-android.yml"')
+        ref = spec.get('ref')
+        if ref is not None and (not isinstance(ref, str) or not ref.strip()):
+            raise ValueError(f'{where}.ref must be a branch name')
+        inputs = spec.get('inputs', {})
+        if not isinstance(inputs, dict) or any(not isinstance(k, str) or not k or '=' in k for k in inputs):
+            raise ValueError(f'{where}.inputs must be an object of workflow inputs')
+        norm = {}
+        for k, v in inputs.items():
+            if isinstance(v, bool):
+                norm[k] = 'true' if v else 'false'
+            elif isinstance(v, (str, int, float)):
+                norm[k] = str(v)
+            else:
+                raise ValueError(f'{where}.inputs.{k} must be a string, number or boolean')
+        artifact = spec.get('artifact')
+        if artifact is not None and (not isinstance(artifact, str) or not artifact.strip()):
+            raise ValueError(f'{where}.artifact must be the artifact name the workflow uploads')
+        timeout = spec.get('timeout_min', BUILD_DEFAULT_TIMEOUT_MIN)
+        if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 24 * 60:
+            raise ValueError(f'{where}.timeout_min must be a whole number of minutes (1 to 1440)')
+        out[target] = {'workflow': wf.strip(), 'ref': ref.strip() if ref else None, 'inputs': norm,
+                       'artifact': artifact.strip() if artifact else None, 'timeout_min': timeout}
+    return out
+
+
+def project_builds(proj):
+    """The validated builds of the working tree's recipe; dies with the reason when there are none or they are wrong."""
+    path = os.path.join(proj.top, RECIPE)
+    try:
+        with open(path) as f:
+            recipe = json.load(f)
+    except OSError:
+        die(3, f'LOCAL no {RECIPE} in this checkout: the project has not declared a cloud build yet')
+    except ValueError as e:
+        die(2, f'BUILD_RECIPE_INVALID unreadable {RECIPE}: {e}')
+    try:
+        builds = validate_builds(recipe)
+    except ValueError as e:
+        die(2, f'BUILD_RECIPE_INVALID {RECIPE}: {e}')
+    if not builds:
+        die(3, f'LOCAL {RECIPE} has no "builds" section: the project has not declared a cloud build yet. Park the '
+               f'step and tell the project\'s supervisor it needs a build workflow')
+    return builds
+
+
+def build_record_path(run_id):
+    return os.path.join(STATE_DIR, 'builds', f'{run_id}.json')
+
+
+def parse_iso(text):
+    return calendar.timegm(time.strptime(text.replace('Z', '').split('.')[0], '%Y-%m-%dT%H:%M:%S'))
+
+
+def cmd_build(args):
+    """Dispatches the build workflow of a target and prints `BUILD_RUN <id>`."""
+    proj = Project(args.repo)
+    if excluded(proj):
+        die(3, 'LOCAL excluded project: its code does not go to the cloud')
+    builds = project_builds(proj)
+    spec = builds.get(args.target)
+    if spec is None:
+        die(3, f'LOCAL build target {args.target!r} is not in {RECIPE} (declared: {", ".join(sorted(builds))})')
+    branch = git(['rev-parse', '--abbrev-ref', 'HEAD'], proj.top)
+    ref = args.ref or spec['ref'] or (branch if branch != 'HEAD' else None)
+    if not ref:
+        die(3, 'LOCAL detached HEAD: pass --ref BRANCH (a pushed branch)')
+    if ref == branch:  # the workflow runs what is on GitHub: the local commit must be pushed
+        remote = git(['ls-remote', 'origin', f'refs/heads/{ref}'], proj.top, check=False).split()
+        head = git(['rev-parse', 'HEAD'], proj.top)
+        if not remote or remote[0] != head:
+            die(4, f'NOT_PUSHED {ref}: push {head[:12]} first; the cloud builds what is on GitHub')
+    cmd = ['workflow', 'run', spec['workflow'], '--ref', ref]
+    for k, v in spec['inputs'].items():
+        cmd += ['-f', f'{k}={v}']
+    started = time.time()
+    p = gh(cmd, proj.top)
+    if p.returncode != 0:
+        die(5, f'BUILD_DISPATCH_FAILED {spec["workflow"]} on {ref}: {(p.stderr or p.stdout).strip()[:500]}')
+    deadline = started + GH_FIND_S
+    found = None
+    while True:
+        lst = gh(['run', 'list', '--workflow', spec['workflow'], '--branch', ref,
+                  '--json', 'databaseId,createdAt,event', '-L', '5'], proj.top)
+        try:
+            rows = json.loads(lst.stdout) if lst.returncode == 0 else []
+        except ValueError:
+            rows = []
+        fresh = []
+        for row in rows if isinstance(rows, list) else []:
+            try:
+                if row.get('event') == 'workflow_dispatch' and parse_iso(row['createdAt']) >= started - GH_SKEW_S:
+                    fresh.append((parse_iso(row['createdAt']), int(row['databaseId'])))
+            except (KeyError, ValueError, TypeError, AttributeError):
+                continue
+        if fresh:
+            found = max(fresh)[1]
+            break
+        if time.time() >= deadline:
+            break
+        time.sleep(min(3, max(0.05, deadline - time.time())))
+    if found is None:
+        die(5, f'BUILD_RUN_NOT_FOUND the workflow was dispatched on {ref} but no new run appeared within {GH_FIND_S:g}s: '
+               f'look with `gh run list --workflow {spec["workflow"]}`')
+    try:
+        os.makedirs(os.path.dirname(build_record_path(found)), exist_ok=True)
+        with open(build_record_path(found), 'w') as f:
+            json.dump({'target': args.target, 'ref': ref, 'workflow': spec['workflow'], 'artifact': spec['artifact'],
+                       'timeout_min': spec['timeout_min'], 'dispatched': started, 'repo': proj.top}, f)
+    except OSError:
+        pass
+    print(f'BUILD_RUN {found}')
+    print(f'target={args.target} workflow={spec["workflow"]} ref={ref} artifact={spec["artifact"] or "(all)"} '
+          f'timeout_min={spec["timeout_min"]}: wait with `cloud-tests build-wait {found}` (in the background), '
+          f'then `cloud-tests build-fetch {found} --target {args.target}`')
+
+
+def build_record(run_id):
+    try:
+        with open(build_record_path(run_id)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def check_run_id(run_id):
+    if not BUILD_ID_RE.match(run_id or ''):
+        die(2, f'BUILD_USAGE the run id is the number `build` printed after BUILD_RUN, not {run_id!r}')
+
+
+def cmd_build_wait(args):
+    """Polls the run every GH_POLL_S: exit 0 success; 1 failed, cancelled or unknown; 75 timeout. Always the URL."""
+    check_run_id(args.run)
+    proj = Project(args.repo)
+    minutes = args.timeout_min or build_record(args.run).get('timeout_min') or BUILD_DEFAULT_TIMEOUT_MIN
+    end = time.time() + minutes * 60
+    failures = 0
+    url = ''
+    while True:
+        p = gh(['run', 'view', args.run, '--json', 'status,conclusion,url'], proj.top)
+        try:
+            info = json.loads(p.stdout) if p.returncode == 0 else None
+        except ValueError:
+            info = None
+        if isinstance(info, dict):
+            failures = 0
+            url = info.get('url') or url
+            if info.get('status') == 'completed':
+                conclusion = info.get('conclusion') or 'unknown'
+                if conclusion == 'success':
+                    print(f'BUILD_DONE {args.run} success {url}')
+                    return
+                die(1, f'BUILD_FAILED {args.run} {conclusion} {url}')
+        else:
+            failures += 1
+            if failures >= BUILD_MAX_GH_FAILURES:
+                die(1, f'BUILD_UNKNOWN {args.run}: gh could not read the run {failures} times in a row: '
+                       f'{(p.stderr or p.stdout).strip()[:300]} {url}')
+        if time.time() >= end:
+            die(75, f'BUILD_TIMEOUT {args.run} after {minutes} min {url}')
+        time.sleep(min(GH_POLL_S, max(0.05, end - time.time())))
+
+
+def cmd_build_fetch(args):
+    """Downloads the run's artifact and prints `<sha256>  <size>  <path>` for each file."""
+    check_run_id(args.run)
+    proj = Project(args.repo)
+    record = build_record(args.run)
+    target = args.target or record.get('target')
+    if not target:
+        die(2, 'BUILD_USAGE --target is needed: this machine has no record of which target started the run')
+    spec = project_builds(proj).get(target)
+    if spec is None:
+        die(3, f'LOCAL build target {target!r} is not in {RECIPE}')
+    dest = os.path.abspath(args.dir) if args.dir else os.path.join(proj.top, '.claude', 'context', 'cloud-builds', args.run)
+    os.makedirs(dest, exist_ok=True)
+    cmd = ['run', 'download', args.run, '-D', dest]
+    if spec['artifact']:
+        cmd[3:3] = ['-n', spec['artifact']]
+    p = gh(cmd, proj.top, timeout=1800)
+    if p.returncode != 0:
+        die(1, f'BUILD_FETCH_FAILED {args.run}: {(p.stderr or p.stdout).strip()[:500]}')
+    files = []
+    for base, _dirs, names in os.walk(dest):
+        for name in sorted(names):
+            path = os.path.join(base, name)
+            h = hashlib.sha256()
+            with open(path, 'rb') as f:
+                for chunk in iter(lambda: f.read(1 << 20), b''):
+                    h.update(chunk)
+            files.append((os.path.relpath(path, dest), h.hexdigest(), os.path.getsize(path), path))
+    if not files:
+        die(1, f'BUILD_NO_FILES {args.run}: the artifact {spec["artifact"] or "(any)"} came back empty')
+    for _rel, digest, size, path in sorted(files):
+        print(f'{digest}  {size}  {path}')
+    print(f'BUILD_FETCHED {args.run} {len(files)} file(s) in {dest}: unsigned or debug; sign it locally if it is a release')
+
+
 def cmd_runner(args):
     proj = Project(args.repo)
     with ledger(proj) as data:
@@ -2489,6 +2747,16 @@ def main():
     p = sub.add_parser('sweep')
     p.add_argument('--dry-run', action='store_true')
     sub.add_parser('self-test')
+    p = sub.add_parser('build')
+    p.add_argument('target')
+    p.add_argument('--ref', help='pushed branch to build (default: the recipe\'s ref, else the current branch)')
+    p = sub.add_parser('build-wait')
+    p.add_argument('run')
+    p.add_argument('--timeout-min', type=int, help='default: the target\'s timeout_min, else 60')
+    p = sub.add_parser('build-fetch')
+    p.add_argument('run')
+    p.add_argument('--target', help='default: the target that started the run on this machine')
+    p.add_argument('--dir', help='where to download (default: .claude/context/cloud-builds/<run>/ in the project)')
     p = sub.add_parser('local-guard')
     p.add_argument('--cwd')
     p = sub.add_parser('stop-local')
@@ -2506,7 +2774,8 @@ def main():
         sys.exit(self_test())
     {'check': cmd_check, 'request': cmd_request, 'poll': cmd_poll, 'wait': cmd_wait, 'result': cmd_result,
      'record-local': cmd_record_local, 'status': cmd_status, 'runner': cmd_runner, 'brief': cmd_brief,
-     'local-guard': cmd_local_guard, 'stop-local': cmd_stop_local, 'pump': cmd_pump, 'sweep': cmd_sweep}[args.cmd](args)
+     'local-guard': cmd_local_guard, 'stop-local': cmd_stop_local, 'pump': cmd_pump, 'sweep': cmd_sweep,
+     'build': cmd_build, 'build-wait': cmd_build_wait, 'build-fetch': cmd_build_fetch}[args.cmd](args)
 
 
 if __name__ == '__main__':
