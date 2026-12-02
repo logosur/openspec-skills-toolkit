@@ -28,6 +28,7 @@ DEFAULTS = {
     'queued_reannounce_min': 120,
     'slotheld_reannounce_min': 120,
     'all_idle_backoff_max_min': 120,
+    'nowake_min': 20,
     'app_sessions_dir': '~/.config/Claude/claude-code-sessions',
     'questions_session_titles': ['sesión de preguntas', 'preguntas de la supervisión', 'buzón de preguntas'],
     'questions_session_title': 'Sesión de preguntas de {project}',
@@ -76,6 +77,8 @@ def _positive(key):
 QUEUED_REANNOUNCE_MIN = _positive('queued_reannounce_min')
 SLOTHELD_REANNOUNCE_MIN = _positive('slotheld_reannounce_min')
 ALL_IDLE_BACKOFF_MAX_MIN = _positive('all_idle_backoff_max_min')
+# minutes an idle, live session may stay silent (no handback, no dialog, no subagent working) before NOWAKE names it
+NOWAKE_MIN = _positive('nowake_min')
 
 # the app's session records (one json per session under <dir>/<account>/<org>/)
 APP_SESSIONS_GLOB = os.path.join(CONFIG['app_sessions_dir'], '*', '*', 'local_*.json')

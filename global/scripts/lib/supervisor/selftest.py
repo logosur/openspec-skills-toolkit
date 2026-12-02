@@ -822,6 +822,33 @@ def cmd_self_test(args):
     check('wait: HANDOFF for an idle session whose closing prose hands work back and where the developer has not written for '
           '--handoff-after s (not while the developer drives it, not busy, not for a plain report)',
           code == 0 and lines == ['HANDOFF local_h1 «Cuando me confirmes»'])
+    # NOWAKE: an idle, live session silent past nowake_min with nothing that would wake the supervisor; these checks
+    # set nowake_min to 0.2 (12 s) so they do not wait twenty minutes, and restore the sandbox config afterwards
+    config_path = os.path.join(env['CLAUDE_TOOLKIT_CONFIG_DIR'], 'supervision.json')
+    with open(config_path, 'w') as fh:
+        json.dump({'titles_sync': False, 'nowake_min': 0.2}, fh)
+    reset()
+    cli('local_n1', sessionId='cli-n1', status='idle')            # silent for 15 min, no hand-back: NOWAKE
+    write_jsonl(tpath('cli-n1'), [typed(1000), said(900, 'Lanzado el trabajo; espero.')], age=900)
+    cli('local_n2', sessionId='cli-n2', status='busy')            # busy: working
+    write_jsonl(tpath('cli-n2'), [typed(1000), said(900, 'Trabajando.')], age=900)
+    cli('local_n3', sessionId='cli-n3', status='idle')            # idle and quiet, but a subagent is writing
+    write_jsonl(tpath('cli-n3'), [typed(1000), said(900, 'Espero a mi subagente.')], age=900)
+    write_jsonl(spath('cli-n3', 'agent-1.jsonl'), [text_rec(1)])
+    cli('local_n4', sessionId='cli-n4', status='idle')            # idle and quiet, but it handed the work back
+    write_jsonl(tpath('cli-n4'), [typed(1000), said(900, 'Hecho.\n\nCuando me confirmes sigo con el resto.')], age=900)
+    cli('local_n5', sessionId='cli-n5', status='idle')            # idle, silent for 5 s only
+    write_jsonl(tpath('cli-n5'), [typed(1000), said(5, 'Esperando.')], age=5)
+    code, lines = timed(timeout='3', settle=False)
+    check('wait: NOWAKE for the idle session silent past nowake_min, also when others are busy and also at the start of '
+          'the wait (not busy, not with a subagent working, not a hand-back, not a fresh one)',
+          code == 0 and len(lines) == 1 and re.fullmatch(r'NOWAKE local_n1 \d+s', lines[0]) is not None)
+    code, lines = timed(timeout='3', settle=False)
+    check('wait: NOWAKE is announced once, not at every re-arm', not any(ln.startswith('NOWAKE') for ln in lines))
+    with open(config_path, 'w') as fh:
+        json.dump({'titles_sync': False}, fh)
+    reset()
+
     check('closing_text: trailing assistant text only; a tool call or a user record last -> None',
           transcripts.closing_text([typed(9), said(5, 'a'), said(4, 'b')]) == 'a\nb' and transcripts.closing_text([said(5, 'a'), typed(4)]) is None
           and transcripts.closing_text([{'type': 'assistant', 'timestamp': iso(1), 'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'id': 't'}]}}]) is None)
@@ -1814,6 +1841,8 @@ def cmd_self_test(args):
         json.dump({'archive_preauthorised': True}, fh)
     default_cfg = env.get('CLAUDE_TOOLKIT_CONFIG_DIR')
     env['CLAUDE_TOOLKIT_CONFIG_DIR'] = authorised_cfg
+    # the config is part of what a reload covers: the owner reads the skill again under the config of this section
+    run('beat', '--dir', repo, '--session', 'local_sup', '--skill-seen')
     ms = int(time.time() * 1000)
     fake_cli = subprocess.Popen(['bash', '-c', '(exec -a shell-snapshots-selftest sleep 60) & wait'], start_new_session=True)
     quiet_cli = subprocess.Popen(['sleep', '60'])  # a live CLI process with nothing running under it
@@ -2092,6 +2121,7 @@ def cmd_self_test(args):
         env.pop('CLAUDE_TOOLKIT_CONFIG_DIR', None)
     else:
         env['CLAUDE_TOOLKIT_CONFIG_DIR'] = default_cfg
+    run('beat', '--dir', repo, '--session', 'local_sup', '--skill-seen')
     for stamp in glob.glob(os.path.join(lock_home, 'closable', '*.*blocked')):
         os.remove(stamp)
     reason = json.loads(hook(stop(background_tasks=[armed_task])).stdout or '{}').get('reason', '')

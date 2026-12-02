@@ -421,6 +421,82 @@ class GateTest(unittest.TestCase):
         for name in ('campaigns_send_now', 'email_send', 'sendEmail', 'send_sms'):
             self.assertIn(name, limits)
 
+    # ---- 6.x a mail server only allows read tools
+
+    MAIL_SERVERS = ('mcp__mailsrv__', 'mcp__claude_ai_Gmail__', 'mcp__brevo__', 'mcp__outlook_365__',
+                    'mcp__sendgrid__', 'mcp__postmark__', 'mcp__imap_box__')
+    MAIL_WRITES = ('send_email', 'sendEmail', 'send-email', 'send_reply', 'delete_email', 'archive_thread',
+                   'move_to_trash', 'create_filter', 'set_forwarding', 'modify_message', 'create_contact',
+                   'add_to_list', 'batch_modify', 'empty_trash', 'sendDraft', 'send_draft', 'archive_message')
+    MAIL_READS = ('search_threads', 'searchMessages', 'get_message', 'getMessage', 'get-thread', 'list_labels',
+                  'listLabels', 'read_thread', 'fetch_attachment', 'fetchAttachment', 'download_attachment', 'search')
+
+    def test_mail_server_writes_are_denied_by_name_alone(self):
+        for server in self.MAIL_SERVERS:
+            for name in self.MAIL_WRITES:
+                with self.subTest(tool=server + name):
+                    self.assert_denied(self.tool(server + name), name)
+        self.assertIn('deny-connector-not-read', self.log('decisions.log'))
+
+    def test_mail_server_reads_pass(self):
+        for server in self.MAIL_SERVERS:
+            for name in self.MAIL_READS:
+                with self.subTest(tool=server + name):
+                    self.assert_allowed(self.tool(server + name), name)
+
+    def test_the_deny_list_alone_keeps_covering_other_servers(self):
+        for name in ('sendEmail', 'send-email', 'archive_thread', 'create_filter', 'set_forwarding'):
+            with self.subTest(tool=name):
+                self.assert_allowed(self.tool('mcp__calsrv__' + name), name)
+                self.assert_allowed(self.tool(OPAQUE + name), name)
+        self.assert_denied(self.tool('mcp__calsrv__send_email'), 'send_email')
+
+    def test_the_apps_own_servers_are_never_mail_servers(self):
+        self.assert_allowed(self.tool('mcp__ccd_session_mgmt__send_message'))
+        self.assert_allowed(self.tool('mcp__ccd_mail_helper__anything'))
+
+    def test_drafts_only_with_the_option_on_a_mail_server(self):
+        for name in ('create_draft', 'update_draft', 'saveDraft', 'create-draft'):
+            with self.subTest(tool=name):
+                self.assert_denied(self.tool('mcp__mailsrv__' + name), 'Drafts are off')
+        self.set_config(drafts=True)
+        for name in ('create_draft', 'update_draft', 'saveDraft', 'create-draft'):
+            with self.subTest(tool=name):
+                self.assert_allowed(self.tool('mcp__mailsrv__' + name), name)
+        for name in ('send_draft', 'sendDraft', 'delete_draft', 'send_email'):
+            with self.subTest(tool=name):
+                self.assert_denied(self.tool('mcp__mailsrv__' + name), name)
+
+    def test_the_mail_server_list_is_configurable(self):
+        self.set_config(mail_servers=['^hostedbox$'], mail_read_tools=['^fetch'])
+        self.assert_denied(self.tool('mcp__hostedbox__lookup_thread'), 'lookup_thread')
+        self.assert_allowed(self.tool('mcp__hostedbox__fetch_thread'))
+        self.assert_allowed(self.tool('mcp__mailsrv__sendEmail'))  # no longer named a mail server
+        self.set_config(mail_servers=[])
+        self.assert_allowed(self.tool('mcp__mailsrv__sendEmail'))
+
+    def test_a_corrupt_config_still_denies_a_mail_server_write(self):
+        with open(os.path.join(self.config, 'mail-send-gate.json'), 'w') as fh:
+            fh.write('{not json')
+        self.assert_denied(self.tool('mcp__mailsrv__sendEmail'), 'sendEmail')
+        self.assert_allowed(self.tool('mcp__mailsrv__get_message'))
+
+    def test_commands_that_only_print_or_check_do_not_send(self):
+        for command in ('mail -V', 'mailx --version', 'mail -e', 'sendmail -bp', 'sendmail -bv a@example.test',
+                        'sendmail -bt', '/usr/sbin/sendmail -bp', 'sendmail --version', 'mailq'):
+            with self.subTest(command=command):
+                self.assert_allowed(self.bash(command), command)
+        for command in ('sendmail -v a@example.test < m', 'sendmail -t < m', 'mail -s s a@example.test < m',
+                        'mailx a@example.test < m'):
+            with self.subTest(command=command):
+                self.assert_denied(self.bash(command))
+
+    def test_the_new_defaults_are_stated_in_the_hook(self):
+        doc = load_hook('mail_send_gate_doc').__doc__
+        for word in ('mail_servers', 'mail_read_tools', 'sendEmail', 'archive_thread', 'move_to_trash', 'create_filter',
+                     'set_forwarding', 'modify_message'):
+            self.assertIn(word, doc)
+
 
 if __name__ == '__main__':
     unittest.main()

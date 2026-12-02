@@ -70,6 +70,15 @@ CONFIG = _load_config("supervision", {
                      "~/.claude/scripts/supervisor-lock", "~/.claude/scripts/lib/supervisor/*.py"],
 })
 
+try:
+    from supervisor import reloaddigest as _reloaddigest  # content digest of what a reload covers
+except ImportError:
+    _reloaddigest = None
+try:
+    from supervisor import appindex as _appindex  # the index of the app's session records: no scan of every file
+except ImportError:
+    _appindex = None
+
 REGISTRY = os.environ.get("CROSS_PROJECT_GATE_REGISTRY") or os.path.expanduser("~/.claude/sessions")
 APP_SESSIONS = os.environ.get("CROSS_PROJECT_GATE_APP_SESSIONS") or \
     os.path.expanduser(CONFIG["app_sessions_dir"])
@@ -252,7 +261,19 @@ def skill_reload(to: str, inp: dict, cwd: str, sid: str = ""):
     # `supervisor-lock beat --skill-seen` records the mtime of the skill version the supervisor read (`skill_seen`) and,
     # since then, when it read it (`skill_seen_at`); without either it never read it. An update is anything newer than
     # the later of the two: a rule or the supervisor-lock code changed before the read is not new to it.
-    if seen and newest <= max(seen) + 1e-6:
+    stored = lock.get("skill_seen_hash") if lock else None
+    if seen and isinstance(stored, str) and stored and _reloaddigest is not None:
+        # a lock that recorded the content digest is judged by content, like `supervisor-lock beat --skill-seen`: the
+        # reload is wanted exactly when a covered file changed, whatever its mtime says
+        paths = _env_list("CROSS_PROJECT_GATE_UPDATED_GLOBS", CONFIG["reload_globs"])
+        skill = os.path.expanduser(os.environ.get("SUPERVISOR_SKILL_FILE") or CONFIG.get("skill_file")
+                                    or "~/.claude/skills/supervisa-sesiones/SKILL.md")
+        current = _reloaddigest.digest(paths + [os.path.join(glob.escape(os.path.dirname(skill)), "reference", "*.md")],
+                                       [skill, _reloaddigest.config_file()])
+        if current == stored:
+            return "ignore", ("ya recargó la skill después del último cambio de una skill, una regla global o "
+                              "supervisor-lock")
+    elif seen and newest <= max(seen) + 1e-6:
         return "ignore", ("ya recargó la skill después del último cambio de una skill, una regla global o "
                           "supervisor-lock")
     return "allow", project
@@ -388,9 +409,16 @@ def app_sessions(needle: str, test, filename: str = "local_*.json") -> list:
     copy under every account directory (13 MB each). Only the most recently written
     directory with a match is read. `needle` is a cheap substring filter before parsing."""
     dirs = [d for d in glob.glob(os.path.join(APP_SESSIONS, "*", "*")) if os.path.isdir(d)]
+    by_path = None
+    if _appindex is not None and filename == "local_*.json" and UUID.match(needle):
+        # a CLI session id: the index names the records that hold it, so no file of the others is read
+        by_path = {}
+        for hit in _appindex.by_cli(needle, os.path.join(APP_SESSIONS, "*", "*", "local_*.json")):
+            by_path.setdefault(os.path.dirname(hit["path"]), []).append(hit["path"])
+        dirs = [d for d in dirs if d in by_path]
     for d in sorted(dirs, key=os.path.getmtime, reverse=True):
         found = []
-        for path in glob.glob(os.path.join(d, filename)):
+        for path in (by_path[d] if by_path is not None else glob.glob(os.path.join(d, filename))):
             try:
                 with open(path, errors="ignore") as fh:
                     text = fh.read()
@@ -787,7 +815,42 @@ def dialog_presence_text() -> str:
     return f" ni ha contestado un diálogo de esta sesión en los últimos {DIALOG_PRESENCE_MIN:g} minutos"
 
 
+# What the run knows before it can fail: the recipient and, once identified, why it is outside the project.
+_RUN = {"sid": "unknown", "to": "", "outside": None}
+
+
 def main() -> int:
+    """The hook, never with a traceback: an unexpected error is logged as `gate-error <ExceptionType>`. It allows the
+    call, unless the run had already identified a recipient outside the project: then it denies with a clear reason,
+    because failing open there would let a message to another project through unnoticed."""
+    try:
+        return _main()
+    except Exception as exc:
+        kind = type(exc).__name__
+        try:
+            log(_RUN["sid"], "gate-error", _RUN["to"], kind)
+        except Exception:
+            pass
+        if _RUN["outside"]:
+            try:
+                json.dump({
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": (
+                            f"cross-project-message-gate: fallo interno ({kind}) con un destinatario de otro "
+                            f"proyecto ({_RUN['outside']}). Por seguridad no se envía. Regla global "
+                            "(~/.claude/rules/mensajes-entre-sesiones-solo-mismo-proyecto.md): solo se escribe a "
+                            "sesiones del propio proyecto; no lo repitas hasta que el desarrollador lo ordene aquí."),
+                    },
+                    "systemMessage": f"cross-project-message-gate: fallo interno ({kind}); envío a otro proyecto rechazado",
+                }, sys.stdout)
+            except Exception:
+                pass
+        return 0
+
+
+def _main() -> int:
     try:
         payload = json.load(sys.stdin)
     except Exception:
@@ -801,6 +864,7 @@ def main() -> int:
     if not to:
         return 0
     sid = payload.get("session_id") or "unknown"
+    _RUN.update(sid=sid, to=to, outside=None)
     transcript = payload.get("transcript_path") or ""
     mine = project_root(payload.get("cwd") or os.getcwd())
 
@@ -889,6 +953,7 @@ def main() -> int:
     else:
         others = ", ".join(sorted(os.path.basename(r) or r for r in roots if r != mine)) or "?"
         why = f"«{label}» es de otro proyecto ({others}); esta sesión es de {os.path.basename(mine)}"
+    _RUN["outside"] = why  # from here on, an internal error denies instead of letting the message through
 
     state = load_state(sid)
     approved = (state.get("approved") or {}).get(to)

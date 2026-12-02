@@ -15,7 +15,10 @@ Subcommands
 Hooked events
   SessionStart              remembers when the session (re)loaded the rules.
   Stop                      (a) blocks once per text a final message that hands work back;
-                            (b) blocks once per change when a watched rule changed after the session saw it.
+                            (b) blocks once per change when a watched rule changed after the session saw it. Changed means CONTENT: a sha256
+                            per file is recorded when the session starts (the stat is only a pre-check), so a `cp -p` rollback
+                            counts and a bare touch does not. With `watch_all_rules` (default) every ~/.claude/rules/*.md and
+                            ~/.claude/CLAUDE.md are watched, not only the named ones.
                             Every Stop passes during machine-wide fallback mode (a session-scoped force is ignored).
   PreToolUse AskUserQuestion / mcp__ccd_turn__wrap_up
                             denies once per content a dialog whose questions hand work back.
@@ -27,9 +30,10 @@ Config. The matchers below are the protocol and are not configurable. What belon
 two config pieces (a wrong value keeps the default, a broken file never raises):
   supervision    deploy_rule, questions_session_titles (sessions judged on their dialogs, not on their turns),
                  app_sessions_dir (where the app keeps one json per session)
-  handoff-guard  watched_rules (rules besides deploy_rule whose change is announced at Stop), stop_policy, hard_limits
+  handoff-guard  watched_rules (rules besides deploy_rule whose change is announced at Stop; a "*" means every rule),
+                 watch_all_rules (every rule and CLAUDE.md, default true), stop_policy, hard_limits
                  and ask_examples (the wording of the reasons the agent reads; `{rule}` stands for the deploy rule's path)
-Env for tests: HANDOFF_GUARD_HOME, HANDOFF_GUARD_RULES_DIR, HANDOFF_GUARD_APP_GLOB.
+Env for tests: HANDOFF_GUARD_HOME, HANDOFF_GUARD_RULES_DIR, HANDOFF_GUARD_APP_GLOB, HANDOFF_GUARD_CLAUDE_MD.
 """
 import glob
 import hashlib
@@ -66,6 +70,7 @@ SUPERVISION_DEFAULTS = {
 HANDOFF_DEFAULTS = {
     'watched_rules': ['desatencion-sin-preguntas.md', 'cierre-con-todo-publicado.md',
                       'supervisor-decide-lo-documentado.md'],
+    'watch_all_rules': True,
     'stop_policy': 'Lo que falte por probar o verificar lo compruebas tú con los medios de prueba del proyecto, sin '
                    'esperar al desarrollador ({rule}).',
     'hard_limits': 'dinero fuera de un presupuesto escrito, credenciales o cuentas nuevas, borrar datos sin copia, '
@@ -78,12 +83,17 @@ CONFIG = _toolkit_config('handoff-guard', HANDOFF_DEFAULTS)
 
 
 def watched_rules():
-    """The deploy rule first, then the configured ones, once each."""
+    """The deploy rule first, then the configured ones, once each. A `"*"` entry is not a name: it asks for every rule
+    (see `watched_files`)."""
     out = []
     for name in [SUPERVISION['deploy_rule']] + list(CONFIG['watched_rules']):
-        if name not in out:
+        if name not in out and name != '*':
             out.append(name)
     return tuple(out)
+
+
+def watches_all_rules():
+    return bool(CONFIG.get('watch_all_rules')) or '*' in CONFIG['watched_rules']
 
 
 def deploy_rule_path():
@@ -113,6 +123,25 @@ def state_home():
 
 def rules_dir():
     return os.path.expanduser(os.environ.get('HANDOFF_GUARD_RULES_DIR') or '~/.claude/rules')
+
+
+def claude_md_path():
+    """The developer's global instructions: `CLAUDE.md` next to the rules folder (HANDOFF_GUARD_CLAUDE_MD overrides)."""
+    return os.path.expanduser(os.environ.get('HANDOFF_GUARD_CLAUDE_MD')
+                              or os.path.join(os.path.dirname(rules_dir().rstrip('/')), 'CLAUDE.md'))
+
+
+def watched_files():
+    """[(key, path)] of what a session loaded at start and must re-read when it changes: the named rules, and with
+    `watch_all_rules` (or a `"*"` in `watched_rules`) every `rules/*.md` plus the global `CLAUDE.md`."""
+    found = {name: os.path.join(rules_dir(), name) for name in watched_rules()}
+    if watches_all_rules():
+        for path in sorted(glob.glob(os.path.join(glob.escape(rules_dir()), '*.md'))):
+            found.setdefault(os.path.basename(path), path)
+        top = claude_md_path()
+        if os.path.isfile(top):
+            found.setdefault('CLAUDE.md', top)
+    return list(found.items())
 
 
 def app_glob():
@@ -512,6 +541,9 @@ def on_session_start(payload):
         return ''
     seen = load_seen(session)
     seen['rules_loaded_at'] = time.time()
+    seen['rule_sha'], seen['rule_stat'] = {}, {}
+    for key, path in watched_files():
+        record_rule(seen, key, path)
     save_seen(session, seen)
     log_decision(session, 'SessionStart', 'seen', str(payload.get('source') or ''))
     return ''
@@ -542,18 +574,60 @@ def rules_loaded_at(payload, seen, now):
     return seen['rules_loaded_at']
 
 
+def file_sha(path):
+    try:
+        with open(path, 'rb') as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def file_stat(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return [st.st_mtime_ns, st.st_size, st.st_ctime_ns]  # ctime moves on a `cp -p` that keeps the mtime
+
+
+def record_rule(seen, key, path):
+    """Remember the content (and the stat that goes with it) of a rule as this session has it now."""
+    sha, stat = file_sha(path), file_stat(path)
+    if sha is None or stat is None:
+        return
+    seen.setdefault('rule_sha', {})[key] = sha
+    seen.setdefault('rule_stat', {})[key] = stat
+
+
 def changed_rules(seen, loaded_at):
+    """[(path, mtime, key)] of the watched files whose CONTENT differs from what this session has (recorded when it
+    started, or at its first Stop for a session that started before the content check). The mtime only decides whether
+    to hash: a file with the same stat is unchanged, and one with a newer mtime but the same content is not a change,
+    while a `cp -p` of other content under an old mtime is (the size or the inode time moves, and so does the hash).
+    A file with no record (a session from before this check, a rule created later) falls back to its mtime."""
     acked = seen.setdefault('acked', {})
+    shas = seen.setdefault('rule_sha', {})
+    stats = seen.setdefault('rule_stat', {})
     changed = []
-    for name in watched_rules():
-        path = os.path.join(rules_dir(), name)
-        try:
-            mtime = os.path.getmtime(path)
-        except OSError:
+    for key, path in watched_files():
+        stat = file_stat(path)
+        if stat is None:
             continue
-        floor = max(loaded_at, acked.get(name, 0) if isinstance(acked.get(name), (int, float)) else 0)
+        mtime = stat[0] / 1e9
+        if key in shas:
+            if stats.get(key) == stat:
+                continue
+            sha = file_sha(path)
+            stats[key] = stat
+            if sha is None or sha == shas[key]:
+                continue
+            changed.append((path, mtime, key))
+            continue
+        floor = max(loaded_at, acked.get(key, 0) if isinstance(acked.get(key), (int, float)) else 0)
         if mtime > floor:
-            changed.append((path, mtime, name))
+            changed.append((path, mtime, key))
+        else:
+            record_rule(seen, key, path)
     return changed
 
 
@@ -588,8 +662,9 @@ def on_stop(payload):
         changed = changed_rules(seen, loaded_at)
         if changed:
             acked = seen.setdefault('acked', {})
-            for _path, mtime, name in changed:
+            for path, mtime, name in changed:
                 acked[name] = mtime
+                record_rule(seen, name, path)
             save_seen(session, seen)
             dirty = False
             log_decision(session, 'Stop', 'block-rules', ','.join(n for _p, _m, n in changed))
@@ -884,12 +959,16 @@ def cmd_self_test():
         start(s)
         time.sleep(0.05)
         future = time.time() + 5
+        with open(rule, 'a') as fh:
+            fh.write('\nchanged text 1\n')
         os.utime(rule, (future, future))
         out = stop(s, 'Todo hecho.')
         check('rules: a rule newer than the session start blocks once, naming its full path',
               blocked(out) and rule in json.loads(out)['reason'] and 'Read' in json.loads(out)['reason'])
         check('rules: ... and not a second time', stop(s, 'Todo hecho.') == '')
         later = future + 5
+        with open(rule, 'a') as fh:
+            fh.write('\nchanged text 2\n')
         os.utime(rule, (later, later))
         check('rules: ... until the next change', blocked(stop(s, 'Todo hecho.')))
         check('rules: ... which is also seen only once', stop(s, 'Todo hecho.') == '')
@@ -907,6 +986,8 @@ def cmd_self_test():
         check('rules: ... and stays quiet afterwards', stop(s, 'Todo hecho.') == '')
         s = sid()
         start(s)
+        with open(rule, 'a') as fh:
+            fh.write('\nchanged text 3\n')
         os.utime(rule, (time.time() + 9, time.time() + 9))
         check('rules: (a) takes precedence, (b) waits', 'queda para ti' in json.loads(stop(s, verdict))['reason'])
         check('rules: ... then (b) fires on the next different text', blocked(stop(s, 'Todo hecho.')))

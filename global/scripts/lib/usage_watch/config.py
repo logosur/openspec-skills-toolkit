@@ -27,7 +27,7 @@ DEFAULT_PROPOSALS = {
                    'undo': 'Set the session back to its previous model.'},
     'expensive-subagents': {'proposal': 'Turn on agent-model-gate, so subagents need an explicit cheaper model or a reason.',
                             'undo': 'Set agent-model-gate enabled back to false.'},
-    'advisor-excess': {'proposal': 'Turn on agent-model-gate, which caps advisor calls per day.',
+    'advisor-excess': {'proposal': 'Turn on agent-model-gate, which keeps subagents on explicit cheaper models (the advisor cap itself is only measured here: no hook can enforce it).',
                        'undo': 'Set agent-model-gate enabled back to false.'},
     'large-context': {'proposal': 'Compact or restart this session: it keeps a large context for many calls.',
                       'undo': 'Nothing to undo.'},
@@ -83,6 +83,12 @@ DEFAULTS = {
     'page_path': '~/.claude/state/usage-watch/usage.html',
     'page_refresh_s': 300,
     'retention_days': 15,
+    # Reading the transcripts: chunk size, and the most bytes of one file counted per run (0 = no cap), so a first run
+    # on a long history catches up over several ticks instead of loading it whole.
+    'read_chunk_bytes': 8388608,
+    'max_bytes_per_file_tick': 134217728,
+    # `MemoryHigh=` of the timer's service (a soft limit that throttles, never kills; `MemoryMax=` is never set).
+    'service_memory_high': '1G',
     # model-id regex -> weights per million tokens: input, cache write 5 min, cache write 1 h, cache read, output.
     # One generic entry, relative weights only, until the override sets real ones.
     'prices': {'.': [1, 1.25, 2, 0.1, 5]},
@@ -212,10 +218,14 @@ def _int(value, low=0) -> bool:
 
 def _clean_orchestration(cfg: dict) -> None:
     """Range checks of the subagent orchestration keys (design D8); a bad value keeps its default."""
-    for key, low in (('short_agent_max_tools', 0), ('relaunch_min_gap_s', 0), ('relaunch_max_gap_s', 0),
+    for key, low in (('read_chunk_bytes', 1), ('max_bytes_per_file_tick', 0),
+                     ('short_agent_max_tools', 0), ('relaunch_min_gap_s', 0), ('relaunch_max_gap_s', 0),
                      ('churn_relaunch_min', 1), ('churn_short_min', 1)):
         if not _int(cfg[key], low):
             cfg[key] = DEFAULTS[key]
+    if not (isinstance(cfg['service_memory_high'], str)
+            and re.fullmatch(r'\d+[KMGT]?|\d{1,3}%|infinity', cfg['service_memory_high'])):
+        cfg['service_memory_high'] = DEFAULTS['service_memory_high']
     sim = cfg['relaunch_similarity']
     if isinstance(sim, bool) or not isinstance(sim, (int, float)) or not 0 < sim <= 1:
         cfg['relaunch_similarity'] = DEFAULTS['relaunch_similarity']

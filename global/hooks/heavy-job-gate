@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse(Bash) gate for the machine-wide heavy-job semaphore (~/.claude/rules/trabajos-pesados.md).
+"""PreToolUse(Bash, Monitor, run_in_terminal) gate for the machine-wide heavy-job semaphore (~/.claude/rules/trabajos-pesados.md).
 
 Why: several Claude sessions in several projects share one machine. Emulators, e2e suites, `npm ci`, Gradle,
 Playwright and full test suites started by different sessions pile up until it swaps and kills processes.
@@ -19,6 +19,12 @@ cwd) in $HEAVY_JOB_GATE_STATE/series.json, and denies the run that takes the dis
 `series_window_min` minutes (60) above `series_max_files` (10) (`heavy-job` config piece). Distinct files, not runs:
 repeating the same test while fixing it never trips it. A denied run is not recorded.
 
+App builds (kind `app-build`: Gradle assemble/bundle/install, expo run, flutter build, xcodebuild, fastlane gym,
+cap/cordova, and package scripts or make targets that call them) are never run on this machine: they are denied
+whether or not `heavy-job run|hold` wraps them, with the project's own way to get the build from the cloud
+(`cloud-tests build`), unless the project is excluded in the cloud-tests config piece (`excluded_names`,
+`excluded_owners`, `excluded_paths`).
+
 What it does not cover: heavy jobs started by project scripts or by processes the agent did not type
 (heavy-job's own `scan` sees those), and anything the classifier considers light. It never scans /proc, so
 it stays fast. It fails open: any error (bad JSON, missing script, import error, classifier crash) is
@@ -32,6 +38,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -159,18 +166,60 @@ def load(name, path):
     return module
 
 
+def check_app_build(classifier, command, cwd, payload):
+    """Apps are built in the cloud, never on this machine: an app build is denied wrapped in `heavy-job` or not,
+    unless the project is excluded from the cloud (cloud-tests config piece). Fails open on any error."""
+    try:
+        finder = getattr(classifier, 'find_app_build', None)   # an older classifier copy has none
+        hit = finder(command, cwd) if finder else None
+        if not hit:
+            return
+        lib = os.path.join(os.path.dirname(os.path.realpath(SCRIPT)), 'lib')
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import app_build_policy
+        if app_build_policy.excluded(cwd):
+            return
+        text = app_build_policy.refusal(cwd, hit[1])
+    except Exception:
+        fail_open('app-build')
+    append('decisions.log', '%s session=%s cwd=%s kind=app-build why=%s cmd=%s' % (
+        now_iso(), payload.get('session_id') or '-', payload.get('cwd') or '-', hit[1], command[:200]))
+    deny(text)
+
+
+# Tools that run a shell command line in `tool_input.command`: Bash, the Monitor tool and the app terminal tool
+# (`mcp__<server>__run_in_terminal`). Any other tool, or an input of another shape, is let through.
+SHELL_TOOLS = {'Bash', 'Monitor'}
+SHELL_MCP_TOOL = re.compile(r'^run_in_terminal$')
+
+
+def shell_command(payload):
+    """The command line a shell-running tool call would execute, or None for any other tool or shape."""
+    tool = payload.get('tool_name')
+    if not isinstance(tool, str):
+        return None
+    if tool not in SHELL_TOOLS and not (tool.startswith('mcp__') and SHELL_MCP_TOOL.search(tool.rsplit('__', 1)[-1])):
+        return None
+    tool_input = payload.get('tool_input')
+    command = tool_input.get('command') if isinstance(tool_input, dict) else None
+    return command if isinstance(command, str) and command.strip() else None
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
-        if not isinstance(payload, dict) or payload.get('tool_name') != 'Bash':
+        if not isinstance(payload, dict):
             sys.exit(0)
-        command = (payload.get('tool_input') or {}).get('command')
-        if not command or not isinstance(command, str):
+        command = shell_command(payload)
+        if not command:
             sys.exit(0)
 
         classifier = load('heavy_job_classifier',
                           os.path.join(os.path.dirname(os.path.realpath(SCRIPT)), 'lib', 'heavy_job_classifier.py'))
-        result = classifier.classify_outside_semaphore(command, payload.get('cwd') or None)
+        cwd = payload.get('cwd') or None
+        check_app_build(classifier, command, cwd, payload)
+        result = classifier.classify_outside_semaphore(command, cwd)
         if not result:
             try:
                 runs = classifier.light_test_files(command, payload.get('cwd') or None)
