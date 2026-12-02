@@ -43,6 +43,9 @@ run_step() {  # run_step <label> <command...>: PASS on exit 0, FAIL otherwise
     else
         results+=("FAIL  $label (exit $?, log: $log)")
         failed=1
+        # A self-test prints one line per case and its summary last, so the failing case is often far above the tail:
+        # print the failure lines first (with their line number in the log), then the tail as before.
+        grep -nE '^[[:space:]]*(FAIL|ERROR)\b|Traceback' "$log" | head -n 20 | sed 's/^/      ! /' || true
         tail -n 20 "$log" | sed 's/^/      /'
     fi
 }
