@@ -24,6 +24,10 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   hora) son pesados. Se corre en una sola pasada: con `heavy-job run`, o en la nube si el proyecto la declara. Lo que
   un proyecto declara en `local_commands` de `.claude/cloud-tests.json` también es pesado: un objetivo propio que
   tarda (un `make …-check` de CPU) se declara ahí.
+- **Una prueba de carga nunca se corre en la máquina de trabajo:** varias copias de una suite a la vez, bucles que
+  ocupan la CPU a propósito o cualquier «stress» llenan todos los núcleos aunque ocupen un solo hueco. Van a la CI del
+  proyecto (un workflow propio que se niega a arrancar fuera de CI) o a `cloud-tests`, nunca a `heavy-job`. Un trabajo
+  que de verdad usa N núcleos declara `--weight N`.
 - **Se lanza** con `~/.claude/scripts/heavy-job run --kind <tipo> --label '<qué>' -- <comando>`: espera un hueco en toda
   la máquina (cola por orden de llegada y memoria libre), lo ocupa y lo suelta al terminar, aunque el trabajo muera.
   Emulador que debe seguir encendido: `heavy-job hold --kind emulator --label '<avd>' -- <comando>`.
