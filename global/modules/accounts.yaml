@@ -17,7 +17,7 @@ optional:
     gnome-terminal: the terminal account-switch opens for the logins after a switch; without it, run `account-switch login`
     claude: account-switch checks and renews the CLI login with it
 notes:
-  - "Opt-in. The installer writes no service: start the sync once with `python3 ~/.claude/scripts/claude-sessions-sync install` (systemd --user); `uninstall` stops it and leaves the session folders as they are."
+  - "Opt-in. `install` writes no service: `./install.sh services` starts the sync (it runs `python3 ~/.claude/scripts/claude-sessions-sync install`, a systemd --user unit); `uninstall` stops it and leaves the session folders as they are."
   - "Its first pass backs up the whole sessions folder to ~/backups/. The app reads the list when it starts or switches account, so new sessions show after a restart of the app."
   - "account-switch learns of a switch from claude-sessions-sync. Its resume messages to sessions of other projects pass cross-project-message-gate (module supervision) only with account_switch in that piece's message_exceptions."
   - "In the account-switch config piece, task_cwd is the folder the resume task's session runs in (default: your home) and task_name its title in the app."

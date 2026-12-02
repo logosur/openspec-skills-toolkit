@@ -100,6 +100,18 @@ fi
 run_step "drift: the install matches toolkit + override" "${installer[@]}" drift --override "$override" --target "$target"
 run_step "a second install changes nothing" expect_in_log "already installed: nothing to do" \
     "${installer[@]}" install --override "$override" --target "$target"
+# services writes the units as files only (no --enable): the installer and the pieces get a no-op systemctl, so
+# nothing reaches the real systemd; loginctl is only read.
+units=$try_home/.config/systemd/user
+run_step "services (files only, nothing enabled)" expect_in_log "nothing was enabled" \
+    "${installer[@]}" services --override "$override" --target "$target"
+doctor_runs() {  # doctor exits 0 or 1 (a FAIL for a missing dependency of this machine); 2 means it broke
+    "$@"; local code=$?
+    [ "$code" -le 1 ]
+}
+run_step "doctor" doctor_runs "${installer[@]}" doctor --override "$override" --target "$target"
+run_step "manifest" "${installer[@]}" manifest --override "$override" --target "$target" --out "$try_home/manifest.json"
+run_step "doctor --against its own manifest" doctor_runs "${installer[@]}" doctor --override "$override" --target "$target" --against "$try_home/manifest.json"
 installed=0
 cp "$target/toolkit/installed.json" "$try_home/installed.json" 2>/dev/null && installed=1
 run_step "uninstall" "${installer[@]}" uninstall --target "$target"
@@ -118,6 +130,12 @@ print('\n'.join(left) or f"none of the {len(manifest['files'])} installed files 
 sys.exit(1 if left else 0)
 PY
 fi
+run_step "no systemd unit the services step wrote is left after uninstall" "${sandbox[@]}" "$py" - "$units" <<'PY'
+import os, sys
+left = sorted(os.listdir(sys.argv[1])) if os.path.isdir(sys.argv[1]) else []
+print('\n'.join(left) or 'no unit left')
+sys.exit(1 if left else 0)
+PY
 kept=$(find "$target" -type f -not -path "$target/backups/*" 2>/dev/null | wc -l)
 
 echo
