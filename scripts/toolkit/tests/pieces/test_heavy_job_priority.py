@@ -17,8 +17,21 @@ from scripts.toolkit.tests.pieces.test_heavy_job import HJ, SCRIPT, SlotTestCase
 HAS_IONICE = shutil.which('ionice') is not None
 
 
-def expected_nice(extra):
-    return min(19, os.nice(0) + extra)
+def expected_nice(target):
+    """heavy-job raises the niceness to the configured value and never lowers it. A suite that itself runs under
+    heavy-job (nice 10, as the machine's rules ask for a full suite) already sits there, so it keeps its own."""
+    return max(os.nice(0), min(19, target))
+
+
+def expected_ionice(level):
+    """Same rule for the disk: a test process already idle, or best-effort at `level` or lower (heavy-job gives
+    level 7), keeps its own class; anything else gets best-effort `level`."""
+    parent = subprocess.run(['ionice', '-p', str(os.getpid())], capture_output=True, text=True).stdout.strip()
+    if parent.startswith('idle'):
+        return parent
+    if parent.startswith('best-effort: prio ') and int(parent.rsplit(' ', 1)[1]) >= level:
+        return parent
+    return f'best-effort: prio {level}'
 
 
 class PriorityTestCase(SlotTestCase):
@@ -78,14 +91,14 @@ class IoPriorityTest(PriorityTestCase):
         return out.stdout.strip()
 
     def test_default_is_best_effort_level_seven(self):
-        self.assertEqual(self.ionice_of_job('run'), 'best-effort: prio 7')
+        self.assertEqual(self.ionice_of_job('run'), expected_ionice(7))
 
     def test_hold_gets_it_too(self):
-        self.assertEqual(self.ionice_of_job('hold'), 'best-effort: prio 7')
+        self.assertEqual(self.ionice_of_job('hold'), expected_ionice(7))
 
     def test_configured_level_is_used(self):
         self.configure(io_priority=5)
-        self.assertEqual(self.ionice_of_job('run'), 'best-effort: prio 5')
+        self.assertEqual(self.ionice_of_job('run'), expected_ionice(5))
 
     def test_null_leaves_it_untouched(self):
         self.configure(io_priority=None, nice=0)
@@ -108,7 +121,7 @@ class DetachPriorityTest(PriorityTestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stdout.splitlines()[0], str(expected_nice(10)))
         if HAS_IONICE:
-            self.assertIn('best-effort: prio 7', done.stdout)
+            self.assertIn(expected_ionice(7), done.stdout)
         self.assertEqual(self.hj('logs', job_id).stdout.splitlines()[0], str(expected_nice(10)))
 
 
@@ -134,7 +147,7 @@ class InvalidConfigTest(PriorityTestCase):
         self.configure(io_priority=12)
         out = self.hj('run', '--', 'sh', '-c', 'ionice -p $$')
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertEqual(out.stdout.strip(), 'best-effort: prio 7')
+        self.assertEqual(out.stdout.strip(), expected_ionice(7))
         self.assertEqual(len([line for line in out.stderr.splitlines() if 'heavy-job' in line]), 1, out.stderr)
 
 
