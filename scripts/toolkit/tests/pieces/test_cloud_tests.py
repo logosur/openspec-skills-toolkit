@@ -1590,7 +1590,7 @@ class TestBuilds(BuildBase):
         m = self.module()
         self.assertEqual(m.BRIEF_VERSION, 4)
         brief = m.brief_for(m.Project(self.proj))
-        head = brief.split(m.KIT_BEGIN)[0]
+        head = brief.rsplit(m.KIT_BEGIN, 1)[0]
         for text in ('artifact_branch', 'artifacts_commit', 'artifacts_error', 'cloud-artifacts/'):
             self.assertIn(text, head)
         self.assertIn(m.RESULTS_BRANCH, head)
