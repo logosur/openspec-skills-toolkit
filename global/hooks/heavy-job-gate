@@ -19,6 +19,12 @@ cwd) in $HEAVY_JOB_GATE_STATE/series.json, and denies the run that takes the dis
 `series_window_min` minutes (60) above `series_max_files` (10) (`heavy-job` config piece). Distinct files, not runs:
 repeating the same test while fixing it never trips it. A denied run is not recorded.
 
+App builds (kind `app-build`: Gradle assemble/bundle/install, expo run, flutter build, xcodebuild, fastlane gym,
+cap/cordova, and package scripts or make targets that call them) are never run on this machine: they are denied
+whether or not `heavy-job run|hold` wraps them, with the project's own way to get the build from the cloud
+(`cloud-tests build`), unless the project is excluded in the cloud-tests config piece (`excluded_names`,
+`excluded_owners`, `excluded_paths`).
+
 What it does not cover: heavy jobs started by project scripts or by processes the agent did not type
 (heavy-job's own `scan` sees those), and anything the classifier considers light. It never scans /proc, so
 it stays fast. It fails open: any error (bad JSON, missing script, import error, classifier crash) is
@@ -159,6 +165,28 @@ def load(name, path):
     return module
 
 
+def check_app_build(classifier, command, cwd, payload):
+    """Apps are built in the cloud, never on this machine: an app build is denied wrapped in `heavy-job` or not,
+    unless the project is excluded from the cloud (cloud-tests config piece). Fails open on any error."""
+    try:
+        finder = getattr(classifier, 'find_app_build', None)   # an older classifier copy has none
+        hit = finder(command, cwd) if finder else None
+        if not hit:
+            return
+        lib = os.path.join(os.path.dirname(os.path.realpath(SCRIPT)), 'lib')
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import app_build_policy
+        if app_build_policy.excluded(cwd):
+            return
+        text = app_build_policy.refusal(cwd, hit[1])
+    except Exception:
+        fail_open('app-build')
+    append('decisions.log', '%s session=%s cwd=%s kind=app-build why=%s cmd=%s' % (
+        now_iso(), payload.get('session_id') or '-', payload.get('cwd') or '-', hit[1], command[:200]))
+    deny(text)
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -170,7 +198,9 @@ def main():
 
         classifier = load('heavy_job_classifier',
                           os.path.join(os.path.dirname(os.path.realpath(SCRIPT)), 'lib', 'heavy_job_classifier.py'))
-        result = classifier.classify_outside_semaphore(command, payload.get('cwd') or None)
+        cwd = payload.get('cwd') or None
+        check_app_build(classifier, command, cwd, payload)
+        result = classifier.classify_outside_semaphore(command, cwd)
         if not result:
             try:
                 runs = classifier.light_test_files(command, payload.get('cwd') or None)

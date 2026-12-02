@@ -109,7 +109,7 @@ which the PreToolUse gate imports by itself:
   classify_outside_semaphore(command) is the hook's entry point: same, but a real `heavy-job run|hold -- CMD`
   is covered and not judged, while every other simple command of the line still is.
 
-Kinds: emulator, build, install, e2e, tests, gate, render (a video encode: `ffmpeg` writing video, `make video*`,
+Kinds: emulator, build, app-build (refused: apps are built in the cloud), install, e2e, tests, gate, render (a video encode: `ffmpeg` writing video, `make video*`,
 `remotion render`; not a single frame nor audio only), ml (whisper, faster-whisper, whisperx, whisper-ctranslate2,
 torchrun, `accelerate launch`, `python -m whisper|whisperx|faster_whisper|torch.distributed.run`). Only the program that is really executed counts; text that
 is an argument or a quoted string of another program is never flagged.
@@ -128,7 +128,8 @@ Usage:
   heavy-job classify [--json] [--stdin] [-- COMMAND_STRING]
       Is this shell command line heavy? exit 0 heavy, 1 light.
 
-Exit codes: 0 ok, 2 usage error, 75 no slot or older waiters (--no-wait, or --max-wait S elapsed; by default it waits without limit), 126/127 the
+Exit codes: 0 ok, 2 usage error, 77 an app build (the command produces an APK, AAB, IPA or native app) in a project
+that is not excluded from the cloud: apps are built in the cloud (`cloud-tests build`), never on this machine, 75 no slot or older waiters (--no-wait, or --max-wait S elapsed; by default it waits without limit), 126/127 the
 command could not be executed, 130 interrupted while waiting.
 
 Environment (besides the above): HEAVY_JOB_POLL seconds between checks while waiting (default 5);
@@ -181,6 +182,7 @@ DEFAULT_MAX_WAIT = 0
 # in cloud-stopped/<wrapper pid>.txt, which the wrapper prints before exiting with 76.
 CLOUD_TESTS_BIN = os.environ.get('CLOUD_TESTS_BIN', os.path.expanduser('~/.claude/scripts/cloud-tests'))
 CLOUD_EXIT = 76
+APP_BUILD_EXIT = 77   # `run`/`hold` refuse an app build in a project that is not excluded from the cloud
 CLOUD_STOPPED_DIR = 'cloud-stopped'
 EX_TEMPFAIL = 75
 DETACHED_DIR = os.path.expanduser('~/.local/state/heavy-job/detached')  # $HEAVY_JOB_DETACHED_DIR overrides it
@@ -1701,6 +1703,20 @@ def slot_env(spec, slots, label):
             'HEAVY_JOB_POOL': spec['name']}
 
 
+def app_build_guard(args):
+    """Apps are built in the cloud, never here: refuse (exit 77) a command that produces an app artifact, whatever its
+    --kind, unless the project is excluded from the cloud (cloud-tests config piece). Fails open on any error."""
+    try:
+        import app_build_policy
+        hit = classifier.find_app_build(shlex.join(args.cmd), os.getcwd())
+        if not hit or app_build_policy.excluded(os.getcwd()):
+            return
+        text = app_build_policy.refusal(os.getcwd(), hit[1])
+    except Exception:
+        return
+    die(f'heavy-job: no lo lanzo: {text}', APP_BUILD_EXIT)
+
+
 def cloud_guard(args, spec):
     """Refuse a cpu job whose suite already runs (or already passed) in the cloud for this same code. cloud-tests
     decides; when it is missing, slow or broken the job runs as before."""
@@ -1813,6 +1829,7 @@ def cmd_run(args):
     if getattr(args, 'detach', False):
         return run_detached(args)
     cloud_stop_note(os.getpid())  # a note left for a dead process that had this pid is not about this job
+    app_build_guard(args)
     kind = resolve_kind(args)
     spec = start_pool(args, kind)
     cloud_guard(args, spec)
@@ -1876,6 +1893,7 @@ def cmd_run(args):
 
 def cmd_hold(args):
     cloud_stop_note(os.getpid())
+    app_build_guard(args)
     kind = resolve_kind(args)
     spec = start_pool(args, kind)
     cloud_guard(args, spec)
@@ -2094,6 +2112,7 @@ def start_runner(job_id, base, label):
 def run_detached(args):
     """`run --detach`: refuse now what would be refused anyway, write the job, start its runner, print its id."""
     cloud_stop_note(os.getpid())
+    app_build_guard(args)
     kind = resolve_kind(args)
     spec = start_pool(args, kind)
     cloud_guard(args, spec)
