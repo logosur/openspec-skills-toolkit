@@ -13,6 +13,7 @@ throwaway HOME and these overrides:
 Remotes are local paths or GitHub URLs that no command here contacts (`check` and `local-guard` never fetch).
 """
 import contextlib
+import hashlib
 import importlib.machinery
 import importlib.util
 import io
@@ -564,7 +565,7 @@ class TestPerTestResults(Base):
 
     def test_the_brief_runs_the_kit_and_asks_for_the_tests_file(self):
         m = self.module()
-        self.assertEqual(m.BRIEF_VERSION, 3)
+        self.assertEqual(m.BRIEF_VERSION, 4)
         brief = m.brief_for(m.Project(self.proj))
         for text in ('/tmp/<run>.request.json', '/tmp/<run>.result.json', 'runs/<run>.tests.tsv', 'tests_file',
                      'tests_counts', 'xml.etree.ElementTree', 'junit', 'pytest11', 'NODE_OPTIONS'):
@@ -934,13 +935,757 @@ sys.exit(9)
 '''
 
 
-class TestBuilds(Base):
-    """`build`, `build-wait` and `build-fetch`: app builds go through the project's GitHub Actions workflow."""
+FAKE_GH_FAILING = '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_GH_LOG"\nexit 99\n'   # a `gh` that fails the suite if it is ever run
+KIT_PATH = os.path.join(LIB, 'cloud_tests_kit.py')
+RID = '20261202-101500-ab12'
+
+
+def load_kit():
+    spec = importlib.util.spec_from_file_location('cloud_tests_kit_for_builds', KIT_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class BuildBase(Base):
+    """A project whose pushed commit carries a recipe with build targets, a local bare `origin`, a fake `claude` that
+    accepts a runner, and a fake `gh` that records any call (the build path must never run it)."""
+
+    SUITES = {'android-release': {'command': 'make aab', 'timeout_min': 45},
+              'other': {'command': 'make other'},
+              'ci': {'command': 'make ci'}}
+    BUILDS = {'android-release': {'suite': 'android-release', 'platform': 'android', 'artifacts': ['out/*.aab'],
+                                  'note': 'free text for people'},
+              'other': {'suite': 'other', 'platform': 'android', 'artifacts': ['out/other.apk'], 'max_mb': 50},
+              'ios': {'platform': 'ios', 'note': 'no route yet'}}
+
+    def setUp(self):
+        super().setUp()
+        if not shutil.which('script'):
+            self.skipTest('script(1) is needed by the cloud launch (util-linux)')
+        bin_dir = self.mkdir('bin')
+        self.gh_log = os.path.join(self.tmp, 'gh-called.log')
+        self.claude_log = os.path.join(self.tmp, 'claude-calls.log')
+        for path, text in ((os.path.join(bin_dir, 'gh'), FAKE_GH_FAILING), (os.path.join(self.tmp, 'fake-claude'),
+                                                                     load_module().FAKE_CLAUDE)):
+            with open(path, 'w') as f:
+                f.write(text)
+            os.chmod(path, 0o755)
+        self.env.update(PATH=bin_dir + os.pathsep + self.env.get('PATH', ''), FAKE_GH_LOG=self.gh_log,
+                        CLOUD_TESTS_GH=os.path.join(bin_dir, 'gh'), CLOUD_TESTS_CLAUDE=os.path.join(self.tmp, 'fake-claude'), FAKE_CLAUDE_LOG=self.claude_log,
+                        CLOUD_TESTS_ALLOW_ANY_REMOTE='1', CLOUD_TESTS_BUILD_POLL_S='0.05',
+                        CLOUD_TESTS_PUBLIC_PROBE_URL=os.path.join(self.tmp, 'no-such-public-repo.git'))
+        os.environ.update(self.env)
+        self.addCleanup(self.assert_gh_never_ran)
+        self.origin = os.path.join(self.tmp, 'origin.git')
+        subprocess.run(['git', 'init', '-q', '--bare', '-b', 'main', self.origin], env=self.env, check=True)
+        self.proj = self.repo(remote=self.origin, files={
+            'a.txt': 'hi\n', '.claude/cloud-tests.json': json.dumps({'suites': self.SUITES, 'builds': self.BUILDS})})
+        self.git('push', '-q', 'origin', 'main', cwd=self.proj)
+
+    def assert_gh_never_ran(self):
+        self.assertFalse(os.path.exists(self.gh_log), 'the build path ran `gh`')
+
+    # ---- repository helpers
+    def head(self):
+        return self.git('rev-parse', 'HEAD', cwd=self.proj)
+
+    def tree(self):
+        return self.git('rev-parse', 'HEAD^{tree}', cwd=self.proj)
+
+    def push_recipe(self, recipe, push=True):
+        with open(os.path.join(self.proj, '.claude/cloud-tests.json'), 'w') as f:
+            json.dump(recipe, f)
+        self.git('add', '-A', cwd=self.proj)
+        self.git('commit', '-qm', 'recipe', cwd=self.proj)
+        if push:
+            self.git('push', '-q', 'origin', 'main', cwd=self.proj)
+
+    def new_commit(self, text='x', push=True):
+        with open(os.path.join(self.proj, 'a.txt'), 'a') as f:
+            f.write(text + '\n')
+        self.git('commit', '-qam', 'change ' + text, cwd=self.proj)
+        if push:
+            self.git('push', '-q', 'origin', 'main', cwd=self.proj)
+
+    def remote_ref(self, ref):
+        return self.git('ls-remote', self.origin, ref, cwd=self.tmp)
+
+    def refuse_deletions(self):
+        """A bare origin whose pre-receive hook refuses every ref deletion and counts every push."""
+        hook = os.path.join(self.origin, 'hooks', 'pre-receive')
+        with open(hook, 'w') as f:
+            f.write('#!/bin/sh\necho push >> "%s/pushes.log"\nwhile read old new ref; do\n'
+                    '  [ "$new" = "0000000000000000000000000000000000000000" ] && { echo "deletion refused" >&2; exit 1; }\n'
+                    'done\nexit 0\n' % self.tmp)
+        os.chmod(hook, 0o755)
+
+    # ---- command helpers
+    def build(self, target, *args, **kw):
+        return self.cli('build', target, *args, cwd=self.proj, **kw)
+
+    @staticmethod
+    def run_id(stdout):
+        first = stdout.splitlines()[0] if stdout else ''
+        assert first.startswith('BUILD_RUN '), stdout
+        return first.split()[1]
+
+    def claude_calls(self):
+        try:
+            with open(self.claude_log) as f:
+                return [json.loads(line) for line in f if line.strip()]
+        except OSError:
+            return []
+
+    def requests(self):
+        """The CLOUD-TESTS-REQUEST payloads that reached the fake claude, in order."""
+        out = []
+        for call in self.claude_calls():
+            text = call[1] if call[0] == '--cloud' else call[1] if call[0] == '-p' else ''
+            line = [l for l in text.splitlines() if l.startswith('CLOUD-TESTS-REQUEST ')]
+            if line:
+                out.append(json.loads(line[-1].split(' ', 1)[1]))
+        return out
+
+    # ---- ledger helpers
+    def ledger_path(self):
+        return os.path.join(self.state, self.module().Project(self.proj).key + '.json')
+
+    def read_ledger(self):
+        with open(self.ledger_path()) as f:
+            return json.load(f)
+
+    def put_run(self, rid, **extra):
+        path = self.ledger_path()
+        os.makedirs(self.state, exist_ok=True)
+        data = {'project': 'p', 'repo': 'local/origin', 'runner': None, 'runs': {}, 'results_seen': None}
+        if os.path.exists(path):
+            with open(path) as f:
+                data = json.load(f)
+        now = time.time()
+        entry = {'run': rid, 'key': 'k-' + rid, 'suite': 'android-release', 'command': 'make aab', 'ref': 'main',
+                 'sha': self.head(), 'tree': self.tree(), 'timeout_min': 45, 'created': now - 600,
+                 'queued_at': now - 600, 'state': 'done', 'finished': now - 60, 'kind': 'build',
+                 'target': 'android-release', 'platform': 'android', 'artifacts': ['out/*.aab'], 'max_mb': 300,
+                 'result': {'run': rid, 'tree': self.tree(), 'exit': 0, 'duration_s': 9, 'summary': 'built'}}
+        entry.update(extra)
+        for k in [k for k, v in entry.items() if v is None]:
+            del entry[k]
+        data['runs'][rid] = entry
+        with open(path, 'w') as f:
+            json.dump(data, f)
+        return entry
+
+    def publish_result(self, rid, tree, **fields):
+        """What the cloud runner does: add runs/<rid>.json to the orphan results branch of origin."""
+        work = tempfile.mkdtemp(prefix='results-', dir=self.tmp)
+        self.git('clone', '-q', '--no-checkout', self.origin, work, cwd=self.tmp)
+        if self.remote_ref('refs/heads/cloud-tests-results'):
+            self.git('fetch', '-q', 'origin', 'cloud-tests-results', cwd=work)
+            self.git('checkout', '-q', '-B', 'cloud-tests-results', 'FETCH_HEAD', cwd=work)
+        else:
+            self.git('checkout', '-q', '--orphan', 'cloud-tests-results', cwd=work)
+            self.git('rm', '-rqf', '--cached', '--ignore-unmatch', '.', cwd=work)
+        os.makedirs(os.path.join(work, 'runs'), exist_ok=True)
+        with open(os.path.join(work, 'runs', rid + '.json'), 'w') as f:
+            json.dump(dict({'run': rid, 'tree': tree, 'exit': 0, 'duration_s': 5, 'summary': 'ok'}, **fields), f)
+        self.git('add', 'runs', cwd=work)
+        self.git('commit', '-qm', 'cloud-tests: %s [skip ci]' % rid, cwd=work)
+        self.git('push', '-q', 'origin', 'HEAD:refs/heads/cloud-tests-results', cwd=work)
+
+    def make_branch(self, rid, files=None, sha=None, tree=None, target='android-release', tamper=None,
+                    globs=('out/*.aab',)):
+        """What the kit does in the cloud: pack the files of a checkout and publish them as cloud-artifacts/<rid> on
+        origin. `tamper(out_dir)` edits the packed folder before it is published. Returns the result fields."""
+        kit = load_kit()
+        self.assertTrue(hasattr(kit, 'pack_artifacts') and hasattr(kit, 'publish_artifacts'),
+                        'the runner kit does not pack and publish artifacts')
+        kit.PART_BYTES = 8
+        kit.PUSH_RETRY_S = 0
+        cwd = self.mkdir('cloud-checkout-' + rid)
+        self.git('clone', '-q', self.origin, cwd, cwd=self.tmp)
+        for name, text in (files or {'out/app.aab': 'AABDATA-0123456789'}).items():
+            full = os.path.join(cwd, name)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, 'w') as f:
+                f.write(text)
+        req = {'run': rid, 'sha': sha or self.head(), 'tree': tree or self.tree(), 'target': target,
+               'artifacts': list(globs), 'max_mb': 300}
+        out = os.path.join(self.tmp, rid + '.artifacts')
+        kit.pack_artifacts(req, cwd, out)
+        if tamper:
+            tamper(out)
+        return kit.publish_artifacts(req, out, cwd)
+
+
+class TestBuilds(BuildBase):
+    """`build` and `build-wait`: app builds are cloud suites of the project's runner, with artifacts."""
+
+    def recipe_with(self, **target):
+        return {'suites': self.SUITES, 'builds': {'t': dict({'suite': 'android-release', 'platform': 'android',
+                                                             'artifacts': ['out/*.aab']}, **target)}}
+
+    # ---- recipe validation
+    def test_a_good_section_is_accepted_and_normalised(self):
+        m = self.module()
+        got = m.validate_builds({'suites': self.SUITES, 'builds': {
+            'android-release': {'suite': 'android-release', 'platform': 'android', 'artifacts': ['out/*.aab']}}})
+        self.assertEqual(got['android-release'], {'suite': 'android-release', 'platform': 'android',
+                                                  'artifacts': ['out/*.aab'], 'timeout_min': 45, 'max_mb': 300,
+                                                  'allow_public': False})
+        self.assertEqual(m.validate_builds({'suites': {}}), {})
+
+    def test_defaults_and_explicit_values(self):
+        m = self.module()
+        got = m.validate_builds({'suites': {'s': {'command': 'x'}}, 'builds': {
+            'a': {'suite': 's', 'platform': 'android', 'artifacts': ['a'], 'note': 'for people'},
+            'b': {'suite': 's', 'platform': 'android', 'artifacts': ['b/*'], 'timeout_min': 90, 'max_mb': 2000,
+                  'allow_public': True}}})
+        self.assertEqual((got['a']['timeout_min'], got['a']['max_mb'], got['a']['allow_public']), (60, 300, False))
+        self.assertNotIn('note', got['a'])
+        self.assertEqual((got['b']['timeout_min'], got['b']['max_mb'], got['b']['allow_public']), (90, 2000, True))
+
+    def test_an_ios_placeholder_needs_neither_suite_nor_artifacts(self):
+        m = self.module()
+        got = m.validate_builds({'builds': {'ios': {'platform': 'ios', 'note': 'no route yet'}}})
+        self.assertEqual(got['ios']['platform'], 'ios')
+
+    def test_bad_values_are_refused_naming_the_key(self):
+        m = self.module()
+        cases = [('x', 'builds'), ({'t': 'x'}, 'builds.t'), ({'t': {}}, 'platform'), ({'t': {'platform': 'android'}}, 'suite'),
+                 ({'t': {'suite': 'nope', 'platform': 'android', 'artifacts': ['a']}}, 'suite'),
+                 ({'t': {'suite': 's', 'platform': 'android'}}, 'artifacts'),
+                 ({'t': {'suite': 's', 'platform': 'android', 'artifacts': []}}, 'artifacts'),
+                 ({'t': {'suite': 's', 'platform': 'android', 'artifacts': ['/abs/app.apk']}}, 'artifacts'),
+                 ({'t': {'suite': 's', 'platform': 'android', 'artifacts': ['../x']}}, 'artifacts'),
+                 ({'t': {'suite': 's', 'platform': 'android', 'artifacts': ['a/../../x']}}, 'artifacts'),
+                 ({'t': {'suite': 's', 'platform': 'android', 'artifacts': ['-rf']}}, 'artifacts'),
+                 ({'t': {'suite': 's', 'platform': 'android', 'artifacts': ['']}}, 'artifacts'),
+                 ({'t': {'suite': 's', 'platform': 'android', 'artifacts': ['a'] * 9}}, 'artifacts'),
+                 ({'t': {'suite': 's', 'platform': 'android', 'artifacts': 'a'}}, 'artifacts'),
+                 ({'t': {'suite': 's', 'platform': 'android', 'artifacts': ['a'], 'timeout_min': 0}}, 'timeout_min'),
+                 ({'t': {'suite': 's', 'platform': 'android', 'artifacts': ['a'], 'timeout_min': 1441}}, 'timeout_min'),
+                 ({'t': {'suite': 's', 'platform': 'android', 'artifacts': ['a'], 'max_mb': '9'}}, 'max_mb'),
+                 ({'t': {'suite': 's', 'platform': 'android', 'artifacts': ['a'], 'max_mb': 2001}}, 'max_mb'),
+                 ({'t': {'suite': 's', 'platform': 'android', 'artifacts': ['a'], 'allow_public': 'yes'}}, 'allow_public'),
+                 ({'t': {'suite': 's', 'platform': 'web', 'artifacts': ['a']}}, 'platform'),
+                 ({'t': {'suite': 's', 'artifacts': ['a']}}, 'platform'),
+                 ({'t': {'suite': 's', 'platform': 'android', 'artifacts': ['a'], 'bogus': 1}}, 'bogus'),
+                 ({'t': {'suite': 's', 'platform': 'android', 'artifacts': ['a'], 'note': ['x']}}, 'note'),
+                 ({'bad name': {'suite': 's', 'platform': 'android', 'artifacts': ['a']}}, 'bad name'),
+                 ({'i': {'platform': 'ios', 'workflow': 'ios.yml', 'suite': 's'}}, 'suite'),
+                 ({'i': {'platform': 'ios', 'workflow': 'ios.yml', 'artifacts': ['a']}}, 'artifacts'),
+                 ({'i': {'platform': 'ios', 'workflow': 'ios.yml', 'max_mb': 5}}, 'max_mb'),
+                 ({'i': {'platform': 'ios', 'workflow': 'ios.yml', 'allow_public': True}}, 'allow_public'),
+                 ({'i': {'platform': 'ios', 'workflow': 'ios.sh'}}, 'workflow'),
+                 ({'i': {'platform': 'ios', 'workflow': 'dir/ios.yml'}}, 'workflow'),
+                 ({'i': {'platform': 'ios', 'workflow': 'ios.yml', 'inputs': []}}, 'inputs'),
+                 ({'i': {'platform': 'ios', 'workflow': 'ios.yml', 'inputs': {'k': [1]}}}, 'inputs.k'),
+                 ({'i': {'platform': 'ios', 'workflow': 'ios.yml', 'ref': ''}}, 'ref'),
+                 ({'i': {'platform': 'ios', 'workflow': 'ios.yml', 'artifact': ''}}, 'artifact'),
+                 ({'i': {'platform': 'ios', 'workflow': 'ios.yml', 'timeout_min': 0}}, 'timeout_min')]
+        for builds, text in cases:
+            with self.subTest(builds=builds):
+                with self.assertRaises(ValueError) as caught:
+                    m.validate_builds({'suites': {'s': {'command': 'x'}}, 'builds': builds})
+                self.assertIn(text, str(caught.exception))
+
+    def test_a_legacy_key_is_refused_with_what_to_write_instead(self):
+        m = self.module()
+        for key in ('workflow', 'inputs', 'ref', 'artifact'):
+            for extra in ({'suite': 's', 'platform': 'android', 'artifacts': ['a']}, {}):
+                with self.subTest(key=key, extra=extra):
+                    with self.assertRaises(ValueError) as caught:
+                        m.validate_builds({'suites': {'s': {'command': 'x'}}, 'builds': {
+                            'app': dict(extra, **{key: 'x'})}})
+                    text = str(caught.exception)
+                    self.assertIn('GitHub Actions is not used', text)
+                    self.assertIn('suite', text)
+                    self.assertIn('app', text)
+
+    def test_the_ios_keys_are_accepted_and_normalised(self):
+        m = self.module()
+        got = m.validate_builds({'builds': {
+            'ios': {'platform': 'ios', 'workflow': 'ios.yml', 'inputs': {'configuration': 'release', 'e2e': True},
+                    'ref': 'release', 'artifact': 'app-ipa', 'timeout_min': 45, 'note': 'by hand'},
+            'ios-plain': {'platform': 'ios', 'workflow': 'ios.yaml'}, 'ios-none': {'platform': 'ios', 'note': 'x'}}})
+        self.assertEqual(got['ios'], {'platform': 'ios', 'workflow': 'ios.yml', 'ref': 'release',
+                                      'inputs': {'configuration': 'release', 'e2e': 'true'}, 'artifact': 'app-ipa',
+                                      'timeout_min': 45})
+        self.assertEqual(got['ios-plain'], {'platform': 'ios', 'workflow': 'ios.yaml', 'ref': None, 'inputs': {},
+                                            'artifact': None, 'timeout_min': 60})
+        self.assertIsNone(got['ios-none']['workflow'])
+
+    # ---- the recipe is read at the pushed commit, the commands refuse a bad one
+    def test_an_invalid_target_stops_the_command_with_exit_2_before_anything_starts(self):
+        self.push_recipe({'suites': self.SUITES, 'builds': {'t': {'suite': 'missing', 'platform': 'android',
+                                                                    'artifacts': ['a']}}})
+        r = self.build('t')
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn('BUILD_RECIPE_INVALID', r.stdout)
+        self.assertIn('t', r.stdout)
+        self.assertIn('suite', r.stdout)
+        self.assertEqual(self.claude_calls(), [])
+        self.assertFalse(os.path.exists(self.state) and os.listdir(self.state), 'a ledger was written')
+
+    def test_a_legacy_workflow_target_fails_loudly(self):
+        self.push_recipe({'builds': {'app': {'workflow': 'app.yml', 'artifact': 'app-apk'}}})
+        r = self.build('app')
+        self.assertEqual(r.returncode, 2, r.stdout)
+        for text in ('BUILD_RECIPE_INVALID', 'GitHub Actions is not used', 'suite'):
+            self.assertIn(text, r.stdout)
+        self.assertEqual(self.claude_calls(), [])
+
+    def test_the_recipe_is_read_at_the_pushed_commit_not_in_the_working_tree(self):
+        with open(os.path.join(self.proj, '.claude/cloud-tests.json'), 'w') as f:
+            f.write('{broken')
+        r = self.build('android-release')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.splitlines()[1].startswith('SENT '), r.stdout)
+
+    def test_a_project_without_builds_says_to_park_and_tell_the_supervisor(self):
+        self.push_recipe({'suites': self.SUITES})
+        r = self.build('android-release')
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertTrue(r.stdout.startswith('LOCAL'), r.stdout)
+        self.assertIn('park', r.stdout)
+        self.assertIn('supervisor', r.stdout)
+        self.assertEqual(self.claude_calls(), [])
+
+    def test_an_unknown_target_lists_the_declared_ones(self):
+        r = self.build('nope')
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn('android-release', r.stdout)
+        self.assertIn('other', r.stdout)
+        self.assertEqual(self.claude_calls(), [])
+
+    def test_an_unpushed_commit_is_refused_and_the_ledger_is_unchanged(self):
+        self.new_commit('local only', push=False)
+        r = self.build('android-release')
+        self.assertEqual(r.returncode, 4, r.stdout)
+        self.assertIn('NOT_PUSHED', r.stdout)
+        self.assertFalse(os.path.exists(self.state) and os.listdir(self.state))
+        self.assertEqual(self.claude_calls(), [])
+
+    # ---- build
+    def test_a_build_is_sent_to_an_idle_runner(self):
+        r = self.build('android-release')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = r.stdout.splitlines()
+        rid = self.run_id(r.stdout)
+        self.assertRegex(lines[0], r'^BUILD_RUN \d{8}-\d{6}-[0-9a-f]{4}$')
+        self.assertTrue(lines[1].startswith('SENT ' + rid), lines[1])
+        self.assertIn('build-wait ' + rid, lines[2])
+        self.assertIn('build-fetch ' + rid, lines[2])
+        req = self.requests()[0]
+        self.assertEqual({k: req[k] for k in ('run', 'sha', 'tree', 'suite', 'command', 'timeout_min', 'target',
+                                              'artifacts', 'max_mb')},
+                         {'run': rid, 'sha': self.head(), 'tree': self.tree(), 'suite': 'android-release',
+                          'command': 'make aab', 'timeout_min': 45, 'target': 'android-release',
+                          'artifacts': ['out/*.aab'], 'max_mb': 300})
+        entry = self.read_ledger()['runs'][rid]
+        self.assertEqual((entry['kind'], entry['state'], entry['target'], entry['platform'], entry['max_mb']),
+                         ('build', 'sent', 'android-release', 'android', 300))
+        self.assertEqual(entry['artifacts'], ['out/*.aab'])
+
+    def test_a_busy_runner_queues_the_build(self):
+        first = self.build('android-release')
+        self.assertEqual(first.returncode, 0, first.stdout)
+        second = self.build('other')
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        rid = self.run_id(second.stdout)
+        self.assertIn('QUEUED %s position=1' % rid, second.stdout)
+        self.assertEqual(self.read_ledger()['runs'][rid]['state'], 'queued')
+        self.assertEqual(len(self.requests()), 1)
+
+    def test_the_suite_s_own_preflight_runs_and_the_recipe_s_does_not(self):
+        marker = os.path.join(self.tmp, 'top-preflight-ran')
+        recipe = {'suites': self.SUITES, 'preflight': 'touch %s' % marker, 'builds': self.BUILDS}
+        self.push_recipe(recipe)
+        r = self.build('android-release')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(marker), 'the recipe-level preflight ran for a build')
+        suites = dict(self.SUITES, **{'android-release': dict(self.SUITES['android-release'], preflight='exit 1')})
+        self.push_recipe({'suites': suites, 'builds': self.BUILDS})
+        r = self.build('android-release')
+        self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+        self.assertIn('PREFLIGHT_FAILED', r.stdout)
+        self.assertEqual(len(self.requests()), 1, 'a failed preflight queued a run')
+
+    def test_a_failed_launch_is_exit_5_and_records_nothing(self):
+        r = self.build('android-release', env={'FAKE_CLAUDE_MODE': 'launch-fail'})
+        self.assertEqual(r.returncode, 5, r.stdout)
+        self.assertIn('LAUNCH_FAILED', r.stdout)
+
+    # ---- deduplication
+    def finish(self, rid, **branch_args):
+        """The cloud finishes build `rid`: artifacts on the branch, the result on the results branch, ledger settled."""
+        entry = self.read_ledger()['runs'][rid]
+        fields = self.make_branch(rid, sha=entry['sha'], tree=entry['tree'], **branch_args)
+        self.publish_result(rid, entry['tree'], **fields)
+        r = self.cli('build-wait', rid, '--timeout-min', '1', cwd=self.proj)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return fields
+
+    def test_a_build_in_flight_is_waited_for(self):
+        rid = self.run_id(self.build('android-release').stdout)
+        again = self.build('android-release')
+        self.assertEqual(again.returncode, 0, again.stdout)
+        self.assertEqual(self.run_id(again.stdout), rid)
+        self.assertTrue(again.stdout.splitlines()[1].startswith('WAIT'), again.stdout)
+        self.assertEqual(len(self.requests()), 1)
+
+    def test_a_finished_build_is_reused_while_its_branch_exists(self):
+        rid = self.run_id(self.build('android-release').stdout)
+        self.finish(rid)
+        again = self.build('android-release')
+        self.assertEqual(again.returncode, 0, again.stdout)
+        self.assertEqual(self.run_id(again.stdout), rid)
+        self.assertTrue(again.stdout.splitlines()[1].startswith('REUSE ' + rid), again.stdout)
+
+    def test_a_finished_build_whose_branch_was_fetched_and_deleted_is_reused_from_its_files(self):
+        rid = self.run_id(self.build('android-release').stdout)
+        self.finish(rid)
+        fetched = self.cli('build-fetch', rid, cwd=self.proj)
+        self.assertEqual(fetched.returncode, 0, fetched.stdout + fetched.stderr)
+        self.assertEqual(self.remote_ref('refs/heads/cloud-artifacts/' + rid), '')
+        again = self.build('android-release')
+        self.assertTrue(again.stdout.splitlines()[1].startswith('REUSE ' + rid), again.stdout)
+        second = self.cli('build-fetch', rid, cwd=self.proj)
+        self.assertEqual(second.returncode, 0, second.stdout)
+
+    def test_a_finished_build_with_branch_and_files_both_gone_is_not_reused(self):
+        rid = self.run_id(self.build('android-release').stdout)
+        self.finish(rid)
+        self.assertEqual(self.cli('build-fetch', rid, cwd=self.proj).returncode, 0)
+        shutil.rmtree(os.path.join(self.proj, '.claude', 'context', 'cloud-builds', rid))
+        again = self.build('android-release')
+        self.assertEqual(again.returncode, 0, again.stdout)
+        self.assertNotEqual(self.run_id(again.stdout), rid)
+        self.assertNotIn('REUSE', again.stdout)
+        self.assertRegex(again.stdout.splitlines()[1], r'^(SENT|QUEUED) ')
+
+    def test_a_delivery_that_failed_with_exit_96_is_never_reused(self):
+        rid = self.run_id(self.build('android-release').stdout)
+        entry = self.read_ledger()['runs'][rid]
+        self.publish_result(rid, entry['tree'], exit=96, artifacts_error='push rejected')
+        again = self.build('android-release')
+        self.assertNotEqual(self.run_id(again.stdout), rid, again.stdout)
+        self.assertNotIn('REUSE', again.stdout)
+
+    def test_a_red_build_is_not_reused(self):
+        rid = self.run_id(self.build('android-release').stdout)
+        entry = self.read_ledger()['runs'][rid]
+        self.publish_result(rid, entry['tree'], exit=1, summary='compile error')
+        again = self.build('android-release')
+        self.assertNotEqual(self.run_id(again.stdout), rid, again.stdout)
+
+    def test_a_test_run_does_not_satisfy_a_build(self):
+        sent = self.cli('request', '--suite', 'android-release', cwd=self.proj)
+        plain = sent.stdout.split()[1]
+        self.assertTrue(sent.stdout.startswith('SENT'), sent.stdout)
+        self.publish_result(plain, self.tree())
+        self.assertEqual(self.cli('poll', cwd=self.proj).returncode, 0)
+        r = self.build('android-release')
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertNotEqual(self.run_id(r.stdout), plain)
+        self.assertRegex(r.stdout.splitlines()[1], r'^(SENT|QUEUED) ')
+        self.assertEqual(self.read_ledger()['runs'][self.run_id(r.stdout)]['kind'], 'build')
+
+    def test_a_build_does_not_supersede_a_queued_test_run_but_supersedes_an_older_build(self):
+        self.assertEqual(self.build('ci_missing').returncode, 3)   # not a target: nothing recorded
+        self.assertTrue(self.cli('request', '--suite', 'ci', cwd=self.proj).stdout.startswith('SENT'))
+        queued = self.cli('request', '--suite', 'android-release', cwd=self.proj)
+        plain = queued.stdout.split()[1]
+        self.assertTrue(queued.stdout.startswith('QUEUED'), queued.stdout)
+        self.new_commit('two')
+        first = self.run_id(self.build('android-release').stdout)
+        self.assertEqual(self.read_ledger()['runs'][plain]['state'], 'queued')
+        self.new_commit('three')
+        second = self.run_id(self.build('android-release').stdout)
+        runs = self.read_ledger()['runs']
+        self.assertEqual(runs[first]['state'], 'superseded')
+        self.assertEqual(runs[first]['superseded_by'], second)
+        self.assertEqual(runs[plain]['state'], 'queued')
+
+    def test_two_targets_over_one_suite_stay_separate(self):
+        suites = dict(self.SUITES)
+        builds = {'a': {'suite': 'android-release', 'platform': 'android', 'artifacts': ['out/a.aab']},
+                  'b': {'suite': 'android-release', 'platform': 'android', 'artifacts': ['out/b.aab']}}
+        self.push_recipe({'suites': suites, 'builds': builds})
+        first = self.run_id(self.build('a').stdout)
+        second = self.build('b')
+        self.assertNotEqual(self.run_id(second.stdout), first)
+        self.assertTrue(second.stdout.splitlines()[1].startswith('QUEUED'), second.stdout)
+
+    # ---- build-wait
+    def wait(self, rid, *args):
+        return self.cli('build-wait', rid, *args, cwd=self.proj)
+
+    def test_wait_refuses_something_that_is_not_a_ledger_run_id(self):
+        for bad in ('run-7', '20261202-101500', '20261202-101500-zzzz', 'not-a-run', '12-34'):
+            with self.subTest(bad=bad):
+                r = self.wait(bad)
+                self.assertEqual(r.returncode, 2, r.stdout)
+                self.assertIn('BUILD_USAGE', r.stdout)
+
+    def test_wait_on_a_delivered_build(self):
+        self.put_run(RID, result={'run': RID, 'tree': self.tree(), 'exit': 0, 'summary': 'built',
+                                  'artifact_branch': 'cloud-artifacts/' + RID,
+                                  'artifacts': [{'name': 'a.aab', 'bytes': 1, 'sha256': 'x'},
+                                                {'name': 'b.apk', 'bytes': 2, 'sha256': 'y'}]})
+        r = self.wait(RID)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('BUILD_DONE %s 2 file(s)' % RID, r.stdout)
+
+    def test_wait_on_a_red_build(self):
+        self.put_run(RID, result={'run': RID, 'tree': self.tree(), 'exit': 1, 'summary': 'compile error in app'})
+        r = self.wait(RID)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('BUILD_FAILED %s exit=1' % RID, r.stdout)
+        self.assertIn('compile error in app', r.stdout)
+
+    def test_wait_on_a_build_that_ran_but_did_not_deliver(self):
+        self.put_run(RID, result={'run': RID, 'tree': self.tree(), 'exit': 96, 'artifacts_error': 'push rejected'})
+        r = self.wait(RID)
+        self.assertEqual(r.returncode, 8, r.stdout)
+        self.assertIn('BUILD_NO_ARTIFACT %s' % RID, r.stdout)
+        self.assertIn('push rejected', r.stdout)
+
+    def test_wait_on_a_done_run_without_the_branch_field(self):
+        self.put_run(RID, result={'run': RID, 'tree': self.tree(), 'exit': 0, 'summary': 'ok'})
+        r = self.wait(RID)
+        self.assertEqual(r.returncode, 8, r.stdout)
+        self.assertIn('BUILD_NO_ARTIFACT', r.stdout)
+
+    def test_wait_on_expired_and_mismatched_runs(self):
+        for state in ('expired', 'mismatch'):
+            with self.subTest(state=state):
+                self.put_run(RID, state=state, expired_reason='deadline')
+                r = self.wait(RID)
+                self.assertEqual(r.returncode, 5, r.stdout)
+                self.assertIn('BUILD_EXPIRED %s' % RID, r.stdout)
+
+    def test_wait_on_an_unknown_run_is_exit_3(self):
+        self.put_run('20261202-000000-0000')
+        r = self.wait(RID)
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn(RID, r.stdout)
+
+    def test_wait_times_out_with_75(self):
+        now = time.time()
+        self.put_run(RID, state='sent', session='session_X', dispatched=now, deadline=now + 3600, result=None)
+        r = self.wait(RID, '--timeout-min', '0')
+        self.assertEqual(r.returncode, 75, r.stdout)
+        self.assertIn('BUILD_TIMEOUT', r.stdout)
+
+    def test_wait_follows_a_superseded_run_to_its_successor(self):
+        newer = '20261202-111500-cd34'
+        self.put_run(RID, state='superseded', superseded_by=newer, result=None)
+        self.put_run(newer, result={'run': newer, 'tree': self.tree(), 'exit': 0, 'artifact_branch': 'cloud-artifacts/' + newer,
+                                    'artifacts': [{'name': 'a.aab', 'bytes': 1, 'sha256': 'x'}]})
+        r = self.wait(RID)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn('BUILD_DONE %s 1 file(s)' % newer, r.stdout)
+
+    # ---- iOS
+    def test_an_ios_target_without_a_workflow_has_no_route_and_nothing_starts(self):
+        r = self.build('ios')
+        self.assertEqual(r.returncode, 7, r.stdout)
+        self.assertTrue(r.stdout.startswith('BUILD_NO_ROUTE ios'), r.stdout)
+        self.assertEqual(self.claude_calls(), [])
+        self.assertFalse(os.path.exists(self.state) and os.listdir(self.state), 'a ledger was written')
+
+    def test_an_unpushed_commit_is_refused_before_an_ios_target_is_looked_at(self):
+        self.new_commit('local only', push=False)
+        r = self.build('ios')
+        self.assertEqual(r.returncode, 4, r.stdout)
+        self.assertIn('NOT_PUSHED', r.stdout)
+
+    def test_the_route_of_each_platform_is_one_function(self):
+        with open(SCRIPT, encoding='utf-8') as f:
+            source = f.read()
+        self.assertEqual(source.count('DECISION-PENDING'), 0)
+        m = self.module()
+        self.assertEqual(m.build_route('android'), 'cloud-session')
+        self.assertEqual(m.build_route('ios'), 'actions')
+
+    # ---- public repositories
+    def test_a_public_repository_needs_the_opt_in(self):
+        env = {'CLOUD_TESTS_PUBLIC_PROBE_URL': self.origin}
+        r = self.build('android-release', env=env)
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn('BUILD_PUBLIC_REPO', r.stdout)
+        self.assertIn('allow_public', r.stdout)
+        self.assertEqual(self.claude_calls(), [])
+        self.assertFalse(os.path.exists(self.state) and os.listdir(self.state))
+
+    def test_the_opt_in_lets_a_public_repository_build(self):
+        builds = {'t': {'suite': 'android-release', 'platform': 'android', 'artifacts': ['out/*.aab'],
+                        'allow_public': True}}
+        self.push_recipe({'suites': self.SUITES, 'builds': builds})
+        r = self.build('t', env={'CLOUD_TESTS_PUBLIC_PROBE_URL': self.origin})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout.splitlines()[1], r'^(SENT|QUEUED) ')
+
+    def test_a_private_repository_is_not_asked_for_the_opt_in(self):
+        r = self.build('android-release')   # the probe URL points to a path that does not exist
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_the_probe_is_anonymous(self):
+        m = self.module()
+        env = m.anonymous_git_env()
+        self.assertEqual(env['GIT_CONFIG_GLOBAL'], os.devnull)
+        self.assertEqual(env['GIT_CONFIG_SYSTEM'], os.devnull)
+        self.assertEqual(env['GIT_TERMINAL_PROMPT'], '0')
+        self.assertNotIn('SSH_ASKPASS', env)
+        self.assertNotIn('GIT_ASKPASS', {k for k, v in env.items() if v and v != 'true'})
+
+    # ---- excluded projects and fallback mode
+    def test_an_excluded_project_is_not_built_in_the_cloud(self):
+        self.write_config({'excluded_paths': [self.proj]})
+        r = self.build('android-release')
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn('LOCAL', r.stdout)
+        self.assertIn('excluded', r.stdout)
+        self.assertEqual(self.claude_calls(), [])
+
+    def test_fallback_mode_is_local_for_a_build_too(self):
+        script = os.path.join(self.home, '.claude', 'scripts', 'fallback-mode')
+        os.makedirs(os.path.dirname(script), exist_ok=True)
+        with open(script, 'w') as f:
+            f.write('# test double\n')
+        state_dir = os.path.join(self.home, '.claude', 'state', 'fallback-mode')
+        os.makedirs(state_dir, exist_ok=True)
+        with open(os.path.join(state_dir, 'state.json'), 'w') as f:
+            json.dump({'mode': 'fallback', 'written_at': time.time(), 'episode': 1}, f)
+        r = self.build('android-release')
+        self.assertEqual((r.returncode, r.stdout.strip()), (3, 'LOCAL fallback mode'))
+        self.assertEqual(self.claude_calls(), [])
+
+    # ---- the whole route never calls gh, and the old helpers are gone
+    def test_the_whole_route_runs_without_gh_or_actions(self):
+        rid = self.run_id(self.build('android-release').stdout)
+        self.finish(rid)
+        fetched = self.cli('build-fetch', rid, cwd=self.proj)
+        self.assertEqual(fetched.returncode, 0, fetched.stdout + fetched.stderr)
+        self.assertIn('BUILD_FETCHED', fetched.stdout)
+        # (assert_gh_never_ran runs as a cleanup of every test of this class)
+
+    def test_the_github_cli_is_confined_to_the_ios_section(self):
+        with open(SCRIPT, encoding='utf-8') as f:
+            lines = f.read().splitlines()
+        begin = [i for i, l in enumerate(lines) if l.startswith('# ----') and l.endswith('iOS route: GitHub Actions')]
+        end = [i for i, l in enumerate(lines) if l.startswith('# ----') and l.endswith('end of the iOS route')]
+        self.assertEqual((len(begin), len(end)), (1, 1), 'the iOS section needs exactly one banner and one closing banner')
+        self.assertLess(begin[0], end[0])
+        for number, line in enumerate(lines):
+            if begin[0] <= number <= end[0]:
+                continue
+            for text in ('gh(', 'gh_bin', 'CLOUD_TESTS_GH', 'workflow_dispatch', 'gh run', 'gh workflow'):
+                self.assertNotIn(text, line, 'line %d is outside the iOS section' % (number + 1))
+
+    # ---- brief version 4
+    def test_the_brief_is_version_4_and_names_the_artifact_fields(self):
+        m = self.module()
+        self.assertEqual(m.BRIEF_VERSION, 4)
+        brief = m.brief_for(m.Project(self.proj))
+        head = brief.split(m.KIT_BEGIN)[0]
+        for text in ('artifact_branch', 'artifacts_commit', 'artifacts_error', 'cloud-artifacts/'):
+            self.assertIn(text, head)
+        self.assertIn(m.RESULTS_BRANCH, head)
+        for text in ('workflow', 'github actions'):
+            self.assertNotIn(text, brief.lower())
+        brief.encode('ascii')
+
+    def test_the_request_line_carries_the_build_fields_only_for_a_build(self):
+        m = self.module()
+        base = {'run': 'r1', 'sha': 's', 'tree': 't', 'suite': 'ci', 'command': 'c', 'timeout_min': 5}
+        self.assertNotIn('artifacts', json.loads(m.request_line(base).split(' ', 1)[1]))
+        line = json.loads(m.request_line(dict(base, kind='build', target='x', artifacts=['a'], max_mb=7)).split(' ', 1)[1])
+        self.assertEqual((line['target'], line['artifacts'], line['max_mb']), ('x', ['a'], 7))
+
+    def test_exit_96_is_retryable(self):
+        self.assertIn(96, self.module().RETRYABLE_EXITS)
+
+    def test_a_runner_of_brief_version_3_is_replaced(self):
+        m = self.module()
+        now = time.time()
+        m.launch_runner = lambda proj, line: ('session_NEW', None)
+        m.rename_session = lambda session, title: None
+        m.send_followup = mock.Mock(return_value=(True, ''))
+        data = {'runs': {'r1': {'run': 'r1', 'state': 'queued', 'sha': 'a' * 40, 'tree': 'b' * 40, 'suite': 'android-release',
+                                'command': 'make aab', 'timeout_min': 45, 'created': now, 'kind': 'build',
+                                'target': 'android-release', 'artifacts': ['out/*.aab'], 'max_mb': 300}},
+                'runner': {'session': 'session_OLD', 'created': now, 'runs': 1, 'brief_version': 3,
+                           'kit_sha': m.kit_sha()}}
+        proj = mock.Mock()
+        proj.name = 'demo'
+        self.assertEqual(m.dispatch(proj, data, now), 'r1')
+        m.send_followup.assert_not_called()
+        self.assertEqual(data['runner']['session'], 'session_NEW')
+        self.assertEqual(data['runner']['brief_version'], 4)
+        self.assertEqual([x['session'] for x in data['retired']], ['session_OLD'])
+
+
+MANUAL_WORKFLOW = (
+    'name: iOS\n'
+    'on:\n'
+    '  workflow_dispatch:\n'
+    '    inputs:\n'
+    '      configuration:\n'
+    '        description: Build configuration\n'
+    '        type: choice\n'
+    '        options:\n'
+    '          - debug\n'
+    '          - release\n'
+    'jobs:\n'
+    '  build:\n'
+    '    runs-on: macos-latest\n'
+    '    steps:\n'
+    '      - run: echo build\n')
+
+
+def workflow_with(on_text):
+    return 'name: iOS\n' + on_text + 'jobs:\n  build:\n    runs-on: macos-latest\n    steps:\n      - run: echo build\n'
+
+
+MANUAL_SHAPES = {
+    'a scalar': 'on: workflow_dispatch\n',
+    'a scalar with a trailing comment': 'on: workflow_dispatch  # manual only\n',
+    'a flow list': 'on: [workflow_dispatch]\n',
+    'a flow map': 'on: {workflow_dispatch: {}}\n',
+    'a block list': 'on:\n  - workflow_dispatch\n',
+    'a quoted key': '"on":\n  workflow_dispatch:\n',
+    'a single quoted key': "'on':\n  workflow_dispatch:\n",
+    'nested inputs': MANUAL_WORKFLOW.split('jobs:')[0].split('iOS\n')[1],
+    'comments and blank lines': 'on:\n  # only by hand\n\n  workflow_dispatch:   # the one trigger\n\n    inputs:\n      # nested\n      x:\n        type: string\n',
+    'a tab-free deep block': 'on:\n    workflow_dispatch:\n        inputs:\n            a:\n                options: [one, two]\n',
+}
+NOT_MANUAL_SHAPES = {
+    'push': 'on: push\n',
+    'push and manual in a list': 'on: [push, workflow_dispatch]\n',
+    'manual and a pull request in a block': 'on:\n  workflow_dispatch:\n  pull_request:\n    branches: [main]\n',
+    'a schedule': "on:\n  schedule:\n    - cron: '0 0 * * *'\n",
+    'a reusable workflow': 'on: workflow_call\n',
+    'manual and a release': 'on:\n  workflow_dispatch:\n  release:\n    types: [published]\n',
+    'a flow map with push': 'on: {push: {branches: [main]}, workflow_dispatch: {}}\n',
+    'a block list with a pull request': 'on:\n  - workflow_dispatch\n  - pull_request\n',
+    'no on key': 'permissions: read-all\n',
+    'an empty on': 'on:\n',
+    'only a comment under on': 'on:\n  # nothing\n',
+}
+
+
+class TestIosBuilds(Base):
+    """The iOS route: the project's manual GitHub Actions workflow, dispatched with `gh` (the only use of Actions)."""
 
     RECIPE = {'suites': {}, 'builds': {
-        'android-debug': {'workflow': 'app-android.yml', 'inputs': {'variant': 'debug', 'e2e': True},
-                          'artifact': 'app-debug-apk', 'timeout_min': 45},
-        'ios': {'workflow': 'ios.yml', 'ref': 'release'}}}
+        'ios': {'platform': 'ios', 'workflow': 'ios.yml', 'inputs': {'configuration': 'release', 'e2e': True},
+                'artifact': 'app-ipa', 'timeout_min': 45},
+        'ios-release': {'platform': 'ios', 'workflow': 'ios.yml', 'ref': 'release'},
+        'ios-missing': {'platform': 'ios', 'workflow': 'missing.yml'},
+        'ios-reserved': {'platform': 'ios', 'note': 'no route yet'}}}
 
     def setUp(self):
         super().setUp()
@@ -949,15 +1694,22 @@ class TestBuilds(Base):
         with open(gh, 'w') as f:
             f.write(FAKE_GH)
         os.chmod(gh, 0o755)
+        self.claude_log = os.path.join(self.tmp, 'claude-calls.log')
+        claude = os.path.join(self.tmp, 'logging-claude')
+        with open(claude, 'w') as f:
+            f.write('#!/bin/sh\necho "$*" >> "%s"\nexit 1\n' % self.claude_log)
+        os.chmod(claude, 0o755)
         self.env.update(CLOUD_TESTS_GH=gh, FAKE_GH_DIR=self.gh_dir, CLOUD_TESTS_BUILD_POLL_S='0.05',
-                        CLOUD_TESTS_BUILD_FIND_S='1')
+                        CLOUD_TESTS_BUILD_FIND_S='1', CLOUD_TESTS_CLAUDE=claude)
         os.environ.update(self.env)
         self.origin = os.path.join(self.tmp, 'origin.git')
         subprocess.run(['git', 'init', '-q', '--bare', '-b', 'main', self.origin], env=self.env, check=True)
-        self.proj = self.repo(files={'a.txt': 'hi\n', '.claude/cloud-tests.json': json.dumps(self.RECIPE)})
+        self.proj = self.repo(files={'a.txt': 'hi\n', '.claude/cloud-tests.json': json.dumps(self.RECIPE),
+                                     '.github/workflows/ios.yml': MANUAL_WORKFLOW})
         self.git('remote', 'add', 'origin', self.origin, cwd=self.proj)
         self.git('push', '-q', 'origin', 'main', cwd=self.proj)
 
+    # ---- helpers
     def gh_write(self, name, text):
         with open(os.path.join(self.gh_dir, name), 'w') as f:
             f.write(text)
@@ -969,90 +1721,137 @@ class TestBuilds(Base):
         except OSError:
             return []
 
+    def claude_calls(self):
+        return os.path.exists(self.claude_log)
+
     def listing(self, *rows):
         self.gh_write('list.json', json.dumps([{'databaseId': i, 'createdAt': at, 'event': ev} for i, at, ev in rows]))
 
-    # ---- recipe validation
-    def test_the_recipe_loader_accepts_a_good_section_and_normalises_it(self):
-        m = self.module()
-        got = m.validate_builds(self.RECIPE)
-        self.assertEqual(got['android-debug'], {'workflow': 'app-android.yml', 'ref': None,
-                                                'inputs': {'variant': 'debug', 'e2e': 'true'},
-                                                'artifact': 'app-debug-apk', 'timeout_min': 45})
-        self.assertEqual(got['ios']['ref'], 'release')
-        self.assertEqual(got['ios']['timeout_min'], 60)
-        self.assertEqual(m.validate_builds({'suites': {}}), {})
+    def commit_file(self, rel, text, push=True):
+        full = os.path.join(self.proj, rel)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, 'w') as f:
+            f.write(text)
+        self.git('add', '-A', cwd=self.proj)
+        self.git('commit', '-qm', 'edit ' + rel, cwd=self.proj)
+        if push:
+            self.git('push', '-q', 'origin', 'main', cwd=self.proj)
 
-    def test_a_note_for_people_is_accepted_and_left_out_of_the_normalised_target(self):
-        m = self.module()
-        got = m.validate_builds({'builds': {'a': {'workflow': 'w.yml', 'note': 'Build-only dispatch.'}}})
-        self.assertNotIn('note', got['a'])
-        with self.assertRaises(ValueError) as caught:
-            m.validate_builds({'builds': {'a': {'workflow': 'w.yml', 'note': ['x']}}})
-        self.assertIn('note', str(caught.exception))
+    def assert_no_android_state(self):
+        self.assertFalse([n for n in os.listdir(self.state) if n.endswith('.json') or n.endswith('.lock')]
+                         if os.path.isdir(self.state) else [], 'the ledger or a lock was written')
+        self.assertFalse(self.claude_calls(), 'claude was called')
 
-    def test_the_recipe_loader_rejects_a_bad_section_with_the_reason(self):
+    # ---- the manual-only reading of a workflow
+    def test_the_triggers_of_every_manual_shape_are_workflow_dispatch_alone(self):
         m = self.module()
-        for builds, text in [('x', 'must be an object'), ({'a': 'x'}, 'must be an object'),
-                             ({'a': {}}, 'workflow'), ({'a': {'workflow': 'w.yml', 'bogus': 1}}, 'unknown key'),
-                             ({'a': {'workflow': 'w.yml', 'inputs': []}}, 'inputs'),
-                             ({'a': {'workflow': 'w.yml', 'inputs': {'k': [1]}}}, 'inputs.k'),
-                             ({'a': {'workflow': 'w.yml', 'timeout_min': 0}}, 'timeout_min'),
-                             ({'a': {'workflow': 'w.yml', 'timeout_min': '9'}}, 'timeout_min'),
-                             ({'a': {'workflow': 'w.yml', 'artifact': ''}}, 'artifact'),
-                             ({'bad name': {'workflow': 'w.yml'}}, 'target name')]:
-            with self.subTest(builds=builds):
-                with self.assertRaises(ValueError) as caught:
-                    m.validate_builds({'builds': builds})
-                self.assertIn(text, str(caught.exception))
+        for name, on_text in MANUAL_SHAPES.items():
+            with self.subTest(shape=name):
+                self.assertEqual(m.workflow_triggers(workflow_with(on_text)), {'workflow_dispatch'})
 
-    def test_an_invalid_recipe_stops_the_command_with_exit_2(self):
-        self.repo('bad', files={'.claude/cloud-tests.json': json.dumps({'builds': {'a': {'workflow': ''}}})})
-        r = self.cli('build', 'a', cwd=os.path.join(self.tmp, 'bad'))
+    def test_every_other_shape_is_not_manual(self):
+        m = self.module()
+        for name, on_text in NOT_MANUAL_SHAPES.items():
+            with self.subTest(shape=name):
+                self.assertNotEqual(m.workflow_triggers(workflow_with(on_text)), {'workflow_dispatch'})
+
+    def test_children_of_a_trigger_are_not_triggers(self):
+        m = self.module()
+        text = workflow_with('on:\n  workflow_dispatch:\n    inputs:\n      push:\n        type: boolean\n'
+                             '      schedule:\n        type: string\n')
+        self.assertEqual(m.workflow_triggers(text), {'workflow_dispatch'})
+
+    def test_a_manual_workflow_of_each_shape_is_dispatched(self):
+        for name, on_text in MANUAL_SHAPES.items():
+            with self.subTest(shape=name):
+                self.commit_file('.github/workflows/ios.yml', workflow_with(on_text))
+                self.listing((70, '__NOW__', 'workflow_dispatch'))
+                self.gh_write('dispatched', '')
+                os.remove(os.path.join(self.gh_dir, 'dispatched'))
+                r = self.cli('build', 'ios', cwd=self.proj)
+                self.assertEqual(r.returncode, 0, name + r.stdout + r.stderr)
+                self.assertEqual(r.stdout.splitlines()[0], 'BUILD_RUN 70')
+
+    def test_every_other_trigger_is_refused_before_gh_is_called(self):
+        for name, on_text in NOT_MANUAL_SHAPES.items():
+            with self.subTest(shape=name):
+                self.commit_file('.github/workflows/ios.yml', workflow_with(on_text))
+                r = self.cli('build', 'ios', cwd=self.proj)
+                self.assertEqual(r.returncode, 2, name + r.stdout)
+                self.assertIn('BUILD_WORKFLOW_NOT_MANUAL', r.stdout)
+                self.assertIn('ios.yml', r.stdout)
+                self.assertIn('workflow_dispatch', r.stdout)
+                self.assertIn('only when a version is being published', r.stdout)
+                self.assertEqual(self.gh_calls(), [])
+
+    def test_the_offending_trigger_is_named(self):
+        self.commit_file('.github/workflows/ios.yml', workflow_with(NOT_MANUAL_SHAPES['push and manual in a list']))
+        r = self.cli('build', 'ios', cwd=self.proj)
+        self.assertIn('push', r.stdout)
+
+    def test_a_missing_workflow_file_is_the_same_refusal(self):
+        r = self.cli('build', 'ios-missing', cwd=self.proj)
         self.assertEqual(r.returncode, 2, r.stdout)
-        self.assertIn('BUILD_RECIPE_INVALID', r.stdout)
+        self.assertIn('BUILD_WORKFLOW_NOT_MANUAL', r.stdout)
+        self.assertIn('missing.yml', r.stdout)
         self.assertEqual(self.gh_calls(), [])
 
-    def test_a_project_without_builds_says_to_park_and_tell_the_supervisor(self):
-        self.repo('plain', files={'.claude/cloud-tests.json': json.dumps({'suites': {}})})
-        r = self.cli('build', 'a', cwd=os.path.join(self.tmp, 'plain'))
-        self.assertEqual(r.returncode, 3)
-        self.assertTrue(r.stdout.startswith('LOCAL'), r.stdout)
-        self.assertIn('supervisor', r.stdout)
-        self.assertEqual(self.gh_calls(), [])
+    def test_the_workflow_is_read_at_the_pushed_commit_not_in_the_working_tree(self):
+        with open(os.path.join(self.proj, '.github/workflows/ios.yml'), 'w') as f:
+            f.write(workflow_with('on: push\n'))
+        self.listing((71, '__NOW__', 'workflow_dispatch'))
+        r = self.cli('build', 'ios', cwd=self.proj)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.git('checkout', '-q', '.github/workflows/ios.yml', cwd=self.proj)
+        self.commit_file('.github/workflows/ios.yml', workflow_with('on: push\n'))
+        with open(os.path.join(self.proj, '.github/workflows/ios.yml'), 'w') as f:
+            f.write(MANUAL_WORKFLOW)
+        r = self.cli('build', 'ios', cwd=self.proj)
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn('BUILD_WORKFLOW_NOT_MANUAL', r.stdout)
 
     # ---- build
     def test_build_dispatches_the_workflow_and_prints_the_new_run(self):
         self.listing((900, '__OLD__', 'workflow_dispatch'), (901, '__NOW__', 'push'), (902, '__NOW__', 'workflow_dispatch'))
-        r = self.cli('build', 'android-debug', cwd=self.proj)
+        r = self.cli('build', 'ios', cwd=self.proj)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout.splitlines()[0], 'BUILD_RUN 902')
         calls = self.gh_calls()
-        self.assertEqual(calls[0], ['workflow', 'run', 'app-android.yml', '--ref', 'main', '-f', 'variant=debug',
+        self.assertEqual(calls[0], ['workflow', 'run', 'ios.yml', '--ref', 'main', '-f', 'configuration=release',
                                     '-f', 'e2e=true'])
-        self.assertEqual(calls[1][:6], ['run', 'list', '--workflow', 'app-android.yml', '--branch', 'main'])
+        self.assertEqual(calls[1][:6], ['run', 'list', '--workflow', 'ios.yml', '--branch', 'main'])
         self.assertIn('databaseId,createdAt,event', calls[1])
-        self.assertIn('wait', r.stdout)
+        self.assertIn('build-wait 902', r.stdout)
+        self.assertIn('by hand', r.stdout)
+        self.assertIn('only when a version is being published', r.stdout)
+        self.assertEqual(len([c for c in calls if c[:2] == ['workflow', 'run']]), 1)
+
+    def test_nothing_of_the_android_route_is_touched(self):
+        self.listing((1, '__NOW__', 'workflow_dispatch'))
+        self.assertEqual(self.cli('build', 'ios', cwd=self.proj).returncode, 0)
+        self.assert_no_android_state()
+        self.assertHomeEmpty()
 
     def test_build_ref_option_and_recipe_ref(self):
         self.git('checkout', '-q', '-b', 'release', cwd=self.proj)
         self.git('push', '-q', 'origin', 'release', cwd=self.proj)
         self.listing((7, '__NOW__', 'workflow_dispatch'))
-        r = self.cli('build', 'ios', cwd=self.proj)
+        r = self.cli('build', 'ios-release', cwd=self.proj)
         self.assertEqual(r.stdout.splitlines()[0], 'BUILD_RUN 7', r.stdout)
         self.assertEqual(self.gh_calls()[0], ['workflow', 'run', 'ios.yml', '--ref', 'release'])
-        r = self.cli('build', 'ios', '--ref', 'main', cwd=self.proj)
+        r = self.cli('build', 'ios-release', '--ref', 'main', cwd=self.proj)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.gh_calls()[2], ['workflow', 'run', 'ios.yml', '--ref', 'main'])
 
     def test_an_old_run_is_not_taken_for_the_new_one_and_none_means_not_found(self):
         self.listing((900, '__OLD__', 'workflow_dispatch'), (901, '__NOW__', 'schedule'))
-        r = self.cli('build', 'android-debug', cwd=self.proj)
+        r = self.cli('build', 'ios', cwd=self.proj)
         self.assertEqual(r.returncode, 5, r.stdout)
         self.assertIn('BUILD_RUN_NOT_FOUND', r.stdout)
 
     def test_a_failed_dispatch_is_reported_with_gh_s_reason(self):
         self.gh_write('dispatch_rc', '1')
-        r = self.cli('build', 'android-debug', cwd=self.proj)
+        r = self.cli('build', 'ios', cwd=self.proj)
         self.assertEqual(r.returncode, 5)
         self.assertIn('BUILD_DISPATCH_FAILED', r.stdout)
         self.assertIn('workflow_dispatch', r.stdout)
@@ -1061,21 +1860,45 @@ class TestBuilds(Base):
     def test_unknown_target_and_unpushed_commit(self):
         r = self.cli('build', 'nope', cwd=self.proj)
         self.assertEqual(r.returncode, 3)
-        self.assertIn('android-debug', r.stdout)
-        with open(os.path.join(self.proj, 'b.txt'), 'w') as f:
-            f.write('x')
-        self.git('add', '-A', cwd=self.proj)
-        self.git('commit', '-qm', 'local only', cwd=self.proj)
-        r = self.cli('build', 'android-debug', cwd=self.proj)
+        self.assertIn('ios', r.stdout)
+        self.commit_file('b.txt', 'x', push=False)
+        r = self.cli('build', 'ios', cwd=self.proj)
         self.assertEqual(r.returncode, 4)
         self.assertIn('NOT_PUSHED', r.stdout)
         self.assertEqual(self.gh_calls(), [])
 
+    def test_a_target_without_a_workflow_has_no_route(self):
+        r = self.cli('build', 'ios-reserved', cwd=self.proj)
+        self.assertEqual(r.returncode, 7, r.stdout)
+        self.assertTrue(r.stdout.startswith('BUILD_NO_ROUTE ios'), r.stdout)
+        self.assertEqual(self.gh_calls(), [])
+        self.assert_no_android_state()
+
     def test_an_excluded_project_is_not_built_in_the_cloud(self):
         self.write_config({'excluded_paths': [self.proj]})
-        r = self.cli('build', 'android-debug', cwd=self.proj)
+        r = self.cli('build', 'ios', cwd=self.proj)
         self.assertEqual(r.returncode, 3)
         self.assertIn('excluded project', r.stdout)
+        self.assertEqual(self.gh_calls(), [])
+
+    def test_fallback_mode_is_local_for_ios_too(self):
+        script = os.path.join(self.home, '.claude', 'scripts', 'fallback-mode')
+        os.makedirs(os.path.dirname(script), exist_ok=True)
+        with open(script, 'w') as f:
+            f.write('# test double\n')
+        state_dir = os.path.join(self.home, '.claude', 'state', 'fallback-mode')
+        os.makedirs(state_dir, exist_ok=True)
+        with open(os.path.join(state_dir, 'state.json'), 'w') as f:
+            json.dump({'mode': 'fallback', 'written_at': time.time(), 'episode': 1}, f)
+        r = self.cli('build', 'ios', cwd=self.proj)
+        self.assertEqual((r.returncode, r.stdout.strip()), (3, 'LOCAL fallback mode'))
+        self.assertEqual(self.gh_calls(), [])
+
+    def test_an_invalid_recipe_stops_the_command_with_exit_2(self):
+        self.commit_file('.claude/cloud-tests.json', json.dumps({'builds': {'ios': {'platform': 'ios', 'workflow': ''}}}))
+        r = self.cli('build', 'ios', cwd=self.proj)
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn('BUILD_RECIPE_INVALID', r.stdout)
         self.assertEqual(self.gh_calls(), [])
 
     # ---- build-wait
@@ -1091,6 +1914,7 @@ class TestBuilds(Base):
         views = [c for c in self.gh_calls() if c[:2] == ['run', 'view']]
         self.assertEqual(len(views), 3)
         self.assertEqual(views[0], ['run', 'view', '5', '--json', 'status,conclusion,url'])
+        self.assert_no_android_state()
 
     def test_wait_failure_and_cancelled_exit_1_with_the_url(self):
         for conclusion in ('failure', 'cancelled', 'timed_out'):
@@ -1121,24 +1945,25 @@ class TestBuilds(Base):
         r = self.cli('build-wait', 'run-7', cwd=self.proj)
         self.assertEqual(r.returncode, 2)
         self.assertIn('BUILD_USAGE', r.stdout)
+        self.assertEqual(self.gh_calls(), [])
 
     # ---- build-fetch
     def test_fetch_downloads_the_named_artifact_and_prints_sha256(self):
         import hashlib
-        self.gh_write('files.json', json.dumps({'app-debug.apk': 'APKDATA', 'sub/mapping.txt': 'map'}))
-        r = self.cli('build-fetch', '902', '--target', 'android-debug', cwd=self.proj)
+        self.gh_write('files.json', json.dumps({'app.ipa': 'IPADATA', 'sub/mapping.txt': 'map'}))
+        r = self.cli('build-fetch', '902', '--target', 'ios', cwd=self.proj)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         dest = os.path.join(self.proj, '.claude', 'context', 'cloud-builds', '902')
-        self.assertEqual(self.gh_calls()[0], ['run', 'download', '902', '-n', 'app-debug-apk', '-D', dest])
-        digest = hashlib.sha256(b'APKDATA').hexdigest()
-        self.assertIn(f'{digest}  7  {os.path.join(dest, "app-debug.apk")}', r.stdout)
+        self.assertEqual(self.gh_calls()[0], ['run', 'download', '902', '-n', 'app-ipa', '-D', dest])
+        digest = hashlib.sha256(b'IPADATA').hexdigest()
+        self.assertIn(f'{digest}  7  {os.path.join(dest, "app.ipa")}', r.stdout)
         self.assertIn(hashlib.sha256(b'map').hexdigest(), r.stdout)
         self.assertIn('BUILD_FETCHED 902 2 file(s)', r.stdout)
 
     def test_fetch_dir_option_and_all_artifacts_when_none_is_named(self):
         self.gh_write('files.json', json.dumps({'a.ipa': 'x'}))
         out = os.path.join(self.tmp, 'out')
-        r = self.cli('build-fetch', '5', '--target', 'ios', '--dir', out, cwd=self.proj)
+        r = self.cli('build-fetch', '5', '--target', 'ios-release', '--dir', out, cwd=self.proj)
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertEqual(self.gh_calls()[0], ['run', 'download', '5', '-D', out])
         self.assertTrue(os.path.exists(os.path.join(out, 'a.ipa')))
@@ -1155,20 +1980,257 @@ class TestBuilds(Base):
 
     def test_fetch_without_target_uses_the_record_of_the_build_that_started_the_run(self):
         self.listing((31, '__NOW__', 'workflow_dispatch'))
-        self.assertEqual(self.cli('build', 'android-debug', cwd=self.proj).returncode, 0)
-        self.gh_write('files.json', json.dumps({'a.apk': 'x'}))
+        self.assertEqual(self.cli('build', 'ios', cwd=self.proj).returncode, 0)
+        self.gh_write('files.json', json.dumps({'a.ipa': 'x'}))
         r = self.cli('build-fetch', '31', cwd=self.proj)
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn(['run', 'download', '31', '-n', 'app-debug-apk'], [c[:5] for c in self.gh_calls()])
+        self.assertIn(['run', 'download', '31', '-n', 'app-ipa'], [c[:5] for c in self.gh_calls()])
         r = self.cli('build-fetch', '99', cwd=self.proj)
         self.assertEqual(r.returncode, 2)
 
-    def test_nothing_here_takes_a_slot_or_touches_the_ledger(self):
-        self.listing((1, '__NOW__', 'workflow_dispatch'))
-        self.cli('build', 'android-debug', cwd=self.proj)
-        self.assertFalse([n for n in os.listdir(self.state) if n.endswith('.json') or n.endswith('.lock')]
-                         if os.path.isdir(self.state) else [])
-        self.assertHomeEmpty()
+    def test_fetch_of_a_ledger_run_id_with_a_target_is_refused(self):
+        r = self.cli('build-fetch', RID, '--target', 'ios', cwd=self.proj)
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn('BUILD_USAGE', r.stdout)
+        self.assertEqual(self.gh_calls(), [])
+
+
+
+class TestBuildFetch(BuildBase):
+    """`build-fetch`: the artifact branch of a run comes back, verified, and only then is it deleted."""
+
+    def deliver(self, **kw):
+        """A done build run with its artifact branch on origin; returns (result fields, destination folder)."""
+        tamper = kw.pop('tamper', None)
+        fields = self.make_branch(RID, tamper=tamper, **kw)
+        self.put_run(RID, result=dict({'run': RID, 'tree': self.tree(), 'exit': 0, 'duration_s': 9, 'summary': 'built'},
+                                      **fields))
+        return fields, os.path.join(self.proj, '.claude', 'context', 'cloud-builds', RID)
+
+    def fetch(self, *args):
+        return self.cli('build-fetch', RID, *args, cwd=self.proj)
+
+    @staticmethod
+    def sha(text):
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    @staticmethod
+    def edit_manifest(**changes):
+        def tamper(out):
+            path = os.path.join(out, 'manifest.json')
+            with open(path) as f:
+                manifest = json.load(f)
+            manifest.update(changes)
+            with open(path, 'w') as f:
+                json.dump(manifest, f)
+        return tamper
+
+    def assert_nothing_written(self, dest):
+        self.assertFalse(os.path.exists(os.path.join(dest, 'app.aab')), 'a file reached the destination')
+        parent = os.path.dirname(dest)
+        self.assertEqual([n for n in os.listdir(parent)] if os.path.isdir(parent) else [], [],
+                         'something was left next to the destination')
+        self.assertEqual(os.listdir(self.env['TMPDIR']), [], 'a scratch directory was left behind')
+
+    def test_a_good_artifact_is_fetched_joined_and_verified(self):
+        _fields, dest = self.deliver()
+        refs = self.git('for-each-ref', cwd=self.proj)
+        head = self.head()
+        r = self.fetch()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        digest = self.sha('AABDATA-0123456789')
+        with open(os.path.join(dest, 'app.aab')) as f:
+            self.assertEqual(f.read(), 'AABDATA-0123456789')
+        self.assertIn('%s  18  %s' % (digest, os.path.join(dest, 'app.aab')), r.stdout)
+        self.assertIn('BUILD_FETCHED %s 1 file(s) in %s' % (RID, dest), r.stdout)
+        self.assertIn('not signed', r.stdout)
+        self.assertEqual((self.git('for-each-ref', cwd=self.proj), self.head()), (refs, head))
+        self.git('diff', '--quiet', cwd=self.proj)
+        self.assertEqual(os.listdir(self.env['TMPDIR']), [], 'a scratch directory was left behind')
+        record = self.read_ledger()['runs'][RID]['fetch']
+        self.assertEqual(record['dir'], dest)
+        self.assertEqual(record['files'][0]['sha256'], digest)
+
+    def test_the_branch_is_deleted_after_the_fetch(self):
+        self.deliver()
+        self.assertTrue(self.remote_ref('refs/heads/cloud-artifacts/' + RID))
+        r = self.fetch()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(self.remote_ref('refs/heads/cloud-artifacts/' + RID), '')
+        self.assertIn('deleted', r.stdout)
+
+    def test_keep_branch_keeps_it(self):
+        self.deliver()
+        r = self.fetch('--keep-branch')
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertTrue(self.remote_ref('refs/heads/cloud-artifacts/' + RID))
+
+    def test_dir_option_chooses_the_destination(self):
+        self.deliver()
+        out = os.path.join(self.tmp, 'elsewhere')
+        r = self.fetch('--dir', out)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertTrue(os.path.exists(os.path.join(out, 'app.aab')))
+
+    def test_a_manifest_of_another_commit_tree_or_run_is_refused(self):
+        for field in ('commit', 'tree', 'run'):
+            with self.subTest(field=field):
+                value = '20200101-000000-ffff' if field == 'run' else 'f' * 40
+                _fields, dest = self.deliver(tamper=self.edit_manifest(**{field: value}))
+                r = self.fetch()
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn('BUILD_VERIFY_FAILED', r.stdout)
+                self.assertIn(field, r.stdout)
+                self.assert_nothing_written(dest)
+                self.assertTrue(self.remote_ref('refs/heads/cloud-artifacts/' + RID), 'the evidence was deleted')
+                self.git('push', '-q', self.origin, '--delete', 'cloud-artifacts/' + RID, cwd=self.proj)
+                shutil.rmtree(os.path.join(self.tmp, 'cloud-checkout-' + RID))
+                shutil.rmtree(os.path.join(self.tmp, RID + '.artifacts'))
+
+    def test_a_corrupted_part_is_refused_naming_the_file_and_its_hash(self):
+        def tamper(out):
+            path = os.path.join(out, 'app.aab.part.01')
+            with open(path, 'rb') as f:
+                data = bytearray(f.read())
+            data[0] ^= 0xFF
+            with open(path, 'wb') as f:
+                f.write(bytes(data))
+        _fields, dest = self.deliver(tamper=tamper)
+        r = self.fetch()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('BUILD_VERIFY_FAILED', r.stdout)
+        self.assertIn('app.aab', r.stdout)
+        self.assertIn(self.sha('AABDATA-0123456789'), r.stdout)
+        self.assert_nothing_written(dest)
+        self.assertTrue(self.remote_ref('refs/heads/cloud-artifacts/' + RID))
+
+    def test_a_branch_that_is_not_the_recorded_commit_is_refused(self):
+        fields, dest = self.deliver()
+        self.put_run(RID, result=dict({'run': RID, 'tree': self.tree(), 'exit': 0}, **dict(fields, artifacts_commit='e' * 40)))
+        r = self.fetch()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('BUILD_VERIFY_FAILED', r.stdout)
+        self.assert_nothing_written(dest)
+
+    def test_a_result_that_disagrees_with_the_manifest_is_refused(self):
+        fields, dest = self.deliver()
+        wrong = [dict(fields['artifacts'][0], sha256='0' * 64)]
+        self.put_run(RID, result=dict({'run': RID, 'tree': self.tree(), 'exit': 0}, **dict(fields, artifacts=wrong)))
+        r = self.fetch()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('BUILD_VERIFY_FAILED', r.stdout)
+        self.assert_nothing_written(dest)
+
+    def test_a_run_that_is_not_finished_or_has_no_branch(self):
+        self.put_run(RID, state='queued', result=None)
+        r = self.fetch()
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn('BUILD_NOT_READY', r.stdout)
+        self.put_run(RID, result={'run': RID, 'tree': self.tree(), 'exit': 0})
+        r = self.fetch()
+        self.assertEqual(r.returncode, 8, r.stdout)
+        self.assertIn('BUILD_NO_ARTIFACT', r.stdout)
+
+    def test_an_unknown_run_and_a_bad_id(self):
+        self.assertEqual(self.cli('build-fetch', 'not-a-run', cwd=self.proj).returncode, 2)
+        r = self.fetch()
+        self.assertEqual(r.returncode, 3, r.stdout)
+
+    def test_fetching_twice_is_safe(self):
+        _fields, dest = self.deliver()
+        first = self.fetch()
+        self.assertEqual(first.returncode, 0, first.stdout)
+        second = self.fetch()
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertIn('already local', second.stdout)
+        self.assertIn('%s  18  %s' % (self.sha('AABDATA-0123456789'), os.path.join(dest, 'app.aab')), second.stdout)
+
+    def test_nothing_left_to_fetch_says_to_request_a_new_build(self):
+        _fields, dest = self.deliver()
+        self.assertEqual(self.fetch().returncode, 0)
+        shutil.rmtree(dest)
+        r = self.fetch()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('BUILD_BRANCH_GONE', r.stdout)
+        self.assertIn('new build', r.stdout)
+
+    def test_a_foreign_branch_with_the_same_prefix_is_never_touched(self):
+        self.deliver()
+        self.git('push', '-q', 'origin', 'HEAD:refs/heads/cloud-artifacts/other-6f1a', cwd=self.proj)
+        self.assertEqual(self.fetch().returncode, 0)
+        self.assertTrue(self.remote_ref('refs/heads/cloud-artifacts/other-6f1a'))
+
+    def test_a_failed_deletion_does_not_fail_the_fetch(self):
+        _fields, dest = self.deliver()
+        self.refuse_deletions()
+        r = self.fetch()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('WARN', r.stdout)
+        self.assertTrue(os.path.exists(os.path.join(dest, 'app.aab')))
+        self.assertTrue(self.remote_ref('refs/heads/cloud-artifacts/' + RID))
+
+    def test_several_files_and_parts_come_back_whole(self):
+        files = {'out/app.aab': 'A' * 20, 'out/mapping.aab': 'B' * 9}
+        fields, dest = self.deliver(files=files)
+        r = self.fetch()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn('BUILD_FETCHED %s 2 file(s)' % RID, r.stdout)
+        for name, text in (('app.aab', 'A' * 20), ('mapping.aab', 'B' * 9)):
+            with open(os.path.join(dest, name)) as f:
+                self.assertEqual(f.read(), text)
+
+
+class TestBuildPrune(BuildBase):
+    """Unfetched artifact branches are pruned by the next `build` after three days, and `status` shows them."""
+
+    def stale(self, rid, age_s, **extra):
+        fields = self.make_branch(rid)
+        self.put_run(rid, finished=time.time() - age_s, key='old-' + rid,
+                     result=dict({'run': rid, 'tree': self.tree(), 'exit': 0}, **fields), **extra)
+
+    def test_a_stale_branch_is_pruned_by_the_next_build(self):
+        self.stale(RID, 4 * 86400)
+        r = self.build('android-release')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.remote_ref('refs/heads/cloud-artifacts/' + RID), '')
+        self.assertEqual(r.stdout.count('PRUNED cloud-artifacts/%s' % RID), 1, r.stdout)
+        self.assertTrue(r.stdout.startswith('BUILD_RUN'))
+
+    def test_a_recent_branch_is_kept(self):
+        self.stale(RID, 86400)
+        r = self.build('android-release')
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertTrue(self.remote_ref('refs/heads/cloud-artifacts/' + RID))
+        self.assertNotIn('PRUNED', r.stdout)
+
+    def test_a_fetched_run_is_not_pruned_again(self):
+        self.stale(RID, 4 * 86400, fetch={'dir': '/x', 'files': [], 'at': time.time()})
+        self.build('android-release')
+        self.assertTrue(self.remote_ref('refs/heads/cloud-artifacts/' + RID))
+
+    def test_a_foreign_branch_with_the_same_prefix_is_left_alone(self):
+        self.stale(RID, 4 * 86400)
+        self.git('push', '-q', 'origin', 'HEAD:refs/heads/cloud-artifacts/other-6f1a', cwd=self.proj)
+        self.build('android-release')
+        self.assertTrue(self.remote_ref('refs/heads/cloud-artifacts/other-6f1a'))
+
+    def test_a_failure_to_prune_never_stops_the_build(self):
+        self.stale(RID, 4 * 86400)
+        self.refuse_deletions()
+        r = self.build('android-release')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout.splitlines()[0], r'^BUILD_RUN ')
+        self.assertTrue(self.remote_ref('refs/heads/cloud-artifacts/' + RID))
+
+    def test_status_lists_each_unfetched_branch_with_its_age(self):
+        self.stale(RID, 5 * 3600)
+        r = self.cli('status', cwd=self.proj)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        line = [l for l in r.stdout.splitlines() if 'cloud-artifacts/' + RID in l]
+        self.assertEqual(len(line), 1, r.stdout)
+        self.assertIn(RID, line[0])
+        self.assertIn('age_h=5', line[0])
+        self.assertIn('unfetched', line[0])
 
 
 if __name__ == '__main__':
