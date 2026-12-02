@@ -70,14 +70,15 @@ class SubprojectSkillLintTest(sl.Base):
         section = text.split('## Supervisoras que faltan', 1)[1].split('\n## ', 1)[0]
         for needle in ('start_session', '--subproject', 'HELD'):
             self.assertIn(needle, section)
-        entry = (SKILL_DIR / 'reference/cambios.md').read_text(encoding='utf-8').split('\n## 20', 1)[1].split('\n## 20', 1)[0]
+        text = (SKILL_DIR / 'reference/cambios.md').read_text(encoding='utf-8')
+        entry = text.split('\n## 2026-12-01', 1)[1].split('\n## 20', 1)[0]   # the subprojects entry, not the newest one
         self.assertIn('Supervisoras que faltan', entry)
 
-    def test_the_newest_reload_entry_tells_a_running_supervisor_what_to_do(self):
+    def test_the_subprojects_reload_entry_tells_a_running_supervisor_what_to_do(self):
         text = (SKILL_DIR / 'reference/cambios.md').read_text(encoding='utf-8')
         headings = re.findall(r'^## (20\d\d-.+)$', text, re.M)   # the template in the opening fence is not an entry
-        self.assertIn('subproyectos', headings[0].lower(), headings[:3])
-        entry = text.split('\n## 20', 1)[1].split('\n## 20', 1)[0]
+        heading = next(h for h in headings if 'subproyectos' in h.lower())   # later entries may be about something else
+        entry = text.split('\n## ' + heading, 1)[1].split('\n## 20', 1)[0]
         for needle in ('subproyectos.md', 'assign', 'rearma'):
             self.assertIn(needle, entry.lower())
 
