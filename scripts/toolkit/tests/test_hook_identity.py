@@ -79,15 +79,25 @@ class HookIdentity(base.Sandbox):
         self.run_cli('install', override=True)
         self.assertEqual(self.matchers('personal-gate'), ['Bash|Monitor'])
 
-    def test_a_hand_made_entry_is_never_touched_nor_doubled(self):
-        hand = entry('Bash|HandMade', f'{self.home}/.claude/hooks/{GATE}')
-        self.write('settings.json', json.dumps({'hooks': {'PreToolUse': [hand]}}))
-        code, out = self.run_cli('install')
-        self.assertEqual(code, 0, out)
-        self.assertEqual(self.matchers(GATE), ['Bash|HandMade'])
-        self.assertIn('is in settings.json by hand', out)
+    def test_a_command_no_source_declares_is_never_touched(self):
+        mine = entry('Bash|HandMade', '~/bin/hand-made')
+        self.write('settings.json', json.dumps({'hooks': {'PreToolUse': [mine]}}))
+        self.assertEqual(self.run_cli('install')[0], 0)
+        self.assertEqual(self.live('hand-made'), [mine])
+        self.assertEqual(self.run_cli('uninstall')[0], 0)
+        self.assertEqual(self.settings()['hooks'], {'PreToolUse': [mine]})
+
+    def test_an_entry_that_was_there_before_the_install_is_updated_in_place_and_kept_by_uninstall(self):
+        # the machine was set up by hand (or by an older installer without a record): same command, other matcher
+        old = entry('Bash|OldTool', f'{self.home}/.claude/hooks/{GATE}')
+        self.write('settings.json', json.dumps({'hooks': {'PreToolUse': [old]}}))
+        self.assertEqual(self.run_cli('install')[0], 0)
+        self.assertEqual(len(self.live(GATE)), 1)
+        self.assertNotEqual(self.matchers(GATE), ['Bash|OldTool'])
+        manifest = json.loads((self.target / 'toolkit/installed.json').read_text())
+        self.assertFalse([k for k in manifest['hooks_added'] if GATE in k[2]])      # not added by the installer
         self.run_cli('uninstall')
-        self.assertEqual(self.matchers(GATE), ['Bash|HandMade'])
+        self.assertEqual(len(self.live(GATE)), 1)                                   # so uninstall leaves it
 
     def test_one_command_under_several_matchers_is_reconciled_per_matcher(self):
         four = ['startup', 'resume', 'clear', 'compact']
