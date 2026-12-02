@@ -183,8 +183,8 @@ def _table(rows, empty) -> str:
     return f'<table>{body}</table>'
 
 
-def render_page(cfg: dict, now_ts: float) -> str:
-    d = Data(cfg, now_ts)
+def render_page(cfg: dict, now_ts: float, data: Data | None = None) -> str:
+    d = data or Data(cfg, now_ts)
     s = status_data(cfg, now_ts, d)
     labels = cfg['labels']
     rank = ranking(d, d.since(week_start(cfg, now_ts)))
@@ -221,10 +221,10 @@ def render_page(cfg: dict, now_ts: float) -> str:
         '</main></body></html>\n')
 
 
-def write_page(cfg: dict, now_ts: float) -> str:
+def write_page(cfg: dict, now_ts: float, data: Data | None = None) -> str:
     """Two passes at once (the timer and a manual one) each write through their own temporary file: one whole page wins."""
     path = C.path(cfg, 'page_path')
-    write_text(path, render_page(cfg, now_ts), mode=0o644)
+    write_text(path, render_page(cfg, now_ts, data), mode=0o644)
     return path
 
 

@@ -962,6 +962,62 @@ class AttributionTest(Base):
         d, _ = self.data()
         self.assertLessEqual({d.session(s)['role'] for s in d.info}, {'routine', 'panel', 'subagent', 'worker'})
 
+    def _copy(self, account, app_id, mtime, **rec):
+        folder = os.path.join(self.home.app, account, 'org')
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f'{app_id}.json')
+        with open(path, 'w', encoding='utf-8') as fh:
+            json.dump(dict({'sessionId': app_id}, **rec), fh)
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def test_one_record_per_session_the_newest_copy_with_only_the_read_fields(self):
+        """The app keeps a copy per account; the newest wins, and the heavy fields nobody reads are not kept."""
+        self._copy('acct-a', 'local_x', NOW - 300, cliSessionId='cli-x', title='old', cwd=self.home.root)
+        self._copy('acct-b', 'local_x', NOW - 100, cliSessionId='cli-x', title='new', cwd=self.home.root,
+                   remoteMcpServersConfig={'big': 'x' * 1000})
+        with self.sandbox:
+            recs = attribution.app_records(C.load())
+        self.assertEqual([(r['sessionId'], r['title']) for r in recs], [('local_x', 'new')])
+        self.assertNotIn('remoteMcpServersConfig', recs[0])
+
+    def test_a_newest_copy_that_does_not_parse_falls_back_to_an_older_one(self):
+        self._copy('acct-a', 'local_y', NOW - 300, cliSessionId='cli-y', title='good')
+        broken = self._copy('acct-b', 'local_y', NOW - 100)
+        with open(broken, 'w', encoding='utf-8') as fh:
+            fh.write('{"sessionId": "local_y", "tit')
+        os.utime(broken, (NOW - 100, NOW - 100))
+        with self.sandbox:
+            recs = attribution.app_records(C.load())
+        self.assertEqual([r['title'] for r in recs], ['good'])
+
+    def test_an_unchanged_record_is_not_parsed_again(self):
+        """Same path, mtime and size: the cached fields; a rewrite (new mtime): parsed again."""
+        path = self._copy('acct-a', 'local_z', NOW - 300, cliSessionId='cli-z', title='aaaa')
+        with self.sandbox:
+            cfg = C.load()
+            self.assertEqual(attribution.app_records(cfg)[0]['title'], 'aaaa')
+            self.assertTrue(os.path.isfile(os.path.join(self.home.state, attribution.APP_CACHE)))
+            with open(path, 'w', encoding='utf-8') as fh:   # same size, same mtime: not read
+                json.dump({'sessionId': 'local_z', 'cliSessionId': 'cli-z', 'title': 'bbbb'}, fh)
+            os.utime(path, (NOW - 300, NOW - 300))
+            self.assertEqual(attribution.app_records(cfg)[0]['title'], 'aaaa')
+            os.utime(path, (NOW - 200, NOW - 200))
+            self.assertEqual(attribution.app_records(cfg)[0]['title'], 'bbbb')
+
+    def test_a_tick_builds_the_data_once(self):
+        self.home.transcript('s-1').user(NOW - 100, 'x').assistant(NOW - 90)
+        built = []
+        real = data_mod.Data.__init__
+
+        def counting(obj, *a, **k):
+            built.append(1)
+            real(obj, *a, **k)
+        from usage_watch import cli as cli_mod
+        with self.sandbox, mock.patch.object(data_mod.Data, '__init__', counting):
+            self.assertEqual(cli_mod.cmd_tick(None, C.load(), NOW), 0)
+        self.assertEqual(len(built), 1)
+
     def test_no_supervision_code_and_no_machine_names(self):
         pkg = REPO_ROOT / 'global/scripts/lib/usage_watch'
         text = ''.join(p.read_text() for p in sorted(pkg.glob('*.py')))
@@ -2834,7 +2890,7 @@ class ConcurrentPageTest(Base):
             for _ in range(15):
                 barrier = threading.Barrier(2)
 
-                def render(_cfg, _now):
+                def render(_cfg, _now, _data=None):
                     barrier.wait()
                     return contents[threading.current_thread().name]
 
