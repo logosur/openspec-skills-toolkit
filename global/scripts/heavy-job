@@ -1043,7 +1043,8 @@ def collect_adopted(keep=None):
 def start_collector(keep):
     """Collect, while the job runs, the orphans it adopted and that already ended. Woken by SIGCHLD, which only this
     process's own children send, so it costs nothing while none ends (no polling: this kernel may lack
-    /proc/<pid>/task/<tid>/children and a /proc scan is ~20 ms); at most one scan a second. Returns `stop()`."""
+    /proc/<pid>/task/<tid>/children and a /proc scan is ~20 ms); at most one scan a second. Returns `stop()`, which
+    joins the thread. Start it only while the command is this process's single own child."""
     import threading
     wake = threading.Event()
     done = threading.Event()
@@ -1064,9 +1065,11 @@ def start_collector(keep):
         signal.signal(signal.SIGCHLD, signal.SIG_DFL)
         done.set()
         wake.set()
+        thread.join(5)  # no scan may still run when the main thread starts other children
 
     signal.signal(signal.SIGCHLD, lambda _signum, _frame: wake.set())
-    threading.Thread(target=loop, name='heavy-job-collector', daemon=True).start()
+    thread = threading.Thread(target=loop, name='heavy-job-collector', daemon=True)
+    thread.start()
     return stop
 
 
@@ -2105,7 +2108,6 @@ def cmd_run(args):
         release()
         die(f'heavy-job: no se puede ejecutar {args.cmd[0]!r}', 126)
     child['proc'] = proc
-    collector = start_collector(proc.pid) if adopted else None
     info = build_info(slots, weight, kind, proc.pid, args, 'run', spec)
     info['wrapper_pid'] = os.getpid()
     info['job_id'] = job_id
@@ -2114,6 +2116,9 @@ def cmd_run(args):
     write_infos(directory, slots, info)
     for signum in pending:
         proc.send_signal(signum)
+    # Only now: the collector reaps every zombie child but the command, so no helper of this process (build_info runs
+    # git) may be alive while it runs, or its Popen would read a reaped status as exit code 0.
+    collector = start_collector(proc.pid) if adopted else None
     code = proc.wait()
     if collector is not None:
         collector()
