@@ -48,6 +48,7 @@ DEFAULTS = {
     'excluded_projects': [],
     'archive_preauthorised': False,
     'decision_criterion': 'la opción mejor fundada en lo documentado (ante la duda, la más reversible)',
+    'subprojects': {},
 }
 CONFIG = _load_config('supervision', DEFAULTS)
 
@@ -81,24 +82,34 @@ QUESTIONS_TITLES = tuple(CONFIG['questions_session_titles'])
 CLOSER_TITLES = tuple(t.lower() for t in CONFIG['closer_session_titles'])
 
 
-def questions_title(project):
-    """The title a supervisor gives to the questions session of `project`."""
-    return CONFIG['questions_session_title'].replace('{project}', str(project))
+SCOPE_SEPARATOR = ' \u00b7 '   # `<project> · <label>`: how a declared subproject's title names its project
 
 
-def supervisor_title(project):
-    """The title of a supervisor session (and of its lock) for `project`."""
-    return CONFIG['supervisor_session_title'].replace('{project}', str(project))
+def scoped_project(project, label=None):
+    """The value `{project}` takes in a title template: the project, or `<project> · <label>` for a subproject.
+
+    Main passes no label and gets the project name unchanged, so its titles stay exactly as they were."""
+    return str(project) if label is None else f'{project}{SCOPE_SEPARATOR}{label}'
 
 
-def closer_title(project):
-    """The title a supervisor gives to its closing session for `project`."""
-    return CONFIG['closer_session_title'].replace('{project}', str(project))
+def questions_title(project, label=None):
+    """The title a supervisor gives to the questions session of `project` (of its subproject `label`)."""
+    return CONFIG['questions_session_title'].replace('{project}', scoped_project(project, label))
 
 
-def worker_title(project, task):
-    """The title of any other child session: the project and what the session does."""
-    return CONFIG['worker_session_title'].replace('{project}', str(project)).replace('{task}', str(task))
+def supervisor_title(project, label=None):
+    """The title of a supervisor session (and of its lock) for `project` (or its subproject `label`)."""
+    return CONFIG['supervisor_session_title'].replace('{project}', scoped_project(project, label))
+
+
+def closer_title(project, label=None):
+    """The title a supervisor gives to its closing session for `project` (or its subproject `label`)."""
+    return CONFIG['closer_session_title'].replace('{project}', scoped_project(project, label))
+
+
+def worker_title(project, task, label=None):
+    """The title of any other child session: the project (or subproject) and what the session does."""
+    return CONFIG['worker_session_title'].replace('{project}', scoped_project(project, label)).replace('{task}', str(task))
 
 
 # Remote Control copies: an older copy of the same local session keeps the local title plus this suffix
