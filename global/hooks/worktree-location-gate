@@ -1,15 +1,29 @@
 #!/usr/bin/env python3
-"""PreToolUse(Bash) gate for the global worktree rule (~/.claude/rules/worktrees-ubicacion.md).
+"""PreToolUse(Bash, Monitor, a terminal connector's run_in_terminal) gate for the global worktree rule
+(~/.claude/rules/worktrees-ubicacion.md).
 
 Every worktree goes where `~/.claude/scripts/worktree-location where` says:
 <repo>/.claude/worktrees/ for a project with DDEV (its container only mounts the project folder),
 <root>/<project>/ for the rest (<root> from the toolkit config piece `worktree-location`). Worktrees made by the app,
 --worktree, EnterWorktree and subagents already land there through the WorktreeCreate hook. This
 gate covers an agent typing `git worktree add` or `git worktree move`: it reads the destination of
-the command, resolves it against `git -C`, a leading `cd` or the session cwd, and denies it when
-it falls outside that folder. Commands that call worktree-location pass.
+the command, resolves it against `git -C`, `cd` commands earlier in the same line or the session cwd, and denies it
+when it falls outside that folder.
 
-Project scripts that call git themselves are not seen here.
+What it analyses: real invocations only. The command is split into simple commands (quote-aware, at ; && || | & and
+newlines, `$(…)` and backticks kept whole, heredoc bodies dropped unless a shell reads them) and a simple command is
+looked at only when, after assignments and wrappers (sudo, env, command, time, nohup, timeout, …), its program is
+`git`. Text inside a commit message, an `echo`, a heredoc written to a file or a `grep` is never analysed. `bash -c`,
+`sh -c` and `eval` are followed.
+
+What passes: a command that does not run `git … worktree add|move`; a destination that is a `$(… worktree-location
+path …)` substitution, or a variable assigned from one earlier in the line. Running the `worktree-location` script
+itself is not a `git` command, so it is never looked at. Merely mentioning `worktree-location` somewhere in the
+command no longer passes anything.
+
+Fails open: unparseable input, a payload that is not a shell call, a missing command string or any error lets the call
+through with no output (an error goes to errors.log in ~/.cache/claude-toolkit/worktree-location-gate, override:
+WORKTREE_LOCATION_GATE_STATE). Project scripts that call git themselves are not seen here.
 """
 
 import json
@@ -18,11 +32,43 @@ import re
 import shlex
 import subprocess
 import sys
+import time
+import traceback
 
+STATE_DIR = os.environ.get('WORKTREE_LOCATION_GATE_STATE') or os.path.expanduser(
+    '~/.cache/claude-toolkit/worktree-location-gate')
 SCRIPT = os.path.expanduser('~/.claude/scripts/worktree-location')
-WORKTREE_WRITE = re.compile(r'\bgit\b[^;&|\n]*?\bworktree\s+(add|move)\b[^;&|\n]*')
-CD_BEFORE = re.compile(r'(?:^|[;&|(]\s*)cd\s+("[^"]+"|\'[^\']+\'|[^\s;&|]+)')
+SHELL_TOOLS = {'Bash', 'Monitor'}
+# A terminal connector's tool: its `command` runs in a shell like Bash's.
+SHELL_MCP_TOOL = re.compile(r'^mcp__.+__run_in_terminal$')
 VALUE_OPTIONS = {'-b', '-B', '--reason'}
+SHELLS = {'bash', 'sh', 'zsh', 'dash', 'ksh', 'ash'}
+PREFIXES = {'sudo', 'doas', 'nohup', 'command', 'exec', 'time', 'then', 'do', 'else', 'elif', '{', '(', '!', 'if',
+            'while', 'until', 'builtin'}
+WRAPPERS = {'timeout', 'nice', 'ionice', 'setsid', 'stdbuf', 'env'}
+WRAPPER_VALUE_OPTIONS = {
+    'timeout': ('-s', '-k', '--signal', '--kill-after'),
+    'nice': ('-n', '--adjustment'),
+    'ionice': ('-c', '-n', '-p', '-P', '-u'),
+    'stdbuf': ('-i', '-o', '-e'),
+    'env': ('-u', '-C', '--unset', '--chdir'),
+}
+ASSIGN = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)=(.*)$', re.S)
+VAR_REF = re.compile(r'^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$')
+HEREDOC = re.compile(r"(?m)^([^\n]*?)<<-?\s*(['\"]?)(\w+)\2[^\n]*\n(.*?)^\s*\3\s*$", re.S)
+SUBST = re.compile(r'\$\((?!\()((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)|`([^`]*)`')
+REDIR_FULL = re.compile(r'^(\d*|&)(>>?|<<?<?)(&?\d*-?|\S+)$')
+REDIR_OP = re.compile(r'^(\d*|&)(>>?|<<?<?)&?$')
+
+
+def log_error():
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(os.path.join(STATE_DIR, 'errors.log'), 'a') as handle:
+            handle.write('%s %s\n' % (time.strftime('%Y-%m-%dT%H:%M:%S'),
+                                       traceback.format_exc().strip().splitlines()[-1]))
+    except OSError:
+        pass
 
 
 def deny(reason):
@@ -36,22 +82,196 @@ def deny(reason):
     sys.exit(0)
 
 
-def parse(segment):
-    """(git -C dir or None, subcommand, destination or None) of one `git ... worktree add|move`."""
+# ---------------------------------------------------------------- shell parsing
+
+def strip_heredocs(text):
+    """Keep a heredoc body only when the command that reads it is a shell."""
+    def repl(match):
+        first = match.group(1)
+        return match.group(0) if re.search(r'(?<![\w./-])(bash|sh|zsh|dash|ksh|ash)(?![\w.-])', first) else first
+    return HEREDOC.sub(repl, text)
+
+
+def split_top(cmd):
+    """Simple commands, split on unquoted ; && || & | and newlines; quotes, $(…) and backticks stay whole."""
+    out, buf = [], []
+    i, n, quote, depth = 0, len(cmd), None, 0
+
+    def flush():
+        text = ''.join(buf).strip()
+        buf.clear()
+        if text:
+            out.append(text)
+
+    while i < n:
+        c = cmd[i]
+        if quote:
+            buf.append(c)
+            if c == '\\' and quote == '"' and i + 1 < n:
+                buf.append(cmd[i + 1])
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        if c == '\\' and i + 1 < n:
+            buf.append(cmd[i:i + 2])
+            i += 2
+            continue
+        if c == '`':
+            j = cmd.find('`', i + 1)
+            j = n - 1 if j < 0 else j
+            buf.append(cmd[i:j + 1])
+            i = j + 1
+            continue
+        if c in ('"', "'"):
+            quote = c
+            buf.append(c)
+            i += 1
+            continue
+        if c == '$' and cmd[i + 1:i + 2] == '(':
+            depth += 1
+            buf.append('$(')
+            i += 2
+            continue
+        if depth:
+            depth += (c == '(') - (c == ')')
+            buf.append(c)
+            i += 1
+            continue
+        if c == '#' and (not buf or buf[-1][-1:].isspace()):
+            j = cmd.find('\n', i)
+            i = n if j < 0 else j
+            continue
+        if cmd[i:i + 2] in ('&&', '||'):
+            flush()
+            i += 2
+            continue
+        if c in ';\n|' or (c == '&' and cmd[i + 1:i + 2] != '>' and (not buf or buf[-1][-1:] not in '<>')):
+            flush()
+            i += 1
+            continue
+        buf.append(c)
+        i += 1
+    flush()
+    return out
+
+
+def balance_strip(simple):
+    """Drop subshell and group brackets that split_top left at the edges: `(cd x`, `git … add y)`, `{ git … ; }`."""
+    text = simple.strip()
+    while text[:1] in ('(', '{') and not text.startswith('$('):
+        text = text[1:].lstrip()
+    while text[-1:] == ')' and text.count('(') < text.count(')'):
+        text = text[:-1].rstrip()
+    while text[-1:] == '}' and text.count('{') < text.count('}'):
+        text = text[:-1].rstrip()
+    return text
+
+
+def tokens_of(simple):
+    """shlex tokens with each $(…) / backtick replaced by a placeholder; returns (tokens, substitutions)."""
+    subs = []
+
+    def repl(match):
+        subs.append(match.group(1) if match.group(1) is not None else match.group(2))
+        return '__SUBST%d__' % (len(subs) - 1)
+
+    text = SUBST.sub(repl, simple)
     try:
-        tokens = shlex.split(segment)
+        toks = shlex.split(text, comments=False, posix=True)
     except ValueError:
-        tokens = segment.split()
+        toks = text.split()
+    out, skip = [], False
+    for tok in toks:
+        if skip:
+            skip = False
+        elif REDIR_OP.match(tok):
+            skip = True
+        elif not REDIR_FULL.match(tok):
+            out.append(tok)
+    return out, subs
+
+
+def strip_prefixes(toks):
+    """Drop VAR=x assignments and wrapper words in front of the program."""
+    i = 0
+    while i < len(toks):
+        tok, base = toks[i], os.path.basename(toks[i])
+        if ASSIGN.match(tok):
+            i += 1
+        elif base in PREFIXES:
+            i += 1
+            if base in ('sudo', 'doas'):
+                while i < len(toks) and toks[i].startswith('-'):
+                    i += 2 if toks[i] in ('-u', '-g', '-C', '-p') else 1
+            elif base in ('command', 'exec', 'time', 'builtin', 'nohup'):
+                while i < len(toks) and toks[i].startswith('-') and len(toks[i]) > 1:
+                    i += 2 if (base == 'exec' and toks[i] == '-a') else 1
+        elif base in WRAPPERS:
+            i += 1
+            while i < len(toks) and (toks[i].startswith('-') or ASSIGN.match(toks[i])):
+                i += 2 if toks[i] in WRAPPER_VALUE_OPTIONS.get(base, ()) else 1
+            if base == 'timeout' and i < len(toks):
+                i += 1
+        else:
+            break
+    return toks[i:]
+
+
+def shell_c_script(args):
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ('-o', '+o', '-O', '+O', '--rcfile', '--init-file'):
+            i += 2
+        elif re.match(r'^-[A-Za-z]+$', arg):
+            if 'c' in arg[1:]:
+                return args[i + 1] if i + 1 < len(args) else None
+            i += 1
+        elif arg.startswith('--') or re.match(r'^\+[A-Za-z]+$', arg):
+            i += 1
+        else:
+            break
+    return None
+
+
+def restore(text, subs):
+    for j, sub in enumerate(subs):
+        text = text.replace('__SUBST%d__' % j, '$(%s)' % sub)
+    return text
+
+
+def runs_worktree_location(text):
+    """True when the command text runs the worktree-location script (directly or through an interpreter)."""
+    for simple in split_top(strip_heredocs(text)):
+        toks = strip_prefixes(tokens_of(balance_strip(simple))[0])
+        if toks and os.path.basename(toks[0]).startswith('python'):
+            toks = [t for t in toks[1:] if not t.startswith('-')][:1]
+        if toks and os.path.basename(toks[0]) == 'worktree-location':
+            return True
+    return False
+
+
+# ---------------------------------------------------------------- git worktree
+
+def parse_git(tokens):
+    """(git -C dir or None, subcommand, destination or None) of `git ... worktree add|move`, else None."""
     repo_dir, i = None, 1
     while i < len(tokens) and tokens[i] != 'worktree':
         if tokens[i] == '-C' and i + 1 < len(tokens):
             repo_dir = tokens[i + 1]
             i += 2
-        elif tokens[i] == '-c':
+        elif tokens[i] in ('-c', '--git-dir', '--work-tree', '--namespace', '--exec-path') and '=' not in tokens[i]:
             i += 2
-        else:
+        elif tokens[i].startswith('-'):
             i += 1
-    sub, positional, skip = tokens[i + 1] if i + 1 < len(tokens) else '', [], False
+        else:
+            return None  # another subcommand: `git log`, `git commit` …
+    if i >= len(tokens) or i + 1 >= len(tokens) or tokens[i + 1] not in ('add', 'move'):
+        return None
+    sub, positional, skip = tokens[i + 1], [], False
     for token in tokens[i + 2:]:
         if skip:
             skip = False
@@ -68,30 +288,68 @@ def expected_folder(repo):
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-def main():
-    try:
-        payload = json.load(sys.stdin)
-    except ValueError:
-        sys.exit(0)
-    if payload.get('tool_name') != 'Bash':
-        sys.exit(0)
-
-    command = (payload.get('tool_input') or {}).get('command', '')
-    if 'worktree-location' in command:
-        sys.exit(0)
-    cwd = payload.get('cwd') or os.getcwd()
-    usage = ('create it with `~/.claude/scripts/worktree-location add [--repo DIR] [--base REF] BRANCH` '
-             '(or `--detach`), which picks the folder and prints it.')
-
-    for match in WORKTREE_WRITE.finditer(command):
-        base = cwd
-        for cd in CD_BEFORE.finditer(command[:match.start()]):
-            base = os.path.join(base, os.path.expanduser(cd.group(1).strip('"\'')))
-        repo_dir, sub, destination = parse(match.group(0))
+def find_worktree_writes(command, cwd, depth=0, state=None):
+    """Yield (base directory, subcommand, destination) of every real `git worktree add|move` in COMMAND."""
+    state = state if state is not None else {'cwd': cwd, 'safe': set(), 'vars': {}}
+    if depth > 3:
+        return
+    for simple in split_top(strip_heredocs(command)):
+        toks, subs = tokens_of(balance_strip(simple))
+        if not toks:
+            continue
+        # `cd X` moves the base of the later commands; `VAR=…` is remembered.
+        if os.path.basename(toks[0]) == 'cd' and len(toks) == 2 and '$' not in toks[1] and '__SUBST' not in toks[1]:
+            state['cwd'] = os.path.join(state['cwd'], os.path.expanduser(toks[1]))
+            continue
+        if all(ASSIGN.match(t) for t in toks):
+            for tok in toks:
+                name, value = ASSIGN.match(tok).groups()
+                state['safe'].discard(name)
+                state['vars'].pop(name, None)
+                m = re.fullmatch(r'__SUBST(\d+)__', value.strip())
+                if m and runs_worktree_location(subs[int(m.group(1))]):
+                    state['safe'].add(name)
+                elif '$' not in value and '__SUBST' not in value:
+                    state['vars'][name] = value
+            continue
+        toks = strip_prefixes(toks)
+        if not toks:
+            continue
+        program, args = os.path.basename(toks[0]), toks[1:]
+        if program in SHELLS:
+            script = shell_c_script(args)
+            if script is not None:
+                yield from find_worktree_writes(restore(script, subs), state['cwd'], depth + 1, dict(state))
+            continue
+        if program == 'eval':
+            yield from find_worktree_writes(restore(' '.join(args), subs), state['cwd'], depth + 1, dict(state))
+            continue
+        if program != 'git':
+            continue
+        parsed = parse_git(toks)
+        if not parsed:
+            continue
+        repo_dir, sub, destination = parsed
+        base = state['cwd']
         if repo_dir:
             base = os.path.join(base, os.path.expanduser(repo_dir))
-        if not destination:
+        if destination is None:
             continue
+        m = re.fullmatch(r'__SUBST(\d+)__', destination.strip())
+        if m and runs_worktree_location(subs[int(m.group(1))]):
+            continue
+        ref = VAR_REF.match(destination)
+        if ref and (ref.group(1) or ref.group(2)) in state['safe']:
+            continue
+        if ref and (ref.group(1) or ref.group(2)) in state['vars']:
+            destination = state['vars'][ref.group(1) or ref.group(2)]
+        yield base, sub, restore(destination, subs)
+
+
+def check(command, cwd):
+    usage = ('create it with `~/.claude/scripts/worktree-location add [--repo DIR] [--base REF] BRANCH` '
+             '(or `--detach`), which picks the folder and prints it.')
+    for base, sub, destination in find_worktree_writes(command, cwd):
         try:
             folder = expected_folder(base)
         except (OSError, subprocess.SubprocessError):
@@ -102,6 +360,30 @@ def main():
         if not target.startswith(os.path.realpath(folder) + os.sep):
             deny('the worktrees of this repository go under %s/worktree-<branch>-<YYYYMMDD>, not %s; %s'
                  % (folder, target, usage))
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+    except ValueError:
+        sys.exit(0)
+    if not isinstance(payload, dict):
+        sys.exit(0)
+    tool = payload.get('tool_name')
+    if not isinstance(tool, str) or not (tool in SHELL_TOOLS or SHELL_MCP_TOOL.match(tool)):
+        sys.exit(0)
+    tool_input = payload.get('tool_input')
+    command = tool_input.get('command') if isinstance(tool_input, dict) else None
+    if not isinstance(command, str) or 'worktree' not in command:
+        sys.exit(0)
+    cwd = payload.get('cwd') if isinstance(payload.get('cwd'), str) else os.getcwd()
+    try:
+        check(command, cwd)
+    except SystemExit:
+        raise
+    except Exception:
+        log_error()  # fail open: a parsing problem never blocks a command
+        sys.exit(0)
     sys.exit(0)
 
 
