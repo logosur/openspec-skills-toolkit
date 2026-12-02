@@ -1,0 +1,11 @@
+[Unit]
+Description=Keep the Claude Code Remote Control sessions alive
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=claude-rc.service
+
+[Install]
+WantedBy=timers.target

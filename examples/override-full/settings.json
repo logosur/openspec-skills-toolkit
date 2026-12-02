@@ -1,0 +1,14 @@
+{
+  "defaults": {
+    "model": "sonnet",
+    "permissions": {
+      "defaultMode": "default"
+    },
+    "env": {
+      "EXAMPLE_FLAG": "1"
+    }
+  },
+  "managed": {
+    "includeCoAuthoredBy": false
+  }
+}
