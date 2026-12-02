@@ -10,7 +10,7 @@ import time
 import traceback
 from datetime import datetime
 
-from . import census, closing, language, lint, lock as lock_mod, projects, providers, util
+from . import census, closing, language, lint, lock as lock_mod, projects, providers, settings, subprojects, util
 
 
 # ---------------------------------------------------------------- work left: the backlog and the guard
@@ -66,10 +66,12 @@ def _open_lines(text):
     return [' '.join(m.split()) for m in _RE_OPEN_TASK.findall(text)]
 
 
-def _tree_changes(base):
-    """{name: open task lines} for the changes in the working tree of `base` (the archive folder excluded)."""
+def _tree_changes(base, sub=''):
+    """{name: open task lines} for the changes in the working tree of `base` (the archive folder excluded); `sub` is a
+    folder of `base` that has an OpenSpec tree of its own (a declared subproject path)."""
     out = {}
-    for tasks in sorted(glob.glob(os.path.join(glob.escape(base), 'openspec', 'changes', '*', 'tasks.md'))):
+    root = os.path.join(glob.escape(base), glob.escape(sub)) if sub else glob.escape(base)
+    for tasks in sorted(glob.glob(os.path.join(root, 'openspec', 'changes', '*', 'tasks.md'))):
         name = os.path.basename(os.path.dirname(tasks))
         if name == 'archive':
             continue
@@ -81,14 +83,15 @@ def _tree_changes(base):
     return out
 
 
-def _ref_changes(base, ref):
+def _ref_changes(base, ref, sub=''):
     """({name: open task lines}, {archived names}) for the changes on `ref`, read with local git; None on failure."""
-    listing = _git(base, 'ls-tree', '-r', '--name-only', ref, '--', 'openspec/changes')
+    prefix = sub.rstrip('/') + '/' if sub else ''
+    listing = _git(base, 'ls-tree', '-r', '--name-only', ref, '--', prefix + 'openspec/changes')
     if listing is None:
         return None
     paths, archived = [], set()
     for path in listing.decode(errors='replace').splitlines():
-        parts = path.split('/')
+        parts = path[len(prefix):].split('/')
         if len(parts) >= 4 and parts[2] == 'archive':
             m = _RE_ARCHIVED.match(parts[3])
             archived.add(m.group(1) if m else parts[3])
@@ -109,19 +112,19 @@ def _ref_changes(base, ref):
             size = int(header[2])
             text = blob[nl + 1:nl + 1 + size].decode('utf-8', errors='replace')
             pos = nl + 1 + size + 1
-            changes[path.split('/')[2]] = _open_lines(text)
+            changes[path[len(prefix):].split('/')[2]] = _open_lines(text)
     return changes, archived
 
 
-def _base_changes(base):
+def _base_changes(base, sub=''):
     """{name: open task lines} of one repository. A checkout whose HEAD does not contain its integration branch reads
     the changes of that branch (no fetch), plus the working-tree changes the branch neither has nor archived; any other
     checkout (up to date, ahead, no repository or no integration branch) reads its working tree as before."""
-    tree = _tree_changes(base)
+    tree = _tree_changes(base, sub)
     ref = integration_ref(base)
     if ref is None or _git(base, 'merge-base', '--is-ancestor', ref, 'HEAD') is not None:
         return tree
-    read = _ref_changes(base, ref)
+    read = _ref_changes(base, ref, sub)
     if read is None:
         return tree
     changes, archived = read
@@ -131,28 +134,72 @@ def _base_changes(base):
     return changes
 
 
-def backlog_items(checkout):
+def _trees(root, declared):
+    """[(relative tree folder, git base, sub folder)] of the OpenSpec trees under `root`: its own, else those of its
+    direct subfolders (a folder that groups repositories), plus those nested in a declared subproject path."""
+    trees, seen = [], set()
+
+    def add(rel, base, sub=''):
+        if rel not in seen:
+            seen.add(rel)
+            trees.append((rel, base, sub))
+
+    if os.path.isdir(os.path.join(root, 'openspec', 'changes')):
+        add('', root)
+    else:
+        for name in sorted(os.listdir(root)):
+            if os.path.isdir(os.path.join(root, name, 'openspec', 'changes')):
+                add(name, os.path.join(root, name))
+    for path in sorted({p for spec in declared.values() for p in spec.get('paths') or [] if p != '.'}):
+        if os.path.isdir(os.path.join(root, path)):
+            add(path, root, path)
+    return trees
+
+
+def backlog_items(checkout, project=None):
     """[{id, open, first, digest}] for every OpenSpec change with unchecked tasks under `checkout` (or, for a folder
     that groups repositories, under its direct subfolders). Archived changes do not count. A checkout that lags behind
-    its integration branch is read from that branch (`_base_changes`). Never raises."""
+    its integration branch is read from that branch (`_base_changes`). Never raises.
+
+    With a scoped `project` (a repository that declares subprojects) the trees nested in the declared paths are read
+    too, each item keeps its source folder (`dir`, relative to the checkout) and only the changes this scope owns are
+    returned (`subprojects.change_owner`)."""
     out = []
+    scoped = project is not None and 'subproject' in project
     try:
         root = os.path.realpath(checkout or '')
-        bases = [('', root)]
-        if not os.path.isdir(os.path.join(root, 'openspec', 'changes')):
-            bases = [(name + ':', os.path.join(root, name)) for name in sorted(os.listdir(root))
-                     if os.path.isdir(os.path.join(root, name, 'openspec', 'changes'))]
-        for prefix, base in bases:
-            for name, lines in sorted(_base_changes(base).items()):
-                if lines:
-                    digest = hashlib.sha1('\n'.join(lines).encode()).hexdigest()[:12]
-                    out.append({'id': prefix + name, 'open': len(lines), 'first': lines[0][:120], 'digest': digest})
+        declared = subprojects.declarations(project) if scoped else {}
+        for rel, base, sub in _trees(root, declared):
+            prefix = rel + ':' if rel else ''
+            for name, lines in sorted(_base_changes(base, sub).items()):
+                if not lines:
+                    continue
+                folder = os.path.join(rel, 'openspec', 'changes', name)
+                if scoped and subprojects.change_owner(declared, folder, name) != project['subproject']:
+                    continue
+                digest = hashlib.sha1('\n'.join(lines).encode()).hexdigest()[:12]
+                item = {'id': prefix + name, 'open': len(lines), 'first': lines[0][:120], 'digest': digest}
+                if scoped:
+                    item['dir'] = folder
+                out.append(item)
     except Exception:
         try:
             util.hook_log('hook-errors.log', 'backlog\n' + traceback.format_exc().rstrip())
         except Exception:
             pass
     return out
+
+
+def owner_scope(owner):
+    """The scoped project view of a lock record when its repository declares subprojects, else None (the unscoped,
+    legacy reading). Never raises."""
+    if not settings.CONFIG.get('subprojects') or not isinstance(owner, dict) or not owner.get('checkout'):
+        return None
+    try:
+        view = projects.project_of_lock(owner)
+    except (Exception, SystemExit):
+        return None
+    return view if 'subproject' in view else None
 
 
 USAGE_WATCH = '~/.claude/scripts/usage-watch'   # module `usage`, optional: without it there are no USAGE lines
@@ -193,20 +240,24 @@ def backlog_path(key):
     return os.path.join(util.home(), 'backlog', f'{key}.json')
 
 
-def backlog_state(key, checkout, now=None):
+def backlog_state(key, checkout, now=None, project=None):
     """(work, parked): changes with open tasks that nobody parked, and the parked ones with their record. A park is
-    void once it expires or once the open tasks of the change are no longer the ones it was written for."""
+    void once it expires or once the open tasks of the change are no longer the ones it was written for. `key` is the
+    scoped lock key and `project` its scoped view: both choose the partition (default: the whole repository)."""
     now = time.time() if now is None else now
     parks = util.read_json(backlog_path(key), {})
     parks = parks if isinstance(parks, dict) else {}
     work, parked = [], []
-    for item in backlog_items(checkout):
+    for item in backlog_items(checkout, project):
         park = parks.get(item['id'])
         if (isinstance(park, dict) and park.get('digest') == item['digest'] and (util.num(park.get('until')) or 0) > now):
             parked.append(dict(item, **{k: park.get(k) for k in ('kind', 'why', 'until')}))
         else:
             work.append(item)
-    work += usage_items(checkout)   # never parked: applying the finding is what ends it
+    if project is None or project.get('subproject') is None:
+        # never parked: applying the finding is what ends it. They belong to the repository, so only main (or an
+        # unscoped view) lists them: two supervisors never apply the same finding.
+        work += usage_items(checkout)
     return work, parked
 
 
@@ -219,7 +270,7 @@ def backlog_lines(work, parked):
 
 
 def cmd_backlog(args):
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     key = project['key']
     if args.park or args.unpark:
         with lock_mod.Store() as store:
@@ -231,9 +282,11 @@ def cmd_backlog(args):
             if args.unpark:
                 parks.pop(args.unpark, None)
             else:
-                item = next((i for i in backlog_items(project['checkout']) if i['id'] == args.park), None)
+                item = next((i for i in backlog_items(project['checkout'], project) if i['id'] == args.park), None)
                 if item is None:
-                    print(f'NOT FOUND {args.park}: no es un change con tareas abiertas', file=sys.stderr)
+                    own = (f' de {project["subproject"] or "main"} (el de otro subproyecto no se aparca desde aquí)'
+                           if 'subproject' in project else '')
+                    print(f'NOT FOUND {args.park}: no es un change con tareas abiertas{own}', file=sys.stderr)
                     return 2
                 why = ' '.join((args.why or '').split())
                 folded = util.fold_text(why)
@@ -257,7 +310,7 @@ def cmd_backlog(args):
                                      'until': time.time() + hours * 3600, 'at': util.now_iso(), 'by': args.session}
             os.makedirs(os.path.dirname(backlog_path(key)), exist_ok=True)
             util.write_json_atomic(backlog_path(key), parks)
-    work, parked = backlog_state(key, project['checkout'])
+    work, parked = backlog_state(key, project['checkout'], project=project if 'subproject' in project else None)
     if getattr(args, 'json', False):
         print(json.dumps({'work': work, 'parked': parked}, ensure_ascii=False))
     else:
@@ -311,7 +364,7 @@ def guard_refusal(owner, local):
                     f'trabajo (un agradecimiento, una confirmación sin más, una pregunta que ya contestaste): '
                     f'`supervisor-lock beat --session {local} --no-work "<por qué ese mensaje no pide trabajo>"`. '
                     f'Anotarlo como decisión y seguir de guardia deja su mensaje sin atender')
-        work, _ = backlog_state(owner.get('key'), owner.get('checkout'))
+        work, _ = backlog_state(owner.get('key'), owner.get('checkout'), project=owner_scope(owner))
         if work:
             listed = '; '.join(f'{w["id"]} ({w["open"]} tareas; la primera: «{w["first"]}»)' for w in work[:6])
             more = f' y {len(work) - 6} más' if len(work) > 6 else ''
@@ -363,10 +416,10 @@ def idle_block(owner, local, payload):
         stamp = os.path.join(util.home(), 'backlog', (owner.get('key') or 'lock') + '.idle-blocked')
         if time.time() - util.file_mtime(stamp) < IDLE_BLOCK_EVERY_S:
             return ''
-        work, _ = backlog_state(owner.get('key'), owner.get('checkout'))
+        work, _ = backlog_state(owner.get('key'), owner.get('checkout'), project=owner_scope(owner))
         if not work:
             return ''
-        project = projects.resolve(owner.get('checkout'))
+        project = projects.project_of_lock(owner)
         mine = {local, owner.get('session_id')}
         for row in census.collect_sessions(project, False, {}):
             if row['id'] in mine or row.get('cli') in mine or closing.is_helper_row(row, owner):

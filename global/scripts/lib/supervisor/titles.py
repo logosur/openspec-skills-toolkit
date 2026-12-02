@@ -16,7 +16,7 @@ import glob
 import os
 import sys
 
-from . import census, cloud, lock as lock_mod, providers, session_roles, settings, util
+from . import census, cloud, lock as lock_mod, providers, session_roles, settings, subprojects, util
 
 
 UNAVAILABLE_HTTP = (403, 404)   # a copy of another account's session, or one that is gone: skipped quietly
@@ -53,7 +53,8 @@ def expected_titles(lock):
     project = lock.get('project')
     if not project:
         return []
-    return [(role, lock[field], title(project)) for field, role, title in ROLES
+    label = subprojects.lock_label(lock)
+    return [(role, lock[field], title(project, label)) for field, role, title in ROLES
             if isinstance(lock.get(field), str) and lock.get(field)]
 
 
@@ -120,9 +121,14 @@ def hint_lines(lock, records=None):
     return rename_lines(lock, records) + adopt_lines(lock, records) + detach_lines(lock, records)
 
 
+def lock_title(lock):
+    """The title a lock itself should carry: the supervisor title of its project or of its subproject's label."""
+    return settings.supervisor_title(lock.get('project'), subprojects.lock_label(lock))
+
+
 def fix_lock_title(lock):
     """Rewrite the lock's own title to the supervisor title, under the lock the other writes use. True when it changed."""
-    want = settings.supervisor_title(lock.get('project'))
+    want = lock_title(lock)
     with lock_mod.Store() as store:
         current = store.read(lock['key'])
         if current is None or current.get('session_id') != lock.get('session_id') or current.get('title') == want:
@@ -152,7 +158,7 @@ def remote_plan(sessions, records, only_lock=None):
         local = rec.get('title')
         if not isinstance(local, str) or not local.strip() or util.title_refusal(local):
             continue
-        if only_lock is not None and lock_mod.lock_containing(rec.get('cwd'), [only_lock]) is None:
+        if only_lock is not None and lock_mod.lock_containing(rec.get('cwd'), [only_lock], sid) is None:
             continue
         keys = [ct.sid_key(b) for b in rec.get('bridgeSessionIds') or [] if isinstance(b, str)]
         rows = [bridges[k] for k in dict.fromkeys(keys) if k in bridges and k not in claimed]
@@ -211,7 +217,7 @@ def sync(fix, emit=print, session=None, remote=True):
         try:   # one broken lock file must not stop the others, nor the Remote Control copies below
             for line in hint_lines(lock, records):
                 emit(line)
-            want = settings.supervisor_title(lock.get('project')) if lock.get('project') else None
+            want = lock_title(lock) if lock.get('project') else None
             if want and lock.get('title') != want:
                 emit(f'LOCK {lock.get("key")} «{lock.get("title") or ""}» -> «{want}»')
                 if fix:

@@ -3,7 +3,7 @@ import glob
 import os
 import time
 
-from . import closable, cloud, lock as lock_mod, providers, revival, util
+from . import closable, cloud, lock as lock_mod, providers, revival, subprojects, util
 
 
 UNATTENDED_AFTER_S = 45 * 60   # an item still unhandled this long after it was first seen wakes the supervisor
@@ -68,8 +68,8 @@ def unattended_text(owner, items, attempt=1):
     ignored = (f' Es el aviso n.º {attempt}: los {attempt - 1} anteriores no los atendiste, y no dejarán de llegar '
                'mientras quede algo de esta lista.' if attempt > 1 else '')
     return (f'{revival.REVIVE_MARKER}{ignored} No es que tu proceso muriera: estás viva, pero llevas más de '
-            f'{UNATTENDED_AFTER_S // 60} min sin atender esto de {owner.get("project")}:\n{listed}{more}\n\n'
+            f'{UNATTENDED_AFTER_S // 60} min sin atender esto de {subprojects.lock_project_name(owner)}:\n{listed}{more}\n\n'
             'Te despierta la tarea programada de reanimación, no el desarrollador. Una sesión que nadie comprueba se '
             'queda colgada o abierta sin motivo, y la supervisora la atiende sin esperar a nadie. Ahora, en este turno: `supervisor-lock cloud` y `supervisor-lock closable`; para cada una, comprueba '
             'por qué sigue ahí y actúa (archivarla, contestarle, recoger su trabajo o aparcarla con `hold` y la regla '
-            'escrita que lo obliga). Anótalo en el registro y vuelve a armar el vigilante.')
+            'escrita que lo obliga). Anótalo en el registro y vuelve a armar el vigilante' + (f' (`supervisor-lock wait{subprojects.watcher_flag(owner)}`).' if owner.get('subproject') else '.'))

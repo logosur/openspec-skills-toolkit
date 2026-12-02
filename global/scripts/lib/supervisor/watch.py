@@ -8,7 +8,7 @@ import traceback
 from . import (
     askdue, backlog, census, closable, cloud, human_turns, interrupted,
     lint, lock as lock_mod, machine_queue, projects, providers, questions_wake,
-    transcripts, settings, util, verdicts, wakes,
+    subprojects, transcripts, settings, util, verdicts, wakes,
 )
 
 
@@ -48,7 +48,8 @@ def emit(line):
 def journal_wake(args, started):
     """Append this wake to the journal of the project's lock. Never changes how wait ends."""
     try:
-        wakes.record(projects.resolve(args.dir)['key'], args.owner, started, time.time(), PRINTED)
+        wakes.record(projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.owner)['key'],
+                     args.owner, started, time.time(), PRINTED)
     except Exception:
         util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
 
@@ -64,7 +65,8 @@ def cmd_wait(args):
         finished = True
         if args.owner:
             try:
-                line = registry_big_line(projects.resolve(args.dir), args.owner, args.registry_max)
+                line = registry_big_line(projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.owner),
+                                         args.owner, args.registry_max)
             except Exception:
                 line = None  # advisory only: never changes how wait ends
             if line:
@@ -117,10 +119,14 @@ def fallback_end_details(project, episode):
     except OSError:
         names = []
     checkout = os.path.realpath(project['checkout'])
+    own_run = subprojects.worktree_scope_fn(project)   # a lock reports only the runs of its own scope (D3)
+    own_session = subprojects.held_scope_fn(project)
     for run_id in names:
         meta = util.read_json(os.path.join(root, 'runs', run_id, 'run.json'), {})
         if not isinstance(meta, dict) or not meta.get('project') \
                 or os.path.realpath(str(meta['project'])) != checkout:
+            continue
+        if 'subproject' in project and not own_run(meta.get('cwd'), meta.get('branch')):
             continue
         status = meta.get('status')
         if status != 'pending' and status not in ('done', 'failed', 'blocked', 'stopped', 'cancelled'):
@@ -138,7 +144,7 @@ def fallback_end_details(project, episode):
                     continue
                 if isinstance(row, dict):
                     session = row.get('session_id') or row.get('session') or row.get('local')
-                    if session:
+                    if session and own_session(str(session)):
                         held.add(str(session))
     except OSError:
         pass
@@ -244,7 +250,7 @@ def allidle_line(key, rows, now, base_s, cap_s, started, blocked=None):
 
 def wait_events(args):
     """Block until something worth waking the supervisor happens; print one line per event."""
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.owner)
     if hold_while_paused(project, args.interval):
         return 0
     if hold_while_fallback(project, args.interval):
@@ -419,7 +425,7 @@ def wait_events(args):
             polled['backlog'] = time.monotonic()
             try:
                 if not providers.pause_of(project.get('checkout')):
-                    work, _ = backlog.backlog_state(project['key'], project['checkout'])
+                    work, _ = backlog.backlog_state(project['key'], project['checkout'], project=project)
                     out += cloud.announce_once(project['key'], 'backlog',
                                          [(f'{w["id"]}:{w["digest"]}', f'BACKLOG {w["id"]} open={w["open"]} «{w["first"]}»')
                                           for w in work], backlog.BACKLOG_REANNOUNCE_S)

@@ -110,6 +110,7 @@ lee al entrar en cada fase. `$L skill-lint` lo comprueba.
 | Piezas opcionales que el toolkit no incluye | `reference/piezas-opcionales.md` |
 | Subsupervisión del consumo (una sesión por máquina, módulo `usage`) | `reference/subsupervision-consumo.md` |
 | Modo reserva: Kimi con un 15 % o menos del plan | `reference/modo-reserva.md` |
+| Varias supervisoras en un repositorio (subproyectos declarados en el override) | `reference/subproyectos.md` |
 | Qué hacer una vez al recargar tras un cambio | `reference/cambios.md` |
 | Anti-patrones | `reference/anti-patrones.md` |
 

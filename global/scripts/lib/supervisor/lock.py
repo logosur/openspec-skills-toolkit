@@ -8,7 +8,7 @@ import sys
 import time
 from datetime import datetime
 
-from . import backlog, census, lint, projects, providers, session_roles, settings, util, workmode
+from . import backlog, census, lint, projects, providers, session_roles, settings, subprojects, util, workmode
 
 
 TTL = {'running': 1800, 'paused': 7200}
@@ -59,16 +59,23 @@ def is_stale(owner):
     return util.age_seconds(owner.get('heartbeat')) > TTL.get(owner.get('state'), TTL['running'])
 
 
+def subproject_of(owner):
+    """None for main, including legacy records with no scope field; otherwise the declared id."""
+    return owner.get('subproject') if isinstance(owner, dict) else None
+
+
 def new_owner(project, args, **extra):
     stamp = util.now_iso()
     owner = {
         'key': project['key'], 'project': project['name'], 'checkout': project['checkout'],
         'common_dir': project['common_dir'], 'session_id': args.session,
-        'title': args.title or settings.supervisor_title(project['name']),
+        'title': args.title or settings.supervisor_title(project['name'], subprojects.scope_label(project)),
         'host': socket.gethostname(), 'registry': args.registry or project['registry_dir'],
         'state': 'running', 'phase': '', 'round': 0, 'started': stamp, 'heartbeat': stamp,
     }
     # No `skill_seen` here: taking the lock does not mean the skill was read. Only `beat --skill-seen` records it.
+    if 'subproject' in project:
+        owner['subproject'] = project['subproject']
     owner.update(extra)
     return owner
 
@@ -95,6 +102,8 @@ def status_line(owner, with_checkout=False, asking=None):
     line = (f'{word} {owner["key"]} session={owner.get("session_id")} state={owner.get("state")} '
             f'phase={owner.get("phase") or "-"} round={owner.get("round")} '
             f'heartbeat_age_s={util.age_seconds(owner.get("heartbeat"))} title={owner.get("title") or "-"}')
+    if 'subproject' in owner:
+        line += f' subproject={owner.get("subproject") or "main"}'
     if owner.get('mailbox'):
         line += f' mailbox={owner["mailbox"]}'
     elif lacks_mailbox(owner):
@@ -126,7 +135,7 @@ def cmd_acquire(args):
     refused = refuse_title(args.title)
     if refused:
         return refused
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     with Store() as store:
         owner = store.read(project['key'])
         if owner is None:
@@ -150,7 +159,7 @@ def cmd_reclaim(args):
     refused = refuse_title(args.title)
     if refused:
         return refused
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     with Store() as store:
         owner = store.read(project['key'])
         if owner is not None and owner.get('session_id') != args.from_id:
@@ -230,7 +239,7 @@ def cmd_beat(args):
     refused = refuse_title(getattr(args, 'title', None))
     if refused:
         return refused
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     third_party = ' '.join((getattr(args, 'third_party', None) or '').split())
     if getattr(args, 'third_party', None) is not None and (args.state != 'paused' or len(third_party) < backlog.BACKLOG_WHY_MIN):
         print(f'USAGE: --state paused --third-party "<qué espera y de quién; {backlog.BACKLOG_WHY_MIN} caracteres o más>"',
@@ -306,6 +315,10 @@ def cmd_beat(args):
                           f'se anota sin comprobar que la skill se cargó.', file=sys.stderr)
         store.write(project['key'], owner)
         print(f'BEAT {project["key"]}')
+    if 'subproject' in project and (args.mailbox or getattr(args, 'closer', None)):
+        # registering a helper is the owner's deliberate act: the helper belongs to this lock's scope
+        subprojects.write_assignments(project, [args.mailbox, getattr(args, 'closer', None)],
+                                      project['subproject'] or 'main')
     if refused_pause:
         util.hook_log('hook.log', f'{project["key"]} {args.session} paused beat refused: the account has usage')
         print(pause_refusal(project['key'], owner), file=sys.stderr)  # stdout goes to /dev/null
@@ -361,6 +374,8 @@ def no_mailbox_hint(project, owner):
             continue
         if not any(util.fold_text(m) in util.fold_text(title) for m in session_roles.ASK_GATE_MAILBOX_TITLES):
             continue
+        if not session_roles.title_in_lock_scope(title, owner):   # another subproject's questions session is not ours
+            continue
         real = os.path.realpath(cwd)
         if root and (real == root or real.startswith(root + os.sep)):
             found.append((rec.get('lastActivityAt') or 0, rec['sessionId'], title))
@@ -371,11 +386,11 @@ def no_mailbox_hint(project, owner):
                 f'regístrala ahora con `{register.replace("<local_id>", local_id)}`; la tanda final se le presenta ahí, '
                 f'cuando toque.')
     return (f'{NO_MAILBOX_FLAG}: la tanda final no tiene dónde abrirse. Abre la sesión '
-            f'«{settings.questions_title(project.get("name"))}» (F0b) y regístrala con `{register}`.')
+            f'«{settings.questions_title(project.get("name"), subprojects.scope_label(project))}» (F0b) y regístrala con `{register}`.')
 
 
 def cmd_open(args):
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), getattr(args, 'session', None))
     with Store() as store:
         owner = store.read(project['key'])
     rows = census.open_sessions(project, owner)
@@ -389,7 +404,7 @@ def cmd_open(args):
 
 
 def cmd_release(args):
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     if args.open_ok is not None and not args.open_ok.strip():
         util.die('--open-ok needs a non-empty reason', 2)
     with Store() as store:
@@ -424,6 +439,8 @@ def cmd_release(args):
             return 6
         entry = {'time': util.now_iso(), 'key': project['key'], 'project': project['name'], 'session': args.session,
                  'verdict': args.verdict}
+        if 'subproject' in project:
+            entry['subproject'] = project['subproject']
         if owner.get('mailbox'):
             entry['mailbox'] = owner['mailbox']  # the questions session keeps asking after the release (ask gate)
         if args.force_close:
@@ -447,24 +464,43 @@ def with_age(owner):
 
 
 def cmd_status(args):
-    project = projects.resolve(args.dir)
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     with Store() as store:
         owner = store.read(project['key'])
+    if owner is not None and 'subproject' in project:
+        owner = dict(owner)
+        owner.setdefault('subproject', project['subproject'])
     if args.json:
-        print(json.dumps({'key': project['key'], 'status': 'FREE'} if owner is None else with_age(owner),
-                         indent=2, sort_keys=True))
+        free = {'key': project['key'], 'status': 'FREE'}
+        if 'subproject' in project:
+            free['subproject'] = project['subproject']
+        print(json.dumps(free if owner is None else with_age(owner), indent=2, sort_keys=True))
     else:
         print(f'FREE {project["key"]}' if owner is None else status_line(owner, asking=args.session))
     return 0
 
 
+def _display_scope(owner):
+    """Add null to a legacy main record only when its repository now has valid declarations."""
+    if 'subproject' in owner or not os.path.isdir(owner.get('checkout') or ''):
+        return owner
+    try:
+        project = projects.resolve(owner['checkout'])
+    except (OSError, SystemExit):
+        return owner
+    return dict(owner, subproject=subproject_of(owner)) if subprojects.declarations(project) else owner
+
+
 def cmd_list(args):
+    selected = None
+    if getattr(args, 'subproject', None) is not None:
+        selected = projects.resolve_supervision(args.dir, args.subproject)
     rows = []
     with Store() as store:
         for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
             owner = store.read(os.path.basename(path)[:-5])
-            if owner:
-                rows.append(owner)
+            if owner and (selected is None or owner.get('key') == selected['key']):
+                rows.append(_display_scope(owner))
     legacy = os.path.join(util.home(), 'MASTER.lock.d')
     has_legacy = os.path.isdir(legacy)
     from . import usage_role  # the machine-wide usage role (usage-watch), null when free
@@ -515,8 +551,12 @@ def all_lock_files():
                               for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json')))) if isinstance(lock, dict)]
 
 
-def lock_containing(cwd, locks):
+def lock_containing(cwd, locks, session=None):
     """The most specific lock whose project contains `cwd`, else None (the logic of collect_sessions).
+
+    When several locks of one repository tie (the scopes of declared subprojects), the session's own D3 scope picks
+    among them (`session` gives its explicit assignment or registered helper role, `cwd` its directory and branch): a
+    sibling lock alone never supervises it, so a session of a scope nobody holds gets None.
 
     A git lock matches when the git common dir of `cwd` is its own (so a worktree counts). A workspace lock (no git
     common dir) matches when `cwd` is inside its checkout, or when the common dir of `cwd` is (a nested repo or a
@@ -525,7 +565,7 @@ def lock_containing(cwd, locks):
         return None
     real = os.path.realpath(cwd)
     common = projects.common_dir_of(cwd)
-    best, rank = None, None
+    best, rank, tied = None, None, []
     for lock in locks:
         checkout = lock.get('checkout') if isinstance(lock.get('checkout'), str) else None
         if lock.get('common_dir'):
@@ -537,7 +577,7 @@ def lock_containing(cwd, locks):
                 # an old lock file without checkout/common_dir: only its key says which project it is (the old rule)
                 try:
                     if lock.get('key') and lock['key'] == projects.resolve(cwd)['key'] and (rank is None or (1, 0) > rank):
-                        best, rank = lock, (1, 0)
+                        best, rank, tied = lock, (1, 0), [lock]
                 except SystemExit:
                     pass
                 continue
@@ -547,8 +587,18 @@ def lock_containing(cwd, locks):
                 continue
             found = (0, len(root))
         if rank is None or found > rank:
-            best, rank = lock, found
-    return best
+            best, rank, tied = lock, found, [lock]
+        elif found == rank:
+            tied.append(lock)
+    if best is None or not any('subproject' in lock for lock in tied):
+        return best
+    # scoped locks: the scope is the session's, never the first lock that happens to match the repository
+    try:
+        view = projects.resolve_supervision(cwd, None, session)
+    except SystemExit:
+        return None
+    wanted = view.get('subproject') if 'subproject' in view else None
+    return next((lock for lock in tied if subproject_of(lock) == wanted), None)
 
 
 def lock_still_supervises(lock):

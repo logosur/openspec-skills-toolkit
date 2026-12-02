@@ -3,8 +3,8 @@ import argparse
 import sys
 
 from . import (
-    backlog, census, closable, closing, cloud, hook as hook_mod,
-    lint, lock as lock_mod, projects, revival, settings, titles, usage_role, watch,
+    backlog, census, closable, closing, cloud, hook as hook_mod, integration,
+    lint, lock as lock_mod, projects, revival, settings, subprojects, titles, usage_role, watch,
     watchdog, workmode,
 )
 
@@ -15,7 +15,7 @@ def build_parser():
     parser = argparse.ArgumentParser(prog='supervisor-lock', description='One session supervisor per project.')
     sub = parser.add_subparsers(dest='cmd', required=True)
 
-    def add(name, func, session=False, json_out=False, directory=True):
+    def add(name, func, session=False, json_out=False, directory=True, scoped=False):
         p = sub.add_parser(name)
         if directory:
             p.add_argument('--dir', default=None)
@@ -23,18 +23,21 @@ def build_parser():
             p.add_argument('--session', required=True)
         if json_out:
             p.add_argument('--json', action='store_true')
+        if scoped:
+            p.add_argument('--subproject', metavar='ID', help='a declared subproject id, or main')
         p.set_defaults(func=func)
         return p
 
-    add('project', projects.cmd_project, json_out=True)
-    add('registry-dir', projects.cmd_registry_dir)
+    p = add('project', projects.cmd_project, json_out=True, scoped=True)
+    p.add_argument('--session', help='resolve the subproject this session belongs to (D3) when none is named')
+    add('registry-dir', projects.cmd_registry_dir, scoped=True)
     for name, func in (('acquire', lock_mod.cmd_acquire), ('reclaim', lock_mod.cmd_reclaim)):
-        p = add(name, func, session=True)
+        p = add(name, func, session=True, scoped=True)
         p.add_argument('--title', help='defaults to the supervisor title of the project (config `supervisor_session_title`)')
         p.add_argument('--registry')
         if name == 'reclaim':
             p.add_argument('--from', dest='from_id', required=True)
-    p = add('beat', lock_mod.cmd_beat, session=True)
+    p = add('beat', lock_mod.cmd_beat, session=True, scoped=True)
     p.add_argument('--state', choices=['running', 'paused'],
                    help='paused only with --third-party, or for the usage limit while the account has no usage; a paused '
                         'beat without --third-party while the account has usage is refused (exit 9) and the state stays')
@@ -47,30 +50,32 @@ def build_parser():
     p.add_argument('--closer', metavar='LOCAL_ID', help='local id of the closing session (verifies, closes and archives)')
     p.add_argument('--title', help="change the lock's title (the owner's); refused when it looks like supervisor-lock output")
     p.add_argument('--no-work', metavar='WHY', help="on guard: a message of the developer's neither asks for nor implies work, and why")
-    p = add('release', lock_mod.cmd_release, session=True)
+    p = add('release', lock_mod.cmd_release, session=True, scoped=True)
     p.add_argument('--verdict')
     p.add_argument('--force-close', metavar='REASON')
     p.add_argument('--open-ok', metavar='REASON', help='release although other sessions of the project are still open')
-    p = add('open', lock_mod.cmd_open, json_out=True)
+    p = add('assign', subprojects.cmd_assign, session=True)
+    p.add_argument('--subproject', metavar='ID', required=True, help='a declared subproject id, or main')
+    p = add('open', lock_mod.cmd_open, json_out=True, scoped=True)
     p.add_argument('--session', help='the session that asks, as `status` takes it; the list is the same, because '
                    'the supervisor, its questions session and its closing session are always left out')
-    add('closable', closable.cmd_closable, json_out=True)
-    p = add('hold', closable.cmd_hold, session=True)
+    add('closable', closable.cmd_closable, json_out=True, scoped=True)
+    p = add('hold', closable.cmd_hold, session=True, scoped=True)
     p.add_argument('--target', required=True, metavar='LOCAL_ID', help='the finished session to leave open for now')
     p.add_argument('--reason', help='the written rule or fact that forbids closing it now')
     p.add_argument('--hours', type=float, default=closable.HOLD_DEFAULT_H, help=f'expiry, at most {closable.HOLD_MAX_H}')
     p.add_argument('--clear', action='store_true', help='drop the hold')
-    add('cloud', cloud.cmd_cloud, json_out=True)
-    p = add('cloud-archive', cloud.cmd_cloud_archive, session=True)
+    add('cloud', cloud.cmd_cloud, json_out=True, scoped=True)
+    p = add('cloud-archive', cloud.cmd_cloud_archive, session=True, scoped=True)
     p.add_argument('--target', required=True, metavar='CLOUD_ID', help='cse_… or session_… of a cloud session of the project')
     p.add_argument('--reason', help='what was checked: its branch pushed or merged, the project no longer needs it')
     p.add_argument('--force-working', action='store_true', help='archive although it is working (with a written reason)')
-    p = add('cloud-send', cloud.cmd_cloud_send, session=True)
+    p = add('cloud-send', cloud.cmd_cloud_send, session=True, scoped=True)
     p.add_argument('--target', required=True, metavar='CLOUD_ID')
     p.add_argument('--text', required=True)
-    p = add('status', lock_mod.cmd_status, json_out=True)
+    p = add('status', lock_mod.cmd_status, json_out=True, scoped=True)
     p.add_argument('--session', help='the session that asks: its own live lock reads MINE instead of HELD')
-    p = add('backlog', backlog.cmd_backlog, json_out=True)
+    p = add('backlog', backlog.cmd_backlog, json_out=True, scoped=True)
     p.add_argument('--session', help='local id of the supervisor (required with --park / --unpark)')
     p.add_argument('--park', metavar='CHANGE', help='a change with open tasks that no session can finish now')
     p.add_argument('--as', dest='kind', choices=backlog.BACKLOG_KINDS)
@@ -78,8 +83,21 @@ def build_parser():
     p.add_argument('--hours', type=float, default=None,
                    help=f'expiry: {backlog.BACKLOG_PARK_H} by default, {backlog.BACKLOG_PARK_MAX_H} for limite-duro and protegido (the maximum)')
     p.add_argument('--unpark', metavar='CHANGE')
+    p = add('integrate', integration.cmd_integrate, session=True, scoped=True)
+    p.add_argument('--timeout', type=float, default=integration.INTEGRATE_TIMEOUT_S,
+                   help='seconds to wait for the repository integration lock (exit %d if it stays busy)' % integration.TIMED_OUT)
+    p.add_argument('command', nargs=argparse.REMAINDER,
+                   help='after `--`: the already authorized command, run from --dir (the invocation worktree, which '
+                        'must belong to your subproject) under the integration lock shared by the repository; its exit '
+                        'status is returned. Holding the lock authorizes nothing. Exit codes 2, 5, 10 and 127 can be the '
+                        "command's own as well as the wrapper's: a failure of the wrapper itself (wrong scope, not the "
+                        'owner, mutex timeout, command not startable, or a signal that stopped the command) always '
+                        'prints one stderr line that starts with `supervisor-lock integrate:`; without that line the '
+                        'code is the command\'s. SIGTERM, SIGHUP and SIGINT sent to the wrapper are forwarded to the '
+                        "command's process group, the mutex is released only after it is gone, and the exit is "
+                        '128 plus the signal')
     add('skill-lint', lint.cmd_skill_lint, directory=False)
-    p = add('wait-closer', closing.cmd_wait_closer, session=True)
+    p = add('wait-closer', closing.cmd_wait_closer, session=True, scoped=True)
     p.add_argument('--timeout', type=float, default=1800)
     p.add_argument('--interval', type=float, default=closing.CLOSER_POLL_S)
     p = add('mode', workmode.cmd_mode)
@@ -87,7 +105,7 @@ def build_parser():
     p.add_argument('--order', help="the developer's words, quoted, that ask for the mode (required with --set)")
     p.add_argument('--session', help='local id of the session that records it')
     p.add_argument('--get', action='store_true', help='print only the mode word')
-    add('list', lock_mod.cmd_list, json_out=True)
+    add('list', lock_mod.cmd_list, json_out=True, scoped=True)
     p = add('usage-role', usage_role.cmd_usage_role, session=True)
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument('--claim', action='store_true', help='take the machine-wide usage role (RESUMED for the holder)')
@@ -95,9 +113,11 @@ def build_parser():
     g.add_argument('--release', action='store_true', help='drop the role (the holder only)')
     p.add_argument('--from', dest='from_id', help='with --claim: the stale holder to take the role over from')
     p.add_argument('--title')
-    p = add('sessions', census.cmd_sessions, json_out=True)
+    p = add('sessions', census.cmd_sessions, json_out=True, scoped=True)
     p.add_argument('--all', action='store_true', help='also list CLI-only records whose process is dead')
-    p = add('wait', watch.cmd_wait)
+    p.add_argument('--all-subprojects', action='store_true',
+                   help='the sessions of every scope of the repository, each naming its subproject (a diagnostic view)')
+    p = add('wait', watch.cmd_wait, scoped=True)
     p.add_argument('--owner', help='local id of the supervisor: excluded, and its lock heartbeat is refreshed')
     p.add_argument('--exclude', action='append', default=[])
     p.add_argument('--timeout', type=float, default=600)

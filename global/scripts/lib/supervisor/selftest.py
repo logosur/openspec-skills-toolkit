@@ -438,6 +438,54 @@ def cmd_self_test(args):
     locks = glob.glob(os.path.join(lock_home, 'locks', '*'))
     check('concurrency: one lock file, valid json', len(locks) == 1 and load()['session_id'].startswith('S'))
 
+    # 2b. declared subprojects: independent locks in the same repository, still inside this temporary HOME.
+    config_path = os.path.join(env['CLAUDE_TOOLKIT_CONFIG_DIR'], 'supervision.json')
+    with open(config_path) as fh:
+        previous_config = fh.read()
+    sub_repo = os.path.realpath(os.path.join(tmp, 'demo-repo'))
+    make_repo(sub_repo)
+    for relative in ('app', 'web', 'marketing'):
+        os.makedirs(os.path.join(sub_repo, relative))
+    try:
+        with open(config_path, 'w') as fh:
+            json.dump({'titles_sync': False, 'subprojects': {'demo-repo': {
+                'app-web': {'paths': ['app', 'web'], 'branch_prefixes': ['app-web/']},
+                'marketing': {'paths': ['marketing'], 'branch_prefixes': ['marketing/']},
+            }}}, fh)
+        sub_main = json.loads(run('project', '--dir', sub_repo, '--subproject', 'main', '--json').stdout or '{}')
+        sub_base = sub_main.get('base_key')
+        sub_keys = {scope: sub_base + ('' if scope == 'main' else '--' + scope)
+                    for scope in ('main', 'app-web', 'marketing')}
+        acquired = {scope: run('acquire', '--dir', sub_repo, '--session', 'local_sub_' + scope,
+                               '--subproject', scope) for scope in sub_keys}
+        listed = json.loads(run('list', '--json').stdout or '{}').get('locks') or []
+        listed_scopes = {row.get('key'): row.get('subproject') for row in listed if row.get('key') in sub_keys.values()}
+        check('subprojects: three locks',
+              bool(sub_base) and all(r.returncode == 0 and r.stdout.strip() == 'ACQUIRED ' + sub_keys[scope]
+                                     for scope, r in acquired.items())
+              and all(os.path.isfile(os.path.join(lock_home, 'locks', key + '.json')) for key in sub_keys.values())
+              and listed_scopes == {sub_keys['main']: None, sub_keys['app-web']: 'app-web',
+                                    sub_keys['marketing']: 'marketing'})
+        second = run('acquire', '--dir', sub_repo, '--session', 'local_sub_second', '--subproject', 'app-web')
+        unknown = run('acquire', '--dir', sub_repo, '--session', 'local_sub_unknown', '--subproject', 'unknown')
+        check('subprojects: same scope HELD',
+              second.returncode == 3 and second.stdout.startswith('HELD ' + sub_keys['app-web'] + '\n')
+              and unknown.returncode == 2 and all(word in unknown.stderr for word in ('main', 'app-web', 'marketing'))
+              and not os.path.exists(os.path.join(lock_home, 'locks', sub_base + '--unknown.json')))
+        main_lock_path = os.path.join(lock_home, 'locks', sub_base + '.json')
+        with open(main_lock_path) as fh:
+            legacy_main = json.load(fh)
+        legacy_main.pop('subproject', None)
+        with open(main_lock_path, 'w') as fh:
+            json.dump(legacy_main, fh)
+        legacy_status = json.loads(run('status', '--dir', sub_repo, '--session', 'local_sub_main',
+                                       '--subproject', 'main', '--json').stdout or '{}')
+        check('subprojects: legacy main', legacy_status.get('key') == sub_base and legacy_status.get('subproject') is None
+              and legacy_status.get('session_id') == 'local_sub_main')
+    finally:
+        with open(config_path, 'w') as fh:
+            fh.write(previous_config)
+
     # 3. sessions
     dead = subprocess.Popen([sys.executable, '-c', 'pass'])
     dead.wait()

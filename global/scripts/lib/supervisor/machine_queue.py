@@ -2,7 +2,7 @@
 import os
 import time
 
-from . import census, cloud, projects, providers, settings, util
+from . import census, cloud, projects, providers, settings, subprojects, util
 
 
 QUEUED_AFTER_S = 20 * 60       # a job of the project waiting this long in the machine queue
@@ -22,7 +22,11 @@ def proc_cwd(pid):
 def heavy_job_items(project, state, now=None):
     """Queue and slot facts of the project: ([queued], [long holders], text of the slots) from heavy-job's JSON."""
     now = time.time() if now is None else now
-    match = projects.project_dir_matcher(project)
+    in_repository = projects.project_dir_matcher(project)
+    in_scope = subprojects.cwd_scope_fn(project)
+
+    def match(cwd):
+        return bool(in_repository(cwd)) and in_scope(cwd)
     queued, holders, slots_text, waiting = [], [], [], []
     for pool in (state, state.get('light') or {}):
         for q in pool.get('queue') or []:
