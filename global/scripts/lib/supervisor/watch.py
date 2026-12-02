@@ -295,7 +295,7 @@ def wait_events(args):
     started = time.time()
 
     def everyone():
-        return {r['id']: r for r in census.collect_sessions(project, False, cache)}
+        return {r['id']: r for r in census.collect_sessions(project, False, cache, activity=True)}
 
     def visible(rows):
         return {i: r for i, r in rows.items() if i not in excluded}
