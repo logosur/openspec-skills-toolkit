@@ -16,5 +16,7 @@ puede preguntar.
   (`ask-queue list --due`): por eso, en `--blocks` va lo que de verdad bloquea y, si bloquea algo que el desarrollador
   ordenó, se añade `--order "<sus palabras>"`. Lo que no se le ha preguntado no «espera su respuesta».
 - **Desarrollador presente:** si ha escrito en esa sesión hace muy poco, o en los últimos `presence_min` minutos (pieza
-  de configuración `supervision`, 20 por defecto) pidiendo que se le pregunte, se le pregunta allí.
+  de configuración `supervision`, 20 por defecto) pidiendo que se le pregunte, se le pregunta allí. Opción apagada por
+  defecto, cuyo valor va en el override: `dialog_presence_min` hace que un diálogo que contestó allí cuente como
+  presencia durante esos minutos.
 - Que un hook impida preguntar no concede permiso: lo no autorizado sigue sin hacerse.

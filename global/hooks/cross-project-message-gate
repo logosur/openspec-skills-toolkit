@@ -26,10 +26,24 @@ rests on the text of the message alone:
 A marker whose exception is off is plain text. A missing, corrupt or wrongly typed config means the defaults below:
 no exception at all.
 
+Three more options of the same config piece, all OFF by default (0, 0 and an empty list):
+  dialog_presence_min    minutes during which a dialog the developer answered in the session counts as presence for
+                         the ask gate (the deny text above then says it too: «no ha escrito ni ha contestado un
+                         diálogo»); this hook only words the text, the decision is the ask gate's.
+  prior_approval_min     before denying, also accept a yes given up to that many minutes AGO: an AskUserQuestion of
+                         this session, answered and not an error, whose text names the recipient's project (a whole
+                         token of at least 3 characters) or the recipient itself, and whose answer does not start
+                         with «no». One dialog authorises one recipient once (its id is kept in the session state for
+                         a day), and the second firing of the hook for the same send passes inside APPROVAL_WINDOW.
+  free_message_projects  absolute directories (`~` allowed; a relative entry is ignored): a sender in the same project
+                         as one of them writes to any session without a dialog. Only sending: what a received message
+                         may authorise does not change. It is checked after the marker exceptions, so their refusals
+                         of a stale or repeated marker keep working.
+
 Paths for tests: CROSS_PROJECT_GATE_{STATE,REGISTRY,APP_SESSIONS,CONFIG_DIRS,LOCKS,REVIVE,UPDATED_GLOBS},
 ACCOUNT_SWITCH_STATE, ACCOUNT_SWITCH_PROJECTS, PROJECT_PAUSE_BIN.
 """
-import calendar, glob, json, os, re, subprocess, sys, time
+import calendar, glob, json, math, os, re, subprocess, sys, time, unicodedata
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'scripts', 'lib'))
 try:
@@ -46,6 +60,9 @@ CONFIG = _load_config("supervision", {
     "account_switch_claim_window_s": 1800,
     "supervisor_revive_valid_s": 1800,
     "presence_min": 20,
+    "dialog_presence_min": 0,
+    "prior_approval_min": 0,
+    "free_message_projects": [],
     "app_sessions_dir": "~/.config/Claude/claude-code-sessions",
     "message_exceptions": [],
     "config_session_dirs": [],
@@ -64,6 +81,11 @@ REF = re.compile(r"\s*\[[0-9a-f]{4,12}\]\s*$")
 LOCAL_ID = re.compile(r"^local_[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 UUID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 APPROVAL_WINDOW = 30  # seconds an approved recipient stays open after the dialog
+# The three options below are off (0, 0, empty) unless the override sets them; a number that is not finite counts as off.
+PRIOR_APPROVAL_MIN = CONFIG["prior_approval_min"] if math.isfinite(CONFIG["prior_approval_min"]) else 0
+DIALOG_PRESENCE_MIN = CONFIG["dialog_presence_min"] if math.isfinite(CONFIG["dialog_presence_min"]) else 0
+FREE_PROJECTS = CONFIG["free_message_projects"]
+CONSUMED_KEEP = 86400  # seconds a spent dialog id is remembered
 SWITCH_EVENT = os.path.join(
     os.environ.get("ACCOUNT_SWITCH_STATE") or os.path.expanduser("~/.claude/state/account-switch"), "event.json")
 SWITCH_MARKER = CONFIG["account_switch_marker"]
@@ -506,14 +528,14 @@ def _epoch(ts) -> float | None:
         return None
 
 
-def asked_since(transcript: str, since: float) -> bool:
-    """True when an AskUserQuestion opened at or after `since` got an answer from the developer.
+def asked_ids(transcript: str, since: float) -> set:
+    """Ids of the AskUserQuestion calls opened at or after `since` that got an answer from the developer.
 
     The call needs a tool_result that is not an error: that is a dialog the developer saw and answered. A dialog
     that a hook denied or that was dismissed leaves an error result, so it is no yes.
     """
     if not transcript or not os.path.exists(transcript):
-        return False
+        return set()
     asks, answered = set(), set()
     try:
         with open(transcript, errors="ignore") as fh:
@@ -539,8 +561,183 @@ def asked_since(transcript: str, since: float) -> bool:
                         if item.get("tool_use_id"):
                             answered.add(item["tool_use_id"])
     except OSError:
+        return set()
+    return asks & answered
+
+
+def asked_since(transcript: str, since: float) -> bool:
+    """True when an AskUserQuestion opened at or after `since` got an answer from the developer."""
+    return bool(asked_ids(transcript, since))
+
+
+# --- a yes given BEFORE the denial (`prior_approval_min`, off by default) ------------------------------------------
+
+_TS_RE = re.compile(rb'"timestamp"\s*:\s*"(\d{4}-\d\d-\d\dT[\d:.]+Z)"')
+PRIOR_SCAN_BUDGET_S = 2.0
+PRIOR_SCAN_MAX_BYTES = 64 << 20
+PRIOR_SLACK_S = 3600  # a dialog may stay open this long before its answer; the time of the answer is what counts
+
+
+def _fold(text) -> str:
+    """Lowercase without accents, to compare what the developer answered or what a dialog says."""
+    return "".join(c for c in unicodedata.normalize("NFD", str(text))
+                   if not unicodedata.combining(c)).casefold().strip()
+
+
+def _token_in(name: str, text: str) -> bool:
+    """`name` appears in `text` as a whole token, accents and case ignored. A hyphen or an underscore belongs to the
+    token (`project-b` is not found inside `my-project-b`), which is the stricter reading. A name under 3
+    characters never matches."""
+    name = _fold(name)
+    return len(name) >= 3 and re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", _fold(text)) is not None
+
+
+def _recipient_names(to: str, roots) -> list:
+    """What binds a dialog to this send: the recipient's project name (the basename of each resolved root) and the
+    literal recipient. When the project cannot be known (`roots` None or empty: unknown or cloud) only `to` binds."""
+    names = [os.path.basename(r.rstrip("/")) for r in roots or () if r]
+    return [n for n in names + [to] if n]
+
+
+def _question_text(question: dict) -> str:
+    """The question, its header and the labels and descriptions of its options, as one text."""
+    parts = [question.get("question"), question.get("header")]
+    for option in question.get("options") or []:
+        parts += [option.get("label"), option.get("description")] if isinstance(option, dict) else [option]
+    return "\n".join(p for p in parts if isinstance(p, str))
+
+
+def _is_yes(answer) -> bool:
+    """An answer that is not empty and does not start with «no» (accents and case folded). This is a guard that only
+    makes the gate stricter: a refusal, an empty answer and an answer that was not parsed are all no yes."""
+    folded = _fold(answer) if isinstance(answer, str) else ""
+    return bool(folded) and not folded.startswith("no")
+
+
+def _dialog_verdict(use_input: dict, answers: dict, names: list):
+    """None when the dialog names none of `names`; else True when every question that names one was answered with a
+    yes, False otherwise."""
+    bound = [q for q in (use_input.get("questions") or []) if isinstance(q, dict)
+             and any(_token_in(n, _question_text(q)) for n in names)]
+    if not bound:
+        return None
+    return all(_is_yes(answers.get(q.get("question"))) for q in bound)
+
+
+def _answered_in(line: bytes, at, cutoff: float) -> list:
+    """[(tool_use_id, answers)] of a transcript line that holds the answered result of a dialog inside the window."""
+    if at is None or at < cutoff:
+        return []
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        return []
+    if not isinstance(rec, dict) or not isinstance(rec.get("message"), dict):
+        return []
+    result, content = rec.get("toolUseResult"), rec["message"].get("content")
+    answers = result.get("answers") if isinstance(result, dict) else None
+    if not isinstance(answers, dict) or not isinstance(content, list):
+        return []
+    return [(item["tool_use_id"], answers) for item in content if isinstance(item, dict)
+            and item.get("type") == "tool_result" and not item.get("is_error") and item.get("tool_use_id")]
+
+
+def _dialog_in(line: bytes, results: dict, names: list, consumed: dict):
+    """For an assistant line with AskUserQuestion calls we have answers for: None when none names the recipient; else
+    the id of the dialog when it is a yes that is not spent, or "" when the newest dialog that names it is a no or
+    already spent."""
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        return None
+    message = rec.get("message") if isinstance(rec, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    for item in content if isinstance(content, list) else []:
+        if not (isinstance(item, dict) and item.get("type") == "tool_use" and item.get("name") == "AskUserQuestion"
+                and item.get("id") in results and isinstance(item.get("input"), dict)):
+            continue
+        verdict = _dialog_verdict(item["input"], results[item["id"]], names)
+        if verdict is not None:
+            return item["id"] if verdict and item["id"] not in consumed else ""
+    return None
+
+
+def _lines_backwards(path: str):
+    """The lines of a file, last first, without reading it whole."""
+    with open(path, "rb") as fh:
+        fh.seek(0, 2)
+        pos, carry = fh.tell(), b""
+        while pos > 0:
+            step = min(1 << 20, pos)
+            pos -= step
+            fh.seek(pos)
+            parts = (fh.read(step) + carry).split(b"\n")
+            carry = parts[0]
+            yield from (p for p in reversed(parts[1:]) if p)
+        if carry:
+            yield carry
+
+
+def prior_dialog(transcript: str, to: str, roots, minutes: float, consumed: dict, now: float = None):
+    """Id of the AskUserQuestion that already gave this send its yes, else None.
+
+    It is the newest dialog of this session answered less than `minutes` ago (the time of its result) that names the
+    recipient's project or the recipient. The newest one decides: a «No» after an older yes leaves nothing, and a
+    dialog already spent on a send (`consumed`) is not used twice. A result that is an error (a hook denied the
+    dialog, the developer dismissed it) is no answer, and a result whose answers were not parsed is no yes. A scan
+    over its budget finds nothing."""
+    if minutes <= 0 or not transcript or not os.path.exists(transcript):
+        return None
+    cutoff = (time.time() if now is None else now) - minutes * 60
+    names = _recipient_names(to, roots)
+    results, seen, deadline = {}, 0, time.monotonic() + PRIOR_SCAN_BUDGET_S
+    try:
+        for line in _lines_backwards(transcript):
+            seen += len(line)
+            if time.monotonic() > deadline or seen > PRIOR_SCAN_MAX_BYTES:
+                return None
+            found = _TS_RE.findall(line[-2048:]) or _TS_RE.findall(line)
+            at = _epoch(found[-1].decode()) if found else None
+            if at is not None and at < cutoff - PRIOR_SLACK_S:
+                return None
+            if b'"answers"' in line and b"tool_result" in line:
+                for tid, answers in _answered_in(line, at, cutoff):
+                    results.setdefault(tid, answers)
+            elif results and b"AskUserQuestion" in line and b'"tool_use"' in line:
+                verdict = _dialog_in(line, results, names, consumed)
+                if verdict is not None:
+                    return verdict or None
+    except OSError:
+        return None
+    return None
+
+
+def consumed_of(state: dict) -> dict:
+    """The dialogs of this session already spent on a send, {tool_use id: when}; a mistyped entry counts as none."""
+    spent = state.get("consumed")
+    return spent if isinstance(spent, dict) else {}
+
+
+def spend(state: dict, ids) -> None:
+    """Mark dialogs as spent: one dialog authorises one recipient once."""
+    spent = dict(consumed_of(state))
+    spent.update({i: time.time() for i in ids})
+    state["consumed"] = spent
+
+
+def free_project(mine: str) -> bool:
+    """True when the sender's project is the same project as a directory of `free_message_projects`.
+
+    An entry counts only as an absolute path (after `~` expansion). A relative one is ignored, never resolved against
+    the working directory: project_root runs git in the directory it is given, so a relative entry would select
+    whatever project the hook happens to run in, and the exception would depend on where it runs."""
+    if not mine:
         return False
-    return bool(asks & answered)
+    for entry in FREE_PROJECTS:
+        path = os.path.expanduser(entry)
+        if os.path.isabs(path) and same_project(project_root(path), mine):
+            return True
+    return False
 
 
 def load_state(sid: str) -> dict:
@@ -559,6 +756,13 @@ def save_state(sid: str, state: dict) -> None:
         state["approved"] = approved
     else:
         state.pop("approved", None)
+    if "consumed" in state:  # dialogs already spent on a send (`prior_approval_min`): forget those older than a day
+        spent = state["consumed"] if isinstance(state["consumed"], dict) else {}
+        kept = {k: v for k, v in spent.items() if isinstance(v, (int, float)) and 0 <= now - v < CONSUMED_KEEP}
+        if kept:
+            state["consumed"] = kept
+        else:
+            state.pop("consumed")
     try:
         os.makedirs(STATE_DIR, exist_ok=True)
         with open(os.path.join(STATE_DIR, f"{sid}.json"), "w") as fh:
@@ -574,6 +778,13 @@ def log(sid: str, action: str, to: str, why: str) -> None:
             fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{sid[:8]}\t{action}\t{to[:60]}\t{why[:120]}\n")
     except OSError:
         pass
+
+
+def dialog_presence_text() -> str:
+    """What the deny text adds about an answered dialog; empty while `dialog_presence_min` is off."""
+    if DIALOG_PRESENCE_MIN <= 0:
+        return ""
+    return f" ni ha contestado un diálogo de esta sesión en los últimos {DIALOG_PRESENCE_MIN:g} minutos"
 
 
 def main() -> int:
@@ -661,6 +872,11 @@ def main() -> int:
         }, sys.stdout)
         return 0
 
+    # After the marker checks above, so a stale or repeated marker is refused for a free project too.
+    if FREE_PROJECTS and free_project(mine):
+        log(sid, "allow-free-project", to, "proyecto declarado libre: " + (os.path.basename(mine) or mine))
+        return 0
+
     roots, label = resolve(to, registry(), tool, sid)
     if roots and all(same_project(r, mine) for r in roots):
         return 0
@@ -680,12 +896,24 @@ def main() -> int:
         log(sid, "allow-approved-window", to, why)
         return 0
     pending = (state.get("pending") or {}).get(to)
-    if pending and asked_since(transcript, pending):
+    after = asked_ids(transcript, pending) if pending else set()
+    if after:
         state["pending"].pop(to, None)
         state.setdefault("approved", {})[to] = time.time()
+        if PRIOR_APPROVAL_MIN > 0:  # this yes is spent: the prior-approval path below must not take it again
+            spend(state, after)
         save_state(sid, state)
         log(sid, "allow-after-dialog", to, why)
         return 0
+    if PRIOR_APPROVAL_MIN > 0:
+        prior = prior_dialog(transcript, to, roots, PRIOR_APPROVAL_MIN, consumed_of(state))
+        if prior:
+            (state.get("pending") or {}).pop(to, None)
+            state.setdefault("approved", {})[to] = time.time()
+            spend(state, {prior})
+            save_state(sid, state)
+            log(sid, "allow-prior-dialog", to, why)
+            return 0
 
     bypass = (payload.get("permission_mode") or "") == "bypassPermissions"
     state.setdefault("pending", {})[to] = time.time()
@@ -708,11 +936,14 @@ def main() -> int:
             "(destinatario, proyecto y texto); solo con su sí, repite el mismo SendMessage. "
             "Si no, no lo envíes. El diálogo es solo para cuando el desarrollador está delante: "
             "una sesión desatendida, o una supervisada (o la propia supervisora) en la que el desarrollador no ha "
-            f"escrito en los últimos {CONFIG['presence_min']:g} minutos, NO lo abre; no envía el mensaje y, si de verdad hace falta, lo anota con "
+            f"escrito en los últimos {CONFIG['presence_min']:g} minutos{dialog_presence_text()}, NO lo abre; no envía el mensaje y, si de verdad hace falta, lo anota con "
             "`~/.claude/scripts/ask-queue add --project \"$PWD\" --question … --default \"No enviarlo\"`. "
             "En una sesión supervisada y en la supervisora, el diálogo solo vale para un envío que el desarrollador pidió en esta "
             "sesión: si te lo acaba de ordenar aquí, ábrelo ya (el control de la supervisión lo deja pasar)."
         )
+        if PRIOR_APPROVAL_MIN > 0:
+            reason += (f" Un sí que el desarrollador contestó hace menos de {PRIOR_APPROVAL_MIN:g} minutos a un diálogo "
+                       "de esta sesión que nombra a este destinatario o a su proyecto también vale, una sola vez.")
     json.dump({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
