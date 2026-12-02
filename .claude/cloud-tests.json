@@ -2,6 +2,25 @@
   "setup": "scripts/cloud/setup.sh",
   "environment": "default",
   "suites": {
+    "full": {
+      "command": "bash scripts/cloud/setup.sh && bash scripts/cloud/full-suite.sh",
+      "timeout_min": 45,
+      "equivalent_to": "python3 -m unittest discover -s scripts/toolkit/tests -t . (the whole gate: validator and privacy check with their tests, the installer, contract, drift and equivalence tests, and the from-zero try-out)",
+      "local_commands": [
+        "bash scripts/cloud/full-suite.sh",
+        "python3 -m unittest discover -s scripts/toolkit/tests -t .",
+        "bash examples/override-full/try.sh"
+      ],
+      "preflight": [
+        "python3 scripts/validate-toolkit.py",
+        "python3 scripts/privacy-check.py"
+      ]
+    },
+    "stress": {
+      "command": "bash scripts/cloud/setup.sh && bash scripts/stress-selftest.sh 6 4",
+      "timeout_min": 60,
+      "equivalent_to": "nothing local: a load test that fills every core on purpose and refuses to run outside a cloud session"
+    },
     "android-probe": {
       "command": "bash scripts/cloud/android-probe.sh",
       "timeout_min": 75,
@@ -12,5 +31,12 @@
       "timeout_min": 10,
       "equivalent_to": "nothing local: reports which hosts the cloud session reaches; not a gate"
     }
+  },
+  "validated": {
+    "date": "2026-12-02",
+    "sha": "57f529f502dd2325417967e85cce7405f869048c",
+    "suite": "full",
+    "cloud_duration_s": 1116,
+    "local_run_same_tree": "The full suite was not run on the laptop (it is heavy and the cloud result stands for it). The baseline is the last green GitHub Actions run of the same steps on develop 89dc624: 2795 discover tests plus the 61 validator and 22 privacy tests. The cloud run gave the same 2878 tests with 0 failures and 0 errors."
   }
 }
