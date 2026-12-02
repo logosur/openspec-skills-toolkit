@@ -680,7 +680,25 @@ def cmd_login(args):
 
 # ------------------------------------------------------------------------ tick
 
+def machine_standby():
+    """True when this machine's role is standby (config piece machine-role): it starts no routine. Fails open."""
+    try:
+        lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import machine_role
+        if not machine_role.is_standby():
+            return False
+        machine_role.notice("routines: this machine is on standby, no routine is started (machine-role status)",
+                            os.path.join(ROOT, "standby.stamp"))
+        return True
+    except Exception:
+        return False
+
+
 def cmd_tick(args):
+    if machine_standby():
+        return 0
     reg = load_registry()
     now = now_local()
     due = []
