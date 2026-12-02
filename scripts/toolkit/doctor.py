@@ -56,9 +56,9 @@ def _has(binary: str) -> bool:
     return shutil.which(binary) is not None
 
 
-def _run(argv: list[str], timeout: int = 15) -> subprocess.CompletedProcess | None:
+def _run(argv: list[str], timeout: int = 15, env: dict | None = None) -> subprocess.CompletedProcess | None:
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, env=env)
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -166,6 +166,7 @@ def toolkit_checks(target: Path, ov, installed: dict) -> list[Check]:
                    if todo else Check('OK', 'files, hooks and settings keys match toolkit + override'))
     except (ManifestError, overlay.OverrideError) as exc:
         out.append(Check('FAIL', f'cannot plan an install: {exc}', 'fix the override'))
+    out.extend(skill_lint_checks(target, mods))
     # services
     for e in services.collect(target, ov, installed):
         if e.skip:
@@ -209,6 +210,26 @@ def toolkit_checks(target: Path, ov, installed: dict) -> list[Check]:
     for w in ov.warnings:
         out.append(Check('WARN', w))
     return out
+
+
+def skill_lint_checks(target: Path, mods: set[str]) -> list[Check]:
+    """The supervision skill as installed (an override may shadow it): its core must stay under the part the app keeps
+    after a compaction, and no file may keep text a fix replaced. Only the long self-test ran this before."""
+    lint = target / 'scripts' / 'supervisor-lock'
+    skill = target / 'skills' / 'supervisa-sesiones' / 'SKILL.md'
+    if 'supervision' not in mods or not lint.is_file() or not skill.is_file():
+        return []
+    roots = [skill.parent, target / 'rules', target / 'commands' / 'supervisa-sesiones.md']
+    env = dict(os.environ, SUPERVISOR_SKILL_FILE=str(skill), SUPERVISOR_LINT_ROOTS=os.pathsep.join(map(str, roots)))
+    r = _run([sys.executable, str(lint), 'skill-lint'], timeout=30, env=env)
+    if r is None:
+        return [Check('WARN', 'could not run supervisor-lock skill-lint', f'{lint} skill-lint')]
+    if r.returncode == 0:
+        return [Check('OK', 'supervision skill passes skill-lint')]
+    problems = [line for line in r.stdout.splitlines() if line.strip() and not line.startswith('SKILL_LINT')]
+    return [Check('FAIL', f'supervision skill fails skill-lint: {problem}',
+                  'shorten the core or move the detail to reference/ (in your override if it shadows the skill), then install')
+            for problem in problems or [(r.stdout + r.stderr).strip()[:200] or f'exit {r.returncode}']]
 
 
 def cmd_doctor(args) -> int:
