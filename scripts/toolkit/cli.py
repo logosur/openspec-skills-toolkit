@@ -51,6 +51,10 @@ def print_plan(p: plan_mod.Plan, verbose: bool) -> None:
         print(f'{a.kind:<11} {a.dest}{src}{flag}')
     for rec in p.hooks_to_add:
         print(f'hook-add    {rec["event"]} {rec.get("matcher") or "*"} -> {rec["hook"]["command"]}')
+    for event, cmd, old, new in p.hook_result.get('retarget', []):
+        print(f'hook-set    {event} {old or "*"} -> {new or "*"} for {cmd}  (matcher updated in place)')
+    for event, cmd, matcher in p.hook_result.get('drop', []) + p.hook_result.get('dedupe', []):
+        print(f'hook-drop   {event} {matcher or "*"} for {cmd}  (stale or duplicate entry the toolkit wrote)')
     for ch in p.settings_changes:
         print(f'{"setting-" + ch.op:<11} {ch.label()}  (settings.json{", replaces the live value" if ch.op == "set" else ""})')
     for w in p.warnings:

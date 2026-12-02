@@ -73,8 +73,8 @@ def install(plan: Plan, toolkit_version: str) -> dict:
             if path.is_file():
                 path.unlink()
     settings_path = target / 'settings.json'
-    hooks_added = [settings_merge.key_of(r) for r in plan.hooks_to_add]
-    if plan.hooks_to_add or plan.settings_changes:
+    hooks_added = list(previous.get('hooks_added', []))
+    if plan.hooks_to_add or plan.hooks_changed() or plan.settings_changes:
         settings = settings_merge.read(settings_path)
         if settings_path.exists() and 'settings.json' not in originals:
             bpath = backup_dir / 'settings.json'
@@ -83,7 +83,8 @@ def install(plan: Plan, toolkit_version: str) -> dict:
             originals['settings.json'] = str(bpath.relative_to(target))
         elif not settings_path.exists():
             originals.setdefault('settings.json', None)
-        settings_merge.add(settings, plan.hooks_to_add)
+        owned = settings_merge.owned_groups(previous.get('hooks_added', []))
+        hooks_added = settings_merge.keys_after(hooks_added, settings_merge.reconcile(settings, plan.hook_records, owned))
         settings_layer.apply(settings, plan.settings_changes)
         write_atomic(settings_path, settings_merge.dumps(settings), 0o600 if not settings_path.exists() else None)
     manifest = {
@@ -94,7 +95,7 @@ def install(plan: Plan, toolkit_version: str) -> dict:
         'files': {a.dest: {'sha256': sha(a.desired.content), 'source': a.desired.source,
                            'module': a.desired.module, 'merge': a.desired.merge}
                   for a in plan.actions if a.desired is not None},
-        'hooks_added': [list(k) for k in previous.get('hooks_added', [])] + hooks_added,
+        'hooks_added': hooks_added,
         'settings_added': settings_layer.merge_records(previous.get('settings_added', []), plan.settings_changes),
         'originals': originals,
     }
