@@ -42,8 +42,8 @@ every module with every option on into a throwaway `HOME`, runs every check the 
 | `install [--modules a,b] [--override DIR] [--target DIR] [--dry-run] [-v] [--overwrite-edited]` | copies the modules' files, writes per-piece config, merges hook entries and the settings layer into `settings.json`; idempotent |
 | `uninstall` | removes what the last install wrote (files you edited since are kept) and the bytecode Python compiled from it, restores the files it replaced, removes its hook entries and settings keys, its block in `CLAUDE.md` and the units `services` wrote; the logs and state the pieces wrote while they ran are yours and stay |
 | `status` | modules, files and hooks currently installed |
-| `services [--enable] [--dry-run]` | writes the `systemd --user` units and timers of the installed modules (`claude-routines`, `supervisor-watchdog`, `claude-rc` if your override provides its script) and asks `claude-sessions-sync`, `usage-watch` and `fallback-mode` to install theirs; `--enable` also runs `daemon-reload` and `enable --now`. Units use `%h`, never a home path. Reports a missing linger instead of running sudo |
-| `doctor [--against FILE] [--manual]` | read-only checks: runtime dependencies per installed module (flock, jq, gh, sqlite3, node, npm, claude, bwrap + socat + user namespaces, systemd session, linger), units written and enabled, authorship keys, the supervision skill's `skill-lint` (a core an override made too long for the compaction cut fails here), and the wrappers and tools your override declares. Exit 1 on a `FAIL`. `--against` compares with another machine's manifest and lists the manual steps |
+| `services [--enable] [--dry-run]` | writes the `systemd --user` units and timers of the installed modules (`claude-routines`, `supervisor-watchdog`, `claude-rc` if your override provides its script) and asks `claude-sessions-sync`, `usage-watch` and `fallback-mode` to install theirs; `--enable` also runs `daemon-reload` and `enable --now`. Units use `%h`, never a home path; `claude-rc` runs through `machine-role exec-if-active`, so a machine on standby starts no remote-control session. Reports a missing linger instead of running sudo |
+| `doctor [--against FILE] [--manual]` | read-only checks: runtime dependencies per installed module (flock, jq, gh, sqlite3, node, npm, claude, bwrap + socat + user namespaces, systemd session, linger), units written and enabled, authorship keys, the machine's role (`active` or `standby`), the supervision skill's `skill-lint` (a core an override made too long for the compaction cut fails here), and the wrappers and tools your override declares. Exit 1 on a `FAIL`. `--against` compares with another machine's manifest and lists the manual steps |
 | `manifest [--out FILE]` | this machine's parity manifest: toolkit commit, override content hash, modules, installed file hashes, settings key names, enabled units, declared `~/.local/bin` entries, binary versions, host name. No secret, no file content |
 | `verify` | runs each installed piece's contract probes with the toolkit's shipped config (never the machine's); only inside a sandbox `HOME` |
 | `drift`, `pull`, `equivalence` | keep the live dir, the override and the toolkit in sync (see below) |
@@ -92,7 +92,7 @@ one, name the ones you want.
 | Module | Contents |
 |---|---|
 | `openspec` | `.claude/commands/`, `.claude/skills/`, `openspec-list.sh` and `docs/openspec/` (the catalog below) |
-| `core` | `commit-authorship-gate`, `process-kill-gate`, `agent-model-gate` (off until its config piece sets `enabled: true`; then denies a subagent or a new session without an explicit model or on Opus or Fable without a written reason, and caps the advisor per session), `mail-send-gate` (denies a mail connector's write tools, also a send tool behind a family prefix such as `templates_send_test_template`, and Bash commands that send mail; reading is never blocked and the local test mailer is allowed), `worktree-location-gate` + `worktree-location`, the config helper, the rules that explain them, the `panel-de-decision` skill and the global `CLAUDE.md` block |
+| `core` | `machine-role` (a per-host role, `active` or `standby`, so two machines with the same install and override never run the automation that acts outside the machine twice; every host is `active` unless the config piece says otherwise, see [Move to another machine](#move-to-another-machine)), `commit-authorship-gate`, `process-kill-gate`, `agent-model-gate` (off until its config piece sets `enabled: true`; then denies a subagent or a new session without an explicit model or on Opus or Fable without a written reason, and caps the advisor per session), `mail-send-gate` (denies a mail connector's write tools, also a send tool behind a family prefix such as `templates_send_test_template`, and Bash commands that send mail; reading is never blocked and the local test mailer is allowed), `worktree-location-gate` + `worktree-location`, the config helper, the rules that explain them, the `panel-de-decision` skill and the global `CLAUDE.md` block |
 | `devtools` | `port-lease` (a fixed block of local ports per project), `test-account` (private store of the test users sessions create) and `ddev-name-guard` with `ddev-name-lease` (one directory owns a DDEV project name, so a worktree or copy cannot take over the original's containers and volumes), with their rules |
 | `sessions` | for the Claude desktop app: `start-session-bypass-gate` (sessions started to work now are born in bypassPermissions: one approval card for the caller instead of one per session) and `spawn-task-duplicate-gate` (denies a proposal card that repeats one already offered for the same project) |
 | `supervision` | the `supervisa-sesiones` skill and command (one supervisor per project, or per subproject you declare in your override: census, write turns, watcher, decisions, closing; it integrates, deploys or archives only with written authorisation) with the rules it relies on, `ask-queue` (decisions left for the developer) with the hook that shows each one in the session that queued it, `cross-project-message-gate` (a session only messages sessions of its own project; every exception is off until configured), `project-pause` (keeps every local session of a paused project still until the developer resumes it), `session-nudge` (wakes sessions that are stuck or that handed their work back), `handoff-guard` (stops a session that ends or asks while it still has work it can do) and the prompt of the app task `reanimar-supervisoras`, which revives supervisors whose process died or whose turn the usage limit cut |
@@ -224,8 +224,46 @@ One ordered path, the same for a new laptop, a repaired one or a fresh VPS. Noth
 8. Do by hand what no installer may: `claude auth login`, `gh auth login`, `routines login`, the desktop app's sign-in
    and connectors per account, and its two scheduled tasks.
 
-Two machines can run the same toolkit and override and still differ by role (which one hosts the supervisors, which one
-runs the desktop app). That per-host layer is not part of the toolkit yet.
+### Two machines, one of them quiet: `active` and `standby`
+
+Two machines that install the same toolkit and the same private override would both run what acts outside the machine:
+the routines, the supervisor wake-ups, the provider switch and the remote-control sessions. The config piece
+`machine-role` gives each host a role, keyed by the machine's host name:
+
+```json
+{"hosts": {"laptop-a": "active", "laptop-b": "standby"}, "default": "active"}
+```
+
+Shipped, `hosts` is empty and every host is `active`, so a machine on its own works exactly as before and nothing here
+needs setting. A **standby** machine holds only what has effects outside it, and everything that only reads keeps
+working (`status`, `list`, `doctor`, measuring usage, a session you start by hand):
+
+- the routines tick (it starts no routine; one log line an hour);
+- `supervisor-lock`: the watchdog sends no wake-up, notice or nudge and renames nothing, `revive` plans no target, and
+  `acquire`, `reclaim` and `usage-role --claim` are refused with exit 11 and a one-line reason;
+- the `claude-rc` unit (`services` renders its command through `machine-role exec-if-active`);
+- the `fallback-mode` tick (no provider switch, no notice);
+- the usage role claim (`usage-watch` keeps measuring).
+
+`machine-role status` prints the role, why, and this list; `doctor` prints the role; a standby session starts with one
+sentence that names the way back. Any error (a missing or corrupt piece, a value that is neither word) reads as `active`:
+a broken file never silences a machine. `machine-role exec-if-active -- CMD...` runs `CMD` only on an active machine
+and is what you put in front of your own units.
+
+Not held: the `cloud-tests sweep` line of the `supervisor-watchdog` unit, and `heavy-job`, `ask-queue`, `mailbox` and
+`stores`.
+
+**Handing the work to the other machine** (a laptop comes back from repair, or you move to a new one):
+
+1. On the machine that should stay quiet, run `machine-role set standby` before `./install.sh services --enable` or
+   anything else that starts automation: until its host has an entry it is `active`, and two active machines run
+   everything twice.
+2. On the machine that should work, run `machine-role set active`.
+3. `set` writes the host's entry to your override (`config/machine-role.json`, so the next install keeps it) and to the
+   installed piece. Commit the override file and pull it on the other machine before you run `set` there: the
+   override's `hosts` replaces the shipped `hosts` as a whole, so a machine whose copy is behind does not carry the
+   other host's entry. `set` needs the override directory and refuses without it.
+4. `machine-role status` and `./install.sh doctor` on each machine confirm the result.
 
 ## Migrating a machine that already has its own `~/.claude`
 

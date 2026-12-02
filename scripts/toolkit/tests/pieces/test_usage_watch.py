@@ -757,6 +757,45 @@ class AgentsReportTest(Base):
         self.assertAlmostEqual(r['first_call_share'], 4020 / 4030, places=4)
 
 
+class MachineRoleStandbyTest(Base):
+    """On a machine whose role is standby (config piece machine-role) usage-watch keeps measuring; only the claim of the
+    usage role, which `supervisor-lock usage-role --claim` takes, is held."""
+
+    SUPERVISOR_LOCK = str(REPO_ROOT / 'global/scripts/supervisor-lock')
+    HOST = {'MACHINE_ROLE_HOST': 'this-host'}
+
+    def setUp(self):
+        super().setUp()
+        self.home.piece('machine-role', {'hosts': {'this-host': 'standby'}, 'default': 'active'})
+        self.home.transcript('s1').turn(NOW - 5 * H)
+
+    def claim(self):
+        e = self.home.env(now=NOW)
+        e.update(self.HOST)
+        return subprocess.run([sys.executable, self.SUPERVISOR_LOCK, 'usage-role', '--claim', '--session', 'local_usage',
+                               '--dir', self.tmp], capture_output=True, text=True, env=e, timeout=120)
+
+    def test_measurement_stays_on(self):
+        self.assertEqual(self.run_cli('tick', env=self.HOST).returncode, 0)
+        r = self.run_cli('status', '--json', env=self.HOST)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertGreaterEqual(json.loads(r.stdout)['calls']['total'], 1)
+        self.assertEqual(self.run_cli('agents', '--json', env=self.HOST).returncode, 0)
+        self.assertTrue(os.path.isdir(os.path.join(self.home.state)))
+
+    def test_the_claim_is_held_and_says_why(self):
+        r = self.claim()
+        self.assertEqual(r.returncode, 11, r.stdout)
+        self.assertIn('Esta máquina está en reserva', r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.home.supervisor, 'usage-role.json')))
+
+    def test_the_same_claim_works_when_the_host_is_active(self):
+        self.home.piece('machine-role', {'hosts': {'this-host': 'active'}, 'default': 'standby'})
+        r = self.claim()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('CLAIMED', r.stdout)
+
+
 class AgentsCommandTest(Base):
     """The `agents` subcommand: arguments, output and the read-only guarantee."""
 
