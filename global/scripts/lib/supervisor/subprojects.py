@@ -13,11 +13,19 @@ from . import settings, util
 _ID = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
 
 
+def _selects_directory(selector, matches_directory):
+    """A selector denotes a directory only as an absolute path (after `~` expansion): a relative one would be resolved
+    against the process working directory, making the selection depend on where the command runs."""
+    path = os.path.expanduser(selector)
+    return os.path.isabs(path) and matches_directory(path)
+
+
 def select_declaration(project):
     """Return the one configured entry selected by this repository, or None.
 
-    Selection uses only the project's exact known names and its existing directory matcher. Several matching selectors
-    are refused rather than merged: configuration order must not become an implicit precedence rule.
+    Selection uses only the project's exact known names and, for absolute-path selectors, its existing directory
+    matcher; it never depends on the process working directory. Several matching selectors are refused rather than
+    merged: configuration order must not become an implicit precedence rule.
     """
     from . import projects  # local: projects resolves scopes through this module
 
@@ -31,7 +39,7 @@ def select_declaration(project):
         if not isinstance(selector, str):
             continue
         selector = selector.strip()
-        if selector and (selector in names or matches_directory(selector)):
+        if selector and (selector in names or _selects_directory(selector, matches_directory)):
             matches.append((selector, declaration))
     if len(matches) > 1:
         raise ValueError('several selectors match this repository; declarations are not merged')
