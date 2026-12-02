@@ -306,6 +306,33 @@ conservative: when the parser is unsure it refuses. It is a guard against a rout
   `copy_bundle` without measuring anything. While writing that test, the first run sourced the unguarded script and
   started the probe's network and template steps on this machine; it was stopped within two minutes (no SDK pull, no
   Gradle) and left `/tmp/android-probe` behind, which this session could not delete.
-- **Not verified here.** The real cloud build (8.4), the contention measurement (8.5) and the complete toolkit suite
-  (it runs as a cloud suite, not on this machine). `toolkit verify` and the global configuration of section 9 were not
-  touched.
+- **Real cloud build (8.4), measured 2026-12-02 from this branch's own script** (`python3 global/scripts/cloud-tests
+  --repo "$PWD" build android-probe`, never the installed one), commit `ec4c74a`, run `20261202-210233-212e`:
+  - Request at 21:02:31 answered `QUEUED position=1` (not `SENT`): the runner of the old brief was busy with another
+    branch's full-suite run, so the build was dispatched at 21:11:12, the moment that run finished, to a runner launched
+    then with the new brief. `build-wait` ran in the background and printed `BUILD_DONE` at 21:39:52 (exit 0).
+  - Runner-side `duration_s` 1600 (26.7 min): SDK and JDK `prepare` 113 s (image pull 82 s, copy 29 s), template app 27 s,
+    one Gradle attempt 1446 s with 359 tasks and 16 native ones, no HTTP 429, no host blocked (the probe's network list
+    answered 200 for every build host). The artifact is `app-release.aab`, 45,209,471 bytes (43.1 MiB), pushed once
+    with one attempt as `cloud-artifacts/20261202-210233-212e` (tip `47131455b7b9`).
+  - `build-fetch` printed `BUILD_FETCHED` and the sha256 `0b8bbabcbbd135d7be3298227c7255032aa741e2362a613fc054a18bafd9a6a2`;
+    `sha256sum` of the file on disk gives the same value and equals the result's `artifacts[0].sha256`; `ls -l` gives the
+    same size; `unzip -l` lists `base/lib/` for `arm64-v8a`, `armeabi-v7a`, `x86` and `x86_64`. The branch was deleted
+    by the fetch: `git ls-remote origin 'refs/heads/cloud-artifacts/*'` printed nothing afterwards, and a second
+    `build-fetch` answered `(already local)` and `BUILD_FETCHED` again without touching origin.
+  - Not measured: the duration of the push from the cloud (the runner does not report it) and the repository size before
+    and after (not readable from here). No cloud proxy limit was met, so the default `max_mb` 300 stays: the largest
+    size that passed is 43.1 MiB, well below it.
+- **Queue contention (8.5), measured in the same window.** Another cloud run of the full suite
+  (`20261202-205115-c7f9`, another branch) was dispatched at 20:51:14 and finished at 21:11:12 (1154 s). The build
+  requested at 21:02:31 waited 8 min 41 s for it and then ran 28 min 31 s from dispatch to its result being read. A
+  short suite (`network-probe`, `20261202-210241-3480`) requested behind the build at 21:02:39 was dispatched at 21:39:43
+  and finished at 21:40:19, with a runner-side duration of 14 s: it waited 37 min 4 s to run 14 s. That confirms the
+  hypothesis of D5 for one runner and one queue: a short suite behind a long build or suite waits for the whole of it.
+  One sample, not a distribution.
+- **Self-test failure message.** `TestSelfTest` keeps its assertions, but its message now leads with every self-test line
+  that is not `ok`, then the tail, because a cloud run of the full suite showed `1 failure(s)` with the name of the
+  failed check cut off. The failure is intermittent (it passes locally and in other cloud runs) and its cause is unknown
+  until a run shows the line.
+- **Not verified here.** The complete toolkit suite (it runs as a cloud suite, not on this machine), `toolkit verify` on
+  an installed target and the global configuration of section 9.
