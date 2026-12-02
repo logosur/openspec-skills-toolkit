@@ -52,7 +52,7 @@ How it works (all from Bash, so it also works in a supervisor's automated tick, 
 
 App builds are not test suites and do not use cloud sessions: apps are compiled by the project's own GitHub Actions
 workflow (recipe section `builds`: {"<target>": {"workflow": "app.yml", "ref": "<optional branch>", "inputs": {"k":
-"v"}, "artifact": "<name>", "timeout_min": 60}}), never on this machine (`heavy-job` refuses them with exit 77). CI
+"v"}, "artifact": "<name>", "timeout_min": 60, "note": "<optional text for people>"}}), never on this machine (`heavy-job` refuses them with exit 77). CI
 builds are unsigned or debug; signing stays local, on the downloaded file. `gh` must be installed and logged in.
 
 Commands (run inside the project's checkout or a worktree of it, or pass --repo):
@@ -1602,7 +1602,7 @@ GH_POLL_S = float(os.environ.get('CLOUD_TESTS_BUILD_POLL_S', '30'))   # build-wa
 GH_SKEW_S = 10             # GitHub's clock may run a little behind ours when the new run is told apart from older ones
 BUILD_DEFAULT_TIMEOUT_MIN = 60
 BUILD_MAX_GH_FAILURES = 5  # consecutive failed `gh run view` before build-wait gives up
-BUILD_KEYS = {'workflow', 'ref', 'inputs', 'artifact', 'timeout_min'}
+BUILD_KEYS = {'workflow', 'ref', 'inputs', 'artifact', 'timeout_min', 'note'}   # note: free text for people, ignored
 BUILD_ID_RE = re.compile(r'^[0-9]{1,20}$')
 
 
@@ -1656,6 +1656,9 @@ def validate_builds(recipe):
         artifact = spec.get('artifact')
         if artifact is not None and (not isinstance(artifact, str) or not artifact.strip()):
             raise ValueError(f'{where}.artifact must be the artifact name the workflow uploads')
+        note = spec.get('note')
+        if note is not None and not isinstance(note, str):
+            raise ValueError(f'{where}.note must be text')
         timeout = spec.get('timeout_min', BUILD_DEFAULT_TIMEOUT_MIN)
         if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 24 * 60:
             raise ValueError(f'{where}.timeout_min must be a whole number of minutes (1 to 1440)')
