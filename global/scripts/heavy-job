@@ -917,33 +917,176 @@ def _environ_of(pid):
     return env
 
 
-def processes_of_job(job_id, state):
-    """Pids of this uid whose environment carries this job's mark (same id and state dir), but not this process."""
+def _stat_fields(pid):
+    """(state letter, parent pid) of a process from /proc/<pid>/stat, or None when it cannot be read."""
+    data = _read_bytes(f'/proc/{pid}/stat')
+    if not data:
+        return None
+    try:
+        rest = data[data.rindex(b')') + 2:].split()
+        return rest[0].decode('ascii', 'replace'), int(rest[1])
+    except (ValueError, IndexError):
+        return None
+
+
+def in_unit(cgroup, unit):
+    """True when the content of /proc/<pid>/cgroup places the process in the systemd unit `unit` (`name.service`)
+    or in a cgroup below it. The needle carries the suffix, so `heavy-job-X.service` never matches `-X1.service`."""
+    needle = b'/' + unit.encode()
+    for line in (cgroup or b'').splitlines():
+        path = line.split(b':', 2)[-1]
+        if path.endswith(needle) or needle + b'/' in path:
+            return True
+    return False
+
+
+def processes_of_job(job_id, state, root=None, unit=None):
+    """Live pids of this uid that belong to the job, never this process nor its ancestors.
+
+    A process belongs to it when its environment carries the job's mark (same id and state dir), when it runs in the
+    job's systemd unit (`unit`, a detached job) or when it descends from one of those or from `root` (the runner,
+    a child subreaper). The mark alone is not enough: a process can start its children with an environment of its
+    own (Playwright's browser) and an orphan whose parent died is re-parented to the subreaper. Zombies count as
+    gone: they hold no memory or CPU and only their parent can collect them."""
     uid = os.getuid()
     me = os.getpid()
-    found = []
+    parent = {}
+    children = {}
+    seeds = []
     for name in os.listdir('/proc'):
-        if not name.isdigit() or int(name) == me:
+        if not name.isdigit():
             continue
+        pid = int(name)
         try:
             if os.stat(f'/proc/{name}').st_uid != uid:
                 continue
         except OSError:
             continue
-        env = _environ_of(int(name))
+        fields = _stat_fields(pid)
+        if fields is None or fields[0] in ('Z', 'X'):
+            continue
+        parent[pid] = fields[1]
+        children.setdefault(fields[1], []).append(pid)
+        if pid == me:
+            continue
+        env = _environ_of(pid)
         if env and env.get('HEAVY_JOB_ID') == job_id and env.get('HEAVY_JOB_STATE') == state:
-            found.append(int(name))
-    return found
+            seeds.append(pid)
+        elif unit and in_unit(_read_bytes(f'/proc/{pid}/cgroup'), unit):
+            seeds.append(pid)
+    spared = set()
+    cursor = me
+    while cursor and cursor not in spared:
+        spared.add(cursor)
+        cursor = parent.get(cursor) or _parent_pid(cursor)
+    found = set()
+    stack = seeds + (children.get(root, []) if root else [])
+    while stack:
+        pid = stack.pop()
+        if pid in spared or pid in found:
+            continue
+        found.add(pid)
+        stack.extend(children.get(pid, ()))
+    return sorted(found)
 
 
-def reap_job(job_id, state, grace=None):
-    """Stop every process the job left alive: SIGTERM, up to `reap_grace_s`, then SIGKILL. Returns [(pid, argv)]."""
+PR_SET_CHILD_SUBREAPER = 36
+
+
+def become_subreaper():
+    """Make this process the child subreaper of what it starts: an orphan of the job (its parent died, a `cmd &` of a
+    shell that exited, a double-forked server) is re-parented here instead of to init, so the sweep still finds it
+    by descent. Linux only; False when it is not available. Not for `hold`: it survives exec and an emulator never
+    collects what it adopts."""
+    if not sys.platform.startswith('linux'):
+        return False
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        return libc.prctl(PR_SET_CHILD_SUBREAPER, ctypes.c_ulong(1), ctypes.c_ulong(0), ctypes.c_ulong(0),
+                          ctypes.c_ulong(0)) == 0
+    except (ImportError, OSError, AttributeError):
+        return False
+
+
+def _own_children():
+    """Pids of this process's children: /proc/self/task/*/children when the kernel has it, else a /proc scan."""
+    pids = set()
+    tasks = glob.glob('/proc/self/task/*/children')
+    for path in tasks:
+        pids.update(int(x) for x in (_read_bytes(path) or b'').split() if x.isdigit())
+    if tasks:
+        return pids
+    me = os.getpid()
+    for name in os.listdir('/proc'):
+        if name.isdigit():
+            fields = _stat_fields(int(name))
+            if fields and fields[1] == me:
+                pids.add(int(name))
+    return pids
+
+
+def collect_adopted(keep=None):
+    """Collect the zombies among this process's children, except `keep` (the job's own command, which Popen waits
+    for: reaping it here would turn its exit code into 0). By pid, never waitpid(-1), so nothing races with Popen."""
+    for pid in _own_children():
+        if pid == keep:
+            continue
+        fields = _stat_fields(pid)
+        if fields and fields[0] == 'Z':
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                pass
+
+
+def start_collector(keep):
+    """Collect, while the job runs, the orphans it adopted and that already ended. Woken by SIGCHLD, which only this
+    process's own children send, so it costs nothing while none ends (no polling: this kernel may lack
+    /proc/<pid>/task/<tid>/children and a /proc scan is ~20 ms); at most one scan a second. Returns `stop()`."""
+    import threading
+    wake = threading.Event()
+    done = threading.Event()
+
+    def loop():
+        while True:
+            wake.wait()
+            if done.is_set():
+                return
+            wake.clear()
+            try:
+                collect_adopted(keep)
+            except OSError:
+                pass
+            done.wait(1.0)
+
+    def stop():
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+        done.set()
+        wake.set()
+
+    signal.signal(signal.SIGCHLD, lambda _signum, _frame: wake.set())
+    threading.Thread(target=loop, name='heavy-job-collector', daemon=True).start()
+    return stop
+
+
+def reap_job(job_id, state, grace=None, root=None, unit=None):
+    """Stop every process the job left alive: SIGTERM, up to `reap_grace_s`, then SIGKILL. Returns [(pid, argv)].
+
+    `root` is the runner when it is the job's subreaper: its descendants are the job's, and the ones it adopted are
+    collected as they end. `unit` is the systemd unit of a detached job."""
     if grace is None:
         try:
             grace = max(0.0, float(os.environ.get('HEAVY_JOB_REAP_GRACE') or CONFIG.get('reap_grace_s', 10)))
         except (TypeError, ValueError):
             grace = 10.0
-    pids = processes_of_job(job_id, state)
+
+    def members():
+        if root == os.getpid():
+            collect_adopted()
+        return processes_of_job(job_id, state, root, unit)
+
+    pids = members()
     stopped = []
     for pid in pids:
         argv = _argv_of(pid) or ['?']
@@ -954,10 +1097,10 @@ def reap_job(job_id, state, grace=None):
             pass
     deadline = time.monotonic() + grace
     while stopped and time.monotonic() < deadline:
-        if not processes_of_job(job_id, state):
+        if not members():
             break
         time.sleep(0.1)
-    for pid in processes_of_job(job_id, state):
+    for pid in members():
         try:
             os.kill(pid, signal.SIGKILL)
         except OSError:
@@ -1009,6 +1152,45 @@ def legacy_orphan(env, start_epoch, specs):
 def legacy_scan_enabled():
     """The previous version's processes carry no state dir: only the machine's real state dir judges them."""
     return os.environ.get('HEAVY_JOB_LEGACY_ORPHANS') == '1' or not os.environ.get('HEAVY_JOB_DIR')
+
+
+def add_unmarked_descendants(groups, skip):
+    """Add to each orphan group the live processes below its own that carry no mark of any job (a browser Playwright
+    started with an environment of its own): they are that job's too, and the `kill` hint must name them. A process
+    marked by another job is judged by its own mark. Only run when there are orphans, so a scan without any pays
+    nothing."""
+    uid = os.getuid()
+    children = {}
+    unmarked = set()
+    for name in os.listdir('/proc'):
+        if not name.isdigit() or int(name) in skip:
+            continue
+        pid = int(name)
+        try:
+            if os.stat(f'/proc/{pid}').st_uid != uid:
+                continue
+        except OSError:
+            continue
+        fields = _stat_fields(pid)
+        if fields is None or fields[0] in ('Z', 'X'):
+            continue
+        children.setdefault(fields[1], []).append(pid)
+        env = _environ_of(pid)
+        if env is not None and not {'HEAVY_JOB_ID', 'HEAVY_JOB_SLOT', LIGHT_ENV} & set(env):
+            unmarked.add(pid)
+    claimed = {pid for group in groups.values() for pid in group['pids']}
+    for group in groups.values():
+        stack = [child for pid in group['pids'] for child in children.get(pid, ())]
+        while stack:
+            pid = stack.pop()
+            if pid in claimed or pid not in unmarked:
+                continue
+            cgroup = _read_bytes(f'/proc/{pid}/cgroup') or b''
+            if b'docker-' in cgroup or b'containerd' in cgroup:
+                continue
+            claimed.add(pid)
+            group['pids'].append(pid)
+            stack.extend(children.get(pid, ()))
 
 
 def scan_orphans():
@@ -1064,6 +1246,8 @@ def scan_orphans():
         slots = (env.get('HEAVY_JOB_SLOT') or env.get(LIGHT_ENV) or '').split(',')
         groups.setdefault(key, {'env': env, 'pool': spec['name'], 'weight': max(1, len([x for x in slots if x])),
                                 'pids': []})['pids'].append(pid)
+    if groups:
+        add_unmarked_descendants(groups, ancestors)
     try:
         min_rss = float(CONFIG.get('orphan_min_rss_mib', 256)) * 1024
         min_cpu = float(CONFIG.get('orphan_min_cpu_pct', 10))
@@ -1911,6 +2095,7 @@ def cmd_run(args):
 
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, forward)
+    adopted = become_subreaper()
     try:
         proc = subprocess.Popen(args.cmd, env=env, pass_fds=tuple(fds), preexec_fn=lower_priority)
     except FileNotFoundError:
@@ -1920,6 +2105,7 @@ def cmd_run(args):
         release()
         die(f'heavy-job: no se puede ejecutar {args.cmd[0]!r}', 126)
     child['proc'] = proc
+    collector = start_collector(proc.pid) if adopted else None
     info = build_info(slots, weight, kind, proc.pid, args, 'run', spec)
     info['wrapper_pid'] = os.getpid()
     info['job_id'] = job_id
@@ -1929,9 +2115,13 @@ def cmd_run(args):
     for signum in pending:
         proc.send_signal(signum)
     code = proc.wait()
-    # Nothing the job started may outlive it (a server that closed its fds, a `cmd &`): they would keep the memory
-    # and CPU of a job whose slots are given to the next one. Swept while the slots are still held.
-    report_reaped(reap_job(job_id, env['HEAVY_JOB_STATE']))
+    if collector is not None:
+        collector()
+    # Nothing the job started may outlive it (a server that closed its fds, a `cmd &`, a browser started with an
+    # environment of its own): they would keep the memory and CPU of a job whose slots are given to the next one.
+    # Swept while the slots are still held.
+    unit = f'{DETACHED_UNIT_PREFIX}{args.detached_id}.service' if getattr(args, 'detached_id', None) else None
+    report_reaped(reap_job(job_id, env['HEAVY_JOB_STATE'], root=os.getpid(), unit=unit))
     remove_infos(directory, slots, proc.pid)  # before releasing the slots, so the next holder's json is never ours
     release()
     note = cloud_stop_note(os.getpid())

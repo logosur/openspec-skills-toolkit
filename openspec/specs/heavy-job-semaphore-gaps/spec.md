@@ -107,9 +107,12 @@ slot lock file and the slot json when the slots are claimed. A detached job's id
 
 ### Requirement: No descendant outlives its job
 When the command of `heavy-job run` (plain or detached) ends or is stopped, the wrapper SHALL send SIGTERM to every
-process with its `HEAVY_JOB_ID` and `HEAVY_JOB_STATE`, wait up to `reap_grace_s` (default 10) and send SIGKILL to the
-survivors, and SHALL say on stderr how many it stopped. A detached job started through systemd SHALL run with
-`KillMode=control-group`.
+process of the job, wait up to `reap_grace_s` (default 10) and send SIGKILL to the survivors, and SHALL say on stderr
+how many it stopped. A process of the job is one with its `HEAVY_JOB_ID` and `HEAVY_JOB_STATE`, one in the systemd unit
+of a detached job, and every live descendant of those or of the wrapper, never the wrapper nor its ancestors. The
+wrapper of `run` SHALL be the child subreaper of its command (Linux), so an orphan whose parent died stays its
+descendant, and SHALL collect the ones it adopted as they end, by pid, without ever reaping the command itself. A
+detached job started through systemd SHALL run with `KillMode=control-group`.
 
 #### Scenario: Background child left behind
 - **WHEN** the command is `sh -c 'sleep 300 & exit 0'`
@@ -119,16 +122,35 @@ survivors, and SHALL say on stderr how many it stopped. A detached job started t
 - **WHEN** `heavy-job stop <id>` stops a detached job whose command started a background child
 - **THEN** no process with that job's mark is left
 
+#### Scenario: Orphan that dropped the mark
+- **WHEN** the command starts a process with an empty environment through a subshell that exits at once, then exits
+  with 3
+- **THEN** when `heavy-job run` returns with 3, that process is gone
+
+#### Scenario: Unmarked child of a live marked process
+- **WHEN** a background process of the command (marked) is alive at the end with a child started without the
+  environment, as Playwright's driver and its browser
+- **THEN** both are gone when `heavy-job run` returns
+
+#### Scenario: Process in the detached job's unit
+- **WHEN** a process runs in the cgroup of the unit `heavy-job-<id>.service` (or below it) without the mark
+- **THEN** it is one of that job's processes, and one in `heavy-job-<id>1.service` is not
+
 ### Requirement: Orphans of finished jobs are listed
 `heavy-job scan` and `status` SHALL list as an orphan (`HUÉRFANO`, with `kill <PID>`) a process with the mark of a job
 of this state dir that is no longer alive (owner dead and no held slot names its id), grouped per job id with summed
-RSS and CPU. A process of a live job SHALL never be an orphan.
+RSS and CPU, together with the live descendants of those processes that carry no job mark (a browser started with an
+environment of its own); `kill` SHALL name every pid of the group. A process of a live job SHALL never be an orphan.
 
 #### Scenario: Server left by a killed wrapper
 - **WHEN** the wrapper of a job is killed with SIGKILL after its child started a server that closed its file
   descriptors, and the child has exited
 - **THEN** `heavy-job scan` lists the server as HUÉRFANO with `kill <its PID>`, and `status --json` counts it in
   `unwrapped`
+
+#### Scenario: Unmarked child of an orphan
+- **WHEN** the orphan server of a killed wrapper has a child started without the environment
+- **THEN** `heavy-job scan` lists both pids in the same HUÉRFANO group and its `kill` names both
 
 #### Scenario: Live job
 - **WHEN** a job is running under `heavy-job run`
