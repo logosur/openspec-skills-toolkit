@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse(Bash) gate for the machine-wide heavy-job semaphore (~/.claude/rules/trabajos-pesados.md).
+"""PreToolUse(Bash, Monitor, run_in_terminal) gate for the machine-wide heavy-job semaphore (~/.claude/rules/trabajos-pesados.md).
 
 Why: several Claude sessions in several projects share one machine. Emulators, e2e suites, `npm ci`, Gradle,
 Playwright and full test suites started by different sessions pile up until it swaps and kills processes.
@@ -38,6 +38,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -187,13 +188,31 @@ def check_app_build(classifier, command, cwd, payload):
     deny(text)
 
 
+# Tools that run a shell command line in `tool_input.command`: Bash, the Monitor tool and the app terminal tool
+# (`mcp__<server>__run_in_terminal`). Any other tool, or an input of another shape, is let through.
+SHELL_TOOLS = {'Bash', 'Monitor'}
+SHELL_MCP_TOOL = re.compile(r'^run_in_terminal$')
+
+
+def shell_command(payload):
+    """The command line a shell-running tool call would execute, or None for any other tool or shape."""
+    tool = payload.get('tool_name')
+    if not isinstance(tool, str):
+        return None
+    if tool not in SHELL_TOOLS and not (tool.startswith('mcp__') and SHELL_MCP_TOOL.search(tool.rsplit('__', 1)[-1])):
+        return None
+    tool_input = payload.get('tool_input')
+    command = tool_input.get('command') if isinstance(tool_input, dict) else None
+    return command if isinstance(command, str) and command.strip() else None
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
-        if not isinstance(payload, dict) or payload.get('tool_name') != 'Bash':
+        if not isinstance(payload, dict):
             sys.exit(0)
-        command = (payload.get('tool_input') or {}).get('command')
-        if not command or not isinstance(command, str):
+        command = shell_command(payload)
+        if not command:
             sys.exit(0)
 
         classifier = load('heavy_job_classifier',

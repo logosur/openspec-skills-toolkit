@@ -212,6 +212,51 @@ if __name__ == '__main__':
     unittest.main()
 
 
+class ShellToolsTest(GateHelpers, unittest.TestCase):
+    """The semaphore and the cloud-only app build rule also cover the Monitor tool and the app terminal tool."""
+
+    def call(self, tool, tool_input):
+        return self.run_hook({'tool_name': tool, 'tool_input': tool_input, 'session_id': 'sess-1', 'cwd': '/tmp/proj'})
+
+    def test_monitor_and_terminal_tools_are_judged_like_bash(self):
+        for tool in ('Monitor', 'mcp__terminal__run_in_terminal', 'mcp__other_app__run_in_terminal'):
+            with self.subTest(tool=tool):
+                reason = self.assert_denied(self.call(tool, {'command': 'npm ci'}))
+                self.assertIn('--kind install', reason)
+
+    def test_an_app_build_through_monitor_or_terminal_is_denied(self):
+        for tool in ('Monitor', 'mcp__terminal__run_in_terminal'):
+            with self.subTest(tool=tool):
+                self.assert_app_build_denied(self.call(tool, {'command': './gradlew assembleDebug'}))
+
+    def test_light_commands_pass_through_every_shell_tool(self):
+        for tool in ('Monitor', 'mcp__terminal__run_in_terminal'):
+            with self.subTest(tool=tool):
+                self.assert_allowed(self.call(tool, {'command': 'git status'}))
+
+    def test_other_tools_and_unknown_shapes_fail_open(self):
+        for payload in (
+                {'tool_name': 'Read', 'tool_input': {'command': 'npm ci'}},
+                {'tool_name': 'mcp__terminal__read_terminal', 'tool_input': {'command': 'npm ci'}},
+                {'tool_name': 'mcp__terminal__run_in_terminal', 'tool_input': {'cmd': 'npm ci'}},
+                {'tool_name': 'mcp__terminal__run_in_terminal', 'tool_input': 'npm ci'},
+                {'tool_name': 'Monitor', 'tool_input': {'command': ['npm', 'ci']}},
+                {'tool_name': 'Monitor', 'tool_input': None},
+                {'tool_name': 'Monitor'},
+                {'tool_name': 7, 'tool_input': {'command': 'npm ci'}}):
+            with self.subTest(payload=payload):
+                self.assert_allowed(self.run_hook(payload))
+
+    def test_the_settings_matcher_names_every_shell_tool(self):
+        path = os.path.join(os.path.dirname(HOOK), '..', 'settings', 'hooks.heavy-jobs.json')
+        with open(path) as handle:
+            matcher = json.load(handle)['PreToolUse'][0]['matcher']
+        import re
+        for tool in ('Bash', 'Monitor', 'mcp__terminal__run_in_terminal'):
+            self.assertTrue(re.fullmatch(matcher, tool), tool)
+        self.assertFalse(re.fullmatch(matcher, 'Read'))
+
+
 class AppBuildGateTest(GateHelpers, unittest.TestCase):
     """Apps are built in the cloud: denied wrapped in heavy-job or not, unless the project is excluded."""
 
