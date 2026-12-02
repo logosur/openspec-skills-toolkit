@@ -37,7 +37,22 @@ def runs_queued() -> bool:
 
 # ------------------------------------------------------------------ tick
 
+def machine_standby() -> bool:
+    """True when this machine's role is standby (config piece machine-role): no mode change, no provider switch."""
+    try:
+        import machine_role
+        if not machine_role.is_standby():
+            return False
+        machine_role.notice('fallback-mode: this machine is on standby, the mode is not changed (machine-role status)',
+                            os.path.join(paths.state_dir(), 'standby.stamp'))
+        return True
+    except Exception:
+        return False
+
+
 def cmd_tick(args, cfg, now):
+    if machine_standby():
+        return OK
     try:
         with S.locked():
             stored, _ = S.read_raw()
