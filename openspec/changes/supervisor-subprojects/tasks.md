@@ -181,7 +181,7 @@ integrate or fallback hand-off outside the isolated tests until section 8.
       `demo-repo` example, and the already shipped empty default; document private-override ownership, N+1 and D10 limits.
       Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_subprojects_s7.SubprojectExampleTest` loads the
       example, sees exactly app-web/marketing for demo-repo, and verifies shipped defaults remain empty.
-- [ ] 7.5 Run the bounded repository gates after implementation, with no unverified checkbox marked complete.
+- [x] 7.5 Run the bounded repository gates after implementation, with no unverified checkbox marked complete.
       Check: `openspec validate supervisor-subprojects --strict`, `python3 -m unittest
       scripts/test_validate_toolkit.py`, `python3 scripts/validate-toolkit.py`, and staged/message privacy checks all exit
       0; focused tests above name the scenarios they cover.
