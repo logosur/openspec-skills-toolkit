@@ -47,12 +47,12 @@ except ValueError as exc:
                 self.assertEqual(self.select(cwd), expected)
 
     def test_a_foreign_bare_name_selector_is_not_inherited(self):
-        self.configure({'editorial-acertijos': {'marketing': self.declaration(['marketing'])}})
+        self.configure({'other-repo': {'marketing': self.declaration(['marketing'])}})
         self.assert_everywhere({'selected': None})
 
     def test_a_foreign_bare_name_does_not_clash_with_this_repos_absolute_path(self):
         own = {'app-web': self.declaration(['app'])}
-        self.configure({'editorial-acertijos': {'marketing': self.declaration(['marketing'])},
+        self.configure({'other-repo': {'marketing': self.declaration(['marketing'])},
                         self.repo_path: own})
         self.assert_everywhere({'selected': own})
 
@@ -83,7 +83,7 @@ except ValueError as exc:
 
     def test_the_cli_reports_no_subprojects_when_run_from_inside_the_checkout(self):
         plain = self.repo('plain-repo')
-        self.configure({'editorial-acertijos': {'marketing': self.declaration(['marketing'])}})
+        self.configure({'other-repo': {'marketing': self.declaration(['marketing'])}})
         r = subprocess.run([sys.executable, ENTRY, 'project', '--dir', plain, '--subproject', 'nope'],
                            capture_output=True, text=True, env=self.env, timeout=60, cwd=plain)
         self.assertEqual(r.returncode, 2, r.stdout)
@@ -91,7 +91,7 @@ except ValueError as exc:
 
     def test_a_repo_that_declares_nothing_keeps_the_legacy_output_from_inside_the_checkout(self):
         plain = self.repo('plain-repo')
-        self.configure({'editorial-acertijos': {'marketing': self.declaration(['marketing'])}})
+        self.configure({'other-repo': {'marketing': self.declaration(['marketing'])}})
 
         def run(*args):
             return subprocess.run([sys.executable, ENTRY, *args, '--dir', plain], capture_output=True, text=True,
