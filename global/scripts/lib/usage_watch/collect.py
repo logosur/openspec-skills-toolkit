@@ -212,25 +212,46 @@ def day_of(ts: float) -> str:
     return datetime.fromtimestamp(ts, timezone.utc).strftime('%Y-%m-%d')
 
 
-def _read_new_lines(path: str, cursor: dict):
-    """New complete lines from the cursor, resetting it on a replaced or truncated file. Yields (lineno, bytes)."""
+def _read_new_lines(path: str, cursor: dict, chunk_bytes: int = 8 * 1024 * 1024, max_bytes: int = 0):
+    """An iterator of (lineno, bytes): the new complete lines from the cursor.
+
+    The cursor is reset at once, on a replaced or truncated file (so `os.stat` errors are raised here, not while
+    iterating). The file is then read in chunks of `chunk_bytes`, so memory stays near one chunk however large the
+    transcript is; a partial last line stays unread until its newline arrives. After about `max_bytes` bytes (0 = no
+    cap) it stops at a line boundary and the next run continues from the cursor, so a first run on a long history
+    catches up over several ticks. The cursor moves a chunk at a time, before that chunk's lines are handed out.
+    """
     st = os.stat(path)
     if cursor.get('inode') != st.st_ino or st.st_size < cursor.get('offset', 0):
         cursor.clear()
         cursor.update(inode=st.st_ino, offset=0, line=0, turn=None, skipped=0)
+    cursor['size'] = st.st_size
+    return _chunked_lines(path, cursor, max(1, int(chunk_bytes)), max_bytes)
+
+
+def _chunked_lines(path: str, cursor: dict, chunk_bytes: int, max_bytes: int):
+    taken = 0
+    leftover = b''
     with open(path, 'rb') as fh:
         fh.seek(cursor['offset'])
-        data = fh.read()
-    end = data.rfind(b'\n')
-    if end < 0:
-        return []
-    lines = []
-    for raw in data[:end].split(b'\n'):
-        cursor['line'] += 1
-        lines.append((cursor['line'], raw))
-    cursor['offset'] += end + 1
-    cursor['size'] = st.st_size
-    return lines
+        while not max_bytes or taken < max_bytes:
+            data = fh.read(chunk_bytes)
+            if not data:
+                break
+            data = leftover + data
+            end = data.rfind(b'\n')
+            if end < 0:
+                leftover = data
+                continue
+            leftover = data[end + 1:]
+            raws = data[:end].split(b'\n')
+            first = cursor['line'] + 1
+            cursor['line'] += len(raws)
+            cursor['offset'] += end + 1
+            taken += end + 1
+            del data
+            for i, raw in enumerate(raws):
+                yield first + i, raw
 
 
 def _meta_of(path: str) -> dict:
@@ -245,11 +266,12 @@ def _meta_of(path: str) -> dict:
 
 def process_file(path, session, agent, cursor, sessions, cfg, calls, turns):
     try:
-        lines = _read_new_lines(path, cursor)
+        lines = _read_new_lines(path, cursor, cfg['read_chunk_bytes'], cfg['max_bytes_per_file_tick'])
     except OSError:
         cursor.update(unreadable=True, skipped=1)
         return
     cursor.pop('unreadable', None)
+    start_line = cursor.get('line', 0)
     info = sessions.setdefault(session, {})
     if agent is not None:
         sub = info.setdefault('agents', {}).setdefault(agent, {})
@@ -257,12 +279,19 @@ def process_file(path, session, agent, cursor, sessions, cfg, calls, turns):
         if isinstance(meta.get('description'), str):
             sub['description'] = meta['description']
         # an agent counted before its prompt was recorded: its head was already consumed, so read it once (design D7)
-        if 'first_prompt' not in sub and not sub.get('head_read') and cursor.get('line', 0) > 0 \
-                and not (lines and lines[0][0] == 1):
+        if 'first_prompt' not in sub and not sub.get('head_read') and start_line > 0:
             sub['head_read'] = True
             found = head_prompt(path)
             if found is not None:
                 sub['first_prompt'] = found
+    try:
+        _count_lines(path, session, agent, cursor, lines, info, cfg, calls, turns,
+                     sub if agent is not None else None)
+    except OSError:
+        cursor.update(unreadable=True, skipped=1)
+
+
+def _count_lines(path, session, agent, cursor, lines, info, cfg, calls, turns, sub):
     for lineno, raw in lines:
         if not raw.strip():
             continue
@@ -330,26 +359,50 @@ def prune(state_dir: str, now_ts: float, retention_days: float) -> int:
     return removed
 
 
+def _fingerprint(data) -> str:
+    return json.dumps(data, sort_keys=True, ensure_ascii=False)
+
+
+def _drop_orphan_cursors(cursors: dict, present: set) -> int:
+    """Forget the cursors of transcripts that no longer exist. A file that is merely not listed (the projects folder
+    unreadable for a moment) keeps its cursor: only a path that is really gone is dropped."""
+    gone = [p for p in cursors if p not in present and not os.path.exists(p)]
+    for p in gone:
+        del cursors[p]
+    return len(gone)
+
+
 def collect(cfg: dict, now_ts: float) -> dict:
     state_dir = C.path(cfg, 'state_dir')
     ensure_dir(state_dir)
     with Locked(os.path.join(state_dir, 'collect')):
-        cursors = read_json(os.path.join(state_dir, 'cursors.json'), {}, aside=True)
-        sessions = read_json(os.path.join(state_dir, 'sessions.json'), {}, aside=True)
-        calls, turns = [], []
-        for path, session, agent in discover(C.path(cfg, 'projects_dir')):
+        cursors_path, sessions_path = os.path.join(state_dir, 'cursors.json'), os.path.join(state_dir, 'sessions.json')
+        cursors = read_json(cursors_path, {}, aside=True)
+        sessions = read_json(sessions_path, {}, aside=True)
+        before = (_fingerprint(cursors), _fingerprint(sessions))
+        n_calls = n_turns = 0
+        found = discover(C.path(cfg, 'projects_dir'))
+        for path, session, agent in found:
             cursor = cursors.setdefault(path, {})
             if not isinstance(cursor, dict):
                 cursor = cursors[path] = {}
+            calls, turns = [], []
             process_file(path, session, agent, cursor, sessions, cfg, calls, turns)
-        _append(os.path.join(state_dir, 'calls'), calls)
-        _append(os.path.join(state_dir, 'turns'), turns)
-        write_json(os.path.join(state_dir, 'cursors.json'), cursors)
-        write_json(os.path.join(state_dir, 'sessions.json'), sessions)
+            # appended file by file, so the records in memory never exceed one file's share of the run; a run that
+            # dies before the cursors are written repeats them, and readers deduplicate by id
+            _append(os.path.join(state_dir, 'calls'), calls)
+            _append(os.path.join(state_dir, 'turns'), turns)
+            n_calls, n_turns = n_calls + len(calls), n_turns + len(turns)
+        _drop_orphan_cursors(cursors, {path for path, _, _ in found})
+        # the two state files grow with the history: write them only when this run changed something
+        if _fingerprint(cursors) != before[0] or not os.path.exists(cursors_path):
+            write_json(cursors_path, cursors)
+        if _fingerprint(sessions) != before[1] or not os.path.exists(sessions_path):
+            write_json(sessions_path, sessions)
         removed = prune(state_dir, now_ts, cfg['retention_days'])
         from . import aggregate   # here: it reads the records through data, which imports this module
         aggregate.refresh(state_dir, now_ts, _skipped_total(cursors))
-    return {'calls': len(calls), 'turns': len(turns), 'pruned_files': removed}
+    return {'calls': n_calls, 'turns': n_turns, 'pruned_files': removed}
 
 
 def skipped_lines(cfg: dict) -> int:
