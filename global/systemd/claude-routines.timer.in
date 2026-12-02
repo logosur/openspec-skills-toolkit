@@ -1,0 +1,11 @@
+[Unit]
+Description=Check every 5 minutes which Claude global routines are due
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=claude-routines.service
+
+[Install]
+WantedBy=timers.target

@@ -168,8 +168,9 @@ def main(argv: list[str] | None = None) -> int:
     _common(p_status)
     p_status.set_defaults(func=cmd_status)
     try:
-        from . import contracts, drift, equivalence  # noqa: F401  (optional commands)
+        from . import contracts, drift, equivalence, services  # noqa: F401  (optional commands)
         contracts.register(sub, _common)
+        services.register(sub, _common)
         drift.register(sub, _common)
         equivalence.register(sub, _common)
     except ImportError:
