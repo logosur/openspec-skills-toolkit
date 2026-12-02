@@ -286,3 +286,26 @@ cannot read) makes `build` print `BUILD_WORKFLOW_NOT_MANUAL <file>: <what was fo
 the first-level keys under `on:` count as triggers (the children of `workflow_dispatch:`, such as `inputs:` and their
 `type:`, do not), comments and blank lines are ignored, and a trailing comment after a value is stripped. Reading is
 conservative: when the parser is unsure it refuses. It is a guard against a routine trigger, not a YAML validator.
+
+## Implementation notes (deviations and limits found while building it)
+
+- **Which refusal text an iOS tool gets.** The classifier's reason (`why`) is the only thing `refusal` receives, and it
+  does not carry a platform field. `app_build_policy.is_ios` reads it: an Apple tool (`xcodebuild`, `run:ios`,
+  `run-ios`, `fastlane gym`, TestFlight) or the word `ios` without `android` is iOS; anything ambiguous (`flutter build`,
+  `expo run`) is told the Android route. A project with only an iOS workflow that runs an ambiguous command is told to
+  park the step. A hypothesis, not a measurement: no consumer project was checked.
+- **`--help` carries the build codes.** The module docstring is not part of `--help` (only its first line is), so the
+  build lines and exit codes live in an epilog (`HELP_BUILDS`) that the confinement test also reads.
+- **Reuse of a finished build.** A finished build is reused when its recorded files still verify on disk or when its
+  artifacts branch is still on origin; it is requested again only when both are gone.
+- **Contract probes.** The new probes of `global/contracts/cloud-tests.yaml` were run by hand against
+  `global/scripts/cloud-tests` (`build` outside a repository: exit 3 `LOCAL`; `build-fetch not-a-run`: exit 2
+  `BUILD_USAGE`; the help names `BUILD_NO_ROUTE` and `BUILD_WORKFLOW_NOT_MANUAL`) and checked by
+  `validate-toolkit.py`; `toolkit verify` was not run on an installed target.
+- **The probe script is sourceable.** `scripts/cloud/android-probe.sh` returns early when sourced so a shell test can call
+  `copy_bundle` without measuring anything. While writing that test, the first run sourced the unguarded script and
+  started the probe's network and template steps on this machine; it was stopped within two minutes (no SDK pull, no
+  Gradle) and left `/tmp/android-probe` behind, which this session could not delete.
+- **Not verified here.** The real cloud build (8.4), the contention measurement (8.5) and the complete toolkit suite
+  (it runs as a cloud suite, not on this machine). `toolkit verify` and the global configuration of section 9 were not
+  touched.

@@ -11,6 +11,23 @@
       "command": "bash scripts/cloud/android-probe.sh --net-only",
       "timeout_min": 10,
       "equivalent_to": "nothing local: reports which hosts the cloud session reaches; not a gate"
+    },
+    "android-build-probe": {
+      "command": "ANDROID_PROBE_OUT=build-out bash scripts/cloud/android-probe.sh",
+      "timeout_min": 75,
+      "equivalent_to": "nothing local: builds a throwaway Android bundle in the cloud and keeps it in build-out/"
+    }
+  },
+  "builds": {
+    "android-probe": {
+      "suite": "android-build-probe",
+      "platform": "android",
+      "artifacts": [
+        "build-out/*.aab"
+      ],
+      "timeout_min": 75,
+      "allow_public": true,
+      "note": "Builds a throwaway app from the public Expo template; it proves the cloud build route, it ships nothing."
     }
   }
 }
