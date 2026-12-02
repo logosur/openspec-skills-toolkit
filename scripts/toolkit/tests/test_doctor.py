@@ -202,6 +202,28 @@ class OverrideDeclarations(DoctorBase):
         self.assertEqual(self.level_of(lines, 'override files/rules/old.md.bak-1 is a backup copy'), 'WARN')
 
 
+class SupervisionSkillLint(DoctorBase):
+    modules = 'core,supervision'
+
+    def test_the_installed_skill_passes_and_an_override_past_the_compaction_cut_fails(self):
+        self.run_cli('install')
+        code, lines, out = self.doctor()
+        self.assertEqual(self.level_of(lines, 'supervision skill passes skill-lint'), 'OK', out)
+        shipped = (self.target / 'skills/supervisa-sesiones/SKILL.md').read_text(encoding='utf-8')
+        self.write('files/skills/supervisa-sesiones/SKILL.md', shipped + '\n' + 'x' * 18000 + '\n', self.override)
+        self.run_cli('install', override=True)
+        code, lines, out = self.doctor(override=True)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.level_of(lines, 'supervision skill fails skill-lint: CORE_TOO_LONG'), 'FAIL', out)
+        self.assertIn('reference/', out)
+
+    def test_without_the_supervision_module_there_is_no_skill_check(self):
+        self.modules = 'core'
+        self.run_cli('install')
+        code, lines, out = self.doctor()
+        self.assertIsNone(self.level_of(lines, 'supervision skill'), out)
+
+
 class Manifest(DoctorBase):
     modules = 'core,routines'
 
