@@ -983,6 +983,14 @@ class TestBuilds(Base):
         self.assertEqual(got['ios']['timeout_min'], 60)
         self.assertEqual(m.validate_builds({'suites': {}}), {})
 
+    def test_a_note_for_people_is_accepted_and_left_out_of_the_normalised_target(self):
+        m = self.module()
+        got = m.validate_builds({'builds': {'a': {'workflow': 'w.yml', 'note': 'Build-only dispatch.'}}})
+        self.assertNotIn('note', got['a'])
+        with self.assertRaises(ValueError) as caught:
+            m.validate_builds({'builds': {'a': {'workflow': 'w.yml', 'note': ['x']}}})
+        self.assertIn('note', str(caught.exception))
+
     def test_the_recipe_loader_rejects_a_bad_section_with_the_reason(self):
         m = self.module()
         for builds, text in [('x', 'must be an object'), ({'a': 'x'}, 'must be an object'),
