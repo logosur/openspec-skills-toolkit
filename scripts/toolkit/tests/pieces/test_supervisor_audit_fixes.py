@@ -1,0 +1,510 @@
+"""Fixes of the second audit of the supervision module (2026-12): speed of the role lookup, reload detection,
+NOWAKE, gates that never crash, subproject scope errors, the per-repository work mode and the propagation of rule
+changes to sessions without a supervisor.
+
+Every run uses a throwaway HOME (see test_supervisor_lock.Base)."""
+import json
+import os
+import resource
+import subprocess
+import sys
+import time
+import unittest
+
+from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces import test_supervisor_lock as sl
+
+LIB = str(REPO_ROOT / 'global/scripts/lib')
+STOP_GATE = str(REPO_ROOT / 'global/hooks/supervisor-stop-gate')
+FILLER = 'x' * 6000
+
+
+class AppIndexBase(sl.TitlesBase):
+    """A supervised project and a large pile of app records, none of which names the session under test."""
+
+    def setUp(self):
+        super().setUp()
+        self.cli = self.mkdir('cli-sessions')
+        self.env.update(SUPERVISOR_SESSIONS_DIR=self.cli, ASK_GATE_DIR=self.mkdir('ask-gate'),
+                        ASK_GATE_XPROJECT_LOG=os.path.join(self.tmp, 'no-xproject.log'))
+        self.take_lock()
+
+    def pile(self, count, newest_title=None, newest_cli='cli-target'):
+        """`count` old app records plus (optionally) one fresh record for CLI session `newest_cli`."""
+        folder = self.mkdir(os.path.join('app', 'acct', 'org'))
+        old = time.time() - 86400
+        for n in range(count):
+            path = os.path.join(folder, f'local_{n:06d}.json')
+            with open(path, 'w') as fh:
+                json.dump({'sessionId': f'local_{n:06d}', 'cliSessionId': f'cli-old-{n}', 'title': f'old {n}',
+                           'cwd': self.repo_dir, 'isArchived': False, 'filler': FILLER}, fh)
+            os.utime(path, (old, old))
+        if newest_title:
+            self.record('local_target', newest_title, cliSessionId=newest_cli, isArchived=False)
+
+    def ask(self, session):
+        payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion', 'session_id': session,
+                   'cwd': self.repo_dir, 'tool_input': {'questions': [{'question': '¿Qué opción prefieres?', 'options': []}]}}
+        # CPU seconds of the hook process (user + system), not wall time: the suite also runs on a busy machine
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        r = self.run_cli('hook', stdin=json.dumps(payload))
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        elapsed = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn('Traceback', r.stderr)
+        return r.stdout.strip(), elapsed
+
+
+class RoleLookupSpeedTest(AppIndexBase):
+    def test_six_thousand_records_do_not_slow_a_session_without_a_cli_name(self):
+        self.pile(6000, 'Sesión de preguntas de demo')
+        out, elapsed = self.ask('cli-target')
+        self.assertEqual(out, '', 'the questions session was not recognised through the index')
+        self.assertLess(elapsed, 1.0, f'the hook used {elapsed:.2f} CPU s')
+        # a second call reads no record file: the index answers
+        out, elapsed = self.ask('cli-target')
+        self.assertEqual(out, '')
+        self.assertLess(elapsed, 1.0)
+
+    def test_a_session_nobody_recorded_is_judged_supervised_within_the_second(self):
+        self.pile(6000, 'Sesión de preguntas de demo')
+        out, elapsed = self.ask('cli-unknown')
+        self.assertEqual(json.loads(out)['hookSpecificOutput']['permissionDecision'], 'deny')
+        self.assertLess(elapsed, 1.0, f'the hook used {elapsed:.2f} CPU s')
+
+    def test_the_index_follows_a_changed_record(self):
+        self.pile(50, 'Sesión de preguntas de demo')
+        self.assertEqual(self.ask('cli-target')[0], '')
+        path = self.record('local_target', 'Otra cosa', cliSessionId='cli-target', isArchived=False)
+        later = time.time() + 5
+        os.utime(path, (later, later))
+        out, _ = self.ask('cli-target')
+        self.assertEqual(json.loads(out)['hookSpecificOutput']['permissionDecision'], 'deny')
+
+    def test_the_role_is_computed_once_per_hook_run(self):
+        out = self.python(sl.LOADER + '''
+lock = load('supervisor_lock')
+roles = lock._module('session_roles')
+calls = []
+real = roles._session_role
+roles._session_role = lambda s, c: (calls.append(s), real(s, c))[1]
+roles.MEMO = {}
+for _ in range(3):
+    roles.session_role('cli-x', '/nowhere')
+roles.MEMO = None
+for _ in range(2):
+    roles.session_role('cli-x', '/nowhere')
+print(len(calls))
+''')
+        self.assertEqual(out.strip(), '3')   # 1 inside the memo, 2 outside it
+
+    def test_a_dead_hook_leaves_a_timeout_line(self):
+        fake_home = self.mkdir('gate-home')
+        scripts = self.mkdir('gate-home/.claude/scripts')
+        with open(os.path.join(scripts, 'supervisor-lock'), 'w') as fh:
+            fh.write('import time\ntime.sleep(30)\n')
+        env = dict(self.env, HOME=fake_home, SUPERVISOR_STOP_GATE_TIMEOUT='1')
+        env.pop('SUPERVISOR_LOCK_HOME', None)
+        started = time.monotonic()
+        r = subprocess.run([STOP_GATE], input='{"hook_event_name": "Stop", "session_id": "s"}', capture_output=True,
+                           text=True, env=env, timeout=20)
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, '')
+        self.assertLess(time.monotonic() - started, 10)
+        with open(os.path.join(fake_home, '.claude', 'supervisor', 'hook.log')) as fh:
+            lines = fh.read().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertRegex(lines[0], r'hook-timeout supervisor-lock hook 1$')
+
+    def test_a_hook_that_finishes_leaves_no_timeout_line_and_keeps_its_output(self):
+        fake_home = self.mkdir('gate-home')
+        scripts = self.mkdir('gate-home/.claude/scripts')
+        with open(os.path.join(scripts, 'supervisor-lock'), 'w') as fh:
+            fh.write('print("{\\"decision\\": \\"block\\"}", end="")\n')
+        env = dict(self.env, HOME=fake_home)
+        r = subprocess.run([STOP_GATE], input='{}', capture_output=True, text=True, env=env, timeout=20)
+        self.assertEqual(r.stdout, '{"decision": "block"}')
+        self.assertFalse(os.path.exists(os.path.join(fake_home, '.claude', 'supervisor', 'hook.log')))
+
+
+class ReloadDigestTest(sl.TitlesBase):
+    """SKILL_CHANGED follows the CONTENT of everything a reload covers, not only the mtime of the skill files."""
+
+    def setUp(self):
+        super().setUp()
+        self.skill_dir = self.mkdir('skills/supervisa-sesiones')
+        self.skill = os.path.join(self.skill_dir, 'SKILL.md')
+        self.rules = self.mkdir('rules')
+        self.rule = os.path.join(self.rules, 'regla.md')
+        for path in (self.skill, self.rule):
+            with open(path, 'w') as fh:
+                fh.write('v1\n')
+            os.utime(path, (1_000_000_000, 1_000_000_000))
+        self.env.update(SUPERVISOR_SKILL_FILE=self.skill, SUPERVISOR_RELOAD_GLOBS=os.path.join(self.rules, '*.md'),
+                        SUPERVISOR_SESSIONS_DIR=self.mkdir('cli-sessions'))
+        self.take_lock()
+        self.seen()
+
+    def seen(self):
+        r = self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--skill-seen')
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def wait(self):
+        r = self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--timeout', '1', '--interval', '0.2')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def write(self, path, text, keep_mtime=True):
+        with open(path, 'w') as fh:
+            fh.write(text)
+        if keep_mtime:
+            os.utime(path, (1_000_000_000, 1_000_000_000))
+
+    def lock(self):
+        return json.loads(self.run_cli('status', '--dir', self.repo_dir, '--json').stdout)
+
+    def test_the_lock_records_the_digest_next_to_the_mtime(self):
+        owner = self.lock()
+        self.assertRegex(owner['skill_seen_hash'], r'^[0-9a-f]{64}$')
+        self.assertEqual(owner['skill_seen'], 1_000_000_000)
+        self.assertTrue(self.wait().startswith('TIMEOUT'))
+
+    def test_a_rule_that_changes_with_its_old_mtime_is_a_change(self):
+        self.write(self.rule, 'v2 with another text\n')   # cp -p / a restore: the mtime does not move
+        self.assertTrue(self.wait().startswith('SKILL_CHANGED'), 'a content change under an old mtime was missed')
+        self.seen()
+        self.assertTrue(self.wait().startswith('TIMEOUT'))
+
+    def test_a_skill_rollback_with_an_old_mtime_is_a_change(self):
+        self.write(self.skill, 'an older version\n')
+        self.assertTrue(self.wait().startswith('SKILL_CHANGED'))
+
+    def test_a_rule_touched_without_a_content_change_is_not(self):
+        later = time.time() + 100
+        os.utime(self.rule, (later, later))   # a rule touched, its content the same
+        self.assertTrue(self.wait().startswith('TIMEOUT'))
+
+    def test_a_change_of_the_supervision_config_is_a_change(self):
+        self.write(os.path.join(self.config, 'supervision.json'), json.dumps({'titles_sync': False}), keep_mtime=False)
+        self.assertTrue(self.wait().startswith('SKILL_CHANGED'))
+
+    def test_a_lock_from_before_the_digest_still_judges_by_mtime(self):
+        path = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        key = self.lock()['key']
+        with open(os.path.join(path, key + '.json')) as fh:
+            owner = json.load(fh)
+        owner.pop('skill_seen_hash')
+        with open(os.path.join(path, key + '.json'), 'w') as fh:
+            json.dump(owner, fh)
+        self.assertTrue(self.wait().startswith('TIMEOUT'))
+        later = time.time() + 100
+        os.utime(self.skill, (later, later))
+        self.assertTrue(self.wait().startswith('SKILL_CHANGED'))
+
+    def test_what_changes_during_the_load_proof_is_not_recorded_as_seen(self):
+        """The digest is taken once, before the proof: a file changed while the proof runs stays unseen."""
+        out = self.python(sl.LOADER + f'''
+import sys
+lock = load('supervisor_lock')
+lint = lock._module('lint')
+real = lint.skill_load_proof
+def slow_proof(session):
+    with open({self.rule!r}, 'w') as fh:
+        fh.write('changed while the proof ran\\n')
+    return real(session)
+lint.skill_load_proof = slow_proof
+sys.argv = ['supervisor-lock', 'beat', '--dir', {self.repo_dir!r}, '--session', 'local_sup', '--skill-seen']
+try:
+    lock.main()
+except SystemExit as exc:
+    print('exit', exc.code)
+''', env={'SUPERVISOR_SKILL_FILE': self.skill, 'SUPERVISOR_RELOAD_GLOBS': os.path.join(self.rules, '*.md')})
+        self.assertIn('exit 0', out)
+        self.assertTrue(self.wait().startswith('SKILL_CHANGED'), 'a change made during the proof was recorded as seen')
+
+
+class NoWakeTest(unittest.TestCase):
+    """The NOWAKE rule: see also the self-test case that runs `wait` end to end."""
+
+    def test_the_rule_names_only_the_session_nothing_will_wake(self):
+        sys.path.insert(0, LIB)
+        try:
+            import importlib
+            lock = sl.load_entry('supervisor_lock_nowake')
+            watch = lock._module('watch')
+        finally:
+            sys.path.remove(LIB)
+        row = lambda **kw: dict({'live': True, 'transcript': None, 'status': 'idle', 'idle_s': 3000, 'cli': 'c', 'cwd': '/x',
+                                 'awaiting': False}, **kw)
+        # without a readable transcript there is nothing to judge: no line
+        self.assertIsNone(watch.nowake_line('local_a', row(), {}, time.time(), 1200))
+        self.assertIsNone(watch.nowake_line('local_a', row(status='busy', transcript='/none'), {}, time.time(), 1200))
+        self.assertIsNone(watch.nowake_line('local_a', row(idle_s=60, transcript='/none'), {}, time.time(), 1200))
+        self.assertIsNone(watch.nowake_line('local_a', row(transcript='/none'), {('HANDOFF', 'local_a'): 'x'}, time.time(), 1200))
+
+
+class GateNeverCrashesTest(unittest.TestCase):
+    """cross-project-message-gate, ask-queue-prompt and supervisor-stop-gate never print a traceback."""
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        self.tmp = tempfile.mkdtemp(prefix='gate-crash-')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.state, self.registry = self.mkdir('state'), self.mkdir('registry')
+        self.a, self.b = self.repo('project-a'), self.repo('project-b')
+
+    def mkdir(self, name):
+        path = os.path.join(self.tmp, name)
+        os.makedirs(path)
+        return path
+
+    def repo(self, name):
+        path = self.mkdir(name)
+        subprocess.run(['git', 'init', '-q', path], check=True)
+        return os.path.realpath(path)
+
+    TARGET = 'eeeeeeee-3333-4333-8333-333333333333'
+    SENDER = 'cccccccc-1111-4111-8111-111111111111'
+
+    def send(self):
+        from scripts.toolkit.tests.pieces import test_cross_project_message_gate as gate
+        env = gate.gate_env(self.tmp, CROSS_PROJECT_GATE_STATE=self.state, CROSS_PROJECT_GATE_REGISTRY=self.registry,
+                            CROSS_PROJECT_GATE_APP_SESSIONS=self.mkdir('app'))
+        payload = {'tool_name': 'SendMessage', 'session_id': self.SENDER, 'cwd': self.a, 'permission_mode': 'default',
+                   'tool_input': {'to': self.TARGET, 'message': 'hola'}}
+        r = subprocess.run([sys.executable, gate.HOOK], input=json.dumps(payload), capture_output=True, text=True, env=env,
+                           timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn('Traceback', r.stderr)
+        log = os.path.join(self.state, 'decisions.log')
+        text = ''
+        if os.path.exists(log):
+            with open(log) as fh:
+                text = fh.read()
+        return json.loads(r.stdout)['hookSpecificOutput'] if r.stdout.strip() else None, text
+
+    def row(self, name, cwd):
+        with open(os.path.join(self.registry, name + '.json'), 'w') as fh:
+            json.dump({'pid': os.getpid(), 'sessionId': self.TARGET, 'cwd': cwd, 'name': name}, fh)
+
+    def test_a_corrupt_registry_row_before_the_recipient_is_known_allows_and_logs(self):
+        with open(os.path.join(self.registry, 'bad.json'), 'w') as fh:
+            fh.write('[1, 2, 3]')   # valid json that is not a row
+        out, log = self.send()
+        self.assertIsNone(out)
+        self.assertIn('gate-error', log)
+        self.assertIn('gate-error\t' + self.TARGET, log)
+        self.assertRegex(log, r'(TypeError|AttributeError)')
+
+    def test_an_error_after_the_recipient_is_known_to_be_in_another_project_denies(self):
+        self.row('target', self.b)
+        with open(os.path.join(self.state, self.SENDER + '.json'), 'w') as fh:
+            fh.write('[]')   # a state file that is not an object
+        out, log = self.send()
+        self.assertEqual(out['permissionDecision'], 'deny')
+        self.assertIn('fallo interno', out['permissionDecisionReason'])
+        self.assertIn('project-b', out['permissionDecisionReason'])
+        self.assertIn('gate-error', log)
+
+    def test_the_prompt_hook_survives_a_corrupt_queue_and_registry(self):
+        hook = str(REPO_ROOT / 'global/hooks/ask-queue-prompt')
+        home = self.mkdir('home')
+        env = dict(os.environ, HOME=home, ASK_QUEUE_DIR=self.mkdir('queue'), SUPERVISOR_SESSIONS_DIR=self.registry,
+                   RULES_SEEN_DIR=self.mkdir('seen'), RULES_SEEN_CLAUDE_DIR=self.mkdir('claude'))
+        with open(os.path.join(self.registry, 'x.json'), 'w') as fh:
+            fh.write('not json at all {{{')
+        with open(os.path.join(self.tmp, 'queue', 'queue.jsonl'), 'w') as fh:
+            fh.write('{broken\n[1]\n')
+        payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 's1', 'cwd': self.a, 'prompt': 'hola'}
+        r = subprocess.run([sys.executable, hook], input=json.dumps(payload), capture_output=True, text=True, env=env,
+                           timeout=30)
+        self.assertEqual(r.returncode, 0)
+        self.assertNotIn('Traceback', r.stderr)
+
+    def test_the_stop_hook_survives_a_corrupt_lock_and_transcript(self):
+        home = self.mkdir('home')
+        locks = os.path.join(home, '.claude', 'supervisor', 'locks')
+        os.makedirs(locks)
+        with open(os.path.join(locks, 'x.json'), 'w') as fh:
+            fh.write('{"session_id": 7, "key": [], "heartbeat": {}}')
+        transcript = os.path.join(self.tmp, 't.jsonl')
+        with open(transcript, 'w') as fh:
+            fh.write('{"type": "assistant"\n\x00\x01 garbage\n')
+        env = dict(os.environ, HOME=home, SUPERVISOR_LOCK_HOME=os.path.join(home, '.claude', 'supervisor'),
+                   SUPERVISOR_SESSIONS_DIR=self.registry, CLAUDE_TOOLKIT_CONFIG_DIR=self.mkdir('cfg'))
+        scripts = os.path.join(home, '.claude', 'scripts')
+        os.makedirs(scripts)
+        os.symlink(str(REPO_ROOT / 'global/scripts/supervisor-lock'), os.path.join(scripts, 'supervisor-lock'))
+        os.symlink(str(REPO_ROOT / 'global/scripts/lib'), os.path.join(scripts, 'lib'))
+        for event in ({'hook_event_name': 'Stop', 'session_id': 's', 'cwd': self.a, 'transcript_path': transcript},
+                      {'hook_event_name': 'SessionStart', 'session_id': 's', 'cwd': self.a}):
+            r = subprocess.run([STOP_GATE], input=json.dumps(event), capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual(r.returncode, 0)
+            self.assertNotIn('Traceback', r.stderr)
+            self.assertNotIn('Traceback', r.stdout)
+
+
+class ScopeAndModeTest(sl.SubprojectAcquireBase):
+    """A subproject lock shows the repository's work mode, and an invalid declaration is not silent."""
+
+    def lines(self):
+        r = self.run_cli('list')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return [ln for ln in r.stdout.splitlines() if ln.split(' ')[0] in ('HELD', 'STALE', 'MINE')]
+
+    def test_every_scoped_lock_of_the_repository_shows_its_mode(self):
+        self.acquire_all()
+        r = self.run_cli('mode', '--dir', self.repo_path, '--set', 'publish-first', '--order', 'the developer asked for it')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = self.lines()
+        self.assertEqual(len(lines), 3)
+        for line in lines:
+            self.assertIn('mode=publish-first', line)
+
+    def test_an_invalid_declaration_marks_the_locks_and_reaches_the_errors_log(self):
+        self.acquire_all()
+        self.assertFalse(any('SCOPE-LOST' in ln for ln in self.lines()))
+        self.configure({'demo-repo': {'app-web': self.declaration(['app']), 'marketing': self.declaration(['app/sub'])}})
+        lines = self.lines()
+        self.assertEqual(len(lines), 3, lines)
+        self.assertTrue(all('SCOPE-LOST' in ln for ln in lines), lines)
+        listed = json.loads(self.run_cli('list', '--json').stdout)['locks']
+        self.assertTrue(all(row.get('scope_lost') is True for row in listed))
+        log = os.path.join(self.home, '.claude', 'supervisor', 'hook-errors.log')
+        with open(log) as fh:
+            text = fh.read()
+        self.assertIn('subprojects-invalid demo-repo', text)
+        self.assertIn('overlap', text)
+        # the same error is written once per hour, not once per call
+        self.lines()
+        with open(log) as fh:
+            self.assertEqual(fh.read().count('subprojects-invalid'), 1)
+
+    def test_a_valid_declaration_leaves_the_locks_unmarked(self):
+        self.acquire_all()
+        self.assertFalse(any('SCOPE-LOST' in ln for ln in self.lines()))
+        self.assertFalse(os.path.exists(os.path.join(self.home, '.claude', 'supervisor', 'hook-errors.log')))
+
+
+class ProjectPauseResumeTest(unittest.TestCase):
+    """`project-pause resume` tells a supervisor what its skill changed while the project was paused."""
+
+    CAMBIOS = ('# cambios\n\n```markdown\n## <versión o fecha del cambio>: <título corto>\n```\n\n'
+               '## 2026-12-02: auditoría\n\n1. paso\n\n## 2026-11-28: más viejo\n\n## 2026-11-20: antiguo\n')
+
+    def setUp(self):
+        import importlib.machinery
+        import importlib.util
+        import shutil
+        import tempfile
+        self.tmp = tempfile.mkdtemp(prefix='pause-changes-')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.cambios = os.path.join(self.tmp, 'cambios.md')
+        with open(self.cambios, 'w') as fh:
+            fh.write(self.CAMBIOS)
+        os.environ['PROJECT_PAUSE_CAMBIOS'] = self.cambios
+        self.addCleanup(os.environ.pop, 'PROJECT_PAUSE_CAMBIOS', None)
+        loader = importlib.machinery.SourceFileLoader('project_pause_changes', str(REPO_ROOT / 'global/scripts/project-pause'))
+        self.mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(self.mod)
+        self.data = {'key': 'k', 'name': 'demo', 'paused_at': '2026-11-22T10:00:00+01:00', 'sessions': [],
+                     'supervisors': [{'session': 'local_sup'}], 'blocked': []}
+
+    def epoch(self, day):
+        return time.mktime(time.strptime(day + ' 12:00', '%Y-%m-%d %H:%M'))
+
+    def test_only_the_sections_dated_on_or_after_the_last_load_count(self):
+        found = self.mod.changes_since(self.epoch('2026-11-28'))
+        self.assertEqual(found, [('2026-11-28', 'más viejo'), ('2026-12-02', 'auditoría')])   # the template is skipped
+        self.assertEqual(self.mod.changes_since(self.epoch('2026-12-03')), [])
+        self.assertEqual(self.mod.changes_since(None), [])
+
+    def test_the_resume_text_of_a_supervisor_lists_them_and_other_sessions_get_nothing(self):
+        self.mod.supervisor_seen = lambda sid: self.epoch('2026-11-28')
+        text = self.mod.resume_text(self.data, 'local_sup')
+        self.assertIn('2026-12-02: auditoría', text)
+        self.assertIn('2026-11-28: más viejo', text)
+        self.assertNotIn('antiguo', text)
+        self.assertIn('cambios.md', text)
+        self.assertNotIn('cambios', self.mod.resume_text(self.data, 'local_worker'))
+
+    def test_without_a_recorded_load_the_pause_date_is_the_floor(self):
+        self.mod.supervisor_seen = lambda sid: None
+        text = self.mod.resume_text(self.data, 'local_sup')
+        self.assertIn('2026-11-28', text)
+        self.assertIn('el inicio de la pausa', text)
+        self.assertNotIn('antiguo', text)
+
+
+class AppIndexTest(unittest.TestCase):
+    def setUp(self):
+        import shutil
+        import tempfile
+        self.tmp = tempfile.mkdtemp(prefix='appindex-')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        sys.path.insert(0, LIB)
+        self.addCleanup(sys.path.remove, LIB)
+        from supervisor import appindex
+        self.index = appindex
+        self.pattern = os.path.join(self.tmp, 'app', '*', '*', 'local_*.json')
+        self.dir = os.path.join(self.tmp, 'app', 'acct', 'org')
+        os.makedirs(self.dir)
+        self.state = os.path.join(self.tmp, 'index.json')
+
+    def record(self, local, cli, title, **extra):
+        path = os.path.join(self.dir, local + '.json')
+        with open(path, 'w') as fh:
+            json.dump(dict({'sessionId': local, 'cliSessionId': cli, 'title': title}, **extra), fh)
+        return path
+
+    def test_lookup_by_cli_follows_changes_and_deletions(self):
+        path = self.record('local_1', 'cli-1', 'uno')
+        hits = self.index.by_cli('cli-1', self.pattern, self.state)
+        self.assertEqual([(h['local'], h['title'], h['archived']) for h in hits], [('local_1', 'uno', False)])
+        self.record('local_1', 'cli-1', 'dos with more text', isArchived=True)
+        later = time.time() + 5
+        os.utime(path, (later, later))
+        hits = self.index.by_cli('cli-1', self.pattern, self.state)
+        self.assertEqual([(h['title'], h['archived']) for h in hits], [('dos with more text', True)])
+        os.remove(path)
+        self.assertEqual(self.index.by_cli('cli-1', self.pattern, self.state), [])
+
+    def test_an_archived_copy_found_first_does_not_hide_the_live_one(self):
+        old = self.record('local_old', 'cli-1', 'old', isArchived=True)
+        live = self.record('local_live', 'cli-1', 'live')
+        newer = time.time() + 5
+        os.utime(old, (newer, newer))   # the archived copy is the newest file
+        hits = self.index.by_cli('cli-1', self.pattern, self.state)
+        self.assertIn('local_live', [h['local'] for h in hits])
+
+    def test_a_known_id_is_answered_without_reading_the_other_files(self):
+        self.record('local_1', 'cli-1', 'uno')
+        self.index.by_cli('cli-1', self.pattern, self.state)
+        self.record('local_2', 'cli-2', 'dos')
+        with open(os.path.join(self.dir, 'local_2.json'), 'w') as fh:
+            fh.write('{ this file must not be read')
+        self.assertEqual(len(self.index.by_cli('cli-1', self.pattern, self.state)), 1)
+
+    def test_the_budget_stops_a_cold_refresh_and_the_next_call_continues(self):
+        for n in range(30):
+            self.record(f'local_{n:02d}', f'cli-{n:02d}', f't{n}')
+        self.assertEqual(self.index.by_cli('cli-nothing', self.pattern, self.state, budget=-1), [])
+        self.assertFalse(os.path.exists(self.state))   # nothing was read, nothing saved
+        self.assertEqual(self.index.by_cli('cli-nothing', self.pattern, self.state, budget=60), [])
+        with open(self.state) as fh:
+            self.assertEqual(len(json.load(fh)['entries']), 30)
+
+    def test_garbage_in_the_index_or_the_records_is_never_an_error(self):
+        with open(self.state, 'w') as fh:
+            fh.write('[not an index')
+        with open(os.path.join(self.dir, 'local_bad.json'), 'w') as fh:
+            fh.write('{broken')
+        self.record('local_ok', 'cli-ok', 'ok')
+        self.assertEqual([h['local'] for h in self.index.by_cli('cli-ok', self.pattern, self.state)], ['local_ok'])
+        self.assertEqual(self.index.by_cli(None, self.pattern, self.state), [])
+        self.assertIsNone(self.index.by_local('local_nothing', self.pattern))
+
+
+if __name__ == '__main__':
+    unittest.main()
