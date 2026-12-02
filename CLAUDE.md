@@ -35,14 +35,14 @@ Claude Code solo carga este archivo y `.claude/rules/*.md`; `.cursor/rules/*.mdc
 - Nombres kebab-case; alias ES (`prepara-tarea`, …) + OPSX EN (`opsx-*`); serie numerada `00-`..`40-`.
 - Frontmatter: commands `description` (+ `argument-hint`); skills `name` (= carpeta) + `description`. YAML válido y claves permitidas: lo comprueba el validador.
 - Routing: skill invocable → `description` con qué + cuándo (`Use when`/`Use on`/`Auto-invoke on`/`Triggers on`), frases sacadas del repo, ≤ 1024 car., sin colisión TF-IDF ≥ 0.50. Duplicado → alias obsoleto (`Deprecated alias of <canónica>`, `disable-model-invocation: true`), nunca borrar.
-- Antes de cerrar un cambio del catálogo: `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py` (CI lo repite en cada push/PR). Detalle en `README.md` → «Validate the catalog».
+- Antes de cerrar un cambio del catálogo: `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py` (CI lo repite en cada PR y en cada push a `main`/`develop`; la suite larga va troceada en 5 runners con `scripts/ci-shard.py` y el job final `validate` es el resultado único). Detalle en `README.md` → «Validate the catalog».
 - Nunca hardcodear host/puerto/comandos ajenos.
 - **Dos fuentes, ninguna copia:** el catálogo vive solo en `.claude/` (el módulo `openspec` lo instala desde ahí) y lo demás en `global/`. La paridad compara `.claude/` ↔ `.cursor/`; `global/` no entra en ella.
 - **Cada fichero de `global/` pertenece a un solo módulo**; todo hook instalado tiene contrato en `global/contracts/`; una pieza solo cita lo que instala su módulo o sus dependencias (lo comprueba el validador, reglas `global-*`).
 - **Nada de una máquina concreta en `global/`:** rutas, hosts, proyectos y listas van a una pieza de config (`global/config/<pieza>.json`, leída con `toolkit_config.load`) con valor por defecto genérico; el valor real, al override. Un hook con la config rota falla abierto.
 - **Privacidad antes de cada commit:** `python3 scripts/privacy-check.py --staged --require-private` y `--message <fichero>` en 0; nada personal (IPs, correos, UUID de cuentas, rutas de home, nombres de proyectos o clientes, citas literales) entra en el repo. Ante la duda, al override.
 - **Las piezas solo se ejecutan en un `HOME` temporal** (`verify`, tests, `equivalence`); el `~/.claude` real solo se lee.
-- Antes de cerrar un cambio del instalador o de `global/`: `python3 -m unittest discover -s scripts/toolkit/tests -t .` además de las pruebas del catálogo.
+- Antes de cerrar un cambio del instalador o de `global/`: `python3 -m unittest discover -s scripts/toolkit/tests -t .` además de las pruebas del catálogo. Si añades un módulo de tests, nada que tocar en CI: `scripts/ci-shard.py` lo descubre solo (`python3 scripts/ci-shard.py verify 5` lo comprueba sin ejecutar nada).
 - Prohibido: `git commit/push/merge` sin orden; commitear registros export; cerrar apply/verify sin evidencia; aflojar aserciones E2E; deploy sin diálogo (`run-spec` para en gate).
 - Fases `repasa-spec`/`run-spec` secuenciales, nunca paralelas. Gate se lee de disco (`GAPS.md`, `tasks.md`), no de lo que afirme un agente.
 
