@@ -93,7 +93,7 @@ one, name the ones you want.
 |---|---|
 | `openspec` | `.claude/commands/`, `.claude/skills/`, `openspec-list.sh` and `docs/openspec/` (the catalog below) |
 | `core` | `commit-authorship-gate`, `process-kill-gate`, `agent-model-gate` (off until its config piece sets `enabled: true`; then denies a subagent or a new session without an explicit model or on Opus or Fable without a written reason, and caps the advisor per session), `mail-send-gate` (denies a mail connector's write tools, also a send tool behind a family prefix such as `templates_send_test_template`, and Bash commands that send mail; reading is never blocked and the local test mailer is allowed), `worktree-location-gate` + `worktree-location`, the config helper, the rules that explain them, the `panel-de-decision` skill and the global `CLAUDE.md` block |
-| `devtools` | `port-lease` (a fixed block of local ports per project) and `test-account` (private store of the test users sessions create), with their rules |
+| `devtools` | `port-lease` (a fixed block of local ports per project), `test-account` (private store of the test users sessions create) and `ddev-name-guard` with `ddev-name-lease` (one directory owns a DDEV project name, so a worktree or copy cannot take over the original's containers and volumes), with their rules |
 | `sessions` | for the Claude desktop app: `start-session-bypass-gate` (sessions started to work now are born in bypassPermissions: one approval card for the caller instead of one per session) and `spawn-task-duplicate-gate` (denies a proposal card that repeats one already offered for the same project) |
 | `supervision` | the `supervisa-sesiones` skill and command (one supervisor per project, or per subproject you declare in your override: census, write turns, watcher, decisions, closing; it integrates, deploys or archives only with written authorisation) with the rules it relies on, `ask-queue` (decisions left for the developer) with the hook that shows each one in the session that queued it, `cross-project-message-gate` (a session only messages sessions of its own project; every exception is off until configured), `project-pause` (keeps every local session of a paused project still until the developer resumes it), `session-nudge` (wakes sessions that are stuck or that handed their work back), `handoff-guard` (stops a session that ends or asks while it still has work it can do) and the prompt of the app task `reanimar-supervisoras`, which revives supervisors whose process died or whose turn the usage limit cut |
 | `heavy-jobs` | `heavy-job` (one semaphore for the machine's suites, builds, installs, emulators and models; set `default_slots` for the machine) `heavy-job-gate`, which denies a heavy command launched outside it, and `cloud-tests`, which runs the suites a project declares in `.claude/cloud-tests.json` in a Claude Code cloud session instead of the local slots, and builds apps through the project's own GitHub Actions workflow (`cloud-tests build`): app builds are never compiled on the machine, the gate denies them and `heavy-job` refuses them with exit 77 |
@@ -106,6 +106,19 @@ one, name the ones you want.
 Manifests are in `global/modules/<name>.yaml`; the files they install are in `global/` (and, for
 `openspec`, in `.claude/`). The rule texts of `core` and `devtools` are written in Spanish, like the
 catalog's task aliases.
+
+### DDEV name guard
+
+DDEV names a project's containers and volumes after the `name:` of `.ddev/config.yaml`, and every git worktree of a DDEV project checks out that same file. `ddev-name-guard` gives each name a lease: the directory that first runs `ddev start` owns it until a `ddev delete` succeeds there. Another copy with the same name cannot start, and cannot stop, delete or unlist the owner by name: the guard prints the owner and exits with code 3. `ddev-name-lease list|release NAME|claim` shows and manages the leases (state in `${XDG_STATE_HOME:-~/.local/state}/ddev-name-guard/leases`). `DDEV_NAME_GUARD=off` passes everything through, and any internal error fails open to the real `ddev`.
+
+The installer only copies the scripts. The guard acts when a `ddev` wrapper that comes earlier in `PATH` runs it, for example `~/.local/bin/ddev`:
+
+```sh
+#!/bin/sh
+exec python3 -B "$HOME/.claude/scripts/ddev-name-guard" "$@"
+```
+
+The guard finds the real ddev by itself (`DDEV_NAME_GUARD_REAL`, then `/usr/local/bin/ddev`, then the first other `ddev` in `PATH`).
 
 ## Override layer
 
