@@ -6,12 +6,15 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
 - **Compilar apps no se hace en esta máquina:** Android, iOS o lo que sea (Gradle `assemble`/`bundle`/`install`, `expo
   run`, `flutter build`, `xcodebuild`, `fastlane gym`, `cap`/`cordova build`, y los scripts de `package.json` o los
   objetivos de `make` que los llaman) es la clase `app-build` y se compila en la nube del proyecto, sea o no con
-  `heavy-job`: `cloud-tests build <objetivo>` lanza el flujo de GitHub Actions que declara la sección `builds` de
-  `.claude/cloud-tests.json`, `build-wait <id>` espera (en segundo plano) y `build-fetch <id>` baja el artefacto. Los
-  builds de la nube son de depuración o sin firmar: la firma sigue siendo local, sobre el fichero bajado. Sin sección
-  `builds`, el paso se aparca y se avisa al supervisor del proyecto para que la añada. El hook lo deniega y `heavy-job
-  run|hold` sale con 77. Quedan fuera los proyectos que nombran `excluded_names`, `excluded_owners` o `excluded_paths`
-  de la pieza de configuración `cloud-tests`.
+  `heavy-job`. Android va al corredor de Claude en la nube, el mismo de los tests: `cloud-tests build <destino>` pide la
+  compilación (un destino de la sección `builds` de `.claude/cloud-tests.json`, que apunta a una suite de la receta),
+  `build-wait <id>` espera (en segundo plano) y `build-fetch <id>` baja los ficheros ya verificados. Los builds de la
+  nube son de depuración o sin firmar: la firma sigue siendo local, sobre el fichero bajado. Sin sección `builds`, el
+  paso se aparca y se avisa al supervisor del proyecto para que la añada. El hook lo deniega y `heavy-job run|hold` sale
+  con 77. Quedan fuera los proyectos que nombran `excluded_names`, `excluded_owners` o `excluded_paths` de la pieza de
+  configuración `cloud-tests`. iOS solo lo compila macOS: es el único uso que queda de GitHub Actions, el flujo manual
+  del proyecto (`cloud-tests build <destino>` con `platform: ios`), que se lanza a mano, solo al publicar una versión y
+  nunca como comprobación rutinaria, y los certificados de Apple los crea el desarrollador, no una sesión.
 - **Pesado:** emulador Android; e2e (Maestro, Playwright, `ddev e2e`); `npm ci` o instalación completa;
   suite completa de pytest, PHPUnit, Jest o Vitest y las puertas `make ci|test|smoke|…e2e…`; modelos de ML (whisper,
   torch…: `--kind ml`, 2 huecos); render de vídeo (`--kind render`; un fotograma o un audio no lo es).
@@ -25,8 +28,8 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   un proyecto declara en `local_commands` de `.claude/cloud-tests.json` también es pesado: un objetivo propio que
   tarda (un `make …-check` de CPU) se declara ahí.
 - **Una prueba de carga nunca se corre en la máquina de trabajo:** varias copias de una suite a la vez, bucles que
-  ocupan la CPU a propósito o cualquier «stress» llenan todos los núcleos aunque ocupen un solo hueco. Van a la CI del
-  proyecto (un workflow propio que se niega a arrancar fuera de CI) o a `cloud-tests`, nunca a `heavy-job`. Un trabajo
+  ocupan la CPU a propósito o cualquier «stress» llenan todos los núcleos aunque ocupen un solo hueco. Van a
+  `cloud-tests` (una suite que el proyecto declara para eso en su receta de la nube), nunca a `heavy-job`. Un trabajo
   que de verdad usa N núcleos declara `--weight N`.
 - **Se lanza** con `~/.claude/scripts/heavy-job run --kind <tipo> --label '<qué>' -- <comando>`: espera un hueco en toda
   la máquina (cola por orden de llegada y memoria libre), lo ocupa y lo suelta al terminar, aunque el trabajo muera.

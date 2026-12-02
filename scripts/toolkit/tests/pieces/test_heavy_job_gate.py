@@ -298,13 +298,18 @@ class AppBuildGateTest(GateHelpers, unittest.TestCase):
         self.assertNotIn('cloud-tests build', reason)
 
     def test_with_builds_in_the_recipe_the_text_gives_the_exact_commands(self):
-        self.write_recipe({'suites': {}, 'builds': {'android-debug': {'workflow': 'app.yml'},
-                                                    'ios': {'workflow': 'ios.yml'}}})
+        self.write_recipe({'suites': {'apk': {'command': 'make apk'}},
+                           'builds': {'android-debug': {'suite': 'apk', 'platform': 'android', 'artifacts': ['out/*.apk']},
+                                      'ios': {'platform': 'ios', 'workflow': 'ios.yml'}}})
         reason = self.assert_app_build_denied(self.app('./gradlew assembleDebug'))
         self.assertIn('cloud-tests build <destino>', reason)
-        self.assertIn('android-debug, ios', reason)
+        self.assertIn('android-debug', reason)
+        self.assertNotIn('ios', reason.lower().replace('android-debug', ''))
         self.assertIn('build-wait', reason)
         self.assertIn('build-fetch', reason)
+        ios_reason = self.assert_app_build_denied(self.app('xcodebuild -scheme App archive'))
+        self.assertIn('a mano', ios_reason)
+        self.assertIn('cloud-tests build ios', ios_reason)
 
     def test_a_gradle_test_task_and_reading_commands_pass(self):
         for command in ('~/.claude/scripts/heavy-job run --kind build -- ./gradlew testDebugUnitTest', 'git status',

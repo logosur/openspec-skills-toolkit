@@ -50,10 +50,15 @@ How it works (all from Bash, so it also works in a supervisor's automated tick, 
         already running or queued in heavy-job are stopped: the wrapper's whole process tree and, for `ddev exec` /
         `docker exec`, the matching exec in the container. The wrapper prints why and exits 76.
 
-App builds are not test suites and do not use cloud sessions: apps are compiled by the project's own GitHub Actions
-workflow (recipe section `builds`: {"<target>": {"workflow": "app.yml", "ref": "<optional branch>", "inputs": {"k":
-"v"}, "artifact": "<name>", "timeout_min": 60, "note": "<optional text for people>"}}), never on this machine (`heavy-job` refuses them with exit 77). CI
-builds are unsigned or debug; signing stays local, on the downloaded file. `gh` must be installed and logged in.
+App builds (2026-12-02): an Android build is a cloud-session request like a suite (recipe section `builds`: {"<target>":
+{"suite": "<recipe suite>", "artifacts": ["<glob>", ...], "platform": "android", "timeout_min": 60, "allow_public": false,
+"note": "<text>"}}). The runner compiles it in the cloud, packs the files into parts of at most PART_BYTES and pushes them
+to the orphan branch `cloud-artifacts/<run>`; `build-fetch` verifies them against the ledger, moves them into the
+checkout and deletes the branch (a branch nobody fetched is pruned after BUILD_BRANCH_TTL_S). Android needs no
+`gh`. A public repository needs `allow_public` (its files would be world readable). The one exception is iOS, which only
+macOS can compile: `platform: ios` keys `workflow`, `inputs`, `ref`, `artifact` start the project's own manual-only
+GitHub Actions workflow, only to publish a version. Builds never run on this machine (`heavy-job` refuses them with
+exit 77) and are unsigned or debug: signing stays local, on the downloaded file.
 
 Commands (run inside the project's checkout or a worktree of it, or pass --repo):
   check                         ELIGIBLE <owner/name> (exit 0) or LOCAL <reason> (exit 3)
@@ -71,12 +76,12 @@ Commands (run inside the project's checkout or a worktree of it, or pass --repo)
   record-local --suite S --exit N --summary TEXT [--ref BR]   a local fallback run, so others reuse it
   status                        runner and runs
   runner [--forget]             show or drop the project's runner
-  build TARGET [--ref R]        app build in the cloud: dispatches the GitHub Actions workflow the recipe's `builds.TARGET`
-                                names and prints BUILD_RUN <id> (exit 3 LOCAL, 4 NOT_PUSHED, 5 dispatch or lookup failed)
+  build TARGET [--ref R]        app build in the cloud: BUILD_RUN <id> (exit 0); LOCAL (3), NOT_PUSHED (4), LAUNCH_FAILED /
+                                BUILD_EXPIRED (5), BUILD_USAGE or BUILD_RECIPE_INVALID (2), BUILD_NO_ROUTE (7)
   build-wait ID [--timeout-min N]
-                                polls the run every 30 s: 0 BUILD_DONE, 1 BUILD_FAILED (conclusion and URL), 75 timeout
-  build-fetch ID [--target T] [--dir D]
-                                downloads the artifact (`gh run download`) and prints sha256, size and path of each file
+                                0 BUILD_DONE, 1 BUILD_FAILED, 8 BUILD_NO_ARTIFACT, 75 BUILD_TIMEOUT (run in background)
+  build-fetch ID [--target T] [--dir D] [--keep-branch]
+                                verifies and brings the build files; prints sha256, size and path of each one
   local-guard [--cwd D] -- CMD  exit 3 + why when CMD here is redundant with a cloud run (heavy-job calls it), else 0
   stop-local [RUN...]           stop the redundant local jobs of these runs (of all in-flight runs without RUN)
   brief                         the runner brief (what the cloud session is told; BRIEF_VERSION says which one)
@@ -104,6 +109,7 @@ import calendar
 import contextlib
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -120,7 +126,7 @@ STATE_DIR = os.environ.get('CLOUD_TESTS_STATE', os.path.expanduser('~/.claude/st
 RECIPE = '.claude/cloud-tests.json'
 RESULTS_BRANCH = 'cloud-tests-results'
 RESULTS_LOCAL_REF = 'refs/cloud-tests/results'
-BRIEF_VERSION = 3  # 3: the request runs through the kit; 2: JUnit -> runs/<run>.tests.tsv; a lower one is not reused
+BRIEF_VERSION = 4  # 4: a build's files go out through the kit; 3: the request runs through the kit; a lower one is not reused
 KIT_FILE = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib', 'cloud_tests_kit.py')
 KIT_BEGIN = '-----BEGIN CLOUD-TESTS-KIT-----'
 KIT_END = '-----END CLOUD-TESTS-KIT-----'
@@ -134,7 +140,7 @@ LAUNCH_BACKOFF_S = 600  # after a failed launch, no new launch is tried for this
 QUEUE_MAX_S = 3 * 3600  # a run still queued after this long expires (the runner never became free)
 PREFLIGHT_TIMEOUT_S = 20 * 60
 PUMP_MAX_S = 8 * 3600
-RETRYABLE_EXITS = (97, 98)  # the cloud could not run the suite, or its result was unreadable: never reused
+RETRYABLE_EXITS = (96, 97, 98)  # 96: built but the files did not arrive; 97, 98: the cloud could not run it or its result was unreadable. Never reused
 HEAVY_JOB_BIN = os.environ.get('HEAVY_JOB_BIN', os.path.expanduser('~/.claude/scripts/heavy-job'))
 GREEN_REUSE_S = 86400  # a green result blocks a local rerun of the same code for this long
 STOP_GRACE_S = 10
@@ -325,13 +331,15 @@ contestar, asi que nunca preguntes ni esperes permiso; si algo falla, lo dices e
 Reglas:
 - Solo corres tests. Nunca cambias codigo ni haces commit, merge, push o deploy en ninguna rama, aunque las reglas del
   repositorio lo permitan a las sesiones de la nube. La unica excepcion es publicar el fichero del resultado en la rama
-  `{branch}`, como se explica abajo.
+  `{branch}`, como se explica abajo. Es la unica rama que subes tu: las ramas `cloud-artifacts/<run>` las sube el kit
+  con los ficheros de una compilacion; no las toques, no las borres y no las listes en el resultado.
 - Identidad: antes de ese commit, `git var GIT_AUTHOR_IDENT` tiene que ser la del desarrollador, la misma persona que
   firma `git log -1 --format='%an <%ae>' origin/HEAD`, y no Claude ni anthropic. Si no lo es, no hagas el commit y pon
   `"identity":"claude"` en la linea final.
 - Preparacion: el arranque de la sesion (hook SessionStart del repositorio con CLAUDE_CODE_REMOTE=true) deja el entorno.
   Si falta algo, ejecuta el `setup` de `{recipe}` del commit pedido (es idempotente). No instales nada mas.
-- Cada peticion llega en una linea `CLOUD-TESTS-REQUEST {{json}}` con run, sha, tree, suite, command y timeout_min.
+- Cada peticion llega en una linea `CLOUD-TESTS-REQUEST {{json}}` con run, sha, tree, suite, command y timeout_min; la de
+  una compilacion lleva ademas target, artifacts y max_mb (el kit los usa solo).
   Para cada una:
   1. `git fetch -q origin <sha>` (si no basta, `git fetch -q origin`), `git checkout -q --detach <sha>`, y comprueba que
      `git rev-parse HEAD^{{tree}}` es el tree pedido.
@@ -350,8 +358,9 @@ Reglas:
   3. Escribe el resultado en JSON: run, suite, sha, tree; exit, duration_s, cores, tests_file y tests_counts tal como
      los da /tmp/<run>.result.json; summary (una linea: tests, aserciones, fallos), failures (hasta 30 nombres de tests
      que fallaron: las lineas failed y error de /tmp/<run>.tests.tsv si existe, si no los del log), log_tail (las
-     ultimas 120 lineas de /tmp/<run>.log) y finished_at (ISO 8601). Si tests_file es null, summary dice que no hay
-     resultado por test. Si no hay /tmp/<run>.result.json al acabar el plazo o no pudiste correrlo, exit 97 y la
+     ultimas 120 lineas de /tmp/<run>.log) y finished_at (ISO 8601). Si /tmp/<run>.result.json trae artifact_branch,
+     artifacts_commit, artifacts o artifacts_error, copialos tal cual al resultado (y el exit que trae, que puede ser
+     96: compilo pero sus ficheros no llegaron). Si tests_file es null, summary dice que no hay resultado por test. Si no hay /tmp/<run>.result.json al acabar el plazo o no pudiste correrlo, exit 97 y la
      causa en summary.
   4. Publicalo sin tocar el checkout de trabajo:
        R=$(mktemp -d); git clone -q --no-checkout . "$R"; git -C "$R" remote set-url origin "$(git remote get-url origin)"
@@ -392,6 +401,8 @@ def request_line(entry):
     payload = {k: entry[k] for k in ('run', 'sha', 'tree', 'suite', 'command', 'timeout_min')}
     if entry.get('junit'):
         payload['junit'] = entry['junit']  # the suite writes its own JUnit file, relative to the checkout
+    if entry.get('kind') == 'build':  # the kit packs and delivers these files after a green command
+        payload.update({k: entry[k] for k in ('target', 'artifacts', 'max_mb') if entry.get(k) is not None})
     return 'CLOUD-TESTS-REQUEST ' + json.dumps(payload, ensure_ascii=False)
 
 
@@ -724,18 +735,25 @@ def dispatch(proj, data, now, fresh=None):
     return rid
 
 
-def settle(proj, data, now, fresh=None, limit=_UNSET):
-    """Moves runs along: sent -> done / mismatch (result found) or, past the deadline, back to the queue once with a
-    new runner (dispatched runs) or expired (legacy runs, or a second time); queued -> expired when it waited too long;
-    then dispatches the queue head. Returns the runs that changed."""
+def apply_results(proj, data, now):
+    """Records the results the runner has published for the sent runs (done, or mismatch for another tree) and returns
+    their ids. It dispatches and expires nothing: `settle` does that after it."""
     changed = []
-    limited = note_limit(data, now, limit)
     for rid, res in fetch_results(proj, data).items():
         e = data['runs'][rid]
         e['result'] = res
         e['state'] = 'done' if str(res.get('tree', e['tree'])) == e['tree'] else 'mismatch'
         e['finished'] = now
         changed.append(rid)
+    return changed
+
+
+def settle(proj, data, now, fresh=None, limit=_UNSET):
+    """Moves runs along: sent -> done / mismatch (result found) or, past the deadline, back to the queue once with a
+    new runner (dispatched runs) or expired (legacy runs, or a second time); queued -> expired when it waited too long;
+    then dispatches the queue head. Returns the runs that changed."""
+    limited = note_limit(data, now, limit)
+    changed = apply_results(proj, data, now)
     if limited:  # out of usage: no deadline runs, nothing expires, nothing is sent; the queue just waits
         return changed
     queue_clock = last_limit_end(data, now)  # the time in the queue starts again when a limit ends
@@ -1212,14 +1230,16 @@ def cmd_check(args):
     print(f'ELIGIBLE {proj.slug} key={proj.key}')
 
 
-def find_existing(data, key, now):
+def find_existing(data, key, now, proj=None):
     """(run id, line) of the run that makes a new request with this key redundant, or None: a finished one is REUSEd,
-    one queued or in flight is WAITed for."""
+    one queued or in flight is WAITed for. A finished build is reused only while its files can still be obtained."""
     for rid, e in sorted(data['runs'].items(), key=lambda kv: kv[1]['created'], reverse=True):
         if e['key'] != key:
             continue
         if e['state'] in ('done', 'local'):
             if (e.get('result') or {}).get('exit') in RETRYABLE_EXITS:
+                continue
+            if e.get('kind') == 'build' and not build_files_obtainable(proj, rid, e):
                 continue
             return rid, 'REUSE ' + describe(rid, e, now, data)[5:]
         if e['state'] == 'sent':
@@ -1283,6 +1303,85 @@ def ensure_pump(proj):
         print(f'WARN no pude lanzar el pump: {e}')
 
 
+def junit_of(name, suite):
+    """The suite's own JUnit file (a path inside the checkout), or None; dies when it is not a safe path."""
+    junit = suite.get('junit')
+    if junit and (not isinstance(junit, str) or os.path.isabs(junit) or '..' in junit.split('/')):
+        die(3, f'LOCAL suite {name!r}: junit must be a path inside the checkout, got {junit!r}')
+    return junit or None
+
+
+def enqueue(proj, *, branch, sha, tree, name, suite, recipe, timeout_min, key, skip_preflight, requester, build=None):
+    """The one path of a cloud request, shared by `request` (a plain suite) and `build` (a suite plus the files to bring
+    back, `build` = {target, platform, artifacts, max_mb}): look for a run that makes it redundant, run the preflight,
+    supersede the older queued runs of the same kind, enqueue, dispatch. Returns (run id, lines to print, pending);
+    the caller prints, then calls `after_request`."""
+    command = suite['command']
+    junit = junit_of(name, suite)
+    limit = account_limit(time.time())   # outside the lock: it can scan every transcript line of the window
+    with ledger(proj) as data:
+        now = time.time()
+        settle(proj, data, now, limit=limit)
+        found = find_existing(data, key, now, proj)
+        pending = pending_runs(data)
+    if found:
+        return found[0], [found[1]], pending
+    # a build runs the suite's own preflight only: the recipe-level one belongs to the test suites
+    run_preflight(proj, {} if build else recipe, name, suite, tree, skip_preflight)  # outside the lock: it can take minutes
+    limit = account_limit(time.time())
+    lines = []
+    with ledger(proj) as data:
+        now = time.time()
+        settle(proj, data, now, limit=limit)
+        found = find_existing(data, key, now, proj)  # another session may have asked for the same code meanwhile
+        if not found:
+            rid = new_run_id()
+            for old in [r for r, e in data['runs'].items() if e.get('state') == 'queued' and e.get('suite') == name
+                        and e.get('ref') == branch and e['key'] != key and same_kind(e, build)]:  # newer code, same branch
+                data['runs'][old].update(state='superseded', superseded_by=rid, finished=now)
+                lines.append(f'SUPERSEDED {old} -> {rid}')
+            entry = {'run': rid, 'key': key, 'suite': name, 'command': command, 'ref': branch, 'sha': sha,
+                     'tree': tree, 'timeout_min': timeout_min, 'requester': requester or os.environ.get('CLAUDE_SESSION_ID', ''),
+                     'created': now, 'queued_at': now, 'state': 'queued', 'local_match': local_match(suite)}
+            if junit:
+                entry['junit'] = junit
+            if build:
+                entry.update(kind='build', target=build['target'], platform=build['platform'],
+                             artifacts=build['artifacts'], max_mb=build['max_mb'])
+            data['runs'][rid] = entry
+            try:
+                dispatch(proj, data, now, fresh=rid)
+            except LaunchFailed as err:
+                if build:
+                    die(5, f'LAUNCH_FAILED {err}: the cloud runner could not start; an app is never built on this '
+                           f'machine, so try again later')
+                die(5, f'LAUNCH_FAILED {err}: run it locally with heavy-job')
+            if entry['state'] == 'sent':
+                lines.append(f"SENT {rid} session={entry['session']} suite={name} sha={sha[:12]} tree={tree[:12]} "
+                             f"deadline_min={round((entry['deadline'] - entry['dispatched']) / 60)}")
+            else:
+                lines.append(f"QUEUED {rid} position={queued_ids(data).index(rid) + 1} suite={name} "
+                             f"sha={sha[:12]} tree={tree[:12]}{held_note(data)}")
+        pending = pending_runs(data)
+    if found:
+        lines.append(found[1])
+        rid = found[0]
+    return rid, lines, pending
+
+
+def same_kind(e, build):
+    """A newer queued request supersedes only a queued run of its own kind: a build only a build of the same target."""
+    if not build:
+        return e.get('kind') != 'build'
+    return e.get('kind') == 'build' and e.get('target') == build['target']
+
+
+def after_request(proj, rid, pending):
+    if pending:
+        ensure_pump(proj)
+    stop_redundant(proj, {rid})  # only a queued, in-flight or green run stops anything (`blocking`)
+
+
 def cmd_request(args):
     proj = Project(args.repo)
     branch, sha, tree = resolve_ref(proj, args.ref)
@@ -1293,63 +1392,15 @@ def cmd_request(args):
     suite = (recipe.get('suites') or {}).get(args.suite)
     if not suite or not suite.get('command'):
         die(3, f'LOCAL suite {args.suite!r} is not in {RECIPE} (cloud suites: {", ".join(recipe.get("suites", {})) or "none"})')
-    command = suite['command']
     timeout_min = int(args.deadline_min or suite.get('timeout_min') or DEFAULT_DEADLINE_MIN)
-    junit = suite.get('junit')
-    if junit and (not isinstance(junit, str) or os.path.isabs(junit) or '..' in junit.split('/')):
-        die(3, f'LOCAL suite {args.suite!r}: junit must be a path inside the checkout, got {junit!r}')
-    key = run_key(tree, command)
-    limit = account_limit(time.time())   # outside the lock: it can scan every transcript line of the window
-    with ledger(proj) as data:
-        now = time.time()
-        settle(proj, data, now, limit=limit)
-        found = find_existing(data, key, now)
-        pending = pending_runs(data)
-    if found:
-        print(found[1])
-        if pending:
-            ensure_pump(proj)
-        stop_redundant(proj, {found[0]})  # only a queued, in-flight or green run stops anything (`blocking`)
-        return
-    run_preflight(proj, recipe, args.suite, suite, tree, args.skip_preflight)  # outside the lock: it can take minutes
-    limit = account_limit(time.time())
-    lines = []
-    with ledger(proj) as data:
-        now = time.time()
-        settle(proj, data, now, limit=limit)
-        found = find_existing(data, key, now)  # another session may have asked for the same code meanwhile
-        if not found:
-            rid = new_run_id()
-            for old in [r for r, e in data['runs'].items() if e.get('state') == 'queued' and e.get('suite') == args.suite
-                        and e.get('ref') == branch and e['key'] != key]:  # newer code on the same branch
-                data['runs'][old].update(state='superseded', superseded_by=rid, finished=now)
-                lines.append(f'SUPERSEDED {old} -> {rid}')
-            entry = {'run': rid, 'key': key, 'suite': args.suite, 'command': command, 'ref': branch, 'sha': sha,
-                     'tree': tree, 'timeout_min': timeout_min, 'requester': args.requester or os.environ.get('CLAUDE_SESSION_ID', ''),
-                     'created': now, 'queued_at': now, 'state': 'queued', 'local_match': local_match(suite)}
-            if junit:
-                entry['junit'] = junit
-            data['runs'][rid] = entry
-            try:
-                dispatch(proj, data, now, fresh=rid)
-            except LaunchFailed as err:
-                die(5, f'LAUNCH_FAILED {err}: run it locally with heavy-job')
-            if entry['state'] == 'sent':
-                lines.append(f"SENT {rid} session={entry['session']} suite={args.suite} sha={sha[:12]} tree={tree[:12]} "
-                             f"deadline_min={round((entry['deadline'] - entry['dispatched']) / 60)}")
-            else:
-                lines.append(f"QUEUED {rid} position={queued_ids(data).index(rid) + 1} suite={args.suite} "
-                             f"sha={sha[:12]} tree={tree[:12]}{held_note(data)}")
-        pending = pending_runs(data)
-    if found:
-        lines.append(found[1])
-        rid = found[0]
+    key = run_key(tree, suite['command'])
+    rid, lines, pending = enqueue(proj, branch=branch, sha=sha, tree=tree, name=args.suite, suite=suite, recipe=recipe,
+                                  timeout_min=timeout_min, key=key, skip_preflight=args.skip_preflight,
+                                  requester=args.requester)
     for line in lines:
         print(line)
     sys.stdout.flush()
-    if pending:
-        ensure_pump(proj)
-    stop_redundant(proj, {rid})
+    after_request(proj, rid, pending)
 
 
 def cmd_poll(args):
@@ -1588,22 +1639,508 @@ def cmd_status(args):
         for rid in queued_ids(data):  # a queued run older than the last 15 would otherwise not show
             if rid not in [r_ for r_, _ in sorted(data['runs'].items(), key=lambda kv: kv[1]['created'])[-15:]]:
                 print('  ' + describe(rid, data['runs'][rid], now, data))
+        for rid, e in sorted(data['runs'].items(), key=lambda kv: kv[1]['created']):
+            if unfetched_branch(rid, e):
+                age_h = int((now - e.get('finished', e['created'])) / 3600)
+                print(f"  ARTIFACTS {e['result']['artifact_branch']} unfetched age_h={age_h} "
+                      f"(`cloud-tests build-fetch {rid}`; pruned after {BUILD_BRANCH_TTL_S // 86400} days)")
 
 
 # ------------------------------------------------------------------------------------------------------ app builds
-# Apps (APK, AAB, IPA, any native build) are compiled in the cloud, never on this machine. The cloud here is the
-# project's own GitHub Actions workflow, not a Claude cloud session: it is the one route that also exists for iOS
-# (macOS runners), it hands back artifacts and it spends none of the Claude plan. The recipe's `builds` section names
-# the workflow; `build` dispatches it, `build-wait` waits for the run, `build-fetch` downloads and hashes the artifact.
-# Builds in CI are unsigned or debug: signing stays local, on the downloaded file. All three are light (no slot).
+# Apps (APK, AAB, any native build) are compiled in the cloud, never on this machine. An Android build is a cloud suite:
+# the project's runner session builds it like any other suite and the runner kit hands the files back as one orphan
+# commit on the branch `cloud-artifacts/<run>` of the project's own repository; it spends the Claude plan and nothing
+# else, and it never uses `gh` or any other GitHub API. `build` queues it, `build-wait` waits for the ledger to settle
+# it, `build-fetch` brings the branch back, verifies it and deletes it. The recipe's `builds` section names the suite
+# and the files. Builds here are unsigned or debug: signing stays local, on the fetched file. All of it is light (no
+# heavy-job slot). The one other route is iOS (the section below the Android one), which needs macOS runners.
+
+BUILD_DEFAULT_TIMEOUT_MIN = 60
+BUILD_DEFAULT_MAX_MB = 300
+BUILD_BRANCH_TTL_S = int(os.environ.get('CLOUD_TESTS_BUILD_BRANCH_TTL_S', str(3 * 86400)))  # an unfetched branch is pruned
+BUILD_POLL_S = float(os.environ.get('CLOUD_TESTS_BUILD_POLL_S', '30'))   # build-wait polling interval
+PUBLIC_PROBE_S = 20
+BUILD_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
+LEDGER_RUN_ID_RE = re.compile(r'^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$')   # the ids this ledger gives (Android builds)
+NUMERIC_RUN_ID_RE = re.compile(r'^[0-9]{1,20}$')                    # the numbers of the iOS route
+ANDROID_BUILD_KEYS = ('suite', 'platform', 'artifacts', 'timeout_min', 'max_mb', 'allow_public', 'note')
+IOS_BUILD_KEYS = ('platform', 'workflow', 'inputs', 'ref', 'artifact', 'timeout_min', 'note')
+WORKFLOW_KEYS = ('workflow', 'inputs', 'ref', 'artifact')   # note: free text for people, ignored, in both
+IOS_ONLY_PUBLISH = 'an iOS build is launched by hand and only when a version is being published, never as a routine check'
+
+
+def build_route(platform):
+    """How a platform is built: `cloud-session` (the project's runner and the artifact branch) or `actions`."""
+    return 'actions' if platform == 'ios' else 'cloud-session'
+
+
+def _whole(where, key, value, low, high, default):
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise ValueError(f'{where}.{key} must be a whole number from {low} to {high}')
+    return value
+
+
+def validate_android(where, spec, recipe):
+    suites = recipe.get('suites') if isinstance(recipe.get('suites'), dict) else {}
+    suite = spec.get('suite')
+    if not isinstance(suite, str) or not suite:
+        raise ValueError(f'{where}.suite is required: the name of a suite of "suites" that builds the app')
+    if not isinstance(suites.get(suite), dict) or not suites[suite].get('command'):
+        raise ValueError(f'{where}.suite {suite!r} is not a suite of "suites" with a command '
+                         f'(suites: {", ".join(sorted(suites)) or "none"})')
+    artifacts = spec.get('artifacts')
+    if not isinstance(artifacts, list) or not 1 <= len(artifacts) <= 8:
+        raise ValueError(f'{where}.artifacts is required: a list of 1 to 8 file patterns relative to the checkout')
+    for pattern in artifacts:
+        if (not isinstance(pattern, str) or not pattern.strip() or pattern.startswith(('/', '-'))
+                or '..' in pattern.split('/')):
+            raise ValueError(f'{where}.artifacts: {pattern!r} must be a non-empty pattern that is relative, has no ".." '
+                             f'segment and does not start with "-"')
+    default_timeout = suites[suite].get('timeout_min')
+    default_timeout = default_timeout if isinstance(default_timeout, int) and not isinstance(default_timeout, bool) \
+        and 1 <= default_timeout <= 1440 else BUILD_DEFAULT_TIMEOUT_MIN
+    allow_public = spec.get('allow_public', False)
+    if not isinstance(allow_public, bool):
+        raise ValueError(f'{where}.allow_public must be true or false')
+    return {'suite': suite, 'platform': 'android', 'artifacts': list(artifacts),
+            'timeout_min': _whole(where, 'timeout_min', spec.get('timeout_min'), 1, 1440, default_timeout),
+            'max_mb': _whole(where, 'max_mb', spec.get('max_mb'), 1, 2000, BUILD_DEFAULT_MAX_MB),
+            'allow_public': allow_public}
+
+
+def validate_ios(where, spec):
+    workflow = spec.get('workflow')
+    if workflow is not None and (not isinstance(workflow, str) or '/' in workflow
+                                 or not workflow.endswith(('.yml', '.yaml')) or workflow.startswith(('.', '-'))):
+        raise ValueError(f'{where}.workflow must be the file name of a workflow, such as "ios.yml" (no folder)')
+    ref = spec.get('ref')
+    if ref is not None and (not isinstance(ref, str) or not ref.strip()):
+        raise ValueError(f'{where}.ref must be a branch name')
+    inputs = spec.get('inputs', {})
+    if not isinstance(inputs, dict) or any(not isinstance(k, str) or not k or '=' in k for k in inputs):
+        raise ValueError(f'{where}.inputs must be an object of workflow inputs')
+    norm = {}
+    for k, v in inputs.items():
+        if isinstance(v, bool):
+            norm[k] = 'true' if v else 'false'
+        elif isinstance(v, (str, int, float)):
+            norm[k] = str(v)
+        else:
+            raise ValueError(f'{where}.inputs.{k} must be a string, number or boolean')
+    artifact = spec.get('artifact')
+    if artifact is not None and (not isinstance(artifact, str) or not artifact.strip()):
+        raise ValueError(f'{where}.artifact must be the artifact name the workflow uploads')
+    return {'platform': 'ios', 'workflow': workflow, 'ref': ref.strip() if ref else None, 'inputs': norm,
+            'artifact': artifact.strip() if artifact else None,
+            'timeout_min': _whole(where, 'timeout_min', spec.get('timeout_min'), 1, 1440, BUILD_DEFAULT_TIMEOUT_MIN)}
+
+
+def validate_builds(recipe):
+    """The recipe's `builds` section, normalised: {target: spec} with the Android keys (suite, platform, artifacts,
+    timeout_min, max_mb, allow_public) or the iOS keys (platform, workflow, ref, inputs{str: str}, artifact,
+    timeout_min). Raises ValueError saying what is wrong and where. A missing section is {}."""
+    builds = recipe.get('builds') if isinstance(recipe, dict) else None
+    if builds is None:
+        return {}
+    if not isinstance(builds, dict):
+        raise ValueError('"builds" must be an object of targets')
+    out = {}
+    for target, spec in builds.items():
+        where = f'builds.{target}'
+        if not BUILD_NAME_RE.match(str(target)):
+            raise ValueError(f'{where}: the target name {target!r} may only have letters, digits, ".", "_" and "-"')
+        if not isinstance(spec, dict):
+            raise ValueError(f'{where} must be an object')
+        platform = spec.get('platform')
+        legacy = sorted(set(spec) & set(WORKFLOW_KEYS)) if platform != 'ios' else []
+        if legacy:   # before asking for `platform`: an old recipe has none
+            raise ValueError(f'{where}: the key(s) {", ".join(legacy)} are for a GitHub Actions workflow, and GitHub Actions '
+                             f'is not used for Android or for tests. Point the target at a cloud suite instead: '
+                             f'"suite" (a key of "suites") and "artifacts" (the files to bring back), with "platform": "android"')
+        if platform not in ('android', 'ios'):
+            raise ValueError(f'{where}.platform is required and must be "android" or "ios", not {platform!r}')
+        allowed = ANDROID_BUILD_KEYS if platform == 'android' else IOS_BUILD_KEYS
+        extra = sorted(set(spec) - set(allowed))
+        if extra:
+            raise ValueError(f'{where}: key(s) {", ".join(extra)} are not for {platform} (allowed: {", ".join(allowed)})')
+        note = spec.get('note')
+        if note is not None and not isinstance(note, str):
+            raise ValueError(f'{where}.note must be text')
+        out[target] = validate_android(where, spec, recipe) if platform == 'android' else validate_ios(where, spec)
+    return out
+
+
+def builds_at(proj, sha):
+    """(recipe, validated builds) of the recipe committed at `sha`: the pushed commit, never the working tree. Dies with
+    3 when the project declares no build (park the step) and with 2 when the section is wrong."""
+    try:
+        recipe = json.loads(git(['show', f'{sha}:{RECIPE}'], proj.top))
+    except RuntimeError:
+        die(3, f'LOCAL no {RECIPE} at {sha[:12]}: the project declares no cloud build yet. Park the step and tell the '
+               f'project\'s supervisor it needs one')
+    except ValueError as err:
+        die(2, f'BUILD_RECIPE_INVALID unreadable {RECIPE} at {sha[:12]}: {err}')
+    try:
+        builds = validate_builds(recipe)
+    except ValueError as err:
+        die(2, f'BUILD_RECIPE_INVALID {RECIPE}: {err}')
+    if not builds:
+        die(3, f'LOCAL {RECIPE} has no "builds" section: the project declares no cloud build yet. Park the step and '
+               f'tell the project\'s supervisor it needs one')
+    return recipe, builds
+
+
+def build_key(tree, command, target, artifacts):
+    """The ledger key of a build: the tree, the suite's command, the target and the files, so a plain request of the
+    same suite never satisfies a build and two targets over one suite stay apart."""
+    blob = json.dumps([command, target, artifacts], sort_keys=True, ensure_ascii=False)
+    return f"{tree}:build-{hashlib.sha256(blob.encode()).hexdigest()[:12]}"
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def fetched_files_intact(record):
+    """True when every file of a recorded fetch is still on disk with its size and sha256."""
+    files = (record or {}).get('files') or []
+    for item in files:
+        try:
+            if os.path.getsize(item['path']) != item['bytes'] or sha256_file(item['path']) != item['sha256']:
+                return False
+        except (OSError, KeyError, TypeError):
+            return False
+    return bool(files)
+
+
+def remote_branch_exists(proj, branch):
+    p = run(['git', 'ls-remote', 'origin', f'refs/heads/{branch}'], cwd=proj.top, check=False)
+    return p.returncode == 0 and bool(p.stdout.strip())
+
+
+def build_files_obtainable(proj, rid, e):
+    """A finished build is worth reusing when it delivered an artifact branch and that branch is still on origin, or the
+    files of its recorded fetch are still on disk and verify."""
+    res = e.get('result') or {}
+    branch = res.get('artifact_branch')
+    if res.get('exit') != 0 or branch != f'cloud-artifacts/{rid}':
+        return False
+    if e.get('fetch') and fetched_files_intact(e['fetch']):
+        return True
+    return proj is not None and remote_branch_exists(proj, branch)
+
+
+def unfetched_branch(rid, e):
+    """True for a build whose artifact branch is on origin as far as the ledger knows: delivered, not fetched, not pruned."""
+    res = e.get('result') or {}
+    return (e.get('kind') == 'build' and e.get('state') == 'done' and res.get('exit') == 0
+            and res.get('artifact_branch') == f'cloud-artifacts/{rid}' and not e.get('fetch') and not e.get('pruned'))
+
+
+def anonymous_git_env():
+    """The environment of a git call that must not use any credential of this machine."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_') and k not in ('SSH_ASKPASS', 'SSH_AUTH_SOCK')}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, GIT_TERMINAL_PROMPT='0', GIT_ASKPASS='true')
+    return env
+
+
+def repo_is_public(proj):
+    """True when the repository can be read without credentials (an anonymous ls-remote works). A repository that cannot
+    is not public: the pushed-commit check has just worked with the developer's own credentials, so there is no unknown."""
+    url = os.environ.get('CLOUD_TESTS_PUBLIC_PROBE_URL') or (f'https://github.com/{proj.slug}.git' if proj.slug else '')
+    if not url:
+        return False
+    try:
+        p = subprocess.run(['git', '-c', 'credential.helper=', 'ls-remote', url], cwd=tempfile.gettempdir(),
+                           env=anonymous_git_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=PUBLIC_PROBE_S)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return p.returncode == 0
+
+
+def prune_artifact_branches(proj):
+    """Deletes the artifact branches of this ledger's builds that nobody fetched within BUILD_BRANCH_TTL_S. Only a branch
+    named in the ledger is touched, with a plain `git push --delete`; a failure is a warning, never an error.
+    Returns the lines to print."""
+    if not os.path.exists(os.path.join(STATE_DIR, f'{proj.key}.json')):
+        return []
+    now = time.time()
+    with ledger(proj) as data:
+        stale = [(rid, e['result']['artifact_branch']) for rid, e in data['runs'].items()
+                 if unfetched_branch(rid, e) and now - e.get('finished', e['created']) > BUILD_BRANCH_TTL_S]
+    lines, gone = [], []
+    for rid, branch in stale:
+        try:
+            if not remote_branch_exists(proj, branch):
+                gone.append(rid)
+                continue
+            done = run(['git', 'push', '-q', 'origin', '--delete', branch], cwd=proj.top, check=False, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as err:
+            lines.append(f'WARN could not prune {branch}: {err}')
+            continue
+        if done.returncode == 0:
+            gone.append(rid)
+            lines.append(f'PRUNED {branch} (nobody fetched it in {BUILD_BRANCH_TTL_S // 86400} days)')
+        else:
+            lines.append(f'WARN could not prune {branch}: {(done.stderr or done.stdout).strip()[-200:]}')
+    if gone:
+        with ledger(proj) as data:
+            for rid in gone:
+                if rid in data['runs']:
+                    data['runs'][rid]['pruned'] = now
+    return lines
+
+
+def cmd_build(args):
+    """Queues the build of a target and prints `BUILD_RUN <id>`; the route depends on the target's platform."""
+    proj = Project(args.repo)
+    if excluded(proj):
+        die(3, 'LOCAL excluded project: its code does not go to the cloud')
+    branch, sha, tree = resolve_ref(proj, args.ref)
+    recipe, builds = builds_at(proj, sha)
+    spec = builds.get(args.target)
+    if spec is None:
+        die(3, f'LOCAL build target {args.target!r} is not in {RECIPE} (declared: {", ".join(sorted(builds))})')
+    if build_route(spec['platform']) == 'actions':
+        return ios_build(proj, args, spec, branch, sha)
+    why = eligibility(proj, sha)
+    if why:
+        die(3, f'LOCAL {why}')
+    if not spec['allow_public'] and repo_is_public(proj):
+        die(3, f'BUILD_PUBLIC_REPO this repository can be read by anyone and the artifact branch would be too while it '
+               f'exists: set "allow_public": true on builds.{args.target} only if the build holds nothing secret')
+    pruned = prune_artifact_branches(proj)
+    suite = recipe['suites'][spec['suite']]
+    build = {'target': args.target, 'platform': 'android', 'artifacts': spec['artifacts'], 'max_mb': spec['max_mb']}
+    key = build_key(tree, suite['command'], args.target, spec['artifacts'])
+    rid, lines, pending = enqueue(proj, branch=branch, sha=sha, tree=tree, name=spec['suite'], suite=suite,
+                                  recipe=recipe, timeout_min=spec['timeout_min'], key=key, skip_preflight=False,
+                                  requester=None, build=build)
+    print(f'BUILD_RUN {rid}')
+    for line in lines:
+        print(line)
+    print(f'target={args.target} artifacts={",".join(spec["artifacts"])} max_mb={spec["max_mb"]}: wait with '
+          f'`cloud-tests build-wait {rid}` (in the background), then `cloud-tests build-fetch {rid}`; the files are not '
+          f'signed: sign them locally if it is a release')
+    for line in pruned:
+        print(line)
+    sys.stdout.flush()
+    after_request(proj, rid, pending)
+
+
+def run_id_kind(run_id):
+    """`ledger` for an id this ledger gave (Android), `actions` for a GitHub run number (iOS); anything else is a usage error."""
+    if LEDGER_RUN_ID_RE.match(run_id or ''):
+        return 'ledger'
+    if NUMERIC_RUN_ID_RE.match(run_id or ''):
+        return 'actions'
+    die(2, f'BUILD_USAGE the run id is what `build` printed after BUILD_RUN (YYYYMMDD-HHMMSS-xxxx, or digits for an iOS '
+           f'build), not {run_id!r}')
+
+
+def followed(data, rid):
+    """The run a superseded one hands over to, following the chain; the run itself when it was not superseded."""
+    seen = set()
+    while data['runs'][rid].get('state') == 'superseded' and data['runs'][rid].get('superseded_by') in data['runs'] \
+            and rid not in seen:
+        seen.add(rid)
+        rid = data['runs'][rid]['superseded_by']
+    return rid
+
+
+def cmd_build_wait(args):
+    """Waits for a build: 0 BUILD_DONE, 1 BUILD_FAILED, 5 BUILD_EXPIRED, 8 BUILD_NO_ARTIFACT, 3 unknown run, 75 timeout."""
+    if run_id_kind(args.run) == 'actions':
+        return ios_build_wait(args)
+    proj = Project(args.repo)
+    end = None
+    announced = False
+    while True:
+        limit = account_limit(time.time())
+        with ledger(proj) as data:
+            now = time.time()
+            settle(proj, data, now, limit=limit)
+            if args.run not in data['runs']:
+                die(3, f'LOCAL unknown build run {args.run}: this machine\'s ledger for this project has no such run')
+            rid = followed(data, args.run)
+            if rid != args.run and not announced:
+                announced = True
+                print(f'SUPERSEDED {args.run} -> {rid}')
+            e = dict(data['runs'][rid])
+        state = e.get('state')
+        res = e.get('result') or {}
+        if state == 'done':
+            files = res.get('artifacts') or []
+            if res.get('exit') == 0 and res.get('artifact_branch'):
+                die(0, f'BUILD_DONE {rid} {len(files)} file(s): {", ".join(f.get("name", "?") for f in files)} on '
+                       f'{res["artifact_branch"]}; bring them with `cloud-tests build-fetch {rid}`')
+            if res.get('exit') == 96 or res.get('exit') == 0:
+                die(8, f'BUILD_NO_ARTIFACT {rid} {res.get("artifacts_error") or "the run finished without an artifact branch"}')
+            die(1, f'BUILD_FAILED {rid} exit={res.get("exit")} {res.get("summary") or ""}'.rstrip())
+        if state in ('expired', 'mismatch', 'superseded', 'local'):
+            die(5, f'BUILD_EXPIRED {rid} {state}{" " + e["expired_reason"] if e.get("expired_reason") else ""}: '
+                   f'nothing was built; ask for the build again')
+        if end is None:
+            minutes = args.timeout_min if args.timeout_min is not None else (e.get('timeout_min') or BUILD_DEFAULT_TIMEOUT_MIN) \
+                + 2 * LAUNCH_OVERHEAD_MIN
+            end = now + minutes * 60
+        if now >= end:
+            die(75, f'BUILD_TIMEOUT {rid} after {minutes} min: it is still {state}; wait again')
+        time.sleep(min(BUILD_POLL_S, max(0.05, end - now)))
+
+
+def read_blob(bare, rev, path, dest=None):
+    """The content of `path` at `rev` in a bare repository: bytes, or written to the file `dest`."""
+    cmd = ['git', '-C', bare, 'cat-file', 'blob', f'{rev}:{path}']
+    if dest is None:
+        done = subprocess.run(cmd, capture_output=True, timeout=600)
+        return done.stdout if done.returncode == 0 else None
+    with open(dest, 'wb') as handle:
+        return subprocess.run(cmd, stdout=handle, stderr=subprocess.DEVNULL, timeout=600).returncode == 0
+
+
+def verify_and_join(bare, tip, rid, e, res, scratch):
+    """Checks the artifact branch against the ledger entry and the result, joins the parts into `scratch` and returns
+    [{name, bytes, sha256, tmp}]. Raises ValueError with the reason of a failed check."""
+    if res.get('artifacts_commit') and res['artifacts_commit'] != tip:
+        raise ValueError(f'the branch is at {tip[:12]} but the runner recorded {res["artifacts_commit"][:12]}')
+    blob = read_blob(bare, tip, 'manifest.json')
+    try:
+        manifest = json.loads(blob or b'')
+    except ValueError:
+        raise ValueError('the branch has no readable manifest.json')
+    for field, expected in (('run', rid), ('commit', e.get('sha')), ('tree', e.get('tree'))):
+        if manifest.get(field) != expected:
+            raise ValueError(f'manifest {field} is {str(manifest.get(field))[:40]!r}, this build is {str(expected)[:40]!r}')
+    listed = {f.get('name'): f for f in manifest.get('files') or [] if isinstance(f, dict)}
+    reported = res.get('artifacts')
+    if not isinstance(reported, list) or not reported:
+        raise ValueError('the result lists no artifacts to compare the manifest with')
+    if {f.get('name'): (f.get('bytes'), f.get('sha256')) for f in reported if isinstance(f, dict)} != \
+            {n: (f.get('bytes'), f.get('sha256')) for n, f in listed.items()}:
+        raise ValueError('the files of the manifest differ from the files the result reports')
+    joined = []
+    for name, f in listed.items():
+        if not isinstance(name, str) or os.path.basename(name) != name or name in ('', '.', '..') or name.startswith('.'):
+            raise ValueError(f'{name!r} is not a plain file name')
+        target = os.path.join(scratch, 'files', name)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        digest = hashlib.sha256()
+        size = 0
+        with open(target, 'wb') as out:
+            for n in range(1, int(f.get('parts') or 0) + 1):
+                part = os.path.join(scratch, 'part')
+                if not read_blob(bare, tip, '%s.part.%02d' % (name, n), part):
+                    raise ValueError(f'{name}: part {n} is missing from the branch')
+                with open(part, 'rb') as handle:
+                    for chunk in iter(lambda: handle.read(1 << 20), b''):
+                        out.write(chunk)
+                        digest.update(chunk)
+                        size += len(chunk)
+        if digest.hexdigest() != f.get('sha256') or size != f.get('bytes'):
+            raise ValueError(f'{name}: the parts add up to sha256 {digest.hexdigest()} ({size} bytes) but the manifest '
+                             f'says sha256 {f.get("sha256")} ({f.get("bytes")} bytes)')
+        joined.append({'name': name, 'bytes': size, 'sha256': digest.hexdigest(), 'tmp': target})
+    return sorted(joined, key=lambda x: x['name'])
+
+
+def print_fetched(rid, dest, files, before=None, note=''):
+    """The hash lines of the files, an optional line about the branch, and the closing BUILD_FETCHED line."""
+    for f in files:
+        print(f'{f["sha256"]}  {f["bytes"]}  {f["path"]}')
+    if before:
+        print(before)
+    print(f'BUILD_FETCHED {rid} {len(files)} file(s) in {dest}{note}: not signed (a debug or unsigned build); sign it '
+          f'locally if it is a release')
+
+
+def cmd_build_fetch(args):
+    """Brings back the files of a build: from its artifact branch (Android), verified before anything is written, or
+    from the GitHub run (iOS). Prints `<sha256>  <size>  <path>` for each file and `BUILD_FETCHED`."""
+    if run_id_kind(args.run) == 'actions':
+        return ios_build_fetch(args)
+    if args.target:
+        die(2, 'BUILD_USAGE --target is only for an iOS run number; a ledger run already knows its target')
+    proj = Project(args.repo)
+    with ledger(proj) as data:
+        apply_results(proj, data, time.time())
+        if args.run not in data['runs']:
+            die(3, f'LOCAL unknown build run {args.run}: this machine\'s ledger for this project has no such run')
+        rid = followed(data, args.run)
+        e = json.loads(json.dumps(data['runs'][rid]))
+    res = e.get('result') or {}
+    if e.get('state') in ('expired', 'mismatch', 'superseded'):
+        die(5, f'BUILD_EXPIRED {rid} {e["state"]}: nothing was built; ask for the build again')
+    if e.get('state') != 'done':
+        die(3, f'BUILD_NOT_READY {rid} is {e.get("state")}: wait with `cloud-tests build-wait {rid}` first')
+    branch = res.get('artifact_branch')
+    if res.get('exit') not in (0, 96):
+        die(1, f'BUILD_FAILED {rid} exit={res.get("exit")} {res.get("summary") or ""}'.rstrip())
+    if res.get('exit') != 0 or branch != f'cloud-artifacts/{rid}':
+        die(8, f'BUILD_NO_ARTIFACT {rid} {res.get("artifacts_error") or "the run finished without an artifact branch"}')
+    dest = os.path.abspath(args.dir) if args.dir else os.path.join(proj.top, '.claude', 'context', 'cloud-builds', rid)
+    record = e.get('fetch')
+    if record and os.path.abspath(record.get('dir', '')) == dest and fetched_files_intact(record):
+        return print_fetched(rid, dest, record['files'], ' (already local)')
+    present = run(['git', 'ls-remote', 'origin', f'refs/heads/{branch}'], cwd=proj.top, check=False)
+    if present.returncode != 0:
+        die(1, f'BUILD_FETCH_FAILED {rid}: could not read origin: {(present.stderr or present.stdout).strip()[-300:]}')
+    if not present.stdout.strip():
+        die(1, f'BUILD_BRANCH_GONE {rid}: {branch} is no longer on origin (it was deleted after a fetch, or pruned after '
+               f'{BUILD_BRANCH_TTL_S // 86400} days) and its files are not on disk any more: request a new build')
+    scratch = tempfile.mkdtemp(prefix='cloud-tests-fetch-')
+    try:
+        bare = os.path.join(scratch, 'repo.git')
+        origin = git(['remote', 'get-url', 'origin'], proj.top)
+        run(['git', 'init', '-q', '--bare', bare], check=False)
+        got = run(['git', '-C', bare, 'fetch', '-q', origin, f'+refs/heads/{branch}:refs/artifacts/run'], check=False,
+                  timeout=1800)
+        if got.returncode != 0:
+            die(1, f'BUILD_FETCH_FAILED {rid}: {(got.stderr or got.stdout).strip()[-300:]}')
+        tip = git(['-C', bare, 'rev-parse', 'refs/artifacts/run'], proj.top)
+        try:
+            files = verify_and_join(bare, tip, rid, e, res, scratch)
+        except ValueError as err:
+            die(1, f'BUILD_VERIFY_FAILED {rid}: {err}; nothing was written and the branch is kept as evidence')
+        os.makedirs(dest, exist_ok=True)
+        for f in files:
+            f['path'] = os.path.join(dest, f['name'])
+            shutil.move(f.pop('tmp'), f['path'])
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    with ledger(proj) as data:
+        if rid in data['runs']:
+            data['runs'][rid]['fetch'] = {'dir': dest, 'at': time.time(),
+                                          'files': [{k: f[k] for k in ('name', 'path', 'bytes', 'sha256')} for f in files]}
+    if args.keep_branch:
+        note_line = f'kept {branch} on origin (--keep-branch); it is pruned after {BUILD_BRANCH_TTL_S // 86400} days'
+    else:
+        done = run(['git', 'push', '-q', 'origin', '--delete', branch], cwd=proj.top, check=False, timeout=120)
+        note_line = (f'deleted {branch} from origin' if done.returncode == 0 else
+                     f'WARN could not delete {branch}: {(done.stderr or done.stdout).strip()[-200:]} (it is pruned later)')
+    print_fetched(rid, dest, files, before=note_line)
+
+
+# ------------------------------------------------------------------------------------------ iOS route: GitHub Actions
+# An iOS app needs macOS, which a Claude cloud session is not, so an iOS target is built by the project's own GitHub
+# Actions workflow on a macOS runner: the one use of Actions and of `gh` in this script. It touches neither the ledger nor
+# the runner, takes no heavy-job slot and keeps a small record file per run under STATE_DIR/builds. The workflow must be
+# manual (`on:` has the manual trigger alone) and an iOS build is launched only when a version is being published, never as
+# a routine check: it spends GitHub's macOS minutes. Signing needs Apple certificates stored as secrets of the project's
+# Actions: only the developer creates those, no session does, and this script signs nothing.
 
 GH_FIND_S = float(os.environ.get('CLOUD_TESTS_BUILD_FIND_S', '90'))   # how long to look for the run just dispatched
 GH_POLL_S = float(os.environ.get('CLOUD_TESTS_BUILD_POLL_S', '30'))   # build-wait polling interval
 GH_SKEW_S = 10             # GitHub's clock may run a little behind ours when the new run is told apart from older ones
-BUILD_DEFAULT_TIMEOUT_MIN = 60
 BUILD_MAX_GH_FAILURES = 5  # consecutive failed `gh run view` before build-wait gives up
-BUILD_KEYS = {'workflow', 'ref', 'inputs', 'artifact', 'timeout_min', 'note'}   # note: free text for people, ignored
-BUILD_ID_RE = re.compile(r'^[0-9]{1,20}$')
+WORKFLOW_UNREADABLE = '<unreadable on:>'
 
 
 def gh_bin():
@@ -1618,112 +2155,141 @@ def gh(args, cwd, timeout=120):
         return subprocess.CompletedProcess(args, 127, '', str(e))
 
 
-def validate_builds(recipe):
-    """The recipe's `builds` section, normalised: {target: {workflow, ref, inputs{str: str}, artifact, timeout_min}}.
-    Raises ValueError saying what is wrong. A missing section is {}."""
-    builds = recipe.get('builds') if isinstance(recipe, dict) else None
-    if builds is None:
-        return {}
-    if not isinstance(builds, dict):
-        raise ValueError('"builds" must be an object of targets')
-    out = {}
-    for target, spec in builds.items():
-        where = f'builds.{target}'
-        if not re.match(r'^[A-Za-z0-9][A-Za-z0-9._-]*$', str(target)):
-            raise ValueError(f'{where}: the target name may only have letters, digits, ".", "_" and "-"')
-        if not isinstance(spec, dict):
-            raise ValueError(f'{where} must be an object')
-        extra = set(spec) - BUILD_KEYS
-        if extra:
-            raise ValueError(f'{where}: unknown key(s) {", ".join(sorted(extra))} (allowed: {", ".join(sorted(BUILD_KEYS))})')
-        wf = spec.get('workflow')
-        if not isinstance(wf, str) or not wf.strip():
-            raise ValueError(f'{where}.workflow must be the workflow file name, e.g. "app-android.yml"')
-        ref = spec.get('ref')
-        if ref is not None and (not isinstance(ref, str) or not ref.strip()):
-            raise ValueError(f'{where}.ref must be a branch name')
-        inputs = spec.get('inputs', {})
-        if not isinstance(inputs, dict) or any(not isinstance(k, str) or not k or '=' in k for k in inputs):
-            raise ValueError(f'{where}.inputs must be an object of workflow inputs')
-        norm = {}
-        for k, v in inputs.items():
-            if isinstance(v, bool):
-                norm[k] = 'true' if v else 'false'
-            elif isinstance(v, (str, int, float)):
-                norm[k] = str(v)
+def _unquote(text):
+    text = text.strip()
+    return text[1:-1] if len(text) >= 2 and text[0] == text[-1] and text[0] in '"\'' else text
+
+
+def _strip_comment(line):
+    """The line without a trailing ` # comment` (a # inside quotes stays)."""
+    quote = ''
+    for i, ch in enumerate(line):
+        if quote:
+            if ch == quote:
+                quote = ''
+        elif ch in '"\'':
+            quote = ch
+        elif ch == '#' and (i == 0 or line[i - 1] in ' \t'):
+            return line[:i].rstrip()
+    return line.rstrip()
+
+
+def _flow_items(text, keys):
+    """The items of a flow list `[a, b]`, or the keys of a flow map `{a: 1, b: {c: 2}}` (only the first level)."""
+    inner = text.strip()[1:-1]
+    parts, depth, cur = [], 0, ''
+    for ch in inner:
+        if ch in '[{':
+            depth += 1
+        elif ch in ']}':
+            depth -= 1
+        if ch == ',' and depth == 0:
+            parts.append(cur)
+            cur = ''
+        else:
+            cur += ch
+    parts.append(cur)
+    names = set()
+    for part in parts:
+        part = part.strip()
+        if not part:
+            continue
+        names.add(_unquote(part.split(':', 1)[0] if keys else part))
+    return names
+
+
+def workflow_triggers(text):
+    """The set of first-level triggers of the top-level `on:` of a workflow file, read without a YAML library: a scalar,
+    a flow list or map, or a block of keys or `- items`; the key may be quoted, comments and blank lines are ignored and
+    the children of a trigger (`inputs:` and the like) are not triggers. No `on:`, or one that cannot be read with
+    confidence, gives an empty set or one that holds WORKFLOW_UNREADABLE, never the manual trigger alone."""
+    lines = [_strip_comment(l) for l in text.splitlines()]
+    for i, line in enumerate(lines):
+        match = re.match(r'^(?:on|"on"|\'on\')\s*:\s*(.*)$', line)
+        if not match:
+            continue
+        rest = match.group(1).strip()
+        if rest.startswith('[') and rest.endswith(']'):
+            return _flow_items(rest, keys=False)
+        if rest.startswith('{') and rest.endswith('}'):
+            return _flow_items(rest, keys=True)
+        if rest:
+            return {_unquote(rest)} if not rest.startswith(('[', '{', '|', '>', '&', '*')) else {WORKFLOW_UNREADABLE}
+        base, names = None, set()
+        for follow in lines[i + 1:]:
+            if not follow.strip():
+                continue
+            indent = len(follow) - len(follow.lstrip(' '))
+            if indent == 0:
+                break
+            if follow[indent:indent + 1] == '\t':
+                return {WORKFLOW_UNREADABLE}
+            if base is None:
+                base = indent
+            if indent < base:
+                return {WORKFLOW_UNREADABLE}
+            if indent > base:
+                continue
+            body = follow.strip()
+            if body.startswith('- '):
+                body = body[2:].strip()
+                names.add(_unquote(body.split(':', 1)[0]))
+            elif body == '-' or ':' not in body:
+                return {WORKFLOW_UNREADABLE}
             else:
-                raise ValueError(f'{where}.inputs.{k} must be a string, number or boolean')
-        artifact = spec.get('artifact')
-        if artifact is not None and (not isinstance(artifact, str) or not artifact.strip()):
-            raise ValueError(f'{where}.artifact must be the artifact name the workflow uploads')
-        note = spec.get('note')
-        if note is not None and not isinstance(note, str):
-            raise ValueError(f'{where}.note must be text')
-        timeout = spec.get('timeout_min', BUILD_DEFAULT_TIMEOUT_MIN)
-        if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 24 * 60:
-            raise ValueError(f'{where}.timeout_min must be a whole number of minutes (1 to 1440)')
-        out[target] = {'workflow': wf.strip(), 'ref': ref.strip() if ref else None, 'inputs': norm,
-                       'artifact': artifact.strip() if artifact else None, 'timeout_min': timeout}
-    return out
-
-
-def project_builds(proj):
-    """The validated builds of the working tree's recipe; dies with the reason when there are none or they are wrong."""
-    path = os.path.join(proj.top, RECIPE)
-    try:
-        with open(path) as f:
-            recipe = json.load(f)
-    except OSError:
-        die(3, f'LOCAL no {RECIPE} in this checkout: the project has not declared a cloud build yet')
-    except ValueError as e:
-        die(2, f'BUILD_RECIPE_INVALID unreadable {RECIPE}: {e}')
-    try:
-        builds = validate_builds(recipe)
-    except ValueError as e:
-        die(2, f'BUILD_RECIPE_INVALID {RECIPE}: {e}')
-    if not builds:
-        die(3, f'LOCAL {RECIPE} has no "builds" section: the project has not declared a cloud build yet. Park the '
-               f'step and tell the project\'s supervisor it needs a build workflow')
-    return builds
+                names.add(_unquote(body.split(':', 1)[0]))
+        return names
+    return set()
 
 
 def build_record_path(run_id):
     return os.path.join(STATE_DIR, 'builds', f'{run_id}.json')
 
 
+def build_record(run_id):
+    try:
+        with open(build_record_path(run_id)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
 def parse_iso(text):
     return calendar.timegm(time.strptime(text.replace('Z', '').split('.')[0], '%Y-%m-%dT%H:%M:%S'))
 
 
-def cmd_build(args):
-    """Dispatches the build workflow of a target and prints `BUILD_RUN <id>`."""
-    proj = Project(args.repo)
-    if excluded(proj):
-        die(3, 'LOCAL excluded project: its code does not go to the cloud')
-    builds = project_builds(proj)
-    spec = builds.get(args.target)
-    if spec is None:
-        die(3, f'LOCAL build target {args.target!r} is not in {RECIPE} (declared: {", ".join(sorted(builds))})')
-    branch = git(['rev-parse', '--abbrev-ref', 'HEAD'], proj.top)
-    ref = args.ref or spec['ref'] or (branch if branch != 'HEAD' else None)
-    if not ref:
-        die(3, 'LOCAL detached HEAD: pass --ref BRANCH (a pushed branch)')
-    if ref == branch:  # the workflow runs what is on GitHub: the local commit must be pushed
-        remote = git(['ls-remote', 'origin', f'refs/heads/{ref}'], proj.top, check=False).split()
-        head = git(['rev-parse', 'HEAD'], proj.top)
-        if not remote or remote[0] != head:
-            die(4, f'NOT_PUSHED {ref}: push {head[:12]} first; the cloud builds what is on GitHub')
-    cmd = ['workflow', 'run', spec['workflow'], '--ref', ref]
+def ios_build(proj, args, spec, branch, sha):
+    """Dispatches the manual workflow of an iOS target and prints `BUILD_RUN <GitHub run number>`."""
+    target = args.target
+    if not spec.get('workflow'):
+        die(7, f'BUILD_NO_ROUTE ios target={target}: the recipe names no "workflow" for it, so there is no way to build it '
+               f'in the cloud. Park the step and tell the project\'s supervisor it needs an iOS workflow')
+    wanted = args.ref or spec['ref']
+    if wanted and wanted != branch:
+        branch, sha, _tree = resolve_ref(proj, wanted)
+    path = f'.github/workflows/{spec["workflow"]}'
+    shown = run(['git', 'show', f'{sha}:{path}'], cwd=proj.top, check=False)
+    if shown.returncode != 0:
+        found = f'the file is not in the pushed commit {sha[:12]}'
+    else:
+        triggers = workflow_triggers(shown.stdout)
+        found = '' if triggers == {'workflow_dispatch'} else \
+            f'its triggers are {", ".join(sorted(triggers)) or "none that could be read"}'
+    if found:
+        die(2, f'BUILD_WORKFLOW_NOT_MANUAL {path}: {found}, and the only trigger an iOS workflow may have is '
+               f'workflow_dispatch (by hand), because {IOS_ONLY_PUBLISH} (it spends GitHub\'s macOS minutes). Fix the '
+               f'workflow, push it and build again')
+    cmd = ['workflow', 'run', spec['workflow'], '--ref', branch]
     for k, v in spec['inputs'].items():
         cmd += ['-f', f'{k}={v}']
     started = time.time()
     p = gh(cmd, proj.top)
     if p.returncode != 0:
-        die(5, f'BUILD_DISPATCH_FAILED {spec["workflow"]} on {ref}: {(p.stderr or p.stdout).strip()[:500]}')
+        die(5, f'BUILD_DISPATCH_FAILED {spec["workflow"]} on {branch}: {(p.stderr or p.stdout).strip()[:500]}')
     deadline = started + GH_FIND_S
     found = None
     while True:
-        lst = gh(['run', 'list', '--workflow', spec['workflow'], '--branch', ref,
+        lst = gh(['run', 'list', '--workflow', spec['workflow'], '--branch', branch,
                   '--json', 'databaseId,createdAt,event', '-L', '5'], proj.top)
         try:
             rows = json.loads(lst.stdout) if lst.returncode == 0 else []
@@ -1743,37 +2309,26 @@ def cmd_build(args):
             break
         time.sleep(min(3, max(0.05, deadline - time.time())))
     if found is None:
-        die(5, f'BUILD_RUN_NOT_FOUND the workflow was dispatched on {ref} but no new run appeared within {GH_FIND_S:g}s: '
+        die(5, f'BUILD_RUN_NOT_FOUND the workflow was dispatched on {branch} but no new run appeared within {GH_FIND_S:g}s: '
                f'look with `gh run list --workflow {spec["workflow"]}`')
     try:
         os.makedirs(os.path.dirname(build_record_path(found)), exist_ok=True)
         with open(build_record_path(found), 'w') as f:
-            json.dump({'target': args.target, 'ref': ref, 'workflow': spec['workflow'], 'artifact': spec['artifact'],
-                       'timeout_min': spec['timeout_min'], 'dispatched': started, 'repo': proj.top}, f)
+            json.dump({'platform': 'ios', 'target': target, 'ref': branch, 'workflow': spec['workflow'],
+                       'artifact': spec['artifact'], 'timeout_min': spec['timeout_min'], 'dispatched': started,
+                       'repo': proj.top}, f)
     except OSError:
         pass
     print(f'BUILD_RUN {found}')
-    print(f'target={args.target} workflow={spec["workflow"]} ref={ref} artifact={spec["artifact"] or "(all)"} '
+    print(f'target={target} workflow={spec["workflow"]} ref={branch} artifact={spec["artifact"] or "(all)"} '
           f'timeout_min={spec["timeout_min"]}: wait with `cloud-tests build-wait {found}` (in the background), '
-          f'then `cloud-tests build-fetch {found} --target {args.target}`')
+          f'then `cloud-tests build-fetch {found} --target {target}`')
+    print(f'Remember: {IOS_ONLY_PUBLISH}. Signing uses Apple certificates stored as secrets of the project\'s Actions; '
+          f'only the developer creates those, never a session.')
 
 
-def build_record(run_id):
-    try:
-        with open(build_record_path(run_id)) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
-
-
-def check_run_id(run_id):
-    if not BUILD_ID_RE.match(run_id or ''):
-        die(2, f'BUILD_USAGE the run id is the number `build` printed after BUILD_RUN, not {run_id!r}')
-
-
-def cmd_build_wait(args):
+def ios_build_wait(args):
     """Polls the run every GH_POLL_S: exit 0 success; 1 failed, cancelled or unknown; 75 timeout. Always the URL."""
-    check_run_id(args.run)
     proj = Project(args.repo)
     minutes = args.timeout_min or build_record(args.run).get('timeout_min') or BUILD_DEFAULT_TIMEOUT_MIN
     end = time.time() + minutes * 60
@@ -1804,17 +2359,17 @@ def cmd_build_wait(args):
         time.sleep(min(GH_POLL_S, max(0.05, end - time.time())))
 
 
-def cmd_build_fetch(args):
+def ios_build_fetch(args):
     """Downloads the run's artifact and prints `<sha256>  <size>  <path>` for each file."""
-    check_run_id(args.run)
     proj = Project(args.repo)
     record = build_record(args.run)
     target = args.target or record.get('target')
     if not target:
         die(2, 'BUILD_USAGE --target is needed: this machine has no record of which target started the run')
-    spec = project_builds(proj).get(target)
-    if spec is None:
-        die(3, f'LOCAL build target {target!r} is not in {RECIPE}')
+    head = git(['rev-parse', 'HEAD'], proj.top)
+    spec = builds_at(proj, head)[1].get(target)
+    if spec is None or spec['platform'] != 'ios':
+        die(3, f'LOCAL build target {target!r} is not an iOS target of {RECIPE}')
     dest = os.path.abspath(args.dir) if args.dir else os.path.join(proj.top, '.claude', 'context', 'cloud-builds', args.run)
     os.makedirs(dest, exist_ok=True)
     cmd = ['run', 'download', args.run, '-D', dest]
@@ -1827,16 +2382,13 @@ def cmd_build_fetch(args):
     for base, _dirs, names in os.walk(dest):
         for name in sorted(names):
             path = os.path.join(base, name)
-            h = hashlib.sha256()
-            with open(path, 'rb') as f:
-                for chunk in iter(lambda: f.read(1 << 20), b''):
-                    h.update(chunk)
-            files.append((os.path.relpath(path, dest), h.hexdigest(), os.path.getsize(path), path))
+            files.append((os.path.relpath(path, dest), sha256_file(path), os.path.getsize(path), path))
     if not files:
         die(1, f'BUILD_NO_FILES {args.run}: the artifact {spec["artifact"] or "(any)"} came back empty')
     for _rel, digest, size, path in sorted(files):
         print(f'{digest}  {size}  {path}')
     print(f'BUILD_FETCHED {args.run} {len(files)} file(s) in {dest}: unsigned or debug; sign it locally if it is a release')
+# --------------------------------------------------------------------------------------------- end of the iOS route
 
 
 def cmd_runner(args):
@@ -2758,6 +3310,56 @@ def self_test():
     p = ct(['sweep'], e=dict(senv, CLOUD_TESTS_API_FAKE='', CLOUD_TESTS_CREDENTIALS=os.path.join(tmp, 'no-creds.json')))
     check('sweep: without a CLI login it skips quietly (exit 0)', p.returncode == 0 and p.stdout.startswith('SKIP'), p.stdout)
 
+    # An app build round trip (2026-12-02): `build` queues it like a suite, the runner kit packs the files and pushes the
+    # orphan branch, `build-wait` sees the result and `build-fetch` verifies, moves the files and deletes the branch.
+    benv = dict(env, CLOUD_TESTS_STATE=os.path.join(tmp, 'state-build'), CLOUD_TESTS_BUILD_POLL_S='0.05',
+                CLOUD_TESTS_PUBLIC_PROBE_URL=os.path.join(tmp, 'no-such-public-repo.git'))
+    borigin, bwork = os.path.join(tmp, 'borigin.git'), os.path.join(tmp, 'bproj')
+    bsh = lambda c, cwd=bwork: subprocess.run(c, shell=True, cwd=cwd, env=benv, text=True, stdout=subprocess.PIPE,
+                                              stderr=subprocess.STDOUT)
+    bct = lambda a: subprocess.run([me, *a], cwd=bwork, env=benv, text=True, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT)
+    bsh(f'git init -q --bare -b main {borigin}', cwd=tmp)
+    bsh(f'git init -q -b main {bwork} && git -C {bwork} remote add origin {borigin}', cwd=tmp)
+    os.makedirs(os.path.join(bwork, '.claude'))
+    with open(os.path.join(bwork, RECIPE), 'w') as f_:
+        json.dump({'suites': {'apk': {'command': 'make apk', 'timeout_min': 20}},
+                   'builds': {'apk': {'suite': 'apk', 'platform': 'android', 'artifacts': ['out/*.apk']}}}, f_)
+    bsh('echo hi > a.txt && git add -A && git commit -qm init && git push -q origin main')
+    p = bct(['build', 'apk'])
+    first = p.stdout.splitlines()[0] if p.stdout else ''
+    brid = first.split()[1] if first.startswith('BUILD_RUN ') else ''
+    check('build: a target -> BUILD_RUN and the request goes to the runner', p.returncode == 0 and bool(brid)
+          and 'SENT' in p.stdout, p.stdout)
+    bhead = bsh('git rev-parse HEAD').stdout.strip()
+    btree = bsh('git rev-parse HEAD^{tree}').stdout.strip()
+    kit_spec = importlib.util.spec_from_file_location('cloud_tests_kit_selftest', KIT_FILE)
+    kit = importlib.util.module_from_spec(kit_spec)
+    kit_spec.loader.exec_module(kit)
+    cloud = os.path.join(tmp, 'bcloud')
+    bsh(f'git clone -q {borigin} {cloud}', cwd=tmp)
+    os.makedirs(os.path.join(cloud, 'out'))
+    with open(os.path.join(cloud, 'out', 'app.apk'), 'w') as f_:
+        f_.write('APKDATA-0123456789')
+    req_ = {'run': brid, 'sha': bhead, 'tree': btree, 'target': 'apk', 'artifacts': ['out/*.apk'], 'max_mb': 300}
+    kit.pack_artifacts(req_, cloud, os.path.join(tmp, 'bcloud.artifacts'))
+    fields = kit.publish_artifacts(req_, os.path.join(tmp, 'bcloud.artifacts'), cloud)
+    resdir = os.path.join(tmp, 'bresults')
+    body = json.dumps(dict({'run': brid, 'tree': btree, 'exit': 0, 'duration_s': 7, 'summary': 'built'}, **fields))
+    bsh(f'git clone -q --no-checkout {borigin} {resdir} && cd {resdir} && git checkout -q --orphan {RESULTS_BRANCH} '
+        f'&& git rm -rqf --cached --ignore-unmatch . && mkdir -p runs && echo \'{body}\' > runs/{brid}.json '
+        f'&& git add runs && git commit -qm "cloud-tests: {brid} [skip ci]" '
+        f'&& git push -q origin HEAD:refs/heads/{RESULTS_BRANCH}', cwd=tmp)
+    p = bct(['build-wait', brid, '--timeout-min', '1'])
+    check('build-wait: the result with the artifacts -> BUILD_DONE (0)', p.returncode == 0 and 'BUILD_DONE' in p.stdout, p.stdout)
+    p = bct(['build-fetch', brid])
+    got = os.path.join(bwork, '.claude', 'context', 'cloud-builds', brid, 'app.apk')
+    check('build-fetch: verified, moved into the checkout and reported -> BUILD_FETCHED (0)',
+          p.returncode == 0 and 'BUILD_FETCHED' in p.stdout and os.path.exists(got)
+          and open(got).read() == 'APKDATA-0123456789', p.stdout)
+    check('build-fetch: the artifacts branch is deleted from origin',
+          not bsh(f'git ls-remote {borigin} refs/heads/cloud-artifacts/{brid}').stdout.strip())
+
     # Exclusions and slugs.
     check('slug: github ssh alias', github_slug('git@github-work:acme/widgets.git') == 'acme/widgets')
     check('slug: https', github_slug('https://github.com/acme/gadgets.git') == 'acme/gadgets')
@@ -2783,10 +3385,21 @@ def self_test():
     return 1 if failures else 0
 
 
+HELP_BUILDS = """App builds (never on this machine; the files are unsigned or debug builds):
+  build TARGET [--ref R]   Android: a request to the cloud runner like a suite; prints BUILD_RUN <id>.
+                           iOS: starts the project's manual GitHub Actions workflow (macOS), only to publish a version
+  build-wait ID            0 BUILD_DONE, 1 BUILD_FAILED, 8 BUILD_NO_ARTIFACT, 75 BUILD_TIMEOUT
+  build-fetch ID           verifies the artifacts branch against the ledger, moves the files, deletes the branch
+  exit codes of build:     2 BUILD_USAGE / BUILD_RECIPE_INVALID / BUILD_WORKFLOW_NOT_MANUAL (an iOS workflow that
+                           can also start by itself), 3 LOCAL / BUILD_PUBLIC_REPO, 4 NOT_PUSHED,
+                           5 LAUNCH_FAILED / BUILD_EXPIRED, 7 BUILD_NO_ROUTE (an iOS target without a workflow)"""
+
+
 # ------------------------------------------------------------------------------------------------------------- main
 
 def main():
-    ap = argparse.ArgumentParser(prog='cloud-tests', description=__doc__.split('\n')[0])
+    ap = argparse.ArgumentParser(prog='cloud-tests', description=__doc__.split('\n')[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=HELP_BUILDS)
     ap.add_argument('--repo', help='checkout or worktree of the project (default: current directory)')
     sub = ap.add_subparsers(dest='cmd', required=True)
     sub.add_parser('check')
@@ -2830,6 +3443,7 @@ def main():
     p.add_argument('run')
     p.add_argument('--target', help='default: the target that started the run on this machine')
     p.add_argument('--dir', help='where to download (default: .claude/context/cloud-builds/<run>/ in the project)')
+    p.add_argument('--keep-branch', action='store_true', help='leave the artifacts branch on origin')
     p = sub.add_parser('local-guard')
     p.add_argument('--cwd')
     p = sub.add_parser('stop-local')
@@ -2841,7 +3455,7 @@ def main():
         argv, after = argv[:i], argv[i + 1:]
     args = ap.parse_args(argv)
     args.argv = after
-    if args.cmd in ('check', 'request') and fallback_mode():
+    if args.cmd in ('check', 'request', 'build') and fallback_mode():
         die(3, 'LOCAL fallback mode')
     if args.cmd == 'self-test':
         sys.exit(self_test())

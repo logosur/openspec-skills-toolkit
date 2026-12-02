@@ -664,7 +664,7 @@ class AppBuildGuardTest(SlotTestCase):
 
     def test_the_text_names_the_cloud_commands_when_the_recipe_declares_builds(self):
         with open(os.path.join(self.proj, '.claude', 'cloud-tests.json'), 'w') as handle:
-            json.dump({'suites': {}, 'builds': {'android-debug': {'workflow': 'app.yml'}}}, handle)
+            json.dump({'suites': {}, 'builds': {'android-debug': {'suite': 'apk', 'platform': 'android', 'artifacts': ['out/*.apk']}}}, handle)
         result = self.in_proj('run', '--', './gradlew', 'assembleDebug')
         self.assertEqual(result.returncode, 77)
         self.assertIn('cloud-tests build <destino>', result.stderr)
