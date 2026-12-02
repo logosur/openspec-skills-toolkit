@@ -193,7 +193,7 @@ bare repository as `origin`, throwaway directories, and, in the Android build te
   machine: it runs as the `full` cloud suite when the change that declares it has landed
   (`cloud-tests request --suite full --ref <branch>`, cite `cloud-tests result <run>`); until then the single-module runs
   above are the evidence and the report says the full suite did not run.
-- [ ] 8.4 `[prod-verify]` Real Android build in a cloud session, from the pushed branch: `cloud-tests build android-probe`
+- [x] 8.4 `[prod-verify]` Real Android build in a cloud session, from the pushed branch: `cloud-tests build android-probe`
   (expect `SENT` or `QUEUED`; the first request after the brief change launches a fresh runner), `cloud-tests build-wait
   <run>` in the background, `cloud-tests build-fetch <run>`. Then, on the laptop and light: `sha256sum` of the file against
   the manifest, `ls -l`, `unzip -l <aab> | grep -o 'base/lib/[^/]*' | sort -u`, `git ls-remote origin
@@ -203,7 +203,7 @@ bare repository as `origin`, throwaway directories, and, in the Android build te
   `max_mb`. If the build fails for network reasons, record the blocked hosts from the probe's summary and stop: the
   environment's allowed domains are the developer's to change.
   Check: `BUILD_DONE` and `BUILD_FETCHED` printed, sha256 equal, at least 30 MB, four ABIs listed, branch deleted.
-- [ ] 8.5 Contention measurement (HYPOTHESIS of D5): during 8.4, request one short test suite behind the build and record how
+- [x] 8.5 Contention measurement (HYPOTHESIS of D5): during 8.4, request one short test suite behind the build and record how
   long it waited (`cloud-tests status`). Record the number in `design.md`.
 
 ## 9. Not in this repository: the global configuration session
