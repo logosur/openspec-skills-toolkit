@@ -495,7 +495,7 @@ class Validator:
 
 
 GLOBAL_DIR = 'global'
-GLOBAL_META = ('modules', 'settings', 'contracts', 'config')   # referenced by manifests, not installed as files
+GLOBAL_META = ('modules', 'settings', 'contracts', 'config', 'systemd')   # referenced by manifests, not installed as files
 CITATION_RE = re.compile(r'~/\.claude/((?:rules|scripts|hooks|skills)/[A-Za-z0-9_.\-/]+)')
 
 
@@ -529,6 +529,9 @@ class GlobalTree:
             for frag in data.get('hooks') or []:
                 if not (self.root / frag).is_file():
                     self.v.error(rel, 'global-manifest', f'hook fragment {frag} does not exist')
+            for layer in data.get('settings') or []:
+                if not (self.root / layer).is_file():
+                    self.v.error(rel, 'global-manifest', f'settings layer {layer} does not exist')
             for piece in data.get('config') or []:
                 if not (self.base / 'config' / f'{piece}.json').is_file():
                     self.v.error(rel, 'global-manifest', f'config piece {piece!r} has no global/config/{piece}.json')
@@ -569,17 +572,18 @@ class GlobalTree:
     def check_orphans(self, mods: dict) -> None:
         sources = [(self.root / e.get('src', '')) for _, data in mods.values() for e in data.get('files') or []]
         frags = {self.root / f for _, data in mods.values() for f in data.get('hooks') or []}
+        layers = {self.root / f for _, data in mods.values() for f in data.get('settings') or []}
         pieces = {p for _, data in mods.values() for p in data.get('config') or []}
         for path in sorted(self.base.rglob('*')):
             if not path.is_file() or '__pycache__' in path.parts:
                 continue
             top = path.relative_to(self.base).parts[0]
             rel = self.v.rel(path)
-            if top == 'modules' or top == 'contracts':
+            if top in ('modules', 'contracts', 'systemd'):   # systemd/: unit templates read by `install.sh services`
                 continue
             if top == 'settings':
-                if path not in frags:
-                    self.v.error(rel, 'global-orphan', 'hook fragment not listed by any module')
+                if path not in frags and path not in layers:
+                    self.v.error(rel, 'global-orphan', 'hook fragment or settings layer not listed by any module')
                 continue
             if top == 'config':
                 if path.stem not in pieces:

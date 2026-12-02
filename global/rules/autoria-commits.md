@@ -20,10 +20,13 @@
 ## Cómo se hace cumplir
 - `~/.claude/settings.json`: `attribution.commit` y `attribution.pr` vacíos, `includeCoAuthoredBy: false`.
   Ningún `.claude/settings*.json` de un proyecto puede volver a activarla.
-- `~/.claude/hooks/commit-authorship-gate` (PreToolUse en Bash, Edit y Write): deniega lo anterior antes de
-  que se ejecute, valida cualquier escritura de un `.claude/settings*.json` y protege el propio gate, esta
-  regla y la configuración de usuario. La detección es por texto: un comando que solo menciona esas opciones
-  también se deniega; entonces se reformula, no se esquiva.
+- `~/.claude/hooks/commit-authorship-gate` (PreToolUse en Bash, Monitor, el terminal de la app, Edit y Write):
+  deniega lo anterior antes de que se ejecute, valida cualquier escritura de un `.claude/settings*.json` y
+  protege el propio gate, esta regla y la configuración de usuario. Las variables de entorno (`GIT_AUTHOR_*`,
+  `GIT_COMMITTER_*`, `GIT_CONFIG_*`) y las opciones de git cuentan donde se ejecutan (delante de cualquier
+  orden, tras `export` o `env`, en una orden `git`/`gh`); un texto que solo las menciona (una heredoc que escribe
+  un documento, el argumento de `echo`) no se deniega. Las palabras de atribución se buscan en el texto del
+  commit, la PR o la release, su heredoc, su fichero y el mensaje que reutiliza `-C`, `-c` o `--amend --no-edit`.
 - Una barrera de git por proyecto (hooks `commit-msg`, `reference-transaction` y `pre-push` con la identidad
   fijada) es opcional y se instala solo si el desarrollador lo pide. No se usa un `core.hooksPath` global:
   bloquearía clones de dependencias con coautores en su historial, apagaría los hooks propios de algunos repos

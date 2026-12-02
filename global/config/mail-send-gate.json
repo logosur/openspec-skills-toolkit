@@ -13,7 +13,9 @@
     "^(create|update|delete)_label$",
     "send_.*(email|mail|message|template|campaign)"
   ],
-  "draft_tools": ["^(create_draft|update_draft)$"],
+  "draft_tools": ["^(create|update|save)[_-]?draft$"],
   "read_tools": ["^(search|get|list|read|download|fetch)_"],
-  "ignore_servers": ["^ccd_"]
+  "ignore_servers": ["^ccd_"],
+  "mail_servers": ["mail|outlook|brevo|sendgrid|postmark|imap|smtp|mandrill|sparkpost|resend"],
+  "mail_read_tools": ["^(search|get|list|read|fetch|download)"]
 }
