@@ -22,6 +22,20 @@ probes:
     exit: [0]
     stdout: json
     contains: '"deny"'
+  - name: a heavy command through the Monitor tool is denied
+    stdin: {tool_name: Monitor, tool_input: {command: "npm ci"}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: a heavy command through the app terminal tool is denied
+    stdin: {tool_name: mcp__terminal__run_in_terminal, tool_input: {command: "npm ci"}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: an input of another shape passes silently
+    stdin: {tool_name: mcp__terminal__run_in_terminal, tool_input: {cmd: "npm ci"}}
+    exit: [0]
+    stdout: empty
   - name: a test runner in a loop over batches is denied
     stdin: {tool_name: Bash, tool_input: {command: "for b in batch_*; do pytest $(cat $b); done"}}
     exit: [0]
