@@ -11,18 +11,18 @@ Guía para desarrolladores — verificación profunda con matriz combinatoria.
 | Desconfías del "listo" de la IA | `/comando-verificar` + scope |
 | Formulario con varios campos/roles | `/comando-verificar <ruta o form_id>` |
 | Servicio con ramas de negocio | `/comando-verificar <package> <ServiceClass>` |
-| Tras fix UI/AJAX antes de merge | `/comando-verificar` → `/verifica-cierra` |
+| Tras fix UI/AJAX antes de merge | `/comando-verificar` |
 | Change OpenSpec ya aplicado | `/comando-verificar <slug>` (+ lee `VERIFY.md` del change) |
 
 ## Auth y flood (IMPORTANTE)
 
 Matrices multi-rol usan **un intento de login** por usuario. Preferir el **helper E2E documentado** en el proyecto (storage state, fixture users).
 
-Si hay flood → filas `BLOCKED (credentials)`; no reintentar. Ver `auth-credential-failure-no-retry.mdc`.
+Si hay flood → filas `BLOCKED (credentials)`; no reintentar.
 
 ## URL correcta
 
-Resolver base URL desde la regla de stack del proyecto — **no hardcodear** host/puerto de otro repo.
+Resolver base URL desde el override del proyecto o sus docs — **no hardcodear** host/puerto de otro repo.
 
 ## Regresión (Phase 4)
 

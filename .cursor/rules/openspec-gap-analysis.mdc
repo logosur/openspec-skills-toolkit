@@ -1,5 +1,5 @@
 ---
-description: "Honest OpenSpec gap analysis — multiagent loop (max 5 iter), evidence-backed GAPS.md; no implementation. Auto-invoke on NL: gap analysis, analiza gaps, revisar gaps, casuísticas faltantes, huecos en la spec, missing casuistics, GAPS.md, spec gaps, qué falta en la spec, gaps stats-net, gaps en polling rider."
+description: "Honest OpenSpec gap analysis — multiagent loop (max 5 iter), evidence-backed GAPS.md; no implementation. Auto-invoke on NL: gap analysis, analiza gaps, revisar gaps, casuísticas faltantes, huecos en la spec, missing casuistics, GAPS.md, spec gaps, qué falta en la spec, gaps my-change, gaps en polling del módulo."
 globs: openspec/changes/**/GAPS.md, openspec/changes/**/proposal.md, openspec/changes/**/specs/**/spec.md, openspec/changes/**/design.md, openspec/changes/**/tasks.md, openspec/changes/**/VERIFY.md, openspec/changes/**/OPERATOR.md
 alwaysApply: false
 ---
@@ -22,7 +22,7 @@ Canonical reference: `openspec/changes/archive/2026-06-24-inbound-external-order
 | Gap analysis | `gap analysis`, `spec gaps`, `missing casuistics`, `what gaps are left` |
 | Spanish NL | `analiza gaps`, `revisar gaps`, `revisa los gaps`, `casuísticas faltantes`, `qué casuísticas faltantes hay`, `huecos en la spec`, `qué falta en la spec`, `gaps antes de aplica-tarea` |
 | Artefact | `GAPS.md`, `genera GAPS.md`, `actualiza GAPS.md` |
-| With change-id | `analiza gaps stats-net`, `gap analysis stats-net`, `gaps en polling rider` (Mode A if slug present; else Mode B) |
+| With change-id | `analiza gaps my-change`, `gap analysis my-change`, `gaps en polling del módulo` (Mode A if slug present; else Mode B) |
 
 ### Workflow timing
 
@@ -41,8 +41,8 @@ Canonical reference: `openspec/changes/archive/2026-06-24-inbound-external-order
 
 | Input | Example | Output |
 |-------|---------|--------|
-| Slug | `/gaps-spec stats-net` | `openspec/changes/stats-net/GAPS.md` |
-| Spec path | `/gaps-spec openspec/changes/stats-net/specs/stats-net/spec.md` | Same folder as slug |
+| Slug | `/gaps-spec my-change` | `openspec/changes/my-change/GAPS.md` |
+| Spec path | `/gaps-spec openspec/changes/my-change/specs/my-change/spec.md` | Same folder as slug |
 
 Requires `openspec/changes/<change-id>/`. Reads existing artefacts when present.
 
@@ -60,8 +60,8 @@ Requires `openspec/changes/<change-id>/`. Reads existing artefacts when present.
 
 ### Parsing rules
 
-1. Message contains slug (`stats-net`, `SWT1234`) or path (`openspec/changes/...`, `*.md`) as change target → **Mode A** (slash or NL, e.g. `analiza gaps stats-net`).
-2. Gap-analysis intent without slug/path — objective in same or following lines → **Mode B** (slash or NL, e.g. `revisar gaps en polling rider`).
+1. Message contains slug (`my-change`, `PROJ-1234`) or path (`openspec/changes/...`, `*.md`) as change target → **Mode A** (slash or NL, e.g. `analiza gaps my-change`).
+2. Gap-analysis intent without slug/path — objective in same or following lines → **Mode B** (slash or NL, e.g. `revisar gaps en polling del módulo`).
 3. Neither slug nor objective → ask once: *"Indica change-id o escribe el objetivo de la revisión en la línea siguiente"* — stop.
 4. Do **not** ask if objective is clearly present (NL or next line after `/gaps-spec`).
 

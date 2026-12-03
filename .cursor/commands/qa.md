@@ -9,9 +9,9 @@ description: "Informe QA honesto con capturas mobile→desktop, matriz combinato
 
 When the developer invokes **`/qa`**, **`comando qa`**, **`informe qa`**, **`reporte qa honesto`**, **`dame un reporte QA`**, or **`qa con capturas`**, run the **full honest QA report workflow** before claiming completion.
 
-**Combines:** combinatorial coverage (`/comando-verificar`), stakeholder HTML report (`qa-report-template-non-technical.mdc`), visual evidence hygiene, and Chrome open.
+**Combines:** combinatorial coverage (`/comando-verificar`), stakeholder HTML report (structure in the skill's Phase 5, or the project's own template from `## Evidence and reports`), visual evidence hygiene, and Chrome open.
 
-**Does not replace** L1 `00-verification-gate.mdc`. **Extends** it with a visual HTML deliverable + matrix executed first.
+**Does not replace** the project's own verification gate, if it has one (`## Project rules` of `.cursor/toolkit-override/openspec.md`). **Extends** it with a visual HTML deliverable + matrix executed first.
 
 ## Mandatory (this turn)
 
@@ -26,11 +26,11 @@ Optional scope on following lines (one or more):
 | Scope token | Example | Phase 0 action |
 |-------------|---------|----------------|
 | `current diff` | `/qa` + `current diff` | `git diff HEAD --name-only` → bound inventory |
-| Route | `/qa /rider` | QA that route + dependents |
-| Module | `/qa rider_schedule` | Module surfaces + combinatorial rows |
-| Role | `/qa rider` | Auth as role from registry; role-scoped matrix |
-| OpenSpec slug | `/qa cierre-pedido` | Merge `VERIFY.md` scenarios into matrix |
-| Ticket / title | `/qa SWT4348 toggle jornada` | Use as report title + scope slug |
+| Route | `/qa /some/route` | QA that route + dependents |
+| Module | `/qa my-module` | Module surfaces + combinatorial rows |
+| Role | `/qa editor` | Auth as role from registry; role-scoped matrix |
+| OpenSpec slug | `/qa my-change` | Merge `VERIFY.md` scenarios into matrix |
+| Ticket / title | `/qa PROJ-1234 settings toggle` | Use as report title + scope slug |
 
 If scope omitted, default to **`current diff`** for the active task.
 
@@ -44,7 +44,7 @@ If scope omitted, default to **`current diff`** for the active task.
 | **3** | Execute rows — browser MCP; **mobile capture first**, then desktop per row |
 | **4** | Screenshot hygiene — dismiss overlays; reject/re-capture if obstructed |
 | **5** | HTML + MD report — title, intro, timestamp, inline evidence (mobile→desktop) |
-| **6** | Open Chrome — `open-html-in-chrome.sh` on primary `qa-report-*.html` |
+| **6** | Open Chrome — `google-chrome "file://<abs path>"` on primary `qa-report-*.html` |
 
 Full detail: `.cursor/skills/qa/SKILL.md`.
 
@@ -71,7 +71,7 @@ Supporting matrix (always):
 | **`/comando-verificar`** | Technical verification matrix only — no stakeholder HTML |
 | **`/verifica-tarea <slug>`** | OpenSpec 100% scenario compliance |
 | **`/html`** | Re-open an existing report in Chrome later |
-| **`/verifica-cierra`** | Minimum close gate when QA report not needed |
+| The project's minimum close gate | Only if the project has one (`## Project rules`) — when a QA report is not needed |
 
 ## Prohibited
 
@@ -79,14 +79,11 @@ Supporting matrix (always):
 - Screenshots with cookie banners, modals, or debug overlays obscuring the subject.
 - Hallucinated PASS rows — every verdict needs command/browser evidence in **Actual**.
 - Desktop-only report when mobile applies.
-- Closing without opening Chrome (`qa-reports-open-chrome.mdc`).
+- Closing without opening Chrome.
 - “Recarga y comprueba” (VR-07).
 
 ## Related rules
 
 - `.cursor/rules/comando-qa.mdc` (L2)
-- `.cursor/rules/qa-report-template-non-technical.mdc`
-- `.cursor/rules/qa-local-natural-language-inline-evidence.mdc`
-- `.cursor/rules/qa-reports-timestamp-mandatory.mdc`
-- `.cursor/rules/qa-reports-open-chrome.mdc`
-- `.cursor/rules/00-verification-gate.mdc` (L1)
+- the project's own verification gate, if it has one (`## Project rules` of `.cursor/toolkit-override/openspec.md`) — never weakened
+- Report conventions of the project (template, language, timestamp): `## Evidence and reports` of `.cursor/toolkit-override/openspec.md`

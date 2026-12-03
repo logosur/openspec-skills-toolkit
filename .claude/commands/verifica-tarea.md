@@ -1,5 +1,5 @@
 ---
-description: "OpenSpec change verification — 100% scenario matrix, honest evidence, NL summary (extends 00-verification-gate)"
+description: "OpenSpec change verification — 100% scenario matrix, honest evidence, NL summary (extends the project's verification gate)"
 argument-hint: "[slug]"
 ---
 
@@ -7,7 +7,7 @@ argument-hint: "[slug]"
 
 When the developer invokes **`/verifica-tarea [<slug>]`**, **`verifica la tarea`**, **`verify openspec change`**, or **`verificación honesta openspec`**, run **OpenSpec change compliance verification** before claiming the change is fully verified.
 
-**Does not replace** L1 `00-verification-gate.mdc`. **Extends** it with a **100% scenario matrix** for the resolved `openspec/changes/<slug>/`.
+**Does not replace** the project's own verification gate, if it has one (named in `.claude/toolkit-override/openspec.md` under `## Project rules`). **Extends** it with a **100% scenario matrix** for the resolved `openspec/changes/<slug>/`.
 
 ## Mandatory (this turn)
 
@@ -41,7 +41,7 @@ Examples:
 | **1** | Inventory — every REQ + `#### Scenario:`; assign `SC-<slug>-NN`; classify form/service/UI/config/infra/doc-only |
 | **2** | Matrix build — ≥1 row per scenario + VERIFY.md gates; `slug_source` in header; combinatorial expansion for form/service |
 | **3** | Execute rows — real commands; FACT evidence only; stable `row_id` on re-run |
-| **4** | Regression — tasks.md cross-check, lint, project tests, cache/config per stack rule, E2E gate when UI |
+| **4** | Regression — tasks.md cross-check, lint, project tests, cache/config per the project override or docs, E2E gate when UI |
 | **5** | Close — matrix + trace table + Verification + **Qué se ha verificado** + Resumen |
 
 Full detail: `.claude/skills/verifica-tarea/SKILL.md`.
@@ -60,7 +60,7 @@ Path: **`.claude/context/verification/openspec-<slug>/matrix.md`**
 
 Header includes: timestamp, slug, **`slug_source`**, commit/branch, `strategy:`, coverage `M/N`.
 
-HTML twin when **>8** data rows: `matrix.html` per `documents-md-and-html.mdc`.
+HTML twin when **>8** data rows: `matrix.html` (semantic HTML, inline `<style>`).
 
 ## Related commands
 
@@ -68,14 +68,14 @@ HTML twin when **>8** data rows: `matrix.html` per `documents-md-and-html.mdc`.
 |---------|------|
 | **`/verifica-tarea [<slug>]`** | **OpenSpec change** — 100% scenario matrix + VERIFY gates + honest evidence + NL summary |
 | **`/comando-verificar`** | **Diff-scoped** combinatorial verification for current implementation scope |
-| **`/verifica-cierra`** | Minimum close gate only — use after matrix or when scope is trivial |
+| The project's minimum close gate | Only if the project has one (`## Project rules`) — use after matrix or when scope is trivial |
 | **`/gaps-spec <slug>`** | Pre-apply spec gaps → `GAPS.md` — no runtime execution |
 | **`/aplica-tarea <slug>`** | Implement pending tasks — separate turn unless explicitly requested |
 
 ## Prohibited
 
 - Claiming OpenSpec PASS without matrix file on disk and N/N scenario rows addressed.
-- Closing form/UI scenario rows with PHPUnit or curl-only proof (VR-09).
+- Closing form/UI scenario rows with unit/integration-only or curl-only proof (VR-09).
 - Skipping validation-error combinatorial rows when the scenario requires them.
 - Host-run tests outside project-documented runtime when in-container execution is required.
 - «Debería funcionar», «the code looks correct», «tests cover this», «grep shows the handler exists» without runtime evidence.
@@ -86,9 +86,8 @@ HTML twin when **>8** data rows: `matrix.html` per `documents-md-and-html.mdc`.
 
 ## Related rules
 
-- `.cursor/rules/00-verification-gate.mdc` (L1 — never weakened)
+- the project's own verification gate, if it has one (named in `.claude/toolkit-override/openspec.md` under `## Project rules`) — never weakened
 - `.claude/skills/verifica-tarea/SKILL.md` (L2)
 - `.claude/skills/comando-verificar/SKILL.md` (L2 — diff-scoped cousin)
-- `.cursor/rules/ai-verify-result-before-response.mdc` (VR-09…15)
-- `.cursor/rules/auth-credential-failure-no-retry.mdc`
+- VR-09…15: defined in the skill's «VR reference»; auth policy: one attempt per user, flood → `BLOCKED (credentials)`
 - `.claude/skills/00-openspec-stack-agnostic/SKILL.md`

@@ -1,9 +1,9 @@
 ---
 name: openspec-workflow
-description: "Guardrails for AI-assisted OpenSpec work: no implementation before the source of truth is identified, a clear split between what the code guarantees, what tests verify, what logs show and what remains unproven, and tests that are never relaxed just to pass. Use when the user asks to work with OpenSpec proposals or specs, tests, TDD, Postman, PHPUnit, webhooks or state transitions."
+description: "Guardrails for AI-assisted OpenSpec work: no implementation before the source of truth is identified, a clear split between what the code guarantees, what tests verify, what logs show and what remains unproven, and tests that are never relaxed just to pass. Use when the user asks to work with OpenSpec proposals or specs, tests, TDD, API contracts, webhooks or state transitions."
 ---
 
-When the user asks to work with OpenSpec, proposals, specs, tests, TDD, Postman, PHPUnit, webhooks, or state transitions:
+When the user asks to work with OpenSpec, proposals, specs, tests, TDD, API contracts, webhooks, or state transitions:
 
 1. Do not implement immediately.
 2. First analyze the existing codebase.

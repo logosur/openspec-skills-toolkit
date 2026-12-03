@@ -8,7 +8,10 @@ Storage
   ~/.config/test-accounts/<project>.json, mode 0600, directory 0700 (override: TEST_ACCOUNTS_DIR).
   <project> is the basename of the main checkout (a worktree resolves to its main repository).
   Never inside a repository or a notes folder listed in the toolkit config piece `test-account`
-  (key `forbidden_dirs`). ~/.config/test-accounts/config.json holds {"mailbox": "<address your mail
+  (key `forbidden_dirs`), nor inside a project that declares itself forbidden in its own
+  `.claude/toolkit-override/test-account.json` (`{"forbidden": true}`, see `project-override`; a restriction, honoured
+  as written). The machine key remains for folders the owner cannot or must not write to.
+  ~/.config/test-accounts/config.json holds {"mailbox": "<address your mail
   connector reads>"} for +alias addresses.
 
 Secrets never reach a transcript
@@ -28,7 +31,7 @@ Usage
       <runner> -- test-account exec --role e2e -- e2e/run.sh
   test-account env-file --role ROLE --out PATH [--project DIR] [--prefix TEST_ACCOUNT_]
       Writes PREFIX_EMAIL / PREFIX_PASSWORD / PREFIX_HOST to PATH (0600). Refuses a path that git does
-      not ignore, or one inside a forbidden notes folder.
+      not ignore, or one inside a forbidden notes folder or a project that declares `forbidden`.
   test-account state --role ROLE --set created|verified|deleted [--project DIR] [--note TEXT]
   test-account rotate --role ROLE [--project DIR]    new password; the session then updates it in the app
   test-account rm --role ROLE [--project DIR]        forget it (after deleting the user in the app)
@@ -58,6 +61,11 @@ try:
 except ImportError:  # copied without the toolkit lib: defaults only
     def _load_config(piece, defaults=None):
         return dict(defaults or {})
+try:
+    from project_override import flag as _project_flag
+except ImportError:  # copied without the toolkit lib: a project then declares nothing
+    def _project_flag(piece, key, cwd=None, approved_only=False):
+        return False
 _CONFIG = _load_config('test-account', {'forbidden_dirs': []})
 FORBIDDEN = [os.path.realpath(os.path.expanduser(d)) for d in _CONFIG.get('forbidden_dirs') or []]
 if os.environ.get('TEST_ACCOUNTS_FORBIDDEN_DIR'):  # tests
@@ -288,10 +296,21 @@ def inside(path, root):
     return path == root or path.startswith(root.rstrip('/') + '/')
 
 
+def forbidden_reason(out):
+    """Why no credential file may be written at `out` (a machine folder or the project's own declaration), or None."""
+    if any(inside(out, d) for d in FORBIDDEN):
+        return 'a notes vault never holds credentials (note there only where they are)'
+    if _project_flag('test-account', 'forbidden', os.path.dirname(out)):
+        return ('this project declares `forbidden` in .claude/toolkit-override/test-account.json: no credential file '
+                'is ever written inside it')
+    return None
+
+
 def cmd_env_file(args):
     out = os.path.abspath(os.path.expanduser(args.out))
-    if any(inside(out, d) for d in FORBIDDEN):
-        die('refused: a notes vault never holds credentials (note there only where they are)')
+    reason = forbidden_reason(out)
+    if reason:
+        die(f'refused: {reason}')
     key, data, a = get_account(args)
     d = os.path.dirname(out)
     if not os.path.isdir(d):

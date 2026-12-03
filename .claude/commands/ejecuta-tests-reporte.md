@@ -7,7 +7,7 @@ argument-hint: "[slug]"
 
 You are running **ejecuta-tests-reporte**: test pass with honest reporting for `openspec/changes/<slug>/`.
 
-Read `.claude/skills/00-openspec-stack-agnostic/SKILL.md` and the target project's stack rule for test commands.
+Read `.claude/skills/00-openspec-stack-agnostic/SKILL.md` and the target project's override (` for test commands.
 
 ## 1. Resolve `<slug>`
 
@@ -19,14 +19,12 @@ Read `openspec/changes/<slug>/tasks.md` and `openspec/changes/<slug>/specs/**/*.
 
 ## 3. Execute
 
-Run tests via the **project-documented** command (Makefile, `npm test`, `bin/phpunit`, Docker Compose exec, etc.) — not a stack assumed by this toolkit.
+Run tests via the **project-documented** command (override `## Test commands` of `.claude/toolkit-override/openspec.md`, else the project's Makefile, package scripts, container exec, etc.) — not a stack assumed by this toolkit. If neither defines one, say so (UNKNOWN / BLOCKED) instead of guessing.
 
-Examples (use only what the target project defines):
+Shape of the command (use only what the target project defines):
 
 ```bash
-make test-phpunit FILTER=RelevantTest
-npm run test --workspace @app/pkg
-docker compose exec api bin/phpunit tests/Unit/RelevantTest.php
+<project test command> <filter for the relevant test file, class or package>
 ```
 
 ## 4. Report

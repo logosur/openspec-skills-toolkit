@@ -1,20 +1,20 @@
 ---
 name: 10-openspec-refactor-solid
-description: "Plans SOLID and dependency-injection refactors of project-owned code as an OpenSpec change, keeping external behaviour unchanged and vendor/contrib code untouched. Use when the user asks to refactor custom code, improve architecture, apply SOLID, improve dependency injection, create interfaces or remove bad practices (refactor SOLID/DI)."
+description: "Plans SOLID and dependency-injection refactors of project-owned code as an OpenSpec change, keeping external behaviour unchanged and third-party code untouched. Use when the user asks to refactor custom code, improve architecture, apply SOLID, improve dependency injection, create interfaces or remove bad practices (refactor SOLID/DI)."
 ---
 
 When the user asks to refactor custom code, improve architecture, apply SOLID, improve dependency injection, create interfaces, improve tests, or remove bad practices, use an OpenSpec change before implementation.
 
-Read `.cursor/rules/00-openspec-stack-agnostic.mdc` and the target project's stack rule for **source path layout** (e.g. `src/`, `apps/api/`, `packages/`, `web/modules/custom/`).
+Read `.cursor/rules/00-openspec-stack-agnostic.mdc` and the project's toolkit override (`## Source layout`) or docs for the **source path layout** and the framework conventions that apply.
 
 ## Scope by default
 
-- Application-owned source trees documented in the project (exclude `vendor/`, `node_modules/`, and third-party/contrib packages unless the spec says otherwise).
+- Application-owned source trees documented in the project (exclude `vendor/`, `node_modules/`, and third-party packages unless the spec says otherwise).
 - Themes or front-end packages only when they contain injectable business logic or shared domain code worth refactoring.
 
 ## Out of scope by default
 
-- Third-party / vendor / contrib dependencies.
+- Third-party / vendor dependencies.
 - Functional behavior changes not explicitly requested.
 - Database or schema changes unless explicitly justified.
 - Cosmetic-only refactors.
@@ -24,7 +24,7 @@ Read `.cursor/rules/00-openspec-stack-agnostic.mdc` and the target project's sta
 - Business-logic units without project-owned interfaces (services, use cases, handlers).
 - Consumers depending on concrete implementations where an interface exists or should exist.
 - Test doubles bound to concrete classes when an interface exists.
-- Static service locators, global facades, or container lookups that bypass constructor injection (framework-specific: `\Drupal::`, `App::`, service locators in legacy code).
+- Static service locators, global facades, or container lookups that bypass constructor injection (framework-specific: the framework's global container accessors, service locators in legacy code).
 - God classes and units with too many responsibilities.
 - Logic mixed into controllers, forms, CLI commands, hooks, event subscribers, or route handlers that should live in domain/application services.
 - Duplicated business rules.
@@ -33,7 +33,7 @@ Read `.cursor/rules/00-openspec-stack-agnostic.mdc` and the target project's sta
 ## Refactor rules
 
 - Do not change external behavior.
-- Do not modify third-party/contrib code.
+- Do not modify third-party code.
 - Do not create unnecessary interfaces or fat interfaces.
 - Do not introduce abstractions without a concrete reason.
 - Project-owned business code should depend on project-owned interfaces where appropriate.
