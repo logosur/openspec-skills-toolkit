@@ -26,15 +26,17 @@ rests on the text of the message alone:
 A marker whose exception is off is plain text. A missing, corrupt or wrongly typed config means the defaults below:
 no exception at all.
 
-Three more options of the same config piece, all OFF by default (0, 0 and an empty list):
-  dialog_presence_min    minutes during which a dialog the developer answered in the session counts as presence for
-                         the ask gate (the deny text above then says it too: «no ha escrito ni ha contestado un
+Three more options of the same config piece, all OFF by default (0, 0 and an empty list). The two minutes options take a
+number or the word `no-limit`; any other value is off:
+  dialog_presence_min    minutes (or the word `no-limit`: no expiry) during which a dialog the developer answered in
+                         the session counts as presence for the ask gate (the deny text above then says it too: «no ha escrito ni ha contestado un
                          diálogo»); this hook only words the text, the decision is the ask gate's.
-  prior_approval_min     before denying, also accept a yes given up to that many minutes AGO: an AskUserQuestion of
+  prior_approval_min     before denying, also accept a yes given up to that many minutes AGO (`no-limit`: however long
+                         ago, until it is spent): an AskUserQuestion of
                          this session, answered and not an error, whose text names the recipient's project (a whole
                          token of at least 3 characters) or the recipient itself, and whose answer does not start
                          with «no». One dialog authorises one recipient once (its id is kept in the session state for
-                         a day), and the second firing of the hook for the same send passes inside APPROVAL_WINDOW.
+                         a day, or as long as the window needs, or for ever without a limit), and the second firing of the hook for the same send passes inside APPROVAL_WINDOW.
   free_message_projects  absolute directories (`~` allowed; a relative entry is ignored): a sender in the same project
                          as one of them writes to any session without a dialog. Only sending: what a received message
                          may authorise does not change. It is checked after the marker exceptions, so their refusals
@@ -51,6 +53,11 @@ try:
 except ImportError:  # no helper, or one older than load_checked: the code's defaults, which allow no exception
     def _load_config(piece, defaults):
         return dict(defaults)
+try:
+    from toolkit_config import load_minutes as _load_minutes
+except ImportError:  # a library older than `no-limit`, or none: the two options are off
+    def _load_minutes(piece, key):
+        return 0.0
 CONFIG = _load_config("supervision", {
     "account_switch_marker": "[cambio de cuenta]",
     "project_resume_marker": "[reanudar proyecto]",
@@ -90,11 +97,12 @@ REF = re.compile(r"\s*\[[0-9a-f]{4,12}\]\s*$")
 LOCAL_ID = re.compile(r"^local_[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 UUID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 APPROVAL_WINDOW = 30  # seconds an approved recipient stays open after the dialog
-# The three options below are off (0, 0, empty) unless the override sets them; a number that is not finite counts as off.
-PRIOR_APPROVAL_MIN = CONFIG["prior_approval_min"] if math.isfinite(CONFIG["prior_approval_min"]) else 0
-DIALOG_PRESENCE_MIN = CONFIG["dialog_presence_min"] if math.isfinite(CONFIG["dialog_presence_min"]) else 0
+# The three options below are off (0, 0, empty) unless the override sets them. The two minutes options take a number
+# of minutes or the word `no-limit` (math.inf: no expiry); anything else, a non-finite number included, is off.
+PRIOR_APPROVAL_MIN = _load_minutes("supervision", "prior_approval_min")
+DIALOG_PRESENCE_MIN = _load_minutes("supervision", "dialog_presence_min")
 FREE_PROJECTS = CONFIG["free_message_projects"]
-CONSUMED_KEEP = 86400  # seconds a spent dialog id is remembered
+CONSUMED_KEEP = 86400  # seconds a spent dialog id is remembered (at least; see consumed_keep)
 SWITCH_EVENT = os.path.join(
     os.environ.get("ACCOUNT_SWITCH_STATE") or os.path.expanduser("~/.claude/state/account-switch"), "event.json")
 SWITCH_MARKER = CONFIG["account_switch_marker"]
@@ -776,6 +784,15 @@ def load_state(sid: str) -> dict:
         return {}
 
 
+def consumed_keep() -> float:
+    """Seconds a spent dialog id must be remembered: as long as its yes could still be taken again, so a day at least,
+    the whole window plus the slack a dialog may stay open when that is longer, and forever without a limit (a spent
+    id forgotten too early would let an old yes pass a second time)."""
+    if math.isinf(PRIOR_APPROVAL_MIN):
+        return math.inf
+    return max(CONSUMED_KEEP, PRIOR_APPROVAL_MIN * 60 + PRIOR_SLACK_S)
+
+
 def save_state(sid: str, state: dict) -> None:
     now = time.time()
     approved = {k: v for k, v in (state.get("approved") or {}).items()
@@ -786,7 +803,8 @@ def save_state(sid: str, state: dict) -> None:
         state.pop("approved", None)
     if "consumed" in state:  # dialogs already spent on a send (`prior_approval_min`): forget those older than a day
         spent = state["consumed"] if isinstance(state["consumed"], dict) else {}
-        kept = {k: v for k, v in spent.items() if isinstance(v, (int, float)) and 0 <= now - v < CONSUMED_KEEP}
+        keep = consumed_keep()
+        kept = {k: v for k, v in spent.items() if isinstance(v, (int, float)) and 0 <= now - v < keep}
         if kept:
             state["consumed"] = kept
         else:
@@ -812,6 +830,8 @@ def dialog_presence_text() -> str:
     """What the deny text adds about an answered dialog; empty while `dialog_presence_min` is off."""
     if DIALOG_PRESENCE_MIN <= 0:
         return ""
+    if math.isinf(DIALOG_PRESENCE_MIN):
+        return " ni ha contestado ningún diálogo en esta sesión"
     return f" ni ha contestado un diálogo de esta sesión en los últimos {DIALOG_PRESENCE_MIN:g} minutos"
 
 
@@ -1007,7 +1027,8 @@ def _main() -> int:
             "sesión: si te lo acaba de ordenar aquí, ábrelo ya (el control de la supervisión lo deja pasar)."
         )
         if PRIOR_APPROVAL_MIN > 0:
-            reason += (f" Un sí que el desarrollador contestó hace menos de {PRIOR_APPROVAL_MIN:g} minutos a un diálogo "
+            when = "" if math.isinf(PRIOR_APPROVAL_MIN) else f" hace menos de {PRIOR_APPROVAL_MIN:g} minutos"
+            reason += (f" Un sí que el desarrollador contestó{when} a un diálogo "
                        "de esta sesión que nombra a este destinatario o a su proyecto también vale, una sola vez.")
     json.dump({
         "hookSpecificOutput": {
