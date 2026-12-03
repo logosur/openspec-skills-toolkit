@@ -1075,17 +1075,42 @@ def start_collector(keep):
     """Collect, while the job runs, the orphans it adopted and that already ended. Woken by SIGCHLD, which only this
     process's own children send, so it costs nothing while none ends (no polling: this kernel may lack
     /proc/<pid>/task/<tid>/children and a /proc scan is ~20 ms); at most one scan a second. Returns `stop()`, which
-    joins the thread. Start it only while the command is this process's single own child."""
+    joins the thread. Start it only while the command is this process's single own child.
+
+    The SIGCHLD handler only writes a byte to a pipe the thread selects on. It must not touch a `threading` object:
+    a Python handler runs on the main thread between two bytecodes, also inside another handler, and two children
+    that end together send two SIGCHLD in a row. `Event.set()` takes a lock that is not reentrant, so the second
+    handler, running inside the first one's `set()`, waited for a lock its own thread held and the runner hung for
+    good (holding the job's slots) until something killed it. A `write(2)` takes no lock."""
+    import select
     import threading
-    wake = threading.Event()
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_r, False)
+    os.set_blocking(wake_w, False)
     done = threading.Event()
+
+    def poke(_signum=None, _frame=None):
+        try:
+            os.write(wake_w, b'\0')
+        except OSError:  # the pipe is full: the thread has more than one wake-up waiting already
+            pass
+
+    def drain():
+        try:
+            while os.read(wake_r, 4096):
+                pass
+        except OSError:  # nothing left to read
+            pass
 
     def loop():
         while True:
-            wake.wait()
+            try:
+                select.select([wake_r], [], [])
+            except (OSError, ValueError):
+                return
+            drain()
             if done.is_set():
                 return
-            wake.clear()
             try:
                 collect_adopted(keep)
             except OSError:
@@ -1095,10 +1120,13 @@ def start_collector(keep):
     def stop():
         signal.signal(signal.SIGCHLD, signal.SIG_DFL)
         done.set()
-        wake.set()
+        poke()
         thread.join(5)  # no scan may still run when the main thread starts other children
+        if not thread.is_alive():
+            os.close(wake_r)
+            os.close(wake_w)
 
-    signal.signal(signal.SIGCHLD, lambda _signum, _frame: wake.set())
+    signal.signal(signal.SIGCHLD, poke)
     thread = threading.Thread(target=loop, name='heavy-job-collector', daemon=True)
     thread.start()
     return stop
