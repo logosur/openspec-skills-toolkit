@@ -134,9 +134,37 @@ Usage:
   heavy-job scan [--json]          heavy processes NOT under the semaphore
   heavy-job classify [--json] [--stdin] [-- COMMAND_STRING]
       Is this shell command line heavy? exit 0 heavy, 1 light.
+  heavy-job memory [--need PCT] [--wait [--max-wait S] [--interval S]] [--json] [--brief]
+      Is there room for a memory-hungry local step that is not one job (opening several local sessions, a local
+      load)? See "Memory admission" below. Exit 0 GO, 75 WAIT, 3 UNKNOWN.
 
-Exit codes: 0 ok, 2 usage error, 77 an app build (the command produces an APK, AAB, IPA or native app) in a project
-that is not excluded from the cloud: apps are built in the cloud (`cloud-tests build`), never on this machine, 75 no slot or older waiters (--no-wait, or --max-wait S elapsed; by default it waits without limit), 126/127 the
+Memory admission (`memory`): the verdict uses two percentages and nothing else. GO when MemAvailable, as a share of
+MemTotal, is at least PCT (what the step will use, a share of the total RAM) plus `memory_reserve_pct` (config, 15),
+and memory pressure (PSI `some avg10` of /proc/pressure/memory) is at most `memory_psi_some_max_pct` (config, 10);
+otherwise WAIT. A kernel without PSI decides on RAM alone and says so; unreadable MemTotal/MemAvailable is UNKNOWN,
+never GO. Load per core and swap used/total are printed as data and never decide: swap fills and is not given back
+efficiently, so a swap percentage is not a reliable measure of the room left, and no swap threshold exists. The report
+lists the `memory_top_holders` (config, 10) biggest processes of this uid by RSS + swap (VmSwap), flagged `orphan`
+(listed by `scan`, with its kill line: the only kill line printed), `reparented` (parent is init or systemd: data for
+the audit, never killed from this list), `session` (launched from a session), `job` and `container`, plus the zombies (they hold no RAM; their
+parent does not reap them). `--need` outside 0-100, or need + reserve above 100 (never GO), is a usage error (2).
+  The waiting procedure, for any session before such a step:
+  1. `heavy-job memory --need PCT`. GO: go on.
+  2. WAIT: wait in the background with `heavy-job memory --need PCT --wait --max-wait S` (a bounded wait; it re-measures
+     every `--interval` seconds and exits 0 at GO, 75 when the time is up; `--max-wait` 0 or absent means no limit, so
+     the procedure always passes one) and, when the wait starts, launch ONE audit
+     agent (read-mostly, on Sonnet or the model the machine's rules give an explorer) with the fixed brief printed by `heavy-job memory --brief --need PCT`. Not one per
+     re-check. The audit says whether the wait is justified or memory is held by orphans, zombies or leftovers; it may
+     stop only the orphans `scan` lists, by PID with their own kill line, and it reports before/after figures.
+  3. Swap: with the audit's facts the waiting session decides whether to keep waiting or to try to free swap first by
+     the means allowed without root (end or restart one of its own processes that holds swap, by PID; ask the owner of
+     another; `project-pause free` for idle sessions of a paused project). Never `swapoff`, `sudo` or `drop_caches`.
+  4. `--max-wait` expired (75) with the audit saying the wait is justified: the session does not wait without end; it
+     decides with its documented sources and, if they do not settle it, its decision panel.
+  5. UNKNOWN (3): no verdict; the step is not taken as if it were GO.
+
+Exit codes: 0 ok (`memory`: GO), 2 usage error, 3 `memory` could not read the memory (UNKNOWN), 77 an app build (the command produces an APK, AAB, IPA or native app) in a project
+that is not excluded from the cloud: apps are built in the cloud (`cloud-tests build`), never on this machine, 75 no slot or older waiters (--no-wait, or --max-wait S elapsed; by default it waits without limit), or `memory` WAIT, 126/127 the
 command could not be executed, 130 interrupted while waiting.
 
 Nested use: `run` or `hold` typed inside a slot of the same pool (the process carries a live HEAVY_JOB_ID of that
@@ -146,7 +174,9 @@ that slot and says so on stderr.
 Environment (besides the above): HEAVY_JOB_POLL seconds between checks while waiting (default 5);
 HEAVY_JOB_SCAN=0 disables the scan in the slot calculation (tests, escape hatch); HEAVY_JOB_MIN_AVAIL_GIB and
 HEAVY_JOB_SETTLE as above; HEAVY_JOB_MEMINFO overrides /proc/meminfo and HEAVY_JOB_ML_MIN_RSS_MIB the 1536 MiB
-threshold of the ML scan (both for tests).
+threshold of the ML scan (both for tests). For `memory` (tests): HEAVY_JOB_PRESSURE overrides /proc/pressure/memory,
+HEAVY_JOB_LOADAVG /proc/loadavg, HEAVY_JOB_CPUS the core count and HEAVY_JOB_PROC_ROOT the /proc the holders are read
+from (with it, no orphan scan).
 """
 import argparse
 import fcntl
@@ -181,7 +211,8 @@ except ImportError:
     def _load_raw_config(piece, defaults=None):
         return dict(defaults or {})
 CONFIG = _load_config('heavy-job', {'default_slots': 4, 'reap_grace_s': 10, 'orphan_min_rss_mib': 256,
-                                    'orphan_min_cpu_pct': 10})
+                                    'orphan_min_cpu_pct': 10, 'memory_reserve_pct': 15,
+                                    'memory_psi_some_max_pct': 10, 'memory_top_holders': 10})
 SUPERVISION = _load_config('supervision', {'presence_min': 20})
 
 # 0 = wait as long as needed. A limit would make a queued job die and lose its place.
@@ -1687,6 +1718,376 @@ def print_status(status):
 
 
 # --------------------------------------------------------------------------------------------------------
+# Memory admission for a memory-hungry local step (`heavy-job memory`)
+# --------------------------------------------------------------------------------------------------------
+# The slots above measure jobs. A step that is not one job (opening several local sessions, a local load) needs to
+# know whether the machine has room for it now. The verdict uses only two numbers, both percentages: RAM available
+# as a share of the total and memory pressure (PSI some avg10). Swap and load are reported as data and never decide:
+# swap fills and does not empty by itself, so a swap percentage says nothing reliable about the room left.
+
+MEMORY_GO = 0
+MEMORY_WAIT = EX_TEMPFAIL       # 75, as when a job finds no slot
+MEMORY_UNKNOWN = 3              # MemTotal/MemAvailable unreadable: no verdict, never GO
+MEMORY_DEFAULTS = {'memory_reserve_pct': 15, 'memory_psi_some_max_pct': 10, 'memory_top_holders': 10}
+DEFAULT_MEMORY_INTERVAL = 15.0
+
+MEMORY_AUDIT_BRIEF = """\
+Auditoría de una espera por memoria (encargo fijo de `heavy-job memory --brief`).
+
+Contexto: una sesión de esta máquina va a dar un paso local que necesita memoria (abrir varias sesiones locales, una
+carga local) y `~/.claude/scripts/heavy-job memory --need {need}` le ha contestado WAIT. Esa sesión espera en segundo
+plano. Tu trabajo: decir, con pruebas, si la espera está justificada (la memoria la usa trabajo vivo y legítimo) o no
+(la retienen procesos huérfanos, zombis o restos que ya nadie usa).
+
+Pasos:
+1. Ejecuta `~/.claude/scripts/heavy-job memory --need {need}` y `~/.claude/scripts/heavy-job scan`. Anota la RAM
+   disponible (% del total), la presión (PSI), la carga por núcleo, la swap y los mayores consumidores. Si existe
+   `~/.claude/scripts/project-pause` (módulo de supervisión), ejecuta también `project-pause free --dry-run`: solo lee
+   y lista las sesiones ociosas de proyectos en pausa cuya memoria se podría devolver.
+2. Clasifica cada gran consumidor con pruebas (`ps -o pid,ppid,etime,stat,rss,args -p <PID>`, `/proc/<PID>/status`,
+   `readlink /proc/<PID>/cwd`, y en `/proc/<PID>/environ` las marcas `HEAVY_JOB_ID` y `CLAUDE_CODE_SESSION_ID`):
+   - vivo: un trabajo de heavy-job con hueco, una sesión trabajando, el escritorio, un servicio del sistema;
+   - HUÉRFANO: lo lista `heavy-job scan` con su propia línea `kill <PID>` (workers de un runner muerto, procesos de un
+     trabajo ya terminado);
+   - resto: reasignado a init o a `systemd --user` y su trabajo ya terminó (un servidor de desarrollo olvidado, un
+     navegador de pruebas, un worker sin runner) pero `scan` no lo lista;
+   - zombi (estado Z): no ocupa RAM; solo dice que su padre no lo recoge;
+   - sesión ociosa: una sesión que no está trabajando (la marca `sesión` del informe dice desde qué sesión se lanzó
+     un proceso; el proceso principal de una sesión no la lleva).
+3. Solo puedes parar los HUÉRFANOS que lista `heavy-job scan`, con la línea `kill <PID>` que él imprime (SIGTERM, por
+   PID). Nada más. Prohibido: `pkill`, `killall`, `kill $(pgrep …)`, `pgrep … | xargs kill`, `kill -1`, parar o
+   pausar sesiones o proyectos, liberar sesiones, parar contenedores, `sudo`, `swapoff`, `drop_caches`, `sysctl`. Un
+   resto o una sesión ociosa se informa con su tamaño y su prueba, no se para: lo decide la sesión que espera o su
+   dueño. Si una sesión ociosa es de un proyecto en pausa, di que `project-pause free` devolvería su memoria; la de un
+   proyecto que no está en pausa solo se informa. Si la guardia de procesos deniega un `kill`, no la esquivas:
+   informa la línea para que la ejecute la sesión que espera o el dueño.
+4. Si paraste algo, espera 30 s y vuelve a ejecutar `heavy-job memory --need {need}`: da las cifras de antes y de
+   después.
+5. Swap: no hay ningún umbral de swap. Di qué procesos tienen swap (`VmSwap`), cuánto y si son vivos o restos. La swap
+   de un proceso se libera cuando termina o cuando vuelve a leer esas páginas; no intentes liberarla tú.
+
+No editas ficheros, no haces commits y no envías mensajes. Tu respuesta final es el informe, en texto:
+VEREDICTO: JUSTIFICADA | NO JUSTIFICADA | PARCIAL
+- Cifras: RAM disponible (%), PSI, carga por núcleo y swap, antes y (si paraste algo) después.
+- Grandes consumidores: pid, qué es, memoria, swap, clase (vivo, huérfano, resto, zombi, sesión ociosa) y la prueba.
+- Lo que paraste: pid y la línea `kill` de `scan` que usaste, y cuánto liberó.
+- Lo que aún se podría liberar y quién tendría que decidirlo.
+- Hechos de swap, para que la sesión que espera decida si sigue esperando o intenta liberarla antes de seguir.
+"""
+
+
+def memory_help():
+    """The `Memory admission` section of the module docstring (rule and waiting procedure), for `memory --help`."""
+    doc = __doc__ or ''
+    start = doc.find('Memory admission (`memory`)')
+    end = doc.find('\n\n', doc.find('5. UNKNOWN', start))
+    return doc[start:end] if start >= 0 and end > start else ''
+
+
+def memory_settings():
+    """The memory keys of the config piece, each checked: percentages in 0-100, holders 1-100; a wrong value falls
+    back to its default with one stderr line."""
+    values = {}
+    for key, default in MEMORY_DEFAULTS.items():
+        value = CONFIG.get(key, default)
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 100
+        if key == 'memory_top_holders':
+            ok = ok and value >= 1
+        if not ok:
+            print(f'heavy-job: {key}={value!r} no es válido en la pieza de configuración heavy-job; uso {default}',
+                  file=sys.stderr)
+            value = default
+        values[key] = value
+    return values
+
+
+def read_pressure():
+    """Memory PSI ({'some': {'avg10': .., 'avg60': .., 'avg300': ..}, 'full': {...}}) or None when the kernel has no
+    PSI. $HEAVY_JOB_PRESSURE overrides /proc/pressure/memory (tests)."""
+    try:
+        with open(os.environ.get('HEAVY_JOB_PRESSURE') or '/proc/pressure/memory') as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return None
+    result = {}
+    for line in lines:
+        parts = line.split()
+        if not parts or parts[0] not in ('some', 'full'):
+            continue
+        fields = {}
+        for item in parts[1:]:
+            key, _, value = item.partition('=')
+            if key.startswith('avg'):
+                try:
+                    fields[key] = float(value)
+                except ValueError:
+                    pass
+        if 'avg10' in fields:
+            result[parts[0]] = fields
+    return result if 'some' in result else None
+
+
+def read_loadavg():
+    """[1, 5, 15 min] load or None. $HEAVY_JOB_LOADAVG overrides /proc/loadavg (tests)."""
+    try:
+        with open(os.environ.get('HEAVY_JOB_LOADAVG') or '/proc/loadavg') as handle:
+            return [float(v) for v in handle.read().split()[:3]]
+    except (OSError, ValueError):
+        return None
+
+
+def cpu_total():
+    value = os.environ.get('HEAVY_JOB_CPUS', '').strip()
+    if value.isdigit() and int(value) >= 1:
+        return int(value)
+    return os.cpu_count() or 1
+
+
+def proc_root():
+    """Where the holders are read from: $HEAVY_JOB_PROC_ROOT (tests: a fake /proc), else /proc."""
+    return os.environ.get('HEAVY_JOB_PROC_ROOT') or '/proc'
+
+
+def _proc_status(root, pid):
+    data = _read_bytes(os.path.join(root, str(pid), 'status'))
+    if not data:
+        return None
+    fields = {}
+    for line in data.decode('utf-8', 'replace').splitlines():
+        key, _, rest = line.partition(':')
+        fields[key] = rest.strip()
+    return fields
+
+
+def _status_kib(fields, key):
+    try:
+        return int(fields.get(key, '0 kB').split()[0])
+    except (ValueError, IndexError):
+        return 0
+
+
+def _env_value(root, pid, name):
+    data = _read_bytes(os.path.join(root, str(pid), 'environ'))
+    if not data:
+        return None
+    prefix = name.encode() + b'='
+    for item in data.split(b'\0'):
+        if item.startswith(prefix):
+            return item[len(prefix):].decode('utf-8', 'replace')
+    return None
+
+
+def memory_orphans():
+    """The orphans `scan` lists (only they carry a kill line), or [] when the scan is off or the holders come from a
+    fake /proc."""
+    if not scan_enabled() or proc_root() != '/proc':
+        return []
+    return [item for item in scan_unwrapped() if item.get('orphan')]
+
+
+def memory_holders(top, orphans):
+    """(holders, zombies): the `top` biggest processes of this uid by RSS + swap, each with its flags, and the zombies.
+
+    Flags: `orphan` (in a group `scan` lists, with that group's kill line), `reparented` (its parent is init or
+    `systemd`, so whoever started it is gone or it is a service: data for the audit, never a kill line), `session`
+    (launched from that session: the CLAUDE_CODE_SESSION_ID it inherited; a session's main process does not carry
+    it), `job` (the HEAVY_JOB_ID it carries), `container`."""
+    root = proc_root()
+    uid = os.getuid()
+    by_pid = {}
+    for item in orphans:
+        for pid in item.get('pids') or [item['pid']]:
+            by_pid[pid] = item
+    rows, zombies, names = [], [], {}
+    try:
+        entries = os.listdir(root)
+    except OSError:
+        return [], []
+    for name in entries:
+        if not name.isdigit():
+            continue
+        try:
+            if os.stat(os.path.join(root, name)).st_uid != uid:
+                continue
+        except OSError:
+            continue
+        fields = _proc_status(root, name)
+        if not fields:
+            continue
+        pid = int(name)
+        names[pid] = fields.get('Name', '?')
+        try:
+            ppid = int(fields.get('PPid', '0'))
+        except ValueError:
+            ppid = 0
+        state = fields.get('State', '?')[:1]
+        if state == 'Z':
+            zombies.append({'pid': pid, 'ppid': ppid, 'name': fields.get('Name', '?')})
+            continue
+        rss = _status_kib(fields, 'VmRSS')
+        swap = _status_kib(fields, 'VmSwap')
+        if not rss and not swap:
+            continue  # kernel threads
+        rows.append({'pid': pid, 'ppid': ppid, 'name': fields.get('Name', '?'), 'rss_kib': rss, 'swap_kib': swap})
+    rows.sort(key=lambda r: r['rss_kib'] + r['swap_kib'], reverse=True)
+    rows = rows[:top]
+    for row in rows:
+        pid = row['pid']
+        raw = _read_bytes(os.path.join(root, str(pid), 'cmdline')) or b''
+        row['argv'] = [part.decode('utf-8', 'replace') for part in raw.split(b'\0') if part] or [row['name']]
+        cgroup = _read_bytes(os.path.join(root, str(pid), 'cgroup')) or b''
+        flags = []
+        if pid in by_pid:
+            item = by_pid[pid]
+            pids = item.get('pids') or [item['pid']]
+            flags.append('orphan')
+            row['orphan_reason'] = item.get('reason')
+            row['kill'] = f'kill {" ".join(map(str, pids))}'
+        if row['ppid'] == 1 or names.get(row['ppid']) == 'systemd':
+            flags.append('reparented')
+        if b'docker-' in cgroup or b'containerd' in cgroup:
+            flags.append('container')
+        session = _env_value(root, pid, 'CLAUDE_CODE_SESSION_ID')
+        if session:
+            flags.append('session')
+            row['session'] = session
+        job = _env_value(root, pid, 'HEAVY_JOB_ID')
+        if job:
+            flags.append('job')
+            row['job'] = job
+        row['flags'] = flags
+    return rows, zombies
+
+
+def memory_verdict(mem, pressure, need_pct, settings):
+    """{'verdict': GO|WAIT|UNKNOWN, 'exit': .., 'text': one line, ...}: GO only when RAM available (% of MemTotal)
+    covers the step plus the reserve and PSI some avg10 is at or under its maximum. No PSI: RAM alone, said so."""
+    total, avail = mem.get('MemTotal'), mem.get('MemAvailable')
+    reserve = settings['memory_reserve_pct']
+    psi_max = settings['memory_psi_some_max_pct']
+    required = need_pct + reserve
+    out = {'need_pct': need_pct, 'reserve_pct': reserve, 'required_pct': required, 'psi_some_max_pct': psi_max}
+    if not total or total <= 0 or avail is None:
+        return dict(out, verdict='UNKNOWN', exit=MEMORY_UNKNOWN, available_pct=None,
+                    text='UNKNOWN: no se puede leer MemTotal/MemAvailable; sin veredicto, no se sigue como si fuera GO')
+    available_pct = round(100.0 * avail / total, 1)
+    psi = pressure['some']['avg10'] if pressure else None
+    blocks = []
+    if available_pct < required:
+        blocks.append(f'RAM disponible {available_pct:g} % < {required:g} % ({need_pct:g} % del paso + '
+                      f'{reserve:g} % de reserva)')
+    if psi is not None and psi > psi_max:
+        blocks.append(f'presión de memoria (PSI some avg10) {psi:g} % > {psi_max:g} %')
+    note = '' if psi is not None else '; sin PSI en este kernel: decide solo la RAM'
+    if blocks:
+        return dict(out, verdict='WAIT', exit=MEMORY_WAIT, available_pct=available_pct,
+                    text='WAIT: ' + '; '.join(blocks) + note)
+    psi_text = f', PSI some avg10 {psi:g} % <= {psi_max:g} %' if psi is not None else ''
+    return dict(out, verdict='GO', exit=MEMORY_GO, available_pct=available_pct,
+                text=f'GO: RAM disponible {available_pct:g} % >= {required:g} %{psi_text}{note}')
+
+
+def orphan_entry(item):
+    pids = item.get('pids') or [item['pid']]
+    return {'pids': pids, 'rss_kib': item.get('rss_kib'), 'reason': item.get('reason'),
+            'kill': f'kill {" ".join(map(str, pids))}'}
+
+
+def collect_memory(need_pct, settings, holders=True):
+    mem = read_meminfo()
+    pressure = read_pressure()
+    result = memory_verdict(mem, pressure, need_pct, settings)
+    load = read_loadavg()
+    cpus = cpu_total()
+    swap_total = mem.get('SwapTotal')
+    swap_used = swap_total - mem['SwapFree'] if swap_total is not None and 'SwapFree' in mem else None
+    result.update(mem_total_kib=mem.get('MemTotal'), mem_available_kib=mem.get('MemAvailable'), psi=pressure,
+                  load=load, cpus=cpus, load_per_core=round(load[0] / cpus, 2) if load else None,
+                  swap_total_kib=swap_total, swap_used_kib=swap_used)
+    if holders:
+        orphans = memory_orphans()
+        rows, zombies = memory_holders(int(settings['memory_top_holders']), orphans)
+        result.update(holders=rows, zombies=zombies,
+                      orphans=[orphan_entry(o) for o in orphans])
+    return result
+
+
+FLAG_TEXT = {'orphan': 'HUÉRFANO', 'reparented': 'reasignado a init/systemd', 'container': 'contenedor',
+             'session': 'lanzado desde una sesión', 'job': 'trabajo de heavy-job'}
+
+
+def print_memory(result):
+    if result['verdict'] != 'UNKNOWN':
+        print(f'RAM: {gib(result["mem_available_kib"])} disponibles de {gib(result["mem_total_kib"])} '
+              f'({result["available_pct"]:g} %); hacen falta {result["required_pct"]:g} % '
+              f'({result["need_pct"]:g} % del paso + {result["reserve_pct"]:g} % de reserva).')
+    psi = result.get('psi')
+    if psi:
+        full = psi.get('full', {}).get('avg10')
+        print(f'Presión de memoria (PSI) some avg10 {psi["some"]["avg10"]:g} % (máximo {result["psi_some_max_pct"]:g} %)'
+              + (f', full avg10 {full:g} %' if full is not None else '') + '.')
+    else:
+        print('Presión de memoria (PSI): no disponible en este kernel.')
+    if result.get('load'):
+        print(f'Carga por núcleo: {result["load_per_core"]:g} (1/5/15 min '
+              + ' '.join(f'{v:.2f}' for v in result['load']) + f', {result["cpus"]} núcleos). Solo dato.')
+    print(f'Swap: {gib(result.get("swap_used_kib"))} usados de {gib(result.get("swap_total_kib"))}. Solo dato: la swap '
+          'no decide; la sesión que espera decide si sigue esperando o intenta liberarla.')
+    if 'holders' in result:
+        print('Mayores consumidores (RSS + swap):')
+        for row in result['holders']:
+            flags = ', '.join(FLAG_TEXT[f] for f in row['flags'])
+            kill = f' — se puede parar con `{row["kill"]}`' if row.get('kill') else ''
+            print(f'  pid {row["pid"]} {row["name"]}: {gib(row["rss_kib"])} + {gib(row["swap_kib"])} de swap'
+                  + (f' [{flags}]' if flags else '') + kill + f' — {" ".join(row["argv"])[:100]}')
+        if result['orphans']:
+            print('HUÉRFANOS que lista `heavy-job scan` (los únicos que se paran desde aquí):')
+            for item in result['orphans']:
+                print(f'  {item["kill"]} ({gib(item["rss_kib"])}): {item["reason"]}')
+        if result['zombies']:
+            parents = sorted({z['ppid'] for z in result['zombies']})
+            print(f'Procesos zombi: {len(result["zombies"])} (no ocupan RAM; su padre no los recoge: pid '
+                  f'{" ".join(map(str, parents))}).')
+    print(result['text'])
+
+
+def cmd_memory(args):
+    if args.brief:
+        print(MEMORY_AUDIT_BRIEF.format(need=f'{args.need:g}'))
+        return 0
+    settings = memory_settings()
+    if not 0 <= args.need <= 100:
+        die('memory: --need es un porcentaje de la RAM total, entre 0 y 100')
+    if args.need + settings['memory_reserve_pct'] > 100:
+        die(f'memory: --need {args.need:g} + reserva {settings["memory_reserve_pct"]:g} pasa de 100 %: nunca sería GO')
+    deadline = time.monotonic() + args.max_wait if args.max_wait > 0 else None
+    result = collect_memory(args.need, settings)
+    if args.wait and result['verdict'] == 'WAIT':
+        if not args.json:
+            print_memory(result)
+            print('Esperando a que se libere memoria…', flush=True)
+        last = result['text']
+        timed_out = False
+        while result['verdict'] == 'WAIT':
+            if deadline is not None and time.monotonic() >= deadline:
+                timed_out = True
+                break
+            time.sleep(max(0.05, args.interval))
+            result = collect_memory(args.need, settings, holders=False)
+            if not args.json and result['verdict'] == 'WAIT' and result['text'] != last:
+                print(result['text'], flush=True)
+                last = result['text']
+        result = collect_memory(args.need, settings)
+        if timed_out and result['verdict'] == 'WAIT' and not args.json:
+            print('Plazo agotado sin memoria suficiente (--max-wait).')
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print_memory(result)
+    return result['exit']
+
+
+# --------------------------------------------------------------------------------------------------------
 # Acquire / run / hold
 # --------------------------------------------------------------------------------------------------------
 
@@ -2571,6 +2972,18 @@ def build_parser():
         if name == 'wait':
             p.add_argument('--timeout', type=float, default=0, metavar='SECONDS',
                            help=f'dejar de esperar (sale con {WAIT_TIMED_OUT}) si no ha terminado')
+    p = sub.add_parser('memory', help='¿hay memoria para un paso local que la necesita? GO (0) o WAIT (75)',
+                       description=memory_help(), formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--need', type=float, default=0.0, metavar='PCT',
+                   help='porcentaje de la RAM total que va a usar el paso (0-100; por defecto 0: solo la reserva)')
+    p.add_argument('--wait', action='store_true', help='esperar, volviendo a medir, hasta GO o hasta --max-wait')
+    p.add_argument('--max-wait', type=float, default=0, metavar='SECONDS',
+                   help='con --wait: dejar de esperar (sale con 75) pasado este tiempo; 0: sin límite')
+    p.add_argument('--interval', type=float, default=DEFAULT_MEMORY_INTERVAL, metavar='SECONDS',
+                   help=f'con --wait: segundos entre medidas (por defecto {DEFAULT_MEMORY_INTERVAL:g})')
+    p.add_argument('--json', action='store_true')
+    p.add_argument('--brief', action='store_true',
+                   help='imprimir el encargo fijo del agente que audita la espera (con --need) y salir')
     p = sub.add_parser('jobs', help='listar los trabajos desacoplados')
     p.add_argument('--json', action='store_true')
     p.add_argument('--limit', type=int, default=20)
@@ -2594,12 +3007,12 @@ def main(argv=None):
         parser.error(f'{args.command}: falta el comando tras --')
     if args.command in ('run', 'hold') and args.weight is not None and args.weight < 1:
         parser.error(f'{args.command}: --weight debe ser un entero >= 1')
-    if args.command in ('status', 'scan', 'wait', 'logs', 'stop', 'jobs', '_detached') and args.cmd:
+    if args.command in ('status', 'scan', 'memory', 'wait', 'logs', 'stop', 'jobs', '_detached') and args.cmd:
         parser.error(f'{args.command}: no admite comando')
     if args.command == 'priority' and args.cmd:
         parser.error('priority: no admite comando')
     handlers = {'run': cmd_run, 'hold': cmd_hold, 'status': cmd_status, 'scan': cmd_scan, 'classify': cmd_classify,
-                'priority': cmd_priority, 'wait': cmd_wait, 'logs': cmd_logs, 'stop': cmd_stop, 'jobs': cmd_jobs,
+                'priority': cmd_priority, 'memory': cmd_memory, 'wait': cmd_wait, 'logs': cmd_logs, 'stop': cmd_stop, 'jobs': cmd_jobs,
                 '_detached': cmd_detached_runner}
     try:
         return handlers[args.command](args)
