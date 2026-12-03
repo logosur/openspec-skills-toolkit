@@ -16,6 +16,34 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-03 (3): tras un cambio de cuenta, comprobar lo que murió y no recargar la skill
+
+1. Lee el párrafo «Tras compactar…» del núcleo: un «[cambio de cuenta]» ya no es motivo para invocar la skill otra vez.
+   El mensaje dice ahora que con tu proceso murió todo lo que tenías en segundo plano; lo compruebas antes de seguir.
+2. Haz esa comprobación una vez ahora, aunque no haya habido cambio de cuenta: por cada integración, prueba o encargo
+   que tu registro dé por «en espera», mira que la espera exista de verdad (`~/.claude/scripts/cloud-tests status`,
+   `~/.claude/scripts/heavy-job jobs`, tus tareas en segundo plano) y relanza la que falte. Una prueba en la nube sin
+   nadie que la espere ya la mueve sola el vigilante del sistema (`cloud-tests sweep`), pero su resultado sigue
+   siendo tuyo de recoger.
+3. En tu próximo parte, nombra lo que esté pendiente de una prueba o de una integración con su estado real, también si
+   estás en pausa: «en pausa» no sustituye a decir qué quedó a medias.
+
+## 2026-12-03 (2): memoria antes de abrir varias sesiones locales
+
+1. Lee en `piezas-opcionales.md` el párrafo de `heavy-job memory` y ejecuta `~/.claude/scripts/heavy-job memory --help`
+   (módulo `heavy-jobs`): los umbrales son porcentajes de la pieza de configuración `heavy-job`, la swap no decide, y
+   con WAIT se espera acotado y se lanza un solo agente de auditoría con el encargo de `--brief`.
+2. Si tu registro guarda umbrales propios de memoria, swap o carga para abrir sesiones, deja de usarlos: antes de abrir
+   varias sesiones locales a la vez ejecuta una vez `heavy-job memory --need <% de la RAM que usarán>`.
+
+## 2026-12-03: `dialog_presence_min` y `prior_approval_min` aceptan `no-limit`
+
+1. No hay nada que rehacer al recargar: las dos opciones de la pieza `supervision` siguen apagadas por defecto y un número
+   de minutos vale como antes. Ahora también aceptan la palabra `no-limit` (sin plazo); cualquier otro valor es apagado.
+2. Si el override pone `dialog_presence_min` en `no-limit`, una sesión en la que el desarrollador contestó un diálogo
+   puede abrir más cuando los necesite, sin que el tiempo la cierre; el diálogo espera a que él vuelva. Con
+   `prior_approval_min` en `no-limit`, su sí a un envío concreto no caduca y lo gasta el primer envío que lo usa.
+
 ## 2026-12-02 (5): las apps Android se compilan en el corredor de la nube; Actions solo para iOS
 
 1. Lee de nuevo la regla `trabajos-pesados.md` (primera viñeta) y `piezas-opcionales.md`: `cloud-tests build <destino>`

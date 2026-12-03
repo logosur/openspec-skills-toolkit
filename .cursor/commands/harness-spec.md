@@ -9,7 +9,7 @@ description: "Harness persistente + supervisor independiente en contexto fresco 
 
 Cuando el desarrollador invoca **`/harness-spec [<target>]`**, **`crea un harness para la spec`**, **`harness de verificación`**, **`supervisor de la spec`** o **`verificador independiente`**, construye — si procede — un **harness de tests persistente y re-ejecutable** mapeado a los Requirements/Scenarios de una spec/change OpenSpec, y lo hace pasar por un **supervisor independiente** (subagente en contexto fresco, sin memoria de esta conversación) antes de dar el cambio por verificado.
 
-**No sustituye** `/verifica-tarea` ni `/comando-verificar` — son matrices de un solo uso, de la misma sesión que implementó/revisó. `/harness-spec` es para cuando el auto-informe de esa misma sesión no es prueba suficiente: auth/autorización, scoping multi-tenant, ciclos regulatorios, billing, acciones destructivas.
+**No sustituye** `/verifica-tarea` ni `/comando-verificar` — son matrices de un solo uso, de la misma sesión que implementó/revisó. `/harness-spec` es para cuando el auto-informe de esa misma sesión no es prueba suficiente: auth/autorización, scoping multi-tenant, flujos regulatorios, billing, acciones destructivas y lo que el proyecto liste en `## High-risk domains` de su override (`.cursor/toolkit-override/openspec.md`).
 
 ## Obligatorio (este turno)
 
@@ -39,7 +39,7 @@ Igual que `/sumario-spec` y `/verifica-tarea`:
 
 ## Evaluación de proporcionalidad (Fase 0.5 — nunca omitir)
 
-Antes de construir cualquier test o lanzar al supervisor, valorar con evidencia real del repo (`openspec status`, `openspec validate`, matrices previas, `git log`) si esta spec/change **merece** el coste de un harness completo. Señales a favor: auth/autorización, scoping multi-tenant, regulatorio (EINF/APA-EGAR/submission gateway), dinero, acciones destructivas/irreversibles, gaming detectado antes. Señales en contra: doc-only/infra-only/copy, spec aún inestable, ya cubierta al 100% sin cambios desde entonces, cambio trivial.
+Antes de construir cualquier test o lanzar al supervisor, valorar con evidencia real del repo (`openspec status`, `openspec validate`, matrices previas, `git log`) si esta spec/change **merece** el coste de un harness completo. Señales a favor: auth/autorización, scoping multi-tenant, regulatorio o de cumplimiento, dinero, áreas de `## High-risk domains`, acciones destructivas/irreversibles, gaming detectado antes. Señales en contra: doc-only/infra-only/copy, spec aún inestable, ya cubierta al 100% sin cambios desde entonces, cambio trivial.
 
 - Claro a favor → seguir sin preguntar, dejando la justificación en una línea.
 - Claro en contra → no construir el harness completo; explicar por qué en 2-3 frases y sugerir `/verifica-tarea` o `/gaps-spec` según el caso; parar salvo que el desarrollador ya haya insistido explícitamente en el mismo mensaje.
@@ -55,7 +55,7 @@ Detalle completo de la escala de señales en el skill.
 | **0.25** | **Gate de completitud** — change con `tasks.md` incompleto → negarse y parar (salvo override explícito) |
 | **0.5** | Evaluar proporcionalidad — señales a favor/en contra, diálogo si es ambiguo |
 | **1** | Inventario — cada Requirement + `#### Scenario:` → `SC-<slug>-NN` |
-| **2** | Construir/actualizar harness — tests PHPUnit/Playwright reales, tag `@scenario`, checklist anti-gaming |
+| **2** | Construir/actualizar harness — tests reales de los runners del proyecto, tag `@scenario`, checklist anti-gaming |
 | **3** | Ejecutar el harness — `run.sh`, resultado en `run-<timestamp>.json` |
 | **4** | Supervisor independiente — subagente en contexto fresco, re-ejecuta él mismo, checklist adversarial, veredicto por requirement |
 | **5** | Bucle evaluator-optimizer — corregir y relanzar supervisor (nueva llamada), máx. 3 ciclos |
@@ -68,9 +68,9 @@ Detalle completo: `.cursor/skills/harness-spec/SKILL.md`.
 | Path | Contenido |
 |------|-----------|
 | `.claude/context/verification/harness-<slug>/harness-manifest.md` (+ `.json`) | req_id → scenario_id → test_id → layer → status |
-| `apps/api/tests/Harness/<PascalSlug>HarnessTest.php` | Tests PHPUnit reales |
-| `apps/web/e2e/harness-<slug>.spec.ts` | Tests Playwright reales |
-| `.claude/scripts/harness/<slug>/run.sh` | Runner re-ejecutable |
+| `<harness test dir (api)>/…` | Tests reales de la capa API/servicio (ruta según `## Harness locations` del override) |
+| `<harness test dir (web)>/harness-<slug>…` | Tests reales de la capa web |
+| `.cursor/scripts/harness/<slug>/run.sh` | Runner re-ejecutable |
 | `.claude/context/verification/harness-<slug>/run-<timestamp>.json` | Resultado crudo de la última ejecución |
 | `.claude/context/verification/harness-<slug>/supervisor-verdict-<timestamp>.md` (+ `.html`) | Veredicto del supervisor independiente |
 | `.claude/context/verification/harness-<slug>/STATUS.md` | Estado vigente: iteración, veredicto, pendientes |

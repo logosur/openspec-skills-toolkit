@@ -148,7 +148,7 @@ Why it exists: on 2026-10-15 two sessions exported the same bundle a minute apar
 | **1** | Resolve `ai-developer` + write `templates/openspec-cursor/<slug>/bundle.manifest` |
 | **2** | Copy source files into bundle; add `README.md` if missing |
 | **3** | `bash <ai-developer>/scripts/exporta-spec.sh --slug <slug> --projects-base "$PROJECTS_BASE"` or `--all` |
-| **4** | Optional: patch `.cursor/skills/README.md` / `00-rules-priority-index.mdc` in source repo docs in bundle README |
+| **4** | Optional: patch `.cursor/skills/README.md` in source repo docs in bundle README |
 
 Full detail: `.cursor/skills/exporta-spec/SKILL.md`.
 

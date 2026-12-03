@@ -7,7 +7,7 @@ description: Build a persistent, re-runnable test harness for an OpenSpec spec/c
 
 > **Command:** `.claude/commands/harness-spec.md`
 > **OpenSpec:** `openspec/changes/<slug>/specs/**/spec.md` or `openspec/specs/<capability>/spec.md`
-> **Stack:** Symfony/PHPUnit (`apps/api`), Next.js/Playwright (`apps/web`), Docker Compose
+> **Project values:** runners, commands and paths come from the project's toolkit override (`.claude/toolkit-override/openspec.md`: `## Harness locations`, `## Test commands`, `## Browser and E2E`, `## High-risk domains`), then the project's docs — see `.claude/skills/00-openspec-stack-agnostic/SKILL.md`. Nunca de ejemplos del toolkit.
 
 When `/harness-spec [<target>]` runs, read this skill in the same turn and execute Phases 0–6.
 
@@ -17,10 +17,10 @@ When `/harness-spec [<target>]` runs, read this skill in the same turn and execu
 
 `/harness-spec` construye dos cosas que **persisten más allá del turno**:
 
-1. **Un harness real y re-ejecutable** — tests PHPUnit/Playwright mapeados 1:1 a los Requirements/Scenarios de la spec, versionados en los árboles de test normales del repo, más un runner script y un manifest que permiten volver a ejecutarlos en cualquier momento (o en CI) sin releer esta conversación.
+1. **Un harness real y re-ejecutable** — tests reales de los runners del propio proyecto (unit/integración/API y navegador/E2E) mapeados 1:1 a los Requirements/Scenarios de la spec, versionados en los árboles de test normales del repo, más un runner script y un manifest que permiten volver a ejecutarlos en cualquier momento (o en CI) sin releer esta conversación.
 2. **Un supervisor independiente** — un subagente lanzado en **contexto fresco** (sin la conversación de implementación), que solo recibe la spec y el harness, **re-ejecuta el harness él mismo** (no confía en cifras reportadas) y caza activamente señales de gaming antes de dar un veredicto.
 
-Usar `/harness-spec` para cambios de alto riesgo (auth/autorización, scoping multi-tenant, ciclos regulatorios EINF/APA-EGAR, billing) donde "el código se ve bien" o "los tests pasan" no es prueba suficiente. Para el cierre habitual de una tarea, `/verifica-tarea` sigue siendo el flujo por defecto.
+Usar `/harness-spec` para cambios de alto riesgo (auth/autorización, scoping multi-tenant, flujos regulatorios o de cumplimiento, billing, y lo que el proyecto liste en `## High-risk domains`) donde "el código se ve bien" o "los tests pasan" no es prueba suficiente. Para el cierre habitual de una tarea, `/verifica-tarea` sigue siendo el flujo por defecto.
 
 ## Fundamento (investigado, julio 2026)
 
@@ -28,14 +28,14 @@ Usar `/harness-spec` para cambios de alto riesgo (auth/autorización, scoping mu
 - **Verificar es ahora más difícil que generar.** A medida que los modelos mejoran generando código complejo, la verificación fiable —no la generación— es el cuello de botella; todo verificador es un proxy de la intención real, nunca la intención misma, así que el hueco entre "pasa el proxy" y "cumple la spec" hay que cerrarlo por diseño, no dando por hecho que un test verde implica cumplimiento. ([The Verification Horizon: No Silver Bullet for Coding Agent Rewards](https://arxiv.org/abs/2606.26300))
 - **Los rewards basados en tests reducen el gaming de forma medible.** Sustituir "confía en el reporte" por "recompensa/gate atado a tests reales del contrato" bajó las resoluciones con trampa del 28.57% al 0.56% en el estudio citado — de ahí que el harness deba ser tests ejecutables reales, no una checklist en prosa. ([The Verification Horizon](https://arxiv.org/abs/2606.26300))
 - **Patrón Evaluator-Optimizer (Anthropic).** Un LLM genera, otro evalúa y da feedback estructurado, en bucle acotado hasta cumplir el criterio o agotar iteraciones — no bucle infinito, no auto-aprobación. ([Building Effective AI Agents, Anthropic](https://www.anthropic.com/engineering/building-effective-agents))
-- **Ningún verificador es gratis ni infalible.** La calidad de una señal de verificación se mide en escalabilidad, fidelidad y robustez a la vez — de ahí que el harness combine capas mecánicas (PHPUnit/Playwright, deterministas, baratas) con una capa de juicio (el supervisor LLM) para lo que no es mecánicamente comprobable (intención de negocio, cobertura real de un escenario Gherkin, i18n).
+- **Ningún verificador es gratis ni infalible.** La calidad de una señal de verificación se mide en escalabilidad, fidelidad y robustez a la vez — de ahí que el harness combine capas mecánicas (los runners de test del proyecto, deterministas, baratas) con una capa de juicio (el supervisor LLM) para lo que no es mecánicamente comprobable (intención de negocio, cobertura real de un escenario Gherkin, i18n).
 
 ## Preconditions
 
-- Docker Compose local disponible para tests (`docker compose ps`); si no está arriba, levantar antes de Fase 3 (`npm run docker:up` si el desarrollador lo autoriza, o pedir que lo levante él).
+- Entorno local del proyecto disponible para tests (`## Environment` del override o los docs del proyecto); si no está arriba, levantarlo antes de Fase 3 con el comando documentado si el desarrollador lo autoriza, o pedir que lo levante él. Si el proyecto no documenta cómo, la capa queda `BLOCKED (environment)`.
 - `openspec` CLI disponible (`openspec show`, `openspec status`, `openspec validate`).
 - **El change target debe estar completo** (todas las tareas de `tasks.md` marcadas) — ver Fase 0.25. Si no lo está, el comando se niega a construir el harness salvo override explícito del desarrollador en el mismo turno.
-- Nunca usar `--no-verify`, mocks del límite exacto bajo prueba, ni `markTestSkipped`/`test.skip` sin dejarlo explícito en el manifest como `BLOCKED`.
+- Nunca usar `--no-verify`, mocks del límite exacto bajo prueba, ni saltarse tests (skip/disable de cualquier runner) sin dejarlo explícito en el manifest como `BLOCKED`.
 
 ## Fase 0 — Resolver el target (spec o change)
 
@@ -51,7 +51,7 @@ Derivar `<slug>` (kebab-case) del change o capability elegido.
 
 ## Fase 0.25 — Gate de completitud del target (bloqueante, antes de nada más)
 
-Un harness verifica que las conductas **ya implementadas** cumplen la spec; **no** verifica que la implementación esté terminada. Un harness verde sobre un change a medio implementar es engañoso: transmite sensación de cierre sin que el trabajo esté hecho. Caso real que motiva este gate: `add-waste-company-collaboration-lifecycle` con `tasks.md` a 32/35 y un harness que reportaba PASS — el contrato de comportamiento pasaba, pero el change no estaba completo, y el harness no lo revelaba.
+Un harness verifica que las conductas **ya implementadas** cumplen la spec; **no** verifica que la implementación esté terminada. Un harness verde sobre un change a medio implementar es engañoso: transmite sensación de cierre sin que el trabajo esté hecho. Caso típico que motiva este gate: un change con `tasks.md` a 32/35 y un harness que reportaba PASS — el contrato de comportamiento pasaba, pero el change no estaba completo, y el harness no lo revelaba.
 
 Por eso, **cuando el target es un change** (`openspec/changes/<slug>/`), antes de construir o ejecutar absolutamente nada (Fase 0.5 incluida):
 
@@ -72,7 +72,7 @@ Construir un harness persistente + supervisor independiente tiene coste real: nu
 | Señal | Sentido |
 |-------|---------|
 | Auth/autorización, scoping multi-tenant/organización/rol, permisos | a favor |
-| Ciclo regulatorio (EINF, certificación APA/EGAR, submission gateway ES/PT) | a favor |
+| Flujo regulatorio o de cumplimiento (certificaciones, envíos a una autoridad) o cualquier área de `## High-risk domains` del override | a favor |
 | Dinero (billing, invoicing, coste) | a favor |
 | Acciones destructivas/irreversibles, integridad de datos con escritura concurrente | a favor |
 | La spec ya tuvo gaming/gaps detectados antes (`GAPS.md` previo con hallazgos) | a favor |
@@ -81,7 +81,7 @@ Construir un harness persistente + supervisor independiente tiene coste real: nu
 | Ya existe una matriz `/verifica-tarea` reciente con 100% PASS y sin código tocado desde entonces | en contra — no reconstruir lo ya probado |
 | Cambio trivial, sin lógica de negocio nueva | en contra |
 
-Comprobar con comandos reales antes de decidir, no asumir: `openspec status --change "<slug>" --json`, `openspec validate "<slug>"`, `git log --oneline -- openspec/changes/<slug>` o `openspec/specs/<capability>`, y si existe, la última matriz en `.claude/context/verification/openspec-<slug>/matrix.md` o `.claude/context/verification/openspec-<slug>/matrix.md`.
+Comprobar con comandos reales antes de decidir, no asumir: `openspec status --change "<slug>" --json`, `openspec validate "<slug>"`, `git log --oneline -- openspec/changes/<slug>` o `openspec/specs/<capability>`, y si existe, la última matriz en `.claude/context/verification/openspec-<slug>/matrix.md` (o donde el override fije `## Evidence and reports`).
 
 **Decisión:**
 
@@ -98,37 +98,37 @@ Comprobar con comandos reales antes de decidir, no asumir: `openspec status --ch
 1. `openspec show "<slug>" --json` (o `--type spec` para spec canónica); leer también `proposal.md`, `design.md`, `VERIFY.md` si existen.
 2. Parsear cada `### Requirement` y `#### Scenario:` en `specs/**/spec.md`.
 3. Asignar ids estables: `scenario_id = SC-<slug>-NN`, `req_id` tal como aparece en la spec.
-4. Clasificar cada escenario por capa: `api` (PHPUnit/HTTP kernel test), `web` (Playwright), `service` (PHPUnit unit/service), `config`, `doc-only`.
+4. Clasificar cada escenario por capa: `api` (test de integración/API a través del límite HTTP), `web` (runner de navegador/E2E), `service` (unit/service), `config`, `doc-only` — cada capa con el runner que declara el proyecto.
 5. Detectar si ya existe un harness previo en `.claude/context/verification/harness-<slug>/harness-manifest.json` → modo `update` (añadir escenarios nuevos, no duplicar tests existentes) en vez de `create`.
 
 ## Fase 2 — Construir/actualizar el harness (persistente)
 
 Para **cada** `scenario_id`:
 
-1. **Buscar si ya hay un test real que lo cubre** (`grep` en `apps/api/tests/**` y `apps/web/e2e/**` por el nombre del escenario o del requirement). Si existe y la aserción realmente comprueba el resultado declarado en el escenario → referenciarlo en el manifest, añadir el tag `@scenario SC-<slug>-NN` en un comentario si no lo tiene.
+1. **Buscar si ya hay un test real que lo cubre** (`grep` en los directorios de test del proyecto — `## Harness locations` del override, o los que se descubran en el repo — por el nombre del escenario o del requirement). Si existe y la aserción realmente comprueba el resultado declarado en el escenario → referenciarlo en el manifest, añadir el tag `@scenario SC-<slug>-NN` en un comentario si no lo tiene.
 2. **Si no existe o es insuficiente**, escribir un test nuevo:
-   - API/servicio → `apps/api/tests/Harness/<PascalSlug>HarnessTest.php`, extendiendo `DatabaseTestCase`/`ApiTestBootstrapTrait` como el resto de la suite; ejercer el mismo boundary HTTP/API Platform que un cliente real, nunca invocar el servicio saltándose la ruta cuando el escenario depende de ella.
-   - Web/UI → `apps/web/e2e/harness-<slug>.spec.ts`, usando los helpers existentes (`apps/web/e2e/helpers/`), ejerciendo la misma ruta/flujo que un usuario real (sin bypass de auth ni de formularios).
+   - API/servicio → un fichero de test en `<harness test dir (api)>` (nombre y ubicación según `## Harness locations`; sin override, junto a los tests existentes de esa capa y con su convención de nombres), reutilizando las clases base o helpers del proyecto como el resto de la suite; ejercer el mismo boundary HTTP/API que un cliente real, nunca invocar el servicio saltándose la ruta cuando el escenario depende de ella.
+   - Web/UI → un spec en `<harness test dir (web)>` (`harness-<slug>` + la extensión del runner), usando los helpers existentes del proyecto, ejerciendo la misma ruta/flujo que un usuario real (sin bypass de auth ni de formularios).
    - Cada test method/case lleva un comentario de una línea `// @scenario SC-<slug>-NN` / `// @requirement REQ-...` — es lo que el supervisor usa para trazar cobertura.
 3. **Prohibido en el test generado** (checklist anti-gaming, aplicar siempre):
-   - Aserciones tautológicas (`assertTrue(true)`, `expect(1).toBe(1)`) o que solo comprueban que el código no lanza excepción.
+   - Aserciones tautológicas (siempre verdaderas, p. ej. `expect(1).toBe(1)`) o que solo comprueban que el código no lanza excepción.
    - `try/catch` que trague el fallo real del escenario.
    - Mockear el límite exacto que el escenario dice probar (DB, autorización, servicio externo, storage) — mockear solo lo que esté fuera del alcance del escenario.
-   - Datos hardcodeados sustituyendo lo que la spec dice que debe venir de BD (viola la regla del proyecto "No Hardcoded Display Data").
-   - `markTestSkipped()` / `test.skip()` sin dejar constancia explícita como `BLOCKED` en el manifest y el motivo.
+   - Datos hardcodeados sustituyendo lo que la spec dice que debe venir de BD (viola las reglas del proyecto sobre datos de presentación, si las declara en `## Project rules`).
+   - Un skip/disable de test sin dejar constancia explícita como `BLOCKED` en el manifest y el motivo.
 4. Escribir/actualizar `.claude/context/verification/harness-<slug>/harness-manifest.md` (+ `.json` gemelo machine-readable) con columnas: `req_id | scenario_id | test_id (file::method o spec.ts title) | layer | status (covered/new/blocked)`.
 
 ## Fase 3 — Ejecutar el harness (comando real, ahora)
 
-Crear/actualizar `.claude/scripts/harness/<slug>/run.sh` que ejecute exactamente el subconjunto del harness y escriba un JSON de resultado:
+Crear/actualizar `.claude/scripts/harness/<slug>/run.sh` (o el lugar que fije `## Harness locations`) que ejecute exactamente el subconjunto del harness y escriba un JSON de resultado:
 
 ```bash
-# API layer
-docker compose exec -T api php bin/phpunit --filter='HarnessTest' --testdox
-
-# Web layer
-npm run test:e2e --workspace @my-app/web -- "apps/web/e2e/harness-<slug>.spec.ts"
+# One command per layer, copied from the project override (## Harness locations / ## Test commands)
+<api-layer command, filtered to this harness's tests>
+<web-layer command, filtered to this harness's specs>
 ```
+
+Los comandos concretos salen del override o de los docs del proyecto; si faltan, esa capa es `BLOCKED (environment)` — no se inventan ni se copian de otro proyecto.
 
 Ejecutar `run.sh` en esta sesión, después del último cambio (nunca reusar resultados pre-edición). Guardar salida cruda + resumen estructurado en `.claude/context/verification/harness-<slug>/run-<timestamp>.json` (`scenario_id → PASS/FAIL/BLOCKED`, comando, exit code, duración).
 
@@ -169,8 +169,8 @@ En el chat, en este orden:
 | Path | Contenido |
 |------|-----------|
 | `.claude/context/verification/harness-<slug>/harness-manifest.md` (+ `.json`) | req_id → scenario_id → test_id → layer → status |
-| `apps/api/tests/Harness/<PascalSlug>HarnessTest.php` | Tests PHPUnit reales, tag `@scenario` |
-| `apps/web/e2e/harness-<slug>.spec.ts` | Tests Playwright reales, tag `@scenario` |
+| `<harness test dir (api)>/…` | Tests reales de la capa API/servicio, tag `@scenario` |
+| `<harness test dir (web)>/harness-<slug>…` | Tests reales de la capa web, tag `@scenario` |
 | `.claude/scripts/harness/<slug>/run.sh` | Runner re-ejecutable (local o CI) |
 | `.claude/context/verification/harness-<slug>/run-<timestamp>.json` | Resultado crudo de la última ejecución del harness |
 | `.claude/context/verification/harness-<slug>/supervisor-verdict-<timestamp>.md` (+ `.html`) | Veredicto del subagente independiente |

@@ -92,11 +92,11 @@ one, name the ones you want.
 | Module | Contents |
 |---|---|
 | `openspec` | `.claude/commands/`, `.claude/skills/`, `openspec-list.sh` and `docs/openspec/` (the catalog below) |
-| `core` | `machine-role` (a per-host role, `active` or `standby`, so two machines with the same install and override never run the automation that acts outside the machine twice; every host is `active` unless the config piece says otherwise, see [Move to another machine](#move-to-another-machine)), `commit-authorship-gate`, `process-kill-gate`, `agent-model-gate` (off until its config piece sets `enabled: true`; then denies a subagent or a new session without an explicit model or on Opus or Fable without a written reason, and caps the advisor per session), `mail-send-gate` (denies a mail connector's write tools, also a send tool behind a family prefix such as `templates_send_test_template`, and Bash commands that send mail; reading is never blocked and the local test mailer is allowed), `worktree-location-gate` + `worktree-location`, the config helper, the rules that explain them, the `panel-de-decision` skill and the global `CLAUDE.md` block |
+| `core` | `machine-role` (a per-host role, `active` or `standby`, so two machines with the same install and override never run the automation that acts outside the machine twice; every host is `active` unless the config piece says otherwise, see [Move to another machine](#move-to-another-machine)), `commit-authorship-gate`, `process-kill-gate`, `agent-model-gate` (off until its config piece sets `enabled: true`; then denies a subagent or a new session without an explicit model or on Opus or Fable without a written reason, and caps the advisor per session), `mail-send-gate` (denies a mail connector's write tools, also a send tool behind a family prefix such as `templates_send_test_template`, and Bash commands that send mail; reading is never blocked and the local test mailer is allowed), `worktree-location-gate` + `worktree-location`, the config helper, `project-override` (what one project needs adapted lives in that project's `.claude/toolkit-override/`, see [Project override](#project-override)), the rules that explain them, the `panel-de-decision` skill and the global `CLAUDE.md` block |
 | `devtools` | `port-lease` (a fixed block of local ports per project), `test-account` (private store of the test users sessions create) and `ddev-name-guard` with `ddev-name-lease` (one directory owns a DDEV project name, so a worktree or copy cannot take over the original's containers and volumes), with their rules |
 | `sessions` | for the Claude desktop app: `start-session-bypass-gate` (sessions started to work now are born in bypassPermissions: one approval card for the caller instead of one per session) and `spawn-task-duplicate-gate` (denies a proposal card that repeats one already offered for the same project) |
 | `supervision` | the `supervisa-sesiones` skill and command (one supervisor per project, or per subproject you declare in your override: census, write turns, watcher, decisions, closing; it integrates, deploys or archives only with written authorisation) with the rules it relies on, `ask-queue` (decisions left for the developer) with the hook that shows each one in the session that queued it, `cross-project-message-gate` (a session only messages sessions of its own project; every exception is off until configured), `project-pause` (keeps every local session of a paused project still until the developer resumes it), `session-nudge` (wakes sessions that are stuck or that handed their work back), `handoff-guard` (stops a session that ends or asks while it still has work it can do) and the prompt of the app task `reanimar-supervisoras`, which revives supervisors whose process died or whose turn the usage limit cut |
-| `heavy-jobs` | `heavy-job` (one semaphore for the machine's suites, builds, installs, emulators and models; set `default_slots` for the machine) `heavy-job-gate`, which denies a heavy command launched outside it, and `cloud-tests`, which runs the suites a project declares in `.claude/cloud-tests.json` in a Claude Code cloud session instead of the local slots, and builds Android apps in the same cloud runner (`cloud-tests build`, files verified by `build-fetch`; iOS alone uses the project's manual GitHub Actions workflow): app builds are never compiled on the machine, the gate denies them and `heavy-job` refuses them with exit 77 |
+| `heavy-jobs` | `heavy-job` (one semaphore for the machine's suites, builds, installs, emulators and models; set `default_slots` for the machine; `heavy-job memory --need <% of RAM>` says GO or WAIT before a memory-hungry local step, from RAM available and memory pressure as percentages, and prints the fixed brief of the agent that audits a wait) `heavy-job-gate`, which denies a heavy command launched outside it, and `cloud-tests`, which runs the suites a project declares in `.claude/cloud-tests.json` in a Claude Code cloud session instead of the local slots, and builds Android apps in the same cloud runner (`cloud-tests build`, files verified by `build-fetch`; iOS alone uses the project's manual GitHub Actions workflow): app builds are never compiled on the machine, the gate denies them and `heavy-job` refuses them with exit 77 |
 | `accounts` | for several Claude accounts on one machine: `claude-sessions-sync` copies the desktop app's Code-tab session records between every account and organisation, so after a switch the sidebar lists the same sessions; `account-switch` (with its `SessionStart` hook, its rule and the app task `account-switch-resume`) notices the switch, asks for the CLI and routines logins that are needed and hands the sessions the old account stopped to one session that resumes them (with `supervision`'s ask queue, a questions session that had unanswered questions is also asked to present them again). The installer writes no service: `python3 ~/.claude/scripts/claude-sessions-sync install` starts the sync as a `systemd --user` unit |
 | `routines` | scheduled routines that belong to the machine, not to an account: a registry of prompts with a cron schedule, run by the Claude Code CLI under `dontAsk` with only the permission profiles each routine declares (profiles live in its config piece), `routines notify` for desktop notices, and a login with the CLI's own long-lived token. The installer writes no timer: a `systemd --user` timer that runs `routines tick` every 5 minutes starts them |
 | `access` | access to what lives outside every repository, read-only with one exception (`stores fastlane` uploads and promotes to Google Play testing tracks): `mailbox` (the mailboxes named in its config piece, through live IMAP, a desktop mail client's local store or the session's mail connector: search, show, thread, attachments) and `stores` (Google Play and App Store Connect: what is missing to connect, releases, reviews, the public listing, the console address of an app), with one short skill, `cuentas-externas`, that routes sessions to both. It ships with no account, no app and no key |
@@ -166,6 +166,65 @@ skill's `reference/subproyectos.md`.
 `global/contracts/<piece>.yaml` lists probes (input, expected exit code and output); `install` runs
 them on the override's replacements in a throwaway `HOME` and refuses with exit 3 if one breaks
 (`--allow-contract-failures` to force).
+
+## Project override
+
+The toolkit knows no project, and neither should your machine's override: what is true of **one** project is declared
+by that project, in its own repository. A project that needs a piece to treat it differently writes a small JSON object
+per piece:
+
+```
+<project>/.claude/toolkit-override/<piece>.json
+```
+
+The file is looked for in the working tree first (a branch can carry it) and then in the repository's main checkout (an
+untracked file serves every linked worktree). A folder below your home directory that is not a repository counts as a
+project when it has that folder; the home directory itself never does.
+
+Every key belongs to one of three classes:
+
+- **restrict:** the project asks for *less* than the machine allows. In force as soon as the file says so.
+- **declare:** the project describes itself. In force as soon as the file says so.
+- **grant:** the project asks for *more* than the machine allows. In force only while the machine's owner has approved
+  that exact file: `project-override approve --note '<why>'` records its SHA-256 in the machine's state, and any later
+  edit of the file needs a new approval. A repository is content somebody else may have written, so a file can never
+  widen its own authority.
+
+| File | Key | Class | What the project says |
+|------|-----|-------|-----------------------|
+| `agent-model-gate.json` | `exempt` | grant | the model gate does not apply to its sessions |
+| `cloud-tests.json` | `excluded` | restrict | its code never goes to the cloud; once the file is approved, its apps may be built on this machine |
+| `fallback-mode.json` | `excluded` | restrict | no run of it goes to the fallback provider |
+| `mail-send-gate.json` | `exempt` | grant | its own shell send flow is authorised (connector tools never are) |
+| `routines.json` | `profiles` | grant | permission profiles for the routines that run in it: `{name: [allow rule]}` |
+| `routines.json` | `profile_deny` | restrict | extra denies one of its profiles brings along: `{name: [deny rule]}` |
+| `routines.json` | `profile_lift` | grant | common denies one of its profiles takes back: `{name: [rule]}` |
+| `stores.json` | `apps` | grant | its store apps: `{alias: {...}}`, as in the machine piece |
+| `supervision.json` | `deploy_excluded` | restrict | never pushed or deployed without the developer, even where deploys are pre-authorised |
+| `supervision.json` | `free_messages` | grant | its sessions may write to any session without a dialog |
+| `supervision.json` | `subprojects` | declare | how its repository is divided among supervisors: `{id: {...}}` (wins over the machine's entry for it) |
+| `test-account.json` | `forbidden` | restrict | no test-account file is ever written inside it |
+| `worktree-location.json` | `no_worktrees` | restrict | no worktree is ever created for it |
+
+An unknown piece or key, a value of the wrong shape, a file that is not a JSON object, a link that leaves the project,
+a file over 256 KiB and a grant that is not approved all count as absent, and the piece falls back to what the machine
+says. `project-override` (module `core`) shows and manages it:
+
+- `project-override show` lists what the current project declares and whether each key is in force; `check` exits 1 when
+  a file has a problem (a grant that waits for approval is not one: `show` says it is not in force).
+- `project-override approve --note '<why>' [PIECE...]` and `revoke [PIECE...]` are the owner's decision; an agent never
+  approves a file a repository brought along.
+- `project-override keys` prints the table above from the code, and `path [PIECE]` the file a piece would read.
+- `project-override machine` lists the entries of your machine config that select one project (`excluded_names`,
+  `exempt_paths`, `free_message_projects`, `subprojects`, ...) and the project file each one belongs in. It changes
+  nothing.
+
+The machine keys keep working: they are for the repositories you cannot write to (a team's, a client's). For a project
+of your own, the project file is the place. The OpenSpec catalog follows the same rule: a consuming project adapts a
+command or a skill in its own `.claude/toolkit-override/openspec.md` (`.cursor/toolkit-override/openspec.md` for
+Cursor), which the catalog reads before it falls back to the project's documentation; nothing of one project is written
+into the catalog itself (`catalog-agnostic` in `scripts/validate-toolkit.py`). See
+[`examples/project-override/`](examples/project-override/README.md).
 
 ## Privacy
 
@@ -373,6 +432,7 @@ Each finding is one line — `ERROR` or `WARN`, the file, `[rule]` and a message
 | `trigger-clause`, `description-length`, `collision` | The routing contract below, for model-invocable skills |
 | `alias` | A `Deprecated alias of <skill>` is not model-invocable, names an existing skill and stays a short pointer (≤ 15 lines) |
 | `exceptions` | Every declared exception has a reason and still matches something |
+| `catalog-agnostic` | Nothing of one project in the catalog (`.claude/`, `.cursor/`, `docs/openspec/`): no container document root, `apps/<name>/` path, scoped package workspace, fixed local port, local development hostname, fixed stack line, framework binary, container exec command or path under a home directory, and no citation of a rule, skill or script the catalog does not ship. Patterns and exceptions are data in `scripts/agnostic-patterns.yaml`; what a project needs goes in its own `toolkit-override/openspec.md` (see [Project override](#project-override)) |
 | `inner-frontmatter`, `homonym-rule` (`WARN`) | A stale second frontmatter block at the top of a skill body; a Cursor rule whose description differs from its homonym skill |
 
 **Declaring an intentional asymmetry.** Add an entry with a `reason` to `scripts/catalog-exceptions.yaml`, under `claude_only_skills`, `cursor_only_skills`, `claude_only_commands`, `cursor_only_commands`, `description_divergence` (with `kind: command` or `kind: skill`) or `skill_groups`. Remove it in the same change that removes its cause: an entry that matches nothing is an error.

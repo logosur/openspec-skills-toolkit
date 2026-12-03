@@ -1,5 +1,6 @@
 """The texts with which the gate denies a question."""
 import json
+import math
 
 from . import ask_gate, session_roles, settings, subprojects
 
@@ -26,7 +27,10 @@ def deny_parked_tool(kind, lock):
 def dialog_window():
     """What the supervisor's deny text adds about an answered dialog; empty while the option is off."""
     minutes = ask_gate.ask_gate_dialog_minutes()
-    return f', o un diálogo que haya contestado aquí hace menos de {minutes:g} min' if minutes > 0 else ''
+    if minutes <= 0:
+        return ''
+    return ', o un diálogo que haya contestado aquí' if math.isinf(minutes) \
+        else f', o un diálogo que haya contestado aquí hace menos de {minutes:g} min'
 
 
 def deny_question(owner, local):
@@ -72,8 +76,23 @@ def deny_attached_mailbox(parent):
 PANEL_SKILL = '~/.claude/skills/panel-de-decision/SKILL.md'
 
 
-def deploy_sentence():
+PROJECT_OVERRIDE_FILE = '.claude/toolkit-override/supervision.json'
+
+
+def deploy_excluded_here(cwd):
+    """True when the project of `cwd` says of itself, in its own override, that it is never pushed or deployed without
+    the developer (`deploy_excluded`). The machine's `excluded_projects` names repositories the owner cannot write to."""
+    return bool(cwd) and settings.project_flag('supervision', 'deploy_excluded', cwd)
+
+
+def deploy_sentence(cwd=None):
     """What a session may do about deploys: only what the developer authorised in writing (config), never by default."""
+    if settings.DEPLOY_PREAUTHORISED and deploy_excluded_here(cwd):
+        return (f'2) Este proyecto se declara excluido del despliegue autorizado (clave deploy_excluded de su '
+                f'{PROJECT_OVERRIDE_FILE}; la regla es {settings.DEPLOY_RULE}): aquí no hay push ni deploy sin el '
+                f'desarrollador. Commit e integración siguen las reglas escritas del proyecto; el push y el deploy van '
+                f'a ask-queue para la tanda final y sigues con lo demás. «¿Sigo?» y «he terminado» no son preguntas, y '
+                f'«¿despliego?» tampoco: lo responde la cola. ')
     if settings.DEPLOY_PREAUTHORISED:
         excluded = (f', salvo en {", ".join(settings.EXCLUDED_PROJECTS)}' if settings.EXCLUDED_PROJECTS else '')
         return (f'2) El desarrollador ha autorizado por escrito el despliegue a pre-producción ({settings.DEPLOY_RULE}), '
@@ -87,7 +106,7 @@ def deploy_sentence():
             f'«¿despliego?» tampoco: lo responde la regla escrita o la cola. ')
 
 
-def deny_absent(minutes, last_s=None, fresh=None):
+def deny_absent(minutes, last_s=None, fresh=None, cwd=None):
     """Deny json for a free session whose developer is away. With `last_s` (age in s of the developer's last message,
     inside the presence window) the head says it is too old and does not ask to be asked, instead of claiming silence."""
     if last_s is None:
@@ -99,6 +118,8 @@ def deny_absent(minutes, last_s=None, fresh=None):
                 f'{ask_gate.dialog_clause()})')
     excluded = (f', push o deploy en {", ".join(settings.EXCLUDED_PROJECTS)}'
                 if settings.DEPLOY_PREAUTHORISED and settings.EXCLUDED_PROJECTS else '')
+    if settings.DEPLOY_PREAUTHORISED and deploy_excluded_here(cwd):
+        excluded += ', push o deploy en este proyecto'
     reason = (
         f'{head} y no quiere '
         f'ninguna sesión parada esperándole: no le preguntes, ni en un diálogo, ni en la caja de fin de turno, ni en '
@@ -107,7 +128,7 @@ def deny_absent(minutes, last_s=None, fresh=None):
         f'del proyecto) y, si no lo zanja, con el panel de {PANEL_SKILL} (hasta 3 agentes). Elige '
         f'{settings.DECISION_CRITERION}. Anota la decisión con su fuente en '
         f'el registro de decisiones del proyecto y continúa. '
-        + deploy_sentence() +
+        + deploy_sentence(cwd) +
         f'3) Un límite duro no se hace y no para nada: dinero fuera de un presupuesto aprobado, credenciales o cuentas '
         f'nuevas, un dato que solo sabe el desarrollador, borrar trabajo ajeno o datos sin copia, cambiar de familia de modelo, '
         f'envíos reales a terceros, cambios de infraestructura compartida (servidores, DNS){excluded}, reescribir '

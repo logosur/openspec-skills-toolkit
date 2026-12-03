@@ -357,10 +357,10 @@ Copy every `TARGET:` path from script stdout (sorted as emitted). Applies to **r
 ### Command only
 
 ```
-/exporta-spec command verifica-cierra
+/exporta-spec command my-command
 ```
 
-→ Single line in manifest: `verifica-cierra.md=.claude/commands/verifica-cierra.md`
+→ Single line in manifest: `my-command.md=.claude/commands/my-command.md`
 
 ### Re-sync existing bundle
 

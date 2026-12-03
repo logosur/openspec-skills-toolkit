@@ -1,0 +1,21 @@
+piece: project-override
+dest: scripts/project-override
+kind: cli
+probes:
+  - name: help exits 0
+    args: [--help]
+    exit: [0]
+    stdout: any
+  - name: keys lists what a project may declare
+    args: [keys, --json]
+    exit: [0]
+    stdout: any
+  - name: show outside a project fails cleanly
+    args: [show, --project, /]
+    exit: [1]
+    stdout: any
+  - name: machine with a corrupt config does not crash
+    args: [machine]
+    corrupt_config: true
+    exit: [0]
+    stdout: any

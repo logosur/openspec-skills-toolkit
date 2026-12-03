@@ -2,7 +2,7 @@
 
 > **Created by:** `/prepara-tarea omniroute-llm-pool` — 2026-11-27; gap review (`GAPS.md`) and hydration the same day.
 > **Origin:** a request to have OmniRoute, with a pool of LLMs that can be switched on and off by prompt or from a desktop app, used for now only by the supervisor session and its child sessions, with tight control of which model does what and when. **The goal is to spend fewer tokens.**
-> **Status:** EXPLORE → PROPOSE → HYDRATE → VERIFY (`VERIFY.md`); **nothing is implemented**.
+> **Status:** CLOSED 2026-12-03 at the measured part (stage 0 and the watcher's wake journal). The pool itself was not built; see "Closing decision" at the end. Historical status before closing: EXPLORE → PROPOSE → HYDRATE → VERIFY (`VERIFY.md`).
 > **Stage 0 outcome (2026-12-01):** the pool was not built because the fixed rule's saving was 3.91 % of the weighted flow with no-turn wakes excluded as the developer directed, below the 5 % minimum of D15 (row 2, no-go, too small).
 > **Related:** `watcher-wake-backoff` (the first step of the same goal, already installed).
 
@@ -81,3 +81,13 @@ None in `openspec/specs/`. `supervisor-wake-economy` (in `watcher-wake-backoff`)
 - Replacing OmniRoute's dashboard: providers and keys are managed there. The module manages only the combos it names with its own prefix.
 - Any model call that writes to a repository, decides a merge or a deploy, or answers the developer.
 - Protecting the pool from another process of the same user: the caller check is attribution and scope, not a security boundary.
+
+## Closing decision (2026-12-03)
+
+**What was built and measured.** Stage 0 (tasks 1.7, 6.1 to 6.5): how the usage limit weighs cached tokens (`evidence/cache-weights.md`), a simulator that replays recorded supervisor wakes (`evidence/simulate.py`, tests in `evidence/test_simulate.py`), the two what-if reports (`evidence/what-if.md`, `evidence/what-if-2.md`), and one piece of product code: the watcher keeps a journal of the events of each wake (`global/scripts/lib/supervisor/wakes.py`, with its tests in `scripts/toolkit/tests/pieces/test_supervisor_lock.py`). Its requirement is the only one merged into `openspec/specs/`, under `supervisor-wake-economy`.
+
+**What the measurement decided.** Using a pool of other models to decide supervisor wake-ups would save 3.91 % of the weighted flow, below the 5 % minimum of D15 (row 2, no-go, too small). The wake triage and everything that depends on it (tasks 5.2 to 5.6, 6.6, group 7) was therefore not built (2026-12-01).
+
+**What the developer decided.** The change's second use is summarising long logs, session reports and dialog text before the main model reads them. It needs a model gateway installed and at least one external model connected, which only the developer can do. Asked whether he wants the pool just for those summaries, the developer decided not to build it (2026-12-03). The change is closed at the measured part: the gateway, registry, routing, control, ledger, console, digests, extensions and closing tasks are marked not built in `tasks.md`.
+
+**Record kept, not merged.** The seven spec deltas of the unbuilt pool are kept in `unbuilt-specs/` as the design record. They were not merged into `openspec/specs/`, because they would state requirements for behaviour that does not exist. If the pool is ever wanted again, this change is the starting point of a new one.

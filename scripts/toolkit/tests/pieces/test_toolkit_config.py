@@ -34,3 +34,27 @@ class LoadChecked(unittest.TestCase):
     def test_unknown_keys_and_a_corrupt_file_give_the_defaults(self):
         for raw in ('{broken', '[]', '{"other": 1}', ''):
             self.assertEqual(self.load(raw), DEFAULTS, raw)
+
+
+class MinutesOption(unittest.TestCase):
+    """A minutes option that is off by default: a number, the exact word `no-limit`, or off."""
+
+    def test_numbers_are_minutes_and_the_exact_word_has_no_limit(self):
+        self.assertEqual(toolkit_config.minutes_option(15), 15.0)
+        self.assertEqual(toolkit_config.minutes_option(0.5), 0.5)
+        self.assertEqual(toolkit_config.minutes_option(0), 0.0)
+        self.assertEqual(toolkit_config.minutes_option('no-limit'), float('inf'))
+
+    def test_anything_else_is_off(self):
+        for bad in ('No-Limit', 'NO-LIMIT', ' no-limit', 'no limit', 'inf', '15', '', -1, True, False, None, [], {},
+                    ['no-limit'], float('inf'), float('nan')):
+            self.assertEqual(toolkit_config.minutes_option(bad), 0.0, bad)
+
+    def test_load_minutes_reads_the_raw_value_that_load_checked_would_drop(self):
+        for raw, want in (('{"w": "no-limit"}', float('inf')), ('{"w": 7}', 7.0), ('{"w": "forever"}', 0.0),
+                          ('{}', 0.0), ('{broken', 0.0)):
+            with tempfile.TemporaryDirectory() as tmp:
+                with open(os.path.join(tmp, 'p.json'), 'w') as fh:
+                    fh.write(raw)
+                with mock.patch.dict(os.environ, {'CLAUDE_TOOLKIT_CONFIG_DIR': tmp}):
+                    self.assertEqual(toolkit_config.load_minutes('p', 'w'), want, raw)

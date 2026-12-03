@@ -33,7 +33,8 @@ Each item records its origin: `session` (the CLI session id, from --session or C
   ask-queue answer ID --text T                    marks the item answered (from open or asked)
   ask-queue close ID [--note N]                   marks the item closed (no longer relevant / done)
 
-Subprojects. Where the `supervision` config piece declares subprojects for the repository, `add` records the scope of
+Subprojects. Where subprojects are declared for the repository (by the repository itself, key `subprojects` of its
+`.claude/toolkit-override/supervision.json`, or by the machine's `supervision` config piece), `add` records the scope of
 the registering session (`supervisor-lock project --session`, D3 membership) as `subproject`: a declared id, or null
 for main. An item with no such field (queued before, or in a repository with none declared) belongs to main. `list`,
 `asked`, `pending`, `answer` and `close` take `--subproject ID|main` (`list` also needs `--project`): a listing then
@@ -84,6 +85,10 @@ try:
     from toolkit_config import load as _load_piece
 except ImportError:
     _load_piece = None
+try:
+    from project_override import get as _project_get
+except ImportError:  # a copy without the library: a repository then declares nothing about itself
+    _project_get = None
 
 DUE_DEFAULTS = {'ask_due_after_h': 24, 'ask_partial_batch_window_h': 12}
 DUE_CONFIG = _load_config('supervision', DUE_DEFAULTS)
@@ -331,8 +336,17 @@ def origin_from_env(explicit=None):
     return cli, host
 
 
-def subprojects_declared():
-    """True when the `supervision` config piece declares subprojects: the only case in which an item records a scope."""
+def subprojects_declared(directory=None):
+    """True when subprojects are declared, the only case in which an item records a scope: by the repository of
+    `directory` in its own override (`.claude/toolkit-override/supervision.json`) or by the machine's `supervision`
+    config piece."""
+    if _project_get is not None:
+        try:
+            own = _project_get('supervision', 'subprojects', os.path.realpath(os.path.expanduser(directory or os.getcwd())))
+            if isinstance(own, dict) and own:
+                return True
+        except Exception:
+            pass
     if _load_piece is None:
         return False
     try:
@@ -345,7 +359,7 @@ def resolve_scope(directory, session):
     """{'subproject': id or None} for the session registering from `directory` (D3 membership, resolved by
     `supervisor-lock project --session`), or {} where no subproject is declared or the scope cannot be resolved: such an
     item is stored exactly as before and reads as main."""
-    if not subprojects_declared():
+    if not subprojects_declared(directory):
         return {}
     script = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'supervisor-lock')
     command = [sys.executable, script, 'project', '--dir', os.path.realpath(os.path.expanduser(directory or os.getcwd())), '--json']
@@ -381,7 +395,7 @@ def unknown_scope_message(directory, subproject):
     """`UNKNOWN SUBPROJECT <id>; valid scopes: ...` (the wording of `supervisor-lock project --subproject`) when
     `subproject` names no scope of a repository that declares subprojects; None otherwise. An undeclared repository, a
     scope that cannot be resolved and `main` keep today's behaviour: the listing is simply filtered."""
-    if not subproject or subproject == 'main' or not subprojects_declared():
+    if not subproject or subproject == 'main' or not subprojects_declared(directory):
         return None
     scoped = _supervisor_project(directory, '--subproject', subproject)
     if scoped is None or scoped[0] != 2:

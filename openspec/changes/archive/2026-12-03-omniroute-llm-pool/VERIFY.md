@@ -1,5 +1,7 @@
 # VERIFY — omniroute-llm-pool
 
+> **Superseded 2026-12-03.** This verification is historical: the change was closed at stage 0 (no-go on 2026-12-01) and by the developer's decision not to build it on 2026-12-03. See the closing decision in `proposal.md`.
+
 > **Date:** 2026-11-27 · `main` @ `95991f4` · written by `/prepara-tarea` after the gap review (`GAPS.md`), and brought up to date after its second and third rounds.
 > **Stage 0 is applied** (tasks 1.7, 6.1, 6.2, 6.3; 2026-11-27): its evidence is under `evidence/`. Nothing else of this change is implemented. VERIFY checks the documents against each other, against the request and against the code they will touch.
 

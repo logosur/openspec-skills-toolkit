@@ -99,11 +99,14 @@ def ask_gate_presence_minutes():
 
 
 def ask_gate_dialog_minutes():
-    """Minutes during which a dialog the developer answered in this session counts as their presence; 0 = off (the
-    default). Env ASK_GATE_DIALOG_PRESENCE_MIN wins over the config; a value that is not a finite number >= 0 is
-    ignored."""
+    """Minutes during which a dialog the developer answered in this session counts as their presence: 0 = off (the
+    default), math.inf = `no-limit` (it never expires). Env ASK_GATE_DIALOG_PRESENCE_MIN wins over the config and takes
+    the same values (a number or `no-limit`); an env value that is neither is ignored."""
+    raw = os.environ.get('ASK_GATE_DIALOG_PRESENCE_MIN', '').strip()
+    if raw == 'no-limit':
+        return math.inf
     try:
-        value = float(os.environ.get('ASK_GATE_DIALOG_PRESENCE_MIN', ''))
+        value = float(raw)
         if math.isfinite(value) and value >= 0:
             return value
     except ValueError:
@@ -114,7 +117,10 @@ def ask_gate_dialog_minutes():
 def dialog_clause():
     """The sentence fragment the deny texts add about the dialog window; empty while the option is off."""
     minutes = ask_gate_dialog_minutes()
-    return f' ni ha contestado un diálogo en esta sesión hace menos de {minutes:g} min' if minutes > 0 else ''
+    if minutes <= 0:
+        return ''
+    return ' ni ha contestado ningún diálogo en esta sesión' if math.isinf(minutes) \
+        else f' ni ha contestado un diálogo en esta sesión hace menos de {minutes:g} min'
 
 
 def session_transcript(payload, session):
@@ -378,7 +384,7 @@ def ask_gate_decide(payload, locks):
                 ask_gate_log(session, 'allow-mailbox', tool, 'question mailbox')
                 return ''
             ask_gate_log(session, 'deny-timeout', tool, 'transcript scan over budget; counted as absent')
-            return deny.deny_absent(minutes)
+            return deny.deny_absent(minutes, cwd=payload.get('cwd'))
         if seen is not None:
             when, said = seen
             age = now - when
@@ -397,7 +403,7 @@ def ask_gate_decide(payload, locks):
                 return ''
             ask_gate_log(session, 'deny-stale-presence', tool,
                          f'last developer input {int(age)} s ago (fresh window {fresh:g} min), no request to be asked')
-            return deny.deny_absent(minutes, age, fresh)
+            return deny.deny_absent(minutes, age, fresh, cwd=payload.get('cwd'))
         answered_age = free_dialog_age(path, now, session)
         if answered_age is not None:
             ask_gate_log(session, 'allow-dialog-answered', tool, f'developer answered a dialog {int(answered_age)} s ago')
@@ -406,7 +412,7 @@ def ask_gate_decide(payload, locks):
             ask_gate_log(session, 'allow-mailbox', tool, 'question mailbox')
             return ''
         ask_gate_log(session, 'deny-absent', tool, f'no developer input in {minutes:g} min')
-        return deny.deny_absent(minutes)
+        return deny.deny_absent(minutes, cwd=payload.get('cwd'))
     except Exception:
         ask_gate_error(f'{session[:8]} {tool}\n' + traceback.format_exc().rstrip())
         ask_gate_log(session, 'allow-error', tool, 'gate failed; failing open')
