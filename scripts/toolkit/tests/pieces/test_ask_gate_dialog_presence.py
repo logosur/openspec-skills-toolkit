@@ -96,6 +96,8 @@ class DialogPresenceBase(TitlesBase):
 
 
 ON = {'ASK_GATE_DIALOG_PRESENCE_MIN': '15'}
+FOREVER = {'ASK_GATE_DIALOG_PRESENCE_MIN': 'no-limit'}
+HOURS = 60
 
 
 class FreeSessionTest(DialogPresenceBase):
@@ -266,3 +268,84 @@ print(gate.developer_present({'transcript_path': sys.argv[2]}, 'cli-x', minutes=
         self.assertTrue(self.present(ON, 8))
         self.assertFalse(self.present(ON, 20))
         self.assertTrue(self.present({}, 2))   # inside the presence window: input as today
+
+
+class NoLimitTest(DialogPresenceBase):
+    """`no-limit`: the presence a dialog gives never expires (the developer's decision: the dialogs wait for him)."""
+
+    def test_a_dialog_answered_five_hours_ago_still_counts_for_a_free_session(self):
+        self.config_piece(dialog_presence_min='no-limit')
+        self.assertIsNone(self.ask([self.typed(30 * HOURS)] + self.dialog(5 * HOURS) + self.busy()))
+        decision = self.last_decision()
+        self.assertEqual(decision[2], 'allow-dialog-answered')
+        self.assertIn('developer answered a dialog', decision[4])
+
+    def test_it_does_not_expire_after_days_and_needs_no_typed_message_at_all(self):
+        self.config_piece(dialog_presence_min='no-limit')
+        self.assertIsNone(self.ask(self.dialog(3 * 24 * HOURS) + self.busy()))
+
+    def test_the_environment_takes_the_same_word(self):
+        self.assertIsNone(self.ask([self.typed(30 * HOURS)] + self.dialog(5 * HOURS) + self.busy(), env=FOREVER))
+        self.config_piece(dialog_presence_min='no-limit')
+        self.assertDenied(self.ask(self.dialog(5 * HOURS) + self.busy(), env={'ASK_GATE_DIALOG_PRESENCE_MIN': '0'}))
+
+    def test_an_environment_value_that_is_neither_a_number_nor_the_word_is_ignored(self):
+        self.assertDenied(self.ask(self.dialog(5 * HOURS) + self.busy(), env={'ASK_GATE_DIALOG_PRESENCE_MIN': 'forever'}))
+        self.config_piece(dialog_presence_min='no-limit')
+        self.assertIsNone(self.ask(self.dialog(5 * HOURS) + self.busy(), env={'ASK_GATE_DIALOG_PRESENCE_MIN': 'forever'}))
+
+    def test_a_dialog_that_failed_or_never_got_an_answer_still_does_not_count(self):
+        self.config_piece(dialog_presence_min='no-limit')
+        self.assertDenied(self.ask(self.dialog(5 * HOURS, error=True) + self.busy()))
+        self.assertDenied(self.ask([self.tool(5 * HOURS, ASK, 'toolu_open')] + self.busy()))
+        self.assertDenied(self.ask([self.typed(30 * HOURS)] + self.busy()))   # no dialog at all
+
+    def test_a_stale_typed_message_newer_than_the_dialog_does_not_hide_it(self):
+        self.config_piece(dialog_presence_min='no-limit')
+        self.assertIsNone(self.ask(self.dialog(9 * HOURS) + [self.typed(5)] + self.busy()))
+        self.assertEqual(self.last_decision()[2], 'allow-dialog-answered')
+
+    def test_a_supervised_session_and_the_supervisor_may_ask_too(self):
+        self.config_piece(dialog_presence_min='no-limit')
+        self.supervise()
+        records = [self.typed(30 * HOURS)] + self.dialog(5 * HOURS) + self.busy()
+        self.assertIsNone(self.ask(records, session='cli-work'))
+        self.assertEqual(self.last_decision()[2], 'allow-present-supervised')
+        self.assertIsNone(self.ask(records, session='cli-sup'))
+        self.assertEqual(self.last_decision()[2], 'allow-present-owner')
+
+    def test_the_deny_texts_say_no_dialog_was_ever_answered(self):
+        self.config_piece(dialog_presence_min='no-limit')
+        free = self.ask([self.typed(30 * HOURS)] + self.busy())['permissionDecisionReason']
+        self.assertIn('ni ha contestado ningún diálogo en esta sesión', free)
+        self.assertNotIn('de inf min', free)
+        self.supervise()
+        sup = self.ask([self.typed(30 * HOURS)] + self.busy(), session='cli-work')['permissionDecisionReason']
+        self.assertIn('ni ha contestado ningún diálogo en esta sesión', sup)
+        owner = self.ask([self.typed(30 * HOURS)] + self.busy(), session='cli-sup')['permissionDecisionReason']
+        self.assertIn('o un diálogo que haya contestado aquí', owner)
+        self.assertNotIn('aquí hace menos de', owner)
+
+    def test_a_value_that_is_not_a_number_of_minutes_or_the_word_is_off(self):
+        # the dialog was answered 20 minutes ago: only a window without a limit would still count it
+        for value in ('No-Limit', 'NO-LIMIT', ' no-limit', 'no limit', 'nolimit', 'forever', 'inf', 'ten', '', '15', -5,
+                      True, False, None, [], {}, ['no-limit'], float('inf'), float('nan')):
+            with self.subTest(value=value):
+                self.config_piece(dialog_presence_min=value)
+                self.assertDenied(self.ask([self.typed(30)] + self.dialog(20) + self.busy()))
+        self.assertNotIn('allow-dialog-answered', [d[2] for d in self.decisions()])
+
+    def test_a_number_still_means_minutes(self):
+        self.config_piece(dialog_presence_min=600)
+        self.assertIsNone(self.ask([self.typed(30 * HOURS)] + self.dialog(5 * HOURS) + self.busy()))
+        self.assertDenied(self.ask([self.typed(30 * HOURS)] + self.dialog(11 * HOURS) + self.busy()))
+
+    def test_a_scan_over_budget_still_counts_as_away(self):
+        self.assertEqual(FreeSessionTest.run_with_args(self, FOREVER).strip(), 'deny')
+
+
+class NoLimitStopHookTest(StopHookHelperTest):
+    def test_a_dialog_answered_hours_ago_counts_for_the_stop_hook_helper(self):
+        self.assertFalse(self.present({}, 5 * HOURS))
+        self.assertTrue(self.present(FOREVER, 5 * HOURS))
+        self.assertTrue(self.present(FOREVER, 3 * 24 * HOURS))

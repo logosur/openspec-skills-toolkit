@@ -33,17 +33,21 @@ written to the session state.
 - **WHEN** a session asks the developer 1 minute after he answered a dialog, and again 8 minutes after
 - **THEN** the first question is allowed (an answered dialog is input, as before) and the second is denied
 
-### Requirement: An answered dialog counts as presence for a few minutes
+### Requirement: An answered dialog counts as presence for a few minutes, or without a limit
 
-When `dialog_presence_min` (or `ASK_GATE_DIALOG_PRESENCE_MIN`, which wins) is above 0, an AskUserQuestion of this
-session whose tool_result is not an error and is less than that many minutes old SHALL count as the developer being
+When `dialog_presence_min` (or `ASK_GATE_DIALOG_PRESENCE_MIN`, which wins) is above 0 or is the word `no-limit`, an
+AskUserQuestion of this session whose tool_result is not an error and is less than that many minutes old (of any age
+with `no-limit`) SHALL count as the developer being
 present in the session, exactly like a typed message newer than the fresh window. This SHALL hold for a free session,
 for a session supervised by a live lock, for the supervisor itself, for the branch that lets a session ask after the
 cross-project gate sent it to a dialog, and for `developer_present`. A typed message newer than the dialog SHALL NOT
 hide the dialog. A dialog that errored (denied by a hook, dismissed), has no answer yet or is older than the window
 SHALL NOT count. A scan over the time budget, or an unreadable transcript, SHALL count as away. The decision log SHALL say
 `developer answered a dialog N s ago`. The deny texts that describe presence SHALL mention the dialog window only while
-the option is on.
+the option is on, and with `no-limit` SHALL say that no dialog was ever answered in the session instead of giving a number
+of minutes. The only values that turn the option on are a finite number of minutes above 0 and the exact string
+`no-limit`; any other value (another spelling or case, a negative or non-finite number, a numeric string, a boolean,
+`null`, a list, a map) SHALL be off, and an environment value that is neither a number nor the word SHALL be ignored.
 
 #### Scenario: A free session may ask after a dialog it got answered
 
@@ -82,17 +86,51 @@ the option is on.
 - **WHEN** a free session asks
 - **THEN** the question is denied
 
+#### Scenario: Without a limit, a dialog answered five hours ago still counts
+
+- **GIVEN** `dialog_presence_min` `no-limit`, no typed message in 30 hours and a dialog answered 5 hours ago (and, in a second run, 3 days ago)
+- **WHEN** a free session, a supervised session or the supervisor asks the developer
+- **THEN** each question is allowed, logged `developer answered a dialog N s ago`
+- **AND** a stale typed message newer than the dialog does not hide it
+
+#### Scenario: Without a limit, a failed or missing dialog still does not count
+
+- **GIVEN** `dialog_presence_min` `no-limit` and a dialog whose result is an error, a dialog never answered, or a session with no dialog at all
+- **WHEN** the session asks the developer
+- **THEN** the question is denied, and the deny text says that no dialog was ever answered in the session
+
+#### Scenario: The word works in the environment override
+
+- **GIVEN** `ASK_GATE_DIALOG_PRESENCE_MIN` `no-limit` over a config of 0, and a dialog answered 5 hours ago
+- **WHEN** a free session asks
+- **THEN** the question is allowed; with the value `forever` the variable is ignored and the config decides
+
+#### Scenario: An invalid value is off
+
+- **GIVEN** `dialog_presence_min` `No-Limit`, `forever`, `inf`, `15` (a string), `-5`, `true`, `null`, `[]` or a non-finite number, and a dialog answered 20 minutes ago
+- **WHEN** a free session asks the developer
+- **THEN** the question is denied, as with the option off
+
+#### Scenario: A number keeps meaning minutes
+
+- **GIVEN** `dialog_presence_min` 600
+- **WHEN** a session asks 5 hours after the dialog, and again 11 hours after
+- **THEN** the first question is allowed and the second is denied
+
 ### Requirement: A prior yes opens one send
 
-When `prior_approval_min` is above 0 and the recipient is not of the sender's project, the cross-project gate SHALL,
+When `prior_approval_min` is above 0 or is the word `no-limit` and the recipient is not of the sender's project, the cross-project gate SHALL,
 before denying, allow the send (action `allow-prior-dialog`, setting `approved[to]` so the second firing of the hook
 for the same send passes inside `APPROVAL_WINDOW`) when the newest AskUserQuestion of the session that names the
 recipient: has a tool_result that is not an error less than that many minutes old (counted from the answer, not from the
-question); names the recipient's project (the basename of one of its resolved roots, 3 characters at least, as a whole
+question; of any age with `no-limit`); names the recipient's project (the basename of one of its resolved roots, 3 characters at least, as a whole
 token, case and accents ignored, a hyphen or an underscore belonging to the token) or the literal recipient (the only
 binding when the recipient's roots are unknown or it is a cloud session), in its question, header or option texts;
 has an answer that is not empty and does not start with «no» for every question that names it; and has not been spent.
-Spending SHALL record the tool_use id in the session state; ids older than a day SHALL be pruned. The dialog that
+Spending SHALL record the tool_use id in the session state; ids SHALL be pruned only once their yes could no longer be
+taken again: after a day, or after the window plus the time a dialog may stay open when that is longer, and never with
+`no-limit`. The values that turn the option on are those of `dialog_presence_min`, and any other value SHALL be off.
+The deny text SHALL say the yes counts without a number of minutes when the option is `no-limit`. The dialog that
 opened after a denial SHALL be spent too while the option is on, so it cannot be replayed through this path. A result
 whose answers cannot be read is no yes.
 
@@ -126,6 +164,38 @@ whose answers cannot be read is no yes.
 - **GIVEN** the option on
 - **WHEN** the result is an error, the answer starts with «No» (any case or accent), the answer is empty, the answers were not parsed, or a newer dialog about the same recipient was answered «No»
 - **THEN** the send is denied
+
+#### Scenario: Without a limit, a yes answered five hours ago allows once
+
+- **GIVEN** `prior_approval_min` `no-limit` and a dialog answered «Sí, envíalo» 5 hours ago (and, in a second run, 3 days ago) that names the recipient's project
+- **WHEN** the session sends to a session of that project
+- **THEN** the send is allowed, logged `allow-prior-dialog`, and the dialog id is recorded as spent
+
+#### Scenario: Approval used once, the second send needs a new yes
+
+- **GIVEN** the previous scenario, its send made, and the approval window of the recipient run out
+- **WHEN** the session sends again to a session of that project with the same transcript
+- **THEN** the send is denied
+- **AND** a newer yes to a new dialog opens the next send, and spends only that dialog
+
+#### Scenario: A spent yes is never forgotten without a limit
+
+- **GIVEN** `prior_approval_min` `no-limit` and a dialog id recorded as spent 40 days ago
+- **WHEN** the same dialog is found in the transcript and a send is tried
+- **THEN** the send is denied and the id is still recorded afterwards
+- **AND** with a number of minutes the spent id is kept for the window plus the slack when that is longer than a day
+
+#### Scenario: Without a limit a refusal, an error or another project still leave nothing
+
+- **GIVEN** `prior_approval_min` `no-limit`
+- **WHEN** the newest dialog about the recipient was answered «No», the result is an error, or the dialog names another project
+- **THEN** the send is denied
+
+#### Scenario: An invalid value is off
+
+- **GIVEN** `prior_approval_min` `No-Limit`, `forever`, `inf`, `10` (a string), `-5`, `true`, `null`, `[]` or a non-finite number, and a yes answered 5 hours ago that names the recipient
+- **WHEN** the session sends to a session of that project
+- **THEN** the send is denied, no id is recorded as spent, and the deny text does not mention a prior yes
 
 #### Scenario: An unknown recipient binds only through its own id
 

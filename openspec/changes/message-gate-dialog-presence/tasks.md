@@ -41,12 +41,31 @@
       Check: `python3 -m unittest scripts/test_validate_toolkit.py` 59 OK; `python3 scripts/validate-toolkit.py`
       0 errors; `python3 scripts/privacy-check.py --require-private` 0 findings.
 
-## 5. Production verification (after the toolkit is installed on a machine)
+## 5. No time limit (follow-up)
 
-- [ ] 5.1 [prod-verify] The machine's private override sets `dialog_presence_min`; after the developer answers a dialog in
+- [x] 5.1 Add the word `no-limit` to the two minutes options: `minutes_option` and `load_minutes` in
+      `global/scripts/lib/toolkit_config.py`; read through them in `settings.py` and in
+      `global/hooks/cross-project-message-gate`; the env override of the ask gate takes the word too; the deny texts say
+      no dialog was ever answered; spent dialog ids are kept as long as their yes could be reused.
+      Check: an invalid value (another case, `inf`, a negative or non-finite number, a boolean, `null`, a list, a numeric
+      string) is off, in both gates and in the environment override.
+- [x] 5.2 Tests: `NoLimitTest` and `NoLimitStopHookTest` in `test_ask_gate_dialog_presence.py` (answered 5 hours and
+      3 days ago still counts for free, supervised and owner sessions and for the Stop-hook helper; failed and missing
+      dialogs; environment word; invalid values off; numbers unchanged; scan over budget away) and
+      `PriorApprovalNoLimitTest` plus two deny-text tests in `test_cross_project_gate_options.py` (one yes opens one
+      send, the second needs a new yes, spent ids never forgotten, refusals, invalid values off).
+      Check: both files pass.
+- [x] 5.3 Add the self-test checks (`supervisor-lock self-test`) and word the docs generically (the options accept
+      minutes or `no-limit`, off by default): gate docstring and contract, the two rules, and a 2026-12-03 entry in the
+      reload reference.
+      Check: the self-test passes; the catalog validators and `privacy-check.py` report nothing.
+
+## 6. Production verification (after the toolkit is installed on a machine)
+
+- [ ] 6.1 [prod-verify] The machine's private override sets `dialog_presence_min`; after the developer answers a dialog in
       a supervised session, that session may ask a question within the window (observed live in the decision log:
       `developer answered a dialog N s ago`).
-- [ ] 5.2 [prod-verify] The developer turns on `prior_approval_min` and `free_message_projects` in the machine's private
+- [ ] 6.2 [prod-verify] The developer turns on `prior_approval_min` and `free_message_projects` in the machine's private
       override himself (an agent does not turn them on); a cross-project send from a listed project passes and is logged
       `allow-free-project`, and a send covered by an earlier answered dialog passes once and is logged
       `allow-prior-dialog`.

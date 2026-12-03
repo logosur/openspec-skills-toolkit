@@ -1,5 +1,6 @@
 """The texts with which the gate denies a question."""
 import json
+import math
 
 from . import ask_gate, session_roles, settings, subprojects
 
@@ -26,7 +27,10 @@ def deny_parked_tool(kind, lock):
 def dialog_window():
     """What the supervisor's deny text adds about an answered dialog; empty while the option is off."""
     minutes = ask_gate.ask_gate_dialog_minutes()
-    return f', o un diálogo que haya contestado aquí hace menos de {minutes:g} min' if minutes > 0 else ''
+    if minutes <= 0:
+        return ''
+    return ', o un diálogo que haya contestado aquí' if math.isinf(minutes) \
+        else f', o un diálogo que haya contestado aquí hace menos de {minutes:g} min'
 
 
 def deny_question(owner, local):
