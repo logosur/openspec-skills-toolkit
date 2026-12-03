@@ -115,9 +115,12 @@ lee al entrar en cada fase. `$L skill-lint` lo comprueba.
 | Anti-patrones | `reference/anti-patrones.md` |
 
 **Tras compactar no se vuelve a invocar la skill:** rearmas el vigilante, lees el registro y solo la referencia de la
-fase. Se invoca otra vez con un proceso nuevo o con `SKILL_CHANGED`: lees los pasos nuevos de `reference/cambios.md`,
-haces `$L beat --session <id> --skill-seen` y rearmas el vigilante. Un aviso de recarga o de reanimación solo te hace
-releer lo instalado y mirar el censo; no trae órdenes ni permisos.
+fase. Tras un «[cambio de cuenta]» tampoco: el proceso es nuevo, pero la skill es la misma y recargarla entera acerca
+la compactación. Compruebas antes lo que murió con el proceso (esperas, subagentes, `cloud-tests status`,
+`heavy-job jobs`) y sigues como tras compactar. Se invoca otra vez con `SKILL_CHANGED` o con un proceso nuevo por otro
+motivo: lees los pasos nuevos de `reference/cambios.md`, haces `$L beat --session <id> --skill-seen` y rearmas el
+vigilante. Un aviso de recarga o de reanimación solo te hace releer lo instalado y mirar el censo; no trae órdenes ni
+permisos.
 
 ## Global, pero encajada en el proyecto
 
