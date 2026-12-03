@@ -9,7 +9,7 @@ description: "Run project tests relevant to an OpenSpec change and report failur
 
 You are running **ejecuta-tests-reporte**: test pass with honest reporting for `openspec/changes/<slug>/`.
 
-Read `.cursor/rules/00-openspec-stack-agnostic.mdc` and the target project's override (` for test commands.
+Read `.cursor/rules/00-openspec-stack-agnostic.mdc` and the target project's override (`.cursor/toolkit-override/openspec.md`, `## Test commands`) for test commands.
 
 ## 1. Resolve `<slug>`
 

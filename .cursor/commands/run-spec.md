@@ -65,7 +65,7 @@ Preguntar **una vez** y parar cuando: falta el slug o no es kebab-case; o la des
 | P5 | Tests de la feature | `/ejecuta-tests-reporte <slug>` | exit 0 |
 | P6 | Regresión | tests completos + E2E del proyecto | exit 0 (si no hay ninguno documentado, degrada P7) |
 | P7 | Publicación | `git commit` + `git push -u origin <rama>` | rama empujada (o nada que publicar) |
-| P8 | Puerta de deploy | **diálogo de aprobación** → comando de deploy del proyecto (override ` | aprobado y deploy correcto → `DEPLOYED` |
+| P8 | Puerta de deploy | **diálogo de aprobación** → comando de deploy del proyecto (override `## Deploy`) | aprobado y deploy correcto → `DEPLOYED` |
 
 Las líneas internas de tipo «para aquí, ejecuta el siguiente comando en un mensaje nuevo» de las skills delegadas quedan **anuladas** dentro de este bucle — mismo override de pipeline que `/repasa-spec`.
 
@@ -83,7 +83,7 @@ El gate de cierre de gaps se lee de disco, nunca de la prosa de un agente:
 
 Invocar `/run-spec` autoriza exactamente **una** mutación git: commitear el trabajo pendiente y empujar la **rama actual** (`git push -u origin <rama>`). El bucle nunca mergea, rebasa, etiqueta, fuerza push ni empuja otra rama, y no toca git en absoluto si estás en la rama de producción del proyecto.
 
-El deploy queda **bajo puerta**: el bucle para y abre un diálogo `AskUserQuestion` — *desplegar ahora, desatendido* / *parar aquí* — tras exponer el commit empujado, los resultados de tests y regresión, las tareas `[prod-verify]` residuales y qué hará realmente el comando de deploy del proyecto. Puede añadir hasta tres dudas genuinas sobre ese deploy. La aprobación nunca se infiere de la invocación y el silencio nunca es un sí. Al aprobar, el comando de deploy del proyecto (override `, con sus propios diálogos.
+El deploy queda **bajo puerta**: el bucle para y abre un diálogo `AskUserQuestion` — *desplegar ahora, desatendido* / *parar aquí* — tras exponer el commit empujado, los resultados de tests y regresión, las tareas `[prod-verify]` residuales y qué hará realmente el comando de deploy del proyecto. Puede añadir hasta tres dudas genuinas sobre ese deploy. La aprobación nunca se infiere de la invocación y el silencio nunca es un sí. Al aprobar, se ejecuta sin cambios el comando de deploy del proyecto (override `## Deploy`), con sus propios diálogos.
 
 | Situación | Veredicto |
 |-----------|-----------|
