@@ -22,6 +22,14 @@ try:
 except ImportError:  # a library older than `no-limit`, or none: the option is off
     def _load_minutes(piece, key):
         return 0.0
+try:
+    from project_override import flag as project_flag, get as project_get
+except ImportError:  # a copy without the library: a project then declares nothing about itself
+    def project_flag(piece, key, cwd=None, approved_only=False):
+        return False
+
+    def project_get(piece, key, cwd=None, default=None, approved_only=False):
+        return default
 
 DEFAULTS = {
     'account_switch_marker': '[cambio de cuenta]',

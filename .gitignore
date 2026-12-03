@@ -37,3 +37,8 @@ override.lock.json
 
 # Output of the cloud Android build probe (the kit packs it; never commit it)
 build-out/
+
+# This checkout's own project override (what this repository asks of the toolkit on one machine; see README,
+# «Project override»). A consuming project decides for itself whether to version its own.
+/.claude/toolkit-override/
+/.cursor/toolkit-override/

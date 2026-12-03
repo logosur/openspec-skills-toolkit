@@ -23,7 +23,9 @@ App builds (kind `app-build`: Gradle assemble/bundle/install, expo run, flutter 
 cap/cordova, and package scripts or make targets that call them) are never run on this machine: they are denied
 whether or not `heavy-job run|hold` wraps them, with the project's own way to get the build from the cloud
 (`cloud-tests build`), unless the project is excluded in the cloud-tests config piece (`excluded_names`,
-`excluded_owners`, `excluded_paths`).
+`excluded_owners`, `excluded_paths`) or declares itself excluded in its own `.claude/toolkit-override/cloud-tests.json`
+(`{"excluded": true}`) and the machine's owner approved that file (`project-override approve`); a declared but
+unapproved file is refused with a text that says what to approve.
 
 What it does not cover: heavy jobs started by project scripts or by processes the agent did not type
 (heavy-job's own `scan` sees those), and anything the classifier considers light. It never scans /proc, so

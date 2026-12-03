@@ -83,6 +83,4 @@ Cabecera de contexto + tabla con columnas:
 ## Relación
 
 - `openspec list --json` / `openspec status --change <name> --json` — fuente de datos.
-- `.claude/context/openspec-docs/README.md` — índice OpenSpec del proyecto.
-- `qa-reports-open-chrome.mdc` — abrir informe HTML en Chrome.
 - `/opsx-archive`, `/archiva-tarea` — archivar cuando un cambio esté listo.

@@ -43,6 +43,10 @@ folder; they exist for tests. The same piece's key `no_worktrees` (a list of rep
 default empty) names repositories where no worktree is ever created: `add` and the hooks refuse
 there, so an isolated subagent launched while the shell sits in one (a notes vault) fails at once
 instead of branching that repository.
+
+A repository declares the same about itself in `.claude/toolkit-override/worktree-location.json`
+(`{"no_worktrees": true}`, see `project-override`; a restriction, honoured as written); the machine key remains for
+repositories the owner cannot or must not write to.
 """
 
 import argparse
@@ -62,6 +66,12 @@ try:
 except ImportError:  # the script copied without the toolkit lib still works with its defaults
     def _load_config(piece, defaults=None):
         return dict(defaults or {})
+
+try:
+    from project_override import flag as _project_flag
+except ImportError:  # copied without the toolkit lib: a repository then declares nothing
+    def _project_flag(piece, key, cwd=None, approved_only=False):
+        return False
 
 CONFIG = _load_config('worktree-location', {'root': '~/worktrees'})
 ROOT = os.environ.get('CLAUDE_WORKTREES_ROOT') or os.path.expanduser(CONFIG['root'])
@@ -275,6 +285,10 @@ def add(repo, branch, base='HEAD'):
     if os.path.realpath(main) in NO_WORKTREES:
         raise Refused('%s is listed in no_worktrees: no worktree is created in it. If an isolated subagent was being '
                       'launched, cd back to the project and launch it again' % main)
+    if _project_flag('worktree-location', 'no_worktrees', main):
+        raise Refused('%s declares no_worktrees in .claude/toolkit-override/worktree-location.json: no worktree is '
+                      'created in it. If an isolated subagent was being launched, cd back to the project and launch '
+                      'it again' % main)
     parent, ddev = worktrees_dir(main)
     lock_name = '%s-%s.lock' % (project_name(main), hashlib.sha1(main.encode()).hexdigest()[:8])
     os.makedirs(STATE, exist_ok=True)
