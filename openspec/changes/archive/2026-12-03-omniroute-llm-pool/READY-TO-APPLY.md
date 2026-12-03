@@ -1,5 +1,7 @@
 # READY TO APPLY — omniroute-llm-pool (task 6.5 only)
 
+> **Superseded 2026-12-03.** This verdict is historical: the change was closed at stage 0 (no-go on 2026-12-01) and by the developer's decision not to build it on 2026-12-03. See the closing decision in `proposal.md`.
+
 > **Date:** 2026-11-27, after the apply of stage 0 and of task 6.4
 
 ## Verdict
