@@ -40,7 +40,11 @@ number or the word `no-limit`; any other value is off:
   free_message_projects  absolute directories (`~` allowed; a relative entry is ignored): a sender in the same project
                          as one of them writes to any session without a dialog. Only sending: what a received message
                          may authorise does not change. It is checked after the marker exceptions, so their refusals
-                         of a stale or repeated marker keep working.
+                         of a stale or repeated marker keep working. A project says the same about itself in its own
+                         repository: `{"free_messages": true}` in `.claude/toolkit-override/supervision.json`, which
+                         counts only while the machine's owner has approved that file (`project-override approve`),
+                         because it gives the project more than the machine allows. The machine list remains for a
+                         repository the owner cannot write to.
 
 Paths for tests: CROSS_PROJECT_GATE_{STATE,REGISTRY,APP_SESSIONS,CONFIG_DIRS,LOCKS,REVIVE,UPDATED_GLOBS},
 ACCOUNT_SWITCH_STATE, ACCOUNT_SWITCH_PROJECTS, PROJECT_PAUSE_BIN.
@@ -58,6 +62,11 @@ try:
 except ImportError:  # a library older than `no-limit`, or none: the two options are off
     def _load_minutes(piece, key):
         return 0.0
+try:
+    from project_override import flag as _project_flag
+except ImportError:  # no library: a project then declares nothing about itself
+    def _project_flag(piece, key, cwd=None, approved_only=False):
+        return False
 CONFIG = _load_config("supervision", {
     "account_switch_marker": "[cambio de cuenta]",
     "project_resume_marker": "[reanudar proyecto]",
@@ -762,13 +771,16 @@ def spend(state: dict, ids) -> None:
 
 
 def free_project(mine: str) -> bool:
-    """True when the sender's project is the same project as a directory of `free_message_projects`.
+    """True when the sender's project declares `free_messages` in its own approved override, or is the same project
+    as a directory of `free_message_projects`.
 
     An entry counts only as an absolute path (after `~` expansion). A relative one is ignored, never resolved against
     the working directory: project_root runs git in the directory it is given, so a relative entry would select
     whatever project the hook happens to run in, and the exception would depend on where it runs."""
     if not mine:
         return False
+    if _project_flag('supervision', 'free_messages', mine):  # the project's own, approved, override
+        return True
     for entry in FREE_PROJECTS:
         path = os.path.expanduser(entry)
         if os.path.isabs(path) and same_project(project_root(path), mine):
@@ -957,7 +969,7 @@ def _main() -> int:
         return 0
 
     # After the marker checks above, so a stale or repeated marker is refused for a free project too.
-    if FREE_PROJECTS and free_project(mine):
+    if free_project(mine):
         log(sid, "allow-free-project", to, "proyecto declarado libre: " + (os.path.basename(mine) or mine))
         return 0
 

@@ -33,7 +33,9 @@ What it denies:
 
 Config piece `mail-send-gate` (a wrong-shaped or missing value keeps the default; a pattern that does not compile is
 skipped and logged): exempt_paths [] (folders whose own Bash send flow is authorised; connector tools are never
-exempted), extra_commands [], drafts false, send_tools, draft_tools, read_tools, ignore_servers, mail_servers,
+exempted; a project says the same about itself with `{"exempt": true}` in its own
+`.claude/toolkit-override/mail-send-gate.json`, which counts only while the machine's owner has approved that file with
+`project-override approve`), extra_commands [], drafts false, send_tools, draft_tools, read_tools, ignore_servers, mail_servers,
 mail_read_tools (regexes, case insensitive). A missing or corrupt config gives these code defaults, which deny.
 
 Known limits: a send inside a script file (`python3 send.py`, `bash send.sh`), a module (`python3 -m x`), a project
@@ -71,6 +73,11 @@ try:
 except ImportError:  # no helper, or one older than load_checked: the code's defaults
     def _load_config(piece, defaults):
         return dict(defaults)
+try:
+    from project_override import flag as _project_flag
+except ImportError:  # no library: a project then declares nothing about itself
+    def _project_flag(piece, key, cwd=None, approved_only=False):
+        return False
 
 DEFAULTS = {
     'exempt_paths': [],
@@ -698,7 +705,8 @@ def decide_bash(sid, payload, cfg):
         category = check_text(command)
     if not category:
         return
-    if exempt(payload.get('cwd'), cfg['exempt_paths']):
+    if exempt(payload.get('cwd'), cfg['exempt_paths']) or (
+            payload.get('cwd') and _project_flag('mail-send-gate', 'exempt', payload.get('cwd'))):
         log_decision(sid, payload.get('tool_name'), 'allow', 'allow-exempt')
         return
     log_decision(sid, payload.get('tool_name'), 'deny', 'deny-' + category)
