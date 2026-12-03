@@ -1,12 +1,12 @@
 ---
-description: "Informe QA honesto con capturas mobile→desktop, matriz combinatoria, sin alucinaciones — /qa, informe qa, reporte qa (L2; extends 00-verification-gate)"
+description: "Informe QA honesto con capturas mobile→desktop, matriz combinatoria, sin alucinaciones — /qa, informe qa, reporte qa (L2; extends the project's verification gate)"
 globs: .cursor/QAtest/**/*
 alwaysApply: false
 ---
 
 # Comando QA — informe honesto con evidencia visual (L2)
 
-**Extends** `00-verification-gate.mdc` — does **not** replace L1. Loads on `/qa` or trigger phrases below.
+**Extends** the project's own verification gate, if it has one (`## Project rules` of `.cursor/toolkit-override/openspec.md`) — does **not** replace it. Loads on `/qa` or trigger phrases below.
 
 ## Triggers
 
@@ -25,8 +25,8 @@ Before overall PASS on a `/qa` session:
 1. **HTML report:** `.cursor/QAtest/<run-slug>/qa-report-<run-slug>.html` (+ `.md` twin).
 2. **Matrix:** `.cursor/QAtest/<run-slug>/matrix.md` with stable `row_id` per row.
 3. **Captures:** `capturas/R-NN-mobile.png` then `capturas/R-NN-desktop.png` per UI row.
-4. **Timestamp:** seconds + timezone in header (`qa-reports-timestamp-mandatory.mdc`).
-5. **Chrome:** agent opens report same turn (`qa-reports-open-chrome.mdc`).
+4. **Timestamp:** seconds + timezone in header.
+5. **Chrome:** agent opens report same turn.
 
 ## Screenshot order and hygiene (REQ-QA-CAPTURE-01)
 
@@ -35,7 +35,7 @@ Before overall PASS on a `/qa` session:
 | Order in report | **Mobile first**, **desktop second** — per row, per section |
 | Pre-capture | Dismiss cookie banners, modals, debug overlays, toasts blocking subject |
 | Post-capture | Agent validates PNG — subject visible at a glance; re-capture if obstructed |
-| Inline evidence | Each `<figcaption>` in natural language (Spanish) — what the image proves |
+| Inline evidence | Each `<figcaption>` in natural language (report language) — what the image proves |
 | No detached gallery | Screenshots embedded at the step that references them |
 
 ## Combinatorial policy (REQ-QA-LIMIT-01)
@@ -61,12 +61,12 @@ Always include: happy path, validation errors, permission denied (if applicable)
 ## Authentication (REQ-QA-AUTH-01)
 
 - One login attempt per username per chat session.
-- Flood → `BLOCKED (credentials)` — no retry (`auth-credential-failure-no-retry.mdc`).
+- Flood → `BLOCKED (credentials)` — no retry.
 
 ## URL resolution (REQ-QA-URL-01)
 
 ```bash
-BASE=<resolve from project stack rule — Compose, .env, smoke script>
+BASE=<resolve from the project's override or docs — Compose, .env, smoke script>
 ```
 
 ## Close format
@@ -85,11 +85,6 @@ BASE=<resolve from project stack rule — Compose, .env, smoke script>
 
 - Skill: `.cursor/skills/qa/SKILL.md`
 - Command: `.cursor/commands/qa.md`
-- Template: `qa-report-template-non-technical.mdc`
-- Inline evidence: `qa-local-natural-language-inline-evidence.mdc`
 - Deep matrix (no HTML): `comando-verificar-a-fondo.mdc`
-- Chrome open: `qa-reports-open-chrome.mdc`, `comando-html.mdc`
-
-## Index
-
-Registered as **L2 only** in `00-rules-priority-index.mdc` — **not** L1.
+- Chrome open: `comando-html.mdc`
+- Project gate and report conventions: the project's own verification gate, if it has one (`## Project rules` of `.cursor/toolkit-override/openspec.md`)

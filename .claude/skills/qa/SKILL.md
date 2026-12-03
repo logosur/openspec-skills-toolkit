@@ -7,7 +7,7 @@ description: Honest QA HTML report with mobile-first then desktop screenshots, c
 
 > **Command:** `.claude/commands/qa.md`  
 > **Rule (L2):** `.claude/skills/qa/SKILL.md`  
-> **Template:** `qa-report-template-non-technical.mdc`
+> **Template:** Phase 5 below, or the project's own report template (override `## Evidence and reports`)
 
 When `/qa` runs, **read this skill in the same turn** and execute Phases 0–6. Delivers a stakeholder HTML report with verified screenshots (mobile first, desktop second) and a combinatorial matrix — **no hallucinations**.
 
@@ -15,11 +15,11 @@ When `/qa` runs, **read this skill in the same turn** and execute Phases 0–6. 
 
 ## Preconditions
 
-- Local stack running — resolve from target project stack rule (`.claude/skills/00-openspec-stack-agnostic/SKILL.md`).
+- Local stack running — resolve from the project's toolkit override or docs (`.claude/skills/00-openspec-stack-agnostic/SKILL.md`).
 - Base URL from project docs — never hardcode ports (REQ-QA-URL-01).
-- Browser DevTools MCP for UI rows (`browser-devtools-use.mdc`).
-- Auth: project E2E helper once per role; no login retries (`auth-credential-failure-no-retry.mdc`).
-- Run **without questions** — deliver partial report with BLOCKED sections instead of stopping (`qa-report-template-non-technical.mdc` §0).
+- Browser DevTools MCP for UI rows (or the project's browser/E2E runner).
+- Auth: project E2E helper once per role (override `## Browser and E2E`); no login retries.
+- Run **without questions** — deliver partial report with BLOCKED sections instead of stopping.
 
 ---
 
@@ -32,11 +32,11 @@ Parse scope from lines after the command:
 | **`current diff`** (default) | `git diff HEAD --name-only`; record paths in matrix header |
 | Route | Inventory forms, blocks, libraries on route |
 | Module | Routes, forms, services, permissions |
-| Role | Load `qa-local-roles-registry.mdc`; bound matrix to role surfaces |
+| Role | Load the project's role registry (override `## Browser and E2E`); bound matrix to role surfaces |
 | OpenSpec slug | Read `openspec/changes/<slug>/VERIFY.md`; merge scenario IDs |
 | Title / ticket | Report `<h1>` + `<run-slug>` (kebab-case) |
 
-Derive **`<run-slug>`**: e.g. `rider-jornada-toggle`, `cierre-pedido-qa`.
+Derive **`<run-slug>`**: e.g. `settings-toggle`, `checkout-smoke`.
 
 Create run folder:
 
@@ -45,7 +45,7 @@ Create run folder:
 .claude/QAtest/<run-slug>/capturas/
 ```
 
-If config/schema files in diff → run project config import/migrate + cache rebuild before UI rows (per stack rule).
+If config/schema files in diff → run project config import/migrate + cache rebuild before UI rows (per the project override or docs).
 
 ---
 
@@ -53,13 +53,13 @@ If config/schema files in diff → run project config import/migrate + cache reb
 
 Document in matrix header:
 
-**Forms:** `form_id`, fields, `#options`, `#states`, `#ajax`, validators, multistep pages.
+**Forms:** form id, fields, options, conditional visibility, async/partial updates, validators, multistep pages.
 
 **Factors (F1…Fn):** every discrete input that changes output — booleans, enums, roles, preconditions, toggles, permission states.
 
 **UI:** touched assets, exact URLs from describe.
 
-**Roles:** from `qa-local-roles-registry.mdc` when access varies.
+**Roles:** from the project's role registry (override `## Browser and E2E`) when access varies.
 
 **Form event map:** update `.claude/context/testing/form-event-map.md` when form scope is non-trivial.
 
@@ -162,15 +162,15 @@ Primary files:
 .claude/QAtest/<run-slug>/qa-report-<run-slug>.md
 ```
 
-Use timestamp from `tests/e2e/scripts/lib/report-timestamp.mjs` semantics (`qa-reports-timestamp-mandatory.mdc`):
+Use a timestamp with seconds and timezone (the project's own timestamp helper, when it has one):
 
 ```html
-<p class="meta">Generado: <time datetime="…">YYYY-MM-DD HH:MM:SS Europe/Madrid</time></p>
+<p class="meta">Generado: <time datetime="…">YYYY-MM-DD HH:MM:SS <timezone></time></p>
 ```
 
 ### Report structure (mandatory)
 
-1. **`<h1>` Title** — scope in plain language (Spanish for stakeholders).
+1. **`<h1>` Title** — scope in plain language (in the report language, see below).
 2. **Intro paragraph** — what we are checking, why it matters for the business, environment (local URL, branch, commit short).
 3. **Timestamp** — visible with seconds + timezone.
 4. **Executive summary** — pass/fail/mixed counts; top risks in natural language.
@@ -182,7 +182,7 @@ Use timestamp from `tests/e2e/scripts/lib/report-timestamp.mjs` semantics (`qa-r
    - **Mobile figure first** (`<figure>` + `<figcaption>` natural language — what the image proves).
    - **Desktop figure second** (same structure).
    - Images clickable full-size (`<a href="capturas/…" target="_blank"><img …></a>`).
-   - Max **2 images per visual row** (mobile | desktop side by side OK per `qa-report-template-non-technical.mdc` §9.1).
+   - Max **2 images per visual row** (mobile | desktop side by side OK).
 7. **Coverage matrix** — roles × areas when multi-surface.
 8. **Findings table** — FAIL/BLOCKED rows with severity (S1–S4 plain language).
 9. **Combinatorics annex** — link to `matrix.md`; list UNCOVERED if pairwise.
@@ -199,7 +199,7 @@ Use timestamp from `tests/e2e/scripts/lib/report-timestamp.mjs` semantics (`qa-r
 
 - Semantic HTML5, inline `<style>` for `file://`.
 - Readable typography; section cards; verdict color badges.
-- Language: **Spanish** for stakeholder prose (`reports-audits-spanish.mdc`).
+- Language: the project's report language (override `## Evidence and reports`); default, the developer's language.
 
 ---
 
@@ -208,11 +208,10 @@ Use timestamp from `tests/e2e/scripts/lib/report-timestamp.mjs` semantics (`qa-r
 Agent runs (same turn):
 
 ```bash
-bash .claude/scripts/open-html-in-chrome.sh \
-  "$(git rev-parse --show-toplevel)/.claude/QAtest/<run-slug>/qa-report-<run-slug>.html"
+google-chrome "file://$(git rev-parse --show-toplevel)/.claude/QAtest/<run-slug>/qa-report-<run-slug>.html"
 ```
 
-Fallbacks per `open-links-in-chrome-not-ide.mdc`: `google-chrome`, `chromium-browser`, `xdg-open`.
+Fallbacks (same `file://` URL): `chromium-browser`, then `xdg-open`.
 
 **Prohibited:** IDE browser as substitute for developer viewing.
 
@@ -239,13 +238,13 @@ No display → **Not verified:** headless; cite absolute `file://` path.
 | Mobile | 390×844 | **First** |
 | Desktop | 1280×720 | **Second** |
 
-Embedded images: respect minimum **768×588** for desktop; mobile may be narrower but must be **legible** and paired with desktop (`qa-report-template-non-technical.mdc` §9).
+Embedded images: respect minimum **768×588** for desktop; mobile may be narrower but must be **legible** and paired with desktop.
 
 ---
 
 ## Project stack commands (resolve from target repo)
 
-| Purpose | Resolve from project stack rule |
+| Purpose | Resolve from the project override or docs |
 |---------|----------------------------------|
 | Base URL | Compose, `.env`, smoke script |
 | Branch / commit | `git rev-parse --abbrev-ref HEAD` / `--short HEAD` |
@@ -253,7 +252,7 @@ Embedded images: respect minimum **768×588** for desktop; mobile may be narrowe
 | Config / schema | Import when config in diff |
 | Lint | Project linter |
 | Tests | Narrowest project test target |
-| Open report | `bash .claude/scripts/open-html-in-chrome.sh <path>` |
+| Open report | `google-chrome "file://<abs path>"` (fallbacks: `chromium-browser`, `xdg-open`) |
 
 ---
 
@@ -263,7 +262,7 @@ Embedded images: respect minimum **768×588** for desktop; mobile may be narrowe
 2. **Matrix on paper only** — no browser/commands run.
 3. **Desktop-only** when mobile UI exists.
 4. **Cookie banner in evidence** — lazy capture accepted as PASS.
-5. **Detached screenshot gallery** — images must be inline at the step (`qa-local-natural-language-inline-evidence.mdc`).
+5. **Detached screenshot gallery** — images must be inline at the step.
 6. **Hallucinated PASS** — verdict without Actual column filled.
 7. **Skip validation-error combinations** — happy path alone is insufficient.
 8. **Pre-edit green tests** after code changed (VR-10).
@@ -279,8 +278,6 @@ Embedded images: respect minimum **768×588** for desktop; mobile may be narrowe
 | `/comando-verificar` | Technical matrix only — no HTML stakeholder report |
 | `/verifica-tarea` | OpenSpec compliance + matrix under `.claude/context/verification/` |
 | `/html` | Re-open report later |
-| `qa-local-orchestration-commands.mdc` | Full multi-role suite (L2/L3) — `/qa` is per-scope deep report |
-| `browser-product-qa-through-ui` | Form-only persistence policy |
 
 ---
 

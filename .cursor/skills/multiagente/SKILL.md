@@ -38,7 +38,7 @@ The goal is not to merely start work. The goal is to finish the task, verify it,
 1. Restate the task internally as acceptance criteria.
 2. Inspect the project before editing: stack, commands, relevant docs/rules, existing patterns, and current state.
 3. Create a short task list for orchestration when the work has more than one meaningful step.
-4. Launch subagents for independent or specialized work, in parallel only for disjoint files or material (the global rule `orquestacion-de-subagentes.md` says the same, where installed):
+4. Launch subagents for independent or specialized work, in parallel only for disjoint files or material:
    - No agent for a short lookup (about five tool calls): do it in the main agent.
    - One agent per independent piece with all its questions and micro-tasks in one brief; related questions on the same material go to one agent.
    - A follow-up goes to the same agent (if active in the last 5 minutes) or to a fresh one whose brief carries the previous result.
