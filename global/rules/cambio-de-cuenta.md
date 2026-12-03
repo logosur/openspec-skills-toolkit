@@ -20,6 +20,10 @@ tener que reanudarlas una a una.
   abierto. Si `ask-queue` tiene alguna pregunta en `asked` dirigida a ella, `account-switch` la anota como «questions»,
   con su propio texto: volver a presentar esas preguntas sin cambiarlas. Sigue pendiente hasta que recibe ese texto, se
   archiva o ya no queda ninguna sin contestar; haber ejecutado un turno no basta.
+- Una sesión parada en una espera en segundo plano, sin rol de supervisión y sin corte por el límite, tampoco deja rastro
+  en su transcripción. El registro de la app (`main.log`) dice qué sesiones cerró con tareas vivas; `account-switch` las
+  anota como «tasks» al servir la lista (puede ser después de detectar el cambio) y les envía un aviso propio. Todo aviso
+  dice que el proceso y lo que tenía en segundo plano murieron: la sesión comprueba qué estaba en vuelo antes de seguir.
 - Si la cuenta nueva tampoco tiene uso, el cambio espera a que vuelva (`not_before`) y nadie lo reclama antes.
 
 ## Lo que hace el agente
