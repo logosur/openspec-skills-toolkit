@@ -17,7 +17,8 @@ al proyecto equivocado mete instrucciones ajenas en su trabajo, y responderlo es
   el mensaje no se envía y, si de verdad hace falta, va a `ask-queue` con «No enviarlo».
 - **Opciones, apagadas por defecto** (pieza `supervision`; su valor real va en el override, no en el repositorio):
   `prior_approval_min` (un sí a un diálogo que nombra al destinatario o a su proyecto, contestado hace menos de ese
-  tiempo, vale una vez, aunque llegara antes de la negativa) y `free_message_projects` (carpetas absolutas cuyo
+  tiempo, vale una vez, aunque llegara antes de la negativa; con `no-limit` no caduca y lo gasta el primer envío que lo
+  usa) y `free_message_projects` (carpetas absolutas cuyo
   proyecto puede escribir a cualquier sesión; solo afecta a enviar, no a lo que un mensaje recibido autoriza).
 - **Excepciones: ninguna por defecto.** La puerta conoce cuatro (`account_switch`, `project_resume`, `skill_reload`,
   `supervisor_revive`). Solo valen las que el desarrollador enumere en `message_exceptions` de la pieza de configuración

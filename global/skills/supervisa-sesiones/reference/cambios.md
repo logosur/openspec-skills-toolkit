@@ -16,6 +16,14 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-03: `dialog_presence_min` y `prior_approval_min` aceptan `no-limit`
+
+1. No hay nada que rehacer al recargar: las dos opciones de la pieza `supervision` siguen apagadas por defecto y un número
+   de minutos vale como antes. Ahora también aceptan la palabra `no-limit` (sin plazo); cualquier otro valor es apagado.
+2. Si el override pone `dialog_presence_min` en `no-limit`, una sesión en la que el desarrollador contestó un diálogo
+   puede abrir más cuando los necesite, sin que el tiempo la cierre; el diálogo espera a que él vuelva. Con
+   `prior_approval_min` en `no-limit`, su sí a un envío concreto no caduca y lo gasta el primer envío que lo usa.
+
 ## 2026-12-02 (5): las apps Android se compilan en el corredor de la nube; Actions solo para iOS
 
 1. Lee de nuevo la regla `trabajos-pesados.md` (primera viñeta) y `piezas-opcionales.md`: `cloud-tests build <destino>`
