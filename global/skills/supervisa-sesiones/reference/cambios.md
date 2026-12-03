@@ -16,6 +16,18 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-03 (3): tras un cambio de cuenta, comprobar lo que murió y no recargar la skill
+
+1. Lee el párrafo «Tras compactar…» del núcleo: un «[cambio de cuenta]» ya no es motivo para invocar la skill otra vez.
+   El mensaje dice ahora que con tu proceso murió todo lo que tenías en segundo plano; lo compruebas antes de seguir.
+2. Haz esa comprobación una vez ahora, aunque no haya habido cambio de cuenta: por cada integración, prueba o encargo
+   que tu registro dé por «en espera», mira que la espera exista de verdad (`~/.claude/scripts/cloud-tests status`,
+   `~/.claude/scripts/heavy-job jobs`, tus tareas en segundo plano) y relanza la que falte. Una prueba en la nube sin
+   nadie que la espere ya la mueve sola el vigilante del sistema (`cloud-tests sweep`), pero su resultado sigue
+   siendo tuyo de recoger.
+3. En tu próximo parte, nombra lo que esté pendiente de una prueba o de una integración con su estado real, también si
+   estás en pausa: «en pausa» no sustituye a decir qué quedó a medias.
+
 ## 2026-12-03 (2): memoria antes de abrir varias sesiones locales
 
 1. Lee en `piezas-opcionales.md` el párrafo de `heavy-job memory` y ejecuta `~/.claude/scripts/heavy-job memory --help`
