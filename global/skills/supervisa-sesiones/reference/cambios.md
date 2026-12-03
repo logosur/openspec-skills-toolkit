@@ -16,6 +16,14 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-03 (2): memoria antes de abrir varias sesiones locales
+
+1. Lee en `piezas-opcionales.md` el párrafo de `heavy-job memory` y ejecuta `~/.claude/scripts/heavy-job memory --help`
+   (módulo `heavy-jobs`): los umbrales son porcentajes de la pieza de configuración `heavy-job`, la swap no decide, y
+   con WAIT se espera acotado y se lanza un solo agente de auditoría con el encargo de `--brief`.
+2. Si tu registro guarda umbrales propios de memoria, swap o carga para abrir sesiones, deja de usarlos: antes de abrir
+   varias sesiones locales a la vez ejecuta una vez `heavy-job memory --need <% de la RAM que usarán>`.
+
 ## 2026-12-03: `dialog_presence_min` y `prior_approval_min` aceptan `no-limit`
 
 1. No hay nada que rehacer al recargar: las dos opciones de la pieza `supervision` siguen apagadas por defecto y un número

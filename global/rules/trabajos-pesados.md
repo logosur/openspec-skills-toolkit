@@ -66,6 +66,8 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
 - `heavy-job status` dice quién ocupa cada hueco, la cola, la memoria y los HUÉRFANOS: workers de un runner muerto y
   procesos de un trabajo ya terminado, con el `kill <PID>` que los para. Un huérfano que gasta memoria o CPU ocupa
   hueco hasta que se para. Quien mata un runner comprueba con `heavy-job scan` que no deja nada suyo vivo.
+- **Antes de un paso local que necesita memoria:** `heavy-job memory --need <% de la RAM>`; con WAIT, el procedimiento
+  de espera y auditoría de `heavy-job memory --help` (encargo: `--brief --need <%>`).
 - **Tests en la nube:** en un proyecto con `.claude/cloud-tests.json`, las suites que declara se piden con
   `~/.claude/scripts/cloud-tests request --suite <suite>` y se esperan con `cloud-tests wait <run>` en segundo plano.
   Las dos cosas son ligeras, porque la suite no corre en esta máquina. Se vuelve a `heavy-job` si contesta `LOCAL`,
