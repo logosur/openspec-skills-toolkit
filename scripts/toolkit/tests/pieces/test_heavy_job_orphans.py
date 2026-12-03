@@ -341,3 +341,56 @@ class UnitMatchTest(unittest.TestCase):
     def test_unreadable_cgroup_is_not_the_job(self):
         self.assertFalse(self.hj.in_unit(None, 'heavy-job-X.service'))
         self.assertFalse(self.hj.in_unit(b'', 'heavy-job-X.service'))
+
+
+# Run in a child interpreter: a runner that deadlocks on its own lock would hang the test process.
+NESTED_SIGCHLD = r'''
+import importlib.machinery, importlib.util, os, signal, sys
+
+loader = importlib.machinery.SourceFileLoader('heavy_job_nested', sys.argv[1])
+module = importlib.util.module_from_spec(importlib.util.spec_from_loader('heavy_job_nested', loader))
+loader.exec_module(module)
+stop = module.start_collector(os.getpid())
+handler = signal.getsignal(signal.SIGCHLD)
+tried = 0
+for k in range(1, 200):
+    calls = 0
+
+    def inject(frame, event, arg):
+        # What a second SIGCHLD does when it arrives while the first one is being handled: the handler runs again on
+        # the same thread, at the k-th call (Python or C) the first handler makes. Every k is tried, so one of them
+        # lands inside any lock the handler holds.
+        global calls
+        if event in ('call', 'c_call'):
+            calls += 1
+            if calls == k:
+                handler(signal.SIGCHLD, None)
+
+    sys.setprofile(inject)
+    handler(signal.SIGCHLD, None)
+    sys.setprofile(None)
+    tried += 1
+    if calls < k:
+        break
+stop()
+print('ok', tried)
+'''
+
+
+class CollectorSignalTest(unittest.TestCase):
+    """The SIGCHLD handler of the runner's collector never waits for a lock (it hung the runner, and its slots, when
+    two children ended together: the stop of a redundant local job by cloud-tests then had to SIGKILL it)."""
+
+    def test_a_second_sigchld_inside_the_handler_does_not_deadlock(self):
+        home = tempfile.mkdtemp(prefix='heavy-job-collector-home-')
+        self.addCleanup(shutil.rmtree, home, True)
+        env = dict(os.environ, HOME=home, CLAUDE_TOOLKIT_CONFIG_DIR=os.path.join(home, 'config'),
+                   HEAVY_JOB_INTERVENTIONS_LOG=os.path.join(home, 'i.log'),
+                   PROJECT_PAUSE_BIN=os.path.join(home, 'none'), CLOUD_TESTS_BIN=os.path.join(home, 'none'))
+        try:
+            out = subprocess.run([sys.executable, '-I', '-c', NESTED_SIGCHLD, SCRIPT], capture_output=True, text=True,
+                                 timeout=30, env=env)
+        except subprocess.TimeoutExpired as err:
+            self.fail(f'the SIGCHLD handler deadlocked when it ran inside itself: {err.stderr or ""}')
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertRegex(out.stdout, r'^ok \d+$')
