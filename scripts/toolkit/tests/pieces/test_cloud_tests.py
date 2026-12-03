@@ -7,12 +7,14 @@ throwaway HOME and these overrides:
   CLOUD_TESTS_API           an unroutable local URL, and CLOUD_TESTS_CREDENTIALS a missing file (no login, no API);
   CLOUD_TESTS_STATE         the ledger in a temp dir;
   CLOUD_TESTS_OWN_KEY=1     the project key without supervisor-lock (one test removes it on purpose);
-  CLOUD_TESTS_NO_PUMP=1     no detached pump;
+  CLOUD_TESTS_NO_PUMP=1     no detached pump (the pump tests set it to 0 and stop what they start, by pid);
+  CLOUD_TESTS_PUMP_LAUNCHER=popen   a pump is a plain child, never a transient unit of the real user manager;
   HEAVY_JOB_BIN / HEAVY_JOB_DIR, PROJECT_PAUSE_BIN, CLAUDE_TOOLKIT_CONFIG_DIR, GIT_CONFIG_GLOBAL (a test identity for
   the throwaway repositories) and GIT_CONFIG_SYSTEM.
 Remotes are local paths or GitHub URLs that no command here contacts (`check` and `local-guard` never fetch).
 """
 import contextlib
+import fcntl
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -21,6 +23,7 @@ import itertools
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -68,7 +71,7 @@ class Base(unittest.TestCase):
             GIT_CONFIG_GLOBAL=gitconfig, GIT_CONFIG_SYSTEM=os.devnull,
             CLOUD_TESTS_STATE=self.state, CLOUD_TESTS_CLAUDE=claude, CLOUD_TESTS_LIMIT='none',
             CLOUD_TESTS_API='http://127.0.0.1:9', CLOUD_TESTS_CREDENTIALS=os.path.join(self.tmp, 'no-login.json'),
-            CLOUD_TESTS_OWN_KEY='1', CLOUD_TESTS_NO_PUMP='1',
+            CLOUD_TESTS_OWN_KEY='1', CLOUD_TESTS_NO_PUMP='1', CLOUD_TESTS_PUMP_LAUNCHER='popen',
             CLOUD_TESTS_ACCOUNT_SWITCH=os.path.join(self.tmp, 'no-account-switch'),
             HEAVY_JOB_BIN=HEAVY_JOB, HEAVY_JOB_DIR=self.mkdir('hj'), HEAVY_JOB_SLOTS='1', HEAVY_JOB_LIGHT_SLOTS='1',
             HEAVY_JOB_SCAN='0', HEAVY_JOB_SETTLE='0', HEAVY_JOB_MIN_AVAIL_GIB='0', HEAVY_JOB_POLL='0.2',
@@ -385,6 +388,310 @@ class TestOptionalPieces(Base):
         self.assertTrue(r.stdout.startswith('SKIP no CLI login'), r.stdout)
 
 
+class TestPumpRevival(Base):
+    """2026-12-03: a project sat 22 h with a run past its deadline and seven queued behind it and no pump alive. `sweep`
+    (every 10 min from the machine's watchdog) now restarts the pump of every ledger with a queued or sent run and no
+    live pump. Everything runs against a fake `claude`; the pumps these tests start are stopped by pid."""
+
+    def setUp(self):
+        super().setUp()
+        self.origin = os.path.join(self.tmp, 'origin.git')
+        self.git('init', '-q', '--bare', '-b', 'main', self.origin, cwd=self.tmp)
+        self.proj = self.repo('proj', remote=self.origin)
+        self.fake_log = os.path.join(self.tmp, 'claude.log')
+        self.fake = os.path.join(self.tmp, 'claude-ok')
+        with open(self.fake, 'w') as f:
+            f.write(self.module().FAKE_CLAUDE)
+        os.chmod(self.fake, 0o755)
+        self.pump_env = {'CLOUD_TESTS_NO_PUMP': '0', 'CLOUD_TESTS_PUMP_INTERVAL': '1', 'CLOUD_TESTS_CLAUDE': self.fake,
+                         'FAKE_CLAUDE_LOG': self.fake_log, 'CLOUD_TESTS_ALLOW_ANY_REMOTE': '1'}
+        self.env.update(self.pump_env)    # in-process calls (Project, ledger) see it too
+        self.m = self.module()
+        self.key = self.m.Project(self.proj).key
+        self.addCleanup(self.stop_pump)
+
+    def lock_path(self):
+        return os.path.join(self.state, f'{self.key}.pump.lock')
+
+    def pump_pid(self):
+        try:
+            with open(self.lock_path()) as f:
+                return int(f.read() or 0)
+        except (OSError, ValueError):
+            return 0
+
+    def stop_pump(self):
+        """Stops the pump this test started, by the pid in its lock file and only if that pid is a pump of ours."""
+        pid = self.pump_pid()
+        try:
+            with open(f'/proc/{pid}/cmdline', 'rb') as f:
+                cmdline = f.read()
+            ours = self.proj.encode() in cmdline and b'pump' in cmdline
+        except OSError:
+            return
+        if pid > 1 and ours:
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    return
+                end = time.time() + 5
+                while time.time() < end and os.path.exists(f'/proc/{pid}'):
+                    time.sleep(0.1)
+
+    def wait_for(self, cond, timeout=30):
+        end = time.time() + timeout
+        while time.time() < end:
+            if cond():
+                return True
+            time.sleep(0.2)
+        return cond()
+
+    def entry(self, rid, state, **kw):
+        now = time.time()
+        e = {'run': rid, 'key': 'k' + rid, 'suite': 'ci', 'command': 'make ci', 'ref': 'main', 'sha': 'a' * 40,
+             'tree': 'b' * 40, 'timeout_min': 30, 'created': now - 3600, 'queued_at': now - 3600, 'state': state,
+             'local_match': []}
+        e.update(kw)
+        return e
+
+    def seed(self, runs, runner=None, **extra):
+        """Writes the ledger of the test project through the script's own `ledger`, then the given runs and fields."""
+        proj = self.m.Project(self.proj)
+        with self.m.ledger(proj) as data:
+            data['runs'] = runs
+            data['runner'] = runner
+            data.update(extra)
+        return proj
+
+    def ledger_data(self):
+        with open(os.path.join(self.state, f'{self.key}.json')) as f:
+            return json.load(f)
+
+    def sweep(self, *args, env=None):
+        r = self.cli('sweep', *args, env=dict(self.pump_env, **(env or {})))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    def frozen(self, overdue=72000):
+        """The verified case: a sent run 20 h past its deadline, runs queued behind it, an old one past QUEUE_MAX_S.
+        `overdue` is how long ago the deadline of the sent run passed."""
+        now = time.time()
+        runner = {'session': 'session_OLD', 'created': now - 80000, 'runs': 1, 'brief_version': self.m.BRIEF_VERSION,
+                  'kit_sha': self.m.kit_sha()}
+        return self.seed({
+            'S': self.entry('S', 'sent', created=now - 80000, queued_at=now - 80000, session='session_OLD',
+                            dispatched=now - 79000, deadline=now - overdue),
+            'Q1': self.entry('Q1', 'queued', created=now - 900, queued_at=now - 900),
+            'Q2': self.entry('Q2', 'queued', created=now - 600, queued_at=now - 600),
+            'OLD': self.entry('OLD', 'queued', created=now - 79000, queued_at=now - 79000)}, runner)
+
+    def test_the_ledger_records_where_a_pump_can_be_started_from(self):
+        self.seed({})
+        data = self.ledger_data()
+        self.assertEqual((data['checkout'], data['top']), (self.proj, self.proj))
+
+    @unittest.skipUnless(shutil.which('script'), 'script(1) is needed by the fake claude launch (util-linux)')
+    def test_sweep_restarts_the_pump_and_the_frozen_queue_moves_even_without_the_sessions_api(self):
+        self.frozen()
+        self.assertFalse(self.m.pump_alive(self.key))
+        out = self.sweep()      # no CLI login: the sessions API is unavailable
+        self.assertTrue(out.startswith('SKIP no CLI login'), out)
+        self.assertIn(f'PUMPED {self.key} queued=3 sent=1', out)
+        # the first tick: the run found 20 h past its deadline expires (nobody waits for it and a second runner would
+        # spend usage on an old commit), the old queued one too, and the oldest fresh one goes to a new runner
+        def moved():
+            return self.ledger_data()['runs']['Q1']['state'] == 'sent'
+        self.assertTrue(self.wait_for(moved), json.dumps(self.ledger_data()['runs']))
+        data = self.ledger_data()
+        self.assertEqual((data['runs']['S']['state'], data['runs']['S'].get('expired_reason')), ('expired', 'deadline'))
+        self.assertNotIn('redispatched', data['runs']['S'])
+        self.assertTrue(data['runner']['session'].startswith('session_FAKE'), data['runner'])
+        self.assertEqual(data['runs']['Q1']['session'], data['runner']['session'])
+        self.assertEqual(data['runs']['Q2']['state'], 'queued')
+        self.assertEqual((data['runs']['OLD']['state'], data['runs']['OLD'].get('expired_reason')), ('expired', 'queue'))
+        self.assertTrue(self.m.pump_alive(self.key), 'the pump keeps the lock while runs are sent')
+        self.assertGreater(self.pump_pid(), 0)
+        self.assertNotIn('PUMPED', self.sweep())      # a live pump is left alone
+
+    @unittest.skipUnless(shutil.which('script'), 'script(1) is needed by the fake claude launch (util-linux)')
+    def test_a_run_just_past_its_deadline_still_goes_out_again_once(self):
+        self.frozen(overdue=600)       # within STALE_DEADLINE_S: its requester may still be waiting
+        self.assertIn(f'PUMPED {self.key}', self.sweep())
+        def moved():
+            run = self.ledger_data()['runs']['S']
+            return run['state'] == 'sent' and run.get('session') != 'session_OLD'
+        self.assertTrue(self.wait_for(moved), json.dumps(self.ledger_data()['runs']['S']))
+        self.assertEqual(self.ledger_data()['runs']['S'].get('redispatched'), 1)
+
+    def test_dry_run_prints_would_pump_and_starts_nothing(self):
+        self.frozen()
+        before = self.ledger_data()
+        out = self.sweep('--dry-run')
+        self.assertIn(f'WOULD_PUMP {self.key} queued=3 sent=1', out)
+        self.assertNotIn('PUMPED', out)
+        self.assertFalse(os.path.exists(os.path.join(self.state, f'{self.key}.pump.log')), 'no pump was started')
+        self.assertFalse(self.m.pump_alive(self.key))
+        self.assertEqual(self.ledger_data(), before)
+
+    def test_a_ledger_with_a_live_pump_is_left_alone(self):
+        self.frozen()
+        with open(self.lock_path(), 'a+') as holder:     # what a running pump holds
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for args in ((), ('--dry-run',)):
+                out = self.sweep(*args)
+                self.assertNotIn('PUMP', out)
+        self.assertFalse(os.path.exists(os.path.join(self.state, f'{self.key}.pump.log')))
+
+    def test_a_stale_pid_in_the_lock_file_does_not_count_as_a_live_pump(self):
+        self.frozen()
+        with open(self.lock_path(), 'w') as f:
+            f.write(str(os.getpid()))   # alive, but not holding the lock
+        self.assertIn('WOULD_PUMP', self.sweep('--dry-run'))
+
+    def test_a_ledger_with_nothing_queued_or_sent_is_left_alone(self):
+        self.seed({'D': self.entry('D', 'done'), 'X': self.entry('X', 'expired'), 'L': self.entry('L', 'local'),
+                   'U': self.entry('U', 'superseded')})
+        for args in ((), ('--dry-run',)):
+            self.assertNotIn('PUMP', self.sweep(*args))
+        self.assertFalse(os.path.exists(os.path.join(self.state, f'{self.key}.pump.log')))
+
+    def test_without_a_usable_checkout_it_says_so_and_starts_nothing(self):
+        self.frozen()
+        path = os.path.join(self.state, f'{self.key}.json')
+        for fields in ({}, {'checkout': os.path.join(self.tmp, 'gone'), 'top': os.path.join(self.tmp, 'gone2')}):
+            data = self.ledger_data()
+            data.pop('checkout', None), data.pop('top', None)    # a ledger written before the fields existed...
+            data['common'] = os.path.join(self.tmp, 'origin.git')   # ...of a bare repository (no /.git to go up from)
+            data.update(fields)
+            with open(path, 'w') as f:
+                json.dump(data, f)
+            for args in ((), ('--dry-run',)):
+                out = self.sweep(*args)
+                self.assertIn(f'SKIP_PUMP {self.key} no checkout', out)
+                self.assertNotIn('PUMPED', out)
+        self.assertFalse(os.path.exists(os.path.join(self.state, f'{self.key}.pump.log')))
+
+    def test_a_ledger_from_before_the_checkout_field_is_resolved_through_its_git_common_dir(self):
+        self.frozen()
+        path = os.path.join(self.state, f'{self.key}.json')
+        data = self.ledger_data()
+        data.pop('checkout'), data.pop('top')
+        common = os.path.join(self.proj, '.git')
+        self.assertEqual(data['common'], common)
+        with open(path, 'w') as f:
+            json.dump(data, f)
+        self.assertIn(f'WOULD_PUMP {self.key} queued=3 sent=1', self.sweep('--dry-run'))
+        self.assertFalse(os.path.exists(os.path.join(self.state, f'{self.key}.pump.log')))
+        self.assertIn(f'PUMPED {self.key} queued=3 sent=1', self.sweep())
+        self.assertTrue(self.wait_for(lambda: self.pump_pid() > 0 and self.m.pump_alive(self.key), 15))
+        # a bare repository, or any common dir that does not end in /.git, gives no directory to start from
+        self.stop_pump()
+        self.assertTrue(self.wait_for(lambda: not self.m.pump_alive(self.key), 10))
+        for odd in (os.path.join(self.tmp, 'origin.git'), os.path.join(self.proj, '.git', 'worktrees')):
+            data['common'] = odd
+            with open(path, 'w') as f:
+                json.dump(data, f)
+            self.assertIn(f'SKIP_PUMP {self.key} no checkout', self.sweep('--dry-run'))
+
+    def test_a_removed_worktree_falls_back_to_the_main_checkout_and_a_foreign_one_is_refused(self):
+        self.frozen()
+        path = os.path.join(self.state, f'{self.key}.json')
+        data = self.ledger_data()
+        data['top'] = os.path.join(self.tmp, 'gone')       # the worktree it was last used from is gone; checkout stays
+        with open(path, 'w') as f:
+            json.dump(data, f)
+        self.assertIn('WOULD_PUMP', self.sweep('--dry-run'))
+        other = self.repo('other', remote=self.origin)
+        data['checkout'] = other                            # another project's directory: another key
+        with open(path, 'w') as f:
+            json.dump(data, f)
+        out = self.sweep('--dry-run')
+        self.assertIn(f'SKIP_PUMP {self.key} the checkout {other} is project other-', out)
+
+    def test_pumps_disabled_on_this_machine_are_reported_not_started(self):
+        self.frozen()
+        out = self.sweep(env={'CLOUD_TESTS_NO_PUMP': '1'})
+        self.assertIn(f'SKIP_PUMP {self.key} pumps are disabled here', out)
+
+    def test_sweep_under_a_oneshot_unit_starts_the_pump_as_its_own_transient_unit(self):
+        proj = mock.Mock(key='demo-1234abcd', top='/work/demo')
+        os.makedirs(self.state, exist_ok=True)
+        m = self.module(CLOUD_TESTS_PUMP_LAUNCHER='systemd', CLOUD_TESTS_NO_PUMP='0')
+        with mock.patch.dict(os.environ, {'CLOUD_TESTS_PUMP_LAUNCHER': 'systemd', 'CLOUD_TESTS_NO_PUMP': '0'}), \
+                mock.patch.object(m.subprocess, 'run', return_value=mock.Mock(returncode=0, stderr='')) as run, \
+                mock.patch.object(m.subprocess, 'Popen') as popen:
+            self.assertTrue(m.ensure_pump(proj, own_cgroup=True))
+        argv = run.call_args[0][0]
+        popen.assert_not_called()
+        self.assertEqual(argv[:3], ['systemd-run', '--user', '--quiet'])
+        self.assertIn('--unit=cloud-tests-pump-demo-1234abcd', argv)
+        self.assertIn('--working-directory=/work/demo', argv)
+        self.assertIn('--setenv=PATH', argv)
+        self.assertIn('--setenv=CLOUD_TESTS_STATE', argv)
+        self.assertEqual(argv[-4:], [os.path.realpath(SCRIPT), '--repo', '/work/demo', 'pump'])
+        # a request from a session never leaves its cgroup, and a refused systemd-run falls back to a plain child
+        with mock.patch.dict(os.environ, {'CLOUD_TESTS_PUMP_LAUNCHER': 'systemd', 'CLOUD_TESTS_NO_PUMP': '0'}), \
+                mock.patch.object(m.subprocess, 'run') as run, mock.patch.object(m.subprocess, 'Popen') as popen:
+            m.ensure_pump(proj)
+            run.assert_not_called()
+            popen.assert_called_once()
+        with mock.patch.dict(os.environ, {'CLOUD_TESTS_PUMP_LAUNCHER': 'systemd', 'CLOUD_TESTS_NO_PUMP': '0'}), \
+                mock.patch.object(m.subprocess, 'run', return_value=mock.Mock(returncode=1, stderr='no bus')), \
+                mock.patch.object(m.subprocess, 'Popen') as popen:
+            self.assertTrue(m.ensure_pump(proj, own_cgroup=True))
+            popen.assert_called_once()
+
+    def start_pump_copy(self, ledger_runs):
+        """A pump of a COPY of the script (so the test can replace it), with a sent run that is not due for hours."""
+        bin_dir = self.mkdir('copy')
+        script = os.path.join(bin_dir, 'cloud-tests')
+        shutil.copyfile(SCRIPT, script)
+        os.chmod(script, 0o755)
+        shutil.copytree(LIB, os.path.join(bin_dir, 'lib'))
+        self.seed(ledger_runs)
+        self.copy_log = os.path.join(self.tmp, 'copy-pump.log')
+        env = dict(self.env, CLOUD_TESTS_PUMP_SETTLE_S='0.2')
+        with open(self.copy_log, 'w') as log:
+            proc = subprocess.Popen([script, '--repo', self.proj, 'pump'], env=env, stdout=log, stderr=log, cwd=self.proj)
+        self.addCleanup(lambda: (proc.poll() is None) and (proc.kill(), proc.wait()))
+        self.assertTrue(self.wait_for(lambda: self.pump_pid() == proc.pid, 15), 'the pump took its lock')
+        return proc, script
+
+    def copy_log_text(self):
+        with open(self.copy_log) as f:
+            return f.read()
+
+    def test_a_pump_restarts_itself_only_when_the_replacement_is_a_complete_script(self):
+        """The log of the dead pump said «the script was replaced» and nothing after it. An install replaces the file in
+        place, so a pump could re-execute a missing, half written or empty file: Python then exits and nobody is left to
+        move the queue. The pump must stay on its old code until the file is whole, then re-execute (same pid, same
+        lock)."""
+        now = time.time()
+        proc, script = self.start_pump_copy({'S': self.entry('S', 'sent', session='session_OLD', dispatched=now,
+                                                              deadline=now + 36000, created=now)})
+        with open(script) as f:
+            good = f.read()
+        os.rename(script, script + '.moved')                   # an install in progress: the file is missing...
+        time.sleep(3)
+        with open(script, 'w') as f:                           # ...then half written (does not compile)...
+            f.write(good[: len(good) // 2])
+        time.sleep(3)
+        with open(script, 'w') as f:                           # ...then empty
+            pass
+        time.sleep(3)
+        self.assertIsNone(proc.poll(), 'the pump died: ' + self.copy_log_text())
+        self.assertNotIn('pump restarts', self.copy_log_text())
+        with open(script, 'w') as f:                           # the whole new script
+            f.write(good + '\n# a newer release\n')
+        self.assertTrue(self.wait_for(lambda: 'pump restarts' in self.copy_log_text(), 15), self.copy_log_text())
+        time.sleep(3)
+        self.assertIsNone(proc.poll(), 'the restarted pump died: ' + self.copy_log_text())
+        self.assertEqual(self.pump_pid(), proc.pid)
+        self.assertTrue(self.m.pump_alive(self.key), 'the restarted pump holds the lock')
+        self.assertNotIn('Traceback', self.copy_log_text())
+
+
 class TestRunnerTitles(Base):
     """The runners of a project carry «Tests en la nube de <project>»: set when the runner is launched and by `sweep`."""
 
@@ -622,8 +929,8 @@ class TestPerTestResults(Base):
 
     def test_pump_reexecutes_itself_when_an_install_replaces_the_script(self):
         m = self.module()
-        stamps = iter([1, 2])
-        m.script_mtime = lambda path: next(stamps)
+        stamps = iter([1])
+        m.script_mtime = lambda path: next(stamps, 2)    # the mtime at birth, then the installed script's (stable)
         proj = mock.Mock()
         proj.key, proj.top = 'pump-test', self.proj
         m.Project = lambda repo: proj
@@ -637,7 +944,8 @@ class TestPerTestResults(Base):
             calls.append(argv)
             raise Exec()
 
-        with mock.patch.object(m.os, 'execv', fake_exec), mock.patch.object(m, 'settle') as settle:
+        with mock.patch.object(m.os, 'execv', fake_exec), mock.patch.object(m, 'settle') as settle, \
+                mock.patch.dict(os.environ, {'CLOUD_TESTS_PUMP_SETTLE_S': '0'}):
             with self.assertRaises(Exec):
                 m.cmd_pump(mock.Mock(repo=self.proj))
         settle.assert_not_called()           # nothing dispatched with the replaced code
