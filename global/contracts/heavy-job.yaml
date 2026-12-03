@@ -23,3 +23,10 @@ probes:
     args: [--help]
     exit: [0]
     contains: hold
+  - name: help lists the memory admission
+    args: [--help]
+    exit: [0]
+    contains: memory
+  - name: a need above 100 per cent is a usage error
+    args: [memory, --need, "150"]
+    exit: [2]
