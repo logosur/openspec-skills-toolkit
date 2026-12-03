@@ -80,6 +80,23 @@ def load_minutes(piece: str, key: str) -> float:
     return minutes_option(load(piece).get(key))
 
 
+def hours_option(value, default: float) -> float:
+    """The window, in hours, of an option that is on by default: a finite number > 0 as it is, the string `no-limit`
+    (exact) as math.inf, and anything else (0, a negative or non-finite number, a bool, null, another word, a list) as
+    `default`. A wrong value never raises and never changes the shipped behaviour."""
+    if value == NO_LIMIT and isinstance(value, str):
+        return math.inf
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0:
+        return float(value)
+    return float(default)
+
+
+def load_hours(piece: str, key: str, default: float) -> float:
+    """hours_option of one key of a piece, read raw (load_checked would drop the word `no-limit` as a wrong shape).
+    A missing, corrupt or mistyped file is `default`."""
+    return hours_option(load(piece).get(key), default)
+
+
 def main(argv: list[str]) -> int:
     if len(argv) >= 3 and argv[0] == 'get':
         default = argv[3] if len(argv) > 3 else ''
