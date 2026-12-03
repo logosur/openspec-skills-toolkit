@@ -44,4 +44,6 @@
 ## 5. Gates
 
 - [x] 5.1 `python3 scripts/privacy-check.py --require-private` at 0 findings.
-- [ ] 5.2 The `full` suite in the cloud, green for the pushed branch.
+- [x] 5.2 The `full` suite in the cloud, green for the pushed branch.
+      Evidence: run `20261203-050126-12e4` on the integrated develop commit `f376a5c`: 3144 tests, 0 failures,
+      0 errors.
