@@ -54,6 +54,13 @@ Configuration (config piece `stores`; every key has a built-in default, so a fil
   A key file must be mode 0600 and owned by you, or it is not used. Signing needs the `openssl` binary.
   Your override piece (<override>/config/stores.json, <override> being $CLAUDE_TOOLKIT_OVERRIDE or
   ~/.config/claude-toolkit) is read over the installed one, so an edit there works without reinstalling.
+
+A project declares its own apps about itself, in `.claude/toolkit-override/stores.json` (`{"apps": {"<alias>": {...}}}`,
+see `project-override`), and they are laid over the machine's `apps` while the command runs inside that project (the same
+alias: the project's wins). They are checked like any app of the config piece. Apps let a command read a console and
+upload to testing tracks, so they count only once the machine's owner approved the file (`project-override approve`);
+`apps` and `doctor` say which apps come from the project and, when the file is declared but not approved, say so.
+The machine's `apps` remains for repositories the owner cannot or must not write to.
 """
 import argparse
 import os
@@ -62,6 +69,14 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib'))
 from access import fastlane_policy, fastlane_run, http, output, settings, setup_check  # noqa: E402
 from access import store_auth, store_ios, store_play, store_selftest  # noqa: E402
+try:
+    from project_override import get as _project_get, status as _project_status
+except ImportError:  # copied without the toolkit lib: a project then declares nothing
+    def _project_get(piece, key, cwd=None, default=None, approved_only=False):
+        return default
+
+    def _project_status(cwd=None):
+        return []
 
 PIECE = 'stores'
 PROVIDERS = {store_play.NAME: store_play, store_ios.NAME: store_ios}
@@ -73,6 +88,21 @@ def die(code, message):
     output.fail(PIECE, code, message)
 
 
+OVERRIDE_FILE = '.claude/toolkit-override/stores.json'
+
+
+def project_apps():
+    """({alias: entry}, unapproved): the apps the project the command runs in declares (approved file only; an entry of
+    another shape is dropped) and whether it declares some that are not in force because the file is not approved."""
+    try:
+        declared = _project_get(PIECE, 'apps', os.getcwd(), {})
+        pending = any(row.get('piece') == PIECE and (row.get('keys') or {}).get('apps', {}).get('effective') is False
+                      for row in _project_status(os.getcwd()))
+    except Exception:
+        return {}, False
+    return {str(a): dict(v) for a, v in declared.items() if isinstance(v, dict)}, pending
+
+
 def load_config():
     """The merged config, a normalised copy and the one-line problem (or None) found while loading.
 
@@ -80,7 +110,13 @@ def load_config():
     `usable` (the apps without an unfilled placeholder) and `unfilled` (the `play` and `ios` settings a placeholder
     unset)."""
     cfg, problem = settings.load(PIECE, DEFAULTS)      # the problem names its own file
-    raw, invalid, unfilled = dict(cfg), problem is not None, set()
+    invalid = problem is not None
+    apps = cfg.get('apps')
+    if not isinstance(apps, dict):
+        apps, problem = {}, problem or f'{settings.config_path(PIECE)}: "apps" is not an object, ignoring it'
+    mine, unapproved = project_apps()
+    cfg['apps'] = {**apps, **mine}        # the project's own apps win over the machine's of the same alias
+    raw, unfilled = dict(cfg), set()
     for name in PROVIDERS:
         if not isinstance(cfg.get(name), dict):
             cfg[name] = dict(DEFAULTS[name])
@@ -89,13 +125,11 @@ def load_config():
         unfilled.update(f'{name}.{field}' for field in fields)
         if not isinstance(cfg[name].get('pages'), dict) or not cfg[name]['pages']:
             cfg[name]['pages'] = dict(DEFAULTS[name]['pages'])
-    apps = cfg.get('apps')
-    if not isinstance(apps, dict):
-        apps, problem = {}, problem or f'{settings.config_path(PIECE)}: "apps" is not an object, ignoring it'
     if not isinstance(cfg.get('fastlane'), dict):
         cfg['fastlane'] = {}
         problem = problem or f'{settings.config_path(PIECE)}: "fastlane" is not an object, using the defaults'
-    cfg['apps'] = {str(a): dict(v) for a, v in apps.items() if isinstance(v, dict)}
+    cfg['apps'] = {str(a): dict(v) for a, v in cfg['apps'].items() if isinstance(v, dict)}
+    cfg['project_apps'], cfg['project_unapproved'] = sorted(mine), unapproved
     cfg['usable'] = {a: v for a, v in cfg['apps'].items() if not settings.has_placeholder(v)}
     cfg['raw'], cfg['invalid'], cfg['unfilled'] = raw, invalid, unfilled
     shared = dict(store_auth.COMMON_DEFAULTS)
@@ -172,7 +206,8 @@ def emit_result(result, args, cfg):
 
 def cmd_apps(args, cfg):
     rows = [{'alias': alias, 'provider': app.get('provider') or '?', 'id': app.get('id') or '',
-             'console_id': app.get('console_id') or '', 'name': app.get('name') or ''}
+             'console_id': app.get('console_id') or '', 'name': app.get('name') or '',
+             'source': 'project' if alias in cfg['project_apps'] else 'machine'}
             for alias, app in sorted(cfg['apps'].items())]
     team = None
     if args.remote:
@@ -187,9 +222,11 @@ def cmd_apps(args, cfg):
         output.print_json(document)
         return
     if not rows:
-        output.emit(f'no app is configured; add one under "apps" in {settings.config_path(PIECE)}')
+        output.emit(f'no app is configured; add one under "apps" in {settings.config_path(PIECE)} '
+                    f'(or in {OVERRIDE_FILE} of the project)')
     else:
-        lines = [f'{r["alias"]}  {r["provider"]}  {r["id"]}  console {r["console_id"] or "-"}  {r["name"]}' for r in rows]
+        lines = [f'{r["alias"]}  {r["provider"]}  {r["id"]}  console {r["console_id"] or "-"}  {r["name"]}'
+                 + ("  (from this project's override)" if r['source'] == 'project' else '') for r in rows]
         output.print_items(lines, len(lines), len(lines))
     if team:
         output.print_items(team['lines'], team['total'], args.limit, team['header'])
@@ -228,12 +265,16 @@ def cmd_doctor(args, cfg):
     fastlane, fastlane_line = fastlane_state()
     if args.json:
         output.print_json({'ok': not any_missing, 'checks': [dict(c.as_dict(), provider=n) for n, c in report],
-                           'fastlane': fastlane})
+                           'fastlane': fastlane, 'project_apps': cfg['project_apps'],
+                           'project_override_unapproved': cfg['project_unapproved']})
     else:
         for name, check in report:
             line = f'{name}  ok       {check.name}' if check.ok else f'{name}  missing  {check.name} -> {check.action}'
             output.emit(output.clip(line, cfg['defaults']['line_width']))
         output.emit(output.clip(fastlane_line, cfg['defaults']['line_width']))
+        if cfg['project_apps']:
+            output.emit(output.clip("apps  from this project's override (%s): %s"
+                                    % (OVERRIDE_FILE, ', '.join(cfg['project_apps'])), cfg['defaults']['line_width']))
     return output.UNAVAILABLE if any_missing else output.OK
 
 
@@ -436,6 +477,10 @@ def read_config():
     cfg, problem = load_config()
     if problem:
         sys.stderr.write(f'{PIECE}: {" ".join(problem.split())}\n')   # the file name is the point: never cut
+    if cfg['project_unapproved']:
+        sys.stderr.write(f'{PIECE}: this project declares apps in {OVERRIDE_FILE} but the file is not approved, so '
+                         f'they are ignored; the machine owner runs: ~/.claude/scripts/project-override approve '
+                         f'--note "<why>" {PIECE}\n')
     return cfg
 
 

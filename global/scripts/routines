@@ -26,6 +26,14 @@ keeps the default): vault_dir, time_label, browser_opener, import_skip_ids, and 
 profile_deny, profile_lift and default_profiles (see the permissions section below). The desktop app's session
 folder is `app_sessions_dir` of the `supervision` piece.
 
+A project declares the profiles of the routines that run in it about itself, in `.claude/toolkit-override/routines.json`
+(keys `profiles`, `profile_deny`, `profile_lift`, same shapes as the machine tables; see `project-override`). For a
+routine, the project's tables are added to the machine's: under the same name the project's `profiles` entry replaces
+the machine's, while `profile_deny` and `profile_lift` add up (a project never removes a machine deny). `profiles` and
+`profile_lift` ask for more than the machine allows, so they count only once the machine's owner approved the file
+(`project-override approve`); `profile_deny` is a restriction and counts as written. The machine tables remain for
+repositories the owner cannot or must not write to.
+
 The systemd user timer that runs `routines tick` every few minutes is not installed by this script.
 """
 import argparse
@@ -66,6 +74,14 @@ CONFIG = _toolkit_config("routines", {
     "import_skip_ids": [],            # a machine's own app task ids `routines import` leaves in the app
     "profiles": {}, "profile_deny": {}, "profile_lift": {}, "default_profiles": {},
 })
+try:
+    from project_override import get as _project_get, status as _project_status
+except ImportError:  # copied without the toolkit lib: a project then declares nothing
+    def _project_get(piece, key, cwd=None, default=None, approved_only=False):
+        return default
+
+    def _project_status(cwd=None):
+        return []
 # The app tasks the toolkit itself arms: account-switch-resume (module accounts) and reanimar-supervisoras (module
 # supervision). Each lives in the app on purpose, one per account, so `import` never adopts them, whatever the config
 # says: a machine's own `import_skip_ids` replaces the default as a whole and would otherwise drop them.
@@ -364,8 +380,9 @@ def notify(title, text, urgency="normal"):
 #   profile_lift      {name: [rule, ...]}        COMMON_DENY entries the profile takes back because its narrower
 #                                                allows could not win against them
 #   default_profiles  {routine id: [name, ...]}  the profiles `routines import` gives an adopted routine
-# Anything of the wrong shape is ignored, and a profile name a routine lists but the config does not define adds
-# nothing (a dontAsk run is then only narrower, never wider).
+# The project a routine runs in can add its own tables in `.claude/toolkit-override/routines.json` (see above and
+# `project_tables`). Anything of the wrong shape is ignored, and a profile name a routine lists but neither the config
+# nor its project defines adds nothing (a dontAsk run is then only narrower, never wider).
 # Bash rules are not a security boundary (`sh -c`, an interpreter's `-c`): keep a publishing gate of your own as the
 # backstop for any profile that lets a routine commit or push, and write its denies for any position and any
 # `git ... push` spelling. A pattern ending in `:*` is the legacy prefix form: a colon rule that must deny a
@@ -400,20 +417,80 @@ PROFILE_LIFT = _rule_table(CONFIG["profile_lift"])
 DEFAULT_PROFILES = _rule_table(CONFIG["default_profiles"])
 
 
+OVERRIDE_FILE = ".claude/toolkit-override/routines.json"
+
+
+def project_tables(cwd):
+    """The permission tables the project at `cwd` declares for its routines, and the profile names it declares but
+    that are not in force yet: ({profiles, profile_deny, profile_lift}, [name, ...]). `profiles` and `profile_lift`
+    count only while the project's file is approved; `profile_deny` counts as written. Never raises."""
+    if not cwd:
+        return {"profiles": {}, "profile_deny": {}, "profile_lift": {}}, []
+    try:
+        tables = {key: _rule_table(_project_get("routines", key, cwd, {})) for key in
+                  ("profiles", "profile_deny", "profile_lift")}
+        pending = []
+        for row in _project_status(cwd):
+            info = (row.get("keys") or {}).get("profiles") if row.get("piece") == "routines" else None
+            if info and not info.get("effective"):
+                pending = sorted(_rule_table(info.get("value")))
+        return tables, pending
+    except Exception:
+        return {"profiles": {}, "profile_deny": {}, "profile_lift": {}}, []
+
+
+def tables_for(r):
+    """(allow, deny, lift) profile tables a routine resolves its profiles against: the machine's and those of the
+    project it runs in. Under the same name the project's allows replace the machine's (both need the owner: the
+    file is approved), while denies and lifts add up: a project can never take away a deny the machine attached to a
+    profile by redefining it, since `profile_deny` needs no approval."""
+    mine, _pending = project_tables(r.get("cwd"))
+
+    def both(machine, project):
+        return {name: list(dict.fromkeys(machine.get(name, []) + project.get(name, [])))
+                for name in set(machine) | set(project)}
+
+    return ({**PROFILES, **mine["profiles"]}, both(PROFILE_DENY, mine["profile_deny"]),
+            both(PROFILE_LIFT, mine["profile_lift"]))
+
+
+def profile_names(cwd):
+    """The profile names a routine running in `cwd` may list: the machine's and the project's approved ones."""
+    return sorted(set(PROFILES) | set(project_tables(cwd)[0]["profiles"]))
+
+
 def unknown_profiles(r):
-    return [name for name in r.get("profiles", []) if name not in PROFILES]
+    """Profile names the routine lists that nothing in force defines, the unapproved project ones included."""
+    known = tables_for(r)[0]
+    return [name for name in r.get("profiles", []) if name not in known]
+
+
+def unapproved_profiles(r):
+    """The subset of `unknown_profiles` that the project declares but whose file is not approved on this machine."""
+    pending = set(project_tables(r.get("cwd"))[1])
+    return [name for name in unknown_profiles(r) if name in pending]
+
+
+def unknown_profile_text(r, name):
+    """One sentence saying why profile `name` adds nothing: not approved, or not defined anywhere."""
+    if name in unapproved_profiles(r):
+        return (f"profile {name!r} is declared in {OVERRIDE_FILE} of the project but that file is not approved: "
+                f"~/.claude/scripts/project-override approve --note '<why>' routines; it adds nothing until then")
+    return (f"profile {name!r} is not defined in the config piece `routines` nor in {OVERRIDE_FILE} of the "
+            f"project; it adds nothing")
 
 
 def permissions_for(r):
     project = os.path.basename(r["cwd"].rstrip("/"))
+    profiles, profile_deny, profile_lift = tables_for(r)
     allow = list(COMMON_ALLOW)
     if VAULT_RAW:
         allow.append(f"Edit({VAULT_RAW}/10-Projects/{project}/Estado.md)")
     extra_deny, lifted = [], set()
     for name in r.get("profiles", []):
-        allow += PROFILES.get(name, [])
-        extra_deny += PROFILE_DENY.get(name, [])
-        lifted.update(PROFILE_LIFT.get(name, []))
+        allow += profiles.get(name, [])
+        extra_deny += profile_deny.get(name, [])
+        lifted.update(profile_lift.get(name, []))
     allow += r.get("allow_extra", [])
     deny = [d for d in COMMON_DENY + extra_deny + r.get("deny_extra", []) if d not in allow and d not in lifted]
     return allow, deny
@@ -1115,8 +1192,13 @@ def cmd_run(args):
             fh.write("- Model: fallback provider through claude-fallback; no plan OAuth token was supplied.\n")
         if precheck_failed is not None:
             fh.write("- El precheck falló: no se llamó a Claude.\n")
+        unapproved = unapproved_profiles(r)
         for name in unknown_profiles(r):
-            fh.write(f"- Perfil de permisos desconocido, no se aplica: {name}\n")
+            if name in unapproved:
+                fh.write(f"- Perfil de permisos del proyecto sin aprobar, no se aplica: {name} "
+                         f"(~/.claude/scripts/project-override approve)\n")
+            else:
+                fh.write(f"- Perfil de permisos desconocido, no se aplica: {name}\n")
         for line in refused:
             fh.write(f"- Token de las rutinas rechazado (repetido con el login del CLI): {line}\n")
         for line in retries:
@@ -1232,6 +1314,22 @@ def cmd_import(args):
     return 0
 
 
+def check_profiles(parser, args):
+    """`add --profile` names must be the machine's or those of the project at `--cwd` (approved); else exit like
+    argparse does for an invalid choice, saying where a project declares its own and whether one awaits approval."""
+    cwd = os.path.abspath(args.cwd)
+    known = profile_names(cwd)
+    pending = set(project_tables(cwd)[1])
+    for name in args.profile or []:
+        if name in known:
+            continue
+        if name in pending:
+            parser.error(f"argument --profile: {name!r} is declared in {OVERRIDE_FILE} of {cwd} but that file is not "
+                         f"approved (run: ~/.claude/scripts/project-override approve --note '<why>' routines)")
+        parser.error(f"argument --profile: invalid choice: {name!r} (choose from {', '.join(map(repr, known))}; "
+                     f"a project declares its own in {OVERRIDE_FILE}, key `profiles`)")
+
+
 def cmd_add(args):
     reg = load_registry()
     if any(r["id"] == args.id for r in reg["routines"]):
@@ -1278,8 +1376,7 @@ def cmd_set_enabled(args, value):
 def cmd_perms(args):
     r = find(load_registry(), args.id)
     for name in unknown_profiles(r):
-        print(f"routines: profile {name!r} is not defined in the config piece `routines`; it adds nothing",
-              file=sys.stderr)
+        print(f"routines: {unknown_profile_text(r, name)}", file=sys.stderr)
     allow, deny = permissions_for(r)
     print("ALLOW\n  " + "\n  ".join(allow) + "\nDENY\n  " + "\n  ".join(deny))
     return 0
@@ -1344,15 +1441,16 @@ def main():
     p = sub.add_parser("auth-alert")
     p.add_argument("title")
     p.add_argument("text")
-    p = sub.add_parser("add")
+    p = add_parser = sub.add_parser("add")
     p.add_argument("--id", required=True)
     p.add_argument("--cron")
     p.add_argument("--at")
     p.add_argument("--cwd", required=True)
     p.add_argument("--prompt-file", required=True)
     p.add_argument("--chrome", action="store_true")
-    p.add_argument("--profile", action="append", choices=sorted(PROFILES),
-                   help="permission profile from the config piece `routines` (repeatable)")
+    p.add_argument("--profile", action="append",
+                   help="permission profile from the config piece `routines` or from the project's own "
+                        ".claude/toolkit-override/routines.json (repeatable)")
     p.add_argument("--disabled", action="store_true")
     p.add_argument("--model", help="alias or full model name for `claude --model` (default: the CLI's)")
     p.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"))
@@ -1365,6 +1463,8 @@ def main():
     p.add_argument("--fallback", choices=("kimi", "wait"),
                    help="kimi always uses the fallback launcher; wait holds the routine during fallback mode")
     args = ap.parse_args()
+    if args.cmd == "add":
+        check_profiles(add_parser, args)
     handlers = {
         "import": cmd_import, "list": cmd_list, "status": cmd_list, "tick": cmd_tick, "run": cmd_run,
         "enable": lambda a: cmd_set_enabled(a, True), "disable": lambda a: cmd_set_enabled(a, False),
