@@ -7,11 +7,11 @@ The conversation itself lives in ~/.claude/projects/ and is shared by every acco
 This copies each record to the folders of all the other accounts, so after switching account
 the sidebar shows the same sessions, continuing the same conversations.
 
-    claude-sessions-sync run        keep syncing (the user service claude-sessions-sync.service): on inotifywait
-                                    events when that program is installed (a rescan every minute as a safety
-                                    net), else a scan every 10 s; SIGHUP or SIGUSR1 scans at once
+    claude-sessions-sync run        keep syncing (the user service claude-sessions-sync.service): on the kernel's
+                                    inotify events (a rescan every minute as a safety net); where the kernel has
+                                    none, a scan every 2 s; SIGHUP or SIGUSR1 scans at once
     claude-sessions-sync once       one pass; add --dry-run to only print what it would do
-    claude-sessions-sync status     folders, sessions per folder, deleted sessions
+    claude-sessions-sync status     folders, sessions per folder, deleted sessions, and how `run` waits here
     claude-sessions-sync install    write the user unit for this copy and start it (once per machine)
     claude-sessions-sync uninstall  stop it and remove the unit; the session folders stay as they are
     claude-sessions-sync self-test  check the sync rules on throwaway folders; touches nothing real
@@ -30,7 +30,9 @@ Rules:
 """
 
 import argparse
+import ctypes
 import datetime as dt
+import errno
 import fcntl
 import json
 import os
@@ -38,6 +40,7 @@ import re
 import select
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tarfile
@@ -52,10 +55,18 @@ UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 RECORD_RE = re.compile(r"^local_[0-9a-f-]{36}\.json$")
 TMP_PREFIX = ".claude-sessions-sync."
 ACCOUNT_SWITCH = HOME / ".claude/scripts/account-switch"
-POLL_SECONDS = 10.0          # without inotify: how often the folders are scanned
+# 2026-12-03: the fallback is 2 s again. For one day it was 10 s, on the assumption that events would cover every
+# machine; they came from the `inotifywait` program, which was not installed, so the service polled every 10 s and an
+# account switch could load the new account's folder before the last records of the old one had been copied.
+POLL_SECONDS = 2.0           # without inotify: how often the folders are scanned
 WATCH_HEARTBEAT_SECONDS = 60.0   # with inotify: a safety rescan in case an event was missed
 EVENT_SETTLE_SECONDS = 0.3   # after an event, wait for the burst to end before scanning
 INOTIFY_RETRY_SECONDS = 300.0
+IN_CLOSE_WRITE, IN_MOVED_FROM, IN_MOVED_TO, IN_CREATE, IN_DELETE = 0x8, 0x40, 0x80, 0x100, 0x200
+IN_Q_OVERFLOW, IN_IGNORED, IN_ISDIR = 0x4000, 0x8000, 0x40000000
+IN_NONBLOCK, IN_CLOEXEC = os.O_NONBLOCK, os.O_CLOEXEC
+WATCH_MASK = IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE
+EVENT_HEADER = struct.Struct("iIII")   # struct inotify_event: wd, mask, cookie, len; then `len` bytes of name
 MISSING_RECHECK_SECONDS = 0.5
 
 
@@ -70,20 +81,114 @@ def notify(summary, body):
         pass
 
 
+class KernelWatch:
+    """inotify asked of the kernel itself (libc through ctypes): no program to install, so it cannot be silently
+    missing (2026-12-03: `inotifywait` was, and the service polled without anybody noticing). It watches the sessions
+    folder, each account folder and each organisation folder under it; a folder that appears later (a new account
+    signs in) is added by `refresh()`, which every wait calls. Raises OSError where the kernel has no inotify."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+        try:
+            self.libc = ctypes.CDLL(None, use_errno=True)
+            init, self.add_watch = self.libc.inotify_init1, self.libc.inotify_add_watch
+        except (OSError, AttributeError) as exc:
+            raise OSError(errno.ENOSYS, f"no inotify here: {exc!r}")
+        self.add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        self.fd = init(IN_NONBLOCK | IN_CLOEXEC)
+        if self.fd < 0:
+            raise OSError(ctypes.get_errno(), "inotify_init1 failed")
+        self.watched = {}   # watch descriptor -> folder
+        self.refresh()
+        if not self.watched:
+            self.close()
+            raise OSError(ctypes.get_errno() or errno.ENOENT, f"cannot watch {self.root}")
+
+    def fileno(self):
+        return self.fd
+
+    def folders(self):
+        out = [self.root]
+        try:
+            accounts = [p for p in self.root.iterdir() if p.is_dir()]
+            out += accounts
+            for account in accounts:
+                out += [p for p in account.iterdir() if p.is_dir()]
+        except OSError:
+            pass
+        return out
+
+    def refresh(self):
+        """Watch the folders not watched yet; True when one was added (its records may predate the watch)."""
+        known = set(self.watched.values())
+        added = False
+        for folder in self.folders():
+            if folder in known:
+                continue
+            wd = self.add_watch(self.fd, os.fsencode(str(folder)), WATCH_MASK)
+            if wd >= 0:
+                self.watched[wd] = folder
+                added = True
+        return added
+
+    def read(self):
+        """Names that changed since the last read ([] when nothing is waiting); None when the descriptor is dead.
+        A lost-events notice from the kernel and a new folder count as a change: both call for a pass."""
+        try:
+            data = os.read(self.fd, 65536)
+        except BlockingIOError:
+            return []
+        except OSError:
+            return None
+        if not data:
+            return None
+        names, offset = [], 0
+        while offset + EVENT_HEADER.size <= len(data):
+            wd, mask, _cookie, length = EVENT_HEADER.unpack_from(data, offset)
+            name = data[offset + EVENT_HEADER.size:offset + EVENT_HEADER.size + length].split(b"\0", 1)[0]
+            offset += EVENT_HEADER.size + length
+            if mask & IN_IGNORED:              # the folder is gone and the kernel dropped its watch
+                self.watched.pop(wd, None)
+                continue
+            if mask & IN_Q_OVERFLOW:
+                names.append(b"(events lost)")
+                continue
+            names.append(name)
+        return names
+
+    def close(self):
+        fd, self.fd = self.fd, -1
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def watch_mode(root=None):
+    """How `run` waits on this machine: "inotify" or "polling" (no inotify in this kernel or this libc)."""
+    probe = Path(root) if root and Path(root).is_dir() else Path("/")
+    try:
+        KernelWatch(probe).close()
+        return "inotify"
+    except OSError:
+        return "polling"
+
+
 class Waiter:
-    """What the loop sleeps on between passes: `inotifywait` events when that program exists (no new dependency; the
-    program is optional), else a plain interval. SIGHUP and SIGUSR1 always end the wait at once, so a pass can be
-    requested from outside (`systemctl --user kill -s USR1 claude-sessions-sync`) whichever way it is waiting.
-    `wait()` returns why it woke: "event", "signal" or "timeout"."""
+    """What the loop sleeps on between passes: the kernel's inotify events (`KernelWatch`), else a plain interval.
+    SIGHUP and SIGUSR1 always end the wait at once, so a pass can be requested from outside
+    (`systemctl --user kill -s USR1 claude-sessions-sync`) whichever way it is waiting.
+    `wait()` returns why it woke: "event", "signal" or "timeout"; `mode` says how it is waiting now."""
 
     def __init__(self, root, interval=POLL_SECONDS, heartbeat=WATCH_HEARTBEAT_SECONDS, use_inotify=True,
                  settle=EVENT_SETTLE_SECONDS, install_signals=True):
         self.root = Path(root)
         self.interval, self.heartbeat, self.settle = interval, heartbeat, settle
         self.use_inotify = use_inotify
-        self.proc = None
+        self.watch = None
         self.next_try = 0.0
-        self.buffer = b""
+        self.announced = None
         self.wake_r, self.wake_w = os.pipe()
         os.set_blocking(self.wake_r, False)
         os.set_blocking(self.wake_w, False)
@@ -98,52 +203,55 @@ class Waiter:
         except OSError:
             pass
 
+    @property
+    def mode(self):
+        return "inotify" if self.watch is not None else "polling"
+
+    def _announce(self, why=""):
+        """One log line each time the way of waiting changes, so the journal always says which one is in use."""
+        if self.announced == self.mode:
+            return
+        self.announced = self.mode
+        if self.watch is not None:
+            log(f"watching {self.root} with inotify (rescan every {self.heartbeat:g}s as a safety net)")
+        else:
+            log(f"polling {self.root} every {self.interval:g}s{why}")
+
     def _start_watch(self):
-        """Start inotifywait on the sessions folder when it exists and the program is installed."""
-        if not self.use_inotify or self.proc is not None or time.monotonic() < self.next_try:
-            return
+        """Start the kernel watch on the sessions folder; without one, try again every INOTIFY_RETRY_SECONDS (the
+        folder may not exist until the app is opened for the first time). True when it has just started."""
+        if not self.use_inotify:
+            self._announce(": --no-inotify")
+            return False
+        if self.watch is not None:
+            return self.watch.refresh()
+        if time.monotonic() < self.next_try:
+            return False
         self.next_try = time.monotonic() + INOTIFY_RETRY_SECONDS
-        program = shutil.which("inotifywait")
-        if not program or not self.root.is_dir():
-            return
-        try:
-            self.proc = subprocess.Popen(
-                [program, "-m", "-r", "-q", "-e", "create,close_write,delete,moved_to,moved_from",
-                 "--format", "%w%f", str(self.root)],
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            os.set_blocking(self.proc.stdout.fileno(), False)
-            self.buffer = b""
-            log(f"watching {self.root} with inotifywait (rescan every {self.heartbeat:g}s as a safety net)")
-        except OSError as exc:
-            self.proc = None
-            log(f"inotifywait not started, polling every {self.interval:g}s: {exc!r}")
+        why = ""
+        if self.root.is_dir():
+            try:
+                self.watch = KernelWatch(self.root)
+            except OSError as exc:
+                why = f": no inotify ({exc.strerror or exc!r})"
+        else:
+            why = ": the folder does not exist yet"
+        self._announce(why)
+        return self.watch is not None
 
     def _events(self):
-        """Names read from inotifywait; our own temporary files do not count. None when the program has died."""
-        try:
-            chunk = os.read(self.proc.stdout.fileno(), 65536)
-        except BlockingIOError:
-            return []
-        except OSError:
-            chunk = b""
-        if not chunk:
+        """Names read from the watch; our own temporary files do not count. None when the watch has died."""
+        names = self.watch.read()
+        if names is None:
             self.close_watch()
-            log(f"inotifywait stopped, polling every {self.interval:g}s")
+            self._announce(": the inotify watch stopped")
             return None
-        self.buffer += chunk
-        *lines, self.buffer = self.buffer.split(b"\n")
-        return [ln for ln in lines if ln and TMP_PREFIX.encode() not in ln]
+        return [n for n in names if not n.startswith(TMP_PREFIX.encode())]
 
     def close_watch(self):
-        proc, self.proc = self.proc, None
-        if proc is not None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=5)
-            except (OSError, subprocess.SubprocessError):
-                pass
-            if proc.stdout:
-                proc.stdout.close()
+        watch, self.watch = self.watch, None
+        if watch is not None:
+            watch.close()
 
     def close(self):
         self.close_watch()
@@ -162,21 +270,22 @@ class Waiter:
             pass
 
     def wait(self):
-        self._start_watch()
-        limit = self.heartbeat if self.proc is not None else self.interval
+        if self._start_watch():
+            return "event"   # a folder was not watched until now: what it already holds needs a pass
+        limit = self.heartbeat if self.watch is not None else self.interval
         deadline = time.monotonic() + limit
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return "timeout"
-            fds = [self.wake_r] + ([self.proc.stdout.fileno()] if self.proc is not None else [])
+            fds = [self.wake_r] + ([self.watch.fileno()] if self.watch is not None else [])
             ready, _, _ = select.select(fds, [], [], remaining)
             if self.wake_r in ready:
                 self._drain_signal()
                 return "signal"
-            if self.proc is not None and self.proc.stdout.fileno() in ready:
+            if self.watch is not None and self.watch.fileno() in ready:
                 names = self._events()
-                if names is None:                      # the program died: poll from now on
+                if names is None:                      # the watch died: poll from now on
                     deadline = min(deadline, time.monotonic() + self.interval)
                 elif names:
                     self._settle()
@@ -185,11 +294,11 @@ class Waiter:
     def _settle(self):
         """Let a burst of events (the app writes a record in several steps) end before the pass."""
         end = time.monotonic() + self.settle
-        while self.proc is not None:
+        while self.watch is not None:
             remaining = end - time.monotonic()
             if remaining <= 0:
                 return
-            ready, _, _ = select.select([self.proc.stdout.fileno()], [], [], remaining)
+            ready, _, _ = select.select([self.watch.fileno()], [], [], remaining)
             if ready and self._events() is None:
                 return
 
@@ -207,6 +316,7 @@ class Syncer:
         self.state = self._load_state()
         self.active_folder = None      # account/org folder the app last wrote a record to
         self.reported_active = None    # (account, org) last handed to account-switch
+        self.children = []             # `account-switch detect` processes not collected yet
 
     def _load_state(self):
         try:
@@ -340,7 +450,7 @@ class Syncer:
             return
         cmd = [sys.executable, str(self.account_switch), "detect", "--account", account] + (["--org", org] if org else [])
         try:
-            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.children.append(subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         except OSError as exc:
             log(f"account-switch not started: {exc!r}")
 
@@ -351,7 +461,13 @@ class Syncer:
                 if time.time() - p.stat().st_mtime > 60 and not self.dry_run:
                     p.unlink(missing_ok=True)
 
+    def reap_children(self):
+        """Collect the `account-switch detect` processes that have ended (2026-12-03: nobody did, and each account
+        switch left a defunct process under the service until it restarted)."""
+        self.children = [p for p in self.children if p.poll() is None]
+
     def one_pass(self):
+        self.reap_children()
         dirs = self.account_dirs()
         current = {key: self.records(folder) for key, folder in dirs.items()}
         seen = self.state["dirs"]
@@ -455,6 +571,9 @@ def cmd_status(syncer):
     for name, info in sorted(tombs.items(), key=lambda kv: kv[1]["at"]):
         print(f"  {name}  {info['at']}  in {info['deleted_in']}")
     print(f"last change: {syncer.state.get('last_change', 'never')}")
+    mode = watch_mode(syncer.root)
+    print("run waits on: " + ("inotify events (copies at once)" if mode == "inotify"
+                              else f"a scan every {POLL_SECONDS:g}s (no inotify here)"))
 
 
 UNIT_NAME = "claude-sessions-sync.service"
@@ -608,9 +727,9 @@ def main():
     ap.add_argument("--state-dir", default=os.environ.get("CLAUDE_SESSIONS_SYNC_STATE", DEFAULT_STATE))
     ap.add_argument("--backup-dir", default=BACKUPS)
     ap.add_argument("--interval", type=float, default=POLL_SECONDS,
-                    help="seconds between scans when inotifywait is not available (default %(default)g); SIGHUP or "
+                    help="seconds between scans where the kernel has no inotify (default %(default)g); SIGHUP or "
                          "SIGUSR1 scans at once")
-    ap.add_argument("--no-inotify", action="store_true", help="always poll, even if inotifywait is installed")
+    ap.add_argument("--no-inotify", action="store_true", help="always poll, even where inotify works")
     args = ap.parse_args()
     if args.command == "self-test":
         return cmd_self_test()
@@ -637,7 +756,7 @@ def main():
     def loop():
         syncer.first_run_backup()
         waiter = Waiter(syncer.root, args.interval, use_inotify=not args.no_inotify)
-        log(f"watching {syncer.root}: inotifywait events when installed, else every {args.interval:g}s; "
+        log(f"syncing {syncer.root}: inotify events, else a scan every {args.interval:g}s; "
             "SIGHUP or SIGUSR1 scans at once")
         failures = 0
         try:
