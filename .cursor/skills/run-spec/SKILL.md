@@ -9,7 +9,7 @@ disable-model-invocation: true
 > **Command:** `.cursor/commands/run-spec.md`
 > **Rule (L2):** `.cursor/rules/run-spec-openspec-loop.mdc`
 > **State file:** `openspec/changes/<slug>/RUN-LOOP.md` (template: `docs/openspec/templates/RUN-LOOP-template.md`)
-> **Delegates to:** `prepara-tarea` · `repasa-spec` (gaps → mejora → aplica → gaps) · `ejecuta-tests-reporte` · the project's deploy command (override `
+> **Delegates to:** `prepara-tarea` · `repasa-spec` (gaps → mejora → aplica → gaps) · `ejecuta-tests-reporte` · the project's deploy command (override `## Deploy`)
 > **Stack:** resolve every runtime command from the target project — `.cursor/rules/00-openspec-stack-agnostic.mdc`
 
 You are running **run-spec**: drive one OpenSpec change from a plain description to a deployed feature **unattended**, stopping only on a real blocker, and closing with a machine-readable verdict.
@@ -44,7 +44,7 @@ This skill **orchestrates**. It does not re-implement gap analysis, hydration, a
 | **P5** | Feature tests | `ejecuta-tests-reporte` | exit 0 |
 | **P6** | Regression | project full tests + E2E | exit 0 (or documented `skipped` → downgrade P7) |
 | **P7** | Publish | `git commit` + `git push -u origin <branch>` | branch pushed (or nothing to publish) |
-| **P8** | Deploy gate | **developer approval dialog** → the project's deploy command (override ` | approved and deploy succeeded → `DEPLOYED` |
+| **P8** | Deploy gate | **developer approval dialog** → the project's deploy command (override `## Deploy`) | approved and deploy succeeded → `DEPLOYED` |
 
 Phases run **one after another**. A phase starts only when the previous one reached `done`, `skipped`, or a documented `blocked` that does not stop the loop.
 
@@ -218,7 +218,7 @@ Runs when P5 and P6 are `done`. This is the loop's **only** git mutation.
 
 | Option | Meaning |
 |--------|---------|
-| **Deploy now, unattended** (first option) | Run the the project's deploy command (override ` and do not ask anything else; its own internal dialogs still belong to it |
+| **Deploy now, unattended** (first option) | Run the project's deploy command (override `## Deploy`) and do not ask anything else; its own internal dialogs still belong to it |
 | **Stop here** | Verdict `READY TO DEPLOY`; nothing else runs |
 
 Add **up to three** further questions in the same dialog **only** for genuine doubts about this deploy (target environment, whether residual `[prod-verify]` work should block the release, a migration that needs a window). Never ask what the project's deploy command already asks, and never ask for the sake of asking.
