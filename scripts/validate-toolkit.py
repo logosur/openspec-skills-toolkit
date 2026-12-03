@@ -4,7 +4,8 @@
 Checks command and skill parity between the two trees, frontmatter validity and
 keys, skill names, README coverage, the declared exceptions in
 scripts/catalog-exceptions.yaml and the routing contract for model-invocable
-skill descriptions. Prints one line per finding plus a summary line, and exits 1
+skill descriptions, and the `catalog-agnostic` rule (no project-owned stack, path, port or
+command in the catalog, patterns in scripts/agnostic-patterns.yaml). Prints one line per finding plus a summary line, and exits 1
 when there is at least one ERROR (warnings never change the exit code).
 
 Usage: python3 scripts/validate-toolkit.py [--root DIR]
@@ -23,6 +24,12 @@ import yaml
 
 TREES = ('.claude', '.cursor')
 EXCEPTIONS_FILE = 'scripts/catalog-exceptions.yaml'
+AGNOSTIC_FILE = 'scripts/agnostic-patterns.yaml'
+AGNOSTIC_ROOTS = ('.claude/commands', '.claude/skills', '.cursor/commands', '.cursor/skills', '.cursor/rules',
+                  '.claude/scripts', '.cursor/scripts', 'docs/openspec')
+AGNOSTIC_SUFFIXES = {'.md', '.mdc', '.sh', '.py', '.yaml', '.yml'}
+UNSHIPPED = 'unshipped-reference'
+REF_RE = re.compile(r'`([\w./<>-]*(?:\.mdc|(?:\.claude|\.cursor)/(?:skills|scripts)/[\w./<>-]+))`')
 
 # Routing contract (design of the OpenSpec change toolkit-catalog-validation, D4 and D5).
 # The thresholds were measured on this catalog: true duplicates score 0.57-0.66 and
@@ -190,6 +197,7 @@ class Validator:
         self.check_homonym_rules(rules, skills)
         GlobalTree(self).check()
         self.check_global_skills(skills['.claude'])
+        self.check_agnostic(skills, commands, rules)
 
         severity_rank = {'ERROR': 0, 'WARN': 1}
         return sorted(set(self.findings), key=lambda f: (severity_rank[f.severity], f.path, f.rule, f.message))
@@ -337,6 +345,104 @@ class Validator:
         if not base.is_dir():
             return {}
         return {path.stem: self.read_doc(path, 'cursor-rule') for path in sorted(base.glob('*.mdc'))}
+
+    # -- agnostic catalog ------------------------------------------------------
+
+    def load_agnostic(self):
+        """Return (patterns, exceptions) from AGNOSTIC_FILE, or None when it is absent or broken."""
+        path = self.root / AGNOSTIC_FILE
+        if not path.is_file():
+            return None
+        try:
+            data = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+        except yaml.YAMLError as exc:
+            self.error(AGNOSTIC_FILE, 'catalog-agnostic', f'not valid YAML: {exc}')
+            return None
+        patterns, ids = [], set()
+        for index, entry in enumerate(data.get('patterns') or []):
+            label = f'patterns[{index}]'
+            if not isinstance(entry, dict) or not entry.get('id') or not entry.get('regex') or not entry.get('why'):
+                self.error(AGNOSTIC_FILE, 'catalog-agnostic', f'{label} needs id, regex and why')
+                continue
+            try:
+                regex = re.compile(entry['regex'], re.IGNORECASE)
+                allow = [re.compile(a, re.IGNORECASE) for a in entry.get('allow') or []]
+            except re.error as exc:
+                self.error(AGNOSTIC_FILE, 'catalog-agnostic', f"{label} '{entry['id']}' has an invalid regex: {exc}")
+                continue
+            ids.add(entry['id'])
+            patterns.append((entry['id'], regex, allow, entry['why']))
+        exceptions = []
+        for index, entry in enumerate(data.get('exceptions') or []):
+            label = f'exceptions[{index}]'
+            if not isinstance(entry, dict):
+                self.error(AGNOSTIC_FILE, 'catalog-agnostic', f'{label} must be a mapping')
+                continue
+            for key in sorted(map(str, entry.keys() - {'pattern', 'path', 'reason', 'contains'})):
+                self.error(AGNOSTIC_FILE, 'catalog-agnostic', f"{label} has unknown key '{key}'")
+            if entry.get('pattern') not in ids | {UNSHIPPED} or not entry.get('path'):
+                self.error(AGNOSTIC_FILE, 'catalog-agnostic', f'{label} needs a known pattern id and a path')
+                continue
+            if not isinstance(entry.get('reason'), str) or not entry['reason'].strip():
+                self.error(AGNOSTIC_FILE, 'catalog-agnostic', f"{label} has no reason; every exception must say why")
+            exceptions.append(entry)
+        return patterns, exceptions
+
+    def agnostic_files(self):
+        for base in AGNOSTIC_ROOTS:
+            root = self.root / base
+            if root.is_dir():
+                for path in sorted(root.rglob('*')):
+                    if path.is_file() and path.suffix in AGNOSTIC_SUFFIXES:
+                        yield path
+
+    def shipped_names(self, skills, commands, rules) -> tuple[set, set]:
+        mdc = set(rules)
+        skill_dirs = {item.key for tree in skills.values() for item in tree.values()}
+        return mdc, skill_dirs
+
+    def reference_is_shipped(self, ref: str, mdc: set, skill_dirs: set) -> bool:
+        if '<' in ref or ref == '.mdc':
+            return True  # a placeholder or an output path the skill generates, not a shipped file
+        if ref.endswith('.mdc'):
+            return Path(ref).stem in mdc
+        return (self.root / ref).exists() or (self.root / ref.rstrip('/')).exists()
+
+    def check_agnostic(self, skills, commands, rules) -> None:
+        loaded = self.load_agnostic()
+        if loaded is None:
+            return
+        patterns, exceptions = loaded
+        mdc, skill_dirs = self.shipped_names(skills, commands, rules)
+        used = [False] * len(exceptions)
+
+        def excused(rule_id: str, rel: str, line: str) -> bool:
+            hit = False
+            for i, exc in enumerate(exceptions):
+                if exc['pattern'] == rule_id and exc['path'] == rel and exc.get('contains', '') in line:
+                    used[i] = hit = True
+            return hit
+
+        for path in self.agnostic_files():
+            rel = self.rel(path)
+            for number, line in enumerate(path.read_text(encoding='utf-8', errors='replace').splitlines(), 1):
+                for rule_id, regex, allow, why in patterns:
+                    for match in regex.finditer(line):
+                        if any(a.search(match.group(0)) for a in allow) or excused(rule_id, rel, line):
+                            continue
+                        self.error(f'{rel}:{number}', 'catalog-agnostic', f"{rule_id}: '{match.group(0).strip()}' - {why}")
+                        break
+                for match in REF_RE.finditer(line):
+                    ref = match.group(1)
+                    if self.reference_is_shipped(ref, mdc, skill_dirs) or excused(UNSHIPPED, rel, line):
+                        continue
+                    self.error(f'{rel}:{number}', 'catalog-agnostic',
+                               f"{UNSHIPPED}: '{ref}' is cited but the catalog does not ship it; "
+                               'point at the project override or drop the reference')
+        for exc, was_used in zip(exceptions, used):
+            if not was_used:
+                self.error(AGNOSTIC_FILE, 'catalog-agnostic',
+                           f"exception for '{exc['pattern']}' in {exc['path']} matches nothing; remove the entry")
 
     # -- cross-tree checks -----------------------------------------------------
 

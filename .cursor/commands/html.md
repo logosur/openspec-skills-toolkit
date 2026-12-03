@@ -38,13 +38,12 @@ Optional scope on the same line or following lines:
 |------|-----------------|
 | `.cursor/context/` | Informes, matrices, evidencia, planes |
 | `.cursor/QAtest/` | QA HTML reports |
-| `tests/playwright-full-order/evidence/` | E2E evidence `report.html` |
-| `documentacion/` | Stakeholder QA HTML |
+| Project report and evidence directories (override `## Evidence and reports`) | E2E evidence `report.html`, stakeholder QA HTML |
 | `tmp/` | Salidas temporales |
 
 ## If only `.md` exists
 
-Generate the **HTML twin** first (`documents-md-and-html.mdc`): same basename, semantic HTML, inline `<style>` for `file://`. Then open it.
+Generate the **HTML twin** first: same basename, semantic HTML, inline `<style>` for `file://`. Then open it.
 
 ## Chrome command (agent runs it)
 
@@ -54,7 +53,7 @@ google-chrome "file:///absolute/path/to/document.html"
 
 Fallbacks: `chromium-browser`, then `xdg-open` on the same `file://` URL.
 
-**Prohibited:** `browser_navigate`, IDE preview, or “ábrelo tú” without running the command (`open-links-in-chrome-not-ide.mdc`).
+**Prohibited:** `browser_navigate`, IDE preview, or “ábrelo tú” without running the command.
 
 ## Close format
 
@@ -74,6 +73,4 @@ If no display/browser: state once — do not claim Chrome opened.
 |------|------|
 | `.cursor/skills/html/SKILL.md` | Full resolution + HTML generation workflow |
 | `.cursor/rules/comando-html.mdc` | L2 triggers and prohibitions |
-| `open-links-in-chrome-not-ide.mdc` | Chrome on host, not IDE |
-| `documents-md-and-html.mdc` | MD/HTML/PDF twins |
-| `qa-reports-open-chrome.mdc` | Auto-open after **generating** reports |
+| Reports the agent **generates** | Open them in the same turn |

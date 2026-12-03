@@ -28,7 +28,7 @@ Status ∈ `pending` · `running` · `done` · `skipped` · `blocked`.
 | P5 feature tests | `ejecuta-tests-reporte` | pending | | |
 | P6 regression | project tests + E2E | pending | | |
 | P7 publish | `git commit` + `git push` | pending | | |
-| P8 deploy gate | dialog → project `/deploy` | pending | | |
+| P8 deploy gate | dialog → the project's deploy command (override ` | pending | | |
 
 ## Gate (last reading)
 
