@@ -1160,20 +1160,34 @@ def cmd_login(args):
 
 # ------------------------------------------------------------------ the session that resumes the others
 
-LOST_TASKS = ("Tu proceso se cerró con el cambio de cuenta y con él todo lo que tenías en marcha en segundo plano: "
-              "comandos, esperas, monitores y subagentes. Antes de seguir, comprueba qué estaba en vuelo en lugar de "
-              "suponer que terminó o que sigue corriendo: relanza las esperas que aún necesites, mira "
-              "`~/.claude/scripts/heavy-job jobs` por los trabajos desacoplados (esos sobreviven), "
-              "`~/.claude/scripts/cloud-tests status` por las pruebas que pediste (el resultado llega solo, pero tu "
-              "espera murió), el estado de tus ramas, y relanza o continúa los subagentes que se cortaron. No rehagas "
-              "lo que ya esté comprobadamente terminado.")
+def sibling(name):
+    """How a text names a script of another module (`~/.claude/scripts/<name>`), or None on a machine that does not have
+    it installed next to this one: a resume text must not send a session to a command that is not there."""
+    return "~/.claude/scripts/" + name if os.path.isfile(os.path.join(os.path.dirname(SELF), name)) else None
+
+
+def lost_tasks():
+    """The paragraph every resume text carries (2026-12-03): the switch closed the process and whatever it ran in the
+    background, and what to check before going on. Detached heavy jobs and cloud test runs are named only where those
+    scripts are installed."""
+    heavy, cloud = sibling("heavy-job"), sibling("cloud-tests")
+    checks = ["relanza las esperas que aún necesites"]
+    if heavy:
+        checks.append(f"mira `{heavy} jobs` por los trabajos desacoplados (esos sobreviven)")
+    if cloud:
+        checks.append(f"`{cloud} status` por las pruebas que pediste (el resultado llega solo, pero tu espera murió)")
+    checks.append("el estado de tus ramas")
+    return ("Tu proceso se cerró con el cambio de cuenta y con él todo lo que tenías en marcha en segundo plano: "
+            "comandos, esperas, monitores y subagentes. Antes de seguir, comprueba qué estaba en vuelo en lugar de "
+            "suponer que terminó o que sigue corriendo: " + ", ".join(checks) + ", y relanza o continúa los "
+            "subagentes que se cortaron. No rehagas lo que ya esté comprobadamente terminado.")
 
 
 def resume_text():
     """What a session cut by the usage limit receives. 2026-12-03: it also says that the process and everything it ran
     in the background died, because «sigue donde lo dejaste» made sessions assume that their waits still ran."""
     return (f"{MARKER} La cuenta de Claude que usabas se quedó sin uso y el desarrollador ya ha cambiado de cuenta; "
-            f"los límites que viste ya no cuentan. {LOST_TASKS} Después continúa, sin preguntar si continuar.")
+            f"los límites que viste ya no cuentan. {lost_tasks()} Después continúa, sin preguntar si continuar.")
 
 
 def watcher_text(scope=None):
@@ -1189,7 +1203,7 @@ def watcher_text(scope=None):
 def tasks_text():
     """What an idle session that the app closed with live background tasks receives (kind "tasks"): it was not cut by
     the usage limit and is no watcher, so the limit sentence of resume_text() would not fit."""
-    return (f"{MARKER} El desarrollador ha cambiado de cuenta de Claude en la app. {LOST_TASKS} Después continúa, sin "
+    return (f"{MARKER} El desarrollador ha cambiado de cuenta de Claude en la app. {lost_tasks()} Después continúa, sin "
             "preguntar si continuar.")
 
 
