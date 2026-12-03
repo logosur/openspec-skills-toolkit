@@ -34,6 +34,15 @@ What happens on a switch (claude-sessions-sync calls `detect` on every pass; it 
   4d. Where the repository declares subprojects, every scoped lock keeps its own owner, closer and questions session:
      none is merged by repository. A watcher of a subproject lock is told to rearm `wait --subproject <id>` (or
      `wait-closer --subproject <id>`), and its questions session gets only the questions recorded for its own scope.
+  4e. A session that was idle on a background wait and is neither a supervisor nor cut by the limit (a command waiting
+     on a test run, a monitor, a subagent) leaves no trace in its transcript either, so none of the kinds above lists
+     it, and nobody told it that its wait died (2026-12-03: a reports session). The app does record it: its own log
+     (main.log of the app's config folder, ACCOUNT_SWITCH_APP_LOG) says "Session local_<id> torn down with N live
+     task(s)" a second or two after the switch, which can be after `detect` ran. So these sessions are looked up
+     again whenever the list is served (claim, mine, status; refresh_tasks) and persisted in the event under its
+     lock: kind "tasks", the lowest priority, with tasks_text(). They stay pending like a watcher: until they
+     receive a resume or run a turn after the switch. Every resume text now says that the process and all it ran in
+     the background died, and to check what was in flight before continuing.
   5. Nothing starts a session by itself after a switch, so `arm` leaves the app's own scheduled task
      `account-switch-resume` ready in the scheduled-tasks.json of every account/org folder except the active one:
      one-shot, enabled, never run, fireAt already past, saved in Bypass permissions. The app loads the new
@@ -105,6 +114,9 @@ _SWITCH = _toolkit_config("supervision", {"account_switch_marker": "[cambio de c
 _MACHINE = _toolkit_config("account-switch", {"task_cwd": "~", "task_name": "Reanudar las sesiones tras un cambio de cuenta"})
 APP_SESSIONS = os.environ.get("ACCOUNT_SWITCH_APP_SESSIONS") or os.path.join(HOME, ".config", "Claude",
                                                                              "claude-code-sessions")
+# The app's own log: one line per session it closes, "<local time> [info] [CCD] Session local_<id> torn down with N live
+# task(s) ...". It sits next to the sessions folder, in the app's config folder.
+APP_LOG = os.environ.get("ACCOUNT_SWITCH_APP_LOG") or os.path.join(os.path.dirname(APP_SESSIONS), "logs", "main.log")
 TASK_ID = "account-switch-resume"
 TASK_FILE = os.environ.get("ACCOUNT_SWITCH_TASK_FILE") or os.path.join(HOME, ".claude", "scheduled-tasks", TASK_ID,
                                                                          "SKILL.md")
@@ -143,6 +155,9 @@ QUEUE_TIMEOUT = 5              # an ask-queue listing; `claim` runs it under the
 EVENT_TTL = _SWITCH["account_switch_ttl_s"]   # after this an unclaimed event is stale and no session is asked to act
 CLAIM_TTL = 15 * 60            # a claim not finished in this time can be taken by another session
 CLAIM_WINDOW = _SWITCH["account_switch_claim_window_s"]   # the gate refuses the resume messages after this; steps() prints it
+TASKS_BEFORE = 120             # an app-log line this much before the event still belongs to its switch (detect can lag)
+TASKS_AFTER = 15 * 60          # and one this long after it does not: a later app restart is not the account switch
+LOG_TAIL = 2 * 1024 * 1024     # how much of the end of the app log is read; it rotates, so the switch is always there
 LIMIT_RECHECK = 60             # recheck_limit asks the usage endpoint at most this often (unless forced)
 USAGE_FRESH = 60               # usage() reuses an answer this young without asking the endpoint
 USAGE_STALE = 10 * 60          # while the endpoint fails (429 storms, 2026-11-26), an answer this young still serves
@@ -150,6 +165,8 @@ USAGE_BACKOFF = 30             # after a 429 nobody asks again for max(retry-aft
 EARLY_CHECK = 5 * 60           # note_limit schedules `after-reset --early` this far ahead, and again while the reset is far
 EARLY_STOP = 6 * 60            # no more early checks when `not_before` is this close: the at-reset timer takes over
 BYPASS_WAIT = 3 * 60           # sessions cut by a limit error take the resume only from a Bypass-permissions sender
+TORN_DOWN = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\S* .*?\bSession (local_[0-9A-Za-z_-]+) torn down with "
+                       r"(\d+) live task")
 LIMIT_TEXT = re.compile(r"hit your (weekly|session|usage|daily)? ?limit|usage limit|rate limit|límite de uso|"
                         r"se ha alcanzado tu límite|se alcanzó el límite|Usage limit reached", re.I)
 
@@ -498,6 +515,71 @@ def stopped_sessions(folder, own_session=None):
     return sorted(out, key=lambda s: (s["kind"], s["title"]))
 
 
+def torn_down_sessions():
+    """{local session id: epoch of its latest teardown line} of the sessions the app closed with live background tasks,
+    from the tail of its log. A missing, unreadable or differently formatted log gives {}: never raises."""
+    found = {}
+    try:
+        with open(APP_LOG, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - LOG_TAIL))
+            raw = fh.read()
+    except OSError:
+        return found
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        m = TORN_DOWN.match(line)
+        if not m or int(m.group(3)) < 1:
+            continue
+        try:
+            at = time.mktime(time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S"))
+        except (ValueError, OverflowError):
+            continue
+        found[m.group(2)] = max(at, found.get(m.group(2), 0))
+    return found
+
+
+def refresh_tasks(event, own_cli=None):
+    """Add to event["sessions"] the sessions the app log says were closed with live background tasks around this switch
+    and that no other kind lists, and return True when it added any. The caller holds the event lock and saves.
+    A row qualifies like any pending one: not archived, not a run of the resume task, not in a paused project, not
+    `own_cli` (the claimer), no resume in its transcript yet and no turn since the switch. Quiet sessions qualify: that
+    is the point of this kind."""
+    if not event or not event.get("to") or len(event["to"]) < 2:
+        return False
+    torn = torn_down_sessions()
+    if not torn:
+        return False
+    known = {s.get("sessionId") for s in event["sessions"]}
+    added = False
+    for sid, at in torn.items():
+        if sid in known or not event["at"] - TASKS_BEFORE <= at <= event["at"] + TASKS_AFTER:
+            continue
+        rec = load(os.path.join(APP_SESSIONS, event["to"][0], event["to"][1], sid + ".json"), {})
+        cli = rec.get("cliSessionId")
+        if not cli or cli == own_cli or rec.get("isArchived") or rec.get("scheduledTaskId") == TASK_ID \
+                or paused_project(rec.get("cwd")):
+            continue
+        if delivered_at(cli, event["at"]) is not None or ran_turn_since(cli, event["at"]):
+            continue
+        event["sessions"].append({"sessionId": sid, "cliSessionId": cli, "title": rec.get("title") or "?",
+                                  "cwd": rec.get("cwd"), "kind": "tasks"})
+        added = True
+    if added:
+        event["sessions"].sort(key=lambda s: (s["kind"], s["title"]))
+    return added
+
+
+def refreshed_event(own_cli=None):
+    """The current event with the "tasks" sessions of refresh_tasks() persisted under the event lock (so mine, done,
+    status and a second claimer see the same list), or None. Does nothing to a finished or stale event."""
+    with locked():
+        event = load(EVENT, None)
+        if event and not event.get("done") and not event_expired(event) and refresh_tasks(event, own_cli):
+            save(EVENT, event)
+        return event
+
+
 # ------------------------------------------------------------------ detect
 
 def cmd_detect(args):
@@ -519,6 +601,7 @@ def cmd_detect(args):
         folder = os.path.join(APP_SESSIONS, args.account, org)
         event = {"id": f"{int(now())}", "at": now(), "from": list(prev), "to": [args.account, org],
                  "sessions": stopped_sessions(folder), "claimed_by": None, "claimed_at": None, "done": False}
+        refresh_tasks(event)   # the app log usually has no lines yet; whoever serves the list looks again
         save(EVENT, event)
     subprocess.Popen(["systemd-run", "--user", "--collect", "--quiet", "--unit=account-switch-" + event["id"],
                       *systemd_setenv(), sys.executable, SELF, "on-switch"],
@@ -862,7 +945,7 @@ def note_limit(event_id, limit):
 
 
 def cmd_on_switch(args):
-    event = load(EVENT, None)
+    event = refreshed_event()
     if not event:
         return 0
     org = event["to"][1]
@@ -874,6 +957,7 @@ def cmd_on_switch(args):
     soft = [s for s in event["sessions"] if s["kind"] == "soft"]
     watchers = [s for s in event["sessions"] if s["kind"] == "watcher"]
     questions = [s for s in event["sessions"] if s["kind"] == "questions"]
+    tasks = [s for s in event["sessions"] if s["kind"] == "tasks"]
     lines = []
     if limit:
         lines.append(f"La cuenta nueva también está sin uso ({limit_text(limit['what'])}) hasta {until_text(limit['until'])}: "
@@ -892,6 +976,9 @@ def cmd_on_switch(args):
     if questions and not limit:
         lines.append(f"Sesiones de preguntas con preguntas sin contestar: {len(questions)}. Se les pedirá que vuelvan "
                      "a presentarlas.")
+    if tasks and not limit:
+        lines.append(f"{len(tasks)} sesiones tenían tareas en segundo plano que murieron con el cambio: se les avisará "
+                     "para que comprueben qué estaba en marcha.")
     if not need:
         lines.append(plan_warning())
         missing = missing_connectors(org)
@@ -1073,10 +1160,34 @@ def cmd_login(args):
 
 # ------------------------------------------------------------------ the session that resumes the others
 
+def sibling(name):
+    """How a text names a script of another module (`~/.claude/scripts/<name>`), or None on a machine that does not have
+    it installed next to this one: a resume text must not send a session to a command that is not there."""
+    return "~/.claude/scripts/" + name if os.path.isfile(os.path.join(os.path.dirname(SELF), name)) else None
+
+
+def lost_tasks():
+    """The paragraph every resume text carries (2026-12-03): the switch closed the process and whatever it ran in the
+    background, and what to check before going on. Detached heavy jobs and cloud test runs are named only where those
+    scripts are installed."""
+    heavy, cloud = sibling("heavy-job"), sibling("cloud-tests")
+    checks = ["relanza las esperas que aún necesites"]
+    if heavy:
+        checks.append(f"mira `{heavy} jobs` por los trabajos desacoplados (esos sobreviven)")
+    if cloud:
+        checks.append(f"`{cloud} status` por las pruebas que pediste (el resultado llega solo, pero tu espera murió)")
+    checks.append("el estado de tus ramas")
+    return ("Tu proceso se cerró con el cambio de cuenta y con él todo lo que tenías en marcha en segundo plano: "
+            "comandos, esperas, monitores y subagentes. Antes de seguir, comprueba qué estaba en vuelo en lugar de "
+            "suponer que terminó o que sigue corriendo: " + ", ".join(checks) + ", y relanza o continúa los "
+            "subagentes que se cortaron. No rehagas lo que ya esté comprobadamente terminado.")
+
+
 def resume_text():
+    """What a session cut by the usage limit receives. 2026-12-03: it also says that the process and everything it ran
+    in the background died, because «sigue donde lo dejaste» made sessions assume that their waits still ran."""
     return (f"{MARKER} La cuenta de Claude que usabas se quedó sin uso y el desarrollador ya ha cambiado de cuenta; "
-            "los límites que viste ya no cuentan. Sigue exactamente donde lo dejaste, sin repetir lo hecho y sin "
-            "preguntar si continuar.")
+            f"los límites que viste ya no cuentan. {lost_tasks()} Después continúa, sin preguntar si continuar.")
 
 
 def watcher_text(scope=None):
@@ -1084,9 +1195,16 @@ def watcher_text(scope=None):
     the declared subproject of its lock: its watcher then carries `--subproject`, so it resolves its own lock and not
     main's."""
     flag = f" --subproject {scope}" if scope else ""
-    return (resume_text() + " Tu proceso se cerró con el cambio de cuenta y con él tu vigilante en segundo plano: "
-            f"rearma tu vigilante como dice tu skill (`supervisor-lock wait{flag} …`, o `wait-closer{flag}` si eres la "
-            "sesión de cierre) y sigue donde estabas.")
+    return (resume_text() + " Tu vigilante en segundo plano es una de esas esperas: rearma tu vigilante como dice tu "
+            f"skill (`supervisor-lock wait{flag} …`, o `wait-closer{flag}` si eres la sesión de cierre) antes que "
+            "nada y sigue donde estabas.")
+
+
+def tasks_text():
+    """What an idle session that the app closed with live background tasks receives (kind "tasks"): it was not cut by
+    the usage limit and is no watcher, so the limit sentence of resume_text() would not fit."""
+    return (f"{MARKER} El desarrollador ha cambiado de cuenta de Claude en la app. {lost_tasks()} Después continúa, sin "
+            "preguntar si continuar.")
 
 
 def questions_text(ids, scope=ANY_SCOPE):
@@ -1109,7 +1227,7 @@ def pending_sessions(event):
     """The sessions of the event still stopped now: a second claimer must not resume twice what the first one did,
     a session that wrote to its transcript in the last two minutes is working, not cut mid-turn, and one that
     already holds the resume in its transcript got it from an earlier claimer or a send before a compaction.
-    A "watcher" session was not cut: it stays while it holds no resume and has run no turn since the switch.
+    A "watcher" or "tasks" session was not cut: it stays while it holds no resume and has run no turn since the switch.
     A "questions" session stays while it holds no resume and a question is not known to be answered, whatever turn it
     ran (a turn does not bring the dialog back)."""
     out = []
@@ -1124,7 +1242,7 @@ def pending_sessions(event):
             if ids:
                 out.append(dict(s, asked=ids))
             continue
-        if s.get("kind") == "watcher":
+        if s.get("kind") in ("watcher", "tasks"):
             if not ran_turn_since(cli, event["at"]):
                 out.append(dict(s))
             continue
@@ -1170,6 +1288,8 @@ def claim(sid, mode=None, force=False):
         event = load(EVENT, None)
         if not event or event.get("done") or event_expired(event):
             return None
+        if refresh_tasks(event):   # the app log may have got its lines after detect ran
+            save(EVENT, event)
         # A stopped session may be started only to be told about a background task, and then run no turn.
         if any(s.get("cliSessionId") == sid for s in event["sessions"]):
             return None
@@ -1210,7 +1330,8 @@ def session_line(s):
     note = {"hard": " (se cortó con el error del límite)",
             "questions": " (sesión de preguntas: lleva su propio texto; preguntas sin contestar: "
                          + ", ".join(s.get("asked") or []) + ")",
-            "watcher": watcher}.get(s["kind"], "")
+            "watcher": watcher,
+            "tasks": " (no se cortó, pero sus tareas en segundo plano murieron: lleva el texto de tareas)"}.get(s["kind"], "")
     return f"{s['sessionId']} · {s['title']}{note}"
 
 
@@ -1225,8 +1346,9 @@ def steps(event):
              "desarrollador (rules/cambio-de-cuenta.md) y cross-project-message-gate deja pasar exactamente estos "
              "mensajes; si de verdad no puedes enviarlos, ejecuta `~/.claude/scripts/account-switch release` para que "
              "los envíe otra sesión y sigue con tu tarea."]
-    normal = [x for x in event["sessions"] if x["kind"] not in ("watcher", "questions")]
+    normal = [x for x in event["sessions"] if x["kind"] not in ("watcher", "questions", "tasks")]
     watchers = [x for x in event["sessions"] if x["kind"] == "watcher"]
+    tasks = [x for x in event["sessions"] if x["kind"] == "tasks"]
     # (text, sessions, how it is introduced when it is not the first block)
     blocks = [(resume_text(), normal, "")]
     # one watcher block per scope: the watchers of different subprojects rearm different commands, so they never share a text
@@ -1235,6 +1357,8 @@ def steps(event):
                 "Y a estas otras, que no se cortaron pero perdieron su vigilante en segundo plano, exactamente este "
                 "otro texto, no el anterior" + (f" (el del subproyecto {scope})" if scope else ""))
                for scope in scopes]
+    blocks.append((tasks_text(), tasks, "Y a estas otras, que no se cortaron ni vigilan nada, pero tenían tareas en segundo "
+                   "plano que murieron con el cambio, exactamente este otro texto, no los anteriores"))
     blocks += [(questions_text(x.get("asked") or [], x["subproject"] if "subproject" in x else ANY_SCOPE), [x],
                 "Y a esta sesión de preguntas, exactamente su propio texto, no el de otra")
                for x in event["sessions"] if x["kind"] == "questions"]
@@ -1320,12 +1444,15 @@ def caller_id(args):
 
 
 def cmd_mine(args):
-    """Read-only: is the event still this session's, and which listed sessions have not received the resume?"""
+    """Is the event still this session's, and which listed sessions have not received the resume? It writes only when the
+    app log has named sessions since the list was made (kind "tasks"); otherwise nothing."""
     event = load(EVENT, None)
     problem = claim_problem(event, caller_id(args))
     if problem:
         print(f"No: {problem}. No envíes nada, no preguntes al desarrollador y sigue con tu tarea.")
         return 1
+    own = caller_id(args).removeprefix("scheduled-task:")
+    event = refreshed_event(own) or event   # sessions the app log reported after the list was made
     head = f"Sí: el aviso es tuyo hasta las {hhmm(event['claimed_at'] + CLAIM_WINDOW)}."
     left = [s for s in event["sessions"] if delivered_at(s["cliSessionId"], event["at"]) is None]
     if not left:
@@ -1336,6 +1463,8 @@ def cmd_mine(args):
         print(f"   - {session_line(s)}")
         if s["kind"] == "questions":   # its text is its own: a claimant that was compacted rebuilds it from here
             print(f"     «{questions_text(s.get('asked') or [], s['subproject'] if 'subproject' in s else ANY_SCOPE)}»")
+    if any(s["kind"] == "tasks" for s in left):   # one text for all of them; a session found after the steps was made
+        print(f"   Las de tareas en segundo plano llevan este texto: «{tasks_text()}»")   # has not seen it yet
     return 0
 
 
@@ -1373,7 +1502,7 @@ def cmd_release(args):
 
 
 def cmd_status(args):
-    state, event = load(STATE, {}), load(EVENT, None)
+    state, event = load(STATE, {}), refreshed_event()
     print(f"App: cuenta {state.get('account')} · organización {state.get('org')}")
     if not event:
         print("Ningún cambio registrado.")
