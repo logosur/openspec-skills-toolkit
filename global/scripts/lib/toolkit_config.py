@@ -12,9 +12,12 @@ Shell:   python3 ~/.claude/scripts/lib/toolkit_config.py get worktree-location r
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 from pathlib import Path
+
+NO_LIMIT = 'no-limit'   # the one word a minutes option takes besides a number: no time limit
 
 
 def config_dir() -> Path:
@@ -58,6 +61,23 @@ def load_checked(piece: str, defaults: dict) -> dict:
     values = load(piece)
     return {key: values[key] if key in values and _same_shape(values[key], default) else default
             for key, default in defaults.items()}
+
+
+def minutes_option(value) -> float:
+    """The window, in minutes, an option that is off by default means: a finite number >= 0 as it is, the string
+    `no-limit` (exact) as math.inf, and anything else (0, a negative or non-finite number, a bool, null, another word,
+    a list) as 0.0, which is off. A misspelled value never widens a permission."""
+    if value == NO_LIMIT and isinstance(value, str):
+        return math.inf
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
+        return float(value)
+    return 0.0
+
+
+def load_minutes(piece: str, key: str) -> float:
+    """minutes_option of one key of a piece, read raw (load_checked would drop the word `no-limit` as a wrong
+    shape). A missing, corrupt or mistyped file is off."""
+    return minutes_option(load(piece).get(key))
 
 
 def main(argv: list[str]) -> int:

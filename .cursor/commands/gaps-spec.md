@@ -13,10 +13,10 @@ Cuando el desarrollador invoca el flujo de **descubrimiento de gaps** — **sin 
 
 | Vía | Ejemplos |
 |-----|----------|
-| **Slash command** | `/gaps-spec`, `/gaps-spec stats-net` |
-| **Alias corto** | `gaps-spec stats-net` |
-| **Lenguaje natural (ES)** | `analiza gaps stats-net`, `revisar gaps en polling rider`, `qué casuísticas faltantes hay`, `huecos en la spec`, `revisa los gaps del change`, `gaps antes de aplica-tarea` |
-| **Lenguaje natural (EN)** | `gap analysis stats-net`, `spec gaps`, `missing casuistics`, `what gaps are left`, `update GAPS.md` |
+| **Slash command** | `/gaps-spec`, `/gaps-spec my-change` |
+| **Alias corto** | `gaps-spec my-change` |
+| **Lenguaje natural (ES)** | `analiza gaps my-change`, `revisar gaps en polling del módulo`, `qué casuísticas faltantes hay`, `huecos en la spec`, `revisa los gaps del change`, `gaps antes de aplica-tarea` |
+| **Lenguaje natural (EN)** | `gap analysis my-change`, `spec gaps`, `missing casuistics`, `what gaps are left`, `update GAPS.md` |
 
 **Regla:** si el mensaje encaja con **cualquier** frase de la tabla (intención de gap analysis / GAPS.md / casuísticas faltantes), el agente **debe** cargar y seguir **`.cursor/skills/openspec-gap-analysis/SKILL.md`** aunque no aparezca `/gaps-spec`.
 
@@ -28,8 +28,8 @@ Soporta **dos modos de entrada** (ver reglas de parsing abajo).
 
 | Formato | Ejemplo |
 |---------|---------|
-| Slug del change | `/gaps-spec stats-net` |
-| Ruta a spec | `/gaps-spec openspec/changes/stats-net/specs/stats-net/spec.md` |
+| Slug del change | `/gaps-spec my-change` |
+| Ruta a spec | `/gaps-spec openspec/changes/my-change/specs/my-change/spec.md` |
 
 - Requiere carpeta `openspec/changes/<change-id>/` (puede existir con spec completa o parcial).
 - **Salida:** `openspec/changes/<change-id>/GAPS.md`
@@ -41,7 +41,7 @@ Soporta **dos modos de entrada** (ver reglas de parsing abajo).
 
 ```
 /gaps-spec
-Revisar gaps en intervalos de polling y connection health para la app rider
+Revisar gaps en intervalos de polling y connection health para la app
 ```
 
 - **No** exige `spec.md` ni `proposal.md` completos antes de empezar.
@@ -62,7 +62,7 @@ openspec/changes/<derived-slug>/
 
 Aplica a **slash**, **alias** y **mensajes en lenguaje natural** (misma lógica que el skill).
 
-1. **Mode A** — si el mensaje contiene slug (`stats-net`, `SWT1234`) **o** ruta (`openspec/changes/...`, termina en `.md`) como target del change → resolver change-id y continuar Mode A.
+1. **Mode A** — si el mensaje contiene slug (`my-change`, `PROJ-1234`) **o** ruta (`openspec/changes/...`, termina en `.md`) como target del change → resolver change-id y continuar Mode A.
 2. **Mode B** — si hay intención de gap analysis **sin** slug/ruta → extraer objetivo (texto del usuario menos keywords de comando; multilínea permitido).
 3. **Ambiguo** — si no hay slug **ni** texto de objetivo → preguntar **una vez**: *"Indica change-id o escribe el objetivo de la revisión en la línea siguiente"* y parar.
 4. **No preguntar** si el objetivo está claramente presente (NL o línea siguiente tras `/gaps-spec`).
@@ -95,29 +95,29 @@ Gaps pending (mejora + apply): <N>
 **Mode A (slash o NL con slug):**
 
 ```
-/gaps-spec stats-net
+/gaps-spec my-change
 ```
 
 ```
-analiza gaps stats-net
+analiza gaps my-change
 ```
 
 **Mode B (slash sin slug o NL con objetivo):**
 
 ```
 /gaps-spec
-Revisar gaps en intervalos de polling y connection health para la app rider
+Revisar gaps en intervalos de polling y connection health para la app
 ```
 
 ```
-revisar gaps en polling rider y connection health
+revisar gaps en polling del módulo y connection health
 ```
 
 ```
-qué casuísticas faltantes hay en connection health para riders
+qué casuísticas faltantes hay en connection health para usuarios
 ```
 
-→ Mode B crea p. ej. `openspec/changes/rider-polling-connection-health/GAPS.md` (slug derivado del objetivo).
+→ Mode B crea p. ej. `openspec/changes/module-polling-connection-health/GAPS.md` (slug derivado del objetivo).
 
 ## Referencia canónica
 

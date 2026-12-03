@@ -38,5 +38,9 @@ Con el corredor de pruebas en la nube, al dar un encargo (F2, F6) que vaya a cor
 - un run en verde de la nube para el mismo commit se cita como evidencia (`cloud-tests result <run>`, por test con
   `--tests --grep <patrón>`) en vez de repetirlo en local.
 
+Con el módulo `heavy-jobs`, antes de abrir varias sesiones locales a la vez (o de cualquier paso local que necesite
+memoria) pasas por `heavy-job memory --need <% de la RAM total>` y, si dice WAIT, sigues el procedimiento de espera y
+auditoría de `heavy-job memory --help`. Los umbrales son los de la pieza de configuración `heavy-job`, no cifras del registro.
+
 Ninguna de estas piezas concede autorizaciones: commit, publicación, despliegue y archivado siguen pidiendo una regla
 escrita del proyecto o una orden del desarrollador.

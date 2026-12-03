@@ -282,7 +282,6 @@ bash "${AI_DEV}/scripts/exporta-spec.sh" --slug "${SLUG}" --projects-base "${PRO
 When exporting a **new** bundle (first time), append to **source** repo docs (not auto-patched in targets — agent may do per project if asked):
 
 - `.cursor/skills/README.md` — table row for skill/command
-- `.cursor/rules/00-rules-priority-index.mdc` — L2 row for rule
 
 Use `grep` to avoid duplicate entries.
 
@@ -361,10 +360,10 @@ Copy every `TARGET:` path from script stdout (sorted as emitted). Applies to **r
 ### Command only
 
 ```
-/exporta-spec command verifica-cierra
+/exporta-spec command my-command
 ```
 
-→ Single line in manifest: `verifica-cierra.md=.cursor/commands/verifica-cierra.md`
+→ Single line in manifest: `my-command.md=.cursor/commands/my-command.md`
 
 ### Re-sync existing bundle
 

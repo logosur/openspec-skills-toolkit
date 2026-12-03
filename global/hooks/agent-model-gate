@@ -24,7 +24,10 @@ Config piece `agent-model-gate` (a wrong or missing value keeps the default belo
 sets `enabled` to true.
   enabled false, require_explicit_model true, opus_needs_marker true, panel_pattern "^Panel" (regex, case
   insensitive, searched in `description`), advisor_max_per_day 4, exempt_paths [] (folder prefixes of the session's
-  cwd where nothing applies), austerity false. With austerity on, Opus and Fable are denied even with the mark (the
+  cwd where nothing applies), austerity false. A project says the same about itself in its own repository,
+  `{"exempt": true}` in `.claude/toolkit-override/agent-model-gate.json`, and it counts only while the machine's owner
+  has approved that file (`project-override approve`); `exempt_paths` remains for folders that are not a project the
+  owner can write to. With austerity on, Opus and Fable are denied even with the mark (the
   panel excepted; `opus_needs_marker` does not matter then) and the advisor cap drops to 1.
 
 Never breaks a session (and, while off, does nothing at all): any exception, a malformed input or a broken config lets the call through with no output
@@ -47,6 +50,11 @@ try:
 except ImportError:  # no helper, or one older than load_checked: the code's defaults
     def _load_config(piece, defaults):
         return dict(defaults)
+try:
+    from project_override import flag as _project_flag
+except ImportError:  # no library: a project then declares nothing about itself
+    def _project_flag(piece, key, cwd=None, approved_only=False):
+        return False
 
 DEFAULTS = {
     'enabled': False,
@@ -224,7 +232,8 @@ def decide(payload):
     if tool not in AGENT_TOOLS and tool not in (START_SESSION, ADVISOR):
         return
     cfg = _load_config('agent-model-gate', DEFAULTS)
-    if not cfg['enabled'] or exempt(payload.get('cwd'), cfg['exempt_paths']):
+    if (not cfg['enabled'] or exempt(payload.get('cwd'), cfg['exempt_paths'])
+            or (payload.get('cwd') and _project_flag('agent-model-gate', 'exempt', payload.get('cwd')))):
         return
     inp = payload.get('tool_input')
     inp = inp if isinstance(inp, dict) else {}

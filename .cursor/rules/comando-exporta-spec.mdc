@@ -105,7 +105,3 @@ universal:SKILL.md=skill-dir/SKILL.md
 - Command: `.cursor/commands/exporta-spec.md`
 - Script: `ai-developer/scripts/exporta-spec.sh`
 - Discovery: `ai-developer/scripts/export-openspec-discover.sh`
-
-## Index
-
-Registered as **L2 only** in `00-rules-priority-index.mdc` — **not** L1.

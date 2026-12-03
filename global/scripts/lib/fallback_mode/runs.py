@@ -18,6 +18,12 @@ from datetime import datetime, timezone
 
 from . import paths, state as S
 
+try:
+    from project_override import flag as _project_flag
+except ImportError:  # copied without the toolkit lib: a project then declares nothing
+    def _project_flag(piece, key, cwd=None, approved_only=False):
+        return False
+
 ID_RE = re.compile(r'^\d{8}-\d{6}-[0-9a-f]{6}$')
 ACTIVE = ('pending', 'running')
 FINISHED = ('done', 'failed', 'blocked', 'stopped', 'cancelled')
@@ -125,7 +131,12 @@ def worktree_of(cwd: str, cfg: dict) -> dict:
 
 
 def excluded(project: str, cfg: dict) -> bool:
+    """True when no run of this project may go to the fallback provider: the project says so itself
+    (`.claude/toolkit-override/fallback-mode.json`, `{"excluded": true}`; a restriction, honoured as written) or the
+    machine's `excluded_projects` lists it (a basename or a path; for repositories the owner cannot write to)."""
     project = os.path.realpath(project)
+    if _project_flag('fallback-mode', 'excluded', project):
+        return True
     for item in cfg['excluded_projects']:
         text = str(item).strip()
         if text == os.path.basename(project) or os.path.realpath(os.path.expanduser(text)) == project:

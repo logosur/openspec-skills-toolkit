@@ -11,17 +11,17 @@ Cuando el desarrollador invoca **`/repasa-spec [<slug>]`** (o lenguaje natural e
 
 | Vía | Ejemplos |
 |-----|----------|
-| **Slash command** | `/repasa-spec background-permission` |
-| **Alias corto** | `repasa-spec stats-net` |
-| **Lenguaje natural (ES)** | `repasa la spec stats-net`, `repasa el change background-permission`, `pipeline openspec stats-net`, `ejecuta el ciclo completo del change` |
-| **Lenguaje natural (EN)** | `run repasa-spec stats-net`, `full openspec pipeline stats-net`, `review and apply change stats-net` |
+| **Slash command** | `/repasa-spec my-other-change` |
+| **Alias corto** | `repasa-spec my-change` |
+| **Lenguaje natural (ES)** | `repasa la spec my-change`, `repasa el change my-other-change`, `pipeline openspec my-change`, `ejecuta el ciclo completo del change` |
+| **Lenguaje natural (EN)** | `run repasa-spec my-change`, `full openspec pipeline my-change`, `review and apply change my-change` |
 
 **Regla:** si el mensaje encaja con **pipeline completo** / **repasa spec** con un change-id, el agente **debe** cargar y seguir **`.claude/skills/repasa-spec/SKILL.md`** aunque no aparezca `/repasa-spec`.
 
 ## Slug (obligatorio)
 
 - Parsear el **primer token kebab-case** tras `repasa-spec` (slash opcional, **sin** `:` antes del slug).
-- Ejemplo: `/repasa-spec background-permission` → slug `background-permission`.
+- Ejemplo: `/repasa-spec my-other-change` → slug `my-other-change`.
 - Debe existir (o crearse en fase 1 vía gaps Mode A) `openspec/changes/<slug>/`.
 - Si falta slug → preguntar **una vez**: *"Indica el change-id (slug kebab-case bajo openspec/changes/)"* y parar.
 

@@ -45,7 +45,7 @@ Loads on `/run-spec [<slug>]` or the trigger phrases below.
 | P5 feature tests | `ejecuta-tests-reporte` (+ fix-forward) | Yes |
 | P6 regression | project full tests + E2E | Yes |
 | P7 publish | `git commit` + `git push -u origin <branch>` | Git only |
-| P8 deploy gate | approval dialog → project `/deploy` | Deploy only, after explicit approval |
+| P8 deploy gate | approval dialog → the project's deploy command (override ` | Deploy only, after explicit approval |
 
 ### Pipeline override
 
@@ -74,7 +74,7 @@ Literal token in a `tasks.md` line marking a task verifiable only against a prod
 ## Publish and deploy gate
 
 - **P7 publish:** commit all pending work + `git push -u origin <current-branch>`, in the main agent. The `/run-spec` invocation authorizes this and nothing else. Clean synced tree → `skipped`. Production branch → **no git mutation**, `blocked (on production branch)`, stated first in the P8 dialog. Runs even with `--no-deploy`.
-- **P8 deploy gate:** one mandatory `AskUserQuestion` — *deploy now, unattended* / *stop here* — after presenting the pushed commit, P5/P6 results, residual `[prod-verify]` tasks and what the project deploy command does. Up to three extra questions for genuine doubts. Never pre-answered, never inferred, silence is never approval. Approval → project `/deploy` in the main agent → `DEPLOYED`.
+- **P8 deploy gate:** one mandatory `AskUserQuestion` — *deploy now, unattended* / *stop here* — after presenting the pushed commit, P5/P6 results, residual `[prod-verify]` tasks and what the project deploy command does. Up to three extra questions for genuine doubts. Never pre-answered, never inferred, silence is never approval. Approval → the project's deploy command (override ` in the main agent → `DEPLOYED`.
 
 ## Budget and stop conditions
 

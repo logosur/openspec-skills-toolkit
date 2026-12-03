@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""project-override: what a project declares about itself for the toolkit, inside its own repository.
+
+The toolkit knows no project. Whatever one project needs changed is written by that project in
+
+    <project>/.claude/toolkit-override/<piece>.json
+
+and read from there by the pieces (library `project_override`). This command shows it, checks it and records the
+owner's approval of the keys that would give the project more than the machine allows.
+
+  show [--project DIR] [--json]       the project's override files, each key with its class and whether it is in force
+  check [--project DIR]               exit 1 when a file is wrong (not JSON, unknown piece or key, wrong shape)
+  approve [--project DIR] --note TEXT [PIECE ...]
+                                      approve the current content of the files (all, or the pieces named). Only an
+                                      approved file can grant; any later edit needs a new approval. This is the
+                                      decision of the machine's owner: an agent runs it only on the owner's order,
+                                      and writes that order in --note.
+  revoke [--project DIR] [PIECE ...]  forget the approval
+  keys [--json]                       every piece and key a project may set, with its class
+  machine [--json]                    the entries of this machine's config that select one project, and the project
+                                      file each one belongs in (nothing is changed)
+  path [--project DIR] [PIECE]        where the project's override folder (or one piece's file) is
+
+Classes: restrict (asks for less: in force as written), declare (describes the project: in force as written),
+grant (asks for more: in force only while the file is approved).
+
+Exit codes: 0 done, 1 something is wrong or missing, 2 usage.
+"""
+import argparse
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib'))
+import project_override as po  # noqa: E402
+
+try:
+    from toolkit_config import load as _load_config
+except ImportError:  # copied without the config helper: `machine` then has nothing to read
+    def _load_config(piece, defaults=None):
+        return dict(defaults or {})
+
+
+def _project(args):
+    found = po.project_of(args.project)
+    if found is None:
+        print(f'project-override: {os.path.realpath(args.project or os.getcwd())} is not inside a project '
+              f'(a git repository, or a folder with {po.DIR}/)', file=sys.stderr)
+    return found
+
+
+def _state(row) -> str:
+    if row['problems'] and not row['keys']:
+        return 'ignored'
+    return 'approved' if row['approved'] else 'not approved'
+
+
+def cmd_show(args) -> int:
+    found = _project(args)
+    if found is None:
+        return 1
+    rows = po.status(args.project)
+    if args.json:
+        print(json.dumps({'project': found[1], 'folder': os.path.join(found[1], po.DIR),
+                          'files': [{k: v for k, v in row.items() if k != 'raw'} for row in rows]}, indent=2))
+        return 0
+    print(f'project: {found[1]}')
+    if not rows:
+        print(f'no override: {os.path.join(found[1], po.DIR)}/ has no <piece>.json')
+        return 0
+    for row in rows:
+        print(f'{row["piece"]}  ({row["path"]}; {_state(row)})')
+        for key, info in sorted(row['keys'].items()):
+            force = 'in force' if info['effective'] else 'NOT in force: needs `project-override approve`'
+            print(f'  {key} = {json.dumps(info["value"], ensure_ascii=False)}  [{info["class"]}] {force}')
+        for problem in row['problems']:
+            print(f'  ! {problem}')
+    return 0
+
+
+def cmd_check(args) -> int:
+    if _project(args) is None:
+        return 1
+    bad = [(row['path'], problem) for row in po.status(args.project) for problem in row['problems']]
+    for path, problem in bad:
+        print(f'{path}: {problem}')
+    if not bad:
+        print('project-override: ok')
+    return 1 if bad else 0
+
+
+def _selected(args):
+    rows = po.status(args.project)
+    wanted = set(args.pieces)
+    missing = wanted - {row['piece'] for row in rows}
+    for piece in sorted(missing):
+        print(f'project-override: the project has no {po.DIR}/{piece}.json', file=sys.stderr)
+    return [row for row in rows if not wanted or row['piece'] in wanted], bool(missing)
+
+
+def cmd_approve(args) -> int:
+    if _project(args) is None:
+        return 1
+    if not args.note.strip():
+        print('project-override: --note needs the reason or the order behind this approval', file=sys.stderr)
+        return 2
+    rows, missing = _selected(args)
+    failed = missing
+    for row in rows:
+        if row['problems'] or 'raw' not in row:
+            failed = True
+            print(f'{row["piece"]}: not approved, fix the file first: {"; ".join(row["problems"])}')
+            continue
+        po.approve(row['main'], row['piece'], row['raw'], args.note.strip())
+        grants = sorted(k for k, info in row['keys'].items() if info['class'] == po.GRANT)
+        print(f'{row["piece"]}: approved' + (f' (now in force: {", ".join(grants)})' if grants else ''))
+    if not rows and not missing:
+        print('project-override: the project has no override file to approve')
+    return 1 if failed else 0
+
+
+def cmd_revoke(args) -> int:
+    found = _project(args)
+    if found is None:
+        return 1
+    pieces = args.pieces or sorted(po.KEYS)
+    for piece in pieces:
+        if po.revoke(found[1], piece):
+            print(f'{piece}: approval removed')
+        elif args.pieces:
+            print(f'{piece}: was not approved')
+    return 0
+
+
+def cmd_keys(args) -> int:
+    table = {piece: {key: {'shape': 'true/false' if spec[0] is bool else 'object', 'class': spec[1], 'meaning': spec[2]}
+                     for key, spec in keys.items()} for piece, keys in po.KEYS.items()}
+    if args.json:
+        print(json.dumps(table, indent=2))
+        return 0
+    for piece, keys in sorted(table.items()):
+        print(f'{po.DIR}/{piece}.json')
+        for key, info in sorted(keys.items()):
+            print(f'  {key} ({info["shape"]}) [{info["class"]}] {info["meaning"]}')
+    return 0
+
+
+def _machine_rows():
+    rows = []
+    for piece, keys in sorted(po.MACHINE_KEYS.items()):
+        config = _load_config(piece)
+        for key, project_key in sorted(keys.items()):
+            value = config.get(key)
+            entries = list(value) if isinstance(value, (list, dict)) else []
+            for entry in entries:
+                if not isinstance(entry, str) or not entry.strip():
+                    continue
+                path = os.path.expanduser(entry.strip())
+                found = po.project_of(path) if os.path.isabs(path) and os.path.isdir(path) else None
+                rows.append({'piece': piece, 'machine_key': key, 'entry': entry, 'project_key': project_key,
+                             'project': found[1] if found else None,
+                             'file': os.path.join(found[1], po.DIR, f'{piece}.json') if found else None,
+                             'class': po.KEYS[piece][project_key][1]})
+    return rows
+
+
+def cmd_machine(args) -> int:
+    rows = _machine_rows()
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    if not rows:
+        print("project-override: this machine's config selects no single project")
+        return 0
+    print("Entries of this machine's config that belong to one project (the pieces still honour them):")
+    for row in rows:
+        target = f'{po.DIR}/{row["piece"]}.json'
+        if row['file']:
+            where = f'belongs in {row["file"]}, key "{row["project_key"]}"'
+        else:
+            where = (f'names no project folder: if it serves one project, it belongs in that project\'s {target}, '
+                     f'key "{row["project_key"]}"')
+        need = ' (then `project-override approve` there)' if row['class'] == po.GRANT else ''
+        print(f'  {row["piece"]}.{row["machine_key"]}: {row["entry"]}\n      {where}{need}')
+    return 0
+
+
+def cmd_path(args) -> int:
+    found = _project(args)
+    if found is None:
+        return 1
+    folder = os.path.join(found[1], po.DIR)
+    print(os.path.join(folder, f'{args.piece}.json') if args.piece else folder)
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog='project-override', description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest='command')
+
+    def add(name, func, project=True):
+        cmd = sub.add_parser(name)
+        cmd.set_defaults(func=func)
+        if project:
+            cmd.add_argument('--project', metavar='DIR', help='a folder of the project (default: here)')
+        return cmd
+
+    add('show', cmd_show).add_argument('--json', action='store_true')
+    add('check', cmd_check)
+    approve = add('approve', cmd_approve)
+    approve.add_argument('--note', required=True)
+    approve.add_argument('pieces', nargs='*')
+    add('revoke', cmd_revoke).add_argument('pieces', nargs='*')
+    add('keys', cmd_keys, project=False).add_argument('--json', action='store_true')
+    add('machine', cmd_machine, project=False).add_argument('--json', action='store_true')
+    add('path', cmd_path).add_argument('piece', nargs='?')
+    args = parser.parse_args(argv)
+    if not args.command:
+        parser.print_help()
+        return 2
+    return args.func(args)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

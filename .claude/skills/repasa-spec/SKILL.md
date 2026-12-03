@@ -18,10 +18,10 @@ Apply this skill when the user message matches **any** of:
 
 | Intent (EN / ES) | Example prompts |
 |------------------|-----------------|
-| Slash / alias | `/repasa-spec background-permission`, `repasa-spec stats-net` |
-| Repasa spec | `repasa la spec stats-net`, `repasa el change background-permission` |
-| Full pipeline | `pipeline openspec stats-net`, `ejecuta el ciclo completo del change`, `full openspec pipeline stats-net` |
-| Review + apply | `review and apply change stats-net`, `gaps hydrate apply gaps stats-net` |
+| Slash / alias | `/repasa-spec my-other-change`, `repasa-spec my-change` |
+| Repasa spec | `repasa la spec my-change`, `repasa el change my-other-change` |
+| Full pipeline | `pipeline openspec my-change`, `ejecuta el ciclo completo del change`, `full openspec pipeline my-change` |
+| Review + apply | `review and apply change my-change`, `gaps hydrate apply gaps my-change` |
 
 **Do not run** when the user only wants **one** step (`/gaps-spec` alone, `/mejora-tarea` alone, `/aplica-tarea` alone) — use that skill instead.
 
@@ -134,7 +134,7 @@ cycle found defects and left them written down instead of fixed.
 2. `openspec instructions apply --change "<slug>" --json` — read all `contextFiles`
 3. Work `tasks.md` in order; `- [x]` only when implemented **and** verified per task
 4. `openspec validate "<slug>"` when relevant
-5. Project checks: project test/lint commands on touched paths (per stack rule)
+5. Project checks: project test/lint commands on touched paths (per the project override or docs)
 
 **A gap found mid-apply is fixed mid-apply.** If this phase uncovers a defect **within reach of the
 work in hand** — the fix touches files this round is already changing, or is smaller than writing it up
@@ -144,7 +144,7 @@ fix is how a cycle ends with pending gaps that were never really pending.
 **Exit criteria (proceed to Phase 4 when):**
 
 - All applicable tasks marked done **or** remaining tasks listed with concrete blockers.
-- `## Verification` evidence collected for implemented behavior (gate `00-verification-gate.mdc`).
+- `## Verification` evidence collected for implemented behavior (the project's own verification gate, if it has one).
 
 **On blocker:** credentials, ambiguous product decision, or unfixable env → `phase_status: blocked` — **still run Phase 4** (post-apply gaps document residual FACT) unless Phase 3 never started (no `tasks.md`).
 

@@ -2879,6 +2879,16 @@ def cmd_self_test(args):
           and denied(ag_ask([old_human, a_tool(20.2, name='AskUserQuestion', tid='toolu_q2'), u_result(20, tid='toolu_q2')] + busy,
                             hook_env=dialog_on))
           and denied(ag_ask([old_human, a_tool(8, name='AskUserQuestion', tid='toolu_q2')] + busy, hook_env=dialog_on)))
+    forever = dict(env, ASK_GATE_DIALOG_PRESENCE_MIN='no-limit')
+    answered_long_ago = [old_human, a_tool(300.2, name='AskUserQuestion', tid='toolu_q3'), u_result(300, tid='toolu_q3')] + busy
+    check('ask gate: with ASK_GATE_DIALOG_PRESENCE_MIN=no-limit a dialog answered 5 hours ago still counts; a word that is not it does not',
+          allowed(ag_ask(answered_long_ago, hook_env=forever))
+          and denied(ag_ask(answered_long_ago, hook_env=dict(env, ASK_GATE_DIALOG_PRESENCE_MIN='forever')))
+          and denied(ag_ask(answered_long_ago)))
+    check('ask gate: without a limit a dialog that errored or never got an answer still does not count',
+          denied(ag_ask([old_human, a_tool(300.2, name='AskUserQuestion', tid='toolu_q3'),
+                         u_result(300, tid='toolu_q3', is_error=True)] + busy, hook_env=forever))
+          and denied(ag_ask([old_human, a_tool(300, name='AskUserQuestion', tid='toolu_q3')] + busy, hook_env=forever)))
     check('ask gate: the deny text names the dialog window only when the option is on',
           'diálogo en esta sesión' not in verdict(ag_ask([old_human] + busy)).get('permissionDecisionReason', '')
           and 'ni ha contestado un diálogo en esta sesión hace menos de 15 min'

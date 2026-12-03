@@ -1,0 +1,10 @@
+{
+  "deploy_excluded": true,
+  "subprojects": {
+    "docs": {
+      "label": "Documentation site",
+      "paths": ["docs/"],
+      "branch_prefixes": ["docs/"]
+    }
+  }
+}

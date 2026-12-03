@@ -2,7 +2,10 @@
 
 Whether a project may still build locally is decided by the cloud-tests config piece: `excluded_names`,
 `excluded_owners` and `excluded_paths` (real paths; a project whose git top level, or whose main checkout, is one
-of them or inside one). What to tell a session that is refused comes from the project's own recipe
+of them or inside one), or by the project itself: its `.claude/toolkit-override/cloud-tests.json` with
+`{"excluded": true}`. Building locally asks for more than the machine allows, so the project's own declaration counts
+only once the machine's owner approved that file (`~/.claude/scripts/project-override approve`); a declared but
+unapproved one is refused with a text that says so. What to tell a session that is refused comes from the project's own recipe
 (`.claude/cloud-tests.json`, section `builds`): an Android tool is sent to the cloud runner (`cloud-tests build`), an
 iOS tool to the project's manual GitHub Actions workflow on macOS, only when publishing a version; a project that
 declares no fitting target is told to park the step and tell its supervisor.
@@ -12,6 +15,10 @@ Pure helpers over files; no state. Callers fail open: an error here must never s
 import json
 import os
 import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from project_override import checkout_of, flag as _project_flag  # noqa: E402  (checkout_of: kept as a name here)
 
 BUILD_EXIT = 77
 RECIPE = os.path.join('.claude', 'cloud-tests.json')
@@ -28,40 +35,6 @@ def config():
         return load_checked('cloud-tests', dict(DEFAULTS, runner_session_title='x'))
     except Exception:
         return dict(DEFAULTS)
-
-
-def checkout_of(cwd):
-    """(git top level of cwd, main checkout it belongs to); both equal to cwd's real path outside a repository."""
-    start = os.path.realpath(cwd or os.getcwd())
-    cursor = start
-    top = None
-    for _ in range(40):
-        if os.path.exists(os.path.join(cursor, '.git')):
-            top = cursor
-            break
-        parent = os.path.dirname(cursor)
-        if parent == cursor:
-            break
-        cursor = parent
-    if top is None:
-        return start, start
-    main = top
-    git = os.path.join(top, '.git')
-    if os.path.isfile(git):                       # a linked worktree: .git is `gitdir: <main>/.git/worktrees/<n>`
-        try:
-            with open(git) as handle:
-                text = handle.read().strip()
-            if text.startswith('gitdir:'):
-                gitdir = os.path.realpath(os.path.join(top, text[len('gitdir:'):].strip()))
-                common = os.path.join(gitdir, 'commondir')
-                if os.path.isfile(common):
-                    with open(common) as handle:
-                        gitdir = os.path.realpath(os.path.join(gitdir, handle.read().strip()))
-                if os.path.basename(gitdir) == '.git':
-                    main = os.path.dirname(gitdir)
-        except OSError:
-            pass
-    return top, main
 
 
 def origin_slug(main):
@@ -83,6 +56,8 @@ def _inside(path, base):
 def excluded(cwd, cfg=None):
     """True when the project of `cwd` is excluded from the cloud, so it may build apps locally."""
     cfg = cfg if cfg is not None else config()
+    if _project_flag('cloud-tests', 'excluded', cwd, approved_only=True):
+        return True
     top, main = checkout_of(cwd)
     slug = origin_slug(main) or ''
     names = {os.path.basename(main).lower(), os.path.basename(top).lower(), slug.split('/')[-1].lower()} - {''}
@@ -128,6 +103,11 @@ def refusal(cwd, why):
     """The text for a session whose local app build is refused: how to get the build from the cloud, or to park."""
     head = ('Las apps no se compilan en este equipo, ni con heavy-job: se compilan en la nube '
             '(~/.claude/rules/trabajos-pesados.md). Aquí: %s. ' % why)
+    if _project_flag('cloud-tests', 'excluded', cwd):   # declared, and `excluded` already said it is not approved
+        return (head + 'Este proyecto se declara excluido de la nube en .claude/toolkit-override/cloud-tests.json, pero '
+                'compilar aquí exige que el desarrollador apruebe ese fichero en esta máquina: '
+                '~/.claude/scripts/project-override approve --note "<motivo>" cloud-tests. Hasta entonces, no '
+                'compiles en local: aparca ese paso, sigue con lo demás y avisa a la supervisora del proyecto.')
     ios = is_ios(why)
     builds = builds_of(cwd)
     wanted = [name for name, spec in sorted(builds.items())

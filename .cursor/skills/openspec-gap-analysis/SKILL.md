@@ -1,6 +1,6 @@
 ---
 name: openspec-gap-analysis
-description: "Honest OpenSpec gap analysis — multiagent loop (max 5 iter), evidence-backed GAPS.md; no implementation. Auto-invoke on NL: gap analysis, analiza gaps, revisar gaps, casuísticas faltantes, huecos en la spec, missing casuistics, GAPS.md, spec gaps, qué falta en la spec, gaps stats-net, gaps en polling rider."
+description: "Honest OpenSpec gap analysis — multiagent loop (max 5 iter), evidence-backed GAPS.md; no implementation. Auto-invoke on NL: gap analysis, analiza gaps, revisar gaps, casuísticas faltantes, huecos en la spec, missing casuistics, GAPS.md, spec gaps, qué falta en la spec, gaps my-change, gaps en polling del módulo."
 ---
 
 # OpenSpec gap analysis
@@ -19,10 +19,10 @@ Apply this skill **without** requiring `/gaps-spec`, `@skill`, or `@openspec-gap
 
 | Intent (EN / ES) | Example prompts |
 |------------------|-----------------|
-| Gap analysis | "gap analysis stats-net", "run gap analysis on rider polling" |
-| Analiza / revisar gaps | "analiza gaps stats-net", "revisar gaps en polling rider", "revisa los gaps del change" |
+| Gap analysis | "gap analysis my-change", "run gap analysis on module polling" |
+| Analiza / revisar gaps | "analiza gaps my-change", "revisar gaps en polling del módulo", "revisa los gaps del change" |
 | Casuísticas / huecos | "qué casuísticas faltantes hay", "casuísticas faltantes en connection health", "huecos en la spec", "qué falta en la spec" |
-| GAPS artefact | "genera GAPS.md", "actualiza GAPS.md", "GAPS.md para stats-net" |
+| GAPS artefact | "genera GAPS.md", "actualiza GAPS.md", "GAPS.md para my-change" |
 | Missing coverage | "missing casuistics", "spec gaps", "what gaps are left before apply" |
 | Pre-APPLY review | "gaps before apply", "gaps antes de aplica-tarea" |
 
@@ -36,26 +36,26 @@ Works for **`/gaps-spec`**, **`gaps-spec`**, and **natural-language** messages (
 
 | Condition | Mode | Action |
 |-----------|------|--------|
-| Message contains a **slug** (`stats-net`, `SWT1234`) or **path** (`openspec/changes/...`, ends in `.md`) as the change target | **A** | Derive `<slug>` from token or path |
+| Message contains a **slug** (`my-change`, `PROJ-1234`) or **path** (`openspec/changes/...`, ends in `.md`) as the change target | **A** | Derive `<slug>` from token or path |
 | Slash command alone **or** NL message with review intent but **no** slug/path — objective text in same or following line(s) | **B** | Extract **review objective** verbatim (full user intent minus command keywords) |
 | Neither slug nor objective text | — | Ask once: *"Indica change-id o escribe el objetivo de la revisión en la línea siguiente"* — stop |
 | Objective clearly present (NL or next line after `/gaps-spec`) | **B** | Do **not** ask — proceed |
 
-**Mode A examples:** `/gaps-spec stats-net`, `analiza gaps stats-net`, `/gaps-spec openspec/changes/stats-net/specs/stats-net/spec.md`
+**Mode A examples:** `/gaps-spec my-change`, `analiza gaps my-change`, `/gaps-spec openspec/changes/my-change/specs/my-change/spec.md`
 
 **Mode B examples:**
 
 ```
 /gaps-spec
-Revisar gaps en intervalos de polling y connection health para la app rider
+Revisar gaps en intervalos de polling y connection health para la app
 ```
 
 ```
-revisar gaps en polling rider y connection health
+revisar gaps en polling del módulo y connection health
 ```
 
 ```
-qué casuísticas faltantes hay en intervalos de poll para la app rider
+qué casuísticas faltantes hay en intervalos de poll para la app
 ```
 
 ### Mode A — existing change folder
@@ -71,7 +71,7 @@ Read before iterating (if present):
 
 1. **Review objective** = user text after command (multiline allowed); preserve verbatim for `GAPS.md`.
 2. **Derive slug** for `openspec/changes/<slug>/`:
-   - Prefer English kebab-case from objective keywords (max ~40 chars), e.g. `rider-polling-connection-health`.
+   - Prefer English kebab-case from objective keywords (max ~40 chars), e.g. `module-polling-connection-health`.
    - If objective too vague → `adhoc-YYYY-MM-DD-<short-hash>` (hash from first 6 hex chars of objective text).
 3. **Create minimal scaffold** if folder missing:
 
@@ -206,16 +206,16 @@ Run as orchestrator or delegate to `shell` subagent:
 grep -n '^## Requirement\|^### Requirement' openspec/changes/<slug>/specs/**/spec.md
 
 # Symbol / class existence (adjust path to project layout)
-rg -l 'ClassNameOrServiceId' src/ apps/ packages/
+rg -l 'ClassNameOrServiceId' <source roots of the project>
 
 # Route / permission discovery (framework-specific patterns)
-rg 'route|permission|Policy' --glob '*.yaml' --glob '*.php' --glob '*.ts'
+rg 'route|permission|policy' --glob '<source globs of the project>'
 
 # OpenSpec validation (read-only gate; Mode A only if change is formal)
 openspec validate "<slug>"
 
 # Optional readonly stack health (no writes — use project-documented command)
-# e.g. docker compose ps, make status, framework console about
+# e.g. the project's status / health command (override `## Environment`)
 ```
 
 **Prohibited in gap phase:** destructive DB ops, editing product source trees, `git commit`.

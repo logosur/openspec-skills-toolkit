@@ -22,7 +22,10 @@ How it works (all from Bash, so it also works in a supervisor's automated tick, 
   * A newer request for the same suite and branch supersedes the older runs still queued (SUPERSEDED); `wait` follows
     the chain to the successor. Runs already sent cannot be cancelled.
   * `pump` (hidden, spawned detached by request while runs are queued or sent) keeps polling so the queue moves with
-    nobody waiting; one per project (flock), it stops when nothing is queued or sent.
+    nobody waiting; one per project (flock), it stops when nothing is queued or sent. A pump is a plain process: a
+    reboot, a closed session or a failed restart kills it and nothing else calls poll (2026-12-03: a project sat 22 h
+    with a run past its deadline and seven queued behind it). So `sweep` brings it back: every ledger with a queued or
+    sent run and nobody holding its pump lock gets a new pump (PUMPED), with or without the sessions API.
   * `preflight` (top level of the recipe, or per suite): check-only shell commands run locally, under heavy-job
     `--kind typecheck`, before queuing, when the checkout is exactly the pushed tree. A failure is PREFLIGHT_FAILED
     (exit 6) and nothing is queued: it saves a runner slot for code that cannot pass (style, lint, static analysis).
@@ -87,9 +90,16 @@ Commands (run inside the project's checkout or a worktree of it, or pass --repo)
   brief                         the runner brief (what the cloud session is told; BRIEF_VERSION says which one)
   pump                          (hidden) keeps the queue moving until nothing is queued or sent
   sweep [--dry-run]             archives in the cloud the runners of every project that nobody needs any more: replaced,
-                                used up or failed, idle and quiet for 3 h, no run waiting (the supervisor-watchdog timer
-                                runs it every 10 min; ARCHIVED / WOULD_ARCHIVE / SKIP / WARN lines, always exit 0)
+                                used up or failed, idle and quiet for 3 h, no run waiting; and restarts the pump of every
+                                project that has a queued or sent run and no live pump (the supervisor-watchdog timer
+                                runs it every 10 min; ARCHIVED / WOULD_ARCHIVE / PUMPED / WOULD_PUMP / SKIP_PUMP / SKIP /
+                                WARN lines, always exit 0)
   self-test                     offline tests with a fake `claude` and a local origin
+
+A project excludes itself from the cloud in its own repository: `.claude/toolkit-override/cloud-tests.json` with
+`{"excluded": true}` (see `project-override`). It is a restriction, so it is honoured as written; the machine keys
+below remain for repositories the owner cannot or must not write to. Building apps locally is a bigger step than not
+using the cloud: it needs that file to be approved on the machine (`~/.claude/scripts/project-override approve`).
 
 Configuration (toolkit piece `cloud-tests`, ~/.claude/toolkit/config/cloud-tests.json; a missing or wrong value keeps
 the default, a broken file never raises):
@@ -138,6 +148,7 @@ LAUNCH_OVERHEAD_MIN = 15  # cloud VM start, setup hook and checkout before the s
 DISPATCH_OVERHEAD_MIN = 5  # a follow-up to a running runner: checkout and setup before the suite starts
 LAUNCH_BACKOFF_S = 600  # after a failed launch, no new launch is tried for this long
 QUEUE_MAX_S = 3 * 3600  # a run still queued after this long expires (the runner never became free)
+STALE_DEADLINE_S = QUEUE_MAX_S  # a sent run found this long past its deadline expires instead of going out again
 PREFLIGHT_TIMEOUT_S = 20 * 60
 PUMP_MAX_S = 8 * 3600
 RETRYABLE_EXITS = (96, 97, 98)  # 96: built but the files did not arrive; 97, 98: the cloud could not run it or its result was unreadable. Never reused
@@ -167,6 +178,12 @@ CONFIG = _toolkit_config('cloud-tests', {'excluded_names': [], 'excluded_owners'
 EXCLUDED_NAMES = {n.strip().lower() for n in CONFIG['excluded_names']}
 EXCLUDED_OWNERS = {o.strip().lower() for o in CONFIG['excluded_owners']}
 EXCLUDED_PATHS = [os.path.realpath(os.path.expanduser(p)) for p in CONFIG['excluded_paths']]
+
+try:
+    from project_override import flag as _project_flag
+except ImportError:  # copied without the toolkit lib: a project then declares nothing
+    def _project_flag(piece, key, cwd=None, approved_only=False):
+        return False
 
 
 def fallback_mode(now=None):
@@ -266,7 +283,10 @@ def excluded(proj):
     places = [os.path.realpath(d) for d in (getattr(proj, 'top', None), getattr(proj, 'checkout', None)) if d]
     in_path = any(path == base or path.startswith(base.rstrip(os.sep) + os.sep)
                   for base in EXCLUDED_PATHS for path in places)
-    return bool(names & EXCLUDED_NAMES) or owner in EXCLUDED_OWNERS or in_path
+    if bool(names & EXCLUDED_NAMES) or owner in EXCLUDED_OWNERS or in_path:
+        return True
+    # the project's own declaration (.claude/toolkit-override/cloud-tests.json); a restriction needs no approval
+    return bool(places) and _project_flag('cloud-tests', 'excluded', places[0])
 
 
 def claude_bin():
@@ -307,6 +327,11 @@ def ledger(proj):
                 data.update(json.load(f))
         data['common'] = proj.common  # local-guard finds the ledger of a directory by its git common dir
         data['name'] = proj.name      # the runner title names the project; `sweep` reads it from here
+        # 2026-12-03: where `sweep` restarts a dead pump from (it addresses a project by a directory): the main checkout,
+        # and the worktree this call ran in as a second choice. Ledgers from before it have neither: `pump_project`
+        # resolves those through `common` (the parent of a git common dir that ends in /.git).
+        data['checkout'] = proj.checkout
+        data['top'] = proj.top
         yield data
         tmp = path + '.tmp'
         with open(tmp, 'w') as f:
@@ -750,7 +775,8 @@ def apply_results(proj, data, now):
 
 def settle(proj, data, now, fresh=None, limit=_UNSET):
     """Moves runs along: sent -> done / mismatch (result found) or, past the deadline, back to the queue once with a
-    new runner (dispatched runs) or expired (legacy runs, or a second time); queued -> expired when it waited too long;
+    new runner (dispatched runs) or expired (legacy runs, a second time, or found more than STALE_DEADLINE_S past it);
+    queued -> expired when it waited too long;
     then dispatches the queue head. Returns the runs that changed."""
     limited = note_limit(data, now, limit)
     changed = apply_results(proj, data, now)
@@ -775,7 +801,10 @@ def settle(proj, data, now, fresh=None, limit=_UNSET):
             r = data.get('runner')
             if r and r.get('session') == e.get('session'):
                 r['dead'] = True  # silent past its deadline: nobody waits for that runner any more
-            if e.get('redispatched'):
+            # Found long past its deadline: nobody moved this ledger meanwhile (the pump died and `sweep` brought it
+            # back, 2026-12-03), so whoever asked is no longer waiting. A second runner would spend usage on a commit
+            # that may be days old; the run expires and its requester, if any, asks again.
+            if e.get('redispatched') or now - e.get('deadline', 0) > STALE_DEADLINE_S:
                 e['state'] = 'expired'
                 e['expired_reason'] = 'deadline'
                 e['finished'] = now
@@ -1291,16 +1320,54 @@ def run_preflight(proj, recipe, name, suite, tree, skip):
             sys.exit(6)
 
 
-def ensure_pump(proj):
-    """Spawns the detached pump (one per project, it takes a flock) so the queue moves with nobody waiting."""
+def pump_launcher():
+    """'systemd' or 'popen': how `sweep` starts a pump. Under the watchdog's oneshot unit a plain child dies with the
+    unit (KillMode=control-group kills whatever is left in its cgroup), so there it asks the user manager for a
+    transient unit of its own, like heavy-job's detached jobs. CLOUD_TESTS_PUMP_LAUNCHER=popen|systemd forces one."""
+    choice = os.environ.get('CLOUD_TESTS_PUMP_LAUNCHER', 'auto')
+    if choice in ('systemd', 'popen'):
+        return choice
+    runtime = os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
+    return 'systemd' if shutil.which('systemd-run') and os.path.exists(os.path.join(runtime, 'bus')) else 'popen'
+
+
+PUMP_ENV_PREFIXES = ('CLOUD_TESTS_', 'HEAVY_JOB_', 'CLAUDE_TOOLKIT_', 'SUPERVISOR_', 'ACCOUNT_SWITCH', 'PROJECT_PAUSE',
+                     'FALLBACK_', 'GIT_CONFIG')
+
+
+def systemd_pump_argv(proj, argv, log):
+    """The `systemd-run --user` command line that starts the pump as a transient unit named after the project. The
+    unit does not inherit this process's environment, so the names a pump needs are passed on (`--setenv=NAME` copies
+    the caller's value)."""
+    names = ['PATH', 'HOME'] + sorted(k for k in os.environ if k.startswith(PUMP_ENV_PREFIXES))
+    unit = 'cloud-tests-pump-' + re.sub(r'[^A-Za-z0-9_.-]', '_', proj.key)
+    return ['systemd-run', '--user', '--quiet', '--collect', f'--unit={unit}', f'--working-directory={proj.top}',
+            f'--description=cloud-tests pump of {proj.key}', f'--property=StandardOutput=append:{log}',
+            f'--property=StandardError=append:{log}'] + [f'--setenv={n}' for n in names if n in os.environ] + argv
+
+
+def ensure_pump(proj, own_cgroup=False):
+    """Spawns the detached pump (one per project, it takes a flock) so the queue moves with nobody waiting. Returns
+    True when it started one. `own_cgroup` (the sweep, which runs inside a oneshot unit) puts it outside the caller's
+    cgroup when the machine has a user manager (`pump_launcher`)."""
     if os.environ.get('CLOUD_TESTS_NO_PUMP') == '1':
-        return
+        return False
+    argv = [os.path.realpath(__file__), '--repo', proj.top, 'pump']
     try:
-        log = open(os.path.join(STATE_DIR, f'{proj.key}.pump.log'), 'a')
-        subprocess.Popen([os.path.realpath(__file__), '--repo', proj.top, 'pump'], start_new_session=True,
-                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=proj.top)
-    except OSError as e:
+        path = os.path.join(STATE_DIR, f'{proj.key}.pump.log')
+        if own_cgroup and pump_launcher() == 'systemd':
+            env = dict(os.environ)
+            env.setdefault('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')
+            out = subprocess.run(systemd_pump_argv(proj, argv, path), capture_output=True, text=True, env=env, timeout=30)
+            if out.returncode == 0:
+                return True
+            print(f'WARN systemd-run no arrancó el pump ({out.stderr.strip()[:200]}); lo lanzo como proceso hijo')
+        with open(path, 'a') as log:
+            subprocess.Popen(argv, start_new_session=True, stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=proj.top)
+        return True
+    except (OSError, subprocess.SubprocessError) as e:
         print(f'WARN no pude lanzar el pump: {e}')
+        return False
 
 
 def junit_of(name, suite):
@@ -1421,6 +1488,26 @@ def script_mtime(path):
         return None
 
 
+def script_replaced(me, born):
+    """True when the script on disk is a new, complete file the pump can re-execute. 2026-12-03: a pump logged «the
+    script was replaced» and was never seen again. An install replaces the file in place, so the restart could run
+    while the file was missing, half written or empty, and Python then exits at once (a truncated file that still
+    compiles, or an empty one, exits 0) with the lock released and nobody to start the next pump. The change must be
+    stable for PUMP_SETTLE_S and the new file must run: `--help` has to print the usage line a whole script prints.
+    Otherwise the pump stays on its old code and looks again on the next tick."""
+    seen = script_mtime(me)
+    if seen is None or seen == born:
+        return False
+    time.sleep(float(os.environ.get('CLOUD_TESTS_PUMP_SETTLE_S', 1)))
+    if script_mtime(me) != seen:
+        return False
+    try:
+        out = subprocess.run([sys.executable, me, '--help'], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.returncode == 0 and 'usage:' in out.stdout and script_mtime(me) == seen
+
+
 def cmd_pump(args):
     """Keeps settling (and so dispatching) until nothing is queued or sent. One per project: it holds a flock. When an
     install replaces this script, the pump re-executes itself (its lock fd closes on exec) so it never dispatches with
@@ -1442,9 +1529,12 @@ def cmd_pump(args):
         end = time.time() + PUMP_MAX_S
         failures = 0
         while time.time() < end:
-            if script_mtime(me) != born:
+            if script_replaced(me, born):
                 print('pump restarts: the script was replaced', flush=True)
-                os.execv(sys.executable, [sys.executable, me] + sys.argv[1:])
+                try:
+                    os.execv(sys.executable, [sys.executable, me] + sys.argv[1:])
+                except OSError as err:  # it keeps its lock and the old code; the next tick tries again
+                    print(f'WARN pump could not restart ({err})', flush=True)
             if not os.path.isdir(proj.top):  # the worktree it was started from is gone: let the next request respawn it
                 print(f'pump stops: {proj.top} no longer exists')
                 return
@@ -2610,13 +2700,84 @@ def sweep_targets(data, sessions, now):
     return out
 
 
+def pump_alive(key):
+    """True while a process holds the flock of the project's pump lock (what `cmd_pump` takes). The pid written in the
+    file is never trusted: a dead pump leaves it behind, and a pid is reused. A non-blocking attempt tells, and the lock
+    is dropped again at once."""
+    with open(os.path.join(STATE_DIR, f'{key}.pump.lock'), 'a+') as lk:
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(lk, fcntl.LOCK_UN)
+        return False
+
+
+def pump_project(key, data):
+    """(Project, None) to start the pump of this ledger from, or (None, why not). The directory is the main checkout the
+    ledger recorded, else the worktree it was last used from, else (a ledger from before those fields) the parent of its
+    git common dir when that ends in /.git; a bare repository or any other shape is ignored. The project found there
+    must have the same key."""
+    common = data.get('common')
+    from_common = os.path.dirname(common) if isinstance(common, str) and os.path.basename(common) == '.git' else None
+    for d in (data.get('checkout'), data.get('top'), from_common):
+        if not (isinstance(d, str) and os.path.isdir(d)):
+            continue
+        try:
+            proj = Project(d)
+        except SystemExit:  # not a git repository any more
+            continue
+        if proj.key != key:
+            return None, f'the checkout {d} is project {proj.key}'
+        return proj, None
+    return None, 'no checkout'
+
+
+def revive_pumps(dry_run):
+    """2026-12-03: the queue only moves when somebody calls request, poll, wait or the pump, and a pump is a plain
+    process: a reboot or a closed session ends it, and a `wait` run as a session's background task dies with the
+    session (an account switch closes them all). A project then sat 22 h with a run past its deadline and seven queued
+    behind it. For every ledger with a queued or sent run and nobody holding its pump lock this starts a pump: its
+    first tick settles the ledger (a run just past its deadline goes back to the queue once with a new runner; one
+    found hours past it, or queued too long, expires) and dispatches the queue head. It needs neither the sessions API nor an unused runner. Never raises."""
+    for key in ledger_keys():
+        try:
+            with ledger_by_key(key) as data:
+                runs = data.get('runs')
+                if not isinstance(runs, dict):
+                    continue
+                n_queued = sum(1 for e in runs.values() if e.get('state') == 'queued')
+                n_sent = sum(1 for e in runs.values() if e.get('state') == 'sent')
+                if not (n_queued or n_sent):
+                    continue
+                snapshot = {k: data.get(k) for k in ('checkout', 'top', 'common')}
+            os.makedirs(STATE_DIR, exist_ok=True)
+            if pump_alive(key):
+                continue
+            proj, why = pump_project(key, snapshot)
+            if not proj:
+                print(f'SKIP_PUMP {key} {why}')
+            elif dry_run:
+                print(f'WOULD_PUMP {key} queued={n_queued} sent={n_sent}')
+            elif os.environ.get('CLOUD_TESTS_NO_PUMP') == '1':
+                print(f'SKIP_PUMP {key} pumps are disabled here (CLOUD_TESTS_NO_PUMP=1)')
+            elif ensure_pump(proj, own_cgroup=True):
+                print(f'PUMPED {key} queued={n_queued} sent={n_sent}')
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            print(f'WARN pump {key}: {err}')
+
+
 def cmd_sweep(args):
-    """Archives the project runners nobody needs (see sweep_targets) across every ledger. Never fails the caller."""
+    """Restarts the dead pumps and archives the project runners nobody needs (see sweep_targets) across every ledger.
+    The pumps come first and do not depend on the sessions API. Never fails the caller."""
     now = time.time()
     try:
         sessions = active_cloud_sessions()
     except ApiUnavailable as err:
         print(f'SKIP {err}')
+        sessions = None
+    revive_pumps(args.dry_run)
+    if sessions is None:
         return
     log = os.path.join(STATE_DIR, 'sweep.log')
     for key in ledger_keys():
@@ -3430,8 +3591,9 @@ def main():
     p.add_argument('--forget', action='store_true')
     sub.add_parser('brief')
     sub.add_parser('pump')
-    p = sub.add_parser('sweep')
-    p.add_argument('--dry-run', action='store_true')
+    p = sub.add_parser('sweep', help='restart the dead pumps of projects with queued or sent runs; archive unneeded runners')
+    p.add_argument('--dry-run', action='store_true',
+                   help='print WOULD_PUMP / WOULD_ARCHIVE / WOULD_RENAME lines and change nothing')
     sub.add_parser('self-test')
     p = sub.add_parser('build')
     p.add_argument('target')

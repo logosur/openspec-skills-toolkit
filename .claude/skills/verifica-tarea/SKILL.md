@@ -9,17 +9,17 @@ description: OpenSpec change verification — 100% scenario matrix, VERIFY gates
 > **Rule (L2):** `.claude/skills/verifica-tarea/SKILL.md`  
 > **OpenSpec:** `openspec/changes/<slug>/specs/**/spec.md`
 
-When `/verifica-tarea [<slug>]` runs, **read this skill in the same turn** and execute Phases 0–5. Complements (does not replace) `/comando-verificar`, `/verifica-cierra`, `/gaps-spec`.
+When `/verifica-tarea [<slug>]` runs, **read this skill in the same turn** and execute Phases 0–5. Complements (does not replace) `/comando-verificar`, `/gaps-spec` and the project's own close gate, if it has one.
 
 
 ## Preconditions
 
 - **`<slug>` optional** — resolve per REQ-VT-SLUG-01 (command token → prompt → conversation context).
-- **Local stack** running for tests/CLI when rows need runtime — resolve commands from the target project's stack rule (`.claude/skills/00-openspec-stack-agnostic/SKILL.md`); do not assume DDEV/Drupal.
-- **Cloud test results:** when the project runs its suites in the cloud (`.claude/cloud-tests.json` and the `cloud-tests` tool), a green run for the same commit is evidence: cite `cloud-tests result <run>` and, per scenario, `cloud-tests result <run> --tests --grep <test id>` instead of rerunning the suite locally.
+- **Local stack** running for tests/CLI when rows need runtime — resolve commands from the project's toolkit override or docs (`.claude/skills/00-openspec-stack-agnostic/SKILL.md`); do not assume a stack.
+- **Remote test results:** when the project runs its suites on a CI or cloud runner and documents how to read the results (override `## Test commands`), a green run for the same commit is evidence: cite the run and, per scenario, the matching test id instead of rerunning the suite locally.
 - **Host scope:** default **local dev** documented for the project; no PRO/staging unless user explicitly scopes host in the same message (REQ-VT-SCOPE-HOST-01).
 - UI rows: base URL from project docs (Compose, `.env`, documented smoke script) — never hardcode host/port from another repo (REQ-VT-URL-01).
-- Auth: use the **project E2E auth helper** when documented; one attempt per user; flood → `BLOCKED (credentials)` (`auth-credential-failure-no-retry.mdc`).
+- Auth: use the **project E2E auth helper** when documented (override `## Browser and E2E`); one attempt per user; flood → `BLOCKED (credentials)`, no retries.
 
 
 ## Phase 0 — Slug resolve + lock + artefact read (REQ-VT-PHASE0-01, SLUG-01)
@@ -44,7 +44,7 @@ openspec status --change "<slug>" --json
 openspec validate "<slug>"
 ```
 
-4. Document host scope: `local dev` (default, per project stack rule) or explicit `staging` / `production` if user named it.
+4. Document host scope: `local dev` (default, per the project override or docs) or explicit `staging` / `production` if user named it.
 5. If `VERIFY.md` absent → header note `VERIFY: absent — spec scenarios only`.
 
 
@@ -68,7 +68,7 @@ Path: **`.claude/context/verification/openspec-<slug>/matrix.md`**
 
 Include:
 
-- Timestamp with timezone (`qa-reports-timestamp-mandatory.mdc`)
+- Timestamp with timezone
 - Target slug, **`slug_source`** (`command-token` | `prompt-context` | `conversation-context`)
 - Host scope
 - Git commit + branch when in repo
@@ -114,14 +114,14 @@ Include:
 | `row_type` | When |
 |------------|------|
 | `multistep` | Wizard — Next/Back per step before final assert |
-| `partial-ajax-rebuild` | After `#ajax` — DOM fragment + behaviours + console clean (VR-15) |
+| `partial-ajax-rebuild` | After an async/partial update (AJAX, fetch) — DOM fragment + behaviours + console clean (VR-15) |
 | `side-effect` | Post-submit queue/cron/mail (Layer B) |
 | `permission_negative` | Role without permission → 403/login, not WSOD |
 | `destructive: true` | Cancel/delete — default BLOCKED unless scenario authorizes + disposable local fixtures |
 
 ### HTML twin
 
-When **>8** data rows → also write `matrix.html` (`documents-md-and-html.mdc`).
+When **>8** data rows → also write `matrix.html` (semantic HTML, inline `<style>`).
 
 
 ## Phase 3 — Execute rows (REQ-VT-EXEC-01)
@@ -143,8 +143,8 @@ Never PASS from code read, grep, or pre-edit tests alone.
 |-------|------|
 | `openspec validate <slug>` | Always |
 | `tasks.md` cross-check | If apply claimed — unchecked required tasks → overall FAIL |
-| Cache / rebuild | When DI, routing, assets, or framework bootstrap changed (per project stack rule) |
-| Config / schema sync | When migrations or config trees in diff (per project stack rule) |
+| Cache / rebuild | When DI, routing, assets, or framework bootstrap changed (per the project override or docs) |
+| Config / schema sync | When migrations or config trees in diff (per the project override or docs) |
 | Lint | Project linter on touched paths |
 | Tests | Narrowest project test target for affected packages/modules |
 | JS / asset syntax check | Each touched front-end asset when applicable |
@@ -153,7 +153,7 @@ Never PASS from code read, grep, or pre-edit tests alone.
 
 **Never weaken E2E** to green matrix (EXEC-05).
 
-**Phase 1 QA waiver:** Browser DevTools MCP instead of Playwright when project phase-1 applies — document in matrix header (EXEC-06).
+**QA waiver:** when the project's QA policy defines a lighter phase-1 (override `## Project rules`), the Browser DevTools MCP may replace the project's E2E runner — document it in the matrix header (EXEC-06).
 
 
 ## Phase 5 — Close (REQ-VT-EXEC-03, NL-REPORT-01, TRACE-01)
@@ -185,7 +185,7 @@ Never PASS from code read, grep, or pre-edit tests alone.
    - Slug resuelto desde: command-token / prompt-context (según el caso).
    - Cobertura: 58/62 escenarios con evidencia; 4 requieren runtime en change de producto.
    - Comando, skill y regla documentan slug opcional y cierre en tres secciones.
-   - No se probó cancelación de pedido ni formularios reales — fuera de alcance de este change.
+   - No se probó cancelación ni formularios reales — fuera de alcance de este change.
    ```
 
 5. **`## Resumen`** — VR-14; no «listo» unless N/N scenarios addressed with zero FAIL.
@@ -193,7 +193,7 @@ Never PASS from code read, grep, or pre-edit tests alone.
 
 ## Project stack commands (resolve from target repo)
 
-| Purpose | Resolve from project stack rule |
+| Purpose | Resolve from the project override or docs |
 |---------|----------------------------------|
 | Base URL | Compose port, `.env`, `APP_URL`, documented smoke script |
 | OpenSpec status | `openspec status --change "<slug>" --json` |
@@ -201,19 +201,18 @@ Never PASS from code read, grep, or pre-edit tests alone.
 | Auth | Project E2E helper / fixture users (one attempt per user) |
 | Cache / rebuild | Framework-specific when bootstrap/assets changed |
 | Config / schema | Import/migrate command when config in diff |
-| Tests | Narrowest PHPUnit/Jest/pytest/Make target |
+| Tests | Narrowest target the project defines (override `## Test commands`) |
 | Lint | Project linter on touched paths |
 | JS syntax | Project JS check command when applicable |
-| L1 budget | `bash .claude/scripts/count-always-on-rules.sh` when present |
 | E2E gate | Project-documented multilayer gate script when present |
 
 
 ## Anti-patterns (REQ-VT-HONEST-02) — forbidden
 
 1. **Matrix on paper only** — no commands run (VR-09).
-2. **PHPUnit/curl-only** for form-driven rows (VR-09).
+2. **Unit/integration-only or curl-only** proof for form-driven rows (VR-09).
 3. **Skip validation-error rows** when scenario requires them.
-4. **Host-run test binaries** outside the project-documented container/runtime when the stack rule requires in-container execution.
+4. **Host-run test binaries** outside the project-documented container/runtime when the project docs require in-container execution.
 5. **«Recarga y comprueba»** / «tú verifica» (VR-07).
 6. **«Debería funcionar»** / **«the code looks correct»** / **«tests cover this»** / **«grep shows the handler exists»** without executed proof.
 7. **Pre-edit test evidence** after code changed (VR-10).
@@ -230,7 +229,7 @@ Never PASS from code read, grep, or pre-edit tests alone.
 |---------|------|
 | `/verifica-tarea [<slug>]` | OpenSpec compliance — this skill |
 | `/comando-verificar` | Extra diff-scoped depth — optional supplement |
-| `/verifica-cierra` | Minimum gate challenge after matrix |
+| The project's minimum close gate | Challenge after the matrix, if the project has one |
 | `/gaps-spec <slug>` | Pre-apply gaps — not runtime |
 | `/aplica-tarea <slug>` | Implement — separate turn |
 
@@ -242,7 +241,7 @@ Never PASS from code read, grep, or pre-edit tests alone.
 | VR-09 | Form rows need browser/form path |
 | VR-10 | Re-run same `row_id` after fix |
 | VR-11 | Layer-appropriate evidence |
-| VR-12 | Project-documented runtime for PHP/tests |
+| VR-12 | Project-documented runtime for tests |
 | VR-13 | Interactive click → outcome |
 | VR-14 | Resumen locked to Verified |
 | VR-15 | Console clean on exact URL |
@@ -253,6 +252,6 @@ Never PASS from code read, grep, or pre-edit tests alone.
 Infra-only OpenSpec change (command/skill/rule):
 
 - Header: `strategy: trivial`
-- Rows: file presence (G1), `openspec validate`, L1 count script, skill single YAML check
+- Rows: file presence (G1), `openspec validate`, skill single YAML check
 - VERIFY gates G1–G8 → one row each when VERIFY.md exists
 - Product form/UI scenarios in spec → `NOT VERIFIABLE (meta infra — no product surface)` or deferred to post-apply dogfood
