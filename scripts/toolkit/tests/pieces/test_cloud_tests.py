@@ -148,6 +148,7 @@ class TestConfig(Base):
         self.assertEqual((m.EXCLUDED_NAMES, m.EXCLUDED_OWNERS), (set(), set()))
         with open(REPO_ROOT / 'global/config/cloud-tests.json') as f:
             self.assertEqual(json.load(f), {'excluded_names': [], 'excluded_owners': [], 'excluded_paths': [],
+                                            'stale_deadline_h': 3,
                                             'runner_session_title': 'Tests en la nube de {project}'})
 
     def test_configured_names_and_owners_are_excluded_case_blind(self):
@@ -1032,6 +1033,88 @@ class TestSupervisorLockProvider(Base):
         self.assertEqual(r.stdout.splitlines(), ['[]', 'acme/widgets True', "['BUSY', 'CUR', 'OLD'] ['BUSY']"])
 
 
+
+
+class TestStaleDeadline(Base):
+    """`stale_deadline_h`: how late a sent run may be found before it expires instead of going out again."""
+
+    def settled(self, config, late_h=5.0):
+        """A dispatched run found `late_h` hours past its deadline, settled once with the given config (None = no file)."""
+        if config is not None:
+            self.write_config(config)
+        m = self.module()
+        proj = self.project(m)
+        now = time.time()
+        with m.ledger(proj) as data:
+            data['runner'] = {'session': 'session_OLD', 'created': now - 80000, 'runs': 1}
+            data['runs'] = {'S': {'run': 'S', 'state': 'sent', 'created': now - 80000, 'queued_at': now - 80000,
+                                  'session': 'session_OLD', 'dispatched': now - 79000, 'timeout_min': 30,
+                                  'deadline': now - late_h * 3600}}
+        with mock.patch.object(m, 'dispatch', return_value=False), m.ledger(proj) as data:
+            m.settle(proj, data, time.time())
+            return m, dict(data['runs']['S'])
+
+    def project(self, m):
+        repo = self.repo(remote='https://github.com/acme/widgets.git')
+        return m.Project(repo)
+
+    def assertExpired(self, run):
+        self.assertEqual((run['state'], run.get('expired_reason')), ('expired', 'deadline'), run)
+        self.assertNotIn('redispatched', run)
+
+    def assertRelaunched(self, run):
+        self.assertEqual((run['state'], run.get('redispatched')), ('queued', 1), run)
+        for key in ('session', 'dispatched', 'deadline'):
+            self.assertNotIn(key, run)
+
+    def test_the_default_is_three_hours_and_a_run_found_five_hours_late_expires(self):
+        m, run = self.settled(None)
+        self.assertEqual(m.STALE_DEADLINE_S, 3 * 3600)
+        self.assertExpired(run)
+
+    def test_a_run_found_within_the_default_window_goes_out_again_once(self):
+        self.assertRelaunched(self.settled(None, late_h=2.0)[1])
+
+    def test_no_limit_relaunches_a_run_found_five_hours_late(self):
+        m, run = self.settled({'stale_deadline_h': 'no-limit'})
+        self.assertEqual(m.STALE_DEADLINE_S, float('inf'))
+        self.assertRelaunched(run)
+
+    def test_no_limit_still_expires_a_second_missed_deadline(self):
+        self.write_config({'stale_deadline_h': 'no-limit'})
+        m = self.module()
+        proj = self.project(m)
+        now = time.time()
+        with m.ledger(proj) as data:
+            data['runner'] = {'session': 'session_OLD'}
+            data['runs'] = {'S': {'run': 'S', 'state': 'sent', 'created': now - 80000, 'session': 'session_OLD',
+                                  'dispatched': now - 79000, 'timeout_min': 30, 'deadline': now - 5 * 3600,
+                                  'redispatched': 1}}
+        with mock.patch.object(m, 'dispatch', return_value=False), m.ledger(proj) as data:
+            m.settle(proj, data, time.time())
+            run = data['runs']['S']
+        self.assertEqual((run['state'], run.get('expired_reason')), ('expired', 'deadline'))
+
+    def test_a_number_of_hours_moves_the_window(self):
+        m, run = self.settled({'stale_deadline_h': 8})
+        self.assertEqual(m.STALE_DEADLINE_S, 8 * 3600)
+        self.assertRelaunched(run)
+        self.write_config({'stale_deadline_h': 0.5})
+        self.assertEqual(self.module().STALE_DEADLINE_S, 1800)
+
+    def test_a_run_later_than_the_configured_hours_expires(self):
+        self.assertExpired(self.settled({'stale_deadline_h': 8}, late_h=9.0)[1])
+
+    def test_a_wrong_value_keeps_the_default_and_never_raises(self):
+        for bad in (-1, 0, 'abc', 'No-Limit', '8', True, None, [], {}, 'inf'):
+            with self.subTest(value=bad):
+                self.write_config({'stale_deadline_h': bad})
+                self.assertEqual(self.module().STALE_DEADLINE_S, 3 * 3600)
+        self.write_config('{broken')
+        self.assertEqual(self.module().STALE_DEADLINE_S, 3 * 3600)
+        self.write_config({'stale_deadline_h': 'abc'})
+        m, run = self.settled(None)
+        self.assertExpired(run)
 
 
 class TestLimitOutsideTheLock(Base):
