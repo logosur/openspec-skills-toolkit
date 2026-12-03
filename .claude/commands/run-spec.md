@@ -62,7 +62,7 @@ Ask **once** and stop when: the slug is missing or not kebab-case; or the descri
 | P5 | Feature tests | `/ejecuta-tests-reporte <slug>` | exit 0 |
 | P6 | Regression | project full tests + E2E | exit 0 (none documented → downgrades P7) |
 | P7 | Publish | `git commit` + `git push -u origin <branch>` | branch pushed (or nothing to publish) |
-| P8 | Deploy gate | **approval dialog** → the project's deploy command (override ` | approved and deploy succeeded → `DEPLOYED` |
+| P8 | Deploy gate | **approval dialog** → the project's deploy command (override `## Deploy`) | approved and deploy succeeded → `DEPLOYED` |
 
 Inner "stop here, run the next command in a new message" lines of the delegated skills are **overridden** inside this loop — same pipeline override as `/repasa-spec`.
 
@@ -80,7 +80,7 @@ The gap-closure gate is read from disk, never from an agent's prose:
 
 Invoking `/run-spec` authorizes exactly **one** git mutation: committing the pending work and pushing the **current** branch (`git push -u origin <branch>`). The loop never merges, rebases, tags, force-pushes, or pushes another branch, and it makes no git mutation at all on the project's production branch.
 
-The deploy is then **gated**: the loop stops and opens one `AskUserQuestion` dialog — *deploy now, unattended* / *stop here* — after laying out the pushed commit, the test and regression results, the residual `[prod-verify]` work and what the project's deploy command will actually do. It may add up to three genuine doubts about this deploy. Approval is never inferred from the invocation and silence is never a yes. On approval the project's own deploy command (override `, keeping its internal dialogs.
+The deploy is then **gated**: the loop stops and opens one `AskUserQuestion` dialog — *deploy now, unattended* / *stop here* — after laying out the pushed commit, the test and regression results, the residual `[prod-verify]` work and what the project's deploy command will actually do. It may add up to three genuine doubts about this deploy. Approval is never inferred from the invocation and silence is never a yes. On approval the project's own deploy command (override `## Deploy`) runs untouched, keeping its internal dialogs.
 
 | Situation | Verdict |
 |-----------|---------|

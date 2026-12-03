@@ -7,7 +7,7 @@ argument-hint: "[slug]"
 
 You are running **ejecuta-tests-reporte**: test pass with honest reporting for `openspec/changes/<slug>/`.
 
-Read `.claude/skills/00-openspec-stack-agnostic/SKILL.md` and the target project's override (` for test commands.
+Read `.claude/skills/00-openspec-stack-agnostic/SKILL.md` and the target project's override (`.claude/toolkit-override/openspec.md`, `## Test commands`) for test commands.
 
 ## 1. Resolve `<slug>`
 
