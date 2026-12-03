@@ -50,6 +50,23 @@ class MinutesOption(unittest.TestCase):
                     ['no-limit'], float('inf'), float('nan')):
             self.assertEqual(toolkit_config.minutes_option(bad), 0.0, bad)
 
+    def test_hours_option_is_on_by_default_and_the_exact_word_has_no_limit(self):
+        self.assertEqual(toolkit_config.hours_option(8, 3), 8.0)
+        self.assertEqual(toolkit_config.hours_option(0.5, 3), 0.5)
+        self.assertEqual(toolkit_config.hours_option('no-limit', 3), float('inf'))
+        for bad in ('No-Limit', ' no-limit', '8', '', 0, -1, True, False, None, [], {}, ['no-limit'], float('inf'),
+                    float('nan')):
+            self.assertEqual(toolkit_config.hours_option(bad, 3), 3.0, bad)
+
+    def test_load_hours_reads_the_raw_value_that_load_checked_would_drop(self):
+        for raw, want in (('{"w": "no-limit"}', float('inf')), ('{"w": 7}', 7.0), ('{"w": "forever"}', 3.0),
+                          ('{}', 3.0), ('{broken', 3.0)):
+            with tempfile.TemporaryDirectory() as tmp:
+                with open(os.path.join(tmp, 'p.json'), 'w') as fh:
+                    fh.write(raw)
+                with mock.patch.dict(os.environ, {'CLAUDE_TOOLKIT_CONFIG_DIR': tmp}):
+                    self.assertEqual(toolkit_config.load_hours('p', 'w', 3), want, raw)
+
     def test_load_minutes_reads_the_raw_value_that_load_checked_would_drop(self):
         for raw, want in (('{"w": "no-limit"}', float('inf')), ('{"w": 7}', 7.0), ('{"w": "forever"}', 0.0),
                           ('{}', 0.0), ('{broken', 0.0)):
