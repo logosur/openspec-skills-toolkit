@@ -24,10 +24,15 @@ def sentences(text):
     return out
 
 
-def first_entry(text):
-    """The newest dated entry of cambios.md: from its first `## 20…` heading to the next one."""
-    heads = [m.start() for m in re.finditer(r'^## 20', text, re.M)]
-    return text[heads[0]:heads[1]] if len(heads) > 1 else text[heads[0]:]
+def entry_with_heading(text, pattern):
+    """The dated entry of cambios.md whose `## 20…` heading matches `pattern`: from that heading to the next one.
+    Found by heading, not by position, so a newer entry added on top does not break the lookup."""
+    heads = [m for m in re.finditer(r'^## 20.*$', text, re.M)]
+    for i, head in enumerate(heads):
+        if re.search(pattern, head.group(0)):
+            end = heads[i + 1].start() if i + 1 < len(heads) else len(text)
+            return text[head.start():end]
+    raise AssertionError(f'no entry of cambios.md has a heading matching {pattern!r}')
 
 
 def docstring(path):
@@ -52,10 +57,10 @@ class NoActionsOutsideIosTest(unittest.TestCase):
             with self.subTest(file=path.name):
                 self.check(path.name, docstring(path))
 
-    def test_the_new_entry_of_the_supervisor_changes_file(self):
-        entry = first_entry(CAMBIOS.read_text(encoding='utf-8'))
+    def test_the_android_cloud_build_entry_of_the_supervisor_changes_file(self):
+        entry = entry_with_heading(CAMBIOS.read_text(encoding='utf-8'), r'apps Android se compilan en el corredor')
         self.assertIn('cloud-tests build', entry)
-        self.check('cambios.md (newest entry)', entry)
+        self.check('cambios.md (Android cloud-build entry)', entry)
 
     def test_the_heavy_jobs_note_and_the_supervisor_reference_describe_the_cloud_runner(self):
         note = (REPO_ROOT / 'global/modules/heavy-jobs.yaml').read_text(encoding='utf-8')
