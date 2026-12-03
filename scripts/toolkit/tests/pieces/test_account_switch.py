@@ -999,6 +999,20 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertIsNone(mod.LIMIT_TEXT.search(texts['tasks']))
         self.assertEqual(mod.MARKER, '[cambio de cuenta]')
 
+    def test_a_resume_text_names_only_the_scripts_installed_next_to_it(self):
+        # heavy-job and cloud-tests belong to other modules: a machine without them is not sent to commands it lacks
+        mod = self.module()
+        with tempfile.TemporaryDirectory() as alone:
+            with mock.patch.object(mod, 'SELF', os.path.join(alone, 'account-switch')):
+                for text in (mod.resume_text(), mod.watcher_text(), mod.tasks_text()):
+                    self.assertNotIn('heavy-job', text)
+                    self.assertNotIn('cloud-tests', text)
+                    self.assertIn('relanza las esperas que aún necesites, el estado de tus ramas, y relanza o continúa',
+                                  text)
+                open(os.path.join(alone, 'cloud-tests'), 'w').close()
+                self.assertIn('`~/.claude/scripts/cloud-tests status`', mod.tasks_text())
+                self.assertNotIn('heavy-job', mod.tasks_text())
+
 
     # --- the questions session of a supervision, with questions nobody answered -------------------------------------
 
