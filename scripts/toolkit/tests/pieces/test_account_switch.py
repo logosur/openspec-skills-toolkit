@@ -74,6 +74,8 @@ class AccountSwitchTest(unittest.TestCase):
         self.locks_home = tempfile.mkdtemp(prefix='account-switch-locks-')   # no real supervisor lock is ever read
         self.addCleanup(shutil.rmtree, self.locks_home, True)
         self.home = tempfile.mkdtemp(prefix='account-switch-home-')   # nothing of the real HOME is read
+        self.app_log = os.path.join(tempfile.mkdtemp(prefix='account-switch-applog-'), 'main.log')   # nor the app's log
+        self.addCleanup(shutil.rmtree, os.path.dirname(self.app_log), True)
         self.queue = tempfile.mkdtemp(prefix='account-switch-queue-')   # nor the real ask queue
         for d in (self.home, self.queue):
             self.addCleanup(shutil.rmtree, d, True)
@@ -105,7 +107,7 @@ class AccountSwitchTest(unittest.TestCase):
     def env(self, **extra):
         env = {k: v for k, v in os.environ.items() if k != 'CLAUDE_CODE_SESSION_ID'}  # the real session's id
         env.update(ACCOUNT_SWITCH_STATE=self.state, ACCOUNT_SWITCH_PROJECTS=self.projects,
-                   ACCOUNT_SWITCH_APP_SESSIONS=self.app,
+                   ACCOUNT_SWITCH_APP_SESSIONS=self.app, ACCOUNT_SWITCH_APP_LOG=self.app_log,
                    ACCOUNT_SWITCH_CLI_CREDENTIALS=os.path.join(self.state, 'no-credentials.json'),   # no token: no network
                    SUPERVISOR_LOCK_HOME=self.locks_home,
                    HOME=self.home, ASK_QUEUE_DIR=self.queue, ASK_QUEUE_BIN=self.queue_bin,
@@ -832,6 +834,171 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertIn('watcher  local_boss', out)
         self.assertIn('hard     local_hard1', out)
 
+    # --- idle sessions whose background tasks the account switch killed (kind "tasks") ------------------------------
+
+    def app_log_lines(self, *rows, mode='a'):
+        """Lines of the app's log, as it writes them (local time): rows are (local session id, seconds ago, live tasks)."""
+        with open(self.app_log, mode) as fh:
+            fh.write('2026-12-03 03:13:40 [info] [CCD] Session local_unrelated started\n')
+            for local, ago, count in rows:
+                stamp = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(time.time() - ago))
+                fh.write(f'{stamp} [info] [CCD] Session {local} torn down with {count} live task(s) \u2014 '
+                         'settling as stopped (exited)\n')
+
+    def tasks_scene(self, **record):
+        """An idle, non-supervisor session `rep` that the switch (a minute ago) left with a dead wait; its event is empty."""
+        self.idle('rep', ago=1800)
+        folder = self.record('rep', **record)
+        self.event([], at=time.time() - 60)
+        return folder
+
+    def refreshed(self, paused=()):
+        mod = self.module()
+        event = self.saved_event()
+        with mock.patch.object(mod, 'paused_project', lambda cwd: cwd in paused):
+            mod.refresh_tasks(event)
+        return {s['sessionId']: s['kind'] for s in event['sessions']}
+
+    def test_an_idle_session_the_app_closed_with_live_tasks_is_listed_when_the_list_is_served(self):
+        self.tasks_scene()
+        self.app_log_lines(('local_rep', 55, 2))   # the app wrote it after `detect` had saved the event
+        text = self.hook(mode='bypassPermissions')
+        self.assertEqual({s['sessionId']: s['kind'] for s in self.saved_event()['sessions']}, {'local_rep': 'tasks'})
+        lines = text.splitlines()
+        self.assertEqual(self.sent_text(lines, 'local_rep'), self.module().tasks_text())
+        self.assertIn('tareas en segundo plano', next(l for l in lines if l.startswith('   - local_rep')))
+
+    def test_a_late_log_line_is_found_by_mine_and_status_and_persisted_for_a_second_claimer(self):
+        self.tasks_scene()
+        self.event([], at=time.time() - 60, claimed_by='me', claimed_at=time.time() - 30)
+        rc, out = self.run_rc('mine', sid='me')
+        self.assertEqual((rc, 'local_rep' in out), (0, False), out)
+        self.app_log_lines(('local_rep', 50, 1))
+        rc, out = self.run_rc('mine', sid='me')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('local_rep · rep (no se cortó', out)
+        self.assertIn(f'«{self.module().tasks_text()}»', out)
+        self.assertEqual({s['sessionId']: s['kind'] for s in self.saved_event()['sessions']}, {'local_rep': 'tasks'})
+        rc, out = self.run_rc('status')
+        self.assertIn('tasks    local_rep', out)
+        rc, out = self.run_rc('mine', sid='another')
+        self.assertEqual(rc, 1, out)   # not the claimant: it reads and writes nothing
+
+    def test_status_alone_also_finds_it_and_a_done_event_is_not_touched(self):
+        self.tasks_scene()
+        self.app_log_lines(('local_rep', 50, 3))
+        self.assertIn('tasks    local_rep', self.run_cmd('status'))
+        data = self.saved_event()
+        data.update(done=True, sessions=[])
+        with open(os.path.join(self.state, 'event.json'), 'w') as fh:
+            json.dump(data, fh)
+        self.run_cmd('status')
+        self.assertEqual(self.saved_event()['sessions'], [])
+
+    def test_tasks_stay_out_without_a_log_or_with_a_line_outside_the_window_or_without_live_tasks(self):
+        self.tasks_scene()
+        self.assertEqual(self.refreshed(), {})   # no log file
+        self.app_log_lines(('local_rep', 400, 2))   # before the switch minus the lag allowed
+        self.assertEqual(self.refreshed(), {})
+        self.app_log_lines(('local_rep', -1800, 2), mode='w')   # half an hour after: an app restart, not the switch
+        self.assertEqual(self.refreshed(), {})
+        self.app_log_lines(('local_rep', 55, 0), mode='w')   # closed with nothing running
+        self.assertEqual(self.refreshed(), {})
+        self.app_log_lines(('local_rep', 55, 2), mode='w')
+        self.assertEqual(self.refreshed(), {'local_rep': 'tasks'})
+        with open(self.app_log, 'w') as fh:   # not the app's format, or not text at all
+            fh.write('Session local_rep torn down\n\x00\xff garbage\n')
+        self.assertEqual(self.refreshed(), {})
+        os.makedirs(self.app_log + '.d')
+        self.app_log = self.app_log + '.d'   # unreadable: a directory
+        self.assertEqual(self.refreshed(), {})
+
+    def test_a_line_slightly_before_the_event_still_counts(self):
+        self.tasks_scene()
+        self.app_log_lines(('local_rep', 100, 1))   # detect ran 40 s after the app closed the session
+        self.assertEqual(self.refreshed(), {'local_rep': 'tasks'})
+
+    def test_tasks_leave_out_paused_archived_resume_task_and_own_sessions(self):
+        folder = self.tasks_scene()
+        self.app_log_lines(('local_rep', 55, 2))
+        self.assertEqual(self.refreshed(paused=('/work/demo',)), {})
+        self.record('rep', isArchived=True)
+        self.assertEqual(self.refreshed(), {})
+        self.record('rep', scheduledTaskId='account-switch-resume')
+        self.assertEqual(self.refreshed(), {})
+        self.record('rep')
+        mod, event = self.module(), self.saved_event()
+        mod.refresh_tasks(event, own_cli='rep')
+        self.assertEqual(event['sessions'], [])
+        self.assertEqual(self.refreshed(), {'local_rep': 'tasks'})
+        self.assertTrue(folder)
+
+    def test_a_session_with_another_kind_keeps_it(self):
+        self.idle('boss')
+        self.record('boss')
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.record('hard1')
+        self.event([('boss', 'watcher'), ('hard1', 'hard')], at=time.time() - 60)
+        self.app_log_lines(('local_boss', 55, 2), ('local_hard1', 55, 1))
+        self.assertEqual(self.refreshed(), {'local_boss': 'watcher', 'local_hard1': 'hard'})
+
+    def test_a_tasks_session_is_dropped_once_it_ran_a_turn_or_holds_the_resume(self):
+        self.tasks_scene()
+        self.app_log_lines(('local_rep', 55, 2))
+        self.transcript('rep', [user('x'), self.delivery()])
+        self.assertEqual(self.refreshed(), {})
+        self.transcript('rep', [user('x'), self.stamped(answer('Relanzo la espera.'), 30)])
+        self.assertEqual(self.refreshed(), {})
+        self.transcript('rep', [user('x'), self.stamped(answer('Vigilo en segundo plano.'), 1800)])
+        mod = self.module()
+        event = self.saved_event()
+        mod.refresh_tasks(event)
+        self.assertEqual([s['kind'] for s in mod.pending_sessions(event)], ['tasks'])
+        self.transcript('rep', [user('x'), self.stamped(answer('Relanzo la espera.'), 30)])
+        self.assertEqual(mod.pending_sessions(event), [])
+        self.transcript('rep', [user('x'), self.delivery()])
+        self.assertEqual(mod.pending_sessions(event), [])
+
+    def test_a_tasks_session_that_already_ran_a_turn_is_not_resumed_at_claim(self):
+        self.tasks_scene()
+        self.app_log_lines(('local_rep', 55, 2))
+        self.transcript('rep', [user('x'), self.stamped(answer('Relanzo la espera.'), 30)])
+        self.assertEqual(self.hook(mode='bypassPermissions'), '')
+        self.assertTrue(self.saved_event()['done'])
+
+    def test_the_app_log_path_follows_the_apps_config_folder_by_default(self):
+        mod = self.module()
+        self.assertEqual(mod.APP_LOG, self.app_log)
+        with mock.patch.dict(os.environ, {k: v for k, v in self.env().items() if k != 'ACCOUNT_SWITCH_APP_LOG'}):
+            loader = importlib.machinery.SourceFileLoader('account_switch_default_log', SCRIPT)
+            other = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+            loader.exec_module(other)
+        self.assertEqual(other.APP_LOG, os.path.join(os.path.dirname(self.app), 'logs', 'main.log'))
+
+    def test_every_resume_text_says_the_background_tasks_died_and_what_to_check(self):
+        mod = self.module()
+        texts = {'resume': mod.resume_text(), 'watcher': mod.watcher_text(), 'scoped': mod.watcher_text('app-web'),
+                 'tasks': mod.tasks_text()}
+        for kind, text in texts.items():
+            self.assertTrue(text.startswith('[cambio de cuenta] '), kind)
+            self.assertNotIn('\n', text, kind)
+            for part in ('comandos, esperas, monitores y subagentes', 'comprueba qué estaba en vuelo',
+                         'relanza las esperas que aún necesites', '`~/.claude/scripts/heavy-job jobs`',
+                         '`~/.claude/scripts/cloud-tests status`', 'el estado de tus ramas',
+                         'relanza o continúa los subagentes que se cortaron', 'sin preguntar si continuar'):
+                self.assertIn(part, text, kind)
+            self.assertNotIn('sin repetir lo hecho', text, kind)
+            self.assertIn('No rehagas lo que ya esté comprobadamente terminado', text, kind)
+        self.assertIn('se quedó sin uso', texts['resume'])
+        self.assertNotIn('vigilante en segundo plano', texts['resume'])
+        self.assertIn('vigilante en segundo plano', texts['watcher'])
+        self.assertIn('`supervisor-lock wait …`', texts['watcher'])
+        self.assertIn('`wait-closer --subproject app-web`', texts['scoped'])
+        self.assertNotIn('vigilante', texts['tasks'])
+        self.assertNotIn('se quedó sin uso', texts['tasks'])
+        self.assertIsNone(mod.LIMIT_TEXT.search(texts['tasks']))
+        self.assertEqual(mod.MARKER, '[cambio de cuenta]')
+
 
     # --- the questions session of a supervision, with questions nobody answered -------------------------------------
 
@@ -1391,6 +1558,7 @@ class ModuleTest(unittest.TestCase):
         self.credentials = os.path.join(self.tmp, 'credentials.json')
         env = dict(ACCOUNT_SWITCH_STATE=self.state, ACCOUNT_SWITCH_PROJECTS=self.projects,
                    ACCOUNT_SWITCH_APP_SESSIONS=self.app, ACCOUNT_SWITCH_CLI_CREDENTIALS=self.credentials,
+                   ACCOUNT_SWITCH_APP_LOG=os.path.join(self.tmp, 'no-main.log'),
                    ACCOUNT_SWITCH_FALLBACK_SCRIPT=os.path.join(self.tmp, 'no-fallback-mode'),   # module not installed
                    SUPERVISOR_LOCK_HOME=self.mkdir('locks-home'))
         with mock.patch.dict(os.environ, env):
