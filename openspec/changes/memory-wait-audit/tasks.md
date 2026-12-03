@@ -27,9 +27,11 @@
 - [x] 3.1 Run locally only the touched test files (`test_heavy_job_memory.py`, `test_heavy_job.py`,
       `test_toolkit_config.py`).
       Check: they pass.
-- [ ] 3.2 The full suite in the cloud (`cloud-tests request --suite full --ref <pushed branch>`) after the branch is
+- [x] 3.2 The full suite in the cloud (`cloud-tests request --suite full --ref <pushed branch>`) after the branch is
       integrated and pushed by whoever integrates it.
       Check: a green `cloud-tests result <run>` for the integrated commit.
+      Evidence: run `20261203-050126-12e4` on the integrated develop commit `f376a5c`: 3144 tests, 0 failures,
+      0 errors.
 - [ ] 3.3 **[prod-verify]** On the real laptop, before opening several local sessions (task 8.3 of
       `supervisor-subprojects`): run `heavy-job memory --need <PCT>`; on WAIT follow the procedure, launch one audit
       agent with the brief and record its verdict and the before/after figures.
