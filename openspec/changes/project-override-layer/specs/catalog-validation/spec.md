@@ -56,3 +56,21 @@ once when neither answers. The export SHALL never write, overwrite or delete tha
 - **GIVEN** a consuming project with neither the override file nor a documented test command
 - **WHEN** a skill needs the command
 - **THEN** it reports the missing value instead of using a toolkit example
+
+### Requirement: The catalog leaves no code span open
+
+The validator SHALL fail (rule `inline-code`) when a line of a Markdown file of the catalog (`.md`, `.mdc`), outside a
+fenced block, has an odd number of backticks, because that is what a reference cut off in the middle looks like. The
+rule SHALL be covered by the validator's tests, one of which runs it on the real catalog.
+
+#### Scenario: A reference cut off after its opening backtick
+
+- **GIVEN** a skill line that names a section of the override and stops right after the opening backtick
+- **WHEN** the validator runs
+- **THEN** it reports `inline-code` for that file and line and exits non-zero
+
+#### Scenario: A backtick inside a fenced block
+
+- **GIVEN** a fenced shell block with a single backtick in one of its lines
+- **WHEN** the validator runs
+- **THEN** it reports nothing for that block
