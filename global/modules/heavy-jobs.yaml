@@ -19,6 +19,10 @@ notes:
     from the branch cloud-tests-results of the project's remote.
   - "Projects that must never go to the cloud are listed in the cloud-tests config piece (excluded_names, excluded_owners, excluded_paths); by default none is."
   - >-
+    A cloud run that the pump finds more than 3 hours past its deadline is expired, not relaunched (its requester is
+    gone). The cloud-tests config key stale_deadline_h changes that window: a number of hours above 0, or the word
+    no-limit to relaunch such a run once like any other missed deadline.
+  - >-
     Apps are built in the cloud, never on this machine: the gate and `heavy-job run|hold` refuse a command that
     produces an app artifact (kind app-build, exit 77), wrapped in heavy-job or not, except in a project excluded in
     the cloud-tests config piece. A project declares how in the `builds` section of its `.claude/cloud-tests.json`
