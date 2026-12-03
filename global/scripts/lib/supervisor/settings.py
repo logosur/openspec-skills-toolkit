@@ -17,6 +17,11 @@ try:
 except ImportError:  # a copy of the package without the toolkit library: the defaults
     def _load_config(piece, defaults):
         return dict(defaults)
+try:
+    from toolkit_config import load_minutes as _load_minutes
+except ImportError:  # a library older than `no-limit`, or none: the option is off
+    def _load_minutes(piece, key):
+        return 0.0
 
 DEFAULTS = {
     'account_switch_marker': '[cambio de cuenta]',
@@ -62,9 +67,9 @@ REVIVE_VALID_S = CONFIG['supervisor_revive_valid_s']   # how long a revive plan 
 # presence: minutes of the developer's input that count as "here", and how fresh a message alone allows a question
 PRESENCE_MIN = CONFIG['presence_min']
 FRESH_MIN = CONFIG['fresh_min']
-# minutes during which a dialog the developer answered here counts as their presence (0 = off, the default; a value
-# that is not a finite number is off too, never a wider window)
-DIALOG_PRESENCE_MIN = CONFIG['dialog_presence_min'] if math.isfinite(CONFIG['dialog_presence_min']) else 0
+# minutes during which a dialog the developer answered here counts as their presence: 0 = off (the default), a number
+# of minutes, or `no-limit` (math.inf: it never expires). Any other value is off too, never a wider window.
+DIALOG_PRESENCE_MIN = _load_minutes('supervision', 'dialog_presence_min')
 
 
 def _positive(key):
