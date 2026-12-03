@@ -3,6 +3,10 @@
 Top-level keys go through `toolkit_config.load_checked` (a value of the wrong shape keeps the default). That helper
 checks only the top-level type, so the nested objects (`provider`, `runs`, `desktop`) are checked here entry by entry.
 The defaults are generic and inert: `enabled` is false and the model is empty; machine values come from the override.
+
+Projects kept away from fallback runs: a project declares it about itself in `.claude/toolkit-override/fallback-mode.json`
+(`{"excluded": true}`, see `project-override`); the machine's `excluded_projects` (names or paths) remains for
+repositories the owner cannot or must not write to.
 """
 from __future__ import annotations
 
@@ -58,7 +62,7 @@ DEFAULTS = {
     'handoff_max_calls': 25,
     'deploy_lock_paths': [],
     'runs': {'max_parallel': 2, 'timeout_min': 240},
-    'excluded_projects': [],
+    'excluded_projects': [],   # machine list; a project declares `excluded` in its own toolkit-override instead
     'bin_dir': '~/.local/bin',
     'bin_links': [],
     'desktop': {

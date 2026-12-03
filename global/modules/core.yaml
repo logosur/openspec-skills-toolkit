@@ -4,7 +4,8 @@ summary: >-
   agent-model gate (no subagent or session on an expensive model without a reason, a cap on the advisor),
   mail-send gate (agents read and draft mail, never send or change it; the local test mailer is allowed),
   worktree placement, the machine role (`machine-role`: two machines with the same install and override never run the
-  automation that acts outside the machine twice), the per-piece config helper, the rules that explain each of them and the
+  automation that acts outside the machine twice), the per-piece config helper, the project's own override
+  (`project-override`: what one project needs changed is declared inside that project, never in the toolkit), the rules that explain each of them and the
   decision panel that replaces questions in unattended work.
 requires:
   python: "3.10"
@@ -20,6 +21,8 @@ project_provided:
 files:
   - {src: global/CLAUDE.md, dest: CLAUDE.md, merge: block}
   - {src: global/scripts/lib/toolkit_config.py, dest: scripts/lib/toolkit_config.py, mode: "0755"}
+  - {src: global/scripts/lib/project_override.py, dest: scripts/lib/project_override.py, mode: "0755"}
+  - {src: global/scripts/project-override, dest: scripts/project-override, mode: "0755"}
   - {src: global/hooks/commit-authorship-gate, dest: hooks/commit-authorship-gate, mode: "0755"}
   - {src: global/hooks/process-kill-gate, dest: hooks/process-kill-gate, mode: "0755"}
   - {src: global/hooks/agent-model-gate, dest: hooks/agent-model-gate, mode: "0755"}
@@ -34,6 +37,7 @@ files:
   - {src: global/rules/orquestacion-de-subagentes.md, dest: rules/orquestacion-de-subagentes.md}
   - {src: global/rules/correo-solo-lectura.md, dest: rules/correo-solo-lectura.md}
   - {src: global/rules/worktrees-ubicacion.md, dest: rules/worktrees-ubicacion.md}
+  - {src: global/rules/override-de-proyecto.md, dest: rules/override-de-proyecto.md}
   - {src: global/skills/panel-de-decision/SKILL.md, dest: skills/panel-de-decision/SKILL.md}
 hooks:
   - global/settings/hooks.core.json
