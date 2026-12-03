@@ -658,5 +658,49 @@ class CatalogAgnostic(CatalogTestCase):
         self.assertEqual([], found)
 
 
+class InlineCode(CatalogTestCase):
+    """Rule inline-code: a line of the catalog closes every `code` span it opens."""
+
+    def inline(self, **kw):
+        return self.matching(rule='inline-code', **kw)
+
+    def test_clean_catalog_has_no_finding(self):
+        self.assertEqual([], self.inline())
+
+    def test_cut_off_reference_is_flagged_with_file_and_line(self):
+        self.append('.claude/skills/alpha/SKILL.md', "\nRun the project's deploy command (override ` and stop.\n")
+        found = self.inline(severity='ERROR')
+        self.assertEqual(1, len(found))
+        self.assertTrue(found[0].path.startswith('.claude/skills/alpha/SKILL.md:'))
+        self.assertIn('odd number of backticks', found[0].message)
+
+    def test_closed_spans_are_clean(self):
+        self.append('.claude/skills/alpha/SKILL.md', "\nRun the deploy command (override `## Deploy`) and `stop`.\n")
+        self.assertEqual([], self.inline())
+
+    def test_rules_and_docs_are_checked_too(self):
+        self.append('.cursor/rules/alpha.mdc', 'See the override (` for it.\n')
+        self.write('docs/openspec/guide.md', '| P8 | deploy (override ` | pending |\n')
+        paths = sorted(f.path.split(':')[0] for f in self.inline())
+        self.assertEqual(['.cursor/rules/alpha.mdc', 'docs/openspec/guide.md'], paths)
+
+    def test_fenced_blocks_are_not_read(self):
+        self.append('.claude/skills/alpha/SKILL.md', '\n```bash\necho `date\n```\n\n~~~\na ` b\n~~~\n')
+        self.assertEqual([], self.inline())
+
+    def test_a_longer_fence_holds_a_shorter_one(self):
+        self.append('.claude/skills/alpha/SKILL.md', '\n````markdown\n```\none ` tick\n```\n````\nAfter the block a ` is flagged.\n')
+        found = self.inline()
+        self.assertEqual(1, len(found))
+
+    def test_scripts_are_not_read(self):
+        self.write('.claude/scripts/tool.sh', '#!/bin/sh\n# a lone ` in a comment\n')
+        self.assertEqual([], self.inline())
+
+    def test_real_catalog_has_no_open_span(self):
+        found = [f.line() for f in vt.validate(REPO_ROOT) if f.rule == 'inline-code']
+        self.assertEqual([], found)
+
+
 if __name__ == '__main__':
     unittest.main()

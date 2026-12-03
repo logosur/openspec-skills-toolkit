@@ -5,7 +5,8 @@ Checks command and skill parity between the two trees, frontmatter validity and
 keys, skill names, README coverage, the declared exceptions in
 scripts/catalog-exceptions.yaml and the routing contract for model-invocable
 skill descriptions, and the `catalog-agnostic` rule (no project-owned stack, path, port or
-command in the catalog, patterns in scripts/agnostic-patterns.yaml). Prints one line per finding plus a summary line, and exits 1
+command in the catalog, patterns in scripts/agnostic-patterns.yaml) and the `inline-code` rule (no `code` span left
+open in a line of the catalog). Prints one line per finding plus a summary line, and exits 1
 when there is at least one ERROR (warnings never change the exit code).
 
 Usage: python3 scripts/validate-toolkit.py [--root DIR]
@@ -25,6 +26,8 @@ import yaml
 TREES = ('.claude', '.cursor')
 EXCEPTIONS_FILE = 'scripts/catalog-exceptions.yaml'
 AGNOSTIC_FILE = 'scripts/agnostic-patterns.yaml'
+FENCE_RE = re.compile(r'^\s*(?:>\s*)*(`{3,}|~{3,})')
+INLINE_CODE_SUFFIXES = {'.md', '.mdc'}
 AGNOSTIC_ROOTS = ('.claude/commands', '.claude/skills', '.cursor/commands', '.cursor/skills', '.cursor/rules',
                   '.claude/scripts', '.cursor/scripts', 'docs/openspec')
 AGNOSTIC_SUFFIXES = {'.md', '.mdc', '.sh', '.py', '.yaml', '.yml'}
@@ -198,6 +201,7 @@ class Validator:
         GlobalTree(self).check()
         self.check_global_skills(skills['.claude'])
         self.check_agnostic(skills, commands, rules)
+        self.check_inline_code()
 
         severity_rank = {'ERROR': 0, 'WARN': 1}
         return sorted(set(self.findings), key=lambda f: (severity_rank[f.severity], f.path, f.rule, f.message))
@@ -443,6 +447,30 @@ class Validator:
             if not was_used:
                 self.error(AGNOSTIC_FILE, 'catalog-agnostic',
                            f"exception for '{exc['pattern']}' in {exc['path']} matches nothing; remove the entry")
+
+    # -- inline code -----------------------------------------------------------
+
+    def check_inline_code(self) -> None:
+        """Rule inline-code: outside a fenced block, a line of the catalog closes every `code` span it opens. An odd
+        number of backticks is what a cut-off reference looks like (`(override ` with the section name gone)."""
+        for path in self.agnostic_files():
+            if path.suffix not in INLINE_CODE_SUFFIXES:
+                continue
+            rel = self.rel(path)
+            fence = None
+            for number, line in enumerate(path.read_text(encoding='utf-8', errors='replace').splitlines(), 1):
+                opener = FENCE_RE.match(line)
+                if opener:
+                    mark = opener.group(1)
+                    if fence is None:
+                        fence = mark
+                    elif mark[0] == fence[0] and len(mark) >= len(fence):
+                        fence = None
+                    continue
+                if fence is None and line.count('`') % 2:
+                    self.error(f'{rel}:{number}', 'inline-code',
+                               'odd number of backticks: a `code` span is opened and never closed (a cut-off '
+                               'reference?); close it, or move a literal backtick into a fenced block')
 
     # -- cross-tree checks -----------------------------------------------------
 

@@ -21,7 +21,7 @@ Use this rule during the **APPLY** step of OpenSpec (after VERIFY returns **READ
 
 ## Testing discipline
 
-- Read the target project's override (` (`00-openspec-stack-agnostic.mdc`) for test/lint commands.
+- Read the target project's override (`.cursor/toolkit-override/openspec.md`, `## Test commands`; see `00-openspec-stack-agnostic.mdc`) for test/lint commands.
 - Run the **most specific** automated check first (the narrowest test target the project defines that covers the change; override `## Test commands`).
 - Expand to broader suites only when the change footprint justifies it.
 - Report failures with file/line and fix forward or update the spec if the failure reveals a spec error.
