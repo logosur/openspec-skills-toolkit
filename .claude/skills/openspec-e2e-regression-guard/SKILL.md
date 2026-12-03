@@ -7,7 +7,7 @@ description: "Treats OpenSpec as the source of truth for E2E tests: assertions a
 
 OpenSpec is the **source of truth** for expected application behavior. E2E tests are the **executable verification** of OpenSpec behavior. This skill protects against silently weakening tests to hide regressions.
 
-Resolve the project's E2E suite paths and run commands from its stack rule (see `.claude/skills/00-openspec-stack-agnostic/SKILL.md`) — do not assume Drupal/DDEV layout.
+Resolve the project's E2E suite paths and run commands from the project's toolkit override or docs (see `.claude/skills/00-openspec-stack-agnostic/SKILL.md`) — do not assume any layout.
 
 ## Mandatory workflow when changing application code
 
@@ -35,7 +35,7 @@ Resolve the project's E2E suite paths and run commands from its stack rule (see 
 
 ## Coverage (maximum, measurable)
 
-- The inventory of flows must be **exhaustive** (derived from project routing/form/permission sources documented in the stack rule); a **drift guard** fails if a source surface is missing from inventory when the project defines one.
+- The inventory of flows must be **exhaustive** (derived from project routing/form/permission sources documented in the override or project docs); a **drift guard** fails if a source surface is missing from inventory when the project defines one.
 - The audit passes only when **every applicable in-scope dimension** has a passing scenario, and every exclusion is listed with a reason. No silent gaps.
 
 ## Required report after changes
@@ -48,8 +48,6 @@ Implementation must conform to OpenSpec. Tests must verify OpenSpec. If implemen
 
 ## Related
 
-- `tdd-spec-driven-tests` — tests encode the spec; code adapts to correct tests, not the reverse (project-specific rule, not part of this toolkit).
-- `browser-devtools-use` — browser automation channel when applicable (project-specific rule, not part of this toolkit).
-- `ai-verify-result-before-response` — Verification block with real evidence (project-specific rule, not part of this toolkit).
+- Principles: tests encode the spec and the code adapts to correct tests, not the reverse; every claim of «verified» carries real evidence. The project's own test-first and verification policies (override `## Project rules`) add to these.
 - `.claude/skills/openspec-fix-changes-gitignore/SKILL.md` — version product regression specs; gitignore fix/evidence-only specs.
 - `.claude/skills/00-openspec-stack-agnostic/SKILL.md` — resolve E2E paths/commands per project.

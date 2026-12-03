@@ -41,14 +41,13 @@ Shortcut for: **“abreme lo que te he pedido en chrome html”**. Resolves the 
 ```
 .claude/context/
 .claude/QAtest/
-tests/playwright-full-order/evidence/
-documentacion/
+<report and evidence directories of the project: override `## Evidence and reports`>
 tmp/
 ```
 
 ```bash
-# Example: latest report.html in evidence
-find tests/playwright-full-order/evidence -name 'report.html' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1
+# Example: latest report.html in the project's evidence directory
+find <evidence dir> -name 'report.html' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1
 ```
 
 ---
@@ -58,7 +57,7 @@ find tests/playwright-full-order/evidence -name 'report.html' -printf '%T@ %p\n'
 | State | Action |
 |-------|--------|
 | `.html` exists | Proceed to Phase 3 |
-| Only `.md` exists | Generate HTML twin (`documents-md-and-html.mdc`): semantic structure, inline CSS, timestamp if informe (`qa-reports-timestamp-mandatory.mdc`) |
+| Only `.md` exists | Generate HTML twin: same basename, semantic structure, inline CSS (works from `file://`), timestamp in the name if it is a report |
 | Neither exists | **STOP** — list closest matches; do not invent paths |
 | Stale `.html` (md newer) | Regenerate HTML from MD, then open |
 
@@ -94,7 +93,7 @@ google-chrome "file://${ABS}" \
   || xdg-open "file://${ABS}"
 ```
 
-**Forbidden for human viewing:** `browser_navigate`, in-IDE preview browser (VS Code/JetBrains extension), Glass, `open_resource` for web preview (`open-links-in-chrome-not-ide.mdc`).
+**Forbidden for human viewing:** `browser_navigate`, in-IDE preview browser (VS Code/JetBrains extension), Glass, `open_resource` for web preview.
 
 MCP browser is allowed only when the **same turn** also needs automated inspection — still open Chrome for the developer to see the file.
 
@@ -120,9 +119,9 @@ Include in the message:
 
 | Developer says | Likely file |
 |----------------|-------------|
-| “el informe QA” | Latest `qa-report-*.html` in `.claude/QAtest/` or `documentacion/` |
+| “el informe QA” | Latest `qa-report-*.html` in `.claude/QAtest/` or the project's report directory (`## Evidence and reports`) |
 | “la matriz” | `.claude/context/verification/<slug>/matrix.html` |
-| “el reporte e2e” | `tests/playwright-full-order/evidence/**/report.html` (newest) |
+| “el reporte e2e” | Newest `report.html` under the project's E2E evidence directory (`## Evidence and reports`) |
 | “lo que acabas de generar” | Last written `*.html` this session |
 
 ---
@@ -141,7 +140,7 @@ Include in the message:
 
 | Related | When |
 |---------|------|
-| `qa-reports-open-chrome.mdc` | Agent **generates** HTML → auto-open same turn |
+| Agent **generates** an HTML report | Open it in the same turn (and always, when the project's reports policy in `## Project rules` says so) |
 | `/html` | Developer **asks to open** existing or contextual HTML later |
-| `documents-md-and-html.mdc` | Create/regenerate twins |
-| `open-local-artifacts-in-file-explorer.mdc` | “en el explorador” → `xdg-open` folder, not `/html` |
+| Markdown without HTML twin | Create/regenerate the twin first (Phase 2) |
+| “en el explorador” | `xdg-open` the folder, not `/html` |

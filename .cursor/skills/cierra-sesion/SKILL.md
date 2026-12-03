@@ -87,7 +87,7 @@ dumps, informes de otra tanda), así que el listado por rutas y el veto al `add 
 
 Del `git status` hay que separar **dos conjuntos**: los ficheros que ha tocado
 **esta sesión** (se saben por el hilo: cada edición, cada script generado) y el resto (otras sesiones
-sobre el mismo árbol, artefactos regenerados por crons, `htdocs/vendor/composer/*`, informes). Solo el
+sobre el mismo árbol, artefactos regenerados por crons, carpetas de dependencias generadas, informes). Solo el
 primer conjunto es decisión del desarrollador en esta sesión; el segundo no se toca ni se commitea.
 
 Además, revisar **el hilo de esta conversación** (no todo el repo) buscando:

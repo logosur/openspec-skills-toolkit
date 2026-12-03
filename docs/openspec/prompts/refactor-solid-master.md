@@ -11,7 +11,7 @@ User request:
 
 Follow the project OpenSpec architecture:
 
-- EXPLORE (use the checklist in this prompt; align with `.cursor/rules/10-openspec-refactor-solid.mdc` / `.claude/skills/10-openspec-refactor-solid/SKILL.md` and `.cursor/rules/tdd-spec-driven-tests.mdc`)
+- EXPLORE (use the checklist in this prompt; align with `.cursor/rules/10-openspec-refactor-solid.mdc` / `.claude/skills/10-openspec-refactor-solid/SKILL.md` and the project's own test-first policy, if it has one)
 - PROPOSE (same artefact layout as `docs/openspec/prompts/master-openspec-prompt.md`: `proposal.md`, `specs/`, `design.md` when needed, `tasks.md`)
 - HYDRATE
 - VERIFY
@@ -25,7 +25,7 @@ Explore the codebase for **evidence**:
 - DI configuration (container, modules, providers)
 - static service location or global facades in application code
 - duplicated domain rules across classes
-- tests: what is already covered; where characterization tests are needed (see `.cursor/rules/tdd-spec-driven-tests.mdc`)
+- tests: what is already covered; where characterization tests are needed (see the project's test-first policy, if it has one)
 
 The result must include:
 

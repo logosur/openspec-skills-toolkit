@@ -1,6 +1,6 @@
 # Claude Code skills (OpenSpec toolkit)
 
-**Stack-agnostic** Claude Code Agent Skills under this tree. Each skill is a folder containing **`SKILL.md`**. Resolve runtime commands (tests, URLs, auth) from the **target project's** stack rule — see [`00-openspec-stack-agnostic/SKILL.md`](00-openspec-stack-agnostic/SKILL.md).
+**Stack-agnostic** Claude Code Agent Skills under this tree. Each skill is a folder containing **`SKILL.md`**. Resolve runtime commands (tests, URLs, auth) from the **target project's** toolkit override (`toolkit-override/openspec.md`) or docs — see [`00-openspec-stack-agnostic/SKILL.md`](00-openspec-stack-agnostic/SKILL.md).
 
 ## OpenSpec workflow — mapa OPSX core → alias ES
 
@@ -39,7 +39,7 @@ Command entry point: [`.claude/commands/gaps-spec.md`](../commands/gaps-spec.md)
 | Folder / command | Invoke | Purpose |
 |------------------|--------|---------|
 | [`repasa-spec/`](repasa-spec/SKILL.md) | `/repasa-spec <slug>` **or NL** | Run the full review-and-apply cycle **in strict order**: (1) `/gaps-spec`, (2) `/mejora-tarea`, (3) `/aplica-tarea`, (4) `/gaps-spec`. Unattended multiagent orchestration — **never parallel phases**. Slug required (Mode A only). |
-| `repasa-spec` (command) | `/repasa-spec background-permission` | Shortcut for «repasa la spec» / «full openspec pipeline». |
+| `repasa-spec` (command) | `/repasa-spec my-other-change` | Shortcut for «repasa la spec» / «full openspec pipeline». |
 
 Command entry point: [`.claude/commands/repasa-spec.md`](../commands/repasa-spec.md).
 
@@ -47,8 +47,8 @@ Command entry point: [`.claude/commands/repasa-spec.md`](../commands/repasa-spec
 
 | Folder / command | Invoke | Purpose |
 |------------------|--------|---------|
-| [`run-spec/`](run-spec/SKILL.md) | `/run-spec <slug>` + description | Drive **one** change from a plain description to a deployed feature, unattended: P1 `prepara-tarea` → P2 `repasa-spec` → P3 gap-closure loop (≤ `--max-iter`, default 3) → P4 independent confirm review → P5 feature tests → P6 regression → P7 publish (commit + push current branch) → P8 deploy gate (developer approval, then the project `/deploy`). |
-| `run-spec` (command) | `/run-spec rider-eta --no-deploy` | Same loop, skipping the deploy gate; the branch is still committed and pushed. |
+| [`run-spec/`](run-spec/SKILL.md) | `/run-spec <slug>` + description | Drive **one** change from a plain description to a deployed feature, unattended: P1 `prepara-tarea` → P2 `repasa-spec` → P3 gap-closure loop (≤ `--max-iter`, default 3) → P4 independent confirm review → P5 feature tests → P6 regression → P7 publish (commit + push current branch) → P8 deploy gate (developer approval, then the the project's deploy command (override `). |
+| `run-spec` (command) | `/run-spec live-eta --no-deploy` | Same loop, skipping the deploy gate; the branch is still committed and pushed. |
 
 | Mechanism | Detail |
 |-----------|--------|
@@ -96,7 +96,7 @@ Command entry point: [`.claude/commands/cierra-sesion.md`](../commands/cierra-se
 | [`00-openspec-stack-agnostic/`](00-openspec-stack-agnostic/SKILL.md) | Resolve commands, paths, and URLs from the target project instead of assuming a stack. |
 | [`00-openspec-master/`](00-openspec-master/SKILL.md) | Master EXPLORE → PROPOSE → HYDRATE → VERIFY → APPLY → ARCHIVE workflow. |
 | [`00-openspec-orchestrator/`](00-openspec-orchestrator/SKILL.md) | OpenSpec orchestration layer (same lifecycle, orchestrator framing). |
-| [`10-openspec-refactor-solid/`](10-openspec-refactor-solid/SKILL.md) | OpenSpec refactor workflow for SOLID / Drupal / Symfony / PSR. |
+| [`10-openspec-refactor-solid/`](10-openspec-refactor-solid/SKILL.md) | SOLID / dependency-injection refactors of project-owned code, planned as an OpenSpec change. |
 | [`20-openspec-hydrate-spec/`](20-openspec-hydrate-spec/SKILL.md) | Hydrate weak proposals until testable. `20-hydrate-spec` is a deprecated alias that points here. |
 | [`30-openspec-anti-hallucination/`](30-openspec-anti-hallucination/SKILL.md) | Prevent invented implementation details. `openspec-anti-hallucination` is a deprecated alias that points here. |
 | [`40-openspec-safe-apply/`](40-openspec-safe-apply/SKILL.md) | Safe APPLY phase — gates, scope control, evidence-backed completion. |
