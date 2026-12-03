@@ -47,7 +47,7 @@ Command entry point: [`.cursor/commands/repasa-spec.md`](../commands/repasa-spec
 
 | Folder / command | Invoke | Purpose |
 |------------------|--------|---------|
-| [`run-spec/`](run-spec/SKILL.md) | `/run-spec <slug>` + description | Drive **one** change from a plain description to a deployed feature, unattended: P1 `prepara-tarea` → P2 `repasa-spec` → P3 gap-closure loop (≤ `--max-iter`, default 3) → P4 independent confirm review → P5 feature tests → P6 regression → P7 publish (commit + push current branch) → P8 deploy gate (developer approval, then the the project's deploy command (override `). |
+| [`run-spec/`](run-spec/SKILL.md) | `/run-spec <slug>` + description | Drive **one** change from a plain description to a deployed feature, unattended: P1 `prepara-tarea` → P2 `repasa-spec` → P3 gap-closure loop (≤ `--max-iter`, default 3) → P4 independent confirm review → P5 feature tests → P6 regression → P7 publish (commit + push current branch) → P8 deploy gate (developer approval, then the project's deploy command, override `## Deploy`). |
 | `run-spec` (command) | `/run-spec live-eta --no-deploy` | Same loop, skipping the deploy gate; the branch is still committed and pushed. |
 
 | Mechanism | Detail |

@@ -34,6 +34,11 @@
       `scripts/test_validate_toolkit.py` and one test on the real catalog.
       Check: `python3 -m unittest scripts/test_validate_toolkit.py` runs 76 tests and passes.
 
+- [x] 3.3 Restore the 19 lines of the catalog whose reference to the override was cut off after its opening backtick
+      (the section name was lost in 3.1), and add the `inline-code` rule so a cut-off reference fails the validator.
+      Check: `python3 -m unittest scripts/test_validate_toolkit.py` runs 84 tests and passes; the new rule reports
+      19 errors on the tree before the fix and 0 after it.
+
 ## 4. Documentation
 
 - [x] 4.1 README section «Project override» with every file and key, the rules table of «Validate the catalog», the
