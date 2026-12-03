@@ -531,5 +531,132 @@ class GlobalTreeChecks(CatalogTestCase):
         found = [f.line() for f in vt.validate(repo) if f.rule.startswith('global-')]
         self.assertEqual([], found)
 
+class CatalogAgnostic(CatalogTestCase):
+    """Rule catalog-agnostic: no project-owned stack, path, port or command in the catalog."""
+
+    PATTERNS = textwrap.dedent("""
+        patterns:
+          - id: container-docroot
+            regex: '/var/www/html'
+            why: A container document root is the layout of one project.
+          - id: monorepo-app-path
+            regex: '\\bapps/[A-Za-z][\\w-]*/'
+            why: An apps/<name>/ directory is one monorepo layout.
+          - id: local-dev-url
+            regex: '(?:localhost|127\\.0\\.0\\.1):\\d{2,5}'
+            why: A fixed local port is a project choice.
+            allow:
+              - 'localhost:0$'
+          - id: stack-declaration
+            regex: '^\\s*(?:>\\s*)?\\*\\*Stack:\\*\\*(?!\\s*resolve)'
+            why: A fixed Stack line.
+        exceptions: []
+    """)
+
+    def setUp(self):
+        super().setUp()
+        self.write(vt.AGNOSTIC_FILE, self.PATTERNS)
+
+    def agnostic(self, **kw):
+        return self.matching(rule='catalog-agnostic', **kw)
+
+    def test_clean_catalog_has_no_finding(self):
+        self.assertEqual([], self.agnostic())
+
+    def test_without_patterns_file_the_rule_is_off(self):
+        (self.root / vt.AGNOSTIC_FILE).unlink()
+        self.append('.claude/skills/alpha/SKILL.md', '\nRun it in /var/www/html.\n')
+        self.assertEqual([], self.agnostic())
+
+    def test_container_docroot_is_flagged_with_file_and_line(self):
+        self.append('.claude/skills/alpha/SKILL.md', '\nRun it in /var/www/html/e2e.\n')
+        found = self.agnostic(severity='ERROR')
+        self.assertEqual(1, len(found))
+        self.assertTrue(found[0].path.startswith('.claude/skills/alpha/SKILL.md:'))
+        self.assertIn('container-docroot', found[0].message)
+
+    def test_monorepo_path_and_port_in_docs_and_rules(self):
+        self.write('docs/openspec/guide.md', 'Tests live in apps/api/tests.\n')
+        self.append('.cursor/rules/alpha.mdc', 'Open http://localhost:3000/login.\n')
+        messages = ' '.join(f.message for f in self.agnostic())
+        self.assertIn('monorepo-app-path', messages)
+        self.assertIn('local-dev-url', messages)
+
+    def test_placeholder_wording_is_clean(self):
+        self.append('.claude/skills/alpha/SKILL.md', '\nTests live in <harness test dir>; base URL from the override.\n')
+        self.assertEqual([], self.agnostic())
+
+    def test_allow_regex_excuses_a_match(self):
+        self.append('.claude/skills/alpha/SKILL.md', '\nBind to localhost:0 for a free port.\n')
+        self.assertEqual([], self.agnostic())
+
+    def test_stack_line_that_defers_to_the_project_is_clean(self):
+        self.append('.claude/skills/alpha/SKILL.md', '\n> **Stack:** resolve every command from the target project.\n')
+        self.assertEqual([], self.agnostic())
+        self.append('.claude/skills/alpha/SKILL.md', '\n**Stack:** PHP API + web app.\n')
+        self.assertEqual(1, len(self.agnostic()))
+
+    def test_unshipped_rule_reference(self):
+        self.append('.claude/skills/alpha/SKILL.md', '\nFollow `00-verification-gate.mdc` first.\n')
+        found = self.agnostic()
+        self.assertEqual(1, len(found))
+        self.assertIn('unshipped-reference', found[0].message)
+
+    def test_shipped_rule_and_skill_references_are_clean(self):
+        self.append('.claude/skills/alpha/SKILL.md', '\nSee `alpha.mdc` and `.claude/skills/gamma/SKILL.md`.\n')
+        self.assertEqual([], self.agnostic())
+
+    def test_unshipped_skill_path_and_output_placeholder(self):
+        self.append('.claude/skills/alpha/SKILL.md', '\nSee `.claude/skills/ghost/SKILL.md`; writes `.claude/scripts/out/<slug>/run.sh`.\n')
+        found = self.agnostic()
+        self.assertEqual(1, len(found))
+        self.assertIn('.claude/skills/ghost/SKILL.md', found[0].message)
+
+    def declare(self, entry: str) -> None:
+        self.write(vt.AGNOSTIC_FILE, self.PATTERNS.replace('exceptions: []', 'exceptions:\n' + textwrap.indent(textwrap.dedent(entry), '  ')))
+
+    def test_declared_exception_silences_exactly_its_line(self):
+        self.append('.claude/skills/alpha/SKILL.md', '\nRun it in /var/www/html/e2e.\n')
+        self.declare("""
+            - pattern: container-docroot
+              path: .claude/skills/alpha/SKILL.md
+              contains: /var/www/html/e2e
+              reason: Quoted on purpose as the example of what not to write.
+        """)
+        self.assertEqual([], self.agnostic())
+        self.append('.claude/skills/alpha/SKILL.md', 'And /var/www/html/other.\n')
+        self.assertEqual(1, len(self.agnostic()))
+
+    def test_unused_exception_is_an_error(self):
+        self.declare("""
+            - pattern: container-docroot
+              path: .claude/skills/alpha/SKILL.md
+              reason: Nothing matches this any more.
+        """)
+        found = self.agnostic(severity='ERROR', path=vt.AGNOSTIC_FILE)
+        self.assertEqual(1, len(found))
+        self.assertIn('matches nothing', found[0].message)
+
+    def test_exception_needs_reason_and_known_pattern(self):
+        self.declare("""
+            - pattern: container-docroot
+              path: .claude/skills/alpha/SKILL.md
+            - pattern: no-such-pattern
+              path: x.md
+              reason: whatever
+        """)
+        messages = ' '.join(f.message for f in self.agnostic(path=vt.AGNOSTIC_FILE))
+        self.assertIn('no reason', messages)
+        self.assertIn('known pattern id', messages)
+
+    def test_invalid_regex_is_reported(self):
+        self.write(vt.AGNOSTIC_FILE, 'patterns:\n  - {id: bad, regex: "(", why: x}\n')
+        self.assertIn('invalid regex', ' '.join(f.message for f in self.agnostic()))
+
+    def test_real_catalog_is_agnostic(self):
+        found = [f.line() for f in vt.validate(REPO_ROOT) if f.rule == 'catalog-agnostic']
+        self.assertEqual([], found)
+
+
 if __name__ == '__main__':
     unittest.main()

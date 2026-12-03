@@ -1,12 +1,12 @@
 ---
-description: "Open requested artifact as HTML in Chrome — /html, abreme en chrome html, abre el html (L2; complements qa-reports-open-chrome)"
-globs: .cursor/context/**/*.html,.cursor/QAtest/**/*.html,tests/**/evidence/**/*.html,documentacion/**/*.html
+description: "Open requested artifact as HTML in Chrome — /html, abreme en chrome html, abre el html (L2)"
+globs: .cursor/context/**/*.html,.cursor/QAtest/**/*.html
 alwaysApply: false
 ---
 
 # Comando HTML — abrir en Chrome (L2)
 
-Loads on **`/html`** or trigger phrases below. **Complements** `qa-reports-open-chrome.mdc` (auto-open after generate) and L1 `open-links-in-chrome-not-ide.mdc`.
+Loads on **`/html`** or trigger phrases below. Reports the agent generates are opened in the same turn; `/html` opens an existing or contextual one later.
 
 ## Triggers
 
@@ -21,7 +21,7 @@ Loads on **`/html`** or trigger phrases below. **Complements** `qa-reports-open-
 ## Obligation
 
 1. **Resolve** target from argument or conversation context (see skill).
-2. **Ensure** `.html` exists — generate twin from `.md` if needed (`documents-md-and-html.mdc`).
+2. **Ensure** `.html` exists — generate the twin from `.md` if needed.
 3. **Execute** on host (agent runs it):
 
 ```bash
@@ -36,8 +36,8 @@ Fallbacks: `chromium-browser`, `xdg-open` — same `file://` URL.
 
 | Do not | Why |
 |--------|-----|
-| `browser_navigate` / IDE browser for developer viewing | `open-links-in-chrome-not-ide.mdc` |
-| “Recarga / ábrelo tú” without running Chrome | `ai-act-without-asking.mdc` |
+| `browser_navigate` / IDE browser for developer viewing | The developer views it in host Chrome |
+| “Recarga / ábrelo tú” without running Chrome | The agent runs the command itself |
 | Open `.md` when HTML twin is the presentation target | `/html` means **HTML in Chrome** |
 | Truncate `file://` URLs in chat | Developer must copy-paste |
 
@@ -47,7 +47,7 @@ Fallbacks: `chromium-browser`, `xdg-open` — same `file://` URL.
 |-------|--------|
 | Path to `.html` | Open that file |
 | Path to `.md` | Open/create `<basename>.html` |
-| Basename | Newest match under `.cursor/context/`, `.cursor/QAtest/`, `evidence/`, `documentacion/`, `tmp/` |
+| Basename | Newest match under `.cursor/context/`, `.cursor/QAtest/`, the project's report/evidence directories (`## Evidence and reports` of the override), `tmp/` |
 | Omitted | Last artifact requested or produced in the chat |
 
 ## Close format
@@ -63,9 +63,4 @@ No display → **Not verified:** headless; cite path only.
 
 - Skill: `.cursor/skills/html/SKILL.md`
 - Command: `.cursor/commands/html.md`
-- L1: `open-links-in-chrome-not-ide.mdc`, `documents-md-and-html.mdc`
-- Project: `qa-reports-open-chrome.mdc`, `qa-reports-timestamp-mandatory.mdc`
-
-## Index
-
-Registered as **L2 only** in `00-rules-priority-index.mdc` — **not** L1.
+- Project reports policy (if any): named in `.cursor/toolkit-override/openspec.md` under `## Project rules`

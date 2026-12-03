@@ -1,0 +1,5 @@
+{
+  "profiles": {
+    "demo-report": ["Bash(make report:*)", "Read(./reports/**)"]
+  }
+}

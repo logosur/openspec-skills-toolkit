@@ -20,15 +20,28 @@ def _selects_directory(selector, matches_directory):
     return os.path.isabs(path) and matches_directory(path)
 
 
-def select_declaration(project):
-    """Return the one configured entry selected by this repository, or None.
+def own_declaration(project):
+    """What the repository declares about itself: the `subprojects` object of its own override
+    (`.claude/toolkit-override/supervision.json`), or None when it declares none. An empty object declares none."""
+    checkout = project.get('checkout') if isinstance(project, dict) else None
+    own = settings.project_get('supervision', 'subprojects', checkout) if checkout else None
+    return own if isinstance(own, dict) and own else None
 
-    Selection uses only the project's exact known names and, for absolute-path selectors, its existing directory
+
+def select_declaration(project):
+    """Return the one declaration that applies to this repository, or None.
+
+    The repository's own override comes first: a project describes itself, and a machine entry that selects the same
+    repository is then not read at all (it is not merged either). Without one, the machine's `subprojects` is searched:
+    selection uses only the project's exact known names and, for absolute-path selectors, its existing directory
     matcher; it never depends on the process working directory. Several matching selectors are refused rather than
     merged: configuration order must not become an implicit precedence rule.
     """
     from . import projects  # local: projects resolves scopes through this module
 
+    own = own_declaration(project)
+    if own is not None:
+        return own
     configured = settings.CONFIG.get('subprojects')
     if not isinstance(configured, dict) or not configured:
         return None

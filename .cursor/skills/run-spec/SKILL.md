@@ -9,7 +9,7 @@ disable-model-invocation: true
 > **Command:** `.cursor/commands/run-spec.md`
 > **Rule (L2):** `.cursor/rules/run-spec-openspec-loop.mdc`
 > **State file:** `openspec/changes/<slug>/RUN-LOOP.md` (template: `docs/openspec/templates/RUN-LOOP-template.md`)
-> **Delegates to:** `prepara-tarea` · `repasa-spec` (gaps → mejora → aplica → gaps) · `ejecuta-tests-reporte` · project `/deploy`
+> **Delegates to:** `prepara-tarea` · `repasa-spec` (gaps → mejora → aplica → gaps) · `ejecuta-tests-reporte` · the project's deploy command (override `
 > **Stack:** resolve every runtime command from the target project — `.cursor/rules/00-openspec-stack-agnostic.mdc`
 
 You are running **run-spec**: drive one OpenSpec change from a plain description to a deployed feature **unattended**, stopping only on a real blocker, and closing with a machine-readable verdict.
@@ -21,7 +21,7 @@ This skill **orchestrates**. It does not re-implement gap analysis, hydration, a
 | Requirement | Why |
 |-------------|-----|
 | The target project exposes the **OpenSpec CLI** (`openspec status`, `openspec validate`) | P1–P4 delegate to skills that call it; a missing binary stops the loop with `BLOCKED (openspec CLI unavailable)` rather than an opaque phase failure |
-| The project documents its test / E2E / deploy commands (stack rule or `CLAUDE.md`) | P5, P6 and P8 resolve them from there; missing test commands downgrade the run to `READY TO DEPLOY` (§2), a missing deploy command blocks P8 |
+| The project documents its test / E2E / deploy commands (override, docs or `CLAUDE.md`) | P5, P6 and P8 resolve them from there; missing test commands downgrade the run to `READY TO DEPLOY` (§2), a missing deploy command blocks P8 |
 
 ## When to use
 
@@ -44,7 +44,7 @@ This skill **orchestrates**. It does not re-implement gap analysis, hydration, a
 | **P5** | Feature tests | `ejecuta-tests-reporte` | exit 0 |
 | **P6** | Regression | project full tests + E2E | exit 0 (or documented `skipped` → downgrade P7) |
 | **P7** | Publish | `git commit` + `git push -u origin <branch>` | branch pushed (or nothing to publish) |
-| **P8** | Deploy gate | **developer approval dialog** → project `/deploy` | approved and deploy succeeded → `DEPLOYED` |
+| **P8** | Deploy gate | **developer approval dialog** → the project's deploy command (override ` | approved and deploy succeeded → `DEPLOYED` |
 
 Phases run **one after another**. A phase starts only when the previous one reached `done`, `skipped`, or a documented `blocked` that does not stop the loop.
 
@@ -175,7 +175,7 @@ Then re-evaluate the gate from disk:
 
 ### P6 — Regression
 
-- Run the project's **full** test command and E2E suite as documented in its stack rule.
+- Run the project's **full** test command and E2E suite as documented in its override or docs.
 - Same classification and fix-forward rules as P5.
 - No full test/E2E command documented → `skipped (no regression signal)` **and** P8 is downgraded: the run still publishes (P7) and ends with **`READY TO DEPLOY`** without offering to deploy.
 - **Classify every P6 failure against the branch's base commit**: a test that also fails at the base, in code this run never touched, is **pre-existing** — record it, report it verbatim, let P7 publish, and do **not** offer P8. A failure this run introduced blocks both. Prove the classification (the base's own result, or that the failing test depends on nothing the run changed); never assume it.
@@ -187,7 +187,7 @@ Runs when P5 and P6 are `done`. This is the loop's **only** git mutation.
 
 1. Inspect the tree so the message is accurate: `git status -sb`, `git diff --stat`.
 2. **Clean tree already in sync with its upstream** → `skipped (nothing to publish)`.
-3. **Current branch is the project's production branch** (`main` by default, or whatever the project's stack rule names) → make **no** git mutation, record `blocked (on production branch)`, and carry that fact into the P8 dialog as its first line.
+3. **Current branch is the project's production branch** (`main` by default, or whatever the project override or docs name) → make **no** git mutation, record `blocked (on production branch)`, and carry that fact into the P8 dialog as its first line.
 4. **Look at what you are about to stage** (`git status --porcelain`). Files that are not part of this change's declared Impact — unrelated edits, another session's work, build artefacts, caches, generated bundles — MUST NOT be swept in: if the project ignores them, fine; otherwise stage only the change's own paths (`git add <paths>`), and when the split is not obvious **ask** which files belong in the commit before staging anything.
 5. Commit with one English imperative message (first line ≤ 72 chars) naming the change, then `git push -u origin <current-branch>`.
 6. Record the staged file list as P7 evidence, so what was published is visible without re-running git.
@@ -218,7 +218,7 @@ Runs when P5 and P6 are `done`. This is the loop's **only** git mutation.
 
 | Option | Meaning |
 |--------|---------|
-| **Deploy now, unattended** (first option) | Run the project `/deploy` and do not ask anything else; its own internal dialogs still belong to it |
+| **Deploy now, unattended** (first option) | Run the the project's deploy command (override ` and do not ask anything else; its own internal dialogs still belong to it |
 | **Stop here** | Verdict `READY TO DEPLOY`; nothing else runs |
 
 Add **up to three** further questions in the same dialog **only** for genuine doubts about this deploy (target environment, whether residual `[prod-verify]` work should block the release, a migration that needs a window). Never ask what the project's deploy command already asks, and never ask for the sake of asking.
@@ -257,7 +257,7 @@ Add **up to three** further questions in the same dialog **only** for genuine do
 | P5 feature tests | ejecuta-tests-reporte | pending | | |
 | P6 regression | project tests + E2E | pending | | |
 | P7 publish | git commit + push | pending | | |
-| P8 deploy gate | dialog → project /deploy | pending | | |
+| P8 deploy gate | dialog → project deploy command | pending | | |
 
 ## Gate (last reading)
 

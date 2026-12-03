@@ -1,6 +1,6 @@
 # Cursor skills (OpenSpec toolkit)
 
-**Stack-agnostic** Cursor Agent skills under this tree. Each skill is a folder containing **`SKILL.md`**. Resolve runtime commands (tests, URLs, auth) from the **target project's** stack rule — see `.cursor/rules/00-openspec-stack-agnostic.mdc`.
+**Stack-agnostic** Cursor Agent skills under this tree. Each skill is a folder containing **`SKILL.md`**. Resolve runtime commands (tests, URLs, auth) from the **target project's** toolkit override (`toolkit-override/openspec.md`) or docs — see `.cursor/rules/00-openspec-stack-agnostic.mdc`.
 
 ## OpenSpec workflow — mapa OPSX core → alias ES
 
@@ -39,7 +39,7 @@ Command entry point: [`.cursor/commands/gaps-spec.md`](../commands/gaps-spec.md)
 | Folder / command | Invoke | Purpose |
 |------------------|--------|---------|
 | [`repasa-spec/`](repasa-spec/SKILL.md) | `/repasa-spec <slug>` **or NL** | Run the full review-and-apply cycle **in strict order**: (1) `/gaps-spec`, (2) `/mejora-tarea`, (3) `/aplica-tarea`, (4) `/gaps-spec`. Unattended multiagent orchestration — **never parallel phases**. Slug required (Mode A only). |
-| `repasa-spec` (command) | `/repasa-spec background-permission` | Shortcut for «repasa la spec» / «full openspec pipeline». |
+| `repasa-spec` (command) | `/repasa-spec my-other-change` | Shortcut for «repasa la spec» / «full openspec pipeline». |
 
 Command entry point: [`.cursor/commands/repasa-spec.md`](../commands/repasa-spec.md).
 
@@ -47,8 +47,8 @@ Command entry point: [`.cursor/commands/repasa-spec.md`](../commands/repasa-spec
 
 | Folder / command | Invoke | Purpose |
 |------------------|--------|---------|
-| [`run-spec/`](run-spec/SKILL.md) | `/run-spec <slug>` + description | Drive **one** change from a plain description to a deployed feature, unattended: P1 `prepara-tarea` → P2 `repasa-spec` → P3 gap-closure loop (≤ `--max-iter`, default 3) → P4 independent confirm review → P5 feature tests → P6 regression → P7 publish (commit + push current branch) → P8 deploy gate (developer approval, then the project `/deploy`). |
-| `run-spec` (command) | `/run-spec rider-eta --no-deploy` | Same loop, skipping the deploy gate; the branch is still committed and pushed. |
+| [`run-spec/`](run-spec/SKILL.md) | `/run-spec <slug>` + description | Drive **one** change from a plain description to a deployed feature, unattended: P1 `prepara-tarea` → P2 `repasa-spec` → P3 gap-closure loop (≤ `--max-iter`, default 3) → P4 independent confirm review → P5 feature tests → P6 regression → P7 publish (commit + push current branch) → P8 deploy gate (developer approval, then the the project's deploy command (override `). |
+| `run-spec` (command) | `/run-spec live-eta --no-deploy` | Same loop, skipping the deploy gate; the branch is still committed and pushed. |
 
 | Mechanism | Detail |
 |-----------|--------|

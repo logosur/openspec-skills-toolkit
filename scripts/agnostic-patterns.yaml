@@ -1,0 +1,51 @@
+# Generic shapes that mean "this text belongs to one project", read by the
+# `catalog-agnostic` rule of scripts/validate-toolkit.py.
+#
+# The toolkit is agnostic: a stack, a repo layout, a path, a port or a command that one
+# consuming project owns never lives in the catalog (.claude/, .cursor/, docs/openspec/).
+# It lives in that project's own override (toolkit-override/openspec.md, see
+# docs/openspec/templates/TOOLKIT-OVERRIDE-template.md). Write neutral wording in the
+# catalog instead: "unit/integration runner", "<harness test dir>", "<evidence dir>".
+#
+# This file is public, so it holds only GENERIC shapes. A real project name, host or
+# path never goes here (the privacy check has its own denylist for those).
+#
+# patterns:  id, regex (Python, case-insensitive), why, optional `allow` regexes that
+#            are matched against the matched text itself.
+# exceptions: pattern (an id below or `unshipped-reference`), path (file relative to the
+#            repo root), reason, optional `contains` (text the offending line must
+#            contain). An exception that matches no finding is an error.
+#
+# `unshipped-reference` is not a regex: it flags a `.mdc` rule, a skill folder or a
+# scripts/ file that the catalog cites and does not ship.
+
+patterns:
+  - id: container-docroot
+    regex: '/var/www/html'
+    why: A container document root is the layout of one project's image.
+  - id: monorepo-app-path
+    regex: '\bapps/[A-Za-z][\w-]*/'
+    why: An apps/<name>/ directory is the layout of one monorepo; use a placeholder such as <harness test dir>.
+  - id: package-workspace
+    regex: '--workspace[ =]@[\w-]+/'
+    why: A scoped package workspace names one project's packages.
+  - id: local-dev-url
+    regex: '(?:localhost|127\.0\.0\.1):\d{2,5}'
+    why: A fixed local port is a project choice; read the base URL from the override or the project docs.
+  - id: ddev-host
+    regex: '[\w-]+\.ddev\.site'
+    why: A DDEV hostname is the local URL of one project.
+  - id: stack-declaration
+    regex: '^\s*(?:>\s*)?\*\*Stack:\*\*(?!\s*resolve)'
+    why: A fixed **Stack:** line states the stack of the project the text was copied from.
+  - id: framework-binary
+    regex: '\b(?:bin/phpunit|bin/console|vendor/bin/\w+|php artisan|drush [a-z])'
+    why: A framework binary is a stack command; use "the project's test command" and resolve it from the override.
+  - id: container-exec
+    regex: 'docker(?: |-)compose (?:exec|run)\b'
+    why: How to run a command in a container is project-owned (override ## Test commands).
+  - id: user-home-rules
+    regex: '~/\.(?:claude|cursor)/(?:rules|skills|scripts|hooks)'
+    why: A rule or script under one developer's home directory is not shipped by the toolkit.
+
+exceptions: []
