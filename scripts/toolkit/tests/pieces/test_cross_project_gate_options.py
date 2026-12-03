@@ -332,6 +332,78 @@ class PriorApprovalTest(GateBase):
         self.assertIn('una sola vez', text)
 
 
+class PriorApprovalNoLimitTest(GateBase):
+    """`no-limit`: a yes to a concrete send never expires and is spent by its first use (the developer's decision)."""
+    HOURS = 60
+
+    def setUp(self):
+        super().setUp()
+        self.options(prior_approval_min='no-limit')
+
+    def test_a_yes_answered_five_hours_ago_allows_once(self):
+        path = self.prior(answered_ago=5 * self.HOURS)
+        self.assertIsNone(self.send(transcript=path))
+        self.assertEqual(self.actions(), ['allow-prior-dialog'])
+        self.assertIn('toolu_a1', self.state_of()['consumed'])
+
+    def test_it_does_not_expire_after_days(self):
+        self.assertIsNone(self.send(transcript=self.prior(answered_ago=3 * 24 * self.HOURS)))
+
+    def test_the_second_send_needs_a_new_yes(self):
+        path = self.prior(answered_ago=5 * self.HOURS)
+        self.assertIsNone(self.send(transcript=path))
+        self.age_approval()   # the second firing of the same send is over: this is a new send
+        self.assertDenied(self.send(transcript=path))
+        self.assertEqual(self.actions(), ['allow-prior-dialog', 'deny-dialog'])
+        # a new yes, given later, opens the next send
+        newer = self.transcript(*(self.dialog(answered_ago=5 * self.HOURS) + self.dialog(
+            answered_ago=2 * self.HOURS, tid='toolu_a2')))
+        self.assertIsNone(self.send(transcript=newer))
+        self.assertIn('toolu_a2', self.state_of()['consumed'])
+
+    def test_a_spent_yes_is_remembered_for_ever_not_only_for_a_day(self):
+        self.write_state({'consumed': {'toolu_a1': time.time() - 40 * 86400}})
+        self.assertDenied(self.send(transcript=self.prior(answered_ago=41 * 24 * self.HOURS)))
+        self.assertIn('toolu_a1', self.state_of()['consumed'])   # still there after the state was saved again
+
+    def test_a_refusal_newer_than_an_old_yes_leaves_nothing(self):
+        refused = self.dialog(answered_ago=1 * self.HOURS, answer='No', tid='toolu_a2')
+        yes = self.dialog(answered_ago=9 * self.HOURS, answer='Sí, envíalo', tid='toolu_a1')
+        self.assertDenied(self.send(transcript=self.transcript(*(yes + refused))))
+
+    def test_errors_and_other_projects_are_still_no_yes(self):
+        self.assertDenied(self.send(transcript=self.prior(answered_ago=5 * self.HOURS, error=True)))
+        other = self.question('¿Envío el aviso a la sesión del proyecto project-c?')
+        self.assertDenied(self.send(transcript=self.prior(answered_ago=5 * self.HOURS, question=other)))
+        self.assertNotIn('allow-prior-dialog', self.actions())
+
+    def test_the_deny_text_gives_no_number_of_minutes(self):
+        text = self.send()['permissionDecisionReason']
+        self.assertIn('Un sí que el desarrollador contestó a un diálogo de esta sesión', text)
+        self.assertIn('una sola vez', text)
+        self.assertNotIn('hace menos de inf', text)
+        self.assertNotIn('inf minutos', text)
+
+    def test_a_value_that_is_not_a_number_of_minutes_or_the_word_is_off(self):
+        # an old yes (answered 5 hours ago) is accepted only by a window without a limit
+        for value in ('No-Limit', 'NO-LIMIT', ' no-limit', 'no limit', 'nolimit', 'forever', 'inf', 'ten', '', '10', -5,
+                      True, False, None, [], {}, ['no-limit'], float('inf'), float('nan'), 0):
+            with self.subTest(value=value):
+                self.options(prior_approval_min=value)
+                self.assertDenied(self.send(transcript=self.prior(answered_ago=5 * self.HOURS)))
+        self.assertNotIn('allow-prior-dialog', self.actions())
+        self.assertNotIn('consumed', self.state_of())
+
+    def test_a_number_of_minutes_still_means_minutes_and_keeps_spent_ids_as_long_as_it_needs(self):
+        self.options(prior_approval_min=5000)   # 3.5 days
+        self.assertIsNone(self.send(transcript=self.prior(answered_ago=2 * 24 * self.HOURS)))
+        self.age_approval()
+        self.assertDenied(self.send(transcript=self.prior(answered_ago=4 * 24 * self.HOURS, tid='toolu_a9')))
+        self.write_state({'consumed': {'toolu_a1': time.time() - 2 * 86400}})   # older than a day, inside the window
+        self.assertDenied(self.send(transcript=self.prior(answered_ago=2 * 24 * self.HOURS)))
+        self.assertIn('toolu_a1', self.state_of()['consumed'])
+
+
 class DialogPresenceTextTest(GateBase):
     def test_the_deny_text_mentions_an_answered_dialog_only_when_that_option_is_on(self):
         self.options()
@@ -342,6 +414,19 @@ class DialogPresenceTextTest(GateBase):
         self.assertNotIn('contestado un diálogo', off)
         self.assertIn('no ha escrito en los últimos 20 minutos ni ha contestado un diálogo de esta sesión en los '
                       'últimos 15 minutos, NO lo abre', on)
+
+    def test_without_a_limit_the_text_says_no_dialog_was_ever_answered(self):
+        self.options(dialog_presence_min='no-limit')
+        text = self.send()['permissionDecisionReason']
+        self.assertIn('no ha escrito en los últimos 20 minutos ni ha contestado ningún diálogo en esta sesión, NO lo abre',
+                      text)
+        self.assertNotIn('de inf', text)
+
+    def test_a_value_that_is_not_a_number_or_the_word_says_nothing(self):
+        for value in ('No-Limit', 'forever', -3, True, None, float('inf')):
+            with self.subTest(value=value):
+                self.options(dialog_presence_min=value)
+                self.assertNotIn('contestado', self.send()['permissionDecisionReason'].split('NO lo abre')[0])
 
 
 class FreeProjectsTest(GateBase):
