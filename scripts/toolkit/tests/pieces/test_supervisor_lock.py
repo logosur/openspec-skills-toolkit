@@ -4,15 +4,18 @@ Every run uses a throwaway HOME, its own toolkit config and state paths inside a
 could point at real state removed. None of the optional pieces (account-switch, cloud-tests, project-pause,
 session-nudge, handoff-guard, routines) is present, so these tests also prove that the tool degrades without them.
 """
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import datetime
 
@@ -1108,6 +1111,493 @@ class MachineRoleStandbyTest(TitlesBase):
             r = self.run_cli('acquire', '--session', 'local_a', '--dir', self.repo_dir)
             self.assertEqual(r.returncode, 0, (raw, r.stderr))
             self.run_cli('release', '--session', 'local_a', '--dir', self.repo_dir)
+
+
+
+EAI_AGAIN = "API Error: Can't reach the API server \u2014 check your internet or DNS (EAI_AGAIN)"
+
+
+class ApiErrorBase(TitlesBase):
+    """App sessions, their transcripts and CLI records, for the sessions a transient API error cut."""
+
+    def setUp(self):
+        super().setUp()
+        self.projects = self.mkdir('projects')
+        self.cli = self.mkdir('cli-sessions')
+        self.pause_home = self.mkdir('pause')
+        # the API answers when its name resolves and a TCP connection opens: a local listener stands for it
+        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.listener.bind(('127.0.0.1', 0))
+        self.listener.listen(16)
+        self.addCleanup(self.listener.close)
+
+        def drain():   # accept and close every probe, or the backlog fills and later probes hang
+            while True:
+                try:
+                    self.listener.accept()[0].close()
+                except OSError:
+                    return
+        threading.Thread(target=drain, daemon=True).start()
+        self.env.update(SUPERVISOR_PROJECTS_DIR=self.projects, SUPERVISOR_SESSIONS_DIR=self.cli,
+                        SUPERVISOR_API_HOST='127.0.0.1', SUPERVISOR_API_PORT=str(self.listener.getsockname()[1]),
+                        SUPERVISOR_API_PROBE_GAP_S='0.05',
+                        PROJECT_PAUSE_BIN=str(REPO_ROOT / 'global/scripts/project-pause'),
+                        PROJECT_PAUSE_HOME=self.pause_home)
+        self.worker_dir = self.repo('other-project')
+
+    def closed_port(self):
+        """A local port nothing listens on: the name resolves, TCP is refused."""
+        closed = socket.socket()
+        closed.bind(('127.0.0.1', 0))
+        port = closed.getsockname()[1]
+        closed.close()
+        return str(port)
+
+    @staticmethod
+    def stamp(ago):
+        return datetime.fromtimestamp(datetime.now().timestamp() - ago).astimezone().isoformat()
+
+    def error(self, ago, error='server_error', text=EAI_AGAIN, api_error=None):
+        rec = {'type': 'assistant', 'timestamp': self.stamp(ago), 'isApiErrorMessage': True, 'error': error,
+               'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}}
+        if api_error:
+            rec['apiError'] = api_error
+        return rec
+
+    def said(self, ago, text='Hecho.'):
+        return {'type': 'assistant', 'timestamp': self.stamp(ago),
+                'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}}
+
+    def session(self, local_id, cli, cwd, title, records, live=True, status='idle', **extra):
+        self.record(local_id, title, cwd=cwd, cliSessionId=cli, **extra)
+        folder = os.path.join(self.projects, re.sub(r'[^A-Za-z0-9-]', '-', cwd))
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, cli + '.jsonl'), 'w') as fh:
+            for rec in [{'type': 'user', 'timestamp': self.stamp(4000),
+                         'message': {'role': 'user', 'content': 'trabaja'}}] + list(records):
+                fh.write(json.dumps(rec) + '\n')
+        if live:
+            with open(os.path.join(self.cli, cli + '.json'), 'w') as fh:
+                json.dump({'pid': os.getpid(), 'sessionId': cli, 'hostSessionId': local_id, 'cwd': cwd,
+                           'status': status}, fh)
+
+    def append(self, cli, cwd, *records):
+        path = os.path.join(self.projects, re.sub(r'[^A-Za-z0-9-]', '-', cwd), cli + '.jsonl')
+        with open(path, 'a') as fh:
+            for rec in records:
+                fh.write(json.dumps(rec) + '\n')
+
+    def worker(self, records, **extra):
+        self.session('local_worker', 'cli-worker', self.worker_dir, 'other-project \u00b7 tarea', records, **extra)
+
+    def plan(self, **env):
+        r = self.run_cli('revive', '--json', env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def revive_state(self):
+        with open(os.path.join(self.home, '.claude', 'supervisor', 'revive.json')) as fh:
+            return json.load(fh)
+
+    def age_plans(self, seconds):
+        path = os.path.join(self.home, '.claude', 'supervisor', 'revive.json')
+        data = self.revive_state()
+        for entry in data.values():
+            if 'planned_at' in entry:
+                entry['planned_at'] -= seconds
+        with open(path, 'w') as fh:
+            json.dump(data, fh)
+
+
+class ReviveApiErrorTest(ApiErrorBase):
+    """2026-12-04: a network drop killed a supervisor's turn on guard and nothing woke it (session-nudge's message is
+    held by a bypass session, and `revive` only knew dead and 45-min-silent supervisors). `revive` now names any session
+    of the app, supervisor or worker, whose newest record is a transient API error at least 2 min old, once the API
+    server's name resolves, at most 3 times in a row without progress."""
+
+    def test_a_worker_of_any_project_cut_by_eai_again_is_named_with_the_marker(self):
+        self.worker([self.error(300)])
+        out = self.plan()
+        self.assertEqual([(t['session_id'], t['reason'], t['role'], t['error'], t['project']) for t in out['targets']],
+                         [('local_worker', 'apierr', 'session', 'server_error', 'other-project')], out)
+        message = out['targets'][0]['message']
+        self.assertTrue(message.startswith('[reanimar supervisora] Tu turno se cortó'), message)
+        for needle in ('error de conexión', 'EAI_AGAIN', 'Sigue donde lo dejaste', 'segundo plano'):
+            self.assertIn(needle, message)
+        entry = self.revive_state()['apierr:local_worker']
+        self.assertEqual((entry['kind'], entry['session'], entry['cli'], entry['attempts']),
+                         ('apierr', 'local_worker', 'cli-worker', 1))
+        # the delivery is recorded on that entry
+        r = self.run_cli('revive', '--sent', 'local_worker', '--delivery', 'delivered')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.revive_state()['apierr:local_worker']['delivery'], 'delivered')
+
+    def test_a_supervisor_on_guard_cut_by_the_network_is_named_and_told_to_rearm(self):
+        self.take_lock()
+        self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--phase', 'guardia')
+        self.session('local_sup', 'cli-sup', self.repo_dir, 'Supervisora de demo', [self.error(300)])
+        out = self.plan()
+        self.assertEqual([(t['session_id'], t['reason'], t['role']) for t in out['targets']],
+                         [('local_sup', 'apierr', 'supervisor')], out)
+        self.assertIn('supervisor-lock wait', out['targets'][0]['message'])
+        self.assertIn('censo de F1', out['targets'][0]['message'])
+
+    def test_overloaded_counts_and_the_other_errors_do_not(self):
+        for error, named in (('overloaded', True), ('rate_limit', False),
+                             ('authentication_failed', False), ('billing_error', False), ('invalid_request', False),
+                             ('model_not_found', False), ('max_output_tokens', False)):
+            with self.subTest(error=error):
+                self.worker([self.error(300, error=error, text='API Error')])
+                out = self.plan()
+                self.assertEqual(bool(out['targets']), named, out)
+                os.remove(os.path.join(self.home, '.claude', 'supervisor', 'revive.json'))
+
+    def test_unknown_and_api_error_values_count_only_for_a_connection_failure(self):
+        # `unknown` also covers a 4xx without a type or «Usage credits ran out»; an `apiError` names the real cause
+        for error, text, api_error, named in (
+                ('unknown', 'API Error: Connection error.', None, True),
+                ('unknown', 'API Error: 403 status code (no body)', None, False),
+                ('unknown', 'Usage credits ran out. Add more to keep going.', None, False),
+                ('unknown', 'API Error', 'gateway_signin_required', False),
+                ('server_error', 'API Error: certificate required', 'client_certificate', False),
+                ('server_error', EAI_AGAIN, 'connection_failed', True),
+                ('unknown', 'API Error: Request timed out.', 'request_timeout', True)):
+            with self.subTest(error=error, text=text, api_error=api_error):
+                self.worker([self.error(300, error=error, text=text, api_error=api_error)])
+                out = self.plan()
+                self.assertEqual(bool(out['targets']), named, out)
+                path = os.path.join(self.home, '.claude', 'supervisor', 'revive.json')
+                if os.path.exists(path):
+                    os.remove(path)
+
+    def test_without_network_it_only_leaves_a_note(self):
+        self.worker([self.error(300)])
+        out = self.plan(SUPERVISOR_API_HOST='revive-test.invalid')
+        self.assertEqual(out['targets'], [])
+        self.assertTrue(any(n.startswith('NONET 1 session') and 'revive-test.invalid' in n for n in out['notes']), out)
+        self.assertEqual(self.revive_state()['apierr:local_worker']['attempts'], 0)
+        self.assertEqual(len(self.plan()['targets']), 1)   # the network is back: named at once
+
+    def test_a_name_that_resolves_is_not_enough_tcp_must_answer_too(self):
+        # the same double probe as the watcher: DNS and a TCP connection to the API port
+        self.worker([self.error(300)])
+        out = self.plan(SUPERVISOR_API_PORT=self.closed_port())
+        self.assertEqual(out['targets'], [])
+        self.assertTrue(any(n.startswith('NONET 1 session') for n in out['notes']), out)
+
+    def test_the_network_is_probed_before_revive_json_is_locked(self):
+        self.worker([self.error(300)])
+        out = self.python(LOADER + """
+import contextlib, json, argparse
+lock = load('supervisor_lock')
+revival = lock._module('revival')
+held = []
+original = revival.revive_locked
+@contextlib.contextmanager
+def locked():
+    held.append(True)
+    try:
+        with original():
+            yield
+    finally:
+        held.pop()
+def probe(*a, **k):
+    print('PROBE-UNDER-LOCK' if held else 'PROBE-FREE')
+    return True, ''
+revival.revive_locked, revival.api_answers = locked, probe
+args = argparse.Namespace(text=None, sent=None, delivery=None, json=True, plan=True, dead_after=600,
+                          stalled_after=revival.STALLED_AFTER_S)
+revival.cmd_revive(args)
+""")
+        self.assertIn('PROBE-FREE', out)
+        self.assertNotIn('PROBE-UNDER-LOCK', out)
+        self.assertIn('"reason": "apierr"', out)
+
+    def test_each_plan_keeps_the_digest_of_its_message_and_the_send_is_recorded(self):
+        self.worker([self.error(300)])
+        message = self.plan()['targets'][0]['message']
+        entry = self.revive_state()['apierr:local_worker']
+        self.assertEqual(entry['message_sha'], hashlib.sha256(message.strip().encode('utf-8')).hexdigest())
+        self.assertNotIn('sent_at', entry)
+        self.run_cli('revive', '--sent', 'local_worker', '--delivery', 'delivered')
+        entry = self.revive_state()['apierr:local_worker']
+        self.assertGreaterEqual(entry['sent_at'], entry['planned_at'])   # the message gate lets no second copy through
+
+    def test_at_most_six_wakes_per_run_the_newest_cuts_first(self):
+        for n in range(8):
+            cwd = self.repo(f'proj-{n}')
+            self.session(f'local_w{n}', f'cli-w{n}', cwd, f'proj-{n} \u00b7 tarea', [self.error(300 + 60 * n)])
+        out = self.plan()
+        self.assertEqual([t['session_id'] for t in out['targets']], [f'local_w{n}' for n in range(6)], out)
+        later = sorted(n.split(' ')[1].rstrip(':') for n in out['notes'] if n.startswith('LATER-APIERR'))
+        self.assertEqual(later, ['local_w6', 'local_w7'], out)
+        self.assertEqual(self.revive_state()['apierr:local_w7']['attempts'], 0)
+        out = self.plan()   # the next run: the rest
+        self.assertEqual(sorted(t['session_id'] for t in out['targets']), ['local_w6', 'local_w7'], out)
+
+    def test_the_cap_and_the_window_come_from_the_supervision_piece(self):
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            json.dump({'apierr_max_wakes_per_run': 1, 'apierr_window_h': 48}, fh)
+        self.worker([self.error(30 * 3600)])
+        self.session('local_new', 'cli-new', self.repo('proj-new'), 'proj-new \u00b7 tarea', [self.error(300)])
+        self.assertEqual([t['session_id'] for t in self.plan()['targets']], ['local_new'])
+        self.assertEqual([t['session_id'] for t in self.plan()['targets']], ['local_worker'])   # 30 h < 48 h
+
+    def test_a_cut_older_than_24_hours_is_not_woken_by_default(self):
+        self.worker([self.error(25 * 3600)])
+        self.assertEqual(self.plan()['targets'], [])
+        self.worker([self.error(23 * 3600)])
+        self.assertEqual(len(self.plan()['targets']), 1)
+
+    def test_entries_without_planned_at_are_pruned_once_their_window_passes(self):
+        path = os.path.join(self.home, '.claude', 'supervisor', 'revive.json')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        now = datetime.now().timestamp()
+        with open(path, 'w') as fh:
+            json.dump({'apierr:local_old': {'session': 'local_old', 'kind': 'apierr', 'attempts': 0,
+                                            'incident': now - 25 * 3600},
+                       'apierr:local_young': {'session': 'local_young', 'kind': 'apierr', 'attempts': 0,
+                                              'incident': now - 3600},
+                       'apierr:local_none': {'session': 'local_none', 'kind': 'apierr', 'attempts': 0}}, fh)
+        self.plan()
+        self.assertEqual(sorted(self.revive_state()), ['apierr:local_young'])
+
+    def test_paused_projects_questions_sessions_and_scheduled_runs_are_left_out(self):
+        self.session('local_box', 'cli-box', self.repo_dir, 'Preguntas de la supervisión de demo', [self.error(300)])
+        self.session('local_task', 'cli-task', self.repo_dir, 'Reanimar supervisoras', [self.error(300)],
+                     scheduledTaskId='reanimar-supervisoras')
+        self.worker([self.error(300)])
+        with open(os.path.join(self.pause_home, 'other.json'), 'w') as fh:
+            json.dump({'key': 'other', 'checkout': os.path.realpath(self.worker_dir)}, fh)
+        out = self.plan()
+        self.assertEqual(out['targets'], [], out)
+
+    def test_an_archived_copy_in_another_account_folder_leaves_it_out(self):
+        self.worker([self.error(300)])
+        self.record('local_worker', 'other-project \u00b7 tarea', cwd=self.worker_dir, account='acct2',
+                    cliSessionId='cli-worker', isArchived=True)
+        self.assertEqual(self.plan()['targets'], [])
+
+    def test_one_target_per_session_although_the_app_keeps_a_copy_per_account(self):
+        self.worker([self.error(300)])
+        self.record('local_worker', 'other-project \u00b7 tarea', cwd=self.worker_dir, account='acct2',
+                    cliSessionId='cli-worker')
+        self.assertEqual(len(self.plan()['targets']), 1)
+
+    def test_before_two_minutes_nothing_the_cli_may_still_be_retrying(self):
+        self.worker([self.error(60)])
+        out = self.plan()
+        self.assertEqual(out['targets'], [])
+        self.assertTrue(any(n.startswith('WAIT-APIERR local_worker') for n in out['notes']), out)
+
+    def test_a_busy_session_or_one_that_moved_on_is_not_named(self):
+        self.worker([self.error(300)], status='busy')
+        self.assertEqual(self.plan()['targets'], [])
+        self.worker([self.error(600), self.said(300)])
+        self.assertEqual(self.plan()['targets'], [])
+
+    def test_a_stopped_session_without_a_process_is_named_too(self):
+        self.worker([self.error(300)], live=False)
+        self.assertEqual([t['session_id'] for t in self.plan()['targets']], ['local_worker'])
+
+    def test_at_most_three_wakes_in_a_row_without_progress_then_progress_starts_anew(self):
+        self.worker([self.error(3000)])
+        named = 0
+        for round_no in range(5):
+            out = self.plan()
+            named += len(out['targets'])
+            # the wake failed again: a newer error, no assistant record without error in between
+            self.age_plans(11 * 60 + 600)
+            self.append('cli-worker', self.worker_dir, {'type': 'user', 'timestamp': self.stamp(1500 - round_no * 200),
+                                                        'message': {'role': 'user', 'content': 'wake'}},
+                        self.error(1400 - round_no * 200))
+        self.assertEqual(named, 3)
+        self.assertTrue(any(n.startswith('GIVEUP-APIERR local_worker attempts=3') for n in out['notes']), out)
+        # an answer without error after the last wake, then a new cut: a new streak
+        self.append('cli-worker', self.worker_dir, self.said(500), self.error(300))
+        out = self.plan()
+        self.assertEqual([(t['session_id'], t['attempt']) for t in out['targets']], [('local_worker', 1)], out)
+
+    def test_a_second_run_within_ten_minutes_waits(self):
+        self.worker([self.error(300)])
+        self.assertEqual(len(self.plan()['targets']), 1)
+        out = self.plan()
+        self.assertEqual(out['targets'], [])
+        self.assertTrue(any(n.startswith('WAIT-APIERR local_worker last_attempt_min=') for n in out['notes']), out)
+
+    def test_a_dead_supervisor_cut_by_the_network_gets_only_the_dead_wake(self):
+        self.take_lock()
+        folder = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        for name in os.listdir(folder):
+            with open(os.path.join(folder, name)) as fh:
+                owner = json.load(fh)
+            owner['heartbeat'] = '2020-01-01T00:00:00+00:00'
+            with open(os.path.join(folder, name), 'w') as fh:
+                json.dump(owner, fh)
+        self.session('local_sup', 'cli-sup', self.repo_dir, 'Supervisora de demo', [self.error(300)], live=False)
+        out = self.plan()
+        self.assertEqual([(t['session_id'], t['reason']) for t in out['targets']], [('local_sup', 'dead')], out)
+
+    def stalled_supervisor(self, ago=3 * 3600):
+        """A running supervisor whose lock went quiet `ago` s ago, cut by a network error then: `stalled` would name it."""
+        self.take_lock()
+        folder = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        for name in os.listdir(folder):
+            with open(os.path.join(folder, name)) as fh:
+                owner = json.load(fh)
+            owner.update(heartbeat=self.stamp(ago), state='running', phase='F4')
+            with open(os.path.join(folder, name), 'w') as fh:
+                json.dump(owner, fh)
+        self.session('local_sup', 'cli-sup', self.repo_dir, 'Supervisora de demo', [self.error(ago - 60)])
+        old = datetime.now().timestamp() - ago + 60
+        os.utime(os.path.join(self.projects, re.sub(r'[^A-Za-z0-9-]', '-', self.repo_dir), 'cli-sup.jsonl'), (old, old))
+
+    def test_a_supervisor_given_up_by_apierr_is_not_woken_as_stalled_either(self):
+        # one counter per streak: the 3 API wakes spent, no stalled or unattended wake starts another 3
+        self.stalled_supervisor(ago=3 * 3600)
+        path = os.path.join(self.home, '.claude', 'supervisor', 'revive.json')
+        with open(path, 'w') as fh:
+            json.dump({'apierr:local_sup': {'session': 'local_sup', 'cli': 'cli-sup', 'kind': 'apierr', 'attempts': 3,
+                                            'planned_at': datetime.now().timestamp() - 3600}}, fh)
+        out = self.plan(SUPERVISOR_USAGE='yes')
+        self.assertEqual(out['targets'], [], out)
+        self.assertTrue(any(n.startswith('GIVEUP-APIERR local_sup') for n in out['notes']), out)
+        self.assertFalse(any(n.startswith(('GIVEUP-STALLED', 'WAIT-STALLED')) for n in out['notes']), out)
+
+    def test_a_busy_cut_supervisor_is_not_woken_by_another_reason(self):
+        self.stalled_supervisor(ago=3 * 3600)
+        with open(os.path.join(self.cli, 'cli-sup.json')) as fh:
+            rec = json.load(fh)
+        rec['status'] = 'busy'
+        with open(os.path.join(self.cli, 'cli-sup.json'), 'w') as fh:
+            json.dump(rec, fh)
+        out = self.plan(SUPERVISOR_USAGE='yes')
+        self.assertEqual(out['targets'], [], out)
+        self.assertTrue(any(n.startswith('BUSY local_sup apierr') for n in out['notes']), out)
+        self.assertFalse('stalled' in json.dumps(self.revive_state()), self.revive_state())
+
+    def test_a_running_supervisor_cut_long_ago_gets_one_message_apierr_not_stalled(self):
+        self.take_lock()
+        folder = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        for name in os.listdir(folder):
+            with open(os.path.join(folder, name)) as fh:
+                owner = json.load(fh)
+            owner.update(heartbeat=self.stamp(3 * 3600), state='running', phase='F4')
+            with open(os.path.join(folder, name), 'w') as fh:
+                json.dump(owner, fh)
+        self.session('local_sup', 'cli-sup', self.repo_dir, 'Supervisora de demo', [self.error(3 * 3600 - 60)])
+        old = datetime.now().timestamp() - 3 * 3600 + 60   # quiet since the cut: `stalled` would name it too
+        os.utime(os.path.join(self.projects, re.sub(r'[^A-Za-z0-9-]', '-', self.repo_dir), 'cli-sup.jsonl'), (old, old))
+        out = self.plan(SUPERVISOR_USAGE='yes')
+        self.assertEqual([(t['session_id'], t['reason']) for t in out['targets']], [('local_sup', 'apierr')], out)
+
+
+class WatcherApiErrorTest(ApiErrorBase):
+    """2026-12-04, the fast path: the app task wakes a cut session 2 to 17 min late. The exit of a background task of
+    a session whose turn an API error cut does start a new turn, so the supervisor's own watcher ends itself
+    (`APIERR self …`) once the API answers again, and names a cut child of the project (`APIERR <id> …`), whose text
+    the supervisor gets from `revive --text`."""
+
+    def setUp(self):
+        super().setUp()
+        self.take_lock()
+        self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--phase', 'guardia')
+
+    def watch(self, timeout='2', **env):
+        r = self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--guard', '--interval', '0.1',
+                         '--timeout', timeout, '--all-idle-after', '0', '--exclude', 'local_box', env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.splitlines()
+
+    def supervisor(self, records):
+        self.session('local_sup', 'cli-sup', self.repo_dir, 'Supervisora de demo', records)
+
+    def child(self, records, local_id='local_child', title='demo · tarea'):
+        self.session(local_id, 'cli-' + local_id, self.repo_dir, title, records)
+
+    def apierr(self, lines):
+        return [ln for ln in lines if ln.startswith('APIERR ')]
+
+    def test_the_watcher_ends_itself_when_its_owner_was_cut_and_the_api_answers(self):
+        self.supervisor([self.said(500), self.error(40)])
+        lines = self.watch()
+        self.assertEqual(len(self.apierr(lines)), 1, lines)
+        self.assertRegex(self.apierr(lines)[0], r'^APIERR self server_error \d+s$')
+        entry = self.revive_state()['apierr:local_sup']   # counted, so the app task does not wake it again at once
+        self.assertEqual((entry['attempts'], entry['by']), (1, 'watcher'))
+        out = self.plan()
+        self.assertEqual(out['targets'], [], out)
+
+    def test_never_twice_for_the_same_error_record(self):
+        self.supervisor([self.error(40)])
+        self.assertEqual(len(self.apierr(self.watch())), 1)
+        self.assertEqual(self.apierr(self.watch(timeout='1')), [])
+        # a new cut (a new error record) is a new wake
+        self.append('cli-sup', self.repo_dir, self.said(30), self.error(25))
+        self.assertEqual(len(self.apierr(self.watch())), 1)
+
+    def test_not_without_network_nor_while_the_error_is_younger_than_20_s(self):
+        self.supervisor([self.error(40)])
+        self.assertEqual(self.apierr(self.watch(timeout='1', SUPERVISOR_API_HOST='watch-test.invalid')), [])
+        # the name resolves but nothing listens: TCP is refused
+        self.assertEqual(self.apierr(self.watch(timeout='1', SUPERVISOR_API_PORT=self.closed_port())), [])
+        self.supervisor([self.error(5)])
+        self.assertEqual(self.apierr(self.watch(timeout='1')), [])
+        self.supervisor([self.error(40)])
+        self.assertEqual(len(self.apierr(self.watch())), 1)   # the network is back and the error 20 s old
+
+    def test_not_for_a_rate_limit_an_auth_or_a_billing_error(self):
+        for error in ('rate_limit', 'authentication_failed', 'billing_error'):
+            with self.subTest(error=error):
+                self.supervisor([self.error(40, error=error, text='API Error')])
+                self.assertEqual(self.apierr(self.watch(timeout='1')), [])
+
+    def test_a_cut_child_is_named_once_and_revive_text_gives_its_message(self):
+        self.supervisor([self.said(30)])
+        self.child([self.said(500), self.error(40)])
+        lines = self.watch()
+        self.assertEqual(self.apierr(lines)[:1], [ln for ln in lines if ln.startswith('APIERR local_child ')], lines)
+        self.assertRegex(self.apierr(lines)[0], r'^APIERR local_child server_error \d+s$')
+        self.assertFalse([ln for ln in lines if ln.startswith('CUT local_child')], lines)
+        self.assertEqual(self.apierr(self.watch(timeout='1')), [])   # once per (session, error record)
+        r = self.run_cli('revive', '--text', 'local_child')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.startswith('[reanimar supervisora] Tu turno se cortó'), r.stdout)
+        self.assertIn('Te despierta tu supervisora', r.stdout)
+        self.assertEqual(self.revive_state()['apierr:local_child']['by'], 'supervisor')
+        self.assertEqual(self.plan()['targets'], [])   # the app task waits: a wake was just counted
+        self.append('cli-local_child', self.repo_dir, self.said(1))
+        self.assertEqual(self.run_cli('revive', '--text', 'local_child').returncode, 1)   # it moved on
+
+    def test_a_child_waits_for_the_network_and_a_non_transient_error_stays_cut(self):
+        self.supervisor([self.said(30)])
+        self.child([self.error(300)])
+        self.child([self.error(300, error='invalid_request', text='API Error')], local_id='local_bad')
+        lines = self.watch(timeout='1', SUPERVISOR_API_HOST='watch-test.invalid')
+        self.assertEqual(self.apierr(lines), [], lines)
+        self.assertIn('CUT local_bad api', lines)
+        self.assertEqual([ln.split(' ')[1] for ln in self.apierr(self.watch())], ['local_child'])
+
+    def test_questions_sessions_and_paused_projects_are_left_out(self):
+        self.supervisor([self.said(30)])
+        self.child([self.error(300)], local_id='local_q', title='Preguntas de la supervisión de demo')
+        self.assertEqual(self.apierr(self.watch(timeout='1')), [])
+        self.assertEqual(self.run_cli('revive', '--text', 'local_q').returncode, 1)
+        self.child([self.error(300)])
+        self.supervisor([self.error(40)])
+        with open(os.path.join(self.pause_home, 'demo.json'), 'w') as fh:
+            json.dump({'key': 'demo', 'checkout': os.path.realpath(self.repo_dir)}, fh)
+        # a paused project's watcher holds still until the pause ends: it never ends for a cut
+        proc = subprocess.Popen([sys.executable, ENTRY, 'wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--guard',
+                                 '--interval', '0.1', '--timeout', '1', '--all-idle-after', '0'],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env, cwd=self.tmp)
+        try:
+            out, _ = proc.communicate(timeout=4)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, _ = proc.communicate()
+        self.assertEqual(self.apierr(out.splitlines()), [], out)
+        self.assertEqual(self.run_cli('revive', '--text', 'local_child').returncode, 1)
 
 
 class WatchdogTitlesTest(TitlesBase):

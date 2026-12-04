@@ -151,5 +151,32 @@ class Installed(base.Sandbox):
         self.assertEqual((self.target / 'settings.json').read_text(), '{broken')
 
 
+
+class SupervisionRetries(base.Sandbox):
+    """The supervision module raises the CLI's API retries (CLAUDE_CODE_MAX_RETRIES) as a default: a network drop of a
+    few minutes no longer kills a turn, the machine's own env keys stay, and its own value or the override's wins."""
+    modules = 'core,supervision'
+
+    def test_a_fresh_env_gets_the_retries_and_keeps_the_machine_keys(self):
+        self.write('settings.json', json.dumps({'env': {'API_TIMEOUT_MS': '3000000',
+                                                        'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '320000'}}))
+        code, out = self.run_cli('install')
+        self.assertEqual(code, 0, out)
+        self.assertIn('setting-add env.CLAUDE_CODE_MAX_RETRIES', out)
+        self.assertEqual(self.settings()['env'], {'API_TIMEOUT_MS': '3000000', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '320000',
+                                                  'CLAUDE_CODE_MAX_RETRIES': '15'})
+        self.run_cli('uninstall')
+        self.assertEqual(self.settings()['env'], {'API_TIMEOUT_MS': '3000000', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '320000'})
+
+    def test_the_machine_value_is_kept_and_an_override_can_set_another(self):
+        self.write('settings.json', json.dumps({'env': {'CLAUDE_CODE_MAX_RETRIES': '8'}}))
+        self.run_cli('install')
+        self.assertEqual(self.settings()['env']['CLAUDE_CODE_MAX_RETRIES'], '8')
+        self.write('settings.json', json.dumps({'managed': {'env': {'CLAUDE_CODE_MAX_RETRIES': '12'}}}), self.override)
+        code, out = self.run_cli('install', override=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.settings()['env']['CLAUDE_CODE_MAX_RETRIES'], '12')
+
+
 if __name__ == '__main__':
     unittest.main()

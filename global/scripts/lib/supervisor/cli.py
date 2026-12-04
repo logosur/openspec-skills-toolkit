@@ -153,9 +153,13 @@ def build_parser():
     p.add_argument('--declined', metavar='LOCAL_ID', help='record that the app refused to rename this session: --json '
                    'leaves it out for 24 h (the Stop gate of its supervisor still applies)')
     p = add('revive', revival.cmd_revive, json_out=True, directory=False)
-    p.add_argument('--plan', action='store_true', help='(default) list the dead supervisors to wake now')
+    p.add_argument('--plan', action='store_true',
+                   help='(default) list the supervisors, and the sessions an API error cut, to wake now')
     p.add_argument('--sent', metavar='LOCAL_ID', help='record the delivery of a revive message')
     p.add_argument('--delivery', help='delivered | queued | error, with --sent')
+    p.add_argument('--text', metavar='LOCAL_ID',
+                   help='print the wake-up text for one session an API error cut (watcher line APIERR <id>), for its '
+                        'supervisor to send; counts as one wake')
     p.add_argument('--dead-after', type=float, default=600)
     p.add_argument('--stalled-after', type=float, default=revival.STALLED_AFTER_S,
                    help='wake a live, idle supervisor (running, not on guard) silent this long, when the account has usage')

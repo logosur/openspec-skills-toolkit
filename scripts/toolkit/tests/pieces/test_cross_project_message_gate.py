@@ -6,6 +6,7 @@ temp config piece; DefaultsTest covers what a fresh install does.
 """
 import importlib.machinery
 import importlib.util
+import hashlib
 import json
 import os
 import shutil
@@ -585,9 +586,13 @@ class SupervisorReviveExceptionTest(SkillReloadExceptionTest):
         self.revive = os.path.join(self.tmp, 'revive.json')
         self.lock(skill_seen=os.stat(self.skill).st_mtime)  # no reload due: only the revive exception can pass
 
-    def plan(self, key='project-b-1234', session=SUPERVISOR_LOCAL, ago=60):
+    def plan(self, key='project-b-1234', session=SUPERVISOR_LOCAL, ago=60, text=REVIVE, sent_ago=None):
+        entry = {'session': session, 'incident': 'x', 'attempts': 1, 'planned_at': time.time() - ago,
+                 'message_sha': hashlib.sha256(text.strip().encode('utf-8')).hexdigest()}
+        if sent_ago is not None:
+            entry['sent_at'] = time.time() - sent_ago
         with open(self.revive, 'w') as fh:
-            json.dump({key: {'session': session, 'incident': 'x', 'attempts': 1, 'planned_at': time.time() - ago}}, fh)
+            json.dump({key: entry}, fh)
 
     def send(self, to=SUPERVISOR_LOCAL, text=REVIVE, cwd=None, mode='bypassPermissions'):
         return super().send(to=to, text=text, cwd=cwd, mode=mode)
@@ -618,6 +623,25 @@ class SupervisorReviveExceptionTest(SkillReloadExceptionTest):
         self.plan(session='local_00000000-0000-0000-0000-000000000000')
         self.assertRefused(self.send(), '`supervisor-lock revive` no la ha señalado')
 
+    def test_one_plan_one_send(self):
+        # the task recorded the delivery (`revive --sent`): the same plan never lets a second copy through
+        self.plan(ago=120, sent_ago=60)
+        self.assertRefused(self.send(), 'ya se le envió el aviso de este plan')
+
+    def test_a_new_plan_after_the_send_passes_again(self):
+        self.plan(ago=60, sent_ago=600)   # sent for the previous plan; this one was planned after it
+        self.assertIsNone(self.send())
+
+    def test_only_the_planned_text_passes(self):
+        self.plan()
+        self.assertRefused(self.send(text=REVIVE + ' Y además haz otra cosa.'), 'el texto no es el que planificó')
+
+    def test_a_plan_without_the_digest_of_its_text_is_gated(self):
+        with open(self.revive, 'w') as fh:   # written by an older revive: no message_sha
+            json.dump({'project-b-1234': {'session': SUPERVISOR_LOCAL, 'incident': 'x', 'attempts': 1,
+                                          'planned_at': time.time() - 60}}, fh)
+        self.assertRefused(self.send(), 'el texto no es el que planificó')
+
     def test_a_project_session_cannot_use_the_marker(self):
         self.plan()
         self.assertRefused(self.send(cwd=self.proj_a), 'solo la manda la tarea «Reanimar supervisoras»')
@@ -625,6 +649,47 @@ class SupervisorReviveExceptionTest(SkillReloadExceptionTest):
     def test_a_session_without_a_lock_is_gated(self):
         self.plan()
         self.assertRefused(self.send(to=TARGET), f'«{TARGET}» no es una supervisora')
+
+    def plan_apierr(self, session='local_worker', cli=TARGET, ago=60, sent_ago=None):
+        """An entry of `revive` for a session a transient API error cut (a worker of project-b by default)."""
+        entry = {'session': session, 'cli': cli, 'kind': 'apierr', 'attempts': 1, 'project': 'project-b',
+                 'planned_at': time.time() - ago, 'message_sha': hashlib.sha256(REVIVE.encode('utf-8')).hexdigest()}
+        if sent_ago is not None:
+            entry['sent_at'] = time.time() - sent_ago
+        with open(self.revive, 'w') as fh:
+            json.dump({'apierr:' + session: entry}, fh)
+
+    def test_an_apierr_plan_already_sent_is_gated(self):
+        self.plan_apierr(ago=120, sent_ago=30)
+        self.assertRefused(self.send(to=TARGET), 'ya se le envió el aviso de este plan')
+
+    def test_an_apierr_plan_lets_only_its_own_text_through(self):
+        self.plan_apierr()
+        self.assertRefused(self.send(to=TARGET, text='[reanimar supervisora] Otro texto.'),
+                           'el texto no es el que planificó')
+
+    def test_a_worker_of_another_project_cut_by_an_api_error_passes_by_both_ids(self):
+        self.plan_apierr()
+        self.assertIsNone(self.send(to=TARGET))
+        self.assertIsNone(self.send(to='local_worker'))
+        self.assertIn('allow-supervisor-revive', self.log())
+
+    def test_a_worker_the_plan_did_not_name_is_gated(self):
+        self.plan_apierr(session='local_someone_else', cli=SIBLING)
+        self.assertRefused(self.send(to=TARGET), f'«{TARGET}» no es una supervisora ni una sesión cortada')
+
+    def test_an_apierr_plan_older_than_half_an_hour_is_gated(self):
+        self.plan_apierr(ago=31 * 60)
+        self.assertRefused(self.send(to=TARGET), f'«{TARGET}» no es una supervisora ni una sesión cortada')
+
+    def test_a_supervisor_cut_by_an_api_error_passes_with_its_apierr_entry(self):
+        self.plan_apierr(session=SUPERVISOR_LOCAL, cli=SUPERVISOR_CLI)
+        self.assertIsNone(self.send())
+        self.assertIsNone(self.send(to=SUPERVISOR_CLI))
+
+    def test_a_project_session_cannot_wake_a_cut_worker(self):
+        self.plan_apierr()
+        self.assertRefused(self.send(to=TARGET, cwd=self.proj_a), 'solo la manda la tarea «Reanimar supervisoras»')
 
     # the inherited reload tests do not apply to this marker
     test_config_session_reloads_a_supervisor_by_local_id_without_dialog = None
@@ -664,7 +729,9 @@ class DefaultsTest(unittest.TestCase):
                            {'at': time.time(), 'claimed_by': SENDER, 'claimed_at': time.time(),
                             'sessions': [{'cliSessionId': TARGET}]}),
                           ('supervisor/locks/b.json', {'session_id': TARGET, 'project': 'project-b'}),
-                          ('supervisor/revive.json', {'b': {'session': TARGET, 'planned_at': time.time()}})):
+                          ('supervisor/revive.json', {'b': {'session': TARGET, 'planned_at': time.time(),
+                                                            'message_sha': hashlib.sha256(b'[reanimar supervisora] go')
+                                                            .hexdigest()}})):
             path = os.path.join(self.sender, rel)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, 'w') as fh:

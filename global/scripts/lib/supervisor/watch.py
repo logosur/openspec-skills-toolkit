@@ -8,7 +8,7 @@ import traceback
 from . import (
     askdue, backlog, census, closable, cloud, human_turns, interrupted,
     lint, lock as lock_mod, machine_queue, projects, providers, questions_wake,
-    subprojects, transcripts, settings, util, verdicts, wakes,
+    revival, subprojects, transcripts, settings, util, verdicts, wakes,
 )
 
 
@@ -190,8 +190,40 @@ def hold_while_fallback(project, interval):
 # Only what needs it wakes it: a turn ending or a status flip in one of a dozen sessions the developer drives would wake
 # it hundreds of times a day.
 GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', 'MODELSTALL', 'HANDOFF', 'IDLE',
-                'CLOSABLE', 'CUT', 'SUBAGENT_SILENT', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
+                'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
                 'ANSWERED', 'FALLBACK', 'FALLBACK_END')
+
+
+# A turn a transient API error cut (a network drop) ends with no process exit and no message the app lets through, but
+# the exit of a background task of that session still starts a new turn. So the watcher of a supervisor ends itself
+# (`APIERR self …`) once its owner's newest record is such an error at least APIERR_SELF_MIN_S old and the API answers
+# (name resolves and TCP connects) on two probes in a row, a poll apart; once per error record. A child of the project
+# cut the same way is announced as `APIERR <id> …` under the same condition (never as CUT); the supervisor sends it
+# the text of `supervisor-lock revive --text <id>`. The app task `revive` stays as the net when no watcher runs.
+APIERR_SELF_MIN_S = interrupted.APIERR_WAKE_MIN_S
+
+
+def apierr_self_path(key):
+    return os.path.join(util.home(), 'apierr-self', key + '.json')
+
+
+def apierr_self_seen(key, owner_id, since):
+    """True when the watcher of `owner_id` already ended for the error record written at `since`."""
+    try:
+        with open(apierr_self_path(key)) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get(owner_id) == int(since)
+
+
+def apierr_self_mark(key, owner_id, since):
+    path = apierr_self_path(key)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + f'.{os.getpid()}.tmp'
+    with open(tmp, 'w') as fh:
+        json.dump({owner_id: int(since)}, fh)
+    os.replace(tmp, path)
 
 
 ALLIDLE_ACTIVITY_TOLERANCE_S = 5   # idle_s is an integer: the same last activity reads a second apart between polls
@@ -515,6 +547,42 @@ def wait_events(args):
         except Exception:
             util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
             return []
+    reach = {'ok': None, 'last': False}   # the API probe: this poll's verdict (None: not probed yet) and the last one
+
+    def api_back():
+        """The API answered twice in a row (revival.api_answers, the same double probe as the app task and the Stop
+        hook): on this poll and the one before, or, when the poll before did not probe (the first poll of a wait,
+        which may end on another event), twice now, the gap capped at one interval. Probed once per poll, and only on
+        polls that have a cut to wake."""
+        if reach['ok'] is None:
+            gap = None if os.environ.get('SUPERVISOR_API_PROBE_GAP_S') else min(args.interval, revival.API_PROBE_GAP_S)
+            reach['ok'] = revival.api_answers(gap=gap, prior=reach['last'])[0]
+        return reach['ok']
+
+    def self_apierr(rows, now):
+        """`APIERR self <error> <age>s` when the owner's own turn was cut by a transient API error and the API answers
+        again; once per error record, and counted as a wake in revive.json so the app task does not repeat it."""
+        row = rows.get(args.owner) if args.owner else None
+        if not row or not row.get('cli'):
+            return None
+        main = transcripts.session_files(row['cli'], row.get('cwd'))[0]
+        recs = transcripts.conv_records(main) if main else []
+        cut = transcripts.transient_cut(recs)
+        if not cut or now - cut[0] < APIERR_SELF_MIN_S or apierr_self_seen(project['key'], args.owner, cut[0]):
+            return None
+        if not api_back():
+            return None
+        apierr_self_mark(project['key'], args.owner, cut[0])
+        try:
+            attempt = revival.record_apierr_wake({'sid': args.owner, 'cli': row['cli'], 'cwd': row.get('cwd'),
+                                                  'recs': recs, 'cut': cut}, 'watcher')[0]
+        except Exception:
+            util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
+            attempt = 1
+        if attempt is None:
+            return None   # woken REVIVE_MAX_ATTEMPTS times without progress: the watchdog tells the developer
+        return f'APIERR self {cut[1]} {int(now - cut[0])}s'
+
     ready = os.environ.get('SUPERVISOR_WAIT_READY')
     if ready:  # tests: the first snapshot is taken, so a change made from now on is an event
         open(ready, 'w').close()
@@ -536,10 +604,18 @@ def wait_events(args):
         if line:
             emit(line)
             return 0
+        reach['last'], reach['ok'] = bool(reach['ok']), None
         rows = everyone()
         due = closable_cache(rows) if args.owner else {}
         after = visible(rows)
         events = []
+        try:
+            line = self_apierr(rows, time.time())
+        except Exception:
+            util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
+            line = None
+        if line:
+            events.append(line)
         for sid in sorted(after.keys() - before.keys()):
             events.append(f'NEW {sid}')
         for sid in sorted(before):
@@ -579,8 +655,15 @@ def wait_events(args):
         if args.owner and cut_now:
             # not a level subject to quiet_levels: the supervisor re-arms right after a shared limit, when
             # every child is already cut, and that is exactly when it must hear about them. Once per (id, since).
+            # A transient API cut is APIERR, and only once the API answers again (until then it is not announced)
             try:
-                events.extend(interrupted.announce_cuts(project['key'], cut_now))
+                now = time.time()
+                plain = [e for e in cut_now if not interrupted.is_transient(e)]
+                transient = [e for e in cut_now if interrupted.is_transient(e)
+                             and not revival.is_questions_title(e.get('title'))]
+                if transient and api_back():
+                    plain += [dict(e, line=f'APIERR {e["id"]} {e["error"]} {int(now - e["since"])}s') for e in transient]
+                events.extend(interrupted.announce_cuts(project['key'], plain))
             except Exception:
                 pass
         if args.owner and verdict_now:
