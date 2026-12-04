@@ -6,9 +6,11 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime
 from datetime import timezone
@@ -233,7 +235,21 @@ def cmd_self_test(args):
     open(heavy_txt, 'w').close()
     skill = os.path.join(tmp, 'SKILL.md')
     open(skill, 'w').write('skill v1\n')
+    # the API probe of the APIERR wakes: a local port that accepts, never the real API server
+    api_listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    api_listener.bind(('127.0.0.1', 0))
+    api_listener.listen(16)
+
+    def drain(listener):   # accept and close every probe, or the backlog fills and later probes hang
+        while True:
+            try:
+                listener.accept()[0].close()
+            except OSError:
+                return
+    threading.Thread(target=drain, args=(api_listener,), daemon=True).start()
     env = dict(os.environ, SUPERVISOR_SKILL_FILE=skill, SUPERVISOR_LOCK_HOME=lock_home, SUPERVISOR_SESSIONS_DIR=sessions_dir,
+               SUPERVISOR_API_HOST='127.0.0.1', SUPERVISOR_API_PORT=str(api_listener.getsockname()[1]),
+               SUPERVISOR_API_PROBE_GAP_S='0.1',
                SUPERVISOR_APP_SESSIONS_GLOB=os.path.join(tmp, 'app', '*', '*', 'local_*.json'),
                SUPERVISOR_PROJECTS_DIR=projects_t, SUPERVISOR_HEAVY_JOB=os.path.join(tmp, 'fake-heavy'),
                SUPERVISOR_NOTIFY=os.path.join(tmp, 'fake-notify'), SUPERVISOR_NUDGE=os.path.join(tmp, 'fake-nudge'),
@@ -1932,7 +1948,7 @@ def cmd_self_test(args):
     # once it can be resumed, even when it was already cut when the wait started; the Stop hook asks for the resume
     cut_specs = (('local_cutl', 'cli-cutl', 'Cortada por el límite', 4000, 'rate_limit', lim_text),
                  ('local_cuta', 'cli-cuta', 'Cortada por la API', 300, 'server_error', api_text),
-                 ('local_cutn', 'cli-cutn', 'API hace nada', 30, 'server_error', api_text),
+                 ('local_cutn', 'cli-cutn', 'API hace nada', 30, 'invalid_request', api_text),
                  ('local_cuth', 'cli-cuth', 'Cortada y aparcada', 4000, 'rate_limit', lim_text))
     for sid, cli_id, title, ago, error, text in cut_specs:
         put(app_dir, sid + '.json', {'sessionId': sid, 'cliSessionId': cli_id, 'cwd': repo, 'title': title,
@@ -1963,10 +1979,12 @@ def cmd_self_test(args):
         pr = subprocess.run([sys.executable, runtime.ENTRY, 'wait', '--dir', repo, '--owner', 'local_sup', '--timeout', '3',
                              '--interval', '0.3', '--all-idle-after', '0'], capture_output=True, text=True,
                             env=dict(env, SUPERVISOR_USAGE=usage))
-        return [ln for ln in pr.stdout.splitlines() if ln.startswith('CUT ')]
+        # CUT for a limit cut, APIERR for a transient API one (its age, the last field, varies)
+        return [' '.join(ln.split(' ')[:3]) for ln in pr.stdout.splitlines() if ln.startswith(('CUT ', 'APIERR '))]
 
-    check('wait --owner, no usage: only the API cut older than 120 s is announced (not the young one, the limit ones, the held one)',
-          cut_wait('no') == ['CUT local_cuta api'])
+    check('wait --owner, no usage: only the transient API cut older than 20 s is announced, as APIERR, since the API '
+          'answers (not the young one, the limit ones, the held one)',
+          cut_wait('no') == ['APIERR local_cuta server_error'])
     check('wait --owner, usage back: the limit cut is announced although it existed before the wait; the API one is not repeated',
           cut_wait('yes') == ['CUT local_cutl limit'])
     check('wait --owner: the same (id, cut time) pair is never announced again', cut_wait('yes') == [])
@@ -1975,16 +1993,19 @@ def cmd_self_test(args):
     check('wait --owner: announced pairs are kept per lock', sorted(k.split('@')[0] for k in announced) == ['local_cuta', 'local_cutl'])
     with open(cuts_file[0], 'w') as fh:   # a pair announced 49 h ago is pruned and, being still cut, announced again
         json.dump({k: time.time() - 49 * 3600 for k in announced}, fh)
-    check('wait --owner: pairs older than 48 h are pruned', sorted(cut_wait('yes')) == ['CUT local_cuta api', 'CUT local_cutl limit'])
+    check('wait --owner: pairs older than 48 h are pruned',
+          sorted(cut_wait('yes')) == ['APIERR local_cuta server_error', 'CUT local_cutl limit'])
     r = subprocess.run([sys.executable, runtime.ENTRY, 'wait', '--dir', repo, '--owner', 'local_sup', '--timeout', '3', '--interval', '0.3',
                         '--all-idle-after', '0', '--guard'], capture_output=True, text=True, env=dict(env, SUPERVISOR_USAGE='yes'))
-    check('wait --owner --guard: CUT is one of the guard events (already announced pairs stay quiet)',
-          'CUT' in watch.GUARD_EVENTS and 'CUT local_cut' not in r.stdout)
+    check('wait --owner --guard: CUT and APIERR are guard events (already announced pairs stay quiet)',
+          {'CUT', 'APIERR'} <= set(watch.GUARD_EVENTS) and 'CUT local_cut' not in r.stdout
+          and 'APIERR local_cut' not in r.stdout)
     shutil.rmtree(os.path.join(lock_home, 'cuts'), ignore_errors=True)
     r = subprocess.run([sys.executable, runtime.ENTRY, 'wait', '--dir', repo, '--owner', 'local_sup', '--timeout', '3', '--interval', '0.3',
                         '--all-idle-after', '0', '--guard'], capture_output=True, text=True, env=dict(env, SUPERVISOR_USAGE='yes'))
-    check('wait --owner --guard: the CUT lines come through the guard filter',
-          'CUT local_cutl limit' in r.stdout.splitlines() and 'CUT local_cuta api' in r.stdout.splitlines())
+    check('wait --owner --guard: the CUT and APIERR lines come through the guard filter',
+          'CUT local_cutl limit' in r.stdout.splitlines()
+          and any(ln.startswith('APIERR local_cuta server_error ') for ln in r.stdout.splitlines()))
     caches = glob.glob(os.path.join(lock_home, 'closable', '*.json'))
     cache = json.load(open(caches[0]))
     check('wait --owner: the closable cache also holds the resumable, non-held cut sessions (no second census)',
@@ -1998,15 +2019,26 @@ def cmd_self_test(args):
           and 'SendMessage' in reason and 'get_usage' in reason and 'supervisor-lock hold --session local_sup --target <id>' in reason
           and 'Una sesión cortada no se cierra: no ha terminado.' in reason and 'cierra una sesión terminada' not in reason
           and 'La cuenta tiene uso ahora.' in reason and 'Eres la supervisora de proj' in reason)
+    check('hook: the transient API cut goes the APIERR way (revive --text, then --sent), never a message of its own',
+          'supervisor-lock revive --text <id>' in reason and 'supervisor-lock revive --sent <id>' in reason
+          and '(local_cuta)' in reason.partition('Por un error de conexión')[2]
+          and '(local_cutl)' in reason.partition('Por un error de conexión')[0])
     r = hook(stop(background_tasks=[armed_task]))
     check('hook: the cut block comes at most once every 10 min per lock (the closable block has its own stamp)',
-          'cortadas por el límite' not in json.loads(r.stdout or '{}').get('reason', ''))
+          'cortadas que ya pueden seguir' not in json.loads(r.stdout or '{}').get('reason', ''))
     check('hook: stop_hook_active -> never the cut block',
           (os.remove(cut_stamp) or True) and hook(stop(background_tasks=[armed_task], stop_hook_active=True)).stdout == '')
     write_jsonl(tpath('cli-cutl'), [text_rec(4100), api_rec(4000, 'rate_limit', lim_text), text_rec(10, 'user')], age=10)  # resumed
     reason = json.loads(hook(stop(background_tasks=[armed_task])).stdout or '{}').get('reason', '')
     check('hook: a cut session resumed since the cache was written is skipped', '(local_cuta)' in reason and 'local_cutl' not in reason)
     os.remove(cut_stamp)
+    closed = socket.socket()
+    closed.bind(('127.0.0.1', 0))
+    closed_port = closed.getsockname()[1]
+    closed.close()   # nothing listens there: the API does not answer
+    r = hook(stop(background_tasks=[armed_task]), hook_env=dict(env, SUPERVISOR_API_PORT=str(closed_port)))
+    check('hook: while the API does not answer, a transient API cut orders nothing (no block, no stamp)',
+          'cortadas' not in json.loads(r.stdout or '{}').get('reason', '') and not os.path.exists(cut_stamp))
     run('hold', '--dir', repo, '--session', 'local_sup', '--target', 'local_cuta', '--reason', 'regla Y')
     reason = json.loads(hook(stop(background_tasks=[armed_task])).stdout or '{}').get('reason', '')
     check('hook: a held cut session is skipped; nothing left -> no cut block', 'cortadas' not in reason)

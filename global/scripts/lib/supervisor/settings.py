@@ -35,6 +35,9 @@ DEFAULTS = {
     'account_switch_marker': '[cambio de cuenta]',
     'supervisor_revive_marker': '[reanimar supervisora]',
     'supervisor_revive_valid_s': 1800,
+    'api_host': 'api.anthropic.com',
+    'apierr_max_wakes_per_run': 6,
+    'apierr_window_h': 24,
     'presence_min': 20,
     'dialog_presence_min': 0,
     'fresh_min': 3,
@@ -71,6 +74,8 @@ CONFIG = _load_config('supervision', DEFAULTS)
 ACCOUNT_SWITCH_MARKER = CONFIG['account_switch_marker']
 REVIVE_MARKER = CONFIG['supervisor_revive_marker']
 REVIVE_VALID_S = CONFIG['supervisor_revive_valid_s']   # how long a revive plan lets its marker through
+# the API server `revive` must reach (its name must resolve) before it wakes a session that a connection error cut
+API_HOST = CONFIG['api_host']
 
 # presence: minutes of the developer's input that count as "here", and how fresh a message alone allows a question
 PRESENCE_MIN = CONFIG['presence_min']
@@ -92,6 +97,10 @@ SLOTHELD_REANNOUNCE_MIN = _positive('slotheld_reannounce_min')
 ALL_IDLE_BACKOFF_MAX_MIN = _positive('all_idle_backoff_max_min')
 # minutes an idle, live session may stay silent (no handback, no dialog, no subagent working) before NOWAKE names it
 NOWAKE_MIN = _positive('nowake_min')
+# the sessions a transient API error cut: at most this many are woken per `revive` run (the newest cuts first, the
+# rest in the next run), and only cuts younger than this many hours (an older entry of revive.json is forgotten)
+APIERR_MAX_WAKES_PER_RUN = max(1, int(_positive('apierr_max_wakes_per_run')))
+APIERR_WINDOW_H = _positive('apierr_window_h')
 
 # the app's session records (one json per session under <dir>/<account>/<org>/)
 APP_SESSIONS_GLOB = os.path.join(CONFIG['app_sessions_dir'], '*', '*', 'local_*.json')
