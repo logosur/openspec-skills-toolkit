@@ -32,7 +32,9 @@ Interface preferences the app keeps per account in its Local Storage (APP_STORAG
 the Code tab were dragged into) follow the account too: the newest value is copied to every account of this machine.
 The app locks that storage while it runs, so the copy is made when the app is closed (within a minute of closing
 it, or when this service starts) and shows the next time each account is opened. Nothing is written under a running
-app, and a storage this script does not fully understand is left alone (lib/app_local_storage.py).
+app, and a storage this script does not fully understand is left alone (lib/app_local_storage.py). Before the first
+write of a day the storage folder is copied to ~/backups/ (the last three copies are kept), and the state file
+records which log was added to and its size before (`app_storage.undo`).
 """
 
 import argparse
@@ -77,6 +79,8 @@ MISSING_RECHECK_SECONDS = 0.5
 # Items of the app's Local Storage named `<prefix><account id>`, one per account, that every account should share.
 APP_STORAGE_ITEMS = ("LSS-persisted.code-projects-order.",)
 APP_STORAGE_FOLDER = ("Local Storage", "leveldb")   # under the app's data folder, next to the sessions folder
+APP_STORAGE_BACKUPS = 3                              # copies of that folder kept, one per day something is written
+APP_STORAGE_BACKUP_PREFIX = "claude-local-storage-"
 
 
 def app_storage_lib():
@@ -339,6 +343,7 @@ class Syncer:
         self.active_folder = None      # account/org folder the app last wrote a record to
         self.reported_active = None    # (account, org) last handed to account-switch
         self.children = []             # `account-switch detect` processes not collected yet
+        self.storage_warned = False    # the "Local Storage is not a LevelDB folder" line was logged
 
     def _load_state(self):
         try:
@@ -487,12 +492,42 @@ class Syncer:
             return False
         return True
 
+    def warn_other_storage(self, parent):
+        """Once: the app has a Local Storage, but not the LevelDB folder known here (Chromium is moving it to
+        SQLite), so the project order is no longer copied."""
+        try:
+            other = sorted(p.name for p in parent.iterdir())
+        except OSError:
+            return
+        if other and not self.storage_warned:
+            self.storage_warned = True
+            log(f"app preferences not copied: {parent} holds {', '.join(other[:5])} and no "
+                f"{APP_STORAGE_FOLDER[-1]} folder; this script only knows the LevelDB format")
+
+    def backup_app_storage(self, folder, store, snap):
+        """A copy of the app's storage before the first write of each day, the last APP_STORAGE_BACKUPS kept. False
+        when the folder changed meanwhile (the copy may be torn, and so may the plan)."""
+        seen = self.state.setdefault("app_storage", {})
+        today = dt.date.today().isoformat()
+        if seen.get("backup_day") != today:
+            self.backup_dir.mkdir(parents=True, exist_ok=True)
+            stamp = dt.datetime.now().strftime("%Y-%m-%d-%H%M%S")
+            shutil.copytree(folder, self.backup_dir / f"{APP_STORAGE_BACKUP_PREFIX}{stamp}")
+            old = sorted(p for p in self.backup_dir.glob(f"{APP_STORAGE_BACKUP_PREFIX}*") if p.is_dir())
+            for path in old[:-APP_STORAGE_BACKUPS]:
+                shutil.rmtree(path, ignore_errors=True)
+            seen["backup_day"] = today
+        return store.fingerprint(folder) == snap.fingerprint
+
     def sync_app_storage(self):
         """Copy the newest value of each per-account preference (APP_STORAGE_ITEMS) to every account, while the app
         is closed. The newest value is also kept in the state, so it comes back if the app loses its storage."""
         store = app_storage_lib()
         folder = self.root.parent.joinpath(*APP_STORAGE_FOLDER)
-        if store is None or not folder.is_dir():
+        if store is None:
+            return False
+        if not folder.is_dir():
+            self.warn_other_storage(folder.parent)
             return False
         accounts = sorted({key.split("/")[0] for key in self.account_dirs()})
         seen = self.state.setdefault("app_storage", {})
@@ -504,14 +539,25 @@ class Syncer:
             writes = []
             for prefix in APP_STORAGE_ITEMS:
                 found = snap.items(prefix)
-                wanted, newest = store.plan_account_copies(found, prefix, accounts, seen.get("newest", {}).get(prefix))
+                # The kept copy only comes back into a storage the app made anew: there the sequence numbers start
+                # again, below the one kept. In the same storage, an order that is gone was removed by the app.
+                saved = seen.get("newest", {}).get(prefix)
+                if not saved or snap.last_sequence >= saved.get("sequence", 0):
+                    saved = None
+                wanted, newest = store.plan_account_copies(found, prefix, accounts, saved)
                 writes += wanted
                 if newest:
+                    newest["sequence"] = snap.last_sequence + len(writes)
                     seen.setdefault("newest", {})[prefix] = newest
+                else:
+                    seen.get("newest", {}).pop(prefix, None)
             if writes and self.dry_run:
                 log(f"would copy app preferences to other accounts: {len(writes)} items")
             elif writes:
-                store.append_items(snap, writes)
+                if not self.backup_app_storage(folder, store, snap):
+                    return False                 # the folder changed while it was copied: the next pass tries again
+                seen["undo"] = {"log": snap.log_path.name, "size_before": snap.log_path.stat().st_size}
+                store.append_items(snap, writes, still_closed=lambda: not self.app_running())
                 copied = len(writes)
                 seen["last_copy"] = dt.datetime.now().isoformat(timespec="seconds")
                 log(f"app preferences copied to other accounts: {copied} items")
@@ -822,6 +868,11 @@ def cmd_self_test():
             syncer.one_pass()
             check("the project order reaches the other account once the app is closed",
                   order_of(acct_b) == ["two", "one"] == order_of(acct_a))
+            copies = sorted((tmp / "backups").glob(f"{APP_STORAGE_BACKUP_PREFIX}*"))
+            undo = syncer.state["app_storage"].get("undo", {})
+            check("the storage was copied before it was written to, and the write can be undone",
+                  len(copies) == 1 and (copies[0] / "000003.log").stat().st_size == undo.get("size_before")
+                  < (db / "000003.log").stat().st_size and undo.get("log") == "000003.log")
             size = (db / "000003.log").stat().st_size
             syncer.one_pass()
             check("an order every account already has is not written again", (db / "000003.log").stat().st_size == size)
@@ -832,10 +883,18 @@ def cmd_self_test():
             syncer.one_pass()
             check("an order the app lost comes back from the kept copy",
                   order_of(acct_a) == ["one", "two"] == order_of(acct_b))
+            for seq, account in ((1000, acct_a), (1001, acct_b)):
+                key = store.item_key(origin, prefix + account)
+                with open(db / "000003.log", "ab") as fh:
+                    fh.write(store.frame_record(struct.pack("<QI", seq, 1) + b"\x00" + bytes([len(key)]) + key,
+                                                fh.tell()))
+            syncer.one_pass()
+            check("an order the app itself removed is not brought back",
+                  order_of(acct_a) is None and order_of(acct_b) is None)
+            put(acct_a, ["one"], 300, 1002)
             with open(db / "000003.log", "ab") as fh:
                 fh.write(b"torn")
             before = (db / "000003.log").read_bytes()
-            syncer.state["app_storage"].pop("newest")
             syncer.one_pass()
             check("a storage that does not end cleanly is left alone", (db / "000003.log").read_bytes() == before)
 

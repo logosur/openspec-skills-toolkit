@@ -148,6 +148,23 @@ class Reading(unittest.TestCase):
             with self.assertRaises(store.Unsupported):
                 store.Snapshot(folder.path)
 
+    def test_damaged_bytes_are_unsupported_not_a_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Folder(tmp, files=(5,))
+            whole = table([(b'k', 1, b'v')])
+            for damaged in (whole[:20] + whole[-48:], b'\x00' * 8 + whole[-48:]):
+                (folder.path / '000005.ldb').write_bytes(damaged)
+                with self.assertRaises(store.Unsupported):
+                    store.Snapshot(folder.path)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Folder(tmp)
+            with open(folder.log, 'ab') as fh:
+                fh.write(store.frame_record(struct.pack('<QI', 1, 3) + b'\x01\x05ab', 0))   # a batch cut short
+            with self.assertRaises(store.Unsupported):
+                store.Snapshot(folder.path)
+        with self.assertRaises(store.Unsupported):
+            store.snappy_decompress(b'\x0c\x08abc\x15')      # a copy whose offset byte is missing
+
     def test_logs_older_than_the_manifest_are_ignored(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Folder(tmp, log_number=8)
@@ -188,6 +205,29 @@ class Writing(unittest.TestCase):
                 self.assertEqual(folder.log.read_bytes(), before)
             finally:
                 holder.communicate(b'')
+
+    def test_the_app_is_asked_about_again_under_the_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Folder(tmp)
+            folder.put(1, PREFIX + A, 'one')
+            before = folder.log.read_bytes()
+            asked = []
+
+            def still_closed():
+                # Asked while this process holds the folder's lock: another process cannot take it now.
+                probe = subprocess.run(
+                    [sys.executable, '-c', 'import fcntl,sys\nf=open(sys.argv[1],"r+b")\n'
+                     'try:\n fcntl.lockf(f,fcntl.LOCK_EX|fcntl.LOCK_NB)\n print("free")\n'
+                     'except OSError:\n print("held")', str(folder.path / 'LOCK')], capture_output=True, text=True)
+                asked.append(probe.stdout.strip())
+                return False
+
+            with self.assertRaises(store.Busy):
+                store.append_items(store.Snapshot(folder.path), [(ORIGIN, PREFIX + B, 'one')], still_closed)
+            self.assertEqual(asked, ['held'])
+            self.assertEqual(folder.log.read_bytes(), before)
+            store.append_items(store.Snapshot(folder.path), [(ORIGIN, PREFIX + B, 'one')], lambda: True)
+            self.assertEqual(folder.items()[PREFIX + B], 'one')
 
     def test_nothing_is_written_if_the_folder_changed_or_is_torn(self):
         with tempfile.TemporaryDirectory() as tmp:
