@@ -39,17 +39,59 @@ def children_map():
     return kids
 
 
-# Every `wait` round reads every session file of the app: there can be a thousand records and over 100 MB of JSON per
-# round. An unchanged file (same mtime_ns, size and inode) comes from this memo. Most of those bytes are keys this
-# script never reads; they are dropped before caching so the memo stays small. Callers only read the records: never
-# mutate one.
+# Every `wait` round reads every session file of the app: there can be thousands of records and nearly a GB of JSON
+# (130 KB each, almost all of it keys this script never reads), and ~95 % of them are archived. An unchanged file (same
+# mtime_ns, size and inode) comes from this memo. Most of those bytes are keys this script never reads; they are
+# dropped before caching so the memo stays small. Callers only read the records: never mutate one.
 _JSON_FILES = {}
+_ARCHIVED = {}
 JSON_UNREAD_KEYS = frozenset({'remoteMcpServersConfig', 'promptAppendSnapshot', 'toolSurfaceSnapshot',
                               'sideSessionNotes', 'peerReceipts', 'pendingSystemReminder', 'lastTurnReport',
                               'postTurnSummary'})
+HEAD_BYTES = 4096  # `isArchived` sits among the first keys of an app record, inside its first 2 KB
 
 
-def read_json_files(pattern):
+def archived_in_head(path):
+    """True or False when the first bytes of the record file say whether `isArchived` is set, None when they do not
+    (the key is not among the first top-level keys, a value is cut by the end of the head, bad JSON). Walks the
+    top-level keys of the object one by one, so a nested `isArchived` never counts."""
+    try:
+        with open(path, 'rb') as fh:
+            head = fh.read(HEAD_BYTES).decode('utf-8', 'ignore')
+    except OSError:
+        return None
+    decoder = json.JSONDecoder()
+    n = len(head)
+
+    def skip(i):
+        while i < n and head[i] in ' \t\r\n':
+            i += 1
+        return i
+    try:
+        i = skip(0)
+        if i >= n or head[i] != '{':
+            return None
+        i += 1
+        while True:
+            i = skip(i)
+            key, i = decoder.raw_decode(head, i)
+            i = skip(i)
+            if i >= n or head[i] != ':':
+                return None
+            value, i = decoder.raw_decode(head, skip(i + 1))
+            if key == 'isArchived':
+                return bool(value)
+            i = skip(i)
+            if i >= n or head[i] != ',':
+                return None
+            i += 1
+    except ValueError:
+        return None
+
+
+def read_json_files(pattern, live_only=False):
+    """The records (dicts) of every file matching `pattern`, in path order. With `live_only` a record whose
+    `isArchived` is set is not yielded, and it is not parsed: its first bytes are enough to know."""
     for path in sorted(glob.glob(pattern)):
         try:
             st = os.stat(path)
@@ -60,6 +102,12 @@ def read_json_files(pattern):
         if hit and hit[0] == sig:
             data = hit[1]
         else:
+            if live_only:
+                if _ARCHIVED.get(path) == sig:
+                    continue
+                if archived_in_head(path):
+                    _ARCHIVED[path] = sig
+                    continue
             try:
                 with open(path) as fh:
                     data = json.load(fh)
@@ -69,7 +117,7 @@ def read_json_files(pattern):
             if isinstance(data, dict):
                 data = {k: v for k, v in data.items() if k not in JSON_UNREAD_KEYS}
             _JSON_FILES[path] = (sig, data)
-        if isinstance(data, dict):
+        if isinstance(data, dict) and not (live_only and data.get('isArchived')):
             yield data
 
 
@@ -132,7 +180,7 @@ def collect_sessions(project, include_all, cache, all_scopes=False, activity=Fal
                       'cli': rec.get('sessionId') if isinstance(rec.get('sessionId'), str) else None,
                       'awaiting': False, 'crashes': 0, 'turns': None, 'app': False,
                       'stamp': max(util.num(rec.get(k)) or 0 for k in ('updatedAt', 'statusUpdatedAt'))}
-    for rec in read_json_files(app_glob()):
+    for rec in read_json_files(app_glob(), live_only=True):
         if rec.get('isArchived') or not same_project(rec.get('cwd')):
             continue
         sid = rec.get('sessionId')

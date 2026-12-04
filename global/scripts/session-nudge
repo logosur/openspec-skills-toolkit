@@ -227,10 +227,18 @@ def live_sessions():
     return rows
 
 
-def app_records():
-    """local_ id -> app record (the same session may sit under several account folders: the newest wins)."""
+def app_records(ids=None):
+    """local_ id -> app record (the same session may sit under several account folders: the newest wins).
+
+    `ids` (local ids) limits the read to the files named `<id>.json`: a machine holds thousands of app records of
+    ~130 KB each (nearly all archived, ~1 GB in all) and a caller that asks about the few live sessions has no use
+    for the rest. Without `ids` every record is read."""
     out = {}
-    for path in glob.glob(app_glob()):
+    paths = glob.glob(app_glob())
+    if ids is not None:
+        wanted = {f'{i}.json' for i in ids if isinstance(i, str) and i}
+        paths = [p for p in paths if os.path.basename(p) in wanted]
+    for path in paths:
         rec = load_json(path)
         if rec and rec.get('sessionId'):
             old = out.get(rec['sessionId'])
@@ -325,7 +333,7 @@ def cmd_send(args):
     if not reg:
         print(f'NOT-SENT {args.target}: no live session with that id', file=sys.stderr)
         return 2
-    rec = app_records().get(reg.get('hostSessionId')) or {}
+    rec = app_records([reg.get('hostSessionId')]).get(reg.get('hostSessionId')) or {}
     bypass = rec.get('permissionMode') == 'bypassPermissions'
     if args.dry_run:
         print(f'DRY-RUN {reg["sessionId"]} pid={reg["pid"]} bypass={bypass}\n{envelope(args.text, bypass)}')
@@ -697,9 +705,10 @@ def find_stuck(min_minutes, now=None, state=None, unclassified=None):
     (cli, key, text) of idle sessions whose last message looks like a cut but fits no kind."""
     now = now or time.time()
     state = state or {}
-    apps = app_records()
+    live = live_sessions()
+    apps = app_records([reg.get('hostSessionId') for reg in live])
     out = []
-    for reg in live_sessions():
+    for reg in live:
         rec = apps.get(reg.get('hostSessionId')) or {}
         if rec.get('isArchived') or reg.get('entrypoint') != 'claude-desktop':
             continue
