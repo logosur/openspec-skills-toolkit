@@ -109,6 +109,7 @@ TAIL_BYTES = 512 * 1024
 HEAD_BYTES = 64 * 1024
 TRANSCRIPT_BUDGET_S = 1.0
 FICHA_SCAN_BUDGET_S = 2.0
+FICHA_HEAD_BYTES = 4096
 FICHA_NEGATIVE_TTL_S = 120
 MAX_HASHES = 50
 MAX_LOG_BYTES = 1024 * 1024
@@ -471,7 +472,9 @@ def is_question_session(session, seen, now):
             break
         try:
             with open(path, 'rb') as fh:
-                if needle not in fh.read():
+                # `cliSessionId`, which ficha_title requires to be this session, is among the first keys of the
+                # record: its first bytes are enough, and the rest of a ~130 KB file is not worth reading
+                if needle not in fh.read(FICHA_HEAD_BYTES):
                     continue
         except OSError:
             continue

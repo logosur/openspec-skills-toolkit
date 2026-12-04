@@ -21,6 +21,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -1031,6 +1032,21 @@ class TestConfig(NudgeTestCase):
         s = self.session(records=self.ask_records(60), archived=True)
         self.assertIn(s['local'], N.app_records())
         self.assertEqual(self.rows(), [])  # the archived flag was read through that folder
+
+    def test_app_records_with_ids_reads_only_the_files_of_those_sessions(self):
+        mine = self.session(records=self.ask_records(60))
+        other = self.session(records=self.ask_records(60), archived=True)
+        read = []
+        real = N.load_json
+        with mock.patch.object(N, 'load_json', side_effect=lambda path: read.append(os.path.basename(path)) or real(path)):
+            only = N.app_records([mine['local'], None, 'local_missing'])
+            self.assertEqual(sorted(only), [mine['local']])
+            self.assertEqual(read, [mine['local'] + '.json'])
+            del read[:]
+            self.assertEqual(sorted(N.app_records()), sorted([mine['local'], other['local']]))
+            self.assertEqual(len(read), 2)
+        self.assertEqual(N.app_records([other['local']])[other['local']], N.app_records()[other['local']])
+        self.assertTrue(N.app_records([other['local']])[other['local']]['isArchived'])
 
     def test_the_env_override_of_the_app_glob_wins_over_the_config(self):
         self.write_config('supervision', {'app_sessions_dir': '/nowhere'})

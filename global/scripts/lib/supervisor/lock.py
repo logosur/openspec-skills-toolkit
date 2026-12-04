@@ -408,7 +408,7 @@ def no_mailbox_hint(project, owner):
         return ''
     root = os.path.realpath(project.get('checkout') or '')
     found = []
-    for rec in census.read_json_files(census.app_glob()):
+    for rec in census.read_json_files(census.app_glob(), live_only=True):
         title, cwd = rec.get('title'), rec.get('cwd')
         if rec.get('isArchived') or not isinstance(title, str) or not isinstance(cwd, str) or not rec.get('sessionId'):
             continue
