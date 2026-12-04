@@ -7,6 +7,8 @@
   "account_switch_claim_window_s": 1800,
   "supervisor_revive_valid_s": 1800,
   "api_host": "api.anthropic.com",
+  "apierr_max_wakes_per_run": 6,
+  "apierr_window_h": 24,
   "presence_min": 20,
   "dialog_presence_min": 0,
   "prior_approval_min": 0,

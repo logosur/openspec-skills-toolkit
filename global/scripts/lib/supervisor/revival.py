@@ -2,6 +2,7 @@
 import contextlib
 import fcntl
 import glob
+import hashlib
 import json
 import os
 import socket
@@ -211,14 +212,17 @@ def paused_limit_text(owner):
 # Any session of the app (a supervisor, on guard too, or a worker of any project) whose turn a transient API error
 # killed (a network drop: «Can't reach the API server … (EAI_AGAIN)», an overloaded or failing server) stays still
 # for good: its process lives on, idle, and nothing that reaches a session in bypass wakes it (session-nudge's socket
-# message is held by the app). `revive` names it APIERR_AFTER_S after the error, only when the API server's name
-# resolves now, and at most REVIVE_MAX_ATTEMPTS times in a row without progress (an assistant record without error
-# after the last wake). Scheduled-task runs, questions sessions and paused projects are left out.
+# message is held by the app). `revive` names it APIERR_AFTER_S after the error, only when the API answers now
+# (api_answers: DNS and TCP, twice), at most APIERR_MAX_WAKES per run (the newest cuts first) and at most
+# REVIVE_MAX_ATTEMPTS times in a row without progress (an assistant record without error after the last wake).
+# Scheduled-task runs, questions sessions and paused projects are left out.
 APIERR_AFTER_S = 2 * 60
-APIERR_MAX_AGE_S = 3 * 86400     # an older cut is not retried, and its record in revive.json is forgotten
+APIERR_MAX_AGE_S = settings.APIERR_WINDOW_H * 3600   # an older cut is not retried; its revive.json entry is forgotten
+APIERR_MAX_WAKES = settings.APIERR_MAX_WAKES_PER_RUN
 APIERR_KEY = 'apierr:'           # revive.json key prefix: one entry per session (its app `local_…` id)
 TRANSIENT_API_ERRORS = transcripts.TRANSIENT_API_ERRORS
 RESOLVE_TIMEOUT_S = 3
+API_PROBE_GAP_S = 5              # between the two probes of api_answers
 
 
 def api_host():
@@ -256,6 +260,28 @@ def api_reachable(host=None, timeout=RESOLVE_TIMEOUT_S, tcp=False):
     if result.get('ok'):
         return True, ''
     return False, result.get('error') or f'no answer in {timeout:g} s'
+
+
+def api_answers(gap=None, prior=False):
+    """(True, '') when the API answers twice in a row, `gap` s apart (API_PROBE_GAP_S, or $SUPERVISOR_API_PROBE_GAP_S
+    in tests): its name resolves and a TCP connection to its port opens (api_reachable(tcp=True)). One probe is enough
+    when `prior` says it answered a moment ago (the watcher's poll before). The one network test of every path that
+    wakes a session an API error cut: the app task (`revive`), the watcher (`wait`) and the Stop hook (cut_block)."""
+    ok, why = api_reachable(tcp=True)
+    if ok and not prior:
+        if gap is None:
+            try:
+                gap = max(0.0, float(os.environ.get('SUPERVISOR_API_PROBE_GAP_S') or API_PROBE_GAP_S))
+            except ValueError:
+                gap = API_PROBE_GAP_S
+        time.sleep(gap)
+        ok, why = api_reachable(tcp=True)
+    return ok, why
+
+
+def message_sha(text):
+    """The digest a revive.json entry keeps of the message planned for it: the message gate lets through only that text."""
+    return hashlib.sha256(str(text or '').strip().encode('utf-8')).hexdigest()
 
 
 transient_cut = transcripts.transient_cut
@@ -358,19 +384,28 @@ def apierr_text(cand, owner, attempt, waker='task'):
             f'{resume} Este aviso no cambia lo que tenías autorizado.')
 
 
-def plan_apierr(data, now, dead_sessions, lock_owners, lines):
-    """Targets for the sessions a transient API error cut, updating their revive.json entries in `data`. Returns
-    (targets, handled): `handled` is the set of session ids this run deals with (named, waiting for their next try
-    or for the network), so no other reason wakes them in the same run."""
+def apierr_due_soon(cands, now):
+    """True when a candidate may be woken in this run (not busy, cut APIERR_AFTER_S ago or more): only then is the
+    network probed, before revive.json is locked."""
+    return any(not c['busy'] and now - c['cut'][0] >= APIERR_AFTER_S for c in cands)
+
+
+def plan_apierr(data, now, cands, net, dead_sessions, lock_owners, lines):
+    """Targets for the sessions a transient API error cut (`cands`, from apierr_candidates, read before the lock),
+    updating their revive.json entries in `data`. `net` is api_answers() probed before the lock, or None when it was
+    not probed. At most APIERR_MAX_WAKES targets, the newest cuts first; the rest wait for the next run. Returns
+    (targets, handled): `handled` is the set of session ids this run deals with (named, busy, given up, waiting for
+    their next try, their turn or the network), so no other reason wakes them in the same run."""
     targets, handled = [], set()
     for key in [k for k, e in data.items() if k.startswith(APIERR_KEY)
-                and now - (util.num((e or {}).get('planned_at')) or now) > APIERR_MAX_AGE_S]:
-        del data[key]   # an old streak: its session recovered long ago or was given up
-    cands = [c for c in apierr_candidates(now) if c['sid'] not in dead_sessions]
+                and now - (util.num((e or {}).get('planned_at')) or util.num((e or {}).get('incident')) or 0)
+                > APIERR_MAX_AGE_S]:
+        del data[key]   # an old streak (or one never planned): its session recovered long ago or was given up
     due = []
-    for cand in cands:
+    for cand in sorted((c for c in cands if c['sid'] not in dead_sessions), key=lambda c: -c['cut'][0]):
         sid, (ts, error, _text) = cand['sid'], cand['cut']
         if cand['busy']:
+            handled.add(sid)
             lines.append(f'BUSY {sid} apierr: working now, not woken')
             continue
         key = APIERR_KEY + sid
@@ -383,6 +418,7 @@ def plan_apierr(data, now, dead_sessions, lock_owners, lines):
             handled.add(sid)
             lines.append(f'WAIT-APIERR {sid} cut {int(now - ts)} s ago: the CLI may still be retrying')
         elif entry['attempts'] >= REVIVE_MAX_ATTEMPTS:
+            handled.add(sid)
             lines.append(f'GIVEUP-APIERR {sid} attempts={entry["attempts"]}: woken {REVIVE_MAX_ATTEMPTS} times without '
                          'progress, not woken again until it moves')
         elif now - (util.num(entry.get('planned_at')) or 0) < REVIVE_RETRY_S:
@@ -393,22 +429,27 @@ def plan_apierr(data, now, dead_sessions, lock_owners, lines):
             due.append((cand, key, entry))
     if not due:
         return targets, handled
-    reachable, why = api_reachable()
+    reachable, why = net if net is not None else (False, 'not probed')
     if not reachable:
-        lines.append(f'NONET {len(due)} session(s) cut by an API error wait: {api_host()} does not resolve ({why})')
+        lines.append(f'NONET {len(due)} session(s) cut by an API error wait: {api_host()} does not answer ({why})')
         return targets, handled
-    for cand, key, entry in due:
+    for cand, key, entry in due[APIERR_MAX_WAKES:]:
+        lines.append(f'LATER-APIERR {cand["sid"]}: over {APIERR_MAX_WAKES} wakes in this run, woken in the next one')
+    for cand, key, entry in due[:APIERR_MAX_WAKES]:
         sid = cand['sid']
         lock_key, owner = lock_owners.get(sid, (None, None))
         entry['attempts'] += 1
         entry['planned_at'] = now
         entry.pop('delivery', None)
+        entry.pop('sent_at', None)
         project = subprojects.lock_project_name(owner, lock_key) if owner else project_label(cand['cwd'])
         entry['project'] = project
+        message = apierr_text(cand, owner, entry['attempts'])
+        entry['message_sha'] = message_sha(message)
         targets.append({'session_id': sid, 'project': project, 'key': key, 'reason': 'apierr',
                         'role': 'supervisor' if owner else 'session', 'cli': cand['cli'], 'error': cand['cut'][1],
                         'cut_at': time.strftime('%H:%M', time.localtime(cand['cut'][0])),
-                        'attempt': entry['attempts'], 'message': apierr_text(cand, owner, entry['attempts'])})
+                        'attempt': entry['attempts'], 'message': message})
         util.hook_log('revive.log', f'PLAN-APIERR {sid} cli={cand["cli"]} error={cand["cut"][1]} '
                                     f'attempt={entry["attempts"]}')
     return targets, handled
@@ -427,8 +468,9 @@ def lock_owners_by_session():
 def record_apierr_wake(cand, by, now=None, owners=None):
     """Count a wake of the cut session `cand` that does not go through the app task (its supervisor sends the text,
     or its own watcher ends): the same revive.json entry, attempts and give-up as plan_apierr, so the task does not
-    wake it a second time within REVIVE_RETRY_S. Returns (attempt, owner, lock key), or (None, owner, key) when it was
-    already woken REVIVE_MAX_ATTEMPTS times without progress."""
+    wake it a second time within REVIVE_RETRY_S. Returns (attempt, owner, lock key, message): the message is the text
+    to send (by='supervisor'; its digest is kept for the message gate), None for the watcher, which sends nothing.
+    attempt is None when it was already woken REVIVE_MAX_ATTEMPTS times without progress."""
     now = time.time() if now is None else now
     owners = lock_owners_by_session() if owners is None else owners
     lock_key, owner = owners.get(cand['sid'], (None, None))
@@ -439,15 +481,21 @@ def record_apierr_wake(cand, by, now=None, owners=None):
         if entry.get('session') != cand['sid'] or progress_after(cand['recs'], util.num(entry.get('planned_at')) or 0):
             entry = {'session': cand['sid'], 'kind': 'apierr', 'attempts': 0}
         if entry['attempts'] >= REVIVE_MAX_ATTEMPTS:
-            return None, owner, lock_key
+            return None, owner, lock_key, None
         entry.update(cli=cand['cli'], incident=cand['cut'][0], error=cand['cut'][1], attempts=entry['attempts'] + 1,
                      planned_at=now, by=by,
                      project=subprojects.lock_project_name(owner, lock_key) if owner else project_label(cand['cwd']))
         entry.pop('delivery', None)
+        entry.pop('sent_at', None)
+        message = None if by == 'watcher' else apierr_text(cand, owner, entry['attempts'], waker=by)
+        if message is None:
+            entry.pop('message_sha', None)
+        else:
+            entry['message_sha'] = message_sha(message)
         data[key] = entry
         revive_save(data)
     util.hook_log('revive.log', f'WAKE-APIERR {cand["sid"]} by={by} error={cand["cut"][1]} attempt={entry["attempts"]}')
-    return entry['attempts'], owner, lock_key
+    return entry['attempts'], owner, lock_key, message
 
 
 def cmd_revive_text(args):
@@ -460,11 +508,10 @@ def cmd_revive_text(args):
         print(f'NOT-CUT {sid}: its newest record is not a transient API error (it moved on, or it is left out: '
               'paused, archived, a questions session or a scheduled run)')
         return 1
-    attempt, owner, _ = record_apierr_wake(cand, 'supervisor')
+    attempt, _, _, message = record_apierr_wake(cand, 'supervisor')
     if attempt is None:
         print(f'GIVEUP-APIERR {sid}: woken {REVIVE_MAX_ATTEMPTS} times without progress, not woken again until it moves')
         return 1
-    message = apierr_text(cand, owner, attempt, waker='supervisor')
     if args.json:
         print(json.dumps({'session_id': sid, 'error': cand['cut'][1], 'attempt': attempt, 'message': message},
                          ensure_ascii=False, indent=1))
@@ -521,6 +568,10 @@ def cmd_revive(args):
     if has_usage is False:
         lines.append('HOLD the account is out of usage: nobody is woken until it has usage again')
     else:
+        # the sessions an API error cut, and the network, are read before revive.json is locked: the probe takes up
+        # to a few seconds, and the watcher and `revive --text` wait on that lock
+        api_cands = apierr_candidates(now)
+        net = api_answers() if apierr_due_soon(api_cands, now) else None
         with revive_locked():
             data = revive_load()
             dead = dead_supervisors(args.dead_after)
@@ -548,9 +599,10 @@ def cmd_revive(args):
                     util.hook_log('revive.log', f'PLAN {key} {owner["session_id"]} attempt={entry["attempts"]}')
                 data[key] = entry
             # any session (a supervisor in any phase, or a worker) whose turn a transient API error cut: named once
-            # the API server resolves again; one message per session and run, after `dead` and before the others
+            # the API answers again; one message per session and run, after `dead` and before the others
             lock_owners = lock_owners_by_session()
-            api_targets, api_handled = plan_apierr(data, now, {o['session_id'] for _, o in dead}, lock_owners, lines)
+            api_targets, api_handled = plan_apierr(data, now, api_cands, net, {o['session_id'] for _, o in dead},
+                                                   lock_owners, lines)
             targets.extend(api_targets)
             # a live, idle supervisor whose turn was cut (usage limit, API error) and that nobody woke: the same
             # attempts and give-up as a death, one incident per heartbeat; only while the account has usage
@@ -668,6 +720,11 @@ def cmd_revive(args):
                     util.hook_log('revive.log', f'PLAN-UNATTENDED {key} {owner["session_id"]} attempt={entry["attempts"]} '
                                            f'items={",".join(ids)[:300]}')
                 data[key] = entry
+            for t in targets:   # one plan, one text: the message gate lets through only this text, and only once
+                entry = data.get(t['key'])
+                if isinstance(entry, dict):
+                    entry['message_sha'] = message_sha(t['message'])
+                    entry.pop('sent_at', None)
             revive_save(data)
     if args.json:
         print(json.dumps({'targets': targets, 'notes': lines}, ensure_ascii=False, indent=1))

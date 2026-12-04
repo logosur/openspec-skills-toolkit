@@ -4,6 +4,7 @@ Every run uses a throwaway HOME, its own toolkit config and state paths inside a
 could point at real state removed. None of the optional pieces (account-switch, cloud-tests, project-pause,
 session-nudge, handoff-guard, routines) is present, so these tests also prove that the tool degrades without them.
 """
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -1124,18 +1125,44 @@ class ApiErrorBase(TitlesBase):
         self.projects = self.mkdir('projects')
         self.cli = self.mkdir('cli-sessions')
         self.pause_home = self.mkdir('pause')
+        # the API answers when its name resolves and a TCP connection opens: a local listener stands for it
+        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.listener.bind(('127.0.0.1', 0))
+        self.listener.listen(16)
+        self.addCleanup(self.listener.close)
+
+        def drain():   # accept and close every probe, or the backlog fills and later probes hang
+            while True:
+                try:
+                    self.listener.accept()[0].close()
+                except OSError:
+                    return
+        threading.Thread(target=drain, daemon=True).start()
         self.env.update(SUPERVISOR_PROJECTS_DIR=self.projects, SUPERVISOR_SESSIONS_DIR=self.cli,
-                        SUPERVISOR_API_HOST='localhost', PROJECT_PAUSE_BIN=str(REPO_ROOT / 'global/scripts/project-pause'),
+                        SUPERVISOR_API_HOST='127.0.0.1', SUPERVISOR_API_PORT=str(self.listener.getsockname()[1]),
+                        SUPERVISOR_API_PROBE_GAP_S='0.05',
+                        PROJECT_PAUSE_BIN=str(REPO_ROOT / 'global/scripts/project-pause'),
                         PROJECT_PAUSE_HOME=self.pause_home)
         self.worker_dir = self.repo('other-project')
+
+    def closed_port(self):
+        """A local port nothing listens on: the name resolves, TCP is refused."""
+        closed = socket.socket()
+        closed.bind(('127.0.0.1', 0))
+        port = closed.getsockname()[1]
+        closed.close()
+        return str(port)
 
     @staticmethod
     def stamp(ago):
         return datetime.fromtimestamp(datetime.now().timestamp() - ago).astimezone().isoformat()
 
-    def error(self, ago, error='server_error', text=EAI_AGAIN):
-        return {'type': 'assistant', 'timestamp': self.stamp(ago), 'isApiErrorMessage': True, 'error': error,
-                'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}}
+    def error(self, ago, error='server_error', text=EAI_AGAIN, api_error=None):
+        rec = {'type': 'assistant', 'timestamp': self.stamp(ago), 'isApiErrorMessage': True, 'error': error,
+               'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}}
+        if api_error:
+            rec['apiError'] = api_error
+        return rec
 
     def said(self, ago, text='Hecho.'):
         return {'type': 'assistant', 'timestamp': self.stamp(ago),
@@ -1215,8 +1242,8 @@ class ReviveApiErrorTest(ApiErrorBase):
         self.assertIn('supervisor-lock wait', out['targets'][0]['message'])
         self.assertIn('censo de F1', out['targets'][0]['message'])
 
-    def test_overloaded_and_unknown_count_and_the_other_errors_do_not(self):
-        for error, named in (('overloaded', True), ('unknown', True), ('rate_limit', False),
+    def test_overloaded_counts_and_the_other_errors_do_not(self):
+        for error, named in (('overloaded', True), ('rate_limit', False),
                              ('authentication_failed', False), ('billing_error', False), ('invalid_request', False),
                              ('model_not_found', False), ('max_output_tokens', False)):
             with self.subTest(error=error):
@@ -1225,6 +1252,24 @@ class ReviveApiErrorTest(ApiErrorBase):
                 self.assertEqual(bool(out['targets']), named, out)
                 os.remove(os.path.join(self.home, '.claude', 'supervisor', 'revive.json'))
 
+    def test_unknown_and_api_error_values_count_only_for_a_connection_failure(self):
+        # `unknown` also covers a 4xx without a type or «Usage credits ran out»; an `apiError` names the real cause
+        for error, text, api_error, named in (
+                ('unknown', 'API Error: Connection error.', None, True),
+                ('unknown', 'API Error: 403 status code (no body)', None, False),
+                ('unknown', 'Usage credits ran out. Add more to keep going.', None, False),
+                ('unknown', 'API Error', 'gateway_signin_required', False),
+                ('server_error', 'API Error: certificate required', 'client_certificate', False),
+                ('server_error', EAI_AGAIN, 'connection_failed', True),
+                ('unknown', 'API Error: Request timed out.', 'request_timeout', True)):
+            with self.subTest(error=error, text=text, api_error=api_error):
+                self.worker([self.error(300, error=error, text=text, api_error=api_error)])
+                out = self.plan()
+                self.assertEqual(bool(out['targets']), named, out)
+                path = os.path.join(self.home, '.claude', 'supervisor', 'revive.json')
+                if os.path.exists(path):
+                    os.remove(path)
+
     def test_without_network_it_only_leaves_a_note(self):
         self.worker([self.error(300)])
         out = self.plan(SUPERVISOR_API_HOST='revive-test.invalid')
@@ -1232,6 +1277,90 @@ class ReviveApiErrorTest(ApiErrorBase):
         self.assertTrue(any(n.startswith('NONET 1 session') and 'revive-test.invalid' in n for n in out['notes']), out)
         self.assertEqual(self.revive_state()['apierr:local_worker']['attempts'], 0)
         self.assertEqual(len(self.plan()['targets']), 1)   # the network is back: named at once
+
+    def test_a_name_that_resolves_is_not_enough_tcp_must_answer_too(self):
+        # the same double probe as the watcher: DNS and a TCP connection to the API port
+        self.worker([self.error(300)])
+        out = self.plan(SUPERVISOR_API_PORT=self.closed_port())
+        self.assertEqual(out['targets'], [])
+        self.assertTrue(any(n.startswith('NONET 1 session') for n in out['notes']), out)
+
+    def test_the_network_is_probed_before_revive_json_is_locked(self):
+        self.worker([self.error(300)])
+        out = self.python(LOADER + """
+import contextlib, json, argparse
+lock = load('supervisor_lock')
+revival = lock._module('revival')
+held = []
+original = revival.revive_locked
+@contextlib.contextmanager
+def locked():
+    held.append(True)
+    try:
+        with original():
+            yield
+    finally:
+        held.pop()
+def probe(*a, **k):
+    print('PROBE-UNDER-LOCK' if held else 'PROBE-FREE')
+    return True, ''
+revival.revive_locked, revival.api_answers = locked, probe
+args = argparse.Namespace(text=None, sent=None, delivery=None, json=True, plan=True, dead_after=600,
+                          stalled_after=revival.STALLED_AFTER_S)
+revival.cmd_revive(args)
+""")
+        self.assertIn('PROBE-FREE', out)
+        self.assertNotIn('PROBE-UNDER-LOCK', out)
+        self.assertIn('"reason": "apierr"', out)
+
+    def test_each_plan_keeps_the_digest_of_its_message_and_the_send_is_recorded(self):
+        self.worker([self.error(300)])
+        message = self.plan()['targets'][0]['message']
+        entry = self.revive_state()['apierr:local_worker']
+        self.assertEqual(entry['message_sha'], hashlib.sha256(message.strip().encode('utf-8')).hexdigest())
+        self.assertNotIn('sent_at', entry)
+        self.run_cli('revive', '--sent', 'local_worker', '--delivery', 'delivered')
+        entry = self.revive_state()['apierr:local_worker']
+        self.assertGreaterEqual(entry['sent_at'], entry['planned_at'])   # the message gate lets no second copy through
+
+    def test_at_most_six_wakes_per_run_the_newest_cuts_first(self):
+        for n in range(8):
+            cwd = self.repo(f'proj-{n}')
+            self.session(f'local_w{n}', f'cli-w{n}', cwd, f'proj-{n} \u00b7 tarea', [self.error(300 + 60 * n)])
+        out = self.plan()
+        self.assertEqual([t['session_id'] for t in out['targets']], [f'local_w{n}' for n in range(6)], out)
+        later = sorted(n.split(' ')[1].rstrip(':') for n in out['notes'] if n.startswith('LATER-APIERR'))
+        self.assertEqual(later, ['local_w6', 'local_w7'], out)
+        self.assertEqual(self.revive_state()['apierr:local_w7']['attempts'], 0)
+        out = self.plan()   # the next run: the rest
+        self.assertEqual(sorted(t['session_id'] for t in out['targets']), ['local_w6', 'local_w7'], out)
+
+    def test_the_cap_and_the_window_come_from_the_supervision_piece(self):
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            json.dump({'apierr_max_wakes_per_run': 1, 'apierr_window_h': 48}, fh)
+        self.worker([self.error(30 * 3600)])
+        self.session('local_new', 'cli-new', self.repo('proj-new'), 'proj-new \u00b7 tarea', [self.error(300)])
+        self.assertEqual([t['session_id'] for t in self.plan()['targets']], ['local_new'])
+        self.assertEqual([t['session_id'] for t in self.plan()['targets']], ['local_worker'])   # 30 h < 48 h
+
+    def test_a_cut_older_than_24_hours_is_not_woken_by_default(self):
+        self.worker([self.error(25 * 3600)])
+        self.assertEqual(self.plan()['targets'], [])
+        self.worker([self.error(23 * 3600)])
+        self.assertEqual(len(self.plan()['targets']), 1)
+
+    def test_entries_without_planned_at_are_pruned_once_their_window_passes(self):
+        path = os.path.join(self.home, '.claude', 'supervisor', 'revive.json')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        now = datetime.now().timestamp()
+        with open(path, 'w') as fh:
+            json.dump({'apierr:local_old': {'session': 'local_old', 'kind': 'apierr', 'attempts': 0,
+                                            'incident': now - 25 * 3600},
+                       'apierr:local_young': {'session': 'local_young', 'kind': 'apierr', 'attempts': 0,
+                                              'incident': now - 3600},
+                       'apierr:local_none': {'session': 'local_none', 'kind': 'apierr', 'attempts': 0}}, fh)
+        self.plan()
+        self.assertEqual(sorted(self.revive_state()), ['apierr:local_young'])
 
     def test_paused_projects_questions_sessions_and_scheduled_runs_are_left_out(self):
         self.session('local_box', 'cli-box', self.repo_dir, 'Preguntas de la supervisión de demo', [self.error(300)])
@@ -1309,6 +1438,44 @@ class ReviveApiErrorTest(ApiErrorBase):
         out = self.plan()
         self.assertEqual([(t['session_id'], t['reason']) for t in out['targets']], [('local_sup', 'dead')], out)
 
+    def stalled_supervisor(self, ago=3 * 3600):
+        """A running supervisor whose lock went quiet `ago` s ago, cut by a network error then: `stalled` would name it."""
+        self.take_lock()
+        folder = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        for name in os.listdir(folder):
+            with open(os.path.join(folder, name)) as fh:
+                owner = json.load(fh)
+            owner.update(heartbeat=self.stamp(ago), state='running', phase='F4')
+            with open(os.path.join(folder, name), 'w') as fh:
+                json.dump(owner, fh)
+        self.session('local_sup', 'cli-sup', self.repo_dir, 'Supervisora de demo', [self.error(ago - 60)])
+        old = datetime.now().timestamp() - ago + 60
+        os.utime(os.path.join(self.projects, re.sub(r'[^A-Za-z0-9-]', '-', self.repo_dir), 'cli-sup.jsonl'), (old, old))
+
+    def test_a_supervisor_given_up_by_apierr_is_not_woken_as_stalled_either(self):
+        # one counter per streak: the 3 API wakes spent, no stalled or unattended wake starts another 3
+        self.stalled_supervisor(ago=3 * 3600)
+        path = os.path.join(self.home, '.claude', 'supervisor', 'revive.json')
+        with open(path, 'w') as fh:
+            json.dump({'apierr:local_sup': {'session': 'local_sup', 'cli': 'cli-sup', 'kind': 'apierr', 'attempts': 3,
+                                            'planned_at': datetime.now().timestamp() - 3600}}, fh)
+        out = self.plan(SUPERVISOR_USAGE='yes')
+        self.assertEqual(out['targets'], [], out)
+        self.assertTrue(any(n.startswith('GIVEUP-APIERR local_sup') for n in out['notes']), out)
+        self.assertFalse(any(n.startswith(('GIVEUP-STALLED', 'WAIT-STALLED')) for n in out['notes']), out)
+
+    def test_a_busy_cut_supervisor_is_not_woken_by_another_reason(self):
+        self.stalled_supervisor(ago=3 * 3600)
+        with open(os.path.join(self.cli, 'cli-sup.json')) as fh:
+            rec = json.load(fh)
+        rec['status'] = 'busy'
+        with open(os.path.join(self.cli, 'cli-sup.json'), 'w') as fh:
+            json.dump(rec, fh)
+        out = self.plan(SUPERVISOR_USAGE='yes')
+        self.assertEqual(out['targets'], [], out)
+        self.assertTrue(any(n.startswith('BUSY local_sup apierr') for n in out['notes']), out)
+        self.assertFalse('stalled' in json.dumps(self.revive_state()), self.revive_state())
+
     def test_a_running_supervisor_cut_long_ago_gets_one_message_apierr_not_stalled(self):
         self.take_lock()
         folder = os.path.join(self.home, '.claude', 'supervisor', 'locks')
@@ -1333,19 +1500,6 @@ class WatcherApiErrorTest(ApiErrorBase):
 
     def setUp(self):
         super().setUp()
-        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.listener.bind(('127.0.0.1', 0))
-        self.listener.listen(16)
-        self.addCleanup(self.listener.close)
-
-        def drain():   # accept and close every probe, or the backlog fills and later probes hang
-            while True:
-                try:
-                    self.listener.accept()[0].close()
-                except OSError:
-                    return
-        threading.Thread(target=drain, daemon=True).start()
-        self.env.update(SUPERVISOR_API_HOST='127.0.0.1', SUPERVISOR_API_PORT=str(self.listener.getsockname()[1]))
         self.take_lock()
         self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--phase', 'guardia')
 
@@ -1385,11 +1539,8 @@ class WatcherApiErrorTest(ApiErrorBase):
     def test_not_without_network_nor_while_the_error_is_younger_than_20_s(self):
         self.supervisor([self.error(40)])
         self.assertEqual(self.apierr(self.watch(timeout='1', SUPERVISOR_API_HOST='watch-test.invalid')), [])
-        closed = socket.socket()
-        closed.bind(('127.0.0.1', 0))
-        port = closed.getsockname()[1]
-        closed.close()   # the name resolves but nothing listens: TCP is refused
-        self.assertEqual(self.apierr(self.watch(timeout='1', SUPERVISOR_API_PORT=str(port))), [])
+        # the name resolves but nothing listens: TCP is refused
+        self.assertEqual(self.apierr(self.watch(timeout='1', SUPERVISOR_API_PORT=self.closed_port())), [])
         self.supervisor([self.error(5)])
         self.assertEqual(self.apierr(self.watch(timeout='1')), [])
         self.supervisor([self.error(40)])

@@ -248,6 +248,7 @@ def cmd_self_test(args):
     threading.Thread(target=drain, args=(api_listener,), daemon=True).start()
     env = dict(os.environ, SUPERVISOR_SKILL_FILE=skill, SUPERVISOR_LOCK_HOME=lock_home, SUPERVISOR_SESSIONS_DIR=sessions_dir,
                SUPERVISOR_API_HOST='127.0.0.1', SUPERVISOR_API_PORT=str(api_listener.getsockname()[1]),
+               SUPERVISOR_API_PROBE_GAP_S='0.1',
                SUPERVISOR_APP_SESSIONS_GLOB=os.path.join(tmp, 'app', '*', '*', 'local_*.json'),
                SUPERVISOR_PROJECTS_DIR=projects_t, SUPERVISOR_HEAVY_JOB=os.path.join(tmp, 'fake-heavy'),
                SUPERVISOR_NOTIFY=os.path.join(tmp, 'fake-notify'), SUPERVISOR_NUDGE=os.path.join(tmp, 'fake-nudge'),
@@ -2017,15 +2018,26 @@ def cmd_self_test(args):
           and 'SendMessage' in reason and 'get_usage' in reason and 'supervisor-lock hold --session local_sup --target <id>' in reason
           and 'Una sesión cortada no se cierra: no ha terminado.' in reason and 'cierra una sesión terminada' not in reason
           and 'La cuenta tiene uso ahora.' in reason and 'Eres la supervisora de proj' in reason)
+    check('hook: the transient API cut goes the APIERR way (revive --text, then --sent), never a message of its own',
+          'supervisor-lock revive --text <id>' in reason and 'supervisor-lock revive --sent <id>' in reason
+          and '(local_cuta)' in reason.partition('Por un error de conexión')[2]
+          and '(local_cutl)' in reason.partition('Por un error de conexión')[0])
     r = hook(stop(background_tasks=[armed_task]))
     check('hook: the cut block comes at most once every 10 min per lock (the closable block has its own stamp)',
-          'cortadas por el límite' not in json.loads(r.stdout or '{}').get('reason', ''))
+          'cortadas que ya pueden seguir' not in json.loads(r.stdout or '{}').get('reason', ''))
     check('hook: stop_hook_active -> never the cut block',
           (os.remove(cut_stamp) or True) and hook(stop(background_tasks=[armed_task], stop_hook_active=True)).stdout == '')
     write_jsonl(tpath('cli-cutl'), [text_rec(4100), api_rec(4000, 'rate_limit', lim_text), text_rec(10, 'user')], age=10)  # resumed
     reason = json.loads(hook(stop(background_tasks=[armed_task])).stdout or '{}').get('reason', '')
     check('hook: a cut session resumed since the cache was written is skipped', '(local_cuta)' in reason and 'local_cutl' not in reason)
     os.remove(cut_stamp)
+    closed = socket.socket()
+    closed.bind(('127.0.0.1', 0))
+    closed_port = closed.getsockname()[1]
+    closed.close()   # nothing listens there: the API does not answer
+    r = hook(stop(background_tasks=[armed_task]), hook_env=dict(env, SUPERVISOR_API_PORT=str(closed_port)))
+    check('hook: while the API does not answer, a transient API cut orders nothing (no block, no stamp)',
+          'cortadas' not in json.loads(r.stdout or '{}').get('reason', '') and not os.path.exists(cut_stamp))
     run('hold', '--dir', repo, '--session', 'local_sup', '--target', 'local_cuta', '--reason', 'regla Y')
     reason = json.loads(hook(stop(background_tasks=[armed_task])).stdout or '{}').get('reason', '')
     check('hook: a held cut session is skipped; nothing left -> no cut block', 'cortadas' not in reason)
