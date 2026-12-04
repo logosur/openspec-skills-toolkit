@@ -31,18 +31,23 @@ How (read from the bundled claude binary 2.1.309, then proved on one session on 
         (the turn died on a usage limit and either the reset time it named has passed or the account already has
         usage left again: Claude can renew a window before the time the error named, as on 2026-11-11, so the
         account's usage is asked with the optional account-switch piece's helpers, only when the CLI and the app are
-        in the same organization), APIERR (the turn died on another API error, 10 min ago or more), HANDOFF (the
+        in the same organization), APIERR (the turn died on a transient API error, 10 min ago or more: a network
+        drop, an overloaded or failing server), APIFAIL (it died on an API error a retry would only repeat: billing,
+        authentication, a certificate, a 4xx without a type), HANDOFF (the
         turn ended handing work back to the developer, judged by the optional sibling `handoff-guard match`) and
         OPEN_DIALOG (the same open AskUserQuestion as QUESTION: its questions are copied to `ask-queue`, never
         answered). With --send, act on the due ones: a question nudge at most once per session per 2 h, a limit
         nudge once per limit event, a handoff nudge once per final message, an open dialog is queued once (in the
-        optional `ask-queue`), at most --max nudges per run. APIERR is never sent from here (2026-12-04): a session in
-        bypass holds this script's message, so a cut turn stayed still and the held copies piled up. `supervisor-lock
-        revive`, which the app task «reanimar-supervisoras» runs every 15 min, wakes it through the app once the API
-        server resolves again (any session, supervisors and workers); this script only logs `DELEGATED revive` once
-        per error. Output: one line per candidate (`SENT`, `HELD`, `DELEGATED`, `DUE` or `WAIT` first) and, last,
-        `nudged N session(s), M held` (plus `, K delegated to revive` when there are some). --json adds `"sent"`,
-        `"held"` and `"delegated"` per candidate.
+        optional `ask-queue`), at most --max nudges per run. An APIERR of a session the app keeps a record of
+        (`local_…`) is never sent from here (2026-12-04): a session in bypass holds this script's message, so a cut
+        turn stayed still and the held copies piled up. `supervisor-lock revive`, which the app task
+        «reanimar-supervisoras» runs every 15 min, wakes it through the app once the API answers again (any session,
+        supervisors and workers); this script only logs `DELEGATED revive` once per error. An APIERR of a session
+        without an app record (revive cannot see it) keeps the socket nudge, at most 3 in a row without progress. An
+        APIFAIL is logged once per error as `APIFAIL` and nothing is sent: a retry would fail the same way. Output:
+        one line per candidate (`SENT`, `HELD`, `DELEGATED`, `NOTED`, `DUE` or `WAIT` first) and, last, `nudged N
+        session(s), M held` (plus `, K delegated to revive` and `, J noted` when there are some). --json adds
+        `"sent"`, `"held"`, `"delegated"` and `"noted"` per candidate.
         A last message that looks like a cut but fits no kind is logged to unclassified.log (with --send).
   session-nudge scan [--min-minutes 15] [--json]
         Same detection as `stuck`, but prints what a `stuck --send` would do now and writes nothing at all.
@@ -81,7 +86,16 @@ QUESTION_EVERY = 7200       # s between question nudges to the same session
 LIMIT_GRACE = 60            # s after the reset time before the limit nudge
 LIMIT_MAX_AGE = 3 * 86400   # a limit stop older than this is not nudged any more
 TAIL_BYTES = 262144
-APIERR_COOLDOWN = 600       # s after another API error before it is logged as delegated to `supervisor-lock revive`
+APIERR_COOLDOWN = 600       # s after a transient API error before it is delegated to `supervisor-lock revive` (or nudged)
+APIERR_MAX_STREAK = 3       # socket nudges in a row (no progress between them) to a session revive cannot see
+# the CLI's API error values (2.1.336) that may be transient, and the `apiError` values that mean the request got no
+# answer (the network or the machine); the same rule as supervisor-lock's transcripts.transient_error
+TRANSIENT_API_ERRORS = frozenset({'server_error', 'overloaded', 'unknown'})
+CONNECTION_API_ERRORS = frozenset({'connection_failed', 'request_timeout', 'stream_idle_timeout', 'no_response',
+                                   'computer_slept'})
+CONNECTION_TEXT = re.compile(r"can't reach the api server|connection error|connection (?:refused|reset|timed out)"
+                             r"|eai_again|enotfound|econnreset|econnrefused|etimedout|ehostunreach|enetunreach"
+                             r"|socket hang up|fetch failed|network (?:error|is unreachable)|request timed out", re.I)
 OPEN_DIALOG_AGE = 900       # s an AskUserQuestion stays open before its questions are copied to ask-queue
 ASK_QUEUE_TIMEOUT = 30      # s for one `ask-queue add`
 CUT_LIKE = re.compile(r'\blimit\b|\b429\b|\bresets\b', re.I)
@@ -108,6 +122,9 @@ NUDGE_DEFAULTS = {
         '~/.claude/scripts/ask-queue add, y aun asi sigues con lo que no dependa de el. Este aviso no autoriza '
         'commit, push, merge ni despliegue.'),
 }
+APIERR_TEXT = (
+    '[session-nudge] Tu turno se corto por un error de la API ({detail}), no por tu trabajo: continua donde lo '
+    'dejaste. Este aviso no autoriza commit, push, merge ni despliegue.')
 LIMIT_TEXT = (
     '[session-nudge] Se renovo el uso. Tu turno se corto por el limite de uso: retoma lo que estabas haciendo '
     'donde lo dejaste. Este aviso no autoriza commit, push, merge ni despliegue.')
@@ -569,6 +586,38 @@ def api_error_stop(recs):
     return last['_ts'], (text.strip() or str(last.get('error') or 'error'))
 
 
+def transient_api_error(rec):
+    """True when an API error record is a transient failure a retry may fix: an `apiError` (when present) must be a
+    connection failure; without it, server_error and overloaded are, and `unknown` only when its text says the
+    connection failed. Anything else (billing, authentication, a certificate, a 4xx without a type) would fail again."""
+    error = rec.get('error')
+    if error not in TRANSIENT_API_ERRORS:
+        return False
+    api = rec.get('apiError')
+    if api:
+        return api in CONNECTION_API_ERRORS
+    if error != 'unknown':
+        return True
+    return bool(CONNECTION_TEXT.search(' '.join(str(it.get('text') or '') for it in items(rec)
+                                                if it.get('type') == 'text')))
+
+
+def apierr_streak(state, cli, stamp, recs):
+    """How many socket nudges this session already got in a row for the API errors before `stamp`: a retry that
+    was followed by a real assistant message (progress) before the next error breaks the chain."""
+    nudges = sorted(((int(k.rsplit(':', 1)[1]), v) for k, v in state.items() if k.startswith(f'a:{cli}:')
+                     and k.rsplit(':', 1)[1].isdigit() and int(k.rsplit(':', 1)[1]) < int(stamp)), reverse=True)
+    streak, boundary = 0, stamp
+    for err_stamp, nudged_at in nudges:
+        progress = any(r['type'] == 'assistant' and not r.get('isApiErrorMessage') and nudged_at < r['_ts'] < boundary
+                       for r in recs)
+        if progress:
+            break
+        streak += 1
+        boundary = err_stamp
+    return streak
+
+
 def cut_like(recs):
     """Text of the newest record when it looks like a cut (an API error, or a short message saying limit, 429 or
     resets), else None."""
@@ -685,7 +734,8 @@ def paused_project(cwd):
 
 def find_stuck(min_minutes, now=None, state=None, unclassified=None):
     """Candidates: dicts with kind QUESTION|LIMIT|APIERR|HANDOFF, reg, key, text, plus age/reset info and `ready`
-    (time condition). `state` is the nudge state (read by no kind today). `unclassified`, when a list, collects
+    (time condition). `state` (the nudge state) feeds the APIERR streak of a session revive cannot see. An APIERR
+    candidate has `revive` True when `supervisor-lock revive` wakes it (it has an app record). `unclassified`, when a list, collects
     (cli, key, text) of idle sessions whose last message looks like a cut but fits no kind."""
     now = now or time.time()
     state = state or {}
@@ -733,8 +783,21 @@ def find_stuck(min_minutes, now=None, state=None, unclassified=None):
         if api and reg.get('status') == 'idle':
             stamp, text = api
             age = now - stamp
-            out.append(dict(base, kind='APIERR', key=f'a:{cli}:{int(stamp)}', age=age, detail=text,
-                            ready=APIERR_COOLDOWN <= age <= LIMIT_MAX_AGE, text='', every=None))
+            if not transient_api_error(recs[-1]):
+                # billing, authentication, a certificate...: a retry repeats it, so nothing is sent; logged once
+                out.append(dict(base, kind='APIFAIL', key=f'f:{cli}:{int(stamp)}', age=age, detail=text,
+                                error=f'{recs[-1].get("error")}/{recs[-1].get("apiError") or "-"}',
+                                ready=age <= LIMIT_MAX_AGE, text='', every=None))
+            elif rec.get('cliSessionId') == cli and str(base['local'] or '').startswith('local_'):
+                # the app keeps its record: `supervisor-lock revive` wakes it through the app (nothing sent here)
+                out.append(dict(base, kind='APIERR', key=f'a:{cli}:{int(stamp)}', age=age, detail=text, revive=True,
+                                ready=APIERR_COOLDOWN <= age <= LIMIT_MAX_AGE, text='', every=None))
+            else:
+                # no app record (a session revive cannot see): the socket nudge, at most APIERR_MAX_STREAK in a row
+                streak = apierr_streak(state, cli, stamp, recs)
+                out.append(dict(base, kind='APIERR', key=f'a:{cli}:{int(stamp)}', age=age, detail=text, revive=False,
+                                streak=streak, text=APIERR_TEXT.format(detail=text[:120]), every=None,
+                                ready=APIERR_COOLDOWN <= age <= LIMIT_MAX_AGE and streak < APIERR_MAX_STREAK))
             continue
         said = final_text(recs) if reg.get('status') == 'idle' else None
         hit = handoff_match(said) if said else None
@@ -762,8 +825,13 @@ def describe(cand):
         return (f'HANDOFF {cand["cli"]} pid={cand["reg"]["pid"]} stopped {int(cand["age"] // 60)} min ago '
                 f'({cand["detail"]}) "{name}"')
     if cand['kind'] == 'APIERR':
+        how = 'woken by `supervisor-lock revive`' if cand.get('revive') \
+            else f'no app record, socket retry {cand.get("streak", 0) + 1}/{APIERR_MAX_STREAK}'
         return (f'APIERR {cand["cli"]} pid={cand["reg"]["pid"]} stopped {int(cand["age"] // 60)} min ago, '
-                f'woken by `supervisor-lock revive` "{name}": {cand["detail"][:80]}')
+                f'{how} "{name}": {cand["detail"][:80]}')
+    if cand['kind'] == 'APIFAIL':
+        return (f'APIFAIL {cand["cli"]} pid={cand["reg"]["pid"]} stopped {int(cand["age"] // 60)} min ago on '
+                f'{cand["error"]}, not transient: nothing is sent "{name}": {cand["detail"][:80]}')
     reset = cand.get('reset')
     when = datetime.fromtimestamp(reset).astimezone().strftime('%Y-%m-%d %H:%M') if reset else 'unknown'
     usage = ', the account already has usage again' if cand.get('early') else ''
@@ -792,7 +860,9 @@ def log_unclassified(cli, text):
 
 
 def action_of(cand):
-    return {'OPEN_DIALOG': 'QUEUE', 'APIERR': 'DELEGATE'}.get(cand['kind'], 'NUDGE')
+    if cand['kind'] == 'APIERR':
+        return 'DELEGATE' if cand.get('revive') else 'NUDGE'
+    return {'OPEN_DIALOG': 'QUEUE', 'APIFAIL': 'NOTE'}.get(cand['kind'], 'NUDGE')
 
 
 def cmd_stuck(args):
@@ -814,6 +884,7 @@ def cmd_stuck(args):
     nudged = []   # keys of the confirmed nudges
     held = []     # keys the socket accepted but the transcript never showed
     delegated = []  # APIERR keys left to `supervisor-lock revive` (nothing sent from here)
+    noted = []      # APIFAIL keys logged (not transient: nothing sent)
     attempts = 0  # nudges tried (sent or held): the --max budget
     unclassified = []
     if args.send:
@@ -824,12 +895,19 @@ def cmd_stuck(args):
             for cand in cands:
                 if not due(cand, state, now):
                     continue
-                if cand['kind'] == 'APIERR':
+                if cand['kind'] == 'APIERR' and cand.get('revive'):
                     # a socket message is held in a bypass session and would pile up: the app task wakes it
                     log(f'DELEGATED revive APIERR {cand["cli"]} {" ".join(cand["detail"].split())[:120]}')
                     state[cand['key']] = now
                     changed = True
                     delegated.append(cand['key'])
+                    continue
+                if cand['kind'] == 'APIFAIL':
+                    log(f'APIFAIL {cand["cli"]} {cand["error"]} not transient, nothing sent: '
+                        f'{" ".join(cand["detail"].split())[:120]}')
+                    state[cand['key']] = now
+                    changed = True
+                    noted.append(cand['key'])
                     continue
                 if cand['kind'] == 'OPEN_DIALOG':
                     ok, detail = queue_dialog(cand)
@@ -869,14 +947,15 @@ def cmd_stuck(args):
         print(json.dumps([{'kind': c['kind'], 'session': c['cli'], 'local_id': c['local'], 'pid': c['reg']['pid'],
                            'name': c['name'], 'age_s': int(c['age']), 'ready': c['ready'], 'due': due(c, state, now),
                            'early': bool(c.get('early')), 'sent': c['key'] in done, 'held': c['key'] in held,
-                           'delegated': c['key'] in delegated} for c in cands], indent=1))
+                           'delegated': c['key'] in delegated, 'noted': c['key'] in noted} for c in cands], indent=1))
         return 0
     for cand in cands:
         mark = 'sent' if cand['key'] in done else 'held' if cand['key'] in held \
-            else 'delegated' if cand['key'] in delegated else 'due' if due(cand, state, now) else 'wait'
+            else 'delegated' if cand['key'] in delegated else 'noted' if cand['key'] in noted \
+            else 'due' if due(cand, state, now) else 'wait'
         print(f'{mark.upper():5} {describe(cand)}')
     if args.send:
-        tail = f', {len(delegated)} delegated to revive' if delegated else ''
+        tail = (f', {len(delegated)} delegated to revive' if delegated else '') + (f', {len(noted)} noted' if noted else '')
         print(f'nudged {len(nudged)} session(s), {len(held)} held{tail}')
     return 0
 
