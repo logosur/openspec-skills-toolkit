@@ -125,11 +125,25 @@ local lleva el mismo (el vigilante del sistema la renombra). Los títulos salen 
 | Otra hija | `<project> · <tarea>` (`worker_session_title`) |
 | Corredor de pruebas en la nube | `Tests en la nube de <project>` (lo pone `cloud-tests`) |
 
-Justo después de `acquire`, renombra tu propia sesión con `set_session_title` (`"self"`) al título que
-`$L titles --session <tu id>` te da en su línea `RENAME`. Abre la de preguntas, la de cierre y cada hija con su título; si
-`start_session` no lo admite, renómbrala con `set_session_title` nada más abrirla. Cuando un `beat` imprima `RENAME <id> <rol> «actual» -> «esperado»`, renombra esa
-sesión con `set_session_title`. Un título que parezca una salida de `supervisor-lock` (`HELD …`, `session=local_…`) lo
-rechaza el script. Un script nunca edita las fichas de la app: renombra la propia sesión.
+Un script nunca edita las fichas de la app: solo la herramienta `set_session_title` cambia un nombre. Por eso el nombre
+no depende de que tú leas un aviso; lo aplican tres piezas:
+
+1. **Tú, al abrir cada sesión.** Justo después de `acquire`, renombra la tuya (`"self"`) al título de la línea `RENAME`
+   de `$L titles --session <tu id>`. Abre la de preguntas, la de cierre y cada hija con su título; si `start_session` no
+   lo admite, renómbrala con `set_session_title` nada más abrirla.
+2. **El hook de fin de turno.** `titles`, el vigilante del sistema y cada `beat` anotan los renombrados pendientes
+   (`RENAME <id> <rol> «actual» -> «esperado»`; el rol `child` es una hija tuya que no lleva `<project> · <tarea>`). Si
+   queda uno de tu proyecto, el hook no te deja terminar el turno hasta que lo renombres: te da el id y el título exacto.
+   Como mucho dos veces por sesión y título; si la app se niega, `$L titles --declined <id>` y sigue.
+3. **La tarea programada `reanimar-supervisoras`** (cada 15 min, en cada cuenta) aplica `$L titles --json` con
+   `set_session_title`, también en proyectos en pausa y en sesiones sin proceso, donde no hay turno que bloquear.
+   Renombrar no manda ningún mensaje ni despierta a nadie. Si la app se niega (un título que puso el desarrollador), lo
+   anota con `--declined` y no lo reintenta en 24 h.
+
+Una hija que el desarrollador renombró a mano, una sesión que abrió él y las de una tarea programada no se tocan.
+`$L titles` dice además cuánto lleva pendiente cada renombrado (`PENDING`) y sale con 1 si alguno pasa de 45 min:
+ninguna de las tres piezas lo está aplicando. Un título que parezca una salida de `supervisor-lock` (`HELD …`,
+`session=local_…`) lo rechaza el script.
 
 **Sesiones hijas en la barra lateral.** La de cierre debe colgar de ti. La de preguntas, no: vive en el nivel
 superior de la barra lateral, porque la app enseña los diálogos pendientes de una sesión hija en la ventana de su madre

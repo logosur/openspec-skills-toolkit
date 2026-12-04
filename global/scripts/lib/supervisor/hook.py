@@ -10,7 +10,7 @@ from datetime import datetime
 from . import (
     ask_gate, backlog, census, closable, closing, cloud,
     deny, developer, guard_report, interrupted, language, lint,
-    lock as lock_mod, providers, session_roles, subprojects, supervised, util,
+    lock as lock_mod, providers, session_roles, subprojects, supervised, titles, util,
 )
 
 
@@ -206,6 +206,7 @@ def _hook_decide(raw):
                 # the developer's own messages first; a cut is resumed, never closed
                 reason = (developer.developer_block(owner, local, payload) or paused_limit_block(owner, local)
                           or interrupted.cut_block(owner, local)
+                          or titles.stop_block(owner, local)
                           or ('' if closing.closer_attending(owner) else closable.closable_block(owner, local))
                           or cloud.cloud_block(owner, local)
                           or backlog.guard_block(owner, local) or backlog.idle_block(owner, local, payload)
