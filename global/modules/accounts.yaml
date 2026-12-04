@@ -2,7 +2,8 @@ name: accounts
 summary: >-
   Several Claude accounts on one machine: claude-sessions-sync copies the Claude desktop app's Code-tab
   session records between the folders of every account and organisation, so after switching account the
-  sidebar lists the same sessions, which continue the same conversations; and account-switch makes the
+  sidebar lists the same sessions, which continue the same conversations, and the projects of the Code tab keep
+  the order they were dragged into; and account-switch makes the
   switch transparent: it notices it, asks for the CLI and routines logins that are needed and hands the
   sessions the old account left stopped to one session that resumes them.
 requires:
@@ -19,6 +20,12 @@ optional:
 notes:
   - "Opt-in. `install` writes no service: `./install.sh services` starts the sync (it runs `python3 ~/.claude/scripts/claude-sessions-sync install`, a systemd --user unit); `uninstall` stops it and leaves the session folders as they are."
   - "Its first pass backs up the whole sessions folder to ~/backups/. The app reads the list when it starts or switches account, so new sessions show after a restart of the app."
+  - >-
+    The order of the Code tab's projects lives in the app's Local Storage, one item per account, which the app locks
+    while it runs: claude-sessions-sync copies the newest order to every account only while the app is closed
+    (within a minute of closing it, or when the service starts), by adding to the storage's own log; it never
+    rewrites a file of the app and leaves alone a storage it does not fully understand (lib/app_local_storage.py).
+    An order changed in one account shows in the others after the app has been closed and opened once.
   - "account-switch learns of a switch from claude-sessions-sync. Its resume messages to sessions of other projects pass cross-project-message-gate (module supervision) only with account_switch in that piece's message_exceptions."
   - "In the account-switch config piece, task_cwd is the folder the resume task's session runs in (default: your home) and task_name its title in the app."
   - "account-switch reads the CLI's own login (~/.claude/.credentials.json) to ask Claude for the account's organisation, usage and connectors; it never writes it."
@@ -38,6 +45,7 @@ project_provided:
   - hooks/cross-project-message-gate
 files:
   - {src: global/scripts/claude-sessions-sync, dest: scripts/claude-sessions-sync, mode: "0755"}
+  - {src: global/scripts/lib/app_local_storage.py, dest: scripts/lib/app_local_storage.py}
   - {src: global/scripts/account-switch, dest: scripts/account-switch, mode: "0755"}
   - {src: global/rules/cambio-de-cuenta.md, dest: rules/cambio-de-cuenta.md}
   - {src: global/scheduled-tasks/account-switch-resume/SKILL.md, dest: scheduled-tasks/account-switch-resume/SKILL.md}
