@@ -13,7 +13,7 @@ def mailbox_alive(mailbox):
     if not mailbox:
         return False
     pattern = os.path.join(os.path.dirname(census.app_glob()), glob.escape(str(mailbox)) + '.json')
-    return any(not rec.get('isArchived') for rec in census.read_json_files(pattern))
+    return any(not rec.get('isArchived') for rec in census.read_json_files(pattern, live_only=True))
 
 
 ASK_GATE_MAILBOX_TITLES = settings.QUESTIONS_TITLES  # config `questions_session_titles`

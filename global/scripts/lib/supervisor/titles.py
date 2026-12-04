@@ -39,7 +39,7 @@ def app_records(ids=None):
         patterns = [os.path.join(base, glob.escape(str(i)) + '.json') for i in ids]
     found = {}
     for pattern in patterns:
-        for rec in census.read_json_files(pattern):
+        for rec in census.read_json_files(pattern, live_only=True):
             sid = rec.get('sessionId')
             if not sid or rec.get('isArchived'):
                 continue
