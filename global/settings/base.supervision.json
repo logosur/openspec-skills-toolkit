@@ -1,0 +1,7 @@
+{
+  "defaults": {
+    "env": {
+      "CLAUDE_CODE_MAX_RETRIES": "15"
+    }
+  }
+}

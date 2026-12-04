@@ -626,6 +626,35 @@ class SupervisorReviveExceptionTest(SkillReloadExceptionTest):
         self.plan()
         self.assertRefused(self.send(to=TARGET), f'«{TARGET}» no es una supervisora')
 
+    def plan_apierr(self, session='local_worker', cli=TARGET, ago=60):
+        """An entry of `revive` for a session a transient API error cut (a worker of project-b by default)."""
+        with open(self.revive, 'w') as fh:
+            json.dump({'apierr:' + session: {'session': session, 'cli': cli, 'kind': 'apierr', 'attempts': 1,
+                                             'project': 'project-b', 'planned_at': time.time() - ago}}, fh)
+
+    def test_a_worker_of_another_project_cut_by_an_api_error_passes_by_both_ids(self):
+        self.plan_apierr()
+        self.assertIsNone(self.send(to=TARGET))
+        self.assertIsNone(self.send(to='local_worker'))
+        self.assertIn('allow-supervisor-revive', self.log())
+
+    def test_a_worker_the_plan_did_not_name_is_gated(self):
+        self.plan_apierr(session='local_someone_else', cli=SIBLING)
+        self.assertRefused(self.send(to=TARGET), f'«{TARGET}» no es una supervisora ni una sesión cortada')
+
+    def test_an_apierr_plan_older_than_half_an_hour_is_gated(self):
+        self.plan_apierr(ago=31 * 60)
+        self.assertRefused(self.send(to=TARGET), f'«{TARGET}» no es una supervisora ni una sesión cortada')
+
+    def test_a_supervisor_cut_by_an_api_error_passes_with_its_apierr_entry(self):
+        self.plan_apierr(session=SUPERVISOR_LOCAL, cli=SUPERVISOR_CLI)
+        self.assertIsNone(self.send())
+        self.assertIsNone(self.send(to=SUPERVISOR_CLI))
+
+    def test_a_project_session_cannot_wake_a_cut_worker(self):
+        self.plan_apierr()
+        self.assertRefused(self.send(to=TARGET, cwd=self.proj_a), 'solo la manda la tarea «Reanimar supervisoras»')
+
     # the inherited reload tests do not apply to this marker
     test_config_session_reloads_a_supervisor_by_local_id_without_dialog = None
     test_the_supervisor_may_be_named_by_its_cli_session_id = None
