@@ -11,6 +11,8 @@ Everything runs in a throwaway HOME with synthetic app records; nothing reads or
 """
 import json
 import os
+import subprocess
+import sys
 import time
 import unittest
 
@@ -69,7 +71,15 @@ class JsonListingTest(TitlesEnforcedBase):
         self.child('local_pref', 'demo: pagos')
         self.child('local_detached', 'Informe', lineageDetached=True)   # moved to the top level: still a child
         self.child('local_fine', 'demo · ya bien')
+        self.child('local_bare', 'demo tarea suelta')                 # no separator: the project is not named twice
+        self.child('local_hyphen', 'demo-app ajustes')                # another word, not the project
+        self.child('local_q', 'Preguntas del formulario')             # only an exact role title is left alone
+        self.child('local_c', 'Cierre del sprint')
         got = self.renames()
+        self.assertEqual(got[('local_bare', 'child')]['title'], 'demo · tarea suelta')
+        self.assertEqual(got[('local_hyphen', 'child')]['title'], 'demo · demo-app ajustes')
+        self.assertEqual(got[('local_q', 'child')]['title'], 'demo · Preguntas del formulario')
+        self.assertEqual(got[('local_c', 'child')]['title'], 'demo · Cierre del sprint')
         self.assertEqual(got[('local_kid', 'child')]['title'], 'demo · Arreglar el login')
         self.assertEqual(got[('local_kid', 'child')]['current'], 'Arreglar el login')
         self.assertEqual(got[('local_pref', 'child')]['title'], 'demo · pagos')
@@ -90,10 +100,12 @@ class JsonListingTest(TitlesEnforcedBase):
         self.child('local_task', 'Reanimar', scheduledTaskId='a-task')
         self.child('local_arch', 'Vieja', isArchived=True)
         self.child('local_box', 'Sesión de preguntas de demo')    # the registered questions session: its own role
-        self.child('local_q2', 'Preguntas de la supervisión de demo')   # looks like a questions session
+        self.child('local_q2', 'Sesión de preguntas de demo')   # exactly a questions title, not registered
         self.child('local_closer', 'Cierre de sesiones de demo')
+        self.child('local_sup2', 'Supervisora de demo')
+        self.child('local_none', 'Sin origen', titleSource=None)        # a record without the field is renamable
         got = self.renames()
-        self.assertEqual([k for k in got if k[1] == 'child'], [])
+        self.assertEqual([k for k in got if k[1] == 'child'], [('local_none', 'child')])
 
     def test_the_listing_records_the_pending_renames(self):
         self.child('local_kid', 'Arreglar el login')
@@ -130,6 +142,12 @@ class DeclinedAndStuckTest(TitlesEnforcedBase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn('PENDING local_kid child 46 min', r.stdout)
         self.assertTrue(any('46 min' in n for n in self.titles_json()['notes']))
+        # refused by the app: still listed, but the task is waiting on purpose, so it is not stuck
+        self.assertEqual(self.run_cli('titles', '--declined', 'local_kid').returncode, 0)
+        r = self.run_cli('titles')
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn('PENDING local_kid child 46 min', r.stdout)
+        self.assertIn('la app se negó', r.stdout)
         # resolved: the entry goes and the exit code is 0 again
         self.child('local_kid', 'demo · Arreglar el login')
         r = self.run_cli('titles')
@@ -219,6 +237,95 @@ class StopGateTest(TitlesEnforcedBase):
         with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
             json.dump({'titles_sync': False}, fh)
         self.assertNotIn('set_session_title', self.stop())
+
+
+class SubprojectChildTest(TitlesEnforcedBase):
+    def test_a_child_of_a_subproject_lock_carries_the_scoped_project_once(self):
+        lock_dir = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        path = os.path.join(lock_dir, os.listdir(lock_dir)[0])
+        with open(path) as fh:
+            lock = json.load(fh)
+        lock['subproject'] = 'app'   # not declared any more: the label is its id
+        with open(path, 'w') as fh:
+            json.dump(lock, fh)
+        self.child('local_fine', 'demo · app · login')
+        self.child('local_bare', 'demo arreglos')
+        self.child('local_scoped', 'demo · app: pagos')
+        got = self.renames()
+        self.assertNotIn(('local_fine', 'child'), got)
+        self.assertEqual(got[('local_bare', 'child')]['title'], 'demo · app · arreglos')
+        self.assertEqual(got[('local_scoped', 'child')]['title'], 'demo · app · pagos')
+        self.assertEqual(got[('local_bare', 'child')]['project'], 'demo · app')
+
+
+class RegistryRobustnessTest(TitlesEnforcedBase):
+    def test_an_unreadable_record_keeps_its_pending_entry_and_its_block_count(self):
+        self.record('local_sup', 'Mejora de diseño', titleSource='auto', cliSessionId='cli-sup')
+        self.run_cli('titles')
+        data = self.read_registry()
+        first = data['pending']['local_sup']['first_seen']
+        data['blocks']['local_sup'] = {'title': 'Supervisora de demo', 'count': 2, 'lock': data['pending']['local_sup']['lock']}
+        self.write_registry(data)
+        path = os.path.join(self.app, 'acct', 'org', 'local_sup.json')
+        with open(path, 'w') as fh:
+            fh.write('{"sessionId": "local_sup", "title": "Mejora')   # the app is still writing it
+        for args in (('titles',), ('beat', '--dir', self.repo_dir, '--session', 'local_sup')):
+            r = self.run_cli(*args)
+            self.assertNotIn('Traceback', r.stderr)
+            data = self.read_registry()
+            self.assertEqual(data['pending']['local_sup']['first_seen'], first, args)
+            self.assertEqual(data['blocks']['local_sup']['count'], 2, args)
+        os.remove(path)   # gone for good: now it is pruned with its count
+        self.run_cli('titles')
+        data = self.read_registry()
+        self.assertNotIn('local_sup', data['pending'])
+        self.assertNotIn('local_sup', data['blocks'])
+
+    def test_a_corrupt_or_empty_registry_is_rebuilt(self):
+        self.child('local_kid', 'Arreglar el login')
+        os.makedirs(os.path.dirname(self.registry), exist_ok=True)
+        for broken in ('', '{not json', '[1, 2]', '{"pending": [], "blocks": "x"}'):
+            with self.subTest(broken=broken):
+                with open(self.registry, 'w') as fh:
+                    fh.write(broken)
+                plan = self.titles_json()
+                self.assertEqual([r['session_id'] for r in plan['renames']], ['local_kid'])
+                self.assertEqual(self.read_registry()['pending']['local_kid']['title'], 'demo · Arreglar el login')
+
+    def test_two_processes_writing_the_registry_at_once_lose_nothing(self):
+        code = sl.LOADER + '''
+import sys
+lock = load('supervisor_lock')
+t = lock._module('titles')
+me = sys.argv[2]
+for n in range(40):
+    t.registry_merge([{'session_id': f'{me}-{n}', 'lock': 'k', 'role': 'child', 'project': 'demo', 'current': 'x',
+                       'title': 'demo · x'}], lambda sid, e: False)
+'''
+        env = dict(self.env)
+        procs = [subprocess.Popen([sys.executable, '-c', code, sl.ENTRY, who], env=env, cwd=self.tmp,
+                                  stderr=subprocess.PIPE, text=True) for who in ('a', 'b')]
+        for proc in procs:
+            _, err = proc.communicate(timeout=120)
+            self.assertEqual(proc.returncode, 0, err)
+        pending = self.read_registry()['pending']
+        self.assertEqual(sorted(pending), sorted(f'{w}-{n}' for w in 'ab' for n in range(40)))
+
+    def test_an_applied_rename_is_not_listed_again(self):
+        self.record('local_sup', 'Mejora de diseño', titleSource='auto', cliSessionId='cli-sup')
+        self.child('local_kid', 'Arreglar el login')
+        plan = self.titles_json()
+        self.assertEqual(len(plan['renames']), 2)
+        for r in plan['renames']:   # what the task does with set_session_title
+            extra = {'cliSessionId': 'cli-sup'} if r['session_id'] == 'local_sup' else {
+                'spawnedFrom': {'sessionId': 'local_sup'}}
+            self.record(r['session_id'], r['title'], titleSource='tool', **extra)
+        self.assertEqual(self.titles_json()['renames'], [])
+        self.assertEqual(self.titles_json()['renames'], [])
+        self.assertEqual(self.read_registry()['pending'], {})
+        r = self.run_cli('titles')
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn('RENAME', r.stdout)
 
 
 if __name__ == '__main__':

@@ -168,17 +168,24 @@ def fits_worker_title(title, project, label=None):
 
 
 def _fixed_role_title(title, project, label):
-    """True for a title that already names a fixed role (questions, closing, supervisor): never renamed as a child."""
+    """True for a title that is exactly the supervisor, questions or closing title of the project (its main scope or the
+    lock's subproject): such a session is never renamed as a child. Only the whole title counts, so a child called
+    «Preguntas del formulario» or «Cierre del sprint» still gets the worker title."""
     text = _norm(title)
-    return (any(_norm(m) in text for m in settings.QUESTIONS_TITLES) or any(_norm(c) in text for c in settings.CLOSER_TITLES)
-            or text.startswith(_norm(settings.supervisor_title(project, label))))
+    return any(text == _norm(make(project, scope)) for make in (settings.supervisor_title, settings.questions_title,
+                                                                 settings.closer_title) for scope in {None, label})
 
 
-def child_task(title, project):
-    """What a child does, from its current title: the title without a leading `<project>` and separator."""
+def child_task(title, project, label=None):
+    """What a child does, from its current title: the title without a leading project name (the scoped one first,
+    `<project> · <label>` in a subproject, then the bare project) and its separator, so the project is never named
+    twice. A bare space counts as a separator; a hyphen only with spaces around it (`demo-app` is not `demo`)."""
     title = ' '.join(str(title or '').split())
-    found = re.match(r'\s*' + re.escape(str(project)) + r'\s*[:\u00b7|/\-\u2013\u2014]+\s*(.+)$', title, re.I)
-    return found.group(1).strip() if found else title
+    for name in [settings.scoped_project(project, label)] * (label is not None) + [str(project)]:
+        found = re.match(re.escape(name) + r'(?:\s*[:\u00b7|/\u2013\u2014]\s*|\s+-\s+|\s+)(.+)$', title, re.I)
+        if found:
+            return found.group(1).strip()
+    return title
 
 
 def child_rename(lock, sid, rec, named):
@@ -196,7 +203,7 @@ def child_rename(lock, sid, rec, named):
     if not current or util.title_refusal(current) or fits_worker_title(current, project, label) \
             or _fixed_role_title(current, project, label):
         return None
-    return current, settings.worker_title(project, child_task(current, project), label)
+    return current, settings.worker_title(project, child_task(current, project, label), label)
 
 
 def role_renames(lock, records):
@@ -266,16 +273,40 @@ def _prune_declined(data, now):
             del data['declined'][sid]
 
 
+def record_unreadable(sid):
+    """True when the app keeps a record file for `sid` but none of its copies can be read now (a file the app is still
+    writing): the scan did not see the session, which is not the same as the session being renamed, archived or gone.
+    False when there is no file (gone), when a copy is archived, or when a copy reads."""
+    base = os.path.dirname(census.app_glob())
+    paths = glob.glob(os.path.join(base, glob.escape(str(sid)) + '.json'))
+    if not paths:
+        return False
+    for path in paths:
+        if census.archived_in_head(path) is True:
+            return False
+        try:
+            with open(path) as fh:
+                if isinstance(json.load(fh), dict):
+                    return False
+        except (OSError, ValueError):
+            continue
+    return True
+
+
 def registry_merge(renames, prunable, now=None):
     """Record `renames` as pending (the first time each (session, title) was seen is kept) and drop every pending entry,
     and its Stop block count, that `prunable(sid, entry)` says this scan covered and no longer lists: it was resolved.
-    Returns the pending entries after the merge."""
+    An entry whose app record cannot be read right now (record_unreadable) keeps its entry and its count: otherwise a
+    half-written record would reset the Stop gate's budget. Returns the pending entries after the merge."""
     now = time.time() if now is None else now
     listed = {r['session_id']: r for r in renames}
+    current = registry_load()
+    unreadable = {sid for sid in set(current['pending']) | set(current['blocks'])
+                  if sid not in listed and record_unreadable(sid)}
     with registry_locked() as data:
         pending = data['pending']
         for sid, entry in list(pending.items()):
-            if sid not in listed and (not isinstance(entry, dict) or prunable(sid, entry)):
+            if sid not in listed and sid not in unreadable and (not isinstance(entry, dict) or prunable(sid, entry)):
                 del pending[sid]
         for sid, r in listed.items():
             old = pending.get(sid)
@@ -522,7 +553,7 @@ def pending_report(renames, now=None):
         until = declined_until(data, r['session_id'], now)
         refused = f' (la app se negó; la tarea espera hasta {time.strftime("%H:%M", time.localtime(until))})' if until else ''
         lines.append(f'PENDING {r["session_id"]} {r["role"]} {util.span(age)} «{r["title"]}»{refused}')
-        if age > PENDING_STUCK_S:
+        if age > PENDING_STUCK_S and not until:   # a refusal is listed, but the task is waiting on purpose
             stuck.append(lines[-1])
     return lines, stuck
 

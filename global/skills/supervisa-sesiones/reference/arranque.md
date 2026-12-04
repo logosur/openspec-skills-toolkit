@@ -122,7 +122,7 @@ local lleva el mismo (el vigilante del sistema la renombra). Los títulos salen 
 | Supervisora | `Supervisora de <project>` (`supervisor_session_title`) |
 | Preguntas | el de `questions_session_title` |
 | Cierre | `Cierre de sesiones de <project>` (`closer_session_title`) |
-| Otra hija | `<project> · <tarea>` (`worker_session_title`) |
+| Otra hija | `<project> · <tarea>` (`worker_session_title`; en un subproyecto, `<project>` es `<proyecto> · <etiqueta>`) |
 | Corredor de pruebas en la nube | `Tests en la nube de <project>` (lo pone `cloud-tests`) |
 
 Un script nunca edita las fichas de la app: solo la herramienta `set_session_title` cambia un nombre. Por eso el nombre
@@ -141,7 +141,9 @@ no depende de que tú leas un aviso; lo aplican tres piezas:
    anota con `--declined` y no lo reintenta en 24 h.
 
 Una hija que el desarrollador renombró a mano, una sesión que abrió él y las de una tarea programada no se tocan.
-`$L titles` dice además cuánto lleva pendiente cada renombrado (`PENDING`) y sale con 1 si alguno pasa de 45 min:
+Solo se respeta el título que tecleó él (`titleSource` `user` en la ficha); una ficha sin ese campo, o con `auto` o
+`tool`, se trata como renombrable. `$L titles` dice además cuánto lleva pendiente cada renombrado (`PENDING`) y sale
+con 1 si alguno que la app no rechazó pasa de 45 min:
 ninguna de las tres piezas lo está aplicando. Un título que parezca una salida de `supervisor-lock` (`HELD …`,
 `session=local_…`) lo rechaza el script.
 
