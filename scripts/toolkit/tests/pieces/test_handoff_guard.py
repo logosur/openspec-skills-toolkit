@@ -231,6 +231,29 @@ class QuestionSessionTests(Sandbox):
         self.assertTrue(self.blocked(self.stop(mod, sid, HANDS_BACK)))
         self.assertTrue(self.blocked(self.stop(mod, self.session(mod), HANDS_BACK)))
 
+    def test_the_scan_for_the_ficha_reads_only_the_head_of_each_file(self):
+        mod = self.module()
+        sid = self.session(mod)
+        padding = 'x' * (50 * mod.FICHA_HEAD_BYTES)
+        with open(os.path.join(self.app, 'acct', 'org', 'local_big.json'), 'w') as fh:
+            json.dump({'sessionId': 'local_big', 'cliSessionId': sid, 'title': 'Sesión de preguntas de demo',
+                       'padding': padding}, fh)
+        with open(os.path.join(self.app, 'acct', 'org', 'local_late.json'), 'w') as fh:   # the id only far from the head
+            json.dump({'sessionId': 'local_late', 'cliSessionId': 'other', 'title': 'demo', 'padding': padding,
+                       'mention': sid}, fh)
+        sizes = []
+        real_open = open
+
+        def spy(path, mode='r', *args, **kwargs):
+            fh = real_open(path, mode, *args, **kwargs)
+            if 'b' in mode:
+                real_read = fh.read
+                fh.read = lambda n=-1: (lambda data: sizes.append(len(data)) or data)(real_read(n))
+            return fh
+        with mock.patch.dict(mod.__dict__, {'open': spy}):
+            self.assertTrue(mod.is_question_session(sid, {}, time.time()))
+        self.assertTrue(sizes and max(sizes) <= mod.FICHA_HEAD_BYTES, sizes)
+
     def test_the_titles_come_from_the_supervision_config(self):
         self.config('supervision', {'questions_session_titles': ['Mailbox of']})
         mod = self.module()
