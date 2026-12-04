@@ -16,6 +16,15 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-04 (2): nombres de sesión aplicados sin depender de la supervisora
+
+1. Lee en `arranque.md` el apartado «Nombres de sesión»: ahora los aplican tres piezas (tú al abrir, el hook de fin de
+   turno y la tarea programada `reanimar-supervisoras`), las hijas tienen el rol `child` y `titles` sale con 1 si un
+   renombrado lleva más de 45 min pendiente.
+2. Una vez ahora: ejecuta `$L titles` y aplica cada línea `RENAME <id> <rol> «actual» -> «esperado»` con
+   `set_session_title` (`"self"` si el id es el tuyo), con el título exacto. Si la app se niega,
+   `$L titles --declined <id>` y sigue.
+
 ## 2026-12-04: el vigilante devuelve el turno tras un corte de red (`APIERR`)
 
 1. Lee en `vigilancia.md` las dos filas `APIERR` de la tabla de señales. Si un error de conexión con la API corta tu
