@@ -1,13 +1,15 @@
-"""Dead supervisors to wake and the record of each wake-up."""
+"""Supervisors, and any session an API error cut, to wake through the app task, and the record of each wake-up."""
 import contextlib
 import fcntl
 import glob
 import json
 import os
+import socket
 import sys
+import threading
 import time
 
-from . import census, lock as lock_mod, providers, settings, subprojects, unattended, util
+from . import census, lock as lock_mod, projects, providers, settings, subprojects, transcripts, unattended, util
 
 
 # ---------------------------------------------------------------- revive
@@ -205,6 +207,272 @@ def paused_limit_text(owner):
             '`--state paused --third-party "<qué espera y de quién>"`.')
 
 
+# ---------------------------------------------------------------- apierr
+# Any session of the app (a supervisor, on guard too, or a worker of any project) whose turn a transient API error
+# killed (a network drop: «Can't reach the API server … (EAI_AGAIN)», an overloaded or failing server) stays still
+# for good: its process lives on, idle, and nothing that reaches a session in bypass wakes it (session-nudge's socket
+# message is held by the app). `revive` names it APIERR_AFTER_S after the error, only when the API server's name
+# resolves now, and at most REVIVE_MAX_ATTEMPTS times in a row without progress (an assistant record without error
+# after the last wake). Scheduled-task runs, questions sessions and paused projects are left out.
+APIERR_AFTER_S = 2 * 60
+APIERR_MAX_AGE_S = 3 * 86400     # an older cut is not retried, and its record in revive.json is forgotten
+APIERR_KEY = 'apierr:'           # revive.json key prefix: one entry per session (its app `local_…` id)
+TRANSIENT_API_ERRORS = transcripts.TRANSIENT_API_ERRORS
+RESOLVE_TIMEOUT_S = 3
+
+
+def api_host():
+    """The API server whose name must resolve before a cut session is woken: $SUPERVISOR_API_HOST (tests) or the
+    supervision piece's `api_host`."""
+    return os.environ.get('SUPERVISOR_API_HOST') or settings.API_HOST
+
+
+def api_port():
+    """The port the TCP probe of api_reachable(tcp=True) connects to: $SUPERVISOR_API_PORT (tests) or 443."""
+    try:
+        return int(os.environ.get('SUPERVISOR_API_PORT') or 443)
+    except ValueError:
+        return 443
+
+
+def api_reachable(host=None, timeout=RESOLVE_TIMEOUT_S, tcp=False):
+    """(True, '') when the API server's name resolves within `timeout` s (and, with `tcp`, a TCP connection to its
+    port opens within the same budget), else (False, why). getaddrinfo has no timeout of its own, so the probe runs in
+    a daemon thread that is abandoned past the budget."""
+    host = host or api_host()
+    result = {}
+
+    def probe():
+        try:
+            ok = bool(socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP))
+            if ok and tcp:
+                socket.create_connection((host, api_port()), timeout=timeout).close()
+            result['ok'] = ok   # set last: a probe abandoned half way never reads as reachable
+        except (OSError, UnicodeError) as exc:
+            result['error'] = str(exc) or exc.__class__.__name__
+    worker = threading.Thread(target=probe, daemon=True)
+    worker.start()
+    worker.join(timeout * (2 if tcp else 1))
+    if result.get('ok'):
+        return True, ''
+    return False, result.get('error') or f'no answer in {timeout:g} s'
+
+
+transient_cut = transcripts.transient_cut
+
+
+def progress_after(recs, since):
+    """True when the transcript has an assistant record without error newer than `since` (the last wake)."""
+    return any(r.get('type') == 'assistant' and not r.get('isApiErrorMessage') and r['_ts'] > since for r in recs)
+
+
+def app_sessions():
+    """sessionId -> the newest app record of every session not archived (the app keeps one copy per account folder)."""
+    out = {}
+    for rec in census.read_json_files(census.app_glob(), live_only=True):
+        sid = rec.get('sessionId')
+        if not isinstance(sid, str) or not sid.startswith('local_'):
+            continue
+        old = out.get(sid)
+        if old is None or (util.num(rec.get('lastActivityAt')) or 0) >= (util.num(old.get('lastActivityAt')) or 0):
+            out[sid] = rec
+    return out
+
+
+def archived_anywhere(sid):
+    """True when any account folder's copy of the session's record is archived (the census skipped those copies)."""
+    for path in glob.glob(os.path.join(os.path.dirname(census.app_glob()), glob.escape(sid) + '.json')):
+        if census.archived_in_head(path):
+            return True
+    return False
+
+
+def project_label(cwd):
+    """The name of the repository a cwd belongs to (its main checkout's folder), else the cwd's own folder name."""
+    common = projects.common_dir_of(cwd) if isinstance(cwd, str) else None
+    if common and os.path.basename(common) == '.git':
+        return os.path.basename(os.path.dirname(common))
+    return os.path.basename(str(cwd or '').rstrip('/')) or '-'
+
+
+def is_questions_title(title):
+    """True for the title of a questions session, which waits for the developer by design."""
+    return any(util.fold_text(m) in util.fold_text(title or '') for m in settings.QUESTIONS_TITLES)
+
+
+def apierr_candidate(sid, rec, now, live):
+    """The candidate dict of one app session record (see apierr_candidates), or None when its turn was not cut by a
+    transient API error or the session is left out."""
+    cli, cwd = rec.get('cliSessionId'), rec.get('cwd')
+    if not isinstance(cli, str) or not isinstance(cwd, str) or rec.get('scheduledTaskId'):
+        return None  # a run of an app scheduled task: its next run comes on its own
+    title = rec.get('title') or ''
+    if is_questions_title(title):
+        return None  # a questions session waits for the developer by design
+    main, _ = transcripts.session_files(cli, cwd)
+    if not main or now - util.file_mtime(main) > APIERR_MAX_AGE_S:
+        return None
+    recs = transcripts.conv_records(main)
+    cut = transient_cut(recs)
+    if not cut or now - cut[0] > APIERR_MAX_AGE_S:
+        return None
+    if (providers.pause_of(cwd) or providers.fallback_of()) or archived_anywhere(sid):
+        return None  # paused by the developer or by the fallback mode, or archived from another account's folder
+    return {'sid': sid, 'cli': cli, 'cwd': cwd, 'title': title, 'recs': recs, 'cut': cut,
+            'busy': (live.get(sid) or {}).get('status') == 'busy'}
+
+
+def apierr_candidates(now):
+    """[dict] of the app's sessions whose turn a transient API error cut: `sid`, `cli`, `cwd`, `title`, `recs`,
+    `cut` (transient_cut) and `busy` (the CLI says it works now). Reads only the tail of each candidate's main
+    transcript, and only of transcripts written in the last APIERR_MAX_AGE_S."""
+    live = live_hosts()
+    out = []
+    for sid, rec in sorted(app_sessions().items()):
+        cand = apierr_candidate(sid, rec, now, live)
+        if cand:
+            out.append(cand)
+    return out
+
+
+WAKERS = {'task': 'la tarea programada de reanimación', 'supervisor': 'tu supervisora',
+          'watcher': 'tu propio vigilante'}
+
+
+def apierr_text(cand, owner, attempt, waker='task'):
+    when = time.strftime('%H:%M', time.localtime(cand['cut'][0]))
+    again = f' Es el intento {attempt} de {REVIVE_MAX_ATTEMPTS}.' if attempt > 1 else ''
+    if owner:
+        resume = ('Antes de seguir: haz el censo de F1 (el corte pudo dejar a medias un merge, un deploy o un test), '
+                  f'vuelve a armar tu vigilante ({rearm(owner)}), relanza lo que muriera en segundo plano y sigue tu '
+                  'ciclo desde donde lo dejaste, sin repetir lo hecho.')
+        scope = scope_note(owner)
+    else:
+        resume = ('Sigue donde lo dejaste, sin repetir lo hecho. Antes comprueba si el corte dejó algo a medias (un '
+                  'merge, un deploy, un test) y vuelve a lanzar lo que muriera en segundo plano: esperas, monitores y '
+                  'subagentes (los trabajos de `heavy-job jobs` lanzados con --detach sí sobreviven).')
+        scope = ''
+    return (f'{REVIVE_MARKER} Tu turno se cortó hacia las {when} por un error de conexión con la API («{cand["cut"][2]}»), '
+            f'no por tu trabajo, y nadie lo retomó. La conexión ya vuelve a funcionar.{scope}{again} Te despierta '
+            f'{WAKERS.get(waker, WAKERS["task"])}, no el desarrollador.\n\n'
+            f'{resume} Este aviso no cambia lo que tenías autorizado.')
+
+
+def plan_apierr(data, now, dead_sessions, lock_owners, lines):
+    """Targets for the sessions a transient API error cut, updating their revive.json entries in `data`. Returns
+    (targets, handled): `handled` is the set of session ids this run deals with (named, waiting for their next try
+    or for the network), so no other reason wakes them in the same run."""
+    targets, handled = [], set()
+    for key in [k for k, e in data.items() if k.startswith(APIERR_KEY)
+                and now - (util.num((e or {}).get('planned_at')) or now) > APIERR_MAX_AGE_S]:
+        del data[key]   # an old streak: its session recovered long ago or was given up
+    cands = [c for c in apierr_candidates(now) if c['sid'] not in dead_sessions]
+    due = []
+    for cand in cands:
+        sid, (ts, error, _text) = cand['sid'], cand['cut']
+        if cand['busy']:
+            lines.append(f'BUSY {sid} apierr: working now, not woken')
+            continue
+        key = APIERR_KEY + sid
+        entry = data.get(key) or {}
+        if entry.get('session') != sid or progress_after(cand['recs'], util.num(entry.get('planned_at')) or 0):
+            entry = {'session': sid, 'kind': 'apierr', 'attempts': 0}   # progress since the last wake: a new streak
+        entry.update(cli=cand['cli'], incident=ts, error=error)
+        data[key] = entry
+        if now - ts < APIERR_AFTER_S:
+            handled.add(sid)
+            lines.append(f'WAIT-APIERR {sid} cut {int(now - ts)} s ago: the CLI may still be retrying')
+        elif entry['attempts'] >= REVIVE_MAX_ATTEMPTS:
+            lines.append(f'GIVEUP-APIERR {sid} attempts={entry["attempts"]}: woken {REVIVE_MAX_ATTEMPTS} times without '
+                         'progress, not woken again until it moves')
+        elif now - (util.num(entry.get('planned_at')) or 0) < REVIVE_RETRY_S:
+            handled.add(sid)
+            lines.append(f'WAIT-APIERR {sid} last_attempt_min={int((now - entry["planned_at"]) / 60)}')
+        else:
+            handled.add(sid)
+            due.append((cand, key, entry))
+    if not due:
+        return targets, handled
+    reachable, why = api_reachable()
+    if not reachable:
+        lines.append(f'NONET {len(due)} session(s) cut by an API error wait: {api_host()} does not resolve ({why})')
+        return targets, handled
+    for cand, key, entry in due:
+        sid = cand['sid']
+        lock_key, owner = lock_owners.get(sid, (None, None))
+        entry['attempts'] += 1
+        entry['planned_at'] = now
+        entry.pop('delivery', None)
+        project = subprojects.lock_project_name(owner, lock_key) if owner else project_label(cand['cwd'])
+        entry['project'] = project
+        targets.append({'session_id': sid, 'project': project, 'key': key, 'reason': 'apierr',
+                        'role': 'supervisor' if owner else 'session', 'cli': cand['cli'], 'error': cand['cut'][1],
+                        'cut_at': time.strftime('%H:%M', time.localtime(cand['cut'][0])),
+                        'attempt': entry['attempts'], 'message': apierr_text(cand, owner, entry['attempts'])})
+        util.hook_log('revive.log', f'PLAN-APIERR {sid} cli={cand["cli"]} error={cand["cut"][1]} '
+                                    f'attempt={entry["attempts"]}')
+    return targets, handled
+
+
+def lock_owners_by_session():
+    """session id -> (lock key, owner) of every supervision lock."""
+    out = {}
+    for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
+        owner = lock_mod.Store().read(os.path.basename(path)[:-5])
+        if owner and owner.get('session_id'):
+            out[owner['session_id']] = (os.path.basename(path)[:-5], owner)
+    return out
+
+
+def record_apierr_wake(cand, by, now=None, owners=None):
+    """Count a wake of the cut session `cand` that does not go through the app task (its supervisor sends the text,
+    or its own watcher ends): the same revive.json entry, attempts and give-up as plan_apierr, so the task does not
+    wake it a second time within REVIVE_RETRY_S. Returns (attempt, owner, lock key), or (None, owner, key) when it was
+    already woken REVIVE_MAX_ATTEMPTS times without progress."""
+    now = time.time() if now is None else now
+    owners = lock_owners_by_session() if owners is None else owners
+    lock_key, owner = owners.get(cand['sid'], (None, None))
+    with revive_locked():
+        data = revive_load()
+        key = APIERR_KEY + cand['sid']
+        entry = data.get(key) or {}
+        if entry.get('session') != cand['sid'] or progress_after(cand['recs'], util.num(entry.get('planned_at')) or 0):
+            entry = {'session': cand['sid'], 'kind': 'apierr', 'attempts': 0}
+        if entry['attempts'] >= REVIVE_MAX_ATTEMPTS:
+            return None, owner, lock_key
+        entry.update(cli=cand['cli'], incident=cand['cut'][0], error=cand['cut'][1], attempts=entry['attempts'] + 1,
+                     planned_at=now, by=by,
+                     project=subprojects.lock_project_name(owner, lock_key) if owner else project_label(cand['cwd']))
+        entry.pop('delivery', None)
+        data[key] = entry
+        revive_save(data)
+    util.hook_log('revive.log', f'WAKE-APIERR {cand["sid"]} by={by} error={cand["cut"][1]} attempt={entry["attempts"]}')
+    return entry['attempts'], owner, lock_key
+
+
+def cmd_revive_text(args):
+    """`revive --text <local_id>`: the wake-up text for one session a transient API error cut, for its supervisor to
+    send (the watcher's `APIERR <id>` line); the wake is counted like one of the app task."""
+    sid = args.text
+    rec = app_sessions().get(sid)
+    cand = apierr_candidate(sid, rec, time.time(), live_hosts()) if rec else None
+    if not cand:
+        print(f'NOT-CUT {sid}: its newest record is not a transient API error (it moved on, or it is left out: '
+              'paused, archived, a questions session or a scheduled run)')
+        return 1
+    attempt, owner, _ = record_apierr_wake(cand, 'supervisor')
+    if attempt is None:
+        print(f'GIVEUP-APIERR {sid}: woken {REVIVE_MAX_ATTEMPTS} times without progress, not woken again until it moves')
+        return 1
+    message = apierr_text(cand, owner, attempt, waker='supervisor')
+    if args.json:
+        print(json.dumps({'session_id': sid, 'error': cand['cut'][1], 'attempt': attempt, 'message': message},
+                         ensure_ascii=False, indent=1))
+    else:
+        print(message)
+    return 0
+
+
 def revive_exhausted(key, owner):
     entry = revive_load().get(key) or {}
     return entry.get('incident') == owner.get('heartbeat') and entry.get('attempts', 0) >= REVIVE_MAX_ATTEMPTS
@@ -212,18 +480,24 @@ def revive_exhausted(key, owner):
 
 def cmd_revive(args):
     now = time.time()
+    if getattr(args, 'text', None):
+        return cmd_revive_text(args)
     if args.sent:
         with revive_locked():
             data = revive_load()
-            for key, entry in data.items():
-                if entry.get('session') == args.sent:
-                    entry['delivery'] = args.delivery or 'unknown'
-                    entry['sent_at'] = now
-                    revive_save(data)
-                    util.hook_log('revive.log', f'SENT {key} {args.sent} delivery={entry["delivery"]} '
-                                           f'attempt={entry.get("attempts")}')
-                    print(f'recorded {key} delivery={entry["delivery"]}')
-                    return 0
+            # the entry planned last for that session: an older one (another reason, another incident) may share it
+            mine = sorted(((util.num((e or {}).get('planned_at')) or 0, k) for k, e in data.items()
+                           if isinstance(e, dict) and e.get('session') == args.sent), reverse=True)
+            if mine:
+                key = mine[0][1]
+                entry = data[key]
+                entry['delivery'] = args.delivery or 'unknown'
+                entry['sent_at'] = now
+                revive_save(data)
+                util.hook_log('revive.log', f'SENT {key} {args.sent} delivery={entry["delivery"]} '
+                                       f'attempt={entry.get("attempts")}')
+                print(f'recorded {key} delivery={entry["delivery"]}')
+                return 0
         print(f'unknown target {args.sent}', file=sys.stderr)
         return 2
     targets, lines = [], []
@@ -252,7 +526,7 @@ def cmd_revive(args):
             dead = dead_supervisors(args.dead_after)
             dead_keys = {k for k, _ in dead}
             for key in [k for k in data if k not in dead_keys
-                        and (data[k] or {}).get('kind') not in ('unattended', 'stalled', 'paused-limit')]:
+                        and (data[k] or {}).get('kind') not in ('unattended', 'stalled', 'paused-limit', 'apierr')]:
                 del data[key]  # alive again (or released): the next death is a new incident
             for key, owner in dead:
                 entry = data.get(key) or {}
@@ -273,12 +547,19 @@ def cmd_revive(args):
                                     'attempt': entry['attempts'], 'message': revive_text(owner)})
                     util.hook_log('revive.log', f'PLAN {key} {owner["session_id"]} attempt={entry["attempts"]}')
                 data[key] = entry
+            # any session (a supervisor in any phase, or a worker) whose turn a transient API error cut: named once
+            # the API server resolves again; one message per session and run, after `dead` and before the others
+            lock_owners = lock_owners_by_session()
+            api_targets, api_handled = plan_apierr(data, now, {o['session_id'] for _, o in dead}, lock_owners, lines)
+            targets.extend(api_targets)
             # a live, idle supervisor whose turn was cut (usage limit, API error) and that nobody woke: the same
             # attempts and give-up as a death, one incident per heartbeat; only while the account has usage
             stalled_keys = set()
             if has_usage is True:
                 stalled = stalled_supervisors(args.stalled_after, now)
                 for key, owner, (reason, ts, detail) in stalled:
+                    if owner['session_id'] in api_handled:
+                        continue   # its API cut is handled above (named, or waiting for its next try or the network)
                     if reason == 'busy':
                         lines.append(f'BUSY {owner["session_id"]} {key}: working now, not woken')
                         continue
@@ -320,7 +601,7 @@ def cmd_revive(args):
             paused_keys = set()
             if has_usage is True:
                 for key, owner, busy in paused_limit_supervisors():
-                    if key in dead_keys or key in stalled_keys:
+                    if key in dead_keys or key in stalled_keys or owner['session_id'] in api_handled:
                         continue
                     paused_keys.add(key)
                     entry = data.get(key) or {}
@@ -357,7 +638,8 @@ def cmd_revive(args):
             # names it, fresh)
             live = live_hosts()
             pending = {k: (o, items) for k, o, items in unattended.unattended_supervisors(now)
-                       if k not in dead_keys and k not in stalled_keys and k not in paused_keys}  # one wake per supervisor: its F1 census sees them
+                       if k not in dead_keys and k not in stalled_keys and k not in paused_keys
+                       and o.get('session_id') not in api_handled}  # one wake per supervisor: its F1 census sees them
             for key in [k for k in data if (data[k] or {}).get('kind') == 'unattended' and k not in pending]:
                 del data[key]
             for key, (owner, items) in sorted(pending.items()):
@@ -391,6 +673,10 @@ def cmd_revive(args):
         print(json.dumps({'targets': targets, 'notes': lines}, ensure_ascii=False, indent=1))
         return 0
     for t in targets:
+        if t.get('reason') == 'apierr':
+            print(f'APIERR {t["session_id"]} {t["project"]} role={t["role"]} error={t["error"]} cut_at={t["cut_at"]} '
+                  f'attempt={t["attempt"]}/{REVIVE_MAX_ATTEMPTS}')
+            continue
         if t.get('reason') == 'stalled':
             print(f'STALLED {t["session_id"]} {t["key"]} cause={t["cause"]} quiet_since={t["quiet_since"]} '
                   f'attempt={t["attempt"]}/{REVIVE_MAX_ATTEMPTS}')

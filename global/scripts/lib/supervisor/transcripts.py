@@ -18,6 +18,10 @@ _TRANSCRIPTS = {}
 _TAILS = {}
 HUMAN_TOOLS = ('mcp__Claude_Browser', 'mcp__claude-in-chrome')
 TAIL_BYTES = 262144
+# the CLI's closed set of `error` values on an API error record (2.1.336): only these three are transient (a network
+# drop, an overloaded or failing server). rate_limit has its own wake (limit cuts, session-nudge LIMIT); authentication,
+# billing, account, invalid request, model and output errors would only fail again
+TRANSIENT_API_ERRORS = frozenset({'server_error', 'overloaded', 'unknown'})
 
 
 def slug_of(cwd):
@@ -230,3 +234,14 @@ def skill_load_after(path, name, floor):
         if rec['type'] == 'user' and not rec.get('isMeta') and ts is not None and ts > floor and _command_names(rec, name):
             return ts
     return None
+
+
+def transient_cut(recs):
+    """(epoch, error, text) when the newest main record of a transcript is a transient API error, else None."""
+    main = [r for r in recs if not r.get('isSidechain')]
+    last = main[-1] if main else {}
+    if last.get('type') != 'assistant' or not last.get('isApiErrorMessage') \
+            or last.get('error') not in TRANSIENT_API_ERRORS:
+        return None
+    text = next((it.get('text') for it in content_items(last) if it.get('type') == 'text'), '')
+    return last['_ts'], last['error'], ' '.join(str(text or last['error']).split())[:160]

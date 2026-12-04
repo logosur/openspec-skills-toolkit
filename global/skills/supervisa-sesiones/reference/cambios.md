@@ -16,6 +16,15 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-04: el vigilante devuelve el turno tras un corte de red (`APIERR`)
+
+1. Lee en `vigilancia.md` las dos filas `APIERR` de la tabla de señales. Si un error de conexión con la API corta tu
+   turno, tu vigilante sale solo con `APIERR self …` en cuanto la API vuelve a responder; si corta el de una sesión del
+   proyecto, sale con `APIERR <id> …` y le envías el texto de `$L revive --text <id>`. Un corte de red ya no sale como
+   `CUT … api`.
+2. Para y vuelve a armar tu vigilante una vez ahora, para que corra con el código nuevo: uno armado antes de este
+   cambio no ve esos cortes.
+
 ## 2026-12-03 (3): tras un cambio de cuenta, comprobar lo que murió y no recargar la skill
 
 1. Lee el párrafo «Tras compactar…» del núcleo: un «[cambio de cuenta]» ya no es motivo para invocar la skill otra vez.

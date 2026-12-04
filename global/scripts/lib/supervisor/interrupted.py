@@ -11,6 +11,10 @@ from . import census, closable, lock as lock_mod, providers, transcripts, util
 # process") but is not: once the limit lifts, nothing resumes it. A session whose newest record is an API error is CUT:
 # never closable, and `wait --owner` says CUT once it can be resumed.
 CUT_API_MIN_S = 120          # an API error older than this is not a blip the CLI retries: resume it
+# A transient API error (transcripts.TRANSIENT_API_ERRORS: a network drop, an overloaded server) is written only after
+# the CLI gave up retrying, so it is resumable sooner; `wait --owner` announces it as APIERR, and only once the API
+# answers again (see watch.py), never as CUT.
+APIERR_WAKE_MIN_S = 20
 CUT_RESUME_MAX_S = 48 * 3600  # a cut older than this is no longer announced (the announced pairs are pruned at 48 h)
 CUT_BLOCK_EVERY_S = 600
 
@@ -24,7 +28,12 @@ def cut_info(row):
         return None
     text = next((it.get('text') for it in transcripts.content_items(recs[-1]) if it.get('type') == 'text'), '')
     return {'reason': 'limit' if recs[-1].get('error') == 'rate_limit' else 'api', 'since': recs[-1]['_ts'],
-            'text': str(text or '').strip()[:100]}
+            'text': str(text or '').strip()[:100], 'error': recs[-1].get('error')}
+
+
+def is_transient(cut):
+    """True for a cut whose API error is transient (announced as APIERR, never as CUT)."""
+    return cut.get('reason') == 'api' and cut.get('error') in transcripts.TRANSIENT_API_ERRORS
 
 
 def resumable_cuts(cuts, now=None):
@@ -39,7 +48,7 @@ def resumable_cuts(cuts, now=None):
         if age > CUT_RESUME_MAX_S:
             continue
         if e['reason'] == 'api':
-            if age > CUT_API_MIN_S:
+            if age > (APIERR_WAKE_MIN_S if is_transient(e) else CUT_API_MIN_S):
                 out.append(e)
             continue
         if not usage:
@@ -50,7 +59,7 @@ def resumable_cuts(cuts, now=None):
 
 
 def announce_cuts(key, cuts, now=None):
-    """`CUT <id> <reason>` lines for the resumable cut sessions not announced yet. Each (id, since) pair is announced
+    """`CUT <id> <reason>` lines (or each entry's own `line`) for the resumable cut sessions not announced yet. Each (id, since) pair is announced
     once (<home>/cuts/<key>.json, entries older than 48 h pruned): a session cut again later has a new `since`."""
     now = time.time() if now is None else now
     path = os.path.join(util.home(), 'cuts', key + '.json')
@@ -68,7 +77,7 @@ def announce_cuts(key, cuts, now=None):
             pair = f'{e["id"]}@{int(e["since"])}'
             if pair not in data:
                 data[pair] = now
-                lines.append(f'CUT {e["id"]} {e["reason"]}')
+                lines.append(e.get('line') or f'CUT {e["id"]} {e["reason"]}')
                 changed = True
         if changed:
             os.makedirs(os.path.dirname(path), exist_ok=True)

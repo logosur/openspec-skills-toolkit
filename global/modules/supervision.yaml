@@ -30,9 +30,13 @@ notes:
     handoff-guard config pieces, and the rule they cite from deploy_rule in the supervision piece.
   - >-
     The app task scheduled-tasks/reanimar-supervisoras/SKILL.md wakes supervisors whose process died, whose turn the
-    usage limit cut, or that left sessions unattended. The installer only writes its prompt: create the task in the
-    desktop app every 15 minutes with that prompt, in each account (account-switch arm copies it to the inactive
-    accounts).
+    usage limit cut, or that left sessions unattended, and any session (supervisor or worker, any project) whose turn
+    a transient API error cut, once the API server's name (supervision piece: api_host) resolves again. The fast
+    path is the supervisor's own watcher (`supervisor-lock wait`): it ends itself, or names the cut child, seconds
+    after the API answers again; the task is the net when no watcher runs. session-nudge leaves those API cuts to
+    them: its own socket message is held by a session in bypass. The installer only writes its prompt: create the
+    task in the desktop app every 15 minutes with that prompt, in each account (account-switch arm copies it to the
+    inactive accounts).
   - >-
     supervisor-lock works without its optional pieces (cloud-tests, routines notify): cloud actions say the provider
     is unavailable and alerts do nothing.
@@ -87,4 +91,8 @@ files:
   - {src: global/rules/modelo-por-rol.md, dest: rules/modelo-por-rol.md}
 hooks:
   - global/settings/hooks.supervision.json
+# A turn cut by a network drop: the CLI retries the API call 15 times (about 5 min, its ceiling without the retry
+# watchdog) instead of 10 (about 2.7 min). Only a default: a machine's own value, or its override's, wins.
+settings:
+  - global/settings/base.supervision.json
 config: [supervision, session-nudge, handoff-guard]

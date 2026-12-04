@@ -35,6 +35,7 @@ DEFAULTS = {
     'account_switch_marker': '[cambio de cuenta]',
     'supervisor_revive_marker': '[reanimar supervisora]',
     'supervisor_revive_valid_s': 1800,
+    'api_host': 'api.anthropic.com',
     'presence_min': 20,
     'dialog_presence_min': 0,
     'fresh_min': 3,
@@ -71,6 +72,8 @@ CONFIG = _load_config('supervision', DEFAULTS)
 ACCOUNT_SWITCH_MARKER = CONFIG['account_switch_marker']
 REVIVE_MARKER = CONFIG['supervisor_revive_marker']
 REVIVE_VALID_S = CONFIG['supervisor_revive_valid_s']   # how long a revive plan lets its marker through
+# the API server `revive` must reach (its name must resolve) before it wakes a session that a connection error cut
+API_HOST = CONFIG['api_host']
 
 # presence: minutes of the developer's input that count as "here", and how fresh a message alone allows a question
 PRESENCE_MIN = CONFIG['presence_min']
