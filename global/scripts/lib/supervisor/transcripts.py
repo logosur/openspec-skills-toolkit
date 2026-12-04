@@ -18,6 +18,18 @@ _TRANSCRIPTS = {}
 _TAILS = {}
 HUMAN_TOOLS = ('mcp__Claude_Browser', 'mcp__claude-in-chrome')
 TAIL_BYTES = 262144
+# the CLI's closed set of `error` values on an API error record (2.1.336): only these three can be transient (a network
+# drop, an overloaded or failing server). rate_limit has its own wake (limit cuts, session-nudge LIMIT); authentication,
+# billing, account, invalid request, model and output errors would only fail again. See transient_error(): a record
+# that also carries `apiError` is transient only for a connection failure, and `unknown` without it only when its
+# text says the connection failed (a 4xx without a type, «Usage credits ran out» and the like are `unknown` too)
+TRANSIENT_API_ERRORS = frozenset({'server_error', 'overloaded', 'unknown'})
+# the `apiError` values (2.1.336) that mean the request never got an answer: the network or the machine, not the account
+CONNECTION_API_ERRORS = frozenset({'connection_failed', 'request_timeout', 'stream_idle_timeout', 'no_response',
+                                   'computer_slept'})
+CONNECTION_TEXT = re.compile(r"can't reach the api server|connection error|connection (?:refused|reset|timed out)"
+                             r"|eai_again|enotfound|econnreset|econnrefused|etimedout|ehostunreach|enetunreach"
+                             r"|socket hang up|fetch failed|network (?:error|is unreachable)|request timed out", re.I)
 
 
 def slug_of(cwd):
@@ -230,3 +242,29 @@ def skill_load_after(path, name, floor):
         if rec['type'] == 'user' and not rec.get('isMeta') and ts is not None and ts > floor and _command_names(rec, name):
             return ts
     return None
+
+
+def transient_cut(recs):
+    """(epoch, error, text) when the newest main record of a transcript is a transient API error, else None."""
+    main = [r for r in recs if not r.get('isSidechain')]
+    last = main[-1] if main else {}
+    if last.get('type') != 'assistant' or not last.get('isApiErrorMessage') or not transient_error(last):
+        return None
+    text = next((it.get('text') for it in content_items(last) if it.get('type') == 'text'), '')
+    return last['_ts'], last['error'], ' '.join(str(text or last['error']).split())[:160]
+
+
+def transient_error(rec):
+    """True when an API error record is a transient failure worth a wake once the API answers: an `apiError` (when
+    present) must be a connection failure; without it, server_error and overloaded are, and `unknown` only when its
+    text says the connection failed."""
+    error = rec.get('error')
+    if error not in TRANSIENT_API_ERRORS:
+        return False
+    api = rec.get('apiError')
+    if api:
+        return api in CONNECTION_API_ERRORS
+    if error != 'unknown':
+        return True
+    text = ' '.join(str(it.get('text') or '') for it in content_items(rec) if it.get('type') == 'text')
+    return bool(CONNECTION_TEXT.search(text))

@@ -775,9 +775,11 @@ class TestApiErrors(NudgeTestCase):
         self.assertEqual(code, 0)
         return json.loads(out)
 
-    def api_error(self, minutes_ago, error='overloaded_error', text='API Error: 529 Overloaded'):
-        return ('assistant', {'isApiErrorMessage': True, 'error': error}, [{'type': 'text', 'text': text}],
-                time.time() - minutes_ago * 60)
+    def api_error(self, minutes_ago, error='overloaded', text='API Error: 529 Overloaded', api_error=None):
+        extra = {'isApiErrorMessage': True, 'error': error}
+        if api_error:
+            extra['apiError'] = api_error
+        return ('assistant', extra, [{'type': 'text', 'text': text}], time.time() - minutes_ago * 60)
 
     def test_real_limit_format_is_a_limit_with_the_reset_the_api_reports(self):
         path = os.path.join(self.tmp, 'real.jsonl')
@@ -810,53 +812,102 @@ class TestApiErrors(NudgeTestCase):
         self.session(status='busy', records=[self.api_error(60)])
         self.assertEqual(self.rows(), [])
 
-    def test_api_error_nudge_text_and_once_per_error(self):
-        s = self.session(status='idle', records=[self.api_error(20)])
-        self.run_cli('stuck', '--send')
-        time.sleep(0.15)
-        self.assertEqual(len(s['inbox'].received), 1)
-        content = s['inbox'].received[0][1]['message']['content']
-        self.assertIn('continua donde lo dejaste', content)
-        self.assertIn('no autoriza commit, push, merge ni despliegue', content)
-        self.run_cli('stuck', '--send')
-        time.sleep(0.15)
-        self.assertEqual(len(s['inbox'].received), 1)
+    def nudge_log(self):
+        path = os.path.join(self.dirs['home'], 'nudges.log')
+        if not os.path.exists(path):
+            return []
+        with open(path) as fh:
+            return fh.read().splitlines()
 
-    def test_at_most_three_retries_in_a_row(self):
+    def test_api_error_is_never_sent_and_is_delegated_once_per_error(self):
+        # 2026-12-04: a socket message is held in a bypass session; `supervisor-lock revive` wakes it through the app
+        s = self.session(status='idle', records=[self.api_error(20)])
+        _, out, _ = self.run_cli('stuck', '--send')
+        self.assertIn('nudged 0 session(s), 0 held, 1 delegated to revive', out)
+        self.assertIn('DELEGATED APIERR', out)
+        self.run_cli('stuck', '--send')
+        time.sleep(0.15)
+        self.assertEqual(s['inbox'].received, [])
+        lines = [ln for ln in self.nudge_log() if 'APIERR' in ln]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn(f'DELEGATED revive APIERR {s["cli"]}', lines[0])
+        self.assertNotIn('HELD', '\n'.join(self.nudge_log()))
+
+    def test_api_error_json_says_delegated_and_spends_no_nudge_budget(self):
+        self.session(status='idle', records=[self.api_error(20)])
+        self.session(records=self.ask_records(30))
+        code, out, _ = self.run_cli('stuck', '--send', '--json', '--max', '1')
+        self.assertEqual(code, 0)
+        rows = {r['kind']: r for r in json.loads(out)}
+        self.assertTrue(rows['APIERR']['delegated'])
+        self.assertFalse(rows['APIERR']['sent'] or rows['APIERR']['held'])
+        self.assertTrue(rows['QUESTION']['sent'] or rows['QUESTION']['held'])
+
+    def test_every_new_error_is_delegated_and_none_is_sent(self):
         s = self.session(status='idle', records=[self.api_error(300)])
         transcript = N.transcript_path({'sessionId': s['cli'], 'cwd': '/work/proj'})
-        sent = 0
         for round_no in range(5):
-            _, out, _ = self.run_cli('stuck', '--send')
-            sent += 'nudged 1' in out
-            # the retry failed again: a newer API error, no progress in between
-            err = self.api_error(240 - 60 * round_no)
+            self.run_cli('stuck', '--send')
+            err = self.api_error(240 - 60 * round_no)   # a newer error each round: a new key
             with open(transcript, 'a') as fh:
-                fh.write(json.dumps({'type': 'user', 'timestamp': iso(time.time() - (250 - 60 * round_no) * 60),
-                                     'message': {'role': 'user', 'content': 'nudge'}}) + '\n')
                 fh.write(json.dumps({'type': err[0], 'timestamp': iso(err[3]),
                                      'message': {'role': 'assistant', 'content': err[2]}, **err[1]}) + '\n')
-            with open(os.path.join(self.dirs['home'], 'state.json')) as fh:  # age the nudge so it sits before the error
-                st = json.load(fh)
-            with open(os.path.join(self.dirs['home'], 'state.json'), 'w') as fh:
-                json.dump({k: v - 3600 * 5 for k, v in st.items()}, fh)
-        self.assertEqual(sent, 3)
+        time.sleep(0.15)
+        self.assertEqual(s['inbox'].received, [])
+        self.assertEqual(sum('DELEGATED revive APIERR' in ln for ln in self.nudge_log()), 5)
 
-    def test_progress_between_errors_resets_the_streak(self):
-        s = self.session(status='idle', records=[self.api_error(600)])
+    def test_api_error_of_a_session_without_an_app_record_keeps_the_socket_nudge(self):
+        # revive only sees sessions the app keeps a record of: one without it is nudged as before, 3 in a row at most
+        s = self.session(status='idle', bypass=False, records=[self.api_error(20)])
+        os.remove(os.path.join(self.dirs['app'], 'acct', 'org', s['local'] + '.json'))
+        _, out, _ = self.run_cli('stuck', '--send')
+        self.assertIn('nudged 1 session(s), 0 held', out)
+        self.assertNotIn('delegated', out)
+        time.sleep(0.15)
+        self.assertEqual(len(s['inbox'].received), 1)
+        self.assertIn('[session-nudge] Tu turno se corto por un error de la API', json.dumps(s['inbox'].received))
+        self.assertFalse(any('DELEGATED' in ln for ln in self.nudge_log()))
+
+    def test_api_error_streak_without_an_app_record_stops_after_three(self):
+        s = self.session(status='idle', bypass=False, records=[self.api_error(300)])
+        os.remove(os.path.join(self.dirs['app'], 'acct', 'org', s['local'] + '.json'))
+        transcript = N.transcript_path({'sessionId': s['cli'], 'cwd': '/work/proj'})
+        for round_no in range(4):
+            self.run_cli('stuck', '--send')
+            err = self.api_error(240 - 60 * round_no)
+            with open(transcript, 'a') as fh:
+                fh.write(json.dumps({'type': err[0], 'timestamp': iso(err[3]),
+                                     'message': {'role': 'assistant', 'content': err[2]}, **err[1]}) + '\n')
+        time.sleep(0.15)
+        self.assertEqual(len(s['inbox'].received), 3)
+
+    def test_non_transient_api_error_is_noted_as_what_it_is_not_delegated(self):
+        # billing, a client certificate, a 4xx without a type: a retry repeats it, so it is never «DELEGATED revive»
+        cases = [self.api_error(20, error='unknown', text='Usage credits ran out. Add more to keep going.'),
+                 self.api_error(20, error='server_error', text='API Error: certificate required',
+                                api_error='client_certificate'),
+                 self.api_error(20, error='unknown', text='API Error: 404', api_error='gateway_signin_required')]
+        sessions = [self.session(status='idle', records=[rec]) for rec in cases]
+        _, out, _ = self.run_cli('stuck', '--send')
+        self.assertIn('3 noted', out)
+        self.assertNotIn('delegated', out)
+        log = self.nudge_log()
+        self.assertFalse(any('DELEGATED' in ln for ln in log), log)
+        self.assertEqual(sum(' APIFAIL ' in ln for ln in log), 3, log)
+        self.assertTrue(any('client_certificate' in ln for ln in log), log)
         self.run_cli('stuck', '--send')
-        with open(os.path.join(self.dirs['home'], 'state.json')) as fh:
-            st = json.load(fh)
-        key = next(iter(st))
-        with open(os.path.join(self.dirs['home'], 'state.json'), 'w') as fh:
-            json.dump({k: v - 9 * 3600 for k, v in st.items()}, fh)
-        # nothing but errors since: streak 1
-        recs = N.tail_records(N.transcript_path({'sessionId': s['cli'], 'cwd': '/work/proj'}))
-        stamp = int(key.rsplit(':', 1)[1])
-        self.assertEqual(N.apierr_streak({key: time.time() - 9 * 3600}, s['cli'], stamp + 1000, recs), 1)
-        # a real assistant message after the nudge and before the new error breaks the chain
-        recs.append({'type': 'assistant', '_ts': time.time() - 8 * 3600, 'message': {'content': []}})
-        self.assertEqual(N.apierr_streak({key: time.time() - 9 * 3600}, s['cli'], stamp + 40000, recs), 0)
+        self.assertEqual(sum(' APIFAIL ' in ln for ln in self.nudge_log()), 3)   # once per error
+        time.sleep(0.15)
+        self.assertEqual([s['inbox'].received for s in sessions], [[], [], []])
+
+    def test_connection_failure_is_delegated_whatever_its_error_value(self):
+        recs = [self.api_error(20, error='unknown', text='API Error: Connection error.'),
+                self.api_error(20, error='server_error', api_error='connection_failed',
+                               text="API Error: Can't reach the API server (EAI_AGAIN)")]
+        for rec in recs:
+            self.session(status='idle', records=[rec])
+        rows = json.loads(self.run_cli('stuck', '--send', '--json')[1])
+        self.assertEqual([(r['kind'], r['delegated']) for r in rows], [('APIERR', True), ('APIERR', True)])
 
     def test_unclassified_cut_is_logged_once_with_send_only(self):
         self.session(status='idle', records=self.final_records('Usage limit reached, try later 429', minutes_ago=30))
@@ -1295,13 +1346,16 @@ class TestScan(NudgeTestCase):
         dlg = TestOpenDialog.dialog_records(self, 30)
         self.session(records=dlg)
         self.session(status='idle', records=self.final_records('La prueba queda para ti.'))
-        self.session(status='idle', records=[('assistant', {'isApiErrorMessage': True, 'error': 'api_error'},
+        self.session(status='idle', records=[('assistant', {'isApiErrorMessage': True, 'error': 'server_error'},
                                               [{'type': 'text', 'text': 'API Error: 500'}], time.time() - 1800)])
+        self.session(status='idle', records=[('assistant', {'isApiErrorMessage': True, 'error': 'billing_error'},
+                                              [{'type': 'text', 'text': 'Credit balance is too low'}],
+                                              time.time() - 1800)])
         self.session(status='idle', records=self.final_records('Usage limit 429', minutes_ago=30))
         code, out, _ = self.run_cli('scan')
         self.assertEqual(code, 0)
-        for needle in ('WOULD-QUEUE', 'OPEN_DIALOG', 'WOULD-NUDGE', 'QUESTION', 'HANDOFF', 'APIERR',
-                       'WOULD-LOG', 'nothing sent or written'):
+        for needle in ('WOULD-QUEUE', 'OPEN_DIALOG', 'WOULD-NUDGE', 'QUESTION', 'HANDOFF', 'APIERR', 'WOULD-DELEGATE',
+                       'WOULD-NOTE   APIFAIL', 'WOULD-LOG', 'nothing sent or written'):
             self.assertIn(needle, out)
         self.assertFalse(os.path.exists(self.dirs['home']))
         time.sleep(0.15)
