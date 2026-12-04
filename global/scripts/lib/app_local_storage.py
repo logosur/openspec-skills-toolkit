@@ -14,6 +14,7 @@ Safety rules, all of them enforced here:
   `Busy` if somebody has it: nothing is ever written under a running app.
 - Anything this module does not understand (another comparator, a compression it does not know, a log that does
   not end cleanly, a file the manifest names and is missing) raises `Unsupported` and nothing is written.
+- The lock is held only for one small write, and the caller's "is the app still closed?" is asked again under it.
 - A write is planned on a Snapshot; if the folder changed since that Snapshot was read, nothing is written.
 """
 
@@ -107,6 +108,13 @@ def _slice(data):
 # --- snappy (tables are compressed with it) --------------------------------------------------------------------------
 
 def snappy_decompress(data):
+    try:
+        return _snappy_decompress(data)
+    except IndexError:
+        raise Unsupported("truncated compressed block")
+
+
+def _snappy_decompress(data):
     length, pos = read_varint(data, 0)
     out = bytearray()
     end = len(data)
@@ -343,6 +351,12 @@ class Snapshot:
     def __init__(self, folder):
         self.folder = Path(folder)
         self.fingerprint = fingerprint(self.folder)
+        try:
+            self._load()
+        except (IndexError, struct.error, ValueError, OSError) as exc:   # damaged or unknown bytes, a file that went
+            raise Unsupported(repr(exc))
+
+    def _load(self):
         info = _read_manifest(self.folder)
         self.entries = {}
         self.last_sequence = info["last_sequence"]
@@ -441,21 +455,27 @@ def exclusive(folder):
         handle.close()
 
 
-def append_items(snap, items):
-    """Set each (origin, name, text) of `items` in the folder `snap` was read from. The lock is held only for the
-    write itself; nothing is written if the folder changed since `snap` was read or its log is not clean."""
+def append_items(snap, items, still_closed=None):
+    """Set each (origin, name, text) of `items` in the folder `snap` was read from. Nothing is written if the folder
+    changed since `snap` was read, if its log is not clean, or if `still_closed()` says the app has started.
+
+    The lock is held as briefly as possible (one check, one small write): an app that starts meanwhile waits about a
+    second for the lock and, if it does not get it, throws its whole storage away. Syncing to disk, which can be
+    slow, happens after the lock is released."""
     if snap.log_path is None or not snap.logs_clean:
         raise Unsupported("no write-ahead log that ends cleanly to add to")
     puts = [(item_key(origin, name), encode_text(text)) for origin, name, text in items]
     batch = encode_batch(snap.last_sequence + 1, puts)
-    with exclusive(snap.folder):
-        if fingerprint(snap.folder) != snap.fingerprint:
-            raise Busy("the folder changed since it was read")
-        with open(snap.log_path, "r+b") as log:
+    with open(snap.log_path, "r+b") as log:
+        with exclusive(snap.folder):
+            if still_closed is not None and not still_closed():
+                raise Busy("the app has started")
+            if fingerprint(snap.folder) != snap.fingerprint:
+                raise Busy("the folder changed since it was read")
             size = log.seek(0, os.SEEK_END)
             log.write(frame_record(batch, size))
             log.flush()
-            os.fsync(log.fileno())
+        os.fsync(log.fileno())
 
 
 # --- one item per account: which accounts get the newest value -------------------------------------------------------
