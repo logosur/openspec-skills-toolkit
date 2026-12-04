@@ -384,15 +384,16 @@ def askdue_hint(project):
 
 
 def rename_hint(owner):
-    """The RENAME, ADOPT and DETACH lines of the project's supervisor, questions and closing sessions, so a supervisor
-    sees on its next heartbeat which of them carry another title, which closing session is not its child, and whether
-    the questions session hangs from a session instead of living at the top level. Only reads; a failure never changes
-    what `beat` returns."""
+    """The RENAME, ADOPT and DETACH lines of the project's supervisor, questions and closing sessions (and of the
+    children a full scan already found), so a supervisor sees on its next heartbeat which of them carry another title,
+    which closing session is not its child, and whether the questions session hangs from a session instead of living at
+    the top level. It records them in the registry of pending renames that the Stop gate reads; it never reads every
+    app record. A failure never changes what `beat` returns."""
     if not settings.TITLES_SYNC:
         return
     try:
         from . import titles  # lazily: titles imports this module
-        for line in titles.hint_lines(owner):
+        for line in titles.beat_lines(owner):
             print(line, file=sys.stderr)
     except Exception:
         pass

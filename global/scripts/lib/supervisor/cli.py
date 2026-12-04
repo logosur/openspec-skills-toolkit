@@ -146,10 +146,12 @@ def build_parser():
                    help='wake a live, idle supervisor (running, not on guard) silent this long, when the account has usage')
     p.add_argument('--stale-after', type=float, default=2700)
     p.add_argument('--realert-after', type=float, default=0)
-    p = add('titles', titles.cmd_titles, directory=False)
+    p = add('titles', titles.cmd_titles, json_out=True, directory=False)
     p.add_argument('--fix', action='store_true', help="rewrite the locks' titles and rename the Remote Control copies "
-                   '(the local sessions are renamed by the sessions themselves, with the app tool)')
+                   '(the local sessions are renamed with the app tool set_session_title)')
     p.add_argument('--session', metavar='LOCAL_ID', help='only the project of this supervisor, questions or closing session')
+    p.add_argument('--declined', metavar='LOCAL_ID', help='record that the app refused to rename this session: --json '
+                   'leaves it out for 24 h (the Stop gate of its supervisor still applies)')
     p = add('revive', revival.cmd_revive, json_out=True, directory=False)
     p.add_argument('--plan', action='store_true',
                    help='(default) list the supervisors, and the sessions an API error cut, to wake now')
