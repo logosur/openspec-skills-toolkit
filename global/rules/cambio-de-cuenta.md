@@ -43,4 +43,8 @@ tener que reanudarlas una a una.
   el botón de Conectar y autoriza el desarrollador. `account-switch connectors` dice cuáles faltan.
 - No viajan con el cambio las sesiones y rutinas de la nube, los artefactos ni los conectores. Viajan las sesiones locales
   y las rutinas de la máquina.
+- El orden en que el desarrollador arrastró los proyectos de la pestaña Code también viaja: `claude-sessions-sync` copia
+  el más reciente a todas las cuentas, pero solo con la app cerrada (mientras corre, su almacén está bloqueado). Un
+  orden cambiado se ve en las demás cuentas después de cerrar y abrir la app una vez; `claude-sessions-sync status` dice
+  cuándo fue la última copia.
 - `account-switch doctor` y `account-switch status` comprueban todas las piezas sin cambiar nada.
