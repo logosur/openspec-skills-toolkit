@@ -3678,5 +3678,65 @@ class SelfTestTest(Base):
         self.assertFalse(os.listdir(self.env['TMPDIR']), 'the self-test left files in the temp dir')
 
 
+class ArchivedRecordsTest(Base):
+    """The app keeps thousands of big session records, nearly all archived: the census must not parse an archived
+    record just to throw it away, and must still see exactly the records it saw before."""
+
+    def setUp(self):
+        super().setUp()
+        self.store = self.mkdir('store')
+        pad = 'x' * 40000
+        self.write('local_a_archived.json', {'sessionId': 'a', 'isArchived': True, 'remoteMcpServersConfig': pad})
+        self.write('local_b_live.json', {'sessionId': 'b', 'isArchived': False, 'remoteMcpServersConfig': pad})
+        self.write('local_c_noflag.json', {'sessionId': 'c', 'remoteMcpServersConfig': pad})
+        # a nested isArchived is not the record's own
+        self.write('local_d_nested.json', {'sessionId': 'd', 'extra': {'isArchived': True}, 'isArchived': False})
+        # the flag sits behind a value longer than the head that is read: only a full parse can tell
+        self.write('local_e_far.json', {'sessionId': 'e', 'padding': pad * 2, 'isArchived': True})
+        with open(os.path.join(self.store, 'local_f_broken.json'), 'w') as fh:
+            fh.write('{"sessionId": "f", "isArch')
+
+    def write(self, name, record):
+        with open(os.path.join(self.store, name), 'w') as fh:
+            json.dump(record, fh)
+
+    def read(self, live_only):
+        out = self.python(LOADER + f'''
+import json
+lock = load('supervisor_lock')
+parsed = []
+real_load = json.load
+def counting(fh, *a, **k):
+    parsed.append(fh.name.rsplit('/', 1)[-1])
+    return real_load(fh, *a, **k)
+json.load = counting
+rows = list(lock.read_json_files({os.path.join(self.store, 'local_*.json')!r}, live_only={live_only!r}))
+print(json.dumps({{'ids': [r.get('sessionId') for r in rows], 'parsed': sorted(parsed)}}))
+''')
+        return json.loads(out)
+
+    def test_live_only_skips_archived_records_without_parsing_them(self):
+        got = self.read(True)
+        self.assertEqual(got['ids'], ['b', 'c', 'd'])
+        self.assertNotIn('local_a_archived.json', got['parsed'])
+        self.assertIn('local_e_far.json', got['parsed'], 'a flag the head does not reach needs the full parse')
+
+    def test_without_live_only_every_record_is_still_read(self):
+        got = self.read(False)
+        self.assertEqual(got['ids'], ['a', 'b', 'c', 'd', 'e'])
+        self.assertEqual(len(got['parsed']), 6)
+
+    def test_head_reader_answers_only_when_it_can_see_the_flag(self):
+        out = self.python(LOADER + f'''
+lock = load('supervisor_lock')
+import sys
+census = [m for n, m in sys.modules.items() if n.endswith('.census')][0]
+print([census.archived_in_head({self.store!r} + '/' + n) for n in
+       ('local_a_archived.json', 'local_b_live.json', 'local_c_noflag.json', 'local_d_nested.json',
+        'local_e_far.json', 'local_f_broken.json')])
+''')
+        self.assertEqual(out.strip(), '[True, False, None, False, None, None]')
+
+
 if __name__ == '__main__':
     unittest.main()
