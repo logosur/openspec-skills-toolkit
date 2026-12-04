@@ -14,13 +14,13 @@ el informe y se sigue sin ella, sin imitarla a mano.
 | Módulo `openspec` | Changes, `tasks.md` y la orden `/cierra-sesion` | El trabajo sale de las reglas y de lo que cada sesión tiene entre manos |
 | Módulo `devtools` | Herramientas de desarrollo de la máquina | Las del proyecto |
 | Vigía externo | Avisa al desarrollador si el proceso de la supervisora muere | Lo descubre el desarrollador al abrirla |
-| Tarea programada de reanimación (su prompt viene con `supervision`; la tarea se crea en la app) | Despierta una supervisora sin proceso, y una viva cuyo turno se cortó (límite de uso, error de la API) y lleva 45 min sin latido fuera de la guardia (el corte por el límite de uso cuenta también en la guardia), y una viva cuyo cerrojo sigue en pausa por el límite de uso, en cuanto la cuenta vuelve a tener uso. Además reintenta cualquier sesión, en guardia o no y de cualquier proyecto, cuyo turno cortó un error de conexión con la API, en cuanto la red vuelve (como mucho 3 veces seguidas sin avance). Es la red de seguridad: con vigilante, la supervisora lo sabe antes por `APIERR` | Igual que la anterior |
+| Tarea programada de reanimación (su prompt viene con `supervision`; la tarea se crea en la app) | Despierta una supervisora sin proceso, y una viva cuyo turno se cortó (límite de uso, error de la API) y lleva 45 min sin latido fuera de la guardia (el corte por el límite de uso cuenta también en la guardia), y una viva cuyo cerrojo sigue en pausa por el límite de uso, en cuanto la cuenta vuelve a tener uso. Además reintenta cualquier sesión, en guardia o no y de cualquier proyecto, cuyo turno cortó un error de conexión con la API, en cuanto la API responde (nombre y conexión, dos veces seguidas), como mucho 3 veces seguidas sin avance, 6 sesiones por pasada (los cortes más recientes primero) y solo cortes de las últimas 24 h (`apierr_max_wakes_per_run` y `apierr_window_h` de la pieza `supervision`). Es la red de seguridad: con vigilante, la supervisora lo sabe antes por `APIERR` | Igual que la anterior |
 | Detector de devoluciones de trabajo (`handoff-guard`, con `supervision`) | Reconoce textos que dejan trabajo al desarrollador (`HANDOFF`) | `IDLE` en guardia y la lectura del último mensaje |
 | Corredor de pruebas y builds en la nube (`cloud-tests`, módulo `heavy-jobs`) | Lanza suites fuera de la máquina y compila las apps Android en el mismo corredor de la nube; iOS, solo a mano al publicar una versión, en el flujo manual de GitHub Actions del proyecto | Las suites se corren en local; un build de app se deniega y el paso se aparca |
 | Lector de sesiones en la nube | `$L cloud` y señales `CLOUD` | Esas sesiones no se ven; se dice |
 | Cambio automático de cuenta (`account-switch`, módulo `accounts`) | Reanuda sesiones cortadas por un límite en otra cuenta | `CUT` y el mensaje de reanudación de la supervisora |
 | Pausa de proyectos (`project-pause`, con `supervision`) | Duerme un proyecto entero (`RESUMED` al volver) | No hay pausas |
-| Aviso entre sesiones (`session-nudge`, con `supervision`) | Empuja sesiones ociosas con un mensaje; un corte por error de la API no lo empuja él, lo reintenta la tarea de reanimación | Lo hace la escalera de §W |
+| Aviso entre sesiones (`session-nudge`, con `supervision`) | Empuja sesiones ociosas con un mensaje. Un corte de red de una sesión de la app no lo empuja él: lo reintenta la tarea de reanimación (`DELEGATED revive`); el de una sesión sin registro de la app, que la tarea no ve, sí, como mucho 3 veces seguidas. Un error que reintentar no arregla (saldo, credenciales, certificado) solo queda anotado como `APIFAIL` | Lo hace la escalera de §W |
 | Rutinas de la máquina (`routines`, módulo `routines`) | Avisos de escritorio (`routines notify`) y tareas programadas que no dependen de la cuenta | Los avisos no salen; se dice en el informe |
 | Herramienta de segunda opinión | Un consejo antes de una decisión compleja | El panel |
 
@@ -41,6 +41,15 @@ Con el corredor de pruebas en la nube, al dar un encargo (F2, F6) que vaya a cor
 Con el módulo `heavy-jobs`, antes de abrir varias sesiones locales a la vez (o de cualquier paso local que necesite
 memoria) pasas por `heavy-job memory --need <% de la RAM total>` y, si dice WAIT, sigues el procedimiento de espera y
 auditoría de `heavy-job memory --help`. Los umbrales son los de la pieza de configuración `heavy-job`, no cifras del registro.
+
+Con el módulo `supervision`, el ajuste base de la máquina pone `CLAUDE_CODE_MAX_RETRIES=15`. Un error de red o del
+servidor corta el turno de una sesión cuando el CLI agota sus reintentos, que esperan 0,5 s, 1 s, 2 s… hasta 32 s cada
+uno, más hasta un 25 % al azar (2.1.336). Con 15, el máximo que acepta el CLI, aguanta de 5 min 20 s a 6 min 40 s de
+corte; con los 10 de serie, de 2 min 40 s a 3 min 20 s. A cambio, con la variable puesta el CLI apaga dos modos que
+reintentan más tiempo: la espera larga cuando la API está saturada y los reintentos persistentes. En esta versión los
+dos están apagados de serie (el primero solo existe con `CLAUDE_CODE_OVERLOADED_RETRY_MAX_WAIT_MS`, que el toolkit no
+pone; el segundo depende de un ajuste del servidor que hoy vale 0), así que no se pierde nada. Si un día se activan,
+compensa quitar la variable del ajuste base: un corte de red corto llegaría entonces antes a la tarea de reanimación.
 
 Ninguna de estas piezas concede autorizaciones: commit, publicación, despliegue y archivado siguen pidiendo una regla
 escrita del proyecto o una orden del desarrollador.

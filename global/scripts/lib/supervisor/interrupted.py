@@ -28,12 +28,13 @@ def cut_info(row):
         return None
     text = next((it.get('text') for it in transcripts.content_items(recs[-1]) if it.get('type') == 'text'), '')
     return {'reason': 'limit' if recs[-1].get('error') == 'rate_limit' else 'api', 'since': recs[-1]['_ts'],
-            'text': str(text or '').strip()[:100], 'error': recs[-1].get('error')}
+            'text': str(text or '').strip()[:100], 'error': recs[-1].get('error'),
+            'transient': transcripts.transient_error(recs[-1])}
 
 
 def is_transient(cut):
-    """True for a cut whose API error is transient (announced as APIERR, never as CUT)."""
-    return cut.get('reason') == 'api' and cut.get('error') in transcripts.TRANSIENT_API_ERRORS
+    """True for a cut whose API error is transient (transcripts.transient_error: announced as APIERR, never as CUT)."""
+    return cut.get('reason') == 'api' and bool(cut.get('transient'))
 
 
 def resumable_cuts(cuts, now=None):
@@ -90,9 +91,11 @@ def announce_cuts(key, cuts, now=None):
 
 def cut_block(owner, local):
     """Stop-hook reason when sessions of the project are cut (usage limit or API error) and can be resumed now, or ''.
-    Reads the same cache as closable_block (resumable cuts, written by `wait`, so no network here), re-checks holds, the
-    app's archived flag and that the transcript still ends in the error; at most one block per CUT_BLOCK_EVERY_S per
-    lock (its own stamp)."""
+    Reads the same cache as closable_block (resumable cuts, written by `wait`), re-checks holds, the app's archived
+    flag and that the transcript still ends in the error; at most one block per CUT_BLOCK_EVERY_S per lock (its own
+    stamp). A transient API cut (APIERR) goes the one way every wake of it goes: nothing while the API does not answer
+    (revival.api_answers, the same double probe as the app task and the watcher), and then `revive --text <id>`, whose
+    text the supervisor sends, and `revive --sent <id>`: one counter, never a message of its own."""
     key = owner.get('key')
     cache = closable.read_closable_cache(key, local)
     if cache is None:
@@ -111,15 +114,31 @@ def cut_block(owner, local):
         if recs and cut_info({'cli': recs[0].get('cliSessionId'), 'cwd': recs[0].get('cwd')}) is None:
             continue  # it moved on since the cache was written (the supervisor or the developer resumed it)
         pending.append(e)
-    if not pending:
+    plain = [e for e in pending if not is_transient(e)]
+    transient = [e for e in pending if is_transient(e)]
+    if transient:
+        from . import revival   # revival reads this package's siblings at import time: imported when needed
+        transient = [e for e in transient if not revival.is_questions_title(e.get('title'))]
+        if transient and not revival.api_answers()[0]:
+            transient = []   # the network is not back: the watcher (APIERR) or the app task names them later
+    if not plain and not transient:
         return ''
     os.makedirs(os.path.dirname(stamp), exist_ok=True)
     open(stamp, 'w').close()
-    names = ', '.join(f'«{e.get("title")}» ({e.get("id")})' for e in pending)
-    usage = ' La cuenta tiene uso ahora.' if any(e.get('reason') == 'limit' for e in pending) else ''
-    return (f'Eres la supervisora de {owner.get("project")} y vas a terminar el turno con sesiones del proyecto cortadas '
-            f'por el límite de uso o por un error de la API que ya pueden seguir: {names}.{usage} Antes de terminar, '
-            f'mira `get_usage` y envía a cada una un mensaje (SendMessage) para que retome lo que hacía; todas, sin '
-            f'escalonarlas por tu cuenta: una sesión cortada no se reanuda sola. Si alguna no debe seguir todavía por una regla escrita, apártala '
-            f'con `supervisor-lock hold --session {local} --target <id> --reason \'<la regla>\'`. Una sesión cortada no '
-            f'se cierra: no ha terminado.')
+    parts = [f'Eres la supervisora de {owner.get("project")} y vas a terminar el turno con sesiones del proyecto cortadas que ya pueden seguir.']
+    if plain:
+        names = ', '.join(f'«{e.get("title")}» ({e.get("id")})' for e in plain)
+        usage = ' La cuenta tiene uso ahora.' if any(e.get('reason') == 'limit' for e in plain) else ''
+        parts.append(f'Por el límite de uso o por un error de la API: {names}.{usage} Antes de terminar, mira '
+                     '`get_usage` y envía a cada una un mensaje (SendMessage) para que retome lo que hacía; todas, sin '
+                     'escalonarlas por tu cuenta: una sesión cortada no se reanuda sola.')
+    if transient:
+        names = ', '.join(f'«{e.get("title")}» ({e.get("id")})' for e in transient)
+        parts.append(f'Por un error de conexión con la API, que ya vuelve a responder: {names}. A cada una no le '
+                     'escribas tu propio mensaje: ejecuta `supervisor-lock revive --text <id>`, envíale con SendMessage '
+                     'exactamente lo que imprime y después `supervisor-lock revive --sent <id> --delivery <delivered|'
+                     'queued|error>`. Si imprime NOT-CUT o GIVEUP-APIERR, no le envíes nada: ya siguió o se dio por '
+                     'perdida.')
+    parts.append(f'Si alguna no debe seguir todavía por una regla escrita, apártala con `supervisor-lock hold --session '
+                 f'{local} --target <id> --reason \'<la regla>\'`. Una sesión cortada no se cierra: no ha terminado.')
+    return ' '.join(parts)

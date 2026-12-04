@@ -550,15 +550,13 @@ def wait_events(args):
     reach = {'ok': None, 'last': False}   # the API probe: this poll's verdict (None: not probed yet) and the last one
 
     def api_back():
-        """The API answered twice in a row, a poll apart: on this poll and the one before, or, when the poll before
-        did not probe (the first poll of a wait, which may end on another event), twice now with one interval between.
-        Probed once per poll, and only on polls that have a cut to wake."""
+        """The API answered twice in a row (revival.api_answers, the same double probe as the app task and the Stop
+        hook): on this poll and the one before, or, when the poll before did not probe (the first poll of a wait,
+        which may end on another event), twice now, the gap capped at one interval. Probed once per poll, and only on
+        polls that have a cut to wake."""
         if reach['ok'] is None:
-            ok = revival.api_reachable(tcp=True)[0]
-            if ok and not reach['last']:
-                time.sleep(min(args.interval, 5))
-                ok = revival.api_reachable(tcp=True)[0]
-            reach['ok'] = ok
+            gap = None if os.environ.get('SUPERVISOR_API_PROBE_GAP_S') else min(args.interval, revival.API_PROBE_GAP_S)
+            reach['ok'] = revival.api_answers(gap=gap, prior=reach['last'])[0]
         return reach['ok']
 
     def self_apierr(rows, now):
@@ -576,8 +574,8 @@ def wait_events(args):
             return None
         apierr_self_mark(project['key'], args.owner, cut[0])
         try:
-            attempt, _, _ = revival.record_apierr_wake({'sid': args.owner, 'cli': row['cli'], 'cwd': row.get('cwd'),
-                                                        'recs': recs, 'cut': cut}, 'watcher')
+            attempt = revival.record_apierr_wake({'sid': args.owner, 'cli': row['cli'], 'cwd': row.get('cwd'),
+                                                  'recs': recs, 'cut': cut}, 'watcher')[0]
         except Exception:
             util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
             attempt = 1
