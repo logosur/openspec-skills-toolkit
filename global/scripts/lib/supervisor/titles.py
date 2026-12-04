@@ -561,8 +561,11 @@ def pending_report(renames, now=None):
 def json_plan(session=None, fix=False, now=None):
     """What `titles --json` prints: the renames the app's scheduled task applies with set_session_title, every lock
     (paused projects and sessions with no process too) minus what the app refused in the last DECLINED_WAIT_S, and notes
-    for the rest. No cloud call and no Remote Control output."""
+    for the rest. No cloud call and no Remote Control output. With `titles_sync` off it lists nothing, so that one
+    setting switches off the task's step as well as the watchdog and the Stop gate."""
     now = time.time() if now is None else now
+    if not settings.TITLES_SYNC:
+        return {'renames': [], 'notes': ['titles_sync is off']}, 0
     renames, lines = [], []
     code = sync(fix, lines.append, session, remote=False, collected=renames)
     notes = [line for line in lines if 'unreadable' in line]
