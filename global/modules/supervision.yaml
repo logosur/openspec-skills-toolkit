@@ -30,9 +30,15 @@ notes:
     handoff-guard config pieces, and the rule they cite from deploy_rule in the supervision piece.
   - >-
     The app task scheduled-tasks/reanimar-supervisoras/SKILL.md wakes supervisors whose process died, whose turn the
-    usage limit cut, or that left sessions unattended. The installer only writes its prompt: create the task in the
-    desktop app every 15 minutes with that prompt, in each account (account-switch arm copies it to the inactive
-    accounts).
+    usage limit cut, or that left sessions unattended, and any session (supervisor or worker, any project) whose turn
+    a transient API error cut, once the API server (supervision piece: api_host) answers again: its name resolves
+    and a TCP connection opens, twice in a row; at most 6 sessions per run, cuts of the last 24 h. The fast
+    path is the supervisor's own watcher (`supervisor-lock wait`): it ends itself, or names the cut child, seconds
+    after the API answers again; the task is the net when no watcher runs. session-nudge leaves those API cuts of
+    app sessions to them (its own socket message is held by a session in bypass) and only nudges a session without
+    an app record, which they cannot see. The installer only writes its prompt: create the
+    task in the desktop app every 15 minutes with that prompt, in each account (account-switch arm copies it to the
+    inactive accounts).
   - >-
     supervisor-lock works without its optional pieces (cloud-tests, routines notify): cloud actions say the provider
     is unavailable and alerts do nothing.
@@ -87,4 +93,10 @@ files:
   - {src: global/rules/modelo-por-rol.md, dest: rules/modelo-por-rol.md}
 hooks:
   - global/settings/hooks.supervision.json
+# A turn cut by a network drop: the CLI retries the API call 15 times (5 min 20 s to 6 min 40 s with its backoff of
+# 0.5 s doubling up to 32 s plus up to 25 % jitter; 15 is the CLI's ceiling) instead of 10 (2 min 40 s to 3 min 20 s).
+# The trade-off (two longer retry modes this variable turns off, both off by default in 2.1.336) is written in
+# supervisa-sesiones/reference/piezas-opcionales.md. Only a default: a machine's own value, or its override's, wins.
+settings:
+  - global/settings/base.supervision.json
 config: [supervision, session-nudge, handoff-guard]

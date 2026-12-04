@@ -802,8 +802,16 @@ def cmd_self_test():
         check("folders that are not account/org ids are ignored",
               not (b / stray).exists() and sorted(p.name for p in (root / "not-an-account").iterdir()) == [stray])
         check("a session new to the open account is notified", len(notes) == 1 and notes[0].startswith("1 "))
-        deadline = time.time() + 5
-        while not calls.exists() and time.time() < deadline:
+        # the stub runs in a child process: its file exists from open() on, but its line lands only when it closes.
+        # Wait for the child to end (a loaded machine needs more than 5 s to start an interpreter), then for a
+        # whole line
+        deadline = time.time() + 15
+        for child in list(syncer.children):
+            try:
+                child.wait(timeout=max(0.1, deadline - time.time()))
+            except subprocess.TimeoutExpired:
+                pass
+        while not (calls.exists() and calls.read_text().endswith("\n")) and time.time() < deadline:
             time.sleep(0.05)
         check("account-switch hears the open account", calls.exists()
               and calls.read_text().startswith(f"detect --account {acct_a}"))
