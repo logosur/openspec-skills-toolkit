@@ -50,7 +50,7 @@ number or the word `no-limit`; any other value is off:
 Paths for tests: CROSS_PROJECT_GATE_{STATE,REGISTRY,APP_SESSIONS,CONFIG_DIRS,LOCKS,REVIVE,UPDATED_GLOBS},
 ACCOUNT_SWITCH_STATE, ACCOUNT_SWITCH_PROJECTS, PROJECT_PAUSE_BIN.
 """
-import calendar, glob, json, math, os, re, subprocess, sys, time, unicodedata
+import calendar, glob, hashlib, json, math, os, re, subprocess, sys, time, unicodedata
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'scripts', 'lib'))
 try:
@@ -306,7 +306,9 @@ def supervisor_revive(to: str, inp: dict, cwd: str, sid: str = ""):
 
     A scheduled task of the global configuration wakes a supervisor whose process died or went still, and any session
     (a supervisor or a worker of any project) whose turn a transient API error cut. It passes only for a target that
-    `supervisor-lock revive --plan` named in the last REVIVE_VALID_S, so the plan decides, never the text."""
+    `supervisor-lock revive --plan` named in the last REVIVE_VALID_S, so the plan decides, never the text: one plan,
+    one send (an entry whose `sent_at` is not older than its `planned_at` was already delivered), and only the text
+    planned for it (its `message_sha`)."""
     text = str(inp.get("message") or inp.get("content") or "")
     if REVIVE_MARKER not in text:
         return None
@@ -321,14 +323,29 @@ def supervisor_revive(to: str, inp: dict, cwd: str, sid: str = ""):
     except (OSError, ValueError, AttributeError):
         data = {}
 
+    digest = hashlib.sha256(text.strip().encode("utf-8")).hexdigest()
+
     def fresh(entry):
         planned = entry.get("planned_at") if isinstance(entry.get("planned_at"), (int, float)) else 0
         return 0 <= time.time() - planned <= REVIVE_VALID_S
+
+    def spent(entry):
+        # None when this text may go to the entry's target now, else why not
+        sent = entry.get("sent_at")
+        if isinstance(sent, (int, float)) and sent >= (entry.get("planned_at") or 0):
+            return "ya se le envió el aviso de este plan (un plan, un envío): espera a la próxima pasada de la tarea"
+        if entry.get("message_sha") != digest:
+            return ("el texto no es el que planificó `supervisor-lock revive` para ella: envía exactamente el "
+                    "«message» del plan, sin cambiarlo")
+        return None
 
     # a session cut by an API error: its own entry names it by its local_… id and its CLI id
     for entry in data.values():
         if isinstance(entry, dict) and entry.get("kind") == "apierr" and to in (entry.get("session"), entry.get("cli")) \
                 and fresh(entry):
+            why = spent(entry)
+            if why:
+                return "ignore", why
             return "allow", str(entry.get("project") or to)
     key, lock = _supervisor_lock(to)
     if not lock:
@@ -337,6 +354,9 @@ def supervisor_revive(to: str, inp: dict, cwd: str, sid: str = ""):
     entry = data.get(key) or {}
     if not isinstance(entry, dict) or entry.get("session") != lock.get("session_id") or not fresh(entry):
         return "ignore", "`supervisor-lock revive` no la ha señalado como muerta en la última media hora"
+    why = spent(entry)
+    if why:
+        return "ignore", why
     return "allow", lock.get("project") or key
 
 
