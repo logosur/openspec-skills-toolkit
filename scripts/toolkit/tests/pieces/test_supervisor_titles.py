@@ -238,6 +238,44 @@ class StopGateTest(TitlesEnforcedBase):
             json.dump({'titles_sync': False}, fh)
         self.assertNotIn('set_session_title', self.stop())
 
+    def test_titles_sync_off_empties_the_task_listing(self):
+        self.record('local_sup', 'Mejora de diseño', titleSource='auto')
+        self.assertIn(('local_sup', 'supervisor'), self.renames())
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            json.dump({'titles_sync': False}, fh)
+        self.assertEqual(self.titles_json()['renames'], [])
+
+
+class ScheduledTaskTextTest(unittest.TestCase):
+    """The app's scheduled task is the only actor that renames sessions with no process and in paused projects: its
+    prompt must keep the step that applies `titles --json`, next to the wake-ups it already did."""
+    PATH = os.path.join(sl.REPO_ROOT, 'global', 'scheduled-tasks', 'reanimar-supervisoras', 'SKILL.md')
+
+    def setUp(self):
+        with open(self.PATH, encoding='utf-8') as fh:
+            self.text = fh.read()
+        self.head, _, self.body = self.text.partition('\n---\n')
+
+    def test_the_description_names_the_renames(self):
+        self.assertIn('set_session_title', self.head)
+        self.assertIn('proyectos en pausa', self.head)
+
+    def test_the_body_applies_the_json_listing_and_records_refusals(self):
+        for needle in ('supervisor-lock titles --json', 'mcp__ccd_session_mgmt__set_session_title', '`session_id`',
+                       '`title`', 'supervisor-lock titles --declined <session_id>', 'proyectos en pausa',
+                       'no manda ningún mensaje'):
+            self.assertIn(needle, self.body)
+
+    def test_the_wake_ups_come_first_and_stay(self):
+        self.assertIn('supervisor-lock revive --json', self.body)
+        self.assertLess(self.body.index('revive --json'), self.body.index('titles --json'))
+        self.assertIn('exactamente el texto de `message`', self.body)
+
+    def test_the_final_line_reports_renamed_and_refused(self):
+        final = self.body[self.body.index('Termina con una sola línea'):]
+        self.assertIn('renombró', final)
+        self.assertIn('se negó', final)
+
 
 class SubprojectChildTest(TitlesEnforcedBase):
     def test_a_child_of_a_subproject_lock_carries_the_scoped_project_once(self):

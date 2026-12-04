@@ -140,6 +140,9 @@ no depende de que tú leas un aviso; lo aplican tres piezas:
    Renombrar no manda ningún mensaje ni despierta a nadie. Si la app se niega (un título que puso el desarrollador), lo
    anota con `--declined` y no lo reintenta en 24 h.
 
+Con `titles_sync` en `false` (configuración `supervision`) se apagan las piezas automáticas: el vigilante, el hook y la
+lista de la tarea.
+
 Una hija que el desarrollador renombró a mano, una sesión que abrió él y las de una tarea programada no se tocan.
 Solo se respeta el título que tecleó él (`titleSource` `user` en la ficha); una ficha sin ese campo, o con `auto` o
 `tool`, se trata como renombrable. `$L titles` dice además cuánto lleva pendiente cada renombrado (`PENDING`) y sale
