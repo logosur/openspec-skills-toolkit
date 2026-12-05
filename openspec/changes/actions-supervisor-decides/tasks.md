@@ -35,6 +35,7 @@ One implementer, in order; each task has its own check before the next starts. `
 
 ## 4. Gates
 
-- [ ] 4.1 `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py`,
+- [x] 4.1 `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py`,
       `python3 scripts/privacy-check.py --range origin/develop..HEAD`, `openspec validate actions-supervisor-decides --strict`,
-      `supervisor-lock skill-lint` on the worktree's skill. Check: all exit 0.
+      `supervisor-lock skill-lint` on the worktree's skill (with the repository's `global/config`). Check: all exit 0.
+- [ ] 4.2 The full suite in the cloud runner (requested by the project's supervisor, not run locally).
