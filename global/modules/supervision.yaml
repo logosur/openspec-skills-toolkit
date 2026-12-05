@@ -63,6 +63,8 @@ files:
   - {src: global/hooks/supervisor-stop-gate, dest: hooks/supervisor-stop-gate, mode: "0755"}
   - {src: global/hooks/ask-queue-prompt, dest: hooks/ask-queue-prompt, mode: "0755"}
   - {src: global/hooks/cross-project-message-gate, dest: hooks/cross-project-message-gate, mode: "0755"}
+  - {src: global/hooks/actions-trigger-gate, dest: hooks/actions-trigger-gate, mode: "0755"}
+  - {src: global/scripts/lib/workflow_triggers.py, dest: scripts/lib/workflow_triggers.py, mode: "0755"}
   - {src: global/scripts/project-pause, dest: scripts/project-pause, mode: "0755"}
   - {src: global/scripts/session-nudge, dest: scripts/session-nudge, mode: "0755"}
   - {src: global/scripts/handoff-guard, dest: scripts/handoff-guard, mode: "0755"}
