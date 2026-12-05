@@ -77,16 +77,17 @@ session or send a message to a real session while implementing. `T=scripts.toolk
 
 ## 5. The helper role (SR: registered reports session; helper, not project work; adoption; D1, D10)
 
-- [ ] 5.1 `lock.py`: lock fields `reports`, `reports_previous`, `reports_declined_at`, `reports_declined_text`;
+- [x] 5.1 `lock.py`: lock fields `reports`, `reports_previous`, `reports_declined_at`, `reports_declined_text`;
   `beat --reports <id>` and `--reports-declined <text>`; `lacks_reports(owner)` with `no_reports_grace_min`; the
   `SIN SESIÓN DE INFORMES` hint on stderr and flag in `list`/`status`; nothing for a paused project or with the option
-  off. Check: unit test class `ReportsLockTest` covering each scenario of SR «registered reports session».
-- [ ] 5.2 `census.py` and `closing.py`: the lock's `reports` and `reports_previous` join `mine` and `is_helper_row`;
+  off. Check: unit test class `ReportsLockTest` covering each scenario of SR «registered reports session». Note: `--reports-declined` stores only `reports_declined_claim`; the
+  real `reports_declined_at/text` are written by the Stop hook from the transcript (6.1), as that scenario requires.
+- [x] 5.2 `census.py` and `closing.py`: the lock's `reports` and `reports_previous` join `mine` and `is_helper_row`;
   `watch.py` hides them from every line named in SR without `--exclude`; `release` does not count them. Check: unit
   test class `ReportsHelperTest` with the scenarios of SR «helper, not project work».
-- [ ] 5.3 `titles.py` and `rc.py`: role `reports` with `RENAME`/`DETACH` lines and the RC list; `reports_previous` gets
+- [x] 5.3 `titles.py` and `rc.py`: role `reports` with `RENAME`/`DETACH` lines and the RC list; `reports_previous` gets
   the title plus `previous_suffix`. Check: unit test through `titles` and `rc`.
-- [ ] 5.4 `watchdog.py`: `NOREPORTS` line and auto-adoption of exactly one candidate in scope (not the questions or
+- [x] 5.4 `watchdog.py`: `NOREPORTS` line and auto-adoption of exactly one candidate in scope (not the questions or
   closing session); two or more listed in the `beat` hint. Check: unit test with zero, one and two candidates and a
   similar title.
 

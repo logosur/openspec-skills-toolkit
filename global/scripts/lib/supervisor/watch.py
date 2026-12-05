@@ -326,6 +326,19 @@ def wait_events(args):
     refs = [x.strip() for x in (args.refs or '').split(',') if x.strip()]
     started = time.time()
 
+    def hide_reports_session():
+        """The lock's reports session (and the previous ones) is a helper: never a subject of TURN, STATUS, ALLIDLE,
+        NOWAKE, IDLE, HUNG, HANDOFF or CLOSABLE, with or without --exclude. Read again on every poll, because the
+        supervisor registers it while this watcher runs."""
+        if not settings.REPORTS_ON:
+            return
+        try:
+            current = lock_mod.Store().read(project['key']) or {}
+            excluded.update(util.reports_ids(current))
+        except Exception:
+            util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
+    hide_reports_session()
+
     def everyone():
         return {r['id']: r for r in census.collect_sessions(project, False, cache, activity=True)}
 
@@ -622,6 +635,7 @@ def wait_events(args):
             emit(line)
             return 0
         reach['last'], reach['ok'] = bool(reach['ok']), None
+        hide_reports_session()
         rows = everyone()
         due = closable_cache(rows) if args.owner else {}
         after = visible(rows)

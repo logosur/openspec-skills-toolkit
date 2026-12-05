@@ -165,11 +165,11 @@ class ReportsBase(tsl.Base):
         self.app = self.mkdir('app')
         self.env['SUPERVISOR_APP_SESSIONS_GLOB'] = os.path.join(self.app, '*', '*', 'local_*.json')
 
-    def app_record(self, local_id, title='Informes de la supervisión de demo', archived=False):
+    def app_record(self, local_id, title='Informes de la supervisión de demo', archived=False, cwd=None, **extra):
         folder = self.mkdir(os.path.join('app', 'acct', 'org'))
         with open(os.path.join(folder, local_id + '.json'), 'w') as fh:
-            json.dump({'sessionId': local_id, 'title': title, 'cwd': self.tmp, 'lastActivityAt': 5,
-                       'isArchived': archived}, fh)
+            json.dump({'sessionId': local_id, 'title': title, 'cwd': cwd or self.tmp, 'lastActivityAt': 5,
+                       'isArchived': archived, **extra}, fh)
 
     def config_reports(self, **values):
         with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
@@ -856,6 +856,308 @@ class ReportGeneratorsTest(ReportsBase):
         self.run_cli('watchdog', env=env)
         self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', env=env)
         self.assertEqual(self.slot_files(), [])
+
+
+class ReportsRealLockBase(ReportsBase):
+    """A real project with a lock taken through the command, then aged by editing its `started`."""
+
+    def setUp(self):
+        super().setUp()
+        self.cli = self.mkdir('cli-sessions')
+        self.env.update(SUPERVISOR_NUDGE='', SUPERVISOR_NOTIFY='', SUPERVISOR_SESSIONS_DIR=self.cli)
+        self.repo_dir = self.repo('demo')
+        r = self.run_cli('acquire', '--dir', self.repo_dir, '--session', 'local_sup')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.key = json.loads(self.run_cli('project', '--dir', self.repo_dir, '--json').stdout)['key']
+
+    @property
+    def lock_path(self):
+        return os.path.join(self.home, '.claude', 'supervisor', 'locks', self.key + '.json')
+
+    def lock(self):
+        return read_json(self.lock_path)
+
+    def edit_lock(self, **fields):
+        data = self.lock()
+        data.update(fields)
+        with open(self.lock_path, 'w') as fh:
+            json.dump(data, fh)
+
+    def age(self, minutes):
+        started = datetime.datetime.now().astimezone() - datetime.timedelta(minutes=minutes)
+        self.edit_lock(started=started.isoformat(timespec='seconds'))
+
+    def beat(self, *extra, env=None):
+        return self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', *extra, env=env)
+
+    def cli_record(self, local_id, status='idle', title='x'):
+        with open(os.path.join(self.cli, f'cli-{local_id}.json'), 'w') as fh:
+            json.dump({'sessionId': f'cli-{local_id}', 'hostSessionId': local_id, 'cwd': self.repo_dir,
+                       'pid': os.getpid(), 'status': status, 'name': title}, fh)
+
+
+class ReportsLockTest(ReportsRealLockBase):
+    FLAG = 'SIN SESIÓN DE INFORMES'
+
+    def test_a_young_lock_is_not_flagged(self):
+        r = self.beat()
+        self.assertNotIn(self.FLAG, r.stderr)
+
+    def test_an_older_lock_without_a_reports_session_is_flagged_everywhere(self):
+        self.age(30)
+        err = self.beat().stderr
+        self.assertTrue([l for l in err.splitlines() if l.startswith(f'{self.FLAG}:')], err)
+        listed = self.run_cli('list').stdout.strip().splitlines()[0]
+        self.assertTrue(listed.endswith(self.FLAG), listed)
+        status = self.run_cli('status', '--dir', self.repo_dir).stdout.strip()
+        self.assertTrue(status.endswith(self.FLAG), status)
+        title = self.lock().get('title') or '-'
+        wd = self.run_cli('watchdog').stdout
+        self.assertIn(f'NOREPORTS {self.key} {title} since {self.lock()["started"]}', wd)
+
+    def test_an_archived_reports_session_counts_as_missing(self):
+        self.age(30)
+        self.app_record('local_r', archived=True, cwd=self.repo_dir)
+        self.edit_lock(reports='local_r')
+        self.assertIn(self.FLAG, self.beat().stderr)
+
+    def test_a_guard_lock_is_still_a_live_supervision(self):
+        self.age(30)
+        self.assertEqual(self.beat('--phase', 'guardia').returncode, 0)
+        self.assertIn(self.FLAG, self.beat('--phase', 'guardia').stderr)
+
+    def test_option_off_or_paused_project_prints_nothing(self):
+        self.age(30)
+        for env in (self.pause_bin(True),):
+            r = self.beat(env=env)
+            self.assertNotIn(self.FLAG, r.stderr)
+            self.assertNotIn(self.FLAG, self.run_cli('list', env=env).stdout)
+            self.assertNotIn('NOREPORTS', self.run_cli('watchdog', env=env).stdout)
+        self.config_reports(enabled=False)
+        self.assertNotIn(self.FLAG, self.beat().stderr)
+        self.assertNotIn(self.FLAG, self.run_cli('list').stdout)
+        self.assertNotIn('NOREPORTS', self.run_cli('watchdog').stdout)
+
+    def test_registering_clears_the_flag_and_shows_the_id(self):
+        self.age(30)
+        self.app_record('local_r', cwd=self.repo_dir)
+        r = self.beat('--reports', 'local_r')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.lock()['reports'], 'local_r')
+        self.assertNotIn(self.FLAG, self.beat().stderr)
+        self.assertIn('reports=local_r', self.run_cli('status', '--dir', self.repo_dir).stdout)
+
+    def test_a_new_reports_session_moves_the_old_one_to_the_previous_list(self):
+        self.app_record('local_r1', cwd=self.repo_dir)
+        self.app_record('local_r2', cwd=self.repo_dir)
+        self.beat('--reports', 'local_r1')
+        self.beat('--reports', 'local_r2')
+        lock = self.lock()
+        self.assertEqual((lock['reports'], lock['reports_previous']), ('local_r2', ['local_r1']))
+        self.beat('--reports', 'local_r2')   # the same id again changes nothing
+        self.assertEqual(self.lock()['reports_previous'], ['local_r1'])
+
+    def test_a_claimed_refusal_is_kept_as_a_claim_and_not_as_a_refusal(self):
+        self.beat('--reports-declined', 'no se pudo')
+        lock = self.lock()
+        self.assertEqual(lock.get('reports_declined_claim'), 'no se pudo')
+        self.assertNotIn('reports_declined_at', lock)
+
+    def test_the_hint_names_the_one_existing_session_with_the_exact_title(self):
+        self.age(30)
+        self.app_record('local_r', title='Informes de la supervisión de demo', cwd=self.repo_dir)
+        err = self.beat().stderr
+        self.assertIn('local_r', err)
+        self.assertIn('--reports local_r', err)
+
+    def test_the_hint_lists_both_ids_when_two_sessions_have_the_title(self):
+        self.age(30)
+        self.app_record('local_a', cwd=self.repo_dir)
+        self.app_record('local_b', cwd=self.repo_dir)
+        err = self.beat().stderr
+        self.assertIn('local_a', err)
+        self.assertIn('local_b', err)
+
+    def test_the_hint_without_candidates_says_how_to_open_it(self):
+        self.age(30)
+        err = self.beat().stderr
+        self.assertIn('Informes de la supervisión de demo', err)
+        self.assertIn('--reports <local_id>', err)
+
+
+class ReportsAdoptionTest(ReportsRealLockBase):
+    def test_one_candidate_is_adopted_by_the_watchdog_with_one_log_line(self):
+        self.age(30)
+        self.app_record('local_r', cwd=self.repo_dir)
+        out = self.run_cli('watchdog').stdout
+        self.assertEqual(self.lock()['reports'], 'local_r')
+        self.assertEqual([l for l in out.splitlines() if l.startswith('REPORTS-ADOPTED')],
+                         [f'REPORTS-ADOPTED {self.key} local_r «Informes de la supervisión de demo»'])
+        self.assertNotIn('NOREPORTS', out)
+
+    def test_two_candidates_adopt_none(self):
+        self.age(30)
+        self.app_record('local_a', cwd=self.repo_dir)
+        self.app_record('local_b', cwd=self.repo_dir)
+        out = self.run_cli('watchdog').stdout
+        self.assertNotIn('reports', self.lock())
+        self.assertIn('NOREPORTS', out)
+        self.assertNotIn('REPORTS-ADOPTED', out)
+
+    def test_a_similar_title_of_a_working_session_is_not_a_candidate(self):
+        self.age(30)
+        self.app_record('local_x', title='Sesión de informes de conducta', cwd=self.repo_dir)
+        self.app_record('local_y', title='Informes de la supervisión de demo y más cosas', cwd=self.repo_dir)
+        self.run_cli('watchdog')
+        self.assertNotIn('reports', self.lock())
+
+    def test_the_questions_and_closing_sessions_are_never_adopted(self):
+        self.age(30)
+        self.app_record('local_box', cwd=self.repo_dir)
+        self.app_record('local_closer', cwd=self.repo_dir)
+        self.edit_lock(mailbox='local_box', closer='local_closer')
+        self.run_cli('watchdog')
+        self.assertNotIn('reports', self.lock())
+
+    def test_a_session_of_another_project_is_not_adopted(self):
+        self.age(30)
+        self.app_record('local_far', cwd=self.mkdir('elsewhere'))
+        self.run_cli('watchdog')
+        self.assertNotIn('reports', self.lock())
+
+    def test_with_auto_adopt_off_nothing_is_adopted(self):
+        self.config_reports(auto_adopt=False)
+        self.age(30)
+        self.app_record('local_r', cwd=self.repo_dir)
+        out = self.run_cli('watchdog').stdout
+        self.assertNotIn('reports', self.lock())
+        self.assertIn('NOREPORTS', out)
+
+
+class ReportsHelperTest(ReportsRealLockBase):
+    def register(self, local_id='local_r', status='idle'):
+        self.app_record(local_id, title='otro título cualquiera', cwd=self.repo_dir)
+        self.cli_record(local_id, status, 'otro título cualquiera')
+        self.edit_lock(reports=local_id)
+
+    def test_the_reports_session_is_not_open_work_and_does_not_block_release(self):
+        self.register(status='busy')
+        opened = json.loads(self.run_cli('open', '--dir', self.repo_dir, '--json').stdout)
+        self.assertEqual(opened['open'], [])
+        r = self.run_cli('release', '--dir', self.repo_dir, '--session', 'local_sup', '--verdict', 'x')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_previous_reports_session_is_a_helper_too(self):
+        self.app_record('local_old', title='otro', cwd=self.repo_dir)
+        self.cli_record('local_old', 'idle', 'otro')
+        self.edit_lock(reports_previous=['local_old'])
+        opened = json.loads(self.run_cli('open', '--dir', self.repo_dir, '--json').stdout)
+        self.assertEqual(opened['open'], [])
+
+    def test_an_unregistered_session_is_open_work(self):
+        self.app_record('local_other', title='otro título cualquiera', cwd=self.repo_dir)
+        self.cli_record('local_other', 'idle', 'otro título cualquiera')
+        opened = json.loads(self.run_cli('open', '--dir', self.repo_dir, '--json').stdout)
+        self.assertEqual([r['id'] for r in opened['open']], ['local_other'])
+
+    def test_with_the_option_off_a_session_with_the_title_is_ordinary_work(self):
+        self.config_reports(enabled=False)
+        self.app_record('local_r', cwd=self.repo_dir)
+        self.cli_record('local_r', 'idle', 'Informes de la supervisión de demo')
+        opened = json.loads(self.run_cli('open', '--dir', self.repo_dir, '--json').stdout)
+        self.assertEqual([r['id'] for r in opened['open']], ['local_r'])
+
+    def watch_while(self, local_id, flip):
+        import subprocess
+        import sys
+        ready, hold = os.path.join(self.tmp, 'ready'), os.path.join(self.tmp, 'hold')
+        open(hold, 'w').close()
+        env = dict(self.env, SUPERVISOR_WAIT_READY=ready, SUPERVISOR_WAIT_HOLD=hold)
+        proc = subprocess.Popen([sys.executable, tsl.ENTRY, 'wait', '--dir', self.repo_dir, '--owner', 'local_sup',
+                                 '--interval', '0.2', '--timeout', '3', '--all-idle-after', '0', '--guard'],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=self.tmp)
+        try:
+            for _ in range(600):
+                if os.path.exists(ready):
+                    break
+                subprocess.run(['sleep', '0.05'])
+            flip()
+            os.remove(hold)
+            out, _ = proc.communicate(timeout=60)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        return out.splitlines()
+
+    def appear(self, local_id):
+        self.cli_record(local_id, 'busy', 'x')
+        self.app_record(local_id, title='otro título cualquiera', cwd=self.repo_dir, completedTurns=7)
+
+    def test_the_watcher_ignores_the_registered_reports_session_without_an_exclude_flag(self):
+        self.edit_lock(reports='local_r')
+        lines = self.watch_while('local_r', lambda: self.appear('local_r'))
+        self.assertEqual([l for l in lines if 'local_r' in l], [], lines)
+
+    def test_the_same_new_session_unregistered_is_reported(self):
+        lines = self.watch_while('local_u', lambda: self.appear('local_u'))
+        self.assertIn('NEW local_u', lines)
+
+    def test_registering_while_the_watcher_runs_hides_it_from_then_on(self):
+        def flip():
+            self.edit_lock(reports='local_r')
+            subprocess_sleep()
+            self.appear('local_r')
+        import time
+        subprocess_sleep = lambda: time.sleep(0.6)
+        lines = self.watch_while('local_r', flip)
+        self.assertEqual([l for l in lines if 'local_r' in l], [], lines)
+
+
+class ReportsTitlesTest(ReportsRealLockBase):
+    def setUp(self):
+        super().setUp()
+        self.age(30)
+
+    def titles(self, *extra):
+        return self.run_cli('titles', '--session', 'local_sup', *extra).stdout.splitlines()
+
+    def test_a_reports_session_with_another_title_is_renamed_and_detached(self):
+        self.app_record('local_r', title='otro', cwd=self.repo_dir, spawnedFrom={'sessionId': 'local_sup'})
+        self.edit_lock(reports='local_r')
+        lines = self.titles()
+        self.assertIn('RENAME local_r reports «otro» -> «Informes de la supervisión de demo»', lines)
+        self.assertIn('DETACH local_r reports (cuelga de local_sup)', lines)
+
+    def test_a_previous_reports_session_gets_the_title_with_the_suffix(self):
+        self.app_record('local_old', title='Informes de la supervisión de demo', cwd=self.repo_dir)
+        self.edit_lock(reports_previous=['local_old'])
+        self.assertIn('RENAME local_old reports-previous «Informes de la supervisión de demo» -> '
+                      '«Informes de la supervisión de demo (anterior)»', self.titles())
+
+    def test_a_right_title_at_top_level_prints_nothing(self):
+        self.app_record('local_r', title='Informes de la supervisión de demo', cwd=self.repo_dir)
+        self.edit_lock(reports='local_r')
+        self.assertEqual([l for l in self.titles() if 'local_r' in l], [])
+
+    def test_the_session_flag_finds_the_lock_by_its_reports_id(self):
+        self.app_record('local_r', title='otro', cwd=self.repo_dir)
+        self.edit_lock(reports='local_r')
+        r = self.run_cli('titles', '--session', 'local_r')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('RENAME local_r reports', r.stdout)
+
+    def test_remote_control_lists_the_reports_session_when_the_option_is_on(self):
+        self.app_record('local_r', title='Informes de la supervisión de demo', cwd=self.repo_dir)
+        self.edit_lock(reports='local_r')
+        self.write_config_rc()
+        out = self.run_cli('rc').stdout
+        self.assertIn('RC local_r reports', out)
+
+    def write_config_rc(self):
+        path = os.path.join(self.config, 'supervision.json')
+        with open(path, 'w') as fh:
+            json.dump({'remote_control_always': True}, fh)
 
 
 if __name__ == '__main__':
