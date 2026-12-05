@@ -86,3 +86,23 @@ next slot» died with it.
   supervisor, started. Task 0.3; it matters only with `session-recycling` on.
 - **UNKNOWN:** whether `start_session` succeeds in a turn the developer opened after a Stop-hook block reopened it.
   Task 0.1.
+
+## Results of tasks 0.1–0.3 (recorded by the implementer)
+
+These three unknowns need app tools (opening and clearing real sessions, comparing what a session shows). The
+implementer works without them and with no permission to open sessions or send messages, so:
+
+- **H1 (task 0.1) — not observed.** What is known from other sources: the app opens a new session only in a turn the
+  developer started, and a refusal is not retried. The implementation does not depend on H1: the gate (D10) asks the
+  supervisor to call `start_session` inside the same developer turn, before ending it, and reads the refusal from the
+  transcript. Nothing in the code assumes a block-reopened turn can open sessions; if it cannot, the refusal is
+  recorded and rung 2 delivers the report in the supervisor's own session.
+- **H2 (task 0.2) — not observed as a screenshot; reported by the supervisor.** The receiver sees only the first line
+  of a long message from another session until it is expanded. Consequence applied (D7 stays as written): the report
+  that counts is the reports session's own answer, compared with the stored file, and the waking message starts with a
+  line that is understandable on its own (marker, project, hour, instruction).
+- **H3 (task 0.3) — inferred from a real probe of the recycling work, not tested for a developer-started session.** A
+  supervisor's `clear_session` on a detached child was refused by the app («only clears this session or one this
+  session started»), while a session clearing itself was accepted. Consequence applied: the reports session is never
+  cleared by the supervisor. Without `session-recycling` the path is rotation (task 9.2); with it, the module must
+  clear the helper by its own rule (task 9.1).
