@@ -612,23 +612,20 @@ def supervisor_lock_module():
 
 def developer_ordered_here():
     """(True, seconds since the developer's message) when the developer wrote in the calling Claude session within
-    PRIORITY_PRESENCE_MIN, else (False, why in Spanish). Unknown counts as no."""
-    sid = os.environ.get('CLAUDE_CODE_SESSION_ID', '').strip()
-    if not sid:
-        return False, 'no lo pide una sesión de Claude (falta CLAUDE_CODE_SESSION_ID)'
+    PRIORITY_PRESENCE_MIN, else (False, why in Spanish). Unknown counts as no. The check is shared with project-pause
+    (lib/developer_presence.py); supervisor-lock supplies the transcript readers."""
+    try:
+        lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib')
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from developer_presence import ordered_here
+    except ImportError:
+        return False, 'falta la biblioteca developer_presence'
     try:
         module = supervisor_lock_module()
-        path = module.session_files(sid, os.getcwd())[0]
-        if not path:
-            return False, 'no encuentro la conversación de esta sesión'
-        seen = module.last_human_input(path, time.time() - PRIORITY_PRESENCE_MIN * 60)
-    except TimeoutError:
-        return False, 'la conversación de esta sesión es demasiado larga para comprobarlo a tiempo'
     except Exception as exc:
         return False, f'no se pudo comprobar ({exc.__class__.__name__}: {exc})'
-    if seen is None:
-        return False, f'el desarrollador no ha escrito en esta sesión en los últimos {PRIORITY_PRESENCE_MIN} min'
-    return True, int(time.time() - seen)
+    return ordered_here(module, PRIORITY_PRESENCE_MIN)
 
 
 def priority_request_path(pid):

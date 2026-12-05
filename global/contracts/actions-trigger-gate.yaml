@@ -1,0 +1,44 @@
+# The hook is silent unless the option `actions_manual_only` of the `supervision` config piece is on, so the probes that
+# need it use a throwaway repository with that config.
+piece: actions-trigger-gate
+dest: hooks/actions-trigger-gate
+kind: hook
+event: PreToolUse
+config: supervision
+probes:
+  - name: unrelated tool passes silently
+    stdin: {tool_name: Bash, tool_input: {command: ls}}
+    exit: [0]
+    stdout: empty
+  - name: with the option off an automatic workflow passes
+    stdin: {tool_name: Write, session_id: probe, tool_input: {file_path: /tmp/p/.github/workflows/ci.yml, content: "on: push\n"}}
+    exit: [0]
+    stdout: empty
+  - name: with the option on an automatic workflow is denied with a JSON decision
+    repo: demo
+    config_json: {actions_manual_only: true}
+    stdin: {tool_name: Write, session_id: probe, tool_input: {file_path: /tmp/p/.github/workflows/ci.yml, content: "on:\n  push:\n    branches: [main]\n"}}
+    exit: [0]
+    stdout: json
+    contains: ['"deny"', 'workflow_dispatch']
+  - name: a manual workflow passes
+    repo: demo
+    config_json: {actions_manual_only: true}
+    stdin: {tool_name: Write, session_id: probe, tool_input: {file_path: /tmp/p/.github/workflows/release.yml, content: "on:\n  workflow_dispatch:\n"}}
+    exit: [0]
+    stdout: empty
+  - name: a file that is not a workflow passes
+    repo: demo
+    config_json: {actions_manual_only: true}
+    stdin: {tool_name: Write, session_id: probe, tool_input: {file_path: /tmp/p/notes/ci.yml, content: "on: push\n"}}
+    exit: [0]
+    stdout: empty
+  - name: a corrupt config keeps the default and passes
+    stdin: {tool_name: Write, session_id: probe, tool_input: {file_path: /tmp/p/.github/workflows/ci.yml, content: "on: push\n"}}
+    corrupt_config: true
+    exit: [0]
+    stdout: empty
+  - name: unparseable stdin fails open
+    stdin_raw: "{not json"
+    exit: [0]
+    stdout: empty

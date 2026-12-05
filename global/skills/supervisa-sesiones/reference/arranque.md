@@ -181,4 +181,11 @@ y el desarrollador los vería en la tuya.
 | Exclusiones | La pieza de configuración `supervision`, si enumera proyectos excluidos, y las reglas del proyecto | F7, F8 |
 | Entorno compartido | Compose, puertos, emuladores, trabajos pesados | F3 |
 
+Si el proyecto tiene `.github/workflows/` y la pieza `supervision` tiene `actions_manual_only` activa, ejecuta `$L workflows`: cada
+línea `AUTO` es un workflow que se lanza solo, y se corrige como dice la fila `ACTIONS` de `vigilancia.md`.
+
+Si la pieza `supervision` tiene `remote_control_always` activa y el proyecto no está en pausa, ejecuta `$L rc`: cada sesión de tu
+supervisión (tú, la de preguntas, la de cierre y tus hijas) debe tener Remote Control. Las que no estén `on` se activan como dice
+la fila `RCOFF` de `vigilancia.md`; vigilarlas es responsabilidad tuya.
+
 Lo que no esté documentado se escribe `desconocido`, y lo desconocido no está autorizado.

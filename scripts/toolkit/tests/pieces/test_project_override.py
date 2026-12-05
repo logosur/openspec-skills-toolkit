@@ -187,7 +187,7 @@ class Table(unittest.TestCase):
     def test_every_key_has_a_shape_a_class_and_a_meaning(self):
         for piece, keys in po.KEYS.items():
             for key, (shape, kind, meaning) in keys.items():
-                self.assertIn(shape, (bool, dict), (piece, key))
+                self.assertIn(shape, (bool, dict, list), (piece, key))
                 self.assertIn(kind, (po.RESTRICT, po.DECLARE, po.GRANT), (piece, key))
                 self.assertTrue(meaning.strip(), (piece, key))
 

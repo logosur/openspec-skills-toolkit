@@ -3,8 +3,8 @@ import argparse
 import sys
 
 from . import (
-    backlog, census, closable, closing, cloud, hook as hook_mod, integration,
-    lint, lock as lock_mod, projects, revival, settings, subprojects, titles, usage_role, watch,
+    actions, backlog, census, closable, closing, cloud, hook as hook_mod, integration,
+    lint, lock as lock_mod, projects, rc, revival, settings, subprojects, titles, usage_role, watch,
     watchdog, workmode,
 )
 
@@ -152,6 +152,14 @@ def build_parser():
     p.add_argument('--session', metavar='LOCAL_ID', help='only the project of this supervisor, questions or closing session')
     p.add_argument('--declined', metavar='LOCAL_ID', help='record that the app refused to rename this session: --json '
                    'leaves it out for 24 h (the Stop gate of its supervisor still applies)')
+    add('workflows', actions.cmd_workflows, json_out=True)
+    p = add('rc', rc.cmd_rc, json_out=True, directory=False)
+    p.add_argument('--report', metavar='LOCAL_ID', help='record what the app reported about the Remote Control of this '
+                   'session (with --state)')
+    p.add_argument('--state', choices=('on', 'off'), help='with --report: the state the app showed')
+    p.add_argument('--wake', action='store_true', help='with --report --state off: the app answered that the session '
+                   'needs an active process first')
+    p.add_argument('--declined', metavar='LOCAL_ID', help='record that the app refused to turn it on: nobody insists for 24 h')
     p = add('revive', revival.cmd_revive, json_out=True, directory=False)
     p.add_argument('--plan', action='store_true',
                    help='(default) list the supervisors, and the sessions an API error cut, to wake now')
@@ -163,6 +171,9 @@ def build_parser():
     p.add_argument('--dead-after', type=float, default=600)
     p.add_argument('--stalled-after', type=float, default=revival.STALLED_AFTER_S,
                    help='wake a live, idle supervisor (running, not on guard) silent this long, when the account has usage')
+    p.add_argument('--skill-after', type=float, default=None, metavar='MIN',
+                   help='tell every supervisor (a paused project too) that has not reloaded the skill this long after a '
+                        'change (default: skill_reload_after_min of the config piece supervision)')
     add('hook', hook_mod.cmd_hook, directory=False)
     add('self-test', run_self_test)
     return parser

@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from . import census, lock as lock_mod, projects, providers, settings, subprojects, transcripts, unattended, util
+from . import census, lint, lock as lock_mod, projects, providers, settings, subprojects, transcripts, unattended, util
 
 
 # ---------------------------------------------------------------- revive
@@ -206,6 +206,94 @@ def paused_limit_text(owner):
             f'vuelve a armar tu vigilante ({rearm(owner)}) y sigue tu ciclo desde donde lo dejaste, sin repetir '
             'lo hecho. Si lo único que queda espera a un tercero, dilo con '
             '`--state paused --third-party "<qué espera y de quién>"`.')
+
+
+# ---------------------------------------------------------------- skill
+# Every supervisor reloads the skill after a change, active or not, in a paused project or not: watching the sessions of
+# its project is its responsibility. A live watcher delivers SKILL_CHANGED and a dead process is woken by `dead`, but a
+# paused project's watcher holds and nothing else reaches it. `revive` therefore names, with its own reason `skill`, every
+# lock whose proof of having read the skill is older than the change by more than SKILL_RELOAD_AFTER_S (and whose lock is
+# older than that too), paused projects included, once per skill version and lock: the text is a reload and nothing else,
+# it is never a resumption (the pause brake of project-pause lets exactly this planned text through).
+SKILL_RELOAD_AFTER_S = settings.SKILL_RELOAD_AFTER_MIN * 60
+
+
+def skill_supervisors(after_s=None, now=None):
+    """[(key, owner, changed_at, paused)] of every lock whose owner has not reloaded the skill within `after_s` s of
+    its last change (lint.skill_newer: the skill, its references, the global rules, the supervisor code, the config).
+    A lock younger than `after_s` is left to its own first reading. Paused projects are included, with paused=True."""
+    after_s = SKILL_RELOAD_AFTER_S if after_s is None else after_s
+    now = time.time() if now is None else now
+    store = lock_mod.Store()
+    out = []
+    for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
+        key = os.path.basename(path)[:-5]
+        owner = store.read(key)
+        if not owner or not owner.get('session_id'):
+            continue
+        changed = lint.skill_newer(owner)
+        if changed is None or now - changed <= after_s or util.age_seconds(owner.get('started')) <= after_s:
+            continue
+        out.append((key, owner, changed, bool(providers.pause_of(owner.get('checkout')) or providers.fallback_of())))
+    return out
+
+
+def skill_text(owner, changed_at, paused):
+    since = time.strftime('%H:%M', time.localtime(changed_at))
+    sid = owner.get('session_id')
+    project = subprojects.lock_project_name(owner)
+    head = (f'{REVIVE_MARKER} La skill supervisa-sesiones, una regla global o el código de supervisor-lock cambiaron '
+            f'hacia las {since} y tu cerrojo de {project} no los ha recargado desde entonces.{scope_note(owner)} '
+            'Vigilar a las sesiones de tu proyecto es responsabilidad tuya, y con la skill vieja las vigilas mal. Te '
+            'avisa la tarea programada de reanimación, no el desarrollador.\n\n')
+    reload = ('invoca la skill con la herramienta Skill, aplica lo nuevo de `reference/cambios.md` (solo lo posterior a '
+              f'tu última lectura) y ejecuta `supervisor-lock beat --session {sid} --skill-seen`.')
+    if paused:
+        return (head + f'El proyecto sigue en pausa por orden del desarrollador y este aviso NO la levanta. Solo recarga: {reload} '
+                'No reanudes el proyecto, no lances ni escribas a otras sesiones, no toques rutinas ni retomes trabajo: la '
+                'reanudación es decisión suya, con `project-pause resume --order`. Cuando termines de recargar, '
+                f'termina el turno; tu vigilante ({rearm(owner)}) duerme durante la pausa.')
+    return (head + f'Ahora: {reload} Después sigue tu ciclo desde donde lo dejaste, sin repetir lo hecho; si tu vigilante '
+            f'no está armado, vuelve a armarlo ({rearm(owner)}).')
+
+
+def plan_skill(data, now, owners, excluded, lines, targets, after_s=None):
+    """Plans the skill reload notices into `data` (revive.json), `targets` and `lines`, and forgets the entries of
+    locks that reloaded. `owners` is skill_supervisors(); `excluded` the lock keys another reason already names this
+    run (that wake reads the skill on its own first turn). One notice per skill version and lock: once it was
+    delivered (or queued) the entry is kept and not planned again until the version changes."""
+    wanted = set()
+    digest = None
+    for key, owner, changed, paused in owners:
+        if key in excluded:
+            wanted.add(key)    # named by another reason this run: its skill entry (if any) is kept as it is
+            continue
+        digest = digest or lint.reload_digest()
+        wanted.add(key)
+        sid = owner['session_id']
+        entry = data.get(key) or {}
+        if entry.get('kind') != 'skill' or entry.get('session') != sid or entry.get('incident') != digest:
+            entry = {'session': sid, 'kind': 'skill', 'incident': digest, 'attempts': 0}
+        tag = 'paused' if paused else 'active'
+        if entry.get('delivery') in ('delivered', 'queued'):
+            lines.append(f'DONE-SKILL {sid} {key} {tag}: told once for this version, not told again')
+        elif entry['attempts'] >= REVIVE_MAX_ATTEMPTS:
+            lines.append(f'GIVEUP-SKILL {sid} {key} {tag} attempts={entry["attempts"]}')
+        elif now - entry.get('planned_at', 0) < REVIVE_RETRY_S:
+            lines.append(f'WAIT-SKILL {sid} {key} {tag} last_attempt_min={int((now - entry["planned_at"]) / 60)}')
+        else:
+            entry['attempts'] += 1
+            entry['planned_at'] = now
+            entry.pop('delivery', None)
+            message = skill_text(owner, changed, paused)
+            entry['message_len'] = len(message.strip())   # the pause brake finds the planned text inside the prompt
+            targets.append({'session_id': sid, 'project': subprojects.lock_project_name(owner, key), 'key': key,
+                            'reason': 'skill', 'paused': paused, 'changed_at': time.strftime('%H:%M', time.localtime(changed)),
+                            'attempt': entry['attempts'], 'message': message})
+            util.hook_log('revive.log', f'PLAN-SKILL {key} {sid} {tag} attempt={entry["attempts"]}')
+        data[key] = entry
+    for key in [k for k in data if (data[k] or {}).get('kind') == 'skill' and k not in wanted]:
+        del data[key]   # reloaded (or released): the next change is a new incident
 
 
 # ---------------------------------------------------------------- apierr
@@ -577,7 +665,7 @@ def cmd_revive(args):
             dead = dead_supervisors(args.dead_after)
             dead_keys = {k for k, _ in dead}
             for key in [k for k in data if k not in dead_keys
-                        and (data[k] or {}).get('kind') not in ('unattended', 'stalled', 'paused-limit', 'apierr')]:
+                        and (data[k] or {}).get('kind') not in ('unattended', 'stalled', 'paused-limit', 'apierr', 'skill')]:
                 del data[key]  # alive again (or released): the next death is a new incident
             for key, owner in dead:
                 entry = data.get(key) or {}
@@ -720,6 +808,11 @@ def cmd_revive(args):
                     util.hook_log('revive.log', f'PLAN-UNATTENDED {key} {owner["session_id"]} attempt={entry["attempts"]} '
                                            f'items={",".join(ids)[:300]}')
                 data[key] = entry
+            # every supervisor that has not reloaded the skill after a change, a paused project's too: a notice to reload
+            # and nothing else. Only the keys no other reason named this run (that wake reads the skill on its own)
+            skill_after = getattr(args, 'skill_after', None)
+            plan_skill(data, now, skill_supervisors(None if skill_after is None else skill_after * 60, now),
+                       dead_keys | stalled_keys | paused_keys | set(pending) | {t['key'] for t in targets}, lines, targets)
             for t in targets:   # one plan, one text: the message gate lets through only this text, and only once
                 entry = data.get(t['key'])
                 if isinstance(entry, dict):
@@ -741,6 +834,10 @@ def cmd_revive(args):
         if t.get('reason') == 'paused-limit':
             print(f'PAUSED {t["session_id"]} {t["key"]} cause={t["cause"]} paused_since={t["paused_since"]} '
                   f'attempt={t["attempt"]}/{REVIVE_MAX_ATTEMPTS}')
+            continue
+        if t.get('reason') == 'skill':
+            print(f'SKILL {t["session_id"]} {t["key"]} {"paused" if t["paused"] else "active"} '
+                  f'changed_at={t["changed_at"]} attempt={t["attempt"]}/{REVIVE_MAX_ATTEMPTS}')
             continue
         if t.get('reason') == 'unattended':
             print(f'UNATTENDED {t["session_id"]} {t["key"]} items={t["items"]} attempt={t["attempt"]}')
