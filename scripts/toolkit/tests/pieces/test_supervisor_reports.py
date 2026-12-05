@@ -2005,5 +2005,176 @@ class ReportsPauseTest(ReportsDeliveryBase):
         self.assertNotIn('02:00', section)
 
 
+class ReportsFullTest(ReportsDeliveryBase):
+    """A reports session whose context is full: rotated in a developer turn, or left to session-recycling."""
+    stamp, write, developer, automatic, stop = (ReportsStopTest.stamp, ReportsStopTest.write, ReportsStopTest.developer,
+                                                ReportsStopTest.automatic, ReportsStopTest.stop)
+    PARTE = ReportsStopTest.PARTE
+    OFFER = ReportsStopTest.OFFER
+    offer = ReportsStopTest.offer
+    TITLE = 'Informes de la supervisión de demo'
+
+    def setUp(self):
+        super().setUp()
+        self.app_record('local_sup', title='Supervisión de demo', cwd=self.repo_dir, cliSessionId='cli-sup')
+        self.transcript = os.path.join(self.tmp, 'sup.jsonl')
+        open(self.transcript, 'w').close()
+        self.clock = 0.0
+        self.projects = self.mkdir('projects')
+        self.env['SUPERVISOR_PROJECTS_DIR'] = self.projects
+        self.reports_log = None
+
+    def reports_transcript(self, cli='cli-r'):
+        import re
+        folder = os.path.join(self.projects, re.sub(r'[^A-Za-z0-9-]', '-', self.repo_dir))
+        os.makedirs(folder, exist_ok=True)
+        return os.path.join(folder, cli + '.jsonl')
+
+    def usage(self, input_tokens=0, cache_read=0, cache_creation=0, cli='cli-r', sidechain=False):
+        record = {'type': 'assistant', 'timestamp': self.stamp(), 'isSidechain': sidechain,
+                  'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'ok'}],
+                              'usage': {'input_tokens': input_tokens, 'cache_read_input_tokens': cache_read,
+                                        'cache_creation_input_tokens': cache_creation, 'output_tokens': 40}}}
+        with open(self.reports_transcript(cli), 'a') as fh:
+            fh.write(json.dumps(record) + '\n')
+
+    def status(self):
+        r = self.run_cli('report', '--status', '--session', 'local_sup', '--now', self.at('10:10'),
+                         env=clock_env(self.at('10:10')))
+        return r.returncode, r.stdout.splitlines()
+
+    def hint(self):
+        return [l for l in self.beat().stderr.splitlines() if l.startswith('REPORTFULL')]
+
+    def full_lines(self):
+        return [l for l in self.status()[1] if l.startswith('FULL ')]
+
+    def test_the_context_is_the_prompt_of_the_newest_assistant_record(self):
+        self.usage(1000, 130000, 9000)
+        self.assertEqual(self.full_lines(), [f'FULL {self.key} local_r ctx=140000'])
+
+    def test_below_the_limit_it_is_not_full(self):
+        self.usage(1000, 120000, 8999)
+        self.assertEqual(self.full_lines(), [])
+        self.assertEqual(self.hint(), [])
+
+    def test_only_the_newest_main_record_counts(self):
+        self.usage(0, 150000, 0)
+        self.usage(0, 90000, 0, sidechain=True)    # a subagent's record is not the session's context
+        self.assertEqual(self.full_lines(), [f'FULL {self.key} local_r ctx=150000'])
+        self.usage(0, 60000, 0)                    # the session was cleared or compacted since
+        self.assertEqual(self.full_lines(), [])
+
+    def test_a_session_without_a_transcript_is_not_full(self):
+        self.assertEqual(self.full_lines(), [])
+
+    def test_full_never_makes_the_status_late(self):
+        self.usage(0, 150000, 0)
+        code, lines = self.status()
+        self.assertEqual(code, 0, lines)
+
+    def test_beat_names_it_on_every_beat(self):
+        self.usage(0, 150000, 0)
+        self.assertEqual(self.hint(), [f'REPORTFULL {self.key} local_r ctx=150000'])
+        self.assertEqual(self.hint(), [f'REPORTFULL {self.key} local_r ctx=150000'])
+
+    def test_a_developer_turn_asks_once_for_a_new_session_and_says_what_to_do_with_the_old_one(self):
+        self.usage(0, 150000, 0)
+        self.developer()
+        reason = self.stop()
+        for piece in (self.TITLE, 'start_session', 'beat --session local_sup --reports', 'detach_session', 'Messenger',
+                      'local_r', '(anterior)', 'ask-queue add', f'--key reports-previous:{self.key}',
+                      'Dejarla sin archivar', '--blocks nada'):
+            self.assertIn(piece, reason)
+        self.assertEqual(self.stop(active=True), '')
+
+    def test_an_automatic_turn_forces_nothing_but_the_beat_still_names_it(self):
+        self.usage(0, 150000, 0)
+        self.automatic()
+        self.assertEqual(self.stop(), '')
+        self.assertEqual(len(self.hint()), 1)
+
+    def test_a_turn_that_already_opened_the_new_session_is_not_asked_again(self):
+        self.usage(0, 150000, 0)
+        self.developer()
+        self.offer('t1', 'Sesión abierta: local_new')
+        self.assertNotIn('tokens de contexto', self.stop())
+
+    def test_a_refusal_of_the_app_is_not_insisted_on(self):
+        self.usage(0, 150000, 0)
+        self.developer()
+        self.offer('t1', 'La app rechazó abrir la sesión', error=True)
+        self.assertNotIn('tokens de contexto', self.stop())
+
+    def test_a_paused_project_is_not_asked_and_says_nothing(self):
+        self.usage(0, 150000, 0)
+        self.developer()
+        self.env.update(self.pause_bin(True))
+        self.assertEqual(self.stop(), '')
+        self.assertEqual(self.hint(), [])
+        self.assertEqual(self.full_lines(), [])
+
+    def test_the_option_off_changes_nothing(self):
+        self.config_reports(enabled=False)
+        self.usage(0, 150000, 0)
+        self.developer()
+        self.assertNotIn('tokens de contexto', self.stop())
+        self.assertEqual(self.hint(), [])
+
+    def test_a_lower_limit_in_the_config_is_honoured(self):
+        self.config_reports(full_tokens=50000)
+        self.usage(0, 60000, 0)
+        self.assertEqual(self.full_lines(), [f'FULL {self.key} local_r ctx=60000'])
+
+    def test_after_the_rotation_the_new_session_is_judged_not_the_old_one(self):
+        self.usage(0, 150000, 0)
+        self.app_record('local_n', cwd=self.repo_dir, cliSessionId='cli-n')
+        self.assertEqual(self.beat('--reports', 'local_n').returncode, 0)
+        self.assertEqual(self.lock()['reports_previous'], ['local_r'])
+        self.assertEqual(self.full_lines(), [])
+        self.usage(0, 140000, 0, cli='cli-n')
+        self.assertEqual(self.full_lines(), [f'FULL {self.key} local_n ctx=140000'])
+
+    RECYCLING = """
+import json, os, sys
+key = %r
+owner = json.load(open(os.path.join(os.path.expanduser('~'), '.claude', 'supervisor', 'locks', key + '.json')))
+owner.setdefault('key', key)
+stop = lock._module('reports_stop')
+recycle = json.loads(%r)
+if recycle is not None:     # the double of session-recycling: the settings object that change adds when it is merged
+    reports.settings.RECYCLE = recycle
+print(json.dumps({'covers': reports.recycling_covers(owner), 'full': reports.full_session(owner),
+                  'block': stop.full_block(owner, 'local_sup', [{'type': 'user', 'origin': {'kind': 'human'},
+                       'message': {'role': 'user', 'content': 'hola'}, '_ts': 1.0}], 2.0),
+                  'lines': [l for l in reports.slot_status(owner, 1.0)['lines'] if l.startswith('FULL')]}))
+"""
+
+    def recycling(self, recycle):
+        return self.call(self.RECYCLING % (self.key, json.dumps(recycle)))
+
+    def test_without_session_recycling_nothing_covers_the_role(self):
+        self.usage(0, 150000, 0)
+        control = self.recycling(None)
+        self.assertFalse(control['covers'])
+        self.assertEqual(control['full'], ['local_r', 150000])
+        self.assertIn(self.TITLE, control['block'])
+        self.assertEqual(len(control['lines']), 1)
+
+    def test_with_session_recycling_on_for_the_role_this_change_adds_no_block(self):
+        self.usage(0, 150000, 0)
+        on = self.recycling({'enabled': True, 'roles': ['supervisor', 'reports']})
+        self.assertTrue(on['covers'])
+        self.assertIsNone(on['full'])
+        self.assertEqual((on['block'], on['lines']), ('', []))
+
+    def test_recycling_that_does_not_list_the_role_or_is_off_does_not_cover_it(self):
+        self.usage(0, 150000, 0)
+        for recycle in ({'enabled': True, 'roles': ['supervisor']}, {'enabled': False, 'roles': ['reports']},
+                        {'roles': ['reports']}, {'enabled': True, 'roles': 'reports'}, 'on', []):
+            with self.subTest(recycle=recycle):
+                self.assertFalse(self.recycling(recycle)['covers'])
+
+
 if __name__ == '__main__':
     unittest.main()

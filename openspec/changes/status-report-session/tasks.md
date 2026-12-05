@@ -93,13 +93,13 @@ session or send a message to a real session while implementing. `T=scripts.toolk
 
 ## 6. Supervisor Stop links (SR: opened in the first developer turn; objectives lint gate; ladder rung 2; full session; D9–D11)
 
-- [ ] 6.1 `hook.py`: after the existing owner chain and before `report_block`, the links `reports_open_block`
+- [x] 6.1 `hook.py`: after the existing owner chain and before `report_block`, the links `reports_open_block`
   (developer turn only, refusal read from the transcript's `start_session` result), `reports_lint_block` (once per
   registry sha), `reports_due_block` (at most two per slot, cleared when the final text contains the stored report),
   `reports_full_block` (developer turn only, recycling off). One block per turn as today. Check: unit test class
   `ReportsStopTest` with every hook scenario of those four SR requirements.
-  PARTLY DONE: the open, lint and due links and `ReportsStopTest` (17 tests, passing) are in; the full-session link
-  needs the context reading of 9.2, so it lands there and this box is marked then.
+  The open, lint and due links and `ReportsStopTest` came with section 6; the full-session link
+  (`reports_stop.full_block`) came with 9.2 and is tested by `ReportsFullTest`.
 - [x] 6.2 `human_turns.py`: a message carrying `reports.marker` is automatic. Check: unit test on `human_input`.
 
 ## 7. Delivery (SR: woken from outside; proven by comparison; message gate; D7, D8)
@@ -127,10 +127,17 @@ session or send a message to a real session while implementing. `T=scripts.toolk
 
 ## 9. Full session (SR: a full reports session gets a fresh context; D11)
 
-- [ ] 9.1 `session-recycling` (when it is merged): add `reports` to its role list and to the default `recycle.roles`
+- [x] 9.1 `session-recycling` (when it is merged): add `reports` to its role list and to the default `recycle.roles`
   (helper, no baton), following the result of task 0.3. If that change is not merged when this task is reached, record
   it in this file and leave the rotation path as the only path. Check: its own unit test for the role, or the note.
-- [ ] 9.2 `reports.py`: context reading from the reports session's latest assistant usage record; `FULL` in `--status`,
+  NOTE (2026-12-05): `session-recycling` is not merged into `develop` (it lives on `origin/feature/session-recycling`:
+  its settings hold `RECYCLE` and its `RECYCLE_ROLES` are `supervisor`, `questions`, `closer` and `child`, with no
+  `reports`). So the role was not added there and the rotation path is the only one that runs today. The link is
+  `reports.recycling_covers`: it is true only when `settings.RECYCLE` exists, is enabled and lists `reports`; whoever
+  merges that change adds `reports` to its roles and its default, and the rotation then switches itself off. Tested
+  with a double of `settings.RECYCLE` in `ReportsFullTest`. Task 0.3 (`clear_session` on a developer-started session) is
+  still not observed.
+- [x] 9.2 `reports.py`: context reading from the reports session's latest assistant usage record; `FULL` in `--status`,
   `REPORTFULL` in `beat`; rotation bookkeeping in `beat --reports`; the `ask-queue` item `reports-previous:<key>` when
   archiving is not authorised. Check: unit test class `ReportsFullTest` with the SR scenarios.
 
@@ -142,7 +149,7 @@ session or send a message to a real session while implementing. `T=scripts.toolk
   non-UTF-8 output).
 - [x] 10.2 Pause and standby: every command and link of this change returns nothing for a paused project and does not
   back-fill. Check: unit test class `ReportsPauseTest` with the SR «paused projects» scenarios.
-- [ ] 10.3 Text: `global/skills/supervisa-sesiones/reference/informes.md` (role, ladder, gates, «outside a developer
+- [x] 10.3 Text: `global/skills/supervisa-sesiones/reference/informes.md` (role, ladder, gates, «outside a developer
   turn», rotation, migration of D15), rows in `vigilancia.md` for every new signal, a line in `arranque.md`, one entry
   at the top of `cambios.md`; `global/rules/modelo-por-rol.md` Messenger row names the reports session;
   `global/modules/supervision.yaml` notes. Check: `grep -c` for each signal name in `vigilancia.md` is at least 1.

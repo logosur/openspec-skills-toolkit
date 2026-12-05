@@ -303,6 +303,67 @@ def hint_text(owner):
             f'el esfuerzo de la fila Messenger de la regla de modelo por rol, y regístrala con `{register}`.')
 
 
+# ---------------------------------------------------------------- a full reports session (D11)
+
+def recycling_covers(owner=None):
+    """True when `session-recycling` is merged, on, and lists `reports` among its roles: it then clears a full reports
+    session as a helper, and this capability adds no block of its own. Without that piece (no `RECYCLE` in the
+    settings) or without the role, False: the rotation below is the only path."""
+    try:
+        recycle = getattr(settings, 'RECYCLE', None)
+        roles = recycle.get('roles') if isinstance(recycle, dict) else None
+        return bool(isinstance(recycle, dict) and recycle.get('enabled') is True and isinstance(roles, list)
+                    and 'reports' in roles)
+    except Exception:
+        return False
+
+
+def context_tokens(owner):
+    """Prompt tokens (input, cache read and cache creation) of the newest assistant record of the reports session, as
+    the usage of that record says; None when the session, its transcript or its usage cannot be read. Never raises."""
+    try:
+        from . import transcripts   # lazily: transcripts imports modules that import this one
+        record = reports_record(owner)
+        if not record or not record.get('cliSessionId'):
+            return None
+        main = transcripts.session_files(record['cliSessionId'], record.get('cwd'))[0]
+        if not main:
+            return None
+        for rec in reversed(transcripts.conv_records(main)):
+            if rec.get('type') != 'assistant' or rec.get('isSidechain'):
+                continue
+            usage = (rec.get('message') or {}).get('usage')
+            if not isinstance(usage, dict):
+                continue
+            total = sum(util.num(usage.get(k)) or 0 for k in
+                        ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'))
+            return int(total) if total > 0 else None
+        return None
+    except Exception:
+        log_error('context_tokens\n' + traceback.format_exc())
+        return None
+
+
+def full_session(owner):
+    """(local id, prompt tokens) when the reports session has reached `full_tokens` and nobody else will clear it; None
+    otherwise, also for a paused project, a standby machine and the option off. Never raises."""
+    try:
+        if not generating(owner) or not owner.get('reports') or recycling_covers(owner):
+            return None
+        tokens = context_tokens(owner)
+        if tokens is None or tokens < settings.REPORTS['full_tokens']:
+            return None
+        return owner['reports'], tokens
+    except Exception:
+        return None
+
+
+def full_hint(owner):
+    """`REPORTFULL <key> <id> <ctx>` for a full reports session (stderr of `beat`); '' when it is not."""
+    found = full_session(owner)
+    return f'REPORTFULL {owner["key"]} {found[0]} ctx={found[1]}' if found else ''
+
+
 def section_hint(owner):
     """`REPORTCMD <reason> <key> <slot>` for the newest slot whose project section did not come out (stderr of `beat`);
     '' when the newest slot has none. Only reads; never raises."""
@@ -901,6 +962,9 @@ def slot_status(owner, now):
     if lacks_reports(owner, now):
         lines.append(f'NOREPORTS {key}')
         late = True
+    full = full_session(owner)
+    if full:
+        lines.append(f'FULL {key} {full[0]} ctx={full[1]}')   # a notice, never a late report
     return {'lines': lines, 'late': late, 'slot': sid, 'entry': entry}
 
 

@@ -375,6 +375,20 @@ or empty give the default list.
 - The core `SKILL.md` may change words in «Abrir sesiones y permisos» to name the third helper, but its character count
   must not grow (F17; checked by task 10.4).
 
+### Implementation notes (2026-12-05, from building sections 6 to 10)
+
+- **`REPORTCMD` carries its slot.** The line is `REPORTCMD <reason> <key> <slot>`; the reason is also stored in the
+  slot's state (`section_reason`) so every `beat` repeats it until the next slot, whichever process generated the slot
+  (the watcher and the watchdog generate silently).
+- **The watcher holds a paused project.** `wait` sleeps while a pause lasts and prints `RESUMED` when it ends, so
+  «no `REPORTDUE` for a paused project» is proved by the watcher still sleeping; `due_slots` also returns nothing.
+- **`FULL` is a second line, not a replacement.** `report --status` prints it after the lock's `OK` or `DUE` line and
+  it never makes the exit code 1 (a full session still delivers).
+- **Recycling link.** `session-recycling` is not in `develop`, so there is no module to detect by name. The link reads
+  `settings.RECYCLE` (the object that change adds): enabled and listing `reports`. Without it, rotation is the path.
+- **Watchdog adoption wins over a test fixture.** A live, non-archived session with the exact title is adopted by the
+  watchdog on its own pass (task 5.4), so tests that need «no session» archive the fixture first.
+
 ## Risks / Trade-offs
 
 - **Cost.** About two plan points a day for ten locks (D7). Mitigation: the cheapest row, tool-free turns, D11.

@@ -60,6 +60,23 @@ Motivos de `REPORTDUE`: `no-session`, `archived`, `declined`, `giveup`, `wrong-t
   nadie; después solo se entrega el hueco más reciente y los anteriores pasan a `superseded`. Un proyecto en pausa no
   genera nada y lo saltado no se recupera después.
 
+## Cuando la sesión de informes se llena
+
+Cada informe suma unos 4 000 o 5 000 tokens a su contexto, así que se llena en unos tres días. Se mide con el último
+registro de uso de la sesión (`reports.full_tokens`, 130 000 por defecto).
+
+- **Con `session-recycling` activo y `reports` entre sus roles**, esa pieza la limpia como a cualquier otra sesión de
+  ayuda, sin relevo, y este cambio no añade nada. Si esa pieza aún no existe en la máquina, o no lista el rol, vale lo
+  siguiente.
+- **Si no**, `report --status` imprime `FULL <clave> <id> ctx=<n>` y `beat` imprime `REPORTFULL <clave> <id> ctx=<n>`.
+  En un turno que abre el desarrollador, el hook de fin de turno te pide una vez la rotación: abre una sesión nueva
+  con el mismo título, regístrala con `$L beat --session <tu id> --reports <id nuevo>` (la antigua pasa a
+  `reports_previous`, `titles` la renombra con « (anterior)» y el censo la sigue tratando como ayuda), y sácala de tu
+  ventana con `detach_session`. La antigua se archiva solo si lo autoriza F4b; si no, una sola pregunta en
+  `ask-queue add --key reports-previous:<clave>` con «Dejarla sin archivar» por defecto y `--blocks nada`.
+- Fuera de un turno del desarrollador no se fuerza nada: el informe sigue saliendo por la escalera y la sesión se
+  rota en el primer turno suyo.
+
 ## Sección propia de un proyecto
 
 Un proyecto añade una séptima sección declarando en `.claude/toolkit-override/supervision.json` la clave

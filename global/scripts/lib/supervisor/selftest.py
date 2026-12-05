@@ -1359,8 +1359,8 @@ def cmd_self_test(args):
     check('list: the same flag shows in `list`', 'SIN SESIÓN DE PREGUNTAS' in run('list').stdout)
     nm_lock(mailbox='local_qs')
     check('status: with a mailbox, or paused, there is no flag',
-          'SIN SESIÓN' not in run('status', '--dir', repo).stdout and 'mailbox=local_qs' in run('status', '--dir', repo).stdout
-          and (nm_lock(state='paused') or 'SIN SESIÓN' not in run('status', '--dir', repo).stdout))
+          'SIN SESIÓN DE PREGUNTAS' not in run('status', '--dir', repo).stdout and 'mailbox=local_qs' in run('status', '--dir', repo).stdout
+          and (nm_lock(state='paused') or 'SIN SESIÓN DE PREGUNTAS' not in run('status', '--dir', repo).stdout))
     nm_lock()
     r = run('watchdog')
     check('watchdog: a healthy running lock without mailbox is a NOMAILBOX warning line (exit 0, nothing written)',
@@ -4348,6 +4348,56 @@ def cmd_self_test(args):
     check('hook: a watcher process of another self-test sandbox does not arm the owner; one of this sandbox does',
           'sin vigilante' in foreign and 'sin vigilante' not in own)
     os.remove(os.path.join(sessions_dir, 'local_qsup.json'))
+
+    # 35. status reports (one self-contained block): the machine writes the slot that is due, `--verify` and `--status`
+    # tell the truth about it, and the reports session stays out of the supervisor's census signals. The message gate's
+    # exception for the report marker has its own tests (test_cross_project_message_gate).
+    from . import reports as reports_mod
+    rrepo = os.path.realpath(os.path.join(tmp, 'rproj'))
+    make_repo(rrepo)
+    rrun = lambda *a: subprocess.run([sys.executable, runtime.ENTRY, *a], capture_output=True, text=True, env=qenv)
+    rrun('acquire', '--dir', rrepo, '--session', 'local_rsup')
+    fixture('local_rsup', cwd=rrepo, title='rsup', cliSessionId='cli-rsup')
+    fixture('local_rep', cwd=rrepo, title=settings.reports_title('rproj'), cliSessionId='cli-rep')
+    cli('local_rep', sessionId='cli-rep', cwd=rrepo, name=settings.reports_title('rproj'))
+    rrun('beat', '--dir', rrepo, '--session', 'local_rsup', '--reports', 'local_rep', '--skill-seen')
+    rkey = json.loads(rrun('status', '--dir', rrepo, '--json').stdout or '{}').get('key') or 'missing-key'
+    next_slot = reports_mod.due_slot(time.time())['next_epoch']
+    at = lambda minutes: datetime.fromtimestamp(next_slot + minutes * 60, timezone.utc).isoformat(timespec='seconds')
+    r = rrun('report', '--ensure', '--session', 'local_rsup', '--now', at(2))
+    rslot = (r.stdout.split() or ['', '', ''])[2] if r.stdout.startswith('GENERATED ') else ''
+    check('report --ensure: writes the slot that is due, once, and prints GENERATED <key> <slot>',
+          r.returncode == 0 and r.stdout.startswith(f'GENERATED {rkey} ') and bool(rslot)
+          and rrun('report', '--ensure', '--session', 'local_rsup', '--now', at(3)).stdout == '')
+    r = rrun('report', '--verify', rslot, '--session', 'local_rsup', '--now', at(3))
+    check('report --verify: the stored snapshot renders again to the stored text', r.returncode == 0 and 'VERIFY-OK' in r.stdout)
+    text_path = os.path.join(lock_home, 'reports', rkey, rslot.replace(':', '') + '.md')
+    stored = open(text_path, encoding='utf-8').read()
+    open(text_path, 'w', encoding='utf-8').write(stored.replace('# Informe', '# Otro informe', 1))
+    r = rrun('report', '--verify', rslot, '--session', 'local_rsup', '--now', at(3))
+    check('report --verify: a text that is not what the snapshot renders is VERIFY-DIFF, exit 1',
+          r.returncode == 1 and 'VERIFY-DIFF' in r.stdout)
+    open(text_path, 'w', encoding='utf-8').write(stored)
+    r = rrun('report', '--status', '--session', 'local_rsup', '--now', at(10))
+    check('report --status: an unpublished slot inside its grace is not late (exit 0)', r.returncode == 0)
+    r = rrun('report', '--status', '--session', 'local_rsup', '--now', at(70))
+    check('report --status: an unpublished slot past its grace is DUE, exit 1',
+          r.returncode == 1 and f'DUE {rkey} {rslot}' in r.stdout)
+    state_path = os.path.join(lock_home, 'reports', rkey, 'state.json')
+    state = json.load(open(state_path))
+    state['slots'][rslot].update(status='published', published_by='reports', published_at=next_slot + 300)
+    json.dump(state, open(state_path, 'w'))
+    r = rrun('report', '--status', '--session', 'local_rsup', '--now', at(70))
+    check('report --status: the healthy case (published by the reports session) is OK and exits 0',
+          r.returncode == 0 and f'OK {rkey} {rslot} by=reports' in r.stdout)
+    r = rrun('wait', '--dir', rrepo, '--owner', 'local_rsup', '--guard', '--interval', '0.2', '--timeout', '2',
+             '--all-idle-after', '0')
+    check('reports session: its idle turns are no census signal (no IDLE, HUNG, HANDOFF, CLOSABLE or NOWAKE for it)',
+          r.returncode == 0 and 'local_rep' not in r.stdout)
+    for name in ('local_rep.json', 'local_rsup.json'):
+        os.remove(os.path.join(app_dir, name))
+    for name in ('local_rep.json',):
+        os.remove(os.path.join(sessions_dir, name))
 
     lint_dir = os.path.join(tmp, 'lint-skill')
     os.makedirs(os.path.join(lint_dir, 'reference'))
