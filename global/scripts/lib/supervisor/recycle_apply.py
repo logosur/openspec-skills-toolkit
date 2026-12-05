@@ -244,7 +244,7 @@ def helper_text(lock, sid, role):
     rc_note = (' Vuelve a activar Remote Control (set_remote_control con enabled true y '
                '`supervisor-lock rc --report <tu id> --state on`).' if settings.RC_ALWAYS else '')
     if role == 'questions':
-        return (f'[rol tras reciclar] Eres la sesión de preguntas de la supervisión de {project} (cerrojo {lock.get("key")}). '
+        return (f'[rol tras reciclar] Eres el buzón de preguntas del proyecto {project} (cerrojo {lock.get("key")}). '
                 f'Tu estado vive en la cola de preguntas (`~/.claude/scripts/ask-queue`), no en tu conversación. Tu '
                 f'encargo está en la skill de supervisión, reference/f5-decisiones.md, sección «La sesión de preguntas»: '
                 f'léela primero.{rc_note}')
