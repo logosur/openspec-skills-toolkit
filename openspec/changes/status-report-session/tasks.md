@@ -158,11 +158,13 @@ session or send a message to a real session while implementing. `T=scripts.toolk
 
 ## 11. Self-test and gates
 
-- [ ] 11.1 `selftest.py`: probes for `report --ensure`, `--verify`, `--status` (healthy case exits 0), the helper
+- [x] 11.1 `selftest.py`: probes for `report --ensure`, `--verify`, `--status` (healthy case exits 0), the helper
   exclusion and the message-gate exception, in the temp HOME. Check: the self-test in a temp HOME passes and its floor
   count is raised by the number of new probes.
-- [ ] 11.2 Run the new unit test classes one by one (`python3 -m unittest $T.<class>`), never the full suite locally.
+  NOTE: the message-gate exception has no self-test probe; its unit tests (`ReportMarkerExceptionTest`) cover it.
+  The self-test in a temp HOME ended with 0 failed.
+- [x] 11.2 Run the new unit test classes one by one (`python3 -m unittest $T.<class>`), never the full suite locally.
   Check: each passes.
-- [ ] 11.3 `openspec validate status-report-session --strict`, `python3 -m unittest scripts/test_validate_toolkit.py &&
+- [x] 11.3 `openspec validate status-report-session --strict`, `python3 -m unittest scripts/test_validate_toolkit.py &&
   python3 scripts/validate-toolkit.py`, `python3 scripts/privacy-check.py --range origin/develop..HEAD`. Check: all three
   exit 0.
