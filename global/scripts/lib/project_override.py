@@ -70,6 +70,8 @@ KEYS = {
                                               '[{"workflow": "<file name>", "why": "<reason>"}]'),
         'free_messages': (bool, GRANT, 'sessions of this project may write to any session without a dialog'),
         'subprojects': (dict, DECLARE, 'how this repository is divided among supervisors: {id: {...}}'),
+        'reports_sections': (dict, DECLARE, 'a section this project adds to the supervision reports: '
+                                            '{"heading": "<text>", "argv": ["<program>", "<arg>", ...]}'),
     },
     'test-account': {
         'forbidden': (bool, RESTRICT, 'no test-account file is ever written inside this project'),
@@ -207,7 +209,14 @@ def _shape_ok(value, shape) -> bool:
 
 
 def _entries_ok(key: str, value) -> str:
-    """'' when the entries of a list key are well formed, else what is wrong with them."""
+    """'' when the entries of a list or object key are well formed, else what is wrong with them."""
+    if key == 'reports_sections':
+        heading, argv = value.get('heading'), value.get('argv')
+        if not (isinstance(heading, str) and heading.strip() and len(heading) <= 80):
+            return 'needs a non-empty "heading" of at most 80 characters'
+        if not (isinstance(argv, list) and argv and all(isinstance(a, str) and a for a in argv)):
+            return 'needs "argv", a non-empty list of non-empty strings'
+        return ''
     if key != 'actions_auto_allowed':
         return ''
     for entry in value:
@@ -237,7 +246,7 @@ def parse(piece: str, raw: bytes):
         elif not _shape_ok(value, known[key][0]):
             kind = {bool: 'true or false', list: 'a list'}.get(known[key][0], 'an object')
             problems.append(f'{key!r} must be {kind}')
-        elif known[key][0] is list and _entries_ok(key, value):
+        elif _entries_ok(key, value):
             problems.append(f'{key!r}: {_entries_ok(key, value)}')
         else:
             values[key] = value
