@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 
-from . import (backlog, recycle_apply, census, ctxread, developer, lock as lock_mod, projects, providers, rc, settings,
+from . import (backlog, recycle_apply, recycle_report, census, ctxread, developer, lock as lock_mod, projects, providers, rc, settings,
                titles, transcripts, util)
 
 TRIGGERS = ('T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7')
@@ -480,7 +480,7 @@ def stop_block(owner, local):
     """Stop-hook reason when a recycle of the owner's lock is runnable, at most `stop_blocks_max` times per session and
     trigger episode (the count lives in the detector's state), else ''. A held recycle never blocks. Never raises."""
     try:
-        if not enabled() or os.environ.get('SUPERVISOR_SELFTEST_NO_RECYCLE'):
+        if not enabled():
             return ''
         rows = runnable_rows(owner, caller=local)
         if not rows:
@@ -526,6 +526,8 @@ ROLE_NAMES = {'questions': 'la sesión de preguntas', 'closer': 'la sesión de c
 
 def cmd_recycle(args):
     """`recycle [--session S] [--json] [--usage-pct N] [--wait-timeout SECONDS] [--dir D] [--subproject ID]`."""
+    if getattr(args, 'report', False):
+        return recycle_report.cmd_report(args)   # only reads markers, logs and transcripts: it works with the option off too
     if not enabled():
         if getattr(args, 'apply', False) or getattr(args, 'done', None) or getattr(args, 'picked_up', False) \
                 or getattr(args, 'wake_text', None):

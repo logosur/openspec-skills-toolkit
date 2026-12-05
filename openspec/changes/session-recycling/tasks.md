@@ -96,7 +96,7 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
 - [x] 2.1 Triggers T1–T6 with their episodes, and the saving formula (SR «due only when…»; D3, D4). T2 only through
   `--usage-pct` (0.7: no usage reading exists).
   Check: one test per scenario of that requirement; mutating each threshold comparison makes a test fail.
-- [ ] 2.1b Trigger T7, the context ceiling `max_context_tokens` (SR «The context ceiling makes a recycle due…»; D3):
+- [x] 2.1b Trigger T7, the context ceiling `max_context_tokens` (SR «The context ceiling makes a recycle due…»; D3):
   once per crossing from below, bound by the blockers and the minimum saving, evaluated by `recycle`, `beat`, `wait` and
   the Stop gate, off with 0.
   Check: one test per scenario of that requirement (below, exactly at, above with a blocker, 0, invalid, one episode per
@@ -108,6 +108,11 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
   already `NOT OWNER`), `RECYCLE-OFF`, and the per-session report of D13b (context now, ceiling in force, tokens to the
   ceiling, trigger, first blocker).
   Check: self-test checks for each exit code, with output tokens; a test that the JSON answers the ceiling question.
+
+- [x] 2.4 `recycle --report [--days N] [--json]` (SR «Recycles are measured»; no earlier task covered it): each recycle of
+  the last days with role, trigger, `ctx_before`, first context after, mean of the next 20 main-chain calls and the
+  pick-up delay; reads markers, logs and transcripts only and works with the option off.
+  Check: the scenario of that requirement, the 20-call cap, the day window, the history-log fall-back, no write.
 
 ## 3. Baton
 
@@ -143,26 +148,26 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
 
 ## 5. Signals and gate
 
-- [ ] 5.1 `RECYCLE` line in `beat` (stderr) and as a `wait` exit, in a cycle and in guard, once per episode (SR «Recycles are
+- [x] 5.1 `RECYCLE` line in `beat` (stderr) and as a `wait` exit, in a cycle and in guard, once per episode (SR «Recycles are
   signalled by beat and wait»).
   Check: a guard watcher exits once per idle stretch; a cycle watcher does not repeat.
-- [ ] 5.2 Stop-gate block, at most `stop_blocks_max` per session and trigger episode, placed after the developer, cut and
+- [x] 5.2 Stop-gate block, at most `stop_blocks_max` per session and trigger episode, placed after the developer, cut and
   titles blocks (SR «The Stop gate and the scheduled task enforce a runnable recycle»).
   Check: the gate-limit scenario; a held recycle never blocks.
 
 ## 6. Helpers and children
 
-- [ ] 6.1 Helpers (message branch from 0.6): role texts (naming the brief's file and section; `wait-closer` for the closing
+- [x] 6.1 Helpers (message branch from 0.6): role texts (naming the brief's file and section; `wait-closer` for the closing
   session) by `recycle --wake-text`, the recycle message printed by `--apply --target <helper>`, and the exempt first
   Stop of the helper (SR «Helpers clear themselves when the supervisor asks», «A recycled helper gets its role text»; D6).
   Check: scenario «Idle closing session cleared» and «Closing session after a recycle»; a questions session with an asked
   item is never cleared; `wait-closer` alone does not hold the closing session (B6).
-- [ ] 6.2 Children, behind `roles` containing `child` (SR «Children»).
+- [x] 6.2 Children, behind `roles` containing `child` (SR «Children»).
   Check: dirty worktree, unpushed commit, check not recorded, developer-started child: each refuses.
 
 ## 7. Skill and rule texts
 
-- [ ] 7.1 Supervision skill references, in Spanish like the rest of the skill, with code and commands in English:
+- [x] 7.1 Supervision skill references, in Spanish like the rest of the skill, with code and commands in English:
   - `vigilancia.md`: the `RECYCLE` and `PICKUP` rows of the signal table, and the self-recycle order;
   - `arranque.md`: the pick-up after a recycle;
   - `registro-y-cierre.md`: the baton next to the registry, and what goes where;
@@ -171,9 +176,12 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
   - `cambios.md`: a dated entry with the one-time steps.
 
   Check: `supervisor-lock skill-lint` passes; the core stays under its limit.
+  Done: the five references changed, `SKILL.md` untouched (13 921 bytes). `skill-lint` of the installed skill with these
+  reference changes patched in passes; `skill-lint` of the repository copy of `SKILL.md` already failed before this
+  change (two anchors missing: that copy lags the installed one), so it cannot be the gate here.
 - [x] 7.3 Add `model: sonnet` to the frontmatter of the source `global/scheduled-tasks/account-switch-resume/SKILL.md`.
   Check: the catalog validator passes.
-- [ ] 7.2 Default proposal texts of `large-context` and `large-context-group` in `global/scripts/lib/usage_watch/config.py`
+- [x] 7.2 Default proposal texts of `large-context` and `large-context-group` in `global/scripts/lib/usage_watch/config.py`
   (SR «large-context points to recycling»).
   Check: usage-watch self-test passes; the text contains no `supervisor-lock`.
 
