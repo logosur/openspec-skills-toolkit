@@ -4,7 +4,7 @@ import sys
 
 from . import (
     actions, backlog, census, closable, closing, cloud, hook as hook_mod, integration,
-    lint, lock as lock_mod, projects, rc, revival, settings, subprojects, titles, usage_role, watch,
+    lint, lock as lock_mod, projects, rc, recycle, revival, settings, subprojects, titles, usage_role, watch,
     watchdog, workmode,
 )
 
@@ -160,6 +160,12 @@ def build_parser():
     p.add_argument('--wake', action='store_true', help='with --report --state off: the app answered that the session '
                    'needs an active process first')
     p.add_argument('--declined', metavar='LOCAL_ID', help='record that the app refused to turn it on: nobody insists for 24 h')
+    p = add('recycle', recycle.cmd_recycle, json_out=True, scoped=True)
+    p.add_argument('--session', help='local id of the session that asks (a busy session may recycle itself)')
+    p.add_argument('--usage-pct', type=float, default=None, metavar='N',
+                   help="the account's usage of the current window in percent, as the app's usage tool gave it (T2)")
+    p.add_argument('--wait-timeout', type=float, default=None, metavar='SECONDS',
+                   help='the timeout of the watcher the caller is about to arm: above cache_ttl_min it is T1')
     p = add('revive', revival.cmd_revive, json_out=True, directory=False)
     p.add_argument('--plan', action='store_true',
                    help='(default) list the supervisors, and the sessions an API error cut, to wake now')
