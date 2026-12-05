@@ -425,11 +425,14 @@ def reports_hint(owner):
 
 
 def generate_reports(owner):
-    """Write the report slot that is due for this lock, if it is missing. Prints nothing and never raises: the lines of
-    `report --ensure` are for that command; a beat only makes sure the file exists."""
+    """Write the report slot that is due for this lock, if it is missing. Never raises: the lines of `report --ensure`
+    are for that command; a beat only makes sure the file exists, and repeats REPORTCMD while the section is missing."""
     try:
         from . import reports  # lazily: reports imports this module
         reports.ensure_for(owner)
+        hint = reports.section_hint(owner)
+        if hint:
+            print(hint, file=sys.stderr)   # the project's own section failed or was refused: told on every beat
     except Exception:
         pass
 

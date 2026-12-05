@@ -136,11 +136,11 @@ session or send a message to a real session while implementing. `T=scripts.toolk
 
 ## 10. Project sections, pauses and text (SR: project sections; paused projects; skill text; D12, D13, D15, D16)
 
-- [ ] 10.1 `reports.py`: run `reports_sections` with the rails of D13 (relative paths inside the repository, a file
+- [x] 10.1 `reports.py`: run `reports_sections` with the rails of D13 (relative paths inside the repository, a file
   tracked at HEAD, interpreter allowlist, no shell, reduced environment, timeout, output cap); `REPORTCMD` reasons.
   Check: unit test class `ReportsSectionsTest` with temp git repositories (tracked, untracked, escaping path, timeout,
   non-UTF-8 output).
-- [ ] 10.2 Pause and standby: every command and link of this change returns nothing for a paused project and does not
+- [x] 10.2 Pause and standby: every command and link of this change returns nothing for a paused project and does not
   back-fill. Check: unit test class `ReportsPauseTest` with the SR «paused projects» scenarios.
 - [ ] 10.3 Text: `global/skills/supervisa-sesiones/reference/informes.md` (role, ladder, gates, «outside a developer
   turn», rotation, migration of D15), rows in `vigilancia.md` for every new signal, a line in `arranque.md`, one entry
