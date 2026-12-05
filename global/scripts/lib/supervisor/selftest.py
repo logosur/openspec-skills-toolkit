@@ -4363,7 +4363,15 @@ def cmd_self_test(args):
         return subprocess.run([sys.executable, runtime.ENTRY, *a], capture_output=True, text=True, env=env, input=stdin)
 
     rrun('acquire', '--dir', rrepo, '--session', 'local_rsup')
-    rrun('beat', '--dir', rrepo, '--session', 'local_rsup', '--skill-seen')
+    # the skill counts as read, written straight into the lock (no hash: it is then judged by mtime only, and the config
+    # writes of this section, which a reload digest covers, do not look like a changed skill); a beat would need a load
+    # of the skill in a transcript
+    rlock = os.path.join(lock_home, 'locks', json.loads(rrun('project', '--dir', rrepo, '--json').stdout or '{}')['key'] + '.json')
+    with open(rlock) as fh:
+        rdata = json.load(fh)
+    rdata['skill_seen'] = os.path.getmtime(skill)
+    with open(rlock, 'w') as fh:
+        json.dump(rdata, fh)
     cli('local_rsup', sessionId='cli-rsup', cwd=rrepo, name='rsup')
     fixture('local_rsup', cwd=rrepo, title='rsup', cliSessionId='cli-rsup')
     write_jsonl(tpath('cli-rsup', rrepo), [{'type': 'assistant', 'timestamp': iso(5), 'message': {'model': 'm', 'content': [],
@@ -4392,13 +4400,13 @@ def cmd_self_test(args):
     check('baton --lint: a missing baton is a finding (exit 1)', r.returncode == 1 and 'BATON missing' in r.stdout)
     w = subprocess.run([sys.executable, runtime.ENTRY, 'wait', '--dir', rrepo, '--owner', 'local_rsup', '--timeout', '8',
                         '--interval', '0.2'], capture_output=True, text=True, env=env)
-    check('wait: it exits with the RECYCLE line, once',
+    check('wait: it exits with the RECYCLE line, once\n' + w.stdout[-400:] + w.stderr[-400:],
           w.returncode == 0 and w.stdout.count('RECYCLE local_rsup supervisor T7') == 1)
     r = subprocess.run([sys.executable, runtime.ENTRY, 'hook'], capture_output=True, text=True, env=env, input=json.dumps(
         {'hook_event_name': 'Stop', 'session_id': 'cli-rsup', 'cwd': rrepo, 'stop_hook_active': False,
          'background_tasks': [{'id': 'r1', 'type': 'shell', 'status': 'running', 'description': 'vigilante',
                                'command': '~/.claude/scripts/supervisor-lock wait --owner local_rsup --timeout 600'}]}))
-    check('Stop gate: a runnable recycle blocks the end of the turn and names the commands',
+    check('Stop gate: a runnable recycle blocks the end of the turn and names the commands\n' + r.stdout[-600:] + r.stderr[-400:],
           'recycle --apply --session local_rsup --target self' in json.loads(r.stdout or '{}').get('reason', ''))
     with open(os.path.join(rrepo, '.git', 'MERGE_HEAD'), 'w') as fh:
         fh.write('0' * 40 + '\n')
