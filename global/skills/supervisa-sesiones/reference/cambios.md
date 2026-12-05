@@ -23,7 +23,9 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
    Remote Control. Vigilarlas es responsabilidad tuya.
 2. Una vez ahora, si la opción está activa y el proyecto no está en pausa: `supervisor-lock rc`, y para cada sesión que no
    esté `on`, `set_remote_control` con `enabled` en true y `supervisor-lock rc --report <id> --state on` (o
-   `--declined <id>` si la app se niega). Con una sesión sin proceso, primero despiértala con una línea.
+   `--declined <id>` si la app se niega). Con una sesión sin proceso, primero despiértala con la línea exacta «[activar Remote Control] Espera sin hacer nada; solo
+   hace falta un proceso activo.»: la marca evita que el turno de la sesión de preguntas se tome por una respuesta del
+   desarrollador (`ANSWERED` solo sale con una respuesta suya, un mensaje o un diálogo contestado, no con cualquier turno).
 3. Después, `RCOFF` te avisa de las que sigan apagadas pasados los minutos de gracia. En un proyecto en pausa no hay nada
    que activar: no se emite ni se exige.
 

@@ -16,8 +16,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
 
 from scripts.toolkit.paths import REPO_ROOT
 
@@ -2100,6 +2101,72 @@ print(json.dumps([answers, turns]))
         self.assertNotIn('turno', line)
         self.assertIn('list_events', line)
         # the supervisor re-arms at once: no second wake for the same answer
+        self.assertEqual(self.wait(timeout='1'), ['TIMEOUT 1s'])
+
+    def transcript(self, *records):
+        """Append records to the questions session's transcript (the CLI id the app record names); each is
+        (kind, payload): a user message with its origin, or an answered dialog."""
+        folder = os.path.join(self.home, '.claude', 'projects', re.sub(r'[^A-Za-z0-9-]', '-', self.repo_dir))
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, 'cli-local_box.jsonl'), 'a') as fh:
+            for kind, payload in records:
+                stamp = datetime.fromtimestamp(datetime.now().timestamp(), timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+                if kind == 'dialog':
+                    fh.write(json.dumps({'type': 'assistant', 'timestamp': stamp, 'message': {'role': 'assistant', 'content': [
+                        {'type': 'tool_use', 'id': 'toolu_q1', 'name': 'AskUserQuestion', 'input': {}}]}}) + '\n')
+                    stamp = datetime.fromtimestamp(datetime.now().timestamp(), timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+                    fh.write(json.dumps({'type': 'user', 'timestamp': stamp, 'message': {'role': 'user', 'content': [
+                        {'type': 'tool_result', 'tool_use_id': 'toolu_q1', 'content': 'Sí'}]}}) + '\n')
+                    continue
+                rec = {'type': 'user', 'timestamp': stamp, 'message': {'role': 'user', 'content': payload['text']}}
+                if payload.get('origin'):
+                    rec['origin'] = payload['origin']
+                fh.write(json.dumps(rec) + '\n')
+            fh.flush()
+        time.sleep(0.05)
+
+    def test_a_turn_opened_by_a_wake_or_another_session_is_not_an_answer(self):
+        self.box(3)
+        self.transcript(('user', {'text': 'Contesto lo de antes.', 'origin': {'kind': 'human'}}))   # already accounted for
+        self.assertEqual(self.wait(timeout='1'), ['TIMEOUT 1s'])   # first sight: recorded silently
+        wake = '[activar Remote Control] Espera sin hacer nada; solo hace falta un proceso activo.'
+
+        def wake_turn():
+            self.transcript(('user', {'text': wake}))                 # no origin: only the marker says it is not him
+            self.box(4)
+        lines = self.wait(timeout='3', during=wake_turn)
+        self.assertEqual(self.answered(lines), [], lines)
+
+        def other_session_turn():
+            self.transcript(('user', {'text': 'Una línea de otra sesión.', 'origin': {'kind': 'peer'}}))
+            self.box(5)
+        lines = self.wait(timeout='3', during=other_session_turn)
+        self.assertEqual(self.answered(lines), [], lines)
+        self.assertEqual(self.wait(timeout='1'), ['TIMEOUT 1s'])
+
+    def test_a_real_answer_still_wakes_after_a_wake_turn(self):
+        self.box(3)
+        self.assertEqual(self.wait(timeout='1'), ['TIMEOUT 1s'])
+        wake = '[activar Remote Control] Espera sin hacer nada; solo hace falta un proceso activo.'
+
+        def wake_turn():
+            self.transcript(('user', {'text': wake}))
+            self.box(4)
+        self.assertEqual(self.answered(self.wait(timeout='3', during=wake_turn)), [])
+
+        def typed_answer():
+            self.transcript(('user', {'text': 'Hazlo así.', 'origin': {'kind': 'human'}}))
+            self.box(5)
+        lines = self.wait(timeout='3', during=typed_answer)
+        self.assertEqual(len(self.answered(lines)), 1, lines)
+        self.assertTrue(self.answered(lines)[0].startswith('ANSWERED local_box turno 4->5 ('), lines)
+
+        def answered_dialog():
+            self.transcript(('dialog', None))
+            self.box(6)
+        lines = self.wait(timeout='3', during=answered_dialog)
+        self.assertEqual(len(self.answered(lines)), 1, lines)
+        self.assertTrue(self.answered(lines)[0].startswith('ANSWERED local_box turno 5->6 ('), lines)
         self.assertEqual(self.wait(timeout='1'), ['TIMEOUT 1s'])
 
     def test_turn_on_guard_once_and_a_turn_ended_between_waits(self):
