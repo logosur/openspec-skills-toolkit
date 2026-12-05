@@ -429,6 +429,101 @@ def exit_code(rows):
     return EXIT_HELD if any(r['due'] for r in rows) else 0
 
 
+# ------------------------------------------------------------------------------------------------------- signals
+
+RECYCLE_POLL_S = 120             # how often `wait` re-evaluates the recycle
+ANNOUNCE_S = 24 * 3600           # a trigger episode is announced once; it can only come back after this long
+STOP_BLOCKS_KEY = 'stops'
+
+
+def runnable_rows(lock, now=None, caller=None, usage_pct=None, wait_timeout=None, project=None):
+    """The rows of the lock whose recycle is due and no blocker holds. Never raises: nothing runnable on a failure."""
+    try:
+        if not enabled():
+            return []
+        now = time.time() if now is None else now
+        project = project or projects.project_of_lock(lock)
+        return [r for r in evaluate(lock, now, caller=caller, usage_pct=usage_pct, wait_timeout=wait_timeout,
+                                    project=project) if r['runnable']]
+    except Exception:
+        util.hook_log('wait-errors.log', 'recycle.runnable_rows failed: ' + repr(sys.exc_info()[1])[:300])
+        return []
+
+
+def beat_lines(owner, caller=None):
+    """The `RECYCLE …` lines `beat` prints on stderr for the lock of `owner`: one per runnable recycle. [] when off."""
+    return [line_of(r) for r in runnable_rows(owner, caller=caller or owner.get('session_id'))]
+
+
+def episode_pair(row):
+    return f'{row["session"]}@{row["trigger"]}@{(row.get("episodes") or {}).get(row["trigger"])}'
+
+
+def events(project, wait_timeout=None):
+    """`RECYCLE …` lines for `wait`, once per session and trigger episode (persisted: a cycle watcher does not repeat and a
+    guard watcher exits once per idle stretch). [] when off, paused or on a failure."""
+    try:
+        if not enabled() or providers.pause_of(project.get('checkout')) or providers.fallback_of():
+            return []
+        from . import cloud  # lazily: cloud imports this package's lock module
+        lock = lock_mod.Store().read(project['key'])
+        if not lock or not lock.get('session_id'):
+            return []
+        rows = runnable_rows(lock, caller=lock['session_id'], wait_timeout=wait_timeout, project=project)
+        return cloud.announce_once(project['key'], 'recycle', [(episode_pair(r), line_of(r)) for r in rows], ANNOUNCE_S)
+    except Exception:
+        util.hook_log('wait-errors.log', 'recycle.events failed: ' + repr(sys.exc_info()[1])[:300])
+        return []
+
+
+def stop_block(owner, local):
+    """Stop-hook reason when a recycle of the owner's lock is runnable, at most `stop_blocks_max` times per session and
+    trigger episode (the count lives in the detector's state), else ''. A held recycle never blocks. Never raises."""
+    try:
+        if not enabled() or os.environ.get('SUPERVISOR_SELFTEST_NO_RECYCLE'):
+            return ''
+        rows = runnable_rows(owner, caller=local)
+        if not rows:
+            return ''
+        limit = cfg()['stop_blocks_max']
+        with state_locked() as data:
+            for row in rows:
+                stops = data['sessions'].setdefault(row['session'], {}).setdefault(STOP_BLOCKS_KEY, {})
+                pair = episode_pair(row)
+                if stops.get(pair, 0) >= limit:
+                    continue
+                stops[pair] = stops.get(pair, 0) + 1
+                chosen = row
+                break
+            else:
+                util.hook_log('hook.log', f'{owner.get("key")} {local} recycle block limit reached: not blocked again')
+                return ''
+        return stop_text(owner, local, chosen)
+    except Exception:
+        util.hook_log('hook-errors.log', 'recycle.stop_block failed: ' + repr(sys.exc_info()[1])[:300])
+        return ''
+
+
+def stop_text(owner, local, row):
+    sid, role = row['session'], row['role']
+    head = (f'Tienes un reciclaje de contexto pendiente en la supervisión de {owner.get("project")}: {line_of(row)}. Un '
+            f'contexto nuevo cuesta menos que seguir releyendo este.')
+    if sid == local:
+        return (f'{head} Antes de terminar el turno: 1) escribe tu testigo en la ruta de `~/.claude/scripts/supervisor-lock '
+                f'recycle --baton-path --session {local}` y comprueba `supervisor-lock baton --lint --session {local}`; '
+                f'2) ejecuta `~/.claude/scripts/supervisor-lock recycle --apply --session {local} --target self` y sigue lo que '
+                f'imprima (vaciar tu conversación con clear_session y terminar el turno). Si el comando se niega, dice por qué '
+                f'y sigues con tu trabajo. Este aviso sale como mucho {cfg()["stop_blocks_max"]} veces por sesión y causa.')
+    return (f'{head} Antes de terminar el turno: ejecuta `~/.claude/scripts/supervisor-lock recycle --apply --session {local} '
+            f'--target {sid}` y envía a esa sesión ({ROLE_NAMES.get(role, role)}) con send_message exactamente el texto que '
+            f'imprima. Si el comando se niega, dice por qué y sigues con tu trabajo. Este aviso sale como mucho '
+            f'{cfg()["stop_blocks_max"]} veces por sesión y causa.')
+
+
+ROLE_NAMES = {'questions': 'la sesión de preguntas', 'closer': 'la sesión de cierre', CHILD: 'una sesión hija',
+              'supervisor': 'tu propia sesión'}
+
+
 def cmd_recycle(args):
     """`recycle [--session S] [--json] [--usage-pct N] [--wait-timeout SECONDS] [--dir D] [--subproject ID]`."""
     if not enabled():

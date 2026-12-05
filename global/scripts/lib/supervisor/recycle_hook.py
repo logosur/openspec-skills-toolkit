@@ -3,7 +3,9 @@
 All of it is inert with `recycle.enabled` off. The SessionStart text is an optimisation: no trace of that hook was seen
 after a clear, so the same text also travels in the scheduled task's message (`revival`, reason `recycled`).
 """
+import glob
 import json
+import os
 import sys
 import time
 
@@ -151,6 +153,35 @@ def helper_exempt(payload, locks, now=None):
         return exempt_stop(lock, sid, payload, now)
     except Exception:
         return False
+
+
+def recycled_supervisors(now=None):
+    """[(key, owner, marker)] of every lock whose supervisor was recycled (its clear observed in the last 24 h) and has not
+    confirmed the pick-up: the scheduled task wakes it with the pick-up text (`revive`, reason `recycled`). Empty with the
+    option off. Never raises."""
+    out = []
+    try:
+        if not recycle.enabled():
+            return out
+        from . import lock as lock_mod  # lazily: keep the import graph of the hooks small
+        now = time.time() if now is None else now
+        store = lock_mod.Store()
+        for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
+            key = os.path.basename(path)[:-5]
+            owner = store.read(key)
+            sid = (owner or {}).get('session_id')
+            if not sid or not os.path.exists(recycle.marker_path(sid)):
+                continue
+            record = recycle.titles.app_records([sid]).get(sid)
+            if record is None or record.get('isArchived'):
+                continue
+            marker = recycle_apply.observe(sid, record, now)
+            if marker.get('role') == 'supervisor' and recycle_apply.is_fresh(marker, now) \
+                    and util.num(marker.get('cleared_at')) is not None:
+                out.append((key, owner, marker))
+    except Exception:
+        util.hook_log('hook-errors.log', 'recycle.recycled_supervisors failed: ' + repr(sys.exc_info()[1])[:300])
+    return out
 
 
 def additional_context(text):

@@ -208,6 +208,46 @@ def paused_limit_text(owner):
             '`--state paused --third-party "<qué espera y de quién>"`.')
 
 
+# ---------------------------------------------------------------- recycled
+# A supervisor whose conversation was recycled (`recycle`, session recycling) starts a fresh context after a clear that the
+# app does. Nothing wakes a cleared session by itself, so this reason names it, with the whole pick-up text: the same one
+# the SessionStart hook gives when it fires, which no trace shows it does. It stops when the supervisor confirms the
+# pick-up (`recycle --picked-up`), after REVIVE_MAX_ATTEMPTS notices, or when the marker expires; with the option off no
+# supervisor is listed. The notice outranks `dead`, `stalled` and the rest for that lock (it brings the skill reading).
+
+
+def recycled_text(owner, marker):
+    from . import recycle_hook  # lazily: it imports the hooks' modules
+    return f'{REVIVE_MARKER} ' + recycle_hook.pickup_text(owner, owner['session_id'])
+
+
+def plan_recycled(data, now, recycled, lines, targets):
+    """Plans the pick-up notices of `recycled` ({key: (owner, marker)}) into `data` (revive.json), `targets` and `lines`,
+    and forgets the entries of locks that picked up (or expired)."""
+    for key, (owner, marker) in sorted(recycled.items()):
+        sid = owner['session_id']
+        incident = str(marker.get('cleared_at'))
+        entry = data.get(key) or {}
+        if entry.get('kind') != 'recycled' or entry.get('session') != sid or entry.get('incident') != incident:
+            entry = {'session': sid, 'kind': 'recycled', 'incident': incident, 'attempts': 0}
+        if entry['attempts'] >= REVIVE_MAX_ATTEMPTS:
+            lines.append(f'GIVEUP-RECYCLED {sid} {key} attempts={entry["attempts"]}: the pick-up never came, the watchdog tells '
+                         'the developer')
+        elif now - entry.get('planned_at', 0) < REVIVE_RETRY_S:
+            lines.append(f'WAIT-RECYCLED {sid} {key} last_attempt_min={int((now - entry["planned_at"]) / 60)}')
+        else:
+            entry['attempts'] += 1
+            entry['planned_at'] = now
+            entry.pop('delivery', None)
+            targets.append({'session_id': sid, 'project': subprojects.lock_project_name(owner, key), 'key': key,
+                            'reason': 'recycled', 'cleared_at': util.clock(marker.get('cleared_at')),
+                            'attempt': entry['attempts'], 'message': recycled_text(owner, marker)})
+            util.hook_log('revive.log', f'PLAN-RECYCLED {key} {sid} attempt={entry["attempts"]}')
+        data[key] = entry
+    for key in [k for k in data if (data[k] or {}).get('kind') == 'recycled' and k not in recycled]:
+        del data[key]   # picked up, expired or released: the next recycle is a new incident
+
+
 # ---------------------------------------------------------------- skill
 # Every supervisor reloads the skill after a change, active or not, in a paused project or not: watching the sessions of
 # its project is its responsibility. A live watcher delivers SKILL_CHANGED and a dead process is woken by `dead`, but a
@@ -660,12 +700,15 @@ def cmd_revive(args):
         # to a few seconds, and the watcher and `revive --text` wait on that lock
         api_cands = apierr_candidates(now)
         net = api_answers() if apierr_due_soon(api_cands, now) else None
+        from . import recycle_hook  # lazily: it imports the hooks' modules
+        recycled = {k: (o, m) for k, o, m in recycle_hook.recycled_supervisors(now)
+                    if not providers.pause_of(o.get('checkout'))}
         with revive_locked():
             data = revive_load()
-            dead = dead_supervisors(args.dead_after)
+            dead = [(k, o) for k, o in dead_supervisors(args.dead_after) if k not in recycled]
             dead_keys = {k for k, _ in dead}
             for key in [k for k in data if k not in dead_keys
-                        and (data[k] or {}).get('kind') not in ('unattended', 'stalled', 'paused-limit', 'apierr', 'skill')]:
+                        and (data[k] or {}).get('kind') not in ('unattended', 'stalled', 'paused-limit', 'apierr', 'skill', 'recycled')]:
                 del data[key]  # alive again (or released): the next death is a new incident
             for key, owner in dead:
                 entry = data.get(key) or {}
@@ -686,6 +729,8 @@ def cmd_revive(args):
                                     'attempt': entry['attempts'], 'message': revive_text(owner)})
                     util.hook_log('revive.log', f'PLAN {key} {owner["session_id"]} attempt={entry["attempts"]}')
                 data[key] = entry
+            # a supervisor whose conversation was recycled and has not picked up its baton: its pick-up text, before the others
+            plan_recycled(data, now, recycled, lines, targets)
             # any session (a supervisor in any phase, or a worker) whose turn a transient API error cut: named once
             # the API answers again; one message per session and run, after `dead` and before the others
             lock_owners = lock_owners_by_session()
@@ -698,7 +743,7 @@ def cmd_revive(args):
             if has_usage is True:
                 stalled = stalled_supervisors(args.stalled_after, now)
                 for key, owner, (reason, ts, detail) in stalled:
-                    if owner['session_id'] in api_handled:
+                    if owner['session_id'] in api_handled or key in recycled:
                         continue   # its API cut is handled above (named, or waiting for its next try or the network)
                     if reason == 'busy':
                         lines.append(f'BUSY {owner["session_id"]} {key}: working now, not woken')
@@ -741,7 +786,7 @@ def cmd_revive(args):
             paused_keys = set()
             if has_usage is True:
                 for key, owner, busy in paused_limit_supervisors():
-                    if key in dead_keys or key in stalled_keys or owner['session_id'] in api_handled:
+                    if key in dead_keys or key in stalled_keys or key in recycled or owner['session_id'] in api_handled:
                         continue
                     paused_keys.add(key)
                     entry = data.get(key) or {}
@@ -778,7 +823,7 @@ def cmd_revive(args):
             # names it, fresh)
             live = live_hosts()
             pending = {k: (o, items) for k, o, items in unattended.unattended_supervisors(now)
-                       if k not in dead_keys and k not in stalled_keys and k not in paused_keys
+                       if k not in dead_keys and k not in stalled_keys and k not in paused_keys and k not in recycled
                        and o.get('session_id') not in api_handled}  # one wake per supervisor: its F1 census sees them
             for key in [k for k in data if (data[k] or {}).get('kind') == 'unattended' and k not in pending]:
                 del data[key]
@@ -812,7 +857,7 @@ def cmd_revive(args):
             # and nothing else. Only the keys no other reason named this run (that wake reads the skill on its own)
             skill_after = getattr(args, 'skill_after', None)
             plan_skill(data, now, skill_supervisors(None if skill_after is None else skill_after * 60, now),
-                       dead_keys | stalled_keys | paused_keys | set(pending) | {t['key'] for t in targets}, lines, targets)
+                       dead_keys | stalled_keys | paused_keys | set(recycled) | set(pending) | {t['key'] for t in targets}, lines, targets)
             for t in targets:   # one plan, one text: the message gate lets through only this text, and only once
                 entry = data.get(t['key'])
                 if isinstance(entry, dict):
@@ -838,6 +883,10 @@ def cmd_revive(args):
         if t.get('reason') == 'skill':
             print(f'SKILL {t["session_id"]} {t["key"]} {"paused" if t["paused"] else "active"} '
                   f'changed_at={t["changed_at"]} attempt={t["attempt"]}/{REVIVE_MAX_ATTEMPTS}')
+            continue
+        if t.get('reason') == 'recycled':
+            print(f'RECYCLED {t["session_id"]} {t["key"]} cleared_at={t["cleared_at"]} attempt={t["attempt"]}/'
+                  f'{REVIVE_MAX_ATTEMPTS}')
             continue
         if t.get('reason') == 'unattended':
             print(f'UNATTENDED {t["session_id"]} {t["key"]} items={t["items"]} attempt={t["attempt"]}')

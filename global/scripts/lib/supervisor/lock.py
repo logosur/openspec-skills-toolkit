@@ -369,6 +369,7 @@ def cmd_beat(args):
     askdue_hint(project)
     rename_hint(owner)
     actions_hint(owner)
+    recycle_hint(owner, args.session)
     return 0
 
 
@@ -406,6 +407,17 @@ def actions_hint(owner):
     try:
         from . import actions  # lazily: actions imports this package
         for line in actions.beat_lines(owner):
+            print(line, file=sys.stderr)
+    except Exception:
+        pass
+
+
+def recycle_hint(owner, caller):
+    """The RECYCLE lines on stderr: one per runnable recycle of the lock (option `recycle.enabled`). Silent with the option
+    off; a failure prints nothing."""
+    try:
+        from . import recycle  # lazily: recycle imports this module
+        for line in recycle.beat_lines(owner, caller):
             print(line, file=sys.stderr)
     except Exception:
         pass
