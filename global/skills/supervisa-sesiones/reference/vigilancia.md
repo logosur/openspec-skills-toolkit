@@ -125,6 +125,7 @@ empiezo la escalera.
 | `MODE <id> <modo>` | Cambió el modo de permisos de una sesión | Se anota. No se sube: «Permisos y preguntas» |
 | El hook cita mensajes del desarrollador en tu sesión | El desarrollador te escribió | Contestar eso primero, en prosa; si pide un cambio, decir qué haces y cuándo |
 | `SKILL_CHANGED` | La skill cambió en disco | Volver a invocarla, `--skill-seen` y seguir |
+| Un mensaje «[reanimar supervisora]» que dice que la skill cambió y no la has recargado (reason `skill` de `revive`; también llega a una supervisora de un proyecto en pausa) | Pasaron más de `skill_reload_after_min` (15 min) desde el último cambio de una skill, una regla global o `supervisor-lock` y tu cerrojo no lo ha recargado: tu vigilante no te lo dijo (durante una pausa duerme) o no tienes | Recargar y nada más: invocar la skill, aplicar lo nuevo de `cambios.md` y `$L beat --session <id> --skill-seen`. Se manda una vez por versión de la skill y cerrojo. En una pausa NO es una reanudación: no retomes trabajo, no lances ni escribas a sesiones, no toques rutinas |
 | `RESUMED` | El proyecto salió de una pausa (si hay pieza de pausa) | Tick completo |
 | `TIMEOUT` | Pasó el `--timeout` sin eventos | Barrer **Trabajo en vuelo** y rearmar |
 
@@ -191,6 +192,12 @@ Si `project-pause status` lista tu proyecto, el desarrollador lo pausó y solo �
 5. **El parte:** el trabajo pendiente queda en el registro y al desarrollador le llega una línea llana de cómo está.
    Nunca «paro todo hasta que me digas cómo seguir», nunca una lista de tareas «para cuando se reanude», ninguna
    pregunta ni códigos internos.
+
+6. **Recargar la skill sí, también en pausa.** Vigilar a las sesiones de tu proyecto es responsabilidad tuya, y la tarea de
+   reanimación te avisa (`[reanimar supervisora]`, motivo `skill`) cuando la skill, una regla global o `supervisor-lock`
+   cambian y no los has recargado. Ese aviso es solo para recargar: invoca la skill, aplica `cambios.md` y
+   `$L beat --session <id> --skill-seen` (funciona en pausa). No levanta la pausa ni te da permiso para retomar trabajo,
+   lanzar o escribir a sesiones ni tocar rutinas; la reanudación es solo suya.
 
 ### Sesiones que lleva el desarrollador
 
