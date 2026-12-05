@@ -848,8 +848,9 @@ def suggested(wait, command, seconds):
 
 
 def gate_decide(command, background, terminal=False, cwd=None, max_bound_s=None, dev_paths=None):
-    """The reason `wait-gate` denies a command for, or None. `background` is Bash's run_in_background; `terminal` the app
-    terminal tool: both can run without end, which a foreground Bash call or a Monitor cannot (their tools bound them)."""
+    """What `wait-gate` denies a command for, as (rule, reason), or None. `background` is Bash's run_in_background;
+    `terminal` the app terminal tool: both can run without end, which a foreground Bash call or a Monitor cannot (their
+    tools bound them). Rules: `developer`, `self-match`, `hand-poll`, `unbounded`, `too-long`."""
     if not (background or terminal):
         return None
     wait = parse_wait(command)
@@ -859,31 +860,34 @@ def gate_decide(command, background, terminal=False, cwd=None, max_bound_s=None,
     folders = developer_paths() if dev_paths is None else dev_paths
     for path in wait['files'] + wait['content']:
         if under(resolve_path(path, cwd), folders):
-            return (f'Esto espera algo que solo el desarrollador puede dejar en {path}: una espera no se lo pide. '
-                    + REMEDY_DEVELOPER)
+            return ('developer', f'Esto espera algo que solo el desarrollador puede dejar en {path}: una espera no se lo '
+                    f'pide. ' + REMEDY_DEVELOPER)
     for p in wait['pgreps']:
         try:
             self_match = p['full'] and re.search(p['pattern'], command)
         except re.error:
             self_match = False
         if self_match:
-            return (f'El patrón «{p["pattern"]}» de pgrep -f aparece en este mismo comando, así que pgrep encontraría '
-                    f'siempre el propio shell y la espera no acabaría nunca. Espera por el pid (`until ! kill -0 <pid> '
-                    f'2>/dev/null; do sleep 5; done`, dentro de `timeout <segundos>`) o por el trabajo '
+            return ('self-match', f'El patrón «{p["pattern"]}» de pgrep -f aparece en este mismo comando, así que pgrep '
+                    f'encontraría siempre el propio shell y la espera no acabaría nunca. Espera por el pid (`until ! '
+                    f'kill -0 <pid> 2>/dev/null; do sleep 5; done`, dentro de `timeout <segundos>`) o por el trabajo '
                     f'(`heavy-job wait <id> --timeout <segundos>`).')
     if not wait['canonical']:
         for job in wait['jobs']:
-            return (f'Esto sondea a mano el trabajo {job}: para eso existe el comando canónico, que devuelve su código '
-                    f'de salida: `heavy-job wait {job} --timeout {min(int(max_s), 3600)}`.')
+            return ('hand-poll', f'Esto sondea a mano el trabajo {job}: para eso existe el comando canónico, que '
+                    f'devuelve su código de salida: `heavy-job wait {job} --timeout {min(int(max_s), 3600)}`.')
         for run in wait['runs']:
-            return (f'Esto sondea a mano la ejecución en la nube {run}: para eso existe el comando canónico: '
-                    f'`cloud-tests wait {run} --timeout {min(int(max_s), 3600)}`.')
+            return ('hand-poll', f'Esto sondea a mano la ejecución en la nube {run}: para eso existe el comando '
+                    f'canónico: `cloud-tests wait {run} --timeout {min(int(max_s), 3600)}`.')
     bound = wait['bound_s']
+    if bound is None and wait.get('compound'):
+        return None   # it does other work besides waiting: a bound is not the wait's to set (as in the detector)
     if bound is None or bound > max_s:
         fix = suggested(wait, command, min(int(max_s), 3600))
         why = 'no tiene ningún límite de tiempo' if bound is None else \
             f'su límite ({util.span(bound)}) pasa de {util.span(max_s)}'
-        return (f'Una espera en segundo plano {why}: si su objetivo muere o el patrón nunca coincide, la sesión se '
+        return ('unbounded' if bound is None else 'too-long',
+                f'Una espera en segundo plano {why}: si su objetivo muere o el patrón nunca coincide, la sesión se '
                 f'queda parada para siempre. Acótala con `timeout`/`--timeout`: `{fix}`. Al acabar el límite, '
                 f'mira el resultado y, si hace falta, vuelve a esperar.')
     return None

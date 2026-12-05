@@ -1,0 +1,47 @@
+piece: wait-gate
+dest: hooks/wait-gate
+kind: hook
+event: PreToolUse
+config: supervision
+probes:
+  - name: a bounded background wait passes silently
+    stdin: {tool_name: Bash, tool_input: {command: "timeout 1800 bash -c 'until grep -q Ready dev.log; do sleep 1; done'", run_in_background: true}}
+    exit: [0]
+    stdout: empty
+  - name: an unbounded background loop is denied
+    stdin: {tool_name: Bash, tool_input: {command: "until grep -q Ready dev.log; do sleep 1; done", run_in_background: true}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: the same loop in the foreground passes silently
+    stdin: {tool_name: Bash, tool_input: {command: "until grep -q Ready dev.log; do sleep 1; done"}}
+    exit: [0]
+    stdout: empty
+  - name: an unbounded loop through the app terminal tool is denied
+    stdin: {tool_name: mcp__terminal__run_in_terminal, tool_input: {command: "until grep -q Ready dev.log; do sleep 1; done"}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: a canonical wait without a timeout is denied
+    stdin: {tool_name: Bash, tool_input: {command: "heavy-job wait 20990101-000000-abcdef", run_in_background: true}}
+    exit: [0]
+    stdout: json
+    contains: '--timeout'
+  - name: the supervisor watcher is exempt
+    stdin: {tool_name: Bash, tool_input: {command: "~/.claude/scripts/supervisor-lock wait --owner local_x --timeout 21600", run_in_background: true}}
+    exit: [0]
+    stdout: empty
+  - name: a corrupt config keeps the gate working
+    stdin: {tool_name: Bash, tool_input: {command: "until grep -q Ready dev.log; do sleep 1; done", run_in_background: true}}
+    corrupt_config: true
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: a tool of another shape passes silently
+    stdin: {tool_name: Bash, tool_input: {cmd: "until true; do sleep 1; done", run_in_background: true}}
+    exit: [0]
+    stdout: empty
+  - name: unparseable stdin fails open
+    stdin_raw: "{not json"
+    exit: [0]
+    stdout: empty

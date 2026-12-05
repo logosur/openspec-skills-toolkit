@@ -370,7 +370,7 @@ class OverrideLayer(Sandbox):
         commands = ' '.join(h['command'] for entries in self.settings()['hooks'].values() for e in entries
                             for h in e['hooks'])
         for hook in ('commit-authorship-gate', 'start-session-bypass-gate', 'cross-project-message-gate',
-                     'supervisor-stop-gate', 'heavy-job-gate', 'my-stop-notifier'):
+                     'supervisor-stop-gate', 'wait-gate', 'heavy-job-gate', 'my-stop-notifier'):
             self.assertIn(hook, commands)
         out = io.StringIO()
         with redirect_stdout(out), redirect_stderr(out):
