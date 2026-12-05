@@ -188,4 +188,6 @@ Si la pieza `supervision` tiene `remote_control_always` activa y el proyecto no 
 supervisión (tú, la de preguntas, la de cierre y tus hijas) debe tener Remote Control. Las que no estén `on` se activan como dice
 la fila `RCOFF` de `vigilancia.md`; vigilarlas es responsabilidad tuya.
 
+Si tu conversación empieza con «Tu conversación se ha reciclado a propósito», no es un fallo ni una compactación: la vaciaste tú con `recycle` para no arrastrar el contexto viejo. El mensaje lleva la orden entera (skill, `beat --skill-seen`, testigo, secciones de estado del registro, cada línea de «Verify on disk before trusting», vigilante, `recycle --picked-up`, un tick y una línea en tu primer parte). El testigo tiene prioridad sobre lo que recuerdes y el registro manda sobre el testigo en el estado; si el testigo falta o no pasa `baton --lint`, es un reingreso normal.
+
 Lo que no esté documentado se escribe `desconocido`, y lo desconocido no está autorizado.

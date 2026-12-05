@@ -16,6 +16,17 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-06: reciclaje de sesiones con testigo (`recycle`, opción apagada por defecto)
+
+1. Lee en `vigilancia.md` las filas `RECYCLE` y `PICKUP-FAILED`, en `registro-y-cierre.md` «El testigo del reciclaje» y en
+   `arranque.md` el párrafo del reingreso tras un reciclaje. Nada cambia mientras `recycle.enabled` esté apagada en la pieza
+   `supervision`; la enciende el dueño de la máquina, primero solo para `roles: ["questions", "closer"]`.
+2. Una vez ahora, solo si la opción está activa: `$L recycle --json` y comprueba que cada sesión de tu supervisión sale con su
+   contexto, el techo (`max_context_tokens`) y los tokens que le faltan. No apliques nada por esta entrada.
+3. Después, `RECYCLE` te avisa cuando una sesión merece un contexto nuevo y nada lo impide, y el hook de fin de turno te lo
+   exige como mucho `stop_blocks_max` veces por sesión y causa. Tras vaciarte, la tarea de reanimación te manda la orden
+   de reingreso (motivo `recycled`). `$L recycle --report` mide cada reciclaje (contexto antes y después, retraso del reingreso).
+
 ## 2026-12-05 (4): Remote Control siempre activo en las sesiones de tu supervisión
 
 1. Lee en `vigilancia.md` la fila `RCOFF`. Con `remote_control_always` activa (pieza `supervision`) y el proyecto activo,

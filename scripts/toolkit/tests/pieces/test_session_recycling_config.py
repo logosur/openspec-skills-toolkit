@@ -15,6 +15,7 @@ if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
 from supervisor import ctxread, settings  # noqa: E402
+from usage_watch import config as usage_config  # noqa: E402
 
 
 class ConfigTest(unittest.TestCase):
@@ -66,6 +67,18 @@ class ConfigTest(unittest.TestCase):
     def test_a_missing_or_mistyped_object_gives_the_defaults(self):
         self.assertEqual(settings.recycle_config('nope'), settings.DEFAULTS['recycle'])
         self.assertEqual(settings.recycle_config(None), settings.recycle_config(settings.CONFIG.get('recycle')))
+
+
+class UsageTextTest(unittest.TestCase):
+    def test_the_large_context_proposals_point_to_recycling_and_name_no_command(self):
+        for rule in ('large-context', 'large-context-group'):
+            text = usage_config.DEFAULT_PROPOSALS[rule]['proposal']
+            self.assertIn('Recycle', text, rule)
+            self.assertIn('baton', text, rule)
+            self.assertNotIn('supervisor-lock', text, rule)
+            with open(sl.REPO_ROOT / 'global/config/usage-watch.json') as handle:
+                shipped = json.load(handle)['proposals'][rule]['proposal']
+            self.assertEqual(shipped, text, rule)
 
 
 def _assistant(ctx, ts, sidechain=False, model='claude-x', **usage):

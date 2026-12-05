@@ -100,7 +100,7 @@
       "undo": "Set agent-model-gate enabled back to false."
     },
     "large-context": {
-      "proposal": "Compact or restart this session: it keeps a large context for many calls.",
+      "proposal": "Recycle this session before compacting it, by clearing it and handing a short baton to the fresh context: it keeps a large context for many calls.",
       "undo": "Nothing to undo."
     },
     "idle-rewrite": {
@@ -132,7 +132,7 @@
       "undo": "Set those sessions back to their previous model."
     },
     "large-context-group": {
-      "proposal": "Compact or restart the sessions of this project that keep a large context for many calls.",
+      "proposal": "Recycle the sessions of this project that keep a large context for many calls before compacting them, by clearing each and handing a short baton to the fresh context.",
       "undo": "Nothing to undo."
     },
     "idle-rewrite-group": {
