@@ -63,7 +63,7 @@ def block_text(content):
 NOT_HUMAN_PREFIXES = ('This session is being continued from a previous conversation', 'Background (from the session',
                       '<task-notification', '<agent-message', '[Subagent hand-back]', '<local-command',
                       'Another Claude session sent a message', settings.ACCOUNT_SWITCH_MARKER, '<side-sessions-event',
-                      '<ci-monitor-event', '<cross-session-message', '[SYSTEM NOTIFICATION')
+                      '<ci-monitor-event', '<cross-session-message', '[SYSTEM NOTIFICATION', settings.RC_WAKE_MARKER)
 
 
 def human_input(rec):

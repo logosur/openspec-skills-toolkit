@@ -368,6 +368,7 @@ def cmd_beat(args):
         print(hint, file=sys.stderr)  # supervisors call `beat … >/dev/null`: stdout never reaches them
     askdue_hint(project)
     rename_hint(owner)
+    actions_hint(owner)
     return 0
 
 
@@ -394,6 +395,17 @@ def rename_hint(owner):
     try:
         from . import titles  # lazily: titles imports this module
         for line in titles.beat_lines(owner):
+            print(line, file=sys.stderr)
+    except Exception:
+        pass
+
+
+def actions_hint(owner):
+    """The AUTO lines on stderr: workflows of the project that run on their own (option `actions_manual_only`). Silent
+    with the option off; a failure prints nothing."""
+    try:
+        from . import actions  # lazily: actions imports this package
+        for line in actions.beat_lines(owner):
             print(line, file=sys.stderr)
     except Exception:
         pass
