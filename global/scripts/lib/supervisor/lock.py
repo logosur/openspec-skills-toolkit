@@ -355,6 +355,7 @@ def cmd_beat(args):
                           f'se anota sin comprobar que la skill se cargó.', file=sys.stderr)
         store.write(project['key'], owner)
         print(f'BEAT {project["key"]}')
+    generate_reports(owner)   # outside the flock; silent, and a failure changes nothing of this command
     if 'subproject' in project and (args.mailbox or getattr(args, 'closer', None)):
         # registering a helper is the owner's deliberate act: the helper belongs to this lock's scope
         subprojects.write_assignments(project, [args.mailbox, getattr(args, 'closer', None)],
@@ -370,6 +371,16 @@ def cmd_beat(args):
     rename_hint(owner)
     actions_hint(owner)
     return 0
+
+
+def generate_reports(owner):
+    """Write the report slot that is due for this lock, if it is missing. Prints nothing and never raises: the lines of
+    `report --ensure` are for that command; a beat only makes sure the file exists."""
+    try:
+        from . import reports  # lazily: reports imports this module
+        reports.ensure_for(owner)
+    except Exception:
+        pass
 
 
 def askdue_hint(project):

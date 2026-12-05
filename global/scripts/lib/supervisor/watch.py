@@ -8,7 +8,7 @@ import traceback
 from . import (
     actions, askdue, backlog, census, closable, cloud, human_turns, interrupted,
     lint, lock as lock_mod, machine_queue, projects, providers, questions_wake,
-    rc, revival, subprojects, transcripts, settings, util, verdicts, wakes,
+    rc, reports, revival, subprojects, transcripts, settings, util, verdicts, wakes,
 )
 
 
@@ -475,7 +475,7 @@ def wait_events(args):
     quiet_levels = set(levels(first, time.time())) | set(due)
     heads_before = heads()
     last_beat = time.monotonic()
-    polled = {'cloud': -1e9, 'heavy': -1e9, 'backlog': -1e9, 'askdue': -1e9, 'actions': -1e9, 'rc': -1e9}
+    polled = {'cloud': -1e9, 'heavy': -1e9, 'backlog': -1e9, 'askdue': -1e9, 'actions': -1e9, 'rc': -1e9, 'reports': -1e9}
 
     def machine_events():
         """Cloud sessions of the project and its jobs in the machine queue, polled every few minutes and
@@ -516,6 +516,15 @@ def wait_events(args):
             # a session of the supervision that stays without Remote Control (option remote_control_always), once per set
             polled['rc'] = time.monotonic()
             out += rc.events(project)
+        if settings.REPORTS_ON and time.monotonic() - polled['reports'] >= settings.REPORTS['poll_s']:
+            # the report slot that is due, written by the machine: silent, it never changes what `wait` reports
+            polled['reports'] = time.monotonic()
+            try:
+                current = lock_mod.Store().read(project['key']) or {}
+                if current.get('session_id') == args.owner:
+                    reports.ensure_for(current)
+            except Exception:
+                util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
         if time.monotonic() - polled['heavy'] >= machine_queue.HEAVY_POLL_S:
             polled['heavy'] = time.monotonic()
             try:
