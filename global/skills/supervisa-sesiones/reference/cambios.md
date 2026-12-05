@@ -16,6 +16,21 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-05 (3): toda supervisora recarga la skill tras cada cambio, esté en pausa o no
+
+1. Lee en `vigilancia.md` el punto 6 de «Proyecto en pausa» y la fila del aviso «[reanimar supervisora]» por la skill. Hasta
+   ahora, en un proyecto en pausa nadie te avisaba de que la skill había cambiado (tu vigilante duerme durante la pausa y
+   los avisos automáticos se retienen), y una supervisora con la skill vieja vigila mal a las sesiones de su proyecto.
+   Vigilarlas es responsabilidad tuya, también en pausa.
+2. `supervisor-lock revive` nombra ahora con el motivo `skill` a todo cerrojo cuyo último `--skill-seen` es anterior al cambio de la
+   skill (de sus referencias, de una regla global o de `supervisor-lock`) en más de `skill_reload_after_min` (15 min, pieza
+   `supervision`), también los de proyectos en pausa. Se avisa una vez por versión de la skill y cerrojo. La tarea de
+   reanimación lo envía como los demás motivos.
+3. Si recibes ese aviso en una pausa, solo recargas: invoca la skill, aplica las entradas de este fichero y ejecuta
+   `supervisor-lock beat --session <tu id> --skill-seen`. No es una reanudación: la pausa sigue, no retomas trabajo, no
+   lances ni escribas a sesiones, no toques rutinas. La reanudación es decisión del desarrollador.
+4. Una vez ahora, si ya estás recargando este cambio, no hagas nada más por esto.
+
 ## 2026-12-05 (2): una pausa solo la levanta el desarrollador, y una supervisora en pausa sabe qué hacer
 
 1. Lee en `vigilancia.md` el apartado «Proyecto en pausa». `project-pause resume` ya pide `--order '<sus palabras>'` y se

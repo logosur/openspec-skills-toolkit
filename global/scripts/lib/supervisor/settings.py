@@ -45,6 +45,7 @@ DEFAULTS = {
     'slotheld_reannounce_min': 120,
     'all_idle_backoff_max_min': 120,
     'nowake_min': 20,
+    'skill_reload_after_min': 15,
     'app_sessions_dir': '~/.config/Claude/claude-code-sessions',
     'questions_session_titles': ['sesión de preguntas', 'preguntas de la supervisión', 'buzón de preguntas'],
     'questions_session_title': 'Sesión de preguntas de {project}',
@@ -99,6 +100,9 @@ SLOTHELD_REANNOUNCE_MIN = _positive('slotheld_reannounce_min')
 ALL_IDLE_BACKOFF_MAX_MIN = _positive('all_idle_backoff_max_min')
 # minutes an idle, live session may stay silent (no handback, no dialog, no subagent working) before NOWAKE names it
 NOWAKE_MIN = _positive('nowake_min')
+# minutes a supervisor may go on without reloading the skill after a change before `revive` names it (`skill` reason),
+# paused projects included
+SKILL_RELOAD_AFTER_MIN = _positive('skill_reload_after_min')
 # the sessions a transient API error cut: at most this many are woken per `revive` run (the newest cuts first, the
 # rest in the next run), and only cuts younger than this many hours (an older entry of revive.json is forgotten)
 APIERR_MAX_WAKES_PER_RUN = max(1, int(_positive('apierr_max_wakes_per_run')))

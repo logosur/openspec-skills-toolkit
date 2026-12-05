@@ -164,6 +164,9 @@ def build_parser():
     p.add_argument('--dead-after', type=float, default=600)
     p.add_argument('--stalled-after', type=float, default=revival.STALLED_AFTER_S,
                    help='wake a live, idle supervisor (running, not on guard) silent this long, when the account has usage')
+    p.add_argument('--skill-after', type=float, default=None, metavar='MIN',
+                   help='tell every supervisor (a paused project too) that has not reloaded the skill this long after a '
+                        'change (default: skill_reload_after_min of the config piece supervision)')
     add('hook', hook_mod.cmd_hook, directory=False)
     add('self-test', run_self_test)
     return parser

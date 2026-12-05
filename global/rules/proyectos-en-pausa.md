@@ -23,7 +23,12 @@ mecánica la lleva `~/.claude/scripts/project-pause`.
 ## Mientras dura
 - Un aviso automático en una sesión del proyecto (un despertar, una tarea en segundo plano que termina, un mensaje de
   otra sesión) se frena y se anota. Lo que escribe el desarrollador pasa, con una nota que recuerda la pausa.
-- La supervisora no se despierta: ni su vigilante ni el watchdog avisan ni empujan al proyecto.
+- La supervisora no se despierta: ni su vigilante ni el watchdog avisan ni empujan al proyecto. **Una excepción, que no es
+  trabajo:** cada vez que cambian la skill de supervisión, una regla global o `supervisor-lock`, la tarea de reanimación
+  (`supervisor-lock revive`, motivo `skill`) avisa también a la supervisora de un proyecto en pausa, una vez por versión,
+  y el freno de la pausa deja pasar exactamente ese texto. Solo sirve para recargar la skill (`beat --skill-seen`): no
+  reanuda el proyecto, no retoma trabajo, no lanza ni escribe a sesiones y no toca las rutinas. Vigilar las sesiones de
+  su proyecto es responsabilidad de la supervisora, esté en pausa o no.
 - Las rutinas globales del proyecto quedan desactivadas.
 - En `heavy-job`, sus trabajos esperan detrás de los de los proyectos activos.
 - **Lo que el desarrollador escribe en una sesión pasa y es una orden:** la sesión hace su primer paso en ese mismo

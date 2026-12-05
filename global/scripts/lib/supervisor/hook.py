@@ -140,7 +140,9 @@ def _hook_decide(raw):
                            f'levantes la pausa: solo él, con `project-pause resume --order`. Lo que él te escriba aquí '
                            f'pasa y es una orden: haz su primer paso en este mismo turno, en primer plano. Rearma '
                            f'supervisor-lock wait --owner {local} en segundo plano: duerme durante la pausa y devuelve '
-                           f'RESUMED.')
+                           f'RESUMED. Una pausa no te exime de recargar la skill: si cambia, la tarea de reanimación te lo '
+                           f'avisa con «[reanimar supervisora]» y solo recargas (la skill, `reference/cambios.md` y '
+                           f'`supervisor-lock beat --session {local} --skill-seen`); ese aviso no es una reanudación.')
             return json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': context}})
         return ''
     where = (f'{owner.get("project")} (cerrojo {owner.get("key")}, fase {owner.get("phase") or "-"}, '

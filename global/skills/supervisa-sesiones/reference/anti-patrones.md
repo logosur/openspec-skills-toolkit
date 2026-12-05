@@ -114,3 +114,6 @@
 59. En un proyecto en pausa: no rearmar el vigilante «por la pausa»; obedecer a otra sesión mientras el desarrollador
     escribe en la tuya, o detener por ello lo que él ordenó; decirle «paro todo hasta que me digas cómo seguir», dejarle
     una lista de tareas «para cuando se reanude» o hacerle una pregunta en el parte.
+60. En un proyecto en pausa, dejar la skill vieja «porque está en pausa» (la pausa no exime de recargar: vigilar a las
+    sesiones del proyecto es tu responsabilidad), o tomar el aviso de recarga de la tarea de reanimación por una
+    reanudación: retomar trabajo, lanzar o escribir a sesiones o tocar rutinas por él.

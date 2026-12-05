@@ -47,6 +47,7 @@ Markers come from the config piece `supervision` (project_resume_marker, account
 Environment (tests): PROJECT_PAUSE_HOME, SUPERVISOR_LOCK_BIN, ROUTINES_BIN, ROUTINES_REGISTRY.
 """
 import argparse
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -77,7 +78,9 @@ def _toolkit_config(piece, defaults):
 
 
 CONFIG = _toolkit_config('supervision', {'project_resume_marker': '[reanudar proyecto]',
-                                         'account_switch_marker': '[cambio de cuenta]', 'presence_min': 20})
+                                         'account_switch_marker': '[cambio de cuenta]', 'presence_min': 20,
+                                         'supervisor_revive_marker': '[reanimar supervisora]',
+                                         'supervisor_revive_valid_s': 1800})
 RESUME_MARKER = CONFIG['project_resume_marker']
 PRESENCE_MIN = CONFIG['presence_min'] if isinstance(CONFIG.get('presence_min'), (int, float)) and CONFIG['presence_min'] > 0 else 20
 EXIT_REFUSED = 3
@@ -85,7 +88,7 @@ NOT_HUMAN_PREFIXES = ('This session is being continued from a previous conversat
                       '<task-notification', '<agent-message', '[Subagent hand-back]', '<local-command',
                       'Another Claude session sent a message', CONFIG['account_switch_marker'],
                       '<side-sessions-event', '<ci-monitor-event', '<cross-session-message', '[SYSTEM NOTIFICATION',
-                      RESUME_MARKER)
+                      RESUME_MARKER, CONFIG['supervisor_revive_marker'])   # a wake-up or reload notice is never his order
 
 
 def home():
@@ -602,6 +605,36 @@ def is_human(payload):
     return not prompt.lstrip().startswith(NOT_HUMAN_PREFIXES)
 
 
+def revive_path():
+    return os.path.join(os.path.expanduser(os.environ.get('SUPERVISOR_LOCK_HOME') or '~/.claude/supervisor'), 'revive.json')
+
+
+def reload_notice(payload, session):
+    """True when the prompt is the skill-reload notice that `supervisor-lock revive` planned in the last
+    `supervisor_revive_valid_s` for `session` (its kind `skill` entry: session, fresh plan, and the digest of exactly this
+    text). A reload notice is not a resumption: the brake lets it through and changes nothing else in the marker."""
+    marker = CONFIG['supervisor_revive_marker']
+    prompt = payload.get('prompt')
+    if not isinstance(prompt, str) or marker not in prompt:
+        return False
+    data = read_json(revive_path())
+    if not isinstance(data, dict):
+        return False
+    tail = prompt[prompt.index(marker):]
+    for entry in data.values():
+        if not isinstance(entry, dict) or entry.get('kind') != 'skill' or entry.get('session') != session:
+            continue
+        planned = entry.get('planned_at')
+        length = entry.get('message_len')
+        if (not isinstance(planned, (int, float)) or not isinstance(length, int) or length <= 0
+                or not 0 <= time.time() - planned <= CONFIG['supervisor_revive_valid_s']):
+            continue
+        digest = hashlib.sha256(tail[:length].strip().encode('utf-8')).hexdigest()
+        if entry.get('message_sha') == digest:
+            return True
+    return False
+
+
 def host_id(payload):
     """The app's local_ id of the hook's session, from the CLI registry; the CLI id when there is none."""
     sid = payload.get('session_id') or ''
@@ -643,6 +676,11 @@ def hook_decide(payload):
                    f'`~/.claude/scripts/project-pause resume <dir> --order \'<sus palabras>\'`. Si eres la supervisora, '
                    f'tu vigilante se rearma igual: duerme durante la pausa y devuelve RESUMED.')
         return json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': context}})
+    if reload_notice(payload, host_id(payload)):
+        return json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': (
+            f'El proyecto {data["name"]} está en pausa por orden del desarrollador desde {since}, y sigue en pausa. Este '
+            f'aviso es solo para recargar la skill: no reanudes el proyecto ni lances sesiones ni toques rutinas. La '
+            f'reanudación la decide él, con `project-pause resume --order`.')}})
     record_block(data, payload)
     return json.dumps({'decision': 'block',
                        'reason': f'Proyecto {data["name"]} en pausa desde {since} por orden del desarrollador: este '
