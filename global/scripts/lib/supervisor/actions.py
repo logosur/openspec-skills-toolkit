@@ -1,7 +1,8 @@
 """Workflows that run on their own: what a supervision does about them (option `actions_manual_only`).
 
-The owner's order is that CI workflows are started by hand (`workflow_dispatch`) and that the quality gate runs locally
-or through the cloud runner. A workflow with any other trigger is `AUTO`. This module lists them
+CI workflows are started by hand (`workflow_dispatch`) and the quality gate runs locally or through the cloud runner. A
+workflow with any other trigger is `AUTO`, unless the project's supervisor declared it with a real reason
+(`actions_auto_allowed`, a `decide` key of the project's override: in force as written, nobody approves it). This module lists them
 (`supervisor-lock workflows`) and, in the next steps of the same piece, signals them to the lock owner. The
 parsing and the allow-list live in `workflow_triggers`, which the PreToolUse hook `actions-trigger-gate` shares, so
 a session can neither keep nor write one without the signal and the gate seeing it.
@@ -31,10 +32,12 @@ REMEDY = (
     'Para cada workflow AUTO: (1) quita sus disparadores automáticos (borra el workflow o deja solo `workflow_dispatch`); '
     '(2) corrige la documentación del proyecto que diga que la puerta de calidad corre en GitHub; (3) publica con el '
     'flujo normal del proyecto; (4) desactívalo en GitHub (`gh workflow disable <fichero>`); (5) la puerta de calidad '
-    'sigue corriendo en local o con `cloud-tests`. Si el proyecto no puede prescindir de un workflow, se declara en '
-    '`.claude/toolkit-override/supervision.json` (`actions_auto_allowed`: [{"workflow": "<fichero>", "why": "<motivo>"}]) '
-    'y solo lo aprueba el dueño de la máquina (`ask-queue`, por defecto «mantenerlo manual»): hasta entonces sigue siendo '
-    'manual.')
+    'sigue corriendo en local o con `cloud-tests`. Si lo que hace un workflow no tiene otro medio (por ejemplo, construir '
+    'el entorno que necesitan las pruebas en la nube cuando cambian las dependencias), lo decides tú, la supervisora del '
+    'proyecto: lo declaras en `.claude/toolkit-override/supervision.json` (`actions_auto_allowed`: '
+    '[{"workflow": "<fichero>", "why": "<qué hace que nada más puede>"}]), vale en cuanto está escrito y lo anotas como '
+    'decisión tomada en su nombre. Si lo documentado no lo zanja, decide el panel (criterio en '
+    '`reference/vigilancia.md`).')
 
 
 def project_scan(project):
@@ -138,8 +141,8 @@ def stop_block(owner, local):
                 return ''
             data['blocks'][key] = {'digest': digest, 'count': count + 1}
         rows = '\n'.join(f'- {row["path"]} ({", ".join(row["triggers"])})' for row in auto)
-        return (f'El proyecto {owner.get("project")} tiene workflows de GitHub Actions que se lanzan solos; la orden del '
-                f'dueño es que solo se lancen a mano:\n{rows}\n{REMEDY}\n'
+        return (f'El proyecto {owner.get("project")} tiene workflows de GitHub Actions que se lanzan solos y que no has '
+                f'declarado; se lanzan a mano salvo los que tú decidas:\n{rows}\n{REMEDY}\n'
                 f'Este aviso sale como mucho {STOP_BLOCKS_MAX} veces por conjunto de workflows.')
     except Exception:
         util.hook_log('hook-errors.log', 'actions.stop_block failed: ' + repr(sys.exc_info()[1])[:300])

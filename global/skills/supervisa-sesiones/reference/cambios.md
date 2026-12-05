@@ -16,7 +16,7 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
-## 2026-12-05 (5): esperas muertas, colas paradas y huecos acaparados
+## 2026-12-05 (6): esperas muertas, colas paradas y huecos acaparados
 
 1. Lee en `vigilancia.md` las filas `DEADWAIT`, `QUEUESTALL` y `SLOTHELD` y la columna Detector de «Plazos por defecto».
    Hasta ahora nada miraba si una espera en segundo plano de una sesión (también hija) seguía teniendo sentido, ni si
@@ -28,6 +28,15 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
    --reason «…»`; para cada trabajo tuyo que tenga todos los huecos desde hace `slot_streak_decision_min`,
    `supervisor-lock slot-decision --session <id> --job <pid o id> --decision <continue|yield|cloud|stop-own> --reason «…»`.
    Sin esos registros, `QUEUESTALL` y `SLOTHELD` repiten y el fin de turno de la sesión se bloquea.
+## 2026-12-05 (5): los workflows automáticos los decides tú, no el desarrollador
+
+1. Lee en `vigilancia.md` la sección «Workflows automáticos: decide la supervisora» y la fila `ACTIONS`. La clave
+   `actions_auto_allowed` ya no necesita la aprobación del dueño de la máquina: vale en cuanto la escribes, con un motivo
+   de verdad, y una hija no puede escribirla.
+2. Una vez ahora: si registraste en `ask-queue` una pregunta para aprobar un workflow automático o su override, ciérrala
+   (`ask-queue close <id> --note "Lo decide la supervisora: <lo que decidiste>"`) y no la vuelvas a presentar. Decide tú
+   con el criterio de esa sección si el workflow queda manual o automático, declara la entrada si procede, comprueba con
+   `$L workflows` que sale `ALLOWED` con su motivo y anótalo como decisión tomada en su nombre.
 
 ## 2026-12-05 (4): Remote Control siempre activo en las sesiones de tu supervisión
 
@@ -77,9 +86,9 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
 2. Una vez ahora: ejecuta `$L workflows`. Para cada línea `AUTO <ruta> <disparadores>`: quita sus disparadores automáticos
    (borra el workflow o deja solo `workflow_dispatch`), corrige la documentación del proyecto que diga que la puerta corre en
    GitHub, publica con el flujo normal del proyecto, desactívalo en GitHub (`gh workflow disable <fichero>`) y sigue
-   ejecutando la puerta en local o con `cloud-tests`. Uno que el proyecto no pueda perder se declara en
-   `.claude/toolkit-override/supervision.json` (`actions_auto_allowed`) y solo lo aprueba el dueño de la máquina: hasta
-   entonces sigue siendo manual. Para y vuelve a armar tu vigilante una vez, para que corra con el código nuevo.
+   ejecutando la puerta en local o con `cloud-tests`. Uno que deba seguir siendo automático lo decides tú y lo declaras
+   en `.claude/toolkit-override/supervision.json` (`actions_auto_allowed`), sin aprobación de nadie: lo corrige la
+   entrada «2026-12-05 (5)». Para y vuelve a armar tu vigilante una vez, para que corra con el código nuevo.
 
 ## 2026-12-04 (2): nombres de sesión aplicados sin depender de la supervisora
 
