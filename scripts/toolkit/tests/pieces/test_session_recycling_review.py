@@ -1,0 +1,286 @@
+"""Session recycling, the fixes of the independent review (tasks 10.x): each test reproduces one finding first."""
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+import unittest
+
+from scripts.toolkit.tests.pieces import test_session_recycling_apply as ap
+from scripts.toolkit.tests.pieces import test_session_recycling_detector as det
+from scripts.toolkit.tests.pieces import test_session_recycling_hook as hk
+from scripts.toolkit.tests.pieces import test_supervisor_lock as sl
+
+
+def as_bash_tool(test, *args, stdin=None):
+    """Run `supervisor-lock <args>` the way a session's Bash tool runs a command: a `bash -c` child of the session's CLI
+    process (here the test process) that runs the command and then returns its exit code."""
+    command = ' '.join(shlex.quote(a) for a in (sys.executable, sl.ENTRY, *args))
+    return subprocess.run(['bash', '-c', f'cd {shlex.quote(test.tmp)} && {command}; exit $?'], capture_output=True,
+                          text=True, env=test.env, timeout=120, input=stdin)
+
+
+spawn, reap = det.spawn, det.reap
+
+
+class CliProcessMixin:
+    def cli_process(self, pid, session='local_sup', cli='cli-sup', started=None):
+        with open(os.path.join(self.env['SUPERVISOR_SESSIONS_DIR'], f'{session}.json'), 'w') as handle:
+            json.dump({'sessionId': cli, 'hostSessionId': session, 'pid': pid, 'cwd': self.repo_dir, 'status': 'idle',
+                       'startedAt': int((started or time.time() - 3600) * 1000),
+                       'updatedAt': int(time.time() * 1000)}, handle)
+
+    def background(self, text):
+        job = spawn(['bash', '-c', f'sleep 30; true # {text}'])
+        self.addCleanup(reap, job)
+        time.sleep(0.3)
+        return job
+
+    def watcher(self, owner='local_sup'):
+        """A live process that looks like `supervisor-lock wait --owner <owner>` (a script of that name that sleeps)."""
+        folder = self.mkdir('fake-bin')
+        script = os.path.join(folder, 'supervisor-lock')
+        with open(script, 'w') as handle:
+            handle.write('#!/bin/sh\nsleep 30\n')
+        os.chmod(script, 0o755)
+        job = spawn(['/bin/sh', script, 'wait', '--owner', owner, '--timeout', '600'])
+        self.addCleanup(reap, job)
+        time.sleep(0.2)
+        return job
+
+
+class OwnCommandIsNotInFlightTest(CliProcessMixin, hk.HookBase):
+    """Defect 1: the command chain that runs the detector (the Bash tool's shell, the hook's shell) is not work in flight."""
+
+    def setUp(self):
+        super().setUp()
+        self.cli_process(os.getpid())   # this test process stands for the CLI of the supervisor's session
+
+    def test_recycle_run_from_the_sessions_own_shell_is_not_held_by_b6(self):
+        r = as_bash_tool(self, 'recycle', '--dir', self.repo_dir, '--session', 'local_sup', '--json')
+        row = {x['session']: x for x in json.loads(r.stdout)['sessions']}['local_sup']
+        self.assertEqual((row['due'], row['held']), (True, None), r.stderr)
+
+    def test_apply_from_the_sessions_own_shell_is_accepted(self):
+        self.watcher()
+        r = as_bash_tool(self, 'recycle', '--dir', self.repo_dir, '--session', 'local_sup', '--apply', '--target', 'self')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('APPLIED local_sup', r.stdout)
+
+    def test_the_baton_lint_from_the_sessions_own_shell_finds_nothing_in_flight(self):
+        r = as_bash_tool(self, 'baton', '--dir', self.repo_dir, '--session', 'local_sup', '--lint')
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, 'BATON-OK'), r.stderr)
+
+    def test_another_background_command_of_the_session_still_holds_it(self):
+        self.background('heavy-job wait 123')
+        r = as_bash_tool(self, 'recycle', '--dir', self.repo_dir, '--session', 'local_sup', '--json')
+        row = {x['session']: x for x in json.loads(r.stdout)['sessions']}['local_sup']
+        self.assertEqual(row['held'], 'B6')
+        r = as_bash_tool(self, 'baton', '--dir', self.repo_dir, '--session', 'local_sup', '--lint')
+        self.assertIn('BATON in-flight-unlisted', r.stdout)
+
+    def test_the_stop_hook_run_by_the_sessions_shell_still_asks_for_the_recycle(self):
+        payload = {'hook_event_name': 'Stop', 'session_id': 'cli-sup', 'cwd': self.repo_dir, 'stop_hook_active': False,
+                   'last_assistant_message': 'Sigo con la supervisión.',
+                   'background_tasks': [{'status': 'running', 'command': hk.WATCHER}]}
+        r = as_bash_tool(self, 'hook', stdin=json.dumps(payload))
+        self.assertIn('recycle --apply --session local_sup --target self', json.loads(r.stdout or '{}').get('reason', ''),
+                      r.stderr)
+
+
+class BackgroundSubagentTest(CliProcessMixin, ap.ApplyBase):
+    """Defect 6: a background subagent whose launch result already arrived («Async agent launched») is still in flight
+    while its `meta.json` has no `finished`, as long as the session's current CLI process wrote it."""
+
+    def setUp(self):
+        super().setUp()
+        self.cli_process(os.getpid(), started=time.time() - 3600)
+        slug = ''.join(c if c.isalnum() or c == '-' else '-' for c in self.repo_dir)
+        self.subagents = self.mkdir(os.path.join('projects', slug, 'cli-sup', 'subagents'))
+
+    def subagent(self, name='agent-a1', finished=None, age_s=10):
+        meta = {'agentType': 'general-purpose', 'requestShape': 'background', 'toolUseId': 'toolu_x'}
+        if finished is not None:
+            meta['finished'] = finished
+        for suffix, text in (('.meta.json', json.dumps(meta)), ('.jsonl', '{"type":"user"}\n')):
+            path = os.path.join(self.subagents, name + suffix)
+            with open(path, 'w') as handle:
+                handle.write(text)
+            stamp = time.time() - age_s
+            os.utime(path, (stamp, stamp))
+
+    def held(self):
+        return self.rows()['local_sup']['held']
+
+    def test_a_running_background_subagent_holds_b6_and_the_lint(self):
+        self.subagent()
+        self.assertEqual(self.held(), 'B6')
+        code, lines, _ = self.lint()
+        self.assertIn('BATON in-flight-unlisted 1', lines)
+        r = self.apply()
+        self.assertEqual(r.returncode, 7)
+        self.assertIn('held=B6', r.stderr)
+
+    def test_a_finished_subagent_does_not(self):
+        self.subagent(finished=True)
+        self.assertIsNone(self.held())
+
+    def test_a_subagent_of_a_previous_process_is_dead(self):
+        self.subagent(age_s=2 * 3600)          # written before the current CLI process started: it died with the old one
+        self.assertIsNone(self.held())
+
+    def test_without_a_live_cli_process_no_subagent_runs(self):
+        self.subagent()
+        os.unlink(os.path.join(self.env['SUPERVISOR_SESSIONS_DIR'], 'local_sup.json'))
+        self.assertIsNone(self.held())
+
+
+BIG = 300 << 20                 # the size of a transcript of a long-lived session (the review measured up to 1 GB)
+MEASURE = '''
+import builtins, json, os, sys, time
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(sys.argv[1])), 'lib'))
+opened, real_open = [], builtins.open
+def spy(file, *args, **kwargs):
+    if isinstance(file, str) and file.endswith('.jsonl'):
+        opened.append(os.path.basename(file))
+    return real_open(file, *args, **kwargs)
+builtins.open = spy
+def rchar():
+    with real_open('/proc/self/io') as fh:
+        return int(next(line for line in fh if line.startswith('rchar')).split()[1])
+from supervisor import ctxread, lock as lock_mod, recycle
+before, start = rchar(), time.monotonic()
+'''
+
+
+def big_transcript(path, head=(), tail=(), size=BIG):
+    """A sparse transcript of `size` bytes: `head` records, then a hole with a newline every MB (cheap on disk, but every
+    byte of it is read by a scan from byte 0), then `tail` records at its end."""
+    with open(path, 'wb') as handle:
+        for rec in head:
+            handle.write(json.dumps(rec).encode() + b'\n')
+        end = b''.join(json.dumps(rec).encode() + b'\n' for rec in tail)
+        for mark in range(1 << 20, size - len(end) - (1 << 20), 1 << 20):
+            handle.seek(mark)
+            handle.write(b'\n')
+        handle.seek(size - len(end) - 1)
+        handle.write(b'\n' + end)
+    return path
+
+
+class BoundedReadTest(det.Base):
+    """Defect 2: the context of a session is read from the end of its transcript within a byte cap, never from byte 0,
+    and the Stop hook's recycle block reads no other session's transcript."""
+
+    def big(self, cli, ctx, compact_first=True):
+        path = self.transcript(cli)
+        head = [self.compact('2026-12-01T10:00:00Z')] if compact_first else []
+        return big_transcript(path, head, [self.call(ctx)])
+
+    def measure(self, code):
+        return json.loads(self.python(MEASURE + code + '''
+print(json.dumps(dict(out, spent=time.monotonic() - start, read=rchar() - before, opened=sorted(set(opened)))))
+''', env={'T_PATH': getattr(self, 't_path', '')}))
+
+    def test_a_cold_read_of_a_300_mb_transcript_takes_the_tail_only(self):
+        self.t_path = self.big('cli-sup', 250000)
+        got = self.measure("info = ctxread.read(os.environ['T_PATH']); out = {'ctx': info['ctx_now'], "
+                           "'partial': info.get('partial')}")
+        self.assertLess(got['read'], 8 << 20, got)
+        self.assertLess(got['spent'], 0.5, got)
+        self.assertEqual((got['ctx'], got['partial']), (250000, True))
+
+    def test_the_next_process_reads_only_what_was_appended(self):
+        self.t_path = self.big('cli-sup', 250000)
+        self.measure("ctxread.read(os.environ['T_PATH']); out = {}")
+        with open(self.t_path, 'a') as handle:
+            handle.write(json.dumps(self.compact()) + '\n' + json.dumps(self.call(120000)) + '\n')
+        got = self.measure("info = ctxread.read(os.environ['T_PATH']); out = {'ctx': info['ctx_now'], "
+                           "'post': info['post_compact'], 'compactions': len(info['compactions'])}")
+        self.assertEqual((got['ctx'], got['post'], got['compactions']), (120000, 120000, 1))
+        self.assertLess(got['read'], 64 << 10, got)
+
+    def test_a_scan_over_its_budget_is_no_data_with_its_reason(self):
+        self.t_path = self.big('cli-sup', 250000)
+        got = self.measure("info, reason = ctxread.read_info(os.environ['T_PATH'], budget_s=-1); "
+                           "out = {'info': info, 'reason': reason}")
+        self.assertEqual((got['info'], got['reason']), (None, 'budget'))
+
+    @unittest.skipIf(os.geteuid() == 0, 'root reads any file')
+    def test_an_unreadable_transcript_is_a_visible_no_data_row(self):
+        self.set_context(100000)
+        path = self.set_context(250000, who='closer', idle_min=61)
+        os.chmod(path, 0)
+        self.addCleanup(os.chmod, path, 0o644)
+        rows = self.rows()
+        self.assertEqual((rows['local_closer']['due'], rows['local_closer']['no_data']), (False, 'unreadable'))
+        self.assertEqual((rows['local_box']['due'], rows['local_box']['no_data']), (False, 'no-transcript'))
+        self.assertIsNone(rows['local_sup']['no_data'])
+        self.assertIn('NO-DATA local_closer closer unreadable', self.recycle().stdout)
+
+    def twelve(self):
+        self.write_config(roles=['supervisor', 'questions', 'closer', 'child'])
+        for n in range(2, 10):
+            self.record(f'local_child{n}', f'demo · tarea {n}', titleSource='tool', cliSessionId=f'cli-child{n}',
+                        spawnedFrom={'sessionId': 'local_sup'})
+        clis = ['cli-sup', 'cli-box', 'cli-closer', 'cli-child'] + [f'cli-child{n}' for n in range(2, 10)]
+        self.assertEqual(len(clis), 12)
+        return clis
+
+    def test_the_stop_block_with_twelve_sessions_reads_only_its_own_transcript(self):
+        for cli in self.twelve():
+            self.big(cli, 250000 if cli == 'cli-sup' else 100000)
+        got = self.measure("owner = lock_mod.read_locks()['local_sup']; "
+                           "out = {'text': recycle.stop_block(owner, 'local_sup')}")
+        self.assertIn('--target self', got['text'])
+        self.assertEqual(got['opened'], ['cli-sup.jsonl'], got)
+        self.assertLess(got['spent'], 1.0, got)
+
+    def test_a_helper_due_in_the_last_full_evaluation_blocks_without_reading_it_again(self):
+        self.twelve()
+        self.set_context(100000)
+        self.set_context(250000, who='closer', idle_min=61)
+        self.assertTrue(self.rows()['local_closer']['runnable'])       # the full evaluation (`wait`, `recycle`)
+        got = self.measure("owner = lock_mod.read_locks()['local_sup']; "
+                           "out = {'text': recycle.stop_block(owner, 'local_sup')}")
+        self.assertIn('--target local_closer', got['text'])
+        self.assertNotIn('cli-closer.jsonl', got['opened'])
+
+
+
+class FreshPresenceTest(det.Base):
+    """Defect 5: B2 holds only while the developer's input here is fresher than `fresh_min` (the same short threshold as
+    «he is driving it»); an answered dialog with `dialog_presence_min: no-limit` does not hold it for ever. B3 still
+    holds an unanswered message of any age."""
+
+    @staticmethod
+    def iso(ago):
+        return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - ago))
+
+    def said(self, ago, text='hola'):
+        return {'type': 'user', 'timestamp': self.iso(ago), 'message': {'role': 'user', 'content': text}}
+
+    def held(self):
+        return self.rows()['local_sup']['held']
+
+    def test_a_message_two_minutes_old_holds_b2(self):
+        self.transcript('cli-sup', self.said(120), self.call(260000, self.iso(110)))
+        self.assertEqual(self.held(), 'B2')
+
+    def test_a_message_four_minutes_old_no_longer_holds(self):
+        self.transcript('cli-sup', self.said(240), self.call(260000, self.iso(230)))
+        self.assertIsNone(self.held())
+
+    def test_an_answered_dialog_with_no_limit_does_not_hold_for_ever(self):
+        self.env['ASK_GATE_DIALOG_PRESENCE_MIN'] = 'no-limit'
+        ask = {'type': 'assistant', 'timestamp': self.iso(3600), 'message': {'model': 'm', 'role': 'assistant', 'content': [
+            {'type': 'tool_use', 'id': 'q1', 'name': 'AskUserQuestion', 'input': {}}]}}
+        answer = {'type': 'user', 'timestamp': self.iso(3590), 'message': {'role': 'user', 'content': [
+            {'type': 'tool_result', 'tool_use_id': 'q1', 'content': 'Sí'}]}}
+        self.transcript('cli-sup', ask, answer, self.call(260000, self.iso(3500)))
+        self.assertIsNone(self.held())
+
+    def test_an_unanswered_message_still_holds_b3(self):
+        self.transcript('cli-sup', self.call(260000, self.iso(3 * 3600)), self.said(2 * 3600))
+        self.assertEqual(self.held(), 'B3')

@@ -3,8 +3,8 @@ import argparse
 import sys
 
 from . import (
-    actions, backlog, census, closable, closing, cloud, hook as hook_mod, integration,
-    lint, lock as lock_mod, projects, rc, revival, settings, subprojects, titles, usage_role, watch,
+    actions, backlog, baton, census, closable, closing, cloud, hook as hook_mod, integration,
+    lint, lock as lock_mod, projects, rc, recycle, revival, settings, subprojects, titles, usage_role, watch,
     watchdog, workmode,
 )
 
@@ -160,6 +160,25 @@ def build_parser():
     p.add_argument('--wake', action='store_true', help='with --report --state off: the app answered that the session '
                    'needs an active process first')
     p.add_argument('--declined', metavar='LOCAL_ID', help='record that the app refused to turn it on: nobody insists for 24 h')
+    p = add('recycle', recycle.cmd_recycle, json_out=True, scoped=True)
+    p.add_argument('--session', help='local id of the session that asks (a busy session may recycle itself)')
+    p.add_argument('--usage-pct', type=float, default=None, metavar='N',
+                   help="the account's usage of the current window in percent, as the app's usage tool gave it (T2)")
+    p.add_argument('--wait-timeout', type=float, default=None, metavar='SECONDS',
+                   help='the timeout of the watcher the caller is about to arm: above cache_ttl_min it is T1')
+    p.add_argument('--apply', action='store_true', help='re-check the blockers and the baton, write the marker, print the next step')
+    p.add_argument('--target', metavar='ID|self', help='with --apply: the session to recycle')
+    p.add_argument('--done', metavar='ID|self', help='record the app answer for this session (with --result)')
+    p.add_argument('--result', choices=('queued', 'cleared', 'declined', 'error'), help='with --done')
+    p.add_argument('--why', help='with --done declined|error: the reason')
+    p.add_argument('--picked-up', action='store_true', help='confirm that --session picked up from its baton')
+    p.add_argument('--wake-text', metavar='ID', help='print the role text of a recycled helper (starts the next message to it)')
+    p.add_argument('--baton-path', action='store_true', help='print the absolute path of the baton of --session')
+    p.add_argument('--report', action='store_true', help='list the recycles of the last --days days with what they saved (read only)')
+    p.add_argument('--days', type=float, default=None, metavar='N', help='with --report: how many days back (default 7)')
+    p = add('baton', baton.cmd_baton, json_out=True, scoped=True)
+    p.add_argument('--lint', action='store_true', required=True, help='report every problem of the baton of --session')
+    p.add_argument('--session', required=True)
     p = add('revive', revival.cmd_revive, json_out=True, directory=False)
     p.add_argument('--plan', action='store_true',
                    help='(default) list the supervisors, and the sessions an API error cut, to wake now')

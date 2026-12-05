@@ -4349,6 +4349,75 @@ def cmd_self_test(args):
           'sin vigilante' in foreign and 'sin vigilante' not in own)
     os.remove(os.path.join(sessions_dir, 'local_qsup.json'))
 
+    # 35. session recycling (option `recycle.enabled`): every exit code of `recycle`, the `RECYCLE` signal in beat, wait and the
+    # Stop gate, and the apply that refuses a supervisor without a fit baton. Off first: nothing at all.
+    rrepo = os.path.realpath(os.path.join(tmp, 'rproj'))
+    make_repo(rrepo)
+    rcfg_path = os.path.join(env['CLAUDE_TOOLKIT_CONFIG_DIR'], 'supervision.json')
+
+    def rcfg(**recycle):
+        with open(rcfg_path, 'w') as fh:
+            json.dump({'titles_sync': False, 'recycle': recycle} if recycle else {'titles_sync': False}, fh)
+
+    def rrun(*a, stdin=None):
+        return subprocess.run([sys.executable, runtime.ENTRY, *a], capture_output=True, text=True, env=env, input=stdin)
+
+    rrun('acquire', '--dir', rrepo, '--session', 'local_rsup')
+    # the skill counts as read, written straight into the lock (no hash: it is then judged by mtime only, and the config
+    # writes of this section, which a reload digest covers, do not look like a changed skill); a beat would need a load
+    # of the skill in a transcript
+    rlock = os.path.join(lock_home, 'locks', json.loads(rrun('project', '--dir', rrepo, '--json').stdout or '{}')['key'] + '.json')
+    with open(rlock) as fh:
+        rdata = json.load(fh)
+    rdata['skill_seen'] = os.path.getmtime(skill)
+    with open(rlock, 'w') as fh:
+        json.dump(rdata, fh)
+    cli('local_rsup', sessionId='cli-rsup', cwd=rrepo, name='rsup')
+    fixture('local_rsup', cwd=rrepo, title='rsup', cliSessionId='cli-rsup')
+    write_jsonl(tpath('cli-rsup', rrepo), [{'type': 'assistant', 'timestamp': iso(5), 'message': {'model': 'm', 'content': [],
+                'usage': {'input_tokens': 3, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 259997}}}])
+    rcfg()
+    r = rrun('recycle', '--dir', rrepo, '--session', 'local_rsup')
+    check('recycle: with the option off it says RECYCLE-OFF and exits 0; apply and baton exit 7',
+          r.returncode == 0 and 'RECYCLE-OFF' in r.stdout
+          and rrun('recycle', '--dir', rrepo, '--session', 'local_rsup', '--apply').returncode == 7
+          and rrun('baton', '--lint', '--dir', rrepo, '--session', 'local_rsup').returncode == 7
+          and 'RECYCLE' not in rrun('beat', '--dir', rrepo, '--session', 'local_rsup').stderr)
+    rcfg(enabled=True)
+    r = rrun('recycle', '--dir', rrepo, '--session', 'local_rsup')
+    check('recycle: a supervisor above the context ceiling is due and runnable (exit 1, T7)',
+          r.returncode == 1 and 'RECYCLE local_rsup supervisor T7 ctx=260000' in r.stdout and r.stdout.strip().endswith('runnable'))
+    row = json.loads(rrun('recycle', '--dir', rrepo, '--session', 'local_rsup', '--json').stdout)['sessions'][0]
+    check('recycle --json: the context, the ceiling and the tokens left to it',
+          (row['ctx_now'], row['max_context_tokens'], row['tokens_to_ceiling']) == (260000, 200000, 0))
+    check('beat: a runnable recycle is printed on stderr, not on stdout',
+          'RECYCLE local_rsup supervisor T7' in rrun('beat', '--dir', rrepo, '--session', 'local_rsup').stderr)
+    r = rrun('recycle', '--dir', rrepo, '--session', 'local_rsup', '--apply', '--target', 'self')
+    check('recycle --apply: a supervisor without a baton is refused (exit 7, BATON missing) and nothing is written',
+          r.returncode == 7 and 'BATON missing' in r.stderr
+          and not os.path.exists(os.path.join(lock_home, 'recycle')))
+    r = rrun('baton', '--lint', '--dir', rrepo, '--session', 'local_rsup')
+    check('baton --lint: a missing baton is a finding (exit 1)', r.returncode == 1 and 'BATON missing' in r.stdout)
+    w = subprocess.run([sys.executable, runtime.ENTRY, 'wait', '--dir', rrepo, '--owner', 'local_rsup', '--timeout', '8',
+                        '--interval', '0.2'], capture_output=True, text=True, env=env)
+    check('wait: it exits with the RECYCLE line, once\n' + w.stdout[-400:] + w.stderr[-400:],
+          w.returncode == 0 and w.stdout.count('RECYCLE local_rsup supervisor T7') == 1)
+    r = subprocess.run([sys.executable, runtime.ENTRY, 'hook'], capture_output=True, text=True, env=env, input=json.dumps(
+        {'hook_event_name': 'Stop', 'session_id': 'cli-rsup', 'cwd': rrepo, 'stop_hook_active': False,
+         'background_tasks': [{'id': 'r1', 'type': 'shell', 'status': 'running', 'description': 'vigilante',
+                               'command': '~/.claude/scripts/supervisor-lock wait --owner local_rsup --timeout 600'}]}))
+    check('Stop gate: a runnable recycle blocks the end of the turn and names the commands\n' + r.stdout[-600:] + r.stderr[-400:],
+          'recycle --apply --session local_rsup --target self' in json.loads(r.stdout or '{}').get('reason', ''))
+    with open(os.path.join(rrepo, '.git', 'MERGE_HEAD'), 'w') as fh:
+        fh.write('0' * 40 + '\n')
+    r = rrun('recycle', '--dir', rrepo, '--session', 'local_rsup')
+    check('recycle: a merge in progress holds it (B4, exit 10) and --apply exits 7',
+          r.returncode == 10 and 'held=B4' in r.stdout
+          and rrun('recycle', '--dir', rrepo, '--session', 'local_rsup', '--apply', '--target', 'self').returncode == 7)
+    os.remove(os.path.join(rrepo, '.git', 'MERGE_HEAD'))
+    rrun('release', '--dir', rrepo, '--session', 'local_rsup', '--verdict', 'selftest')
+    rcfg()
+
     lint_dir = os.path.join(tmp, 'lint-skill')
     os.makedirs(os.path.join(lint_dir, 'reference'))
     anchors = '\n'.join(lint.SKILL_ANCHORS)

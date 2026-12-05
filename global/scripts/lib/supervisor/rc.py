@@ -180,7 +180,23 @@ def off_rows(key, now=None):
         return []
     live = titles.app_records(sorted(entries))
     return [{'session_id': sid, 'role': e.get('role') or titles.CHILD_ROLE, 'needs_wake': bool(e.get('needs_wake'))}
-            for sid, e in sorted(entries.items()) if sid in live and not live[sid].get('isArchived')]
+            for sid, e in sorted(entries.items())
+            if sid in live and not live[sid].get('isArchived') and not recycle_handover(sid, now)]
+
+
+def recycle_handover(sid, now):
+    """True between the observed clear of a recycled session and its pick-up (or the pick-up deadline): Remote Control is
+    off then because the clear switched it off, and the pick-up text itself switches it on again. Never raises."""
+    try:
+        from . import recycle  # lazily: recycle imports this module
+        if not recycle.enabled():
+            return False
+        marker = recycle.read_marker(sid)
+        cleared = util.num(marker.get('cleared_at'))
+        return (cleared is not None and util.num(marker.get('picked_up_at')) is None and marker.get('declined_at') is None
+                and not marker.get('error') and 0 <= now - cleared < settings.RECYCLE['pickup_deadline_min'] * 60)
+    except Exception:
+        return False
 
 
 def digest(rows):
