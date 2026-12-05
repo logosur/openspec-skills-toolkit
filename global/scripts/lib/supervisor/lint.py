@@ -141,9 +141,128 @@ def skill_lint():
     return problems
 
 
+# ------------------------------------------------------------ coverage lint
+# A watch duty that exists only as text looks specified while nothing enforces it. Two checks over the vigilance reference:
+# the signals of its table against the list the code keeps (`watch.SIGNALS`), and a detector for every deadline.
+VIGILANCE_REFERENCE = os.path.join('reference', 'vigilancia.md')
+SIGNAL_SECTION = '### Señales y qué se hace con cada una'
+DEADLINE_SECTION = '### Plazos por defecto'
+TEXT_ONLY = 'ninguno (solo texto)'
+SIGNAL_NAME = re.compile(r'^[A-Z][A-Z_]+$')
+SIGNAL_SOURCES_EXCLUDED = ('selftest.py', 'lint.py')
+
+
+def table_rows(text, heading):
+    """The rows of the first table under `heading` (an `### ` title), each as its cells; the header is the first row."""
+    rows, inside = [], False
+    for line in text.splitlines():
+        if not inside:
+            inside = line.strip() == heading
+            continue
+        if line.startswith('#'):
+            break
+        stripped = line.strip()
+        if not stripped.startswith('|'):
+            if rows:
+                break
+            continue
+        cells = [c.strip() for c in re.split(r'(?<!\\)\|', stripped.strip('|'))]
+        if all(re.fullmatch(r':?-{2,}:?', c) for c in cells if c):
+            continue
+        rows.append(cells)
+    return rows
+
+
+def documented_signals(text):
+    """The signal names in the first column of the signal table: the code spans that open the cell, first word each."""
+    names = []
+    for cells in table_rows(text, SIGNAL_SECTION)[1:]:
+        lead = re.match(r'\s*((?:`[^`]+`\s*,?\s*)+)', cells[0] if cells else '')
+        if not lead:
+            continue
+        for span in re.findall(r'`([^`]+)`', lead.group(1)):
+            word = span.split(' ', 1)[0]
+            if SIGNAL_NAME.match(word) and word not in names:
+                names.append(word)
+    return names
+
+
+def source_has_signal(name, sources):
+    pattern = re.compile('''['"]''' + re.escape(name) + '''[ '"]''')
+    return any(pattern.search(text) for text in sources)
+
+
+def code_sources():
+    folder = os.path.dirname(os.path.abspath(__file__))
+    out = []
+    for path in sorted(glob.glob(os.path.join(glob.escape(folder), '*.py'))):
+        if os.path.basename(path) in SIGNAL_SOURCES_EXCLUDED:
+            continue
+        try:
+            with open(path, encoding='utf-8', errors='replace') as fh:
+                out.append(fh.read())
+        except OSError:
+            continue
+    return out
+
+
+def signal_problems(text, signals, sources=None):
+    """Names present in only one of the table and `signals`, and names of `signals` no code prints."""
+    documented = documented_signals(text)
+    problems = [f'SIGNAL_NOT_EMITTED {name} está en la tabla de señales y watch.SIGNALS no lo incluye'
+                for name in documented if name not in signals]
+    problems += [f'SIGNAL_NOT_DOCUMENTED {name} está en watch.SIGNALS y la tabla de señales no tiene su fila'
+                 for name in signals if name not in documented]
+    if sources is not None:
+        problems += [f'SIGNAL_NOT_IN_CODE {name} está en watch.SIGNALS y ningún módulo lo imprime'
+                     for name in signals if not source_has_signal(name, sources)]
+    return problems
+
+
+def deadline_problems(text):
+    """(problems, how many deadlines are text only) for the table «Plazos por defecto»."""
+    rows = table_rows(text, DEADLINE_SECTION)
+    if not rows:
+        return [f'DEADLINES_MISSING no encuentro la tabla «{DEADLINE_SECTION[4:]}»'], 0
+    header = [c.lower() for c in rows[0]]
+    if 'detector' not in header:
+        return ['DETECTOR_COLUMN_MISSING la tabla «Plazos por defecto» no tiene la columna Detector'], 0
+    column = header.index('detector')
+    problems, text_only = [], 0
+    for cells in rows[1:]:
+        cell = cells[column] if column < len(cells) else ''
+        label = cells[0] if cells else '?'
+        if not cell:
+            problems.append(f'DETECTOR_EMPTY «{label}» no dice qué detecta su plazo (una señal, un comando o «{TEXT_ONLY}»)')
+        elif cell == TEXT_ONLY:
+            text_only += 1
+        elif not (re.search(r'`[^`]+`', cell) or re.search(r'\b[A-Z][A-Z_]{2,}\b', cell)):
+            problems.append(f'DETECTOR_UNNAMED «{label}» el detector «{cell}» no nombra una señal ni un comando')
+    return problems, text_only
+
+
+def coverage_lint(skill_path):
+    """(problems, notes) of the vigilance reference next to `skill_path`; nothing when it has none."""
+    path = os.path.join(os.path.dirname(skill_path), VIGILANCE_REFERENCE)
+    try:
+        with open(path, encoding='utf-8') as fh:
+            text = fh.read()
+    except OSError:
+        return [], []   # a missing reference is REFERENCE_MISSING's business
+    from . import watch
+    problems = signal_problems(text, watch.SIGNALS, code_sources())
+    more, text_only = deadline_problems(text)
+    notes = [f'DEADLINES_WITHOUT_DETECTOR {text_only} plazos sin detector ({TEXT_ONLY})'] if text_only else []
+    return problems + more, notes
+
+
 def cmd_skill_lint(args):
     problems = skill_lint()
-    for line in problems:
+    notes = []
+    if os.path.isfile(skill_file()):
+        more, notes = coverage_lint(skill_file())
+        problems += more
+    for line in problems + notes:
         print(line)
     print(f'SKILL_LINT {"FAIL" if problems else "ok"} {len(problems)}')
     return 1 if problems else 0

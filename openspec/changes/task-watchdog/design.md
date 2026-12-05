@@ -339,6 +339,18 @@ carry a bound; `--resumable` and the yield exist, off unless the owner turns the
   or «two hours ago» (and expected it to hide ALLIDLE) now queue it five and thirty minutes ago: the assertions are
   unchanged, the wait they describe is the one the requirement still lets hide it.
 
+- **Only another repository's waiters ask for a yield.** A resumable job is asked to yield when the pool streak passes
+  `yield.streak_max_min` and a waiter whose working folder belongs to a different repository queues behind it; waiters of
+  its own repository never do. `yield_late` is computed in `heavy-job status` (request age past `grace_min`), not stored.
+- **A yield that the runner re-queues keeps the detached id.** The runner loop starts a new run after exit 78 only when the
+  request file exists; an exit 78 on its own is an ordinary failure and `yielded.json` is not written.
+- **The coverage lint reads three things.** The signal table of the vigilance reference, `watch.SIGNALS` and the source of
+  the supervision package; a signal in the list that no module prints is reported too (`SIGNAL_NOT_IN_CODE`), so the list
+  cannot drift from the code. A deadline cell counts as naming a detector when it has a code span or an upper-case signal
+  word, or is the literal `ninguno (solo texto)`. A skill without the reference is left to `REFERENCE_MISSING`.
+- **Three deadlines are text only today:** «Turno de escritura», «Informe de F2» and «Espera externa»; the lint prints the
+  count on every run.
+
 ## Risks / Trade-offs
 
 - **False dead waits** → each class needs a fact about the target, not a pattern about intent; the supervisor never

@@ -193,6 +193,13 @@ GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', '
                 'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'QUEUESTALL', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
                 'ANSWERED', 'FALLBACK', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'DEADWAIT')
 
+# Every first word the supervision code can print as a signal: the guard events, the ones that never wake a guard, and the
+# ones of `titles`, `beat` and the skill check. `skill-lint` compares this list with the first column of the signal table
+# of `reference/vigilancia.md` both ways, so a signal cannot be emitted without a documented remedy nor documented
+# without code that emits it.
+SIGNALS = GUARD_EVENTS + ('TURN', 'STATUS', 'ALLIDLE', 'USAGE', 'RESUMED', 'TIMEOUT', 'SKILL_CHANGED', 'RENAME', 'PENDING',
+                          'DETACH')
+
 
 # A turn a transient API error cut (a network drop) ends with no process exit and no message the app lets through, but
 # the exit of a background task of that session still starts a new turn. So the watcher of a supervisor ends itself

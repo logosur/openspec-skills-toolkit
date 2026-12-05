@@ -16,6 +16,19 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-05 (5): esperas muertas, colas paradas y huecos acaparados
+
+1. Lee en `vigilancia.md` las filas `DEADWAIT`, `QUEUESTALL` y `SLOTHELD` y la columna Detector de «Plazos por defecto».
+   Hasta ahora nada miraba si una espera en segundo plano de una sesión (también hija) seguía teniendo sentido, ni si
+   un repositorio llevaba horas con todos los huecos mientras otros esperaban.
+2. Una vez ahora: `supervisor-lock waits`. Para cada sesión con una espera muerta, `supervisor-lock waits --text <id>`,
+   envía el texto con SendMessage y regístralo con `supervisor-lock waits --sent <id> --pid <pid> --delivery <resultado>`.
+3. Una vez ahora, con la cola de la máquina: `heavy-job status`. Para cada trabajo tuyo en cola desde hace más de
+   `queued_exit_after_min`, `supervisor-lock queue-exit --session <id> --job <pid o id> --exit <cloud|other-work|park>
+   --reason «…»`; para cada trabajo tuyo que tenga todos los huecos desde hace `slot_streak_decision_min`,
+   `supervisor-lock slot-decision --session <id> --job <pid o id> --decision <continue|yield|cloud|stop-own> --reason «…»`.
+   Sin esos registros, `QUEUESTALL` y `SLOTHELD` repiten y el fin de turno de la sesión se bloquea.
+
 ## 2026-12-05 (4): Remote Control siempre activo en las sesiones de tu supervisión
 
 1. Lee en `vigilancia.md` la fila `RCOFF`. Con `remote_control_always` activa (pieza `supervision`) y el proyecto activo,
