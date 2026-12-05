@@ -16,6 +16,16 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-05 (2): una pausa solo la levanta el desarrollador, y una supervisora en pausa sabe qué hacer
+
+1. Lee en `vigilancia.md` el apartado «Proyecto en pausa». `project-pause resume` ya pide `--order '<sus palabras>'` y se
+   niega si el desarrollador no ha escrito hace poco en la sesión que lo ejecuta: levantar una pausa para entregar un
+   aviso, o para cualquier otra cosa, ya no es posible. El texto que reciben las sesiones despertadas lleva su orden y les
+   manda ejecutar antes `project-pause status`.
+2. Una vez ahora, si tu proyecto está en pausa: no hagas nada por tu cuenta; rearma tu vigilante (duerme durante la
+   pausa y devuelve `RESUMED`) y deja en el registro lo pendiente. Lo que el desarrollador te escriba pasa y es una
+   orden: haz su primer paso en ese turno, en primer plano.
+
 ## 2026-12-05: los workflows de GitHub Actions que se lanzan solos se detectan y se corrigen
 
 1. Lee en `vigilancia.md` la fila `ACTIONS` y en `arranque.md` (F0c) la línea de `$L workflows`. La orden del dueño es que

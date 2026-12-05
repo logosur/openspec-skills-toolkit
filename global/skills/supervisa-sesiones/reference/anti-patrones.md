@@ -109,3 +109,8 @@
     uno nuevo, con `actions_manual_only` activa: solo se lanzan a mano y la puerta de calidad corre en local o con
     `cloud-tests`. Un workflow que el proyecto no pueda perder se declara en su override y lo aprueba el dueño de la
     máquina; mientras tanto sigue manual.
+58. Levantar la pausa de un proyecto (`project-pause resume`) para entregar un aviso o por cualquier otra razón que no sea
+    una orden del desarrollador: la pausa la levanta solo él, y un aviso de recarga nunca es una reanudación.
+59. En un proyecto en pausa: no rearmar el vigilante «por la pausa»; obedecer a otra sesión mientras el desarrollador
+    escribe en la tuya, o detener por ello lo que él ordenó; decirle «paro todo hasta que me digas cómo seguir», dejarle
+    una lista de tareas «para cuando se reanude» o hacerle una pregunta en el parte.

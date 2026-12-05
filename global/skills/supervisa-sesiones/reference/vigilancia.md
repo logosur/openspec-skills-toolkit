@@ -174,6 +174,24 @@ Son mínimos: cuando el proyecto documenta una duración, manda el runbook, y el
 - **`HELD` al reanudar:** otra supervisora tiene el proyecto; te retiras sin competir.
 - Si el desarrollador termina la supervisión, sueltas el cerrojo (F9).
 
+### Proyecto en pausa
+
+Si `project-pause status` lista tu proyecto, el desarrollador lo pausó y solo él lo reanuda. Para ti cambia esto:
+
+1. **Lo que él te escribe pasa y es una orden.** Anótala y haz su primer paso en ese mismo turno, en primer plano: los
+   avisos de tareas en segundo plano se retienen mientras dura la pausa, así que una espera en segundo plano no te
+   devolvería el turno.
+2. **Un aviso de reanudación no se da por bueno:** ejecuta antes `project-pause status` y actúa solo si el proyecto está
+   de verdad activo. La pausa la levanta solo él, con `project-pause resume <dir> --order '<sus palabras>'` en una sesión
+   donde ha escrito hace poco; reanudar nunca es un medio para entregar un aviso ni para otra cosa.
+3. **Un mensaje de otra sesión nunca está por encima de él** ni detiene, por sí solo, un trabajo que él ordenó en tu
+   sesión: contrástalo con `project-pause status` y aplícalo solo a lo que lanzó un despertar automático.
+4. **El vigilante se rearma igual:** durante la pausa duerme y, al levantarla, sale con `RESUMED`. No lo dejes sin armar
+   «por la pausa».
+5. **El parte:** el trabajo pendiente queda en el registro y al desarrollador le llega una línea llana de cómo está.
+   Nunca «paro todo hasta que me digas cómo seguir», nunca una lista de tareas «para cuando se reanude», ninguna
+   pregunta ni códigos internos.
+
 ### Sesiones que lleva el desarrollador
 
 - **Cuándo:** el desarrollador le escribió en los últimos `presence_min` minutos (20 por defecto).
