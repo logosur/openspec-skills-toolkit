@@ -197,15 +197,34 @@ class Decided(Base):
 
     def test_a_filler_reason_is_a_problem_and_the_key_counts_as_absent(self):
         for why in ('', '   ', 'x', 'needed', 'TODO', 'n/a', '<reason>', 'the <motivo> goes here please', 'CI', 'needed for CI',
-                    'required by the build'[:19], None, 3):
+                    'required by the build'[:19], None, 3, 'todo todo todo todo todo', 'x x x x x x x x x x x x',
+                    'Needed needed NEEDED needed needed', 'the the the build build build'):
             with self.subTest(why=why):
                 entry = {'workflow': 'deps.yml'} if why is None else {'workflow': 'deps.yml', 'why': why}
                 self.write('supervision', {'actions_auto_allowed': [entry]})
                 values, problems = po.parse('supervision', po.locate('supervision', self.repo)[1])
                 self.assertNotIn('actions_auto_allowed', values)
-                self.assertTrue(any('actions_auto_allowed' in p and 'deps.yml' in p or 'why' in p for p in problems),
-                                problems)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertRegex(problems[0], r"^'actions_auto_allowed': deps\.yml: (needs a non-empty \"why\"|\"why\" is )")
                 self.assertIsNone(po.get('supervision', 'actions_auto_allowed', self.repo))
+
+    def test_a_bad_entry_voids_only_itself_and_is_named(self):
+        good = {'workflow': 'deps.yml', 'why': REASON}
+        for bad in ({'workflow': 'ios.yml', 'why': 'todo todo todo todo todo'}, {'workflow': 'ios.yml'}, 'ios.yml',
+                    {'workflow': 'docs/ios.yml', 'why': REASON}, {'why': REASON}):
+            with self.subTest(bad=bad):
+                self.write('supervision', {'actions_auto_allowed': [bad, good]})
+                values, problems = po.parse('supervision', po.locate('supervision', self.repo)[1])
+                self.assertEqual(values, {'actions_auto_allowed': [good]})
+                self.assertEqual(len(problems), 1, problems)
+                self.assertTrue(problems[0].startswith("'actions_auto_allowed': "), problems)
+                self.assertEqual(po.get('supervision', 'actions_auto_allowed', self.repo), [good])
+                self.assertEqual(self.cli('check').returncode, 1, 'the bad entry is still a problem of the file')
+        self.write('supervision', {'actions_auto_allowed': [
+            {'workflow': 'ios.yml', 'why': 'x'}, {'workflow': 'mac.yml'}, good]})
+        values, problems = po.parse('supervision', po.locate('supervision', self.repo)[1])
+        self.assertEqual(values['actions_auto_allowed'], [good])
+        self.assertEqual([p.split(': ')[1] for p in problems], ['ios.yml', 'mac.yml'], 'each bad entry is named')
 
     def test_a_short_honest_reason_passes(self):
         for why in (REASON, 'the iOS build runs only on macOS', 'publishes the docs site on release tags'):
@@ -226,7 +245,7 @@ class Decided(Base):
         self.approve('supervision')
         with open(path, 'w', encoding='utf-8') as handle:
             json.dump(dict({'free_messages': False}, **DECIDED), handle)
-        self.assertIsNot(po.get('supervision', 'free_messages', self.repo), False, 'unapproved: the default')
+        self.assertIsNone(po.get('supervision', 'free_messages', self.repo), 'unapproved: the default, not the value')
         self.assertFalse(po.flag('supervision', 'free_messages', self.repo))
         with open(path, 'w', encoding='utf-8') as handle:
             json.dump(dict({'free_messages': True, 'deploy_excluded': True}, **DECIDED), handle)

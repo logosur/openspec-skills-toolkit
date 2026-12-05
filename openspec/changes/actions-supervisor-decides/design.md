@@ -10,13 +10,15 @@ it out (D3), and keeps the meaning of the three existing classes unchanged. In f
 
 ## D2. What counts as a reason
 
-`why` is a non-empty string of at least 20 characters and 4 words (whitespace-separated), and is not a placeholder:
-after lower-casing and trimming punctuation it is none of `<reason>`, `<motivo>`, `reason`, `motivo`, `todo`, `tbd`,
-`n/a`, `na`, `none`, `-`, `...`, `x`, `needed`, `required`, `necesario`, `because`, `porque`, and it contains no
-`<reason>`/`<motivo>` template marker. The thresholds are deliberately low: they reject filler, not short honest
-reasons («builds the cloud test image when dependencies change» passes). A failing entry is a problem of the file, like
-a malformed one: the whole key counts as absent (the existing rule for a malformed entry), `check` names it and
-`workflows` prints a `NOTE` saying why the declared workflows stay AUTO.
+`why` is a non-empty string of at least 20 characters and 4 distinct words (whitespace-separated, compared without
+case or surrounding punctuation, so `todo todo todo todo todo` and `x x x x x x x x x x x x` are one word each), and is
+not a placeholder: after lower-casing and trimming punctuation it is none of `<reason>`, `<motivo>`, `reason`, `motivo`,
+`todo`, `tbd`, `n/a`, `na`, `none`, `-`, `...`, `x`, `needed`, `required`, `necesario`, `because`, `porque`, and it
+contains no `<reason>`/`<motivo>` template marker. The thresholds are deliberately low: they reject filler, not short
+honest reasons («builds the cloud test image when dependencies change» passes). A failing entry is a problem of the
+file, like a malformed one, and it voids only itself: the other entries stay in force, `check` names the bad entry
+(by its workflow, or by the missing one) and `workflows` prints a `NOTE` saying which entries are not in force and why,
+so their workflows stay AUTO. When no entry is valid the key counts as absent.
 
 ## D3. Approval binding: bytes, except edits to `decide` keys
 

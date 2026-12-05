@@ -246,9 +246,9 @@ def exempt(path: str, prefixes) -> bool:
 def allow_list(cwd: str):
     """({workflow file name: why}, note) for the project at `cwd`: what its supervisor decided may stay automatic.
 
-    The key is a `decide` key (`project_override`): in force as written, no approval. A declaration the library rejects
-    (an entry without a real reason, a path instead of a file name) gives an empty allow-list and a note that says why
-    the workflows stay AUTO. Never raises."""
+    The key is a `decide` key (`project_override`): in force as written, no approval. An entry the library rejects (no
+    real reason, a path instead of a file name) voids only itself: the others stay in force and the note names each bad
+    entry and says its workflow stays AUTO until the supervisor writes a real reason. Never raises."""
     try:
         if _po is None:
             return {}, None
@@ -257,14 +257,10 @@ def allow_list(cwd: str):
             return {}, None
         path, raw, _main = found
         values, problems = _po.parse('supervision', raw)
-        entries = values.get('actions_auto_allowed')
-        if not entries:
-            mine = [p for p in problems if 'actions_auto_allowed' in p]
-            if mine:
-                return {}, (f'{path}: actions_auto_allowed is not in force ({"; ".join(mine)}): the workflows it names '
-                            f'stay AUTO until the supervisor writes a real reason')
-            return {}, None
-        return {e['workflow']: e['why'] for e in entries}, None
+        mine = [p for p in problems if 'actions_auto_allowed' in p]
+        note = (f'{path}: actions_auto_allowed is not in force for some entries ({"; ".join(mine)}): the workflows '
+                f'they name stay AUTO until the supervisor writes a real reason') if mine else None
+        return {e['workflow']: e['why'] for e in values.get('actions_auto_allowed') or []}, note
     except Exception:
         return {}, None
 
