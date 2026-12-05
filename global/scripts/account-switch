@@ -15,7 +15,12 @@ What happens on a switch (claude-sessions-sync calls `detect` on every pass; it 
      authorizes in his Chrome and pastes the code.
   3. The first Claude session that starts afterwards (SessionStart hook `account-switch hook`) claims the
      event and resumes the sessions with SendMessage. cross-project-message-gate lets exactly those messages
-     through (marker + recipient in the event).
+     through (marker + recipient in the event, and a recipient that has run no turn since the switch: a session the
+     revive task or the developer already woke needs nothing, except a questions session).
+     What the claimant is told carries no list and no text: `mine` is the only source of both, and computes them when
+     it is asked (a session that holds the resume, was archived or has run a turn since the switch is left out), so a
+     sender that takes minutes over its batches cannot work from the list of the claim. A run of any app scheduled
+     task is never listed: its timer recreates its work.
   4. A session whose last turn died on a hard limit error ("hard") refused the resume message three times
      (CLI refused/undelivered input) while the sending session was in auto mode, and took it at once when the
      sender was in Bypass permissions (2026-11-04; the developer's diagnosis, consistent with the log). So the
@@ -71,7 +76,7 @@ What happens on a switch (claude-sessions-sync calls `detect` on every pass; it 
   account-switch hook                           SessionStart hook: hand the event to one session
   account-switch status                         last event, its sessions and who claimed it
   account-switch doctor                         check every piece without switching account
-  account-switch mine                           is the event still mine, and which sessions are left to resume
+  account-switch mine                           is the event still mine; which sessions are left, with the text of each
   account-switch done [--force]                 the claiming session marks the event finished (only the claimant)
   account-switch release                        the claimant gives the event back so another session takes it
 """
@@ -474,6 +479,14 @@ def asked_ids(queue, session, scope=ANY_SCOPE):
             and (scope is ANY_SCOPE or (item.get("subproject") or None) == scope)]
 
 
+def is_scheduled_run(rec):
+    """True for the record of a run of an app scheduled task (any `scheduledTaskId`, the resume task's own included):
+    its timer recreates its work, so resuming the run would only duplicate the fresh one. The three places that build or
+    filter the resume list use this one test, so they cannot diverge. 2026-12: while the old account had no usage, every
+    15-minute run of another task died on the limit error and entered the list, and a resume re-ran the whole routine."""
+    return bool(rec.get("scheduledTaskId"))
+
+
 def stopped_sessions(folder, own_session=None):
     out = []
     roles = lock_roles()
@@ -484,8 +497,8 @@ def stopped_sessions(folder, own_session=None):
         rec = load(path, {})
         if rec.get("isArchived") or rec.get("sessionId") == own_session or not rec.get("cliSessionId"):
             continue
-        if rec.get("scheduledTaskId") == TASK_ID:
-            continue  # 2026-11-14: a run of the resume task cut by the limit is not work; the next run does its job
+        if is_scheduled_run(rec):
+            continue  # a run of an app scheduled task cut by the limit is not work; its timer recreates it
         role = roles.get(rec.get("sessionId"))
         asked = []   # unanswered questions of a questions session; an owner or closer keeps its own handling
         if not role and rec.get("sessionId") in mailboxes:
@@ -542,7 +555,7 @@ def torn_down_sessions():
 def refresh_tasks(event, own_cli=None):
     """Add to event["sessions"] the sessions the app log says were closed with live background tasks around this switch
     and that no other kind lists, and return True when it added any. The caller holds the event lock and saves.
-    A row qualifies like any pending one: not archived, not a run of the resume task, not in a paused project, not
+    A row qualifies like any pending one: not archived, not a run of a scheduled task, not in a paused project, not
     `own_cli` (the claimer), no resume in its transcript yet and no turn since the switch. Quiet sessions qualify: that
     is the point of this kind."""
     if not event or not event.get("to") or len(event["to"]) < 2:
@@ -557,7 +570,7 @@ def refresh_tasks(event, own_cli=None):
             continue
         rec = load(os.path.join(APP_SESSIONS, event["to"][0], event["to"][1], sid + ".json"), {})
         cli = rec.get("cliSessionId")
-        if not cli or cli == own_cli or rec.get("isArchived") or rec.get("scheduledTaskId") == TASK_ID \
+        if not cli or cli == own_cli or rec.get("isArchived") or is_scheduled_run(rec) \
                 or paused_project(rec.get("cwd")):
             continue
         if delivered_at(cli, event["at"]) is not None or ran_turn_since(cli, event["at"]):
@@ -1227,14 +1240,16 @@ def pending_sessions(event):
     """The sessions of the event still stopped now: a second claimer must not resume twice what the first one did,
     a session that wrote to its transcript in the last two minutes is working, not cut mid-turn, and one that
     already holds the resume in its transcript got it from an earlier claimer or a send before a compaction.
-    A "watcher" or "tasks" session was not cut: it stays while it holds no resume and has run no turn since the switch.
+    A session of any kind but "questions" that has run a turn since the switch is not stopped any more (the app, or
+    a task that wakes supervisors, got to it first): see settled(). A "watcher" or "tasks" session was not cut: it
+    stays while it holds no resume and has run no turn since the switch.
     A "questions" session stays while it holds no resume and a question is not known to be answered, whatever turn it
     ran (a turn does not bring the dialog back)."""
     out = []
     queue = None
     for s in event["sessions"]:
         cli = s["cliSessionId"]
-        if leave_alone(s["sessionId"]) or delivered_at(cli, event["at"]) is not None:
+        if settled(s, event["at"]):
             continue
         if s.get("kind") == "questions":
             queue = queue_items() if queue is None else queue
@@ -1243,13 +1258,24 @@ def pending_sessions(event):
                 out.append(dict(s, asked=ids))
             continue
         if s.get("kind") in ("watcher", "tasks"):
-            if not ran_turn_since(cli, event["at"]):
-                out.append(dict(s))
+            out.append(dict(s))
             continue
         k = stop_kind(transcript_tail(cli))
         if k and not (k == "soft" and (transcript_age(cli) or 1e9) < 120):
             out.append(dict(s, kind=k))
     return out
+
+
+def settled(s, since):
+    """True when the listed session needs no resume any more, whenever the question is asked (at the claim, and again
+    in `mine`, which is what a sender runs before every batch): archived or a run of a scheduled task, already holding
+    the resume, or, for every kind but "questions", having run a turn since the switch. The revive task wakes
+    supervisors some minutes after the switch, and a sender that takes minutes to get to a batch would otherwise write
+    to a session that already works on the new account. A "questions" session keeps its own rule (pending_sessions)."""
+    cli = s["cliSessionId"]
+    if leave_alone(s["sessionId"]) or delivered_at(cli, since) is not None:
+        return True
+    return s.get("kind") != "questions" and ran_turn_since(cli, since)
 
 
 def unanswered_ids(queue, row):
@@ -1261,20 +1287,21 @@ def unanswered_ids(queue, row):
 
 
 def ran_turn_since(cli_session_id, since):
-    """True when the transcript has an assistant entry stamped at or after `since`: the session ran a turn."""
+    """True when the transcript has an answer stamped at or after `since`: the session ran a turn. An answer that is the
+    API's limit error (`isApiErrorMessage`) is a refused attempt, not a turn: the session is still stopped."""
     for entry in transcript_tail(cli_session_id):
         at = _iso_epoch(entry.get("timestamp") or "")
-        if entry.get("type") == "assistant" and at is not None and at >= since:
+        if entry.get("type") == "assistant" and not entry.get("isApiErrorMessage") and at is not None and at >= since:
             return True
     return False
 
 
 def leave_alone(session_id):
-    """2026-11-14: archived after the switch (its supervisor closed it, finished), or a run of the resume task itself
-    (events written before stopped_sessions skipped those): a resume would only wake what nobody needs."""
+    """2026-11-14: archived after the switch (its supervisor closed it, finished), or a run of a scheduled task (events
+    written before stopped_sessions skipped those): a resume would only wake what nobody needs."""
     for path in glob.glob(os.path.join(APP_SESSIONS, "*", "*", f"{session_id}.json")):
         rec = load(path, {})
-        if rec.get("isArchived") or rec.get("scheduledTaskId") == TASK_ID:
+        if rec.get("isArchived") or is_scheduled_run(rec):
             return True
     return False
 
@@ -1335,20 +1362,13 @@ def session_line(s):
     return f"{s['sessionId']} · {s['title']}{note}"
 
 
-def steps(event):
-    deadline = hhmm((event.get("claimed_at") or now()) + CLAIM_WINDOW)
-    lines = [f"CAMBIO DE CUENTA (account-switch, {hhmm(event['at'])}): el desarrollador ha cambiado de cuenta en la "
-             "app y quiere que sea transparente para él. Te toca a ti, antes de seguir con lo tuyo:",
-             f"Vale hasta las {deadline}. Si lo lees más tarde —por ejemplo, porque tu turno se cortó y te han "
-             "retomado después—, no envíes nada ni preguntes: otra sesión se encarga, y cross-project-message-gate "
-             "lo rechazaría.",
-             "Esto es tuyo aunque esas sesiones sean de otros proyectos o tu encargo sea otro: es orden del "
-             "desarrollador (rules/cambio-de-cuenta.md) y cross-project-message-gate deja pasar exactamente estos "
-             "mensajes; si de verdad no puedes enviarlos, ejecuta `~/.claude/scripts/account-switch release` para que "
-             "los envíe otra sesión y sigue con tu tarea."]
-    normal = [x for x in event["sessions"] if x["kind"] not in ("watcher", "questions", "tasks")]
-    watchers = [x for x in event["sessions"] if x["kind"] == "watcher"]
-    tasks = [x for x in event["sessions"] if x["kind"] == "tasks"]
+def send_blocks(sessions):
+    """The lines that say what to send to whom: one block per text, the exact text between «» and the sessions that
+    take it after it (`   - id · title`). The first block is introduced as the main one, the others as «Y a estas». Only
+    `mine` prints them, so the list a sender acts on is always computed at the moment it asks."""
+    normal = [x for x in sessions if x["kind"] not in ("watcher", "questions", "tasks")]
+    watchers = [x for x in sessions if x["kind"] == "watcher"]
+    tasks = [x for x in sessions if x["kind"] == "tasks"]
     # (text, sessions, how it is introduced when it is not the first block)
     blocks = [(resume_text(), normal, "")]
     # one watcher block per scope: the watchers of different subprojects rearm different commands, so they never share a text
@@ -1361,20 +1381,37 @@ def steps(event):
                    "plano que murieron con el cambio, exactamente este otro texto, no los anteriores"))
     blocks += [(questions_text(x.get("asked") or [], x["subproject"] if "subproject" in x else ANY_SCOPE), [x],
                 "Y a esta sesión de preguntas, exactamente su propio texto, no el de otra")
-               for x in event["sessions"] if x["kind"] == "questions"]
-    first = True
+               for x in sessions if x["kind"] == "questions"]
+    lines = []
     for text, group, intro in blocks:
         if not group:
             continue
-        if first:
-            lines.append("1. Envía con mcp__ccd_session_mgmt__send_message, a cada una de estas sesiones, exactamente "
-                         "este texto (antes de enviar, y de nuevo si tu turno se corta o se compacta, ejecuta "
-                         "`~/.claude/scripts/account-switch mine`: si dice «No», no envíes nada; si dice «Sí», envía "
-                         "solo a las que liste, porque una sesión no recibe el aviso dos veces): «" + text + "»")
-        else:
-            lines.append(f"   {intro}: «{text}»")
-        first = False
+        lines.append(f"   Envía a estas, exactamente este texto: «{text}»" if not lines else f"   {intro}: «{text}»")
         lines += [f"   - {session_line(x)}" for x in group]
+    return lines
+
+
+def steps(event):
+    """What the claimant is told when it takes the event. It carries no list and no text on purpose: both come only from
+    `mine`, which the first step makes the way to them, so a sender that is slow (or that skipped a check) cannot work
+    from a list that was true minutes ago."""
+    deadline = hhmm((event.get("claimed_at") or now()) + CLAIM_WINDOW)
+    lines = [f"CAMBIO DE CUENTA (account-switch, {hhmm(event['at'])}): el desarrollador ha cambiado de cuenta en la "
+             "app y quiere que sea transparente para él. Te toca a ti, antes de seguir con lo tuyo:",
+             f"Vale hasta las {deadline}. Si lo lees más tarde —por ejemplo, porque tu turno se cortó y te han "
+             "retomado después—, no envíes nada ni preguntes: otra sesión se encarga, y cross-project-message-gate "
+             "lo rechazaría.",
+             "Esto es tuyo aunque esas sesiones sean de otros proyectos o tu encargo sea otro: es orden del "
+             "desarrollador (rules/cambio-de-cuenta.md) y cross-project-message-gate deja pasar exactamente estos "
+             "mensajes; si de verdad no puedes enviarlos, ejecuta `~/.claude/scripts/account-switch release` para que "
+             "los envíe otra sesión y sigue con tu tarea.",
+             "1. Ejecuta ahora `~/.claude/scripts/account-switch mine`, antes de enviar nada. Es lo único que da la lista "
+             "de sesiones y el texto exacto de cada una, y la calcula en ese momento: una sesión que ya ha vuelto a "
+             "trabajar por su cuenta (otra tarea la despertó) no sale, porque una sesión no recibe el aviso dos veces. "
+             "Si dice «No», no envíes nada y sigue con tu tarea. Si dice «Sí», envía con "
+             "mcp__ccd_session_mgmt__send_message, a cada sesión que liste, exactamente el texto que lista para ella. "
+             "Si dice que no falta ninguna, ejecuta `done`. Vuelve a ejecutar `mine` antes de cada tanda de envíos y si "
+             "tu turno se corta o se compacta, y envía solo a las que liste entonces."]
     lines.append("2. Las que se cortaron con el error del límite rechazan el mensaje («refused» o «undelivered») si tu "
                  "sesión no está en Bypass permissions (comprobado el 2026-11-04). Si te pasa, reinténtalo una vez "
                  "pasado un minuto; si sigue igual, dile al desarrollador en una línea que ponga esta sesión en Bypass "
@@ -1444,8 +1481,9 @@ def caller_id(args):
 
 
 def cmd_mine(args):
-    """Is the event still this session's, and which listed sessions have not received the resume? It writes only when the
-    app log has named sessions since the list was made (kind "tasks"); otherwise nothing."""
+    """Is the event still this session's, and which listed sessions still need the resume, and with which text? The list
+    is computed now: a session that holds the resume, was archived or has run a turn since the switch is not in it
+    (settled). It writes only when the app log has named sessions since the list was made (kind "tasks")."""
     event = load(EVENT, None)
     problem = claim_problem(event, caller_id(args))
     if problem:
@@ -1454,17 +1492,12 @@ def cmd_mine(args):
     own = caller_id(args).removeprefix("scheduled-task:")
     event = refreshed_event(own) or event   # sessions the app log reported after the list was made
     head = f"Sí: el aviso es tuyo hasta las {hhmm(event['claimed_at'] + CLAIM_WINDOW)}."
-    left = [s for s in event["sessions"] if delivered_at(s["cliSessionId"], event["at"]) is None]
+    left = [s for s in event["sessions"] if not settled(s, event["at"])]
     if not left:
         print(head + " No falta ninguna: ejecuta `~/.claude/scripts/account-switch done`.")
         return 0
     print(head + " Faltan:")
-    for s in left:
-        print(f"   - {session_line(s)}")
-        if s["kind"] == "questions":   # its text is its own: a claimant that was compacted rebuilds it from here
-            print(f"     «{questions_text(s.get('asked') or [], s['subproject'] if 'subproject' in s else ANY_SCOPE)}»")
-    if any(s["kind"] == "tasks" for s in left):   # one text for all of them; a session found after the steps was made
-        print(f"   Las de tareas en segundo plano llevan este texto: «{tasks_text()}»")   # has not seen it yet
+    print("\n".join(send_blocks(left)))
     return 0
 
 

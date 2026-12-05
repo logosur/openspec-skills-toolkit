@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""PreToolUse(Write|Edit|MultiEdit): a CI workflow that starts on its own is not written (any session).
+
+Why: the owner's order is that GitHub Actions workflows start by hand (`workflow_dispatch`) and that the quality gate
+runs locally or through the cloud runner. `supervisor-lock workflows`, `beat`, `wait` and the Stop gate find the ones that
+already exist; this hook stops a session from writing a new one, or leaving an old one with an automatic trigger.
+
+What it denies: a Write, Edit or MultiEdit of `<anything>/.github/workflows/<file>.yml|.yaml` whose RESULTING content has
+a trigger in its top-level `on` other than `workflow_dispatch` and `workflow_call`. The resulting content is the written
+text, or the file with the edits applied; an edit that removes the automatic triggers passes. A workflow the project
+allow-lists in its own override (`actions_auto_allowed` in `<project>/.claude/toolkit-override/supervision.json`, a grant
+key: it counts only while the machine's owner approved that exact file) passes. A file with no readable `on` passes.
+
+Config piece `supervision` (a wrong-shaped or missing value keeps the default): `actions_manual_only` false (the whole
+hook is silent unless it is true), `actions_exempt_paths` [] (absolute folders where it does not apply; the real values
+live in the machine's private override, never in the repository).
+
+Never breaks a session: unparseable input, a non-object payload, a missing library or any exception lets the call
+through with no output (the traceback goes to errors.log). decisions.log gets one line per deny and per allow-listed
+pass (time, session, decision, path), never the file's content.
+State dir: ~/.cache/claude-toolkit/actions-trigger-gate (override: ACTIONS_TRIGGER_GATE_STATE).
+"""
+import json
+import os
+import sys
+import time
+import traceback
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'scripts', 'lib'))
+try:
+    from toolkit_config import load_checked as _load_config
+except ImportError:  # no helper, or one older than load_checked: the code's defaults
+    def _load_config(piece, defaults):
+        return dict(defaults)
+try:
+    import workflow_triggers as wt
+except ImportError:  # a copy without the library: nothing is checked
+    wt = None
+
+DEFAULTS = {'actions_manual_only': False, 'actions_exempt_paths': []}
+TOOLS = ('Write', 'Edit', 'MultiEdit')
+STATE_DIR = os.environ.get('ACTIONS_TRIGGER_GATE_STATE') or os.path.expanduser('~/.cache/claude-toolkit/actions-trigger-gate')
+
+REASON = ('actions-trigger-gate: {path} would start on its own ({triggers}). The owner\'s order is that CI workflows run '
+          'only by hand. Keep only `workflow_dispatch` (or `workflow_call`) in `on:`, run the quality gate locally or '
+          'with `cloud-tests`, and publish with the project\'s normal flow. A workflow the project truly cannot do '
+          'without is declared in `.claude/toolkit-override/supervision.json` as `actions_auto_allowed` '
+          '([{{"workflow": "{name}", "why": "<reason>"}}]); only the machine\'s owner approves that file '
+          '(`project-override approve`), so register the question with `ask-queue add --default "Keep it manual"` and '
+          'keep the workflow manual until he does.')
+
+
+def _append(name, text):
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(os.path.join(STATE_DIR, name), 'a') as fh:
+            fh.write(text)
+    except OSError:
+        pass
+
+
+def log_error():
+    _append('errors.log', '--- %s\n%s\n' % (time.strftime('%Y-%m-%dT%H:%M:%S'), traceback.format_exc()))
+
+
+def log_decision(sid, decision, path):
+    _append('decisions.log', '\t'.join((time.strftime('%Y-%m-%dT%H:%M:%S'), sid, decision, path)) + '\n')
+
+
+def deny(reason):
+    json.dump({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                      'permissionDecisionReason': reason}}, sys.stdout)
+
+
+def resulting_content(tool, tool_input, path):
+    if tool == 'Write':
+        return tool_input.get('content', '')
+    try:
+        with open(path, encoding='utf-8', errors='replace') as handle:
+            content = handle.read()
+    except OSError:
+        content = ''
+    edits = tool_input.get('edits') if tool == 'MultiEdit' else [tool_input]
+    for edit in edits or []:
+        if not isinstance(edit, dict):
+            continue
+        old, new = edit.get('old_string', ''), edit.get('new_string', '')
+        content = content.replace(old, new) if edit.get('replace_all') else content.replace(old, new, 1)
+    return content
+
+
+def nearest_dir(path):
+    here = os.path.dirname(path)
+    while here and not os.path.isdir(here):
+        parent = os.path.dirname(here)
+        if parent == here:
+            break
+        here = parent
+    return here or None
+
+
+def decide(payload):
+    tool = payload.get('tool_name')
+    tool_input = payload.get('tool_input')
+    if wt is None or tool not in TOOLS or not isinstance(tool_input, dict):
+        return
+    path = tool_input.get('file_path') or ''
+    if not isinstance(path, str) or not wt.is_workflow_path(path):
+        return
+    cfg = _load_config('supervision', DEFAULTS)
+    if cfg.get('actions_manual_only') is not True:
+        return
+    cwd = payload.get('cwd') if isinstance(payload.get('cwd'), str) else ''
+    path = os.path.join(cwd, path) if cwd and not os.path.isabs(path) else path
+    exempt = cfg.get('actions_exempt_paths')
+    if isinstance(exempt, list) and wt.exempt(path, exempt):
+        return
+    found = wt.automatic(wt.triggers(resulting_content(tool, tool_input, path)))
+    if not found:
+        return
+    sid = str(payload.get('session_id') or '-')
+    name = os.path.basename(path)
+    allow, _waiting = wt.allow_list(nearest_dir(path) or cwd or os.getcwd())
+    if name in allow:
+        log_decision(sid, 'allow-listed', path)
+        return
+    log_decision(sid, 'deny', path)
+    deny(REASON.format(path=path, triggers=', '.join(found), name=name))
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+        if isinstance(payload, dict):
+            decide(payload)
+    except Exception:
+        log_error()
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

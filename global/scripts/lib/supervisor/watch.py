@@ -6,9 +6,9 @@ import time
 import traceback
 
 from . import (
-    askdue, backlog, census, closable, cloud, human_turns, interrupted,
+    actions, askdue, backlog, census, closable, cloud, human_turns, interrupted,
     lint, lock as lock_mod, machine_queue, projects, providers, questions_wake,
-    revival, subprojects, transcripts, settings, util, verdicts, wakes,
+    rc, revival, subprojects, transcripts, settings, util, verdicts, wakes,
 )
 
 
@@ -191,7 +191,7 @@ def hold_while_fallback(project, interval):
 # it hundreds of times a day.
 GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', 'MODELSTALL', 'HANDOFF', 'IDLE',
                 'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
-                'ANSWERED', 'FALLBACK', 'FALLBACK_END')
+                'ANSWERED', 'FALLBACK', 'FALLBACK_END', 'ACTIONS', 'RCOFF')
 
 
 # A turn a transient API error cut (a network drop) ends with no process exit and no message the app lets through, but
@@ -475,7 +475,7 @@ def wait_events(args):
     quiet_levels = set(levels(first, time.time())) | set(due)
     heads_before = heads()
     last_beat = time.monotonic()
-    polled = {'cloud': -1e9, 'heavy': -1e9, 'backlog': -1e9, 'askdue': -1e9}
+    polled = {'cloud': -1e9, 'heavy': -1e9, 'backlog': -1e9, 'askdue': -1e9, 'actions': -1e9, 'rc': -1e9}
 
     def machine_events():
         """Cloud sessions of the project and its jobs in the machine queue, polled every few minutes and
@@ -508,6 +508,14 @@ def wait_events(args):
                     out += askdue.askdue_events(project)
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
+        if time.monotonic() - polled['actions'] >= actions.ACTIONS_POLL_S:
+            # a workflow that runs on its own (option actions_manual_only), once per distinct set
+            polled['actions'] = time.monotonic()
+            out += actions.events(project)
+        if time.monotonic() - polled['rc'] >= rc.RC_POLL_S:
+            # a session of the supervision that stays without Remote Control (option remote_control_always), once per set
+            polled['rc'] = time.monotonic()
+            out += rc.events(project)
         if time.monotonic() - polled['heavy'] >= machine_queue.HEAVY_POLL_S:
             polled['heavy'] = time.monotonic()
             try:

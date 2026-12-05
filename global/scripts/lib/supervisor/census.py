@@ -223,6 +223,12 @@ def collect_sessions(project, include_all, cache, all_scopes=False, activity=Fal
         if activity:
             entry['last_activity'] = int(newest) if newest else None
         rows.append(entry)
+    if settings.RC_ALWAYS:
+        from . import rc   # lazily: rc imports titles, which imports this module
+        reported = rc.state_load()['sessions']
+        for entry in rows:
+            state = (reported.get(entry['id']) or {}).get('state')
+            entry['rc'] = state if state in ('on', 'off') else '?'
     return sorted(rows, key=lambda r: (not r['live'], r['id']))
 
 
@@ -231,8 +237,8 @@ def session_line(r, with_scope=False):
         f'live={"yes" if r["live"] else "no"}', f'status={r["status"] or "-"}',
         f'model={r.get("model") or "-"}', f'effort={r.get("effort") or "-"}', f'mode={r.get("mode") or "-"}',
         f'idle_s={"-" if r["idle_s"] is None else r["idle_s"]}', f'awaiting={"yes" if r["awaiting"] else "no"}',
-        f'crashes={r["crashes"]}', f'turns={"-" if r["turns"] is None else r["turns"]}',
-        r['cwd'], r['title'] or '-'])
+        f'crashes={r["crashes"]}', f'turns={"-" if r["turns"] is None else r["turns"]}']
+        + ([f'rc={r["rc"]}'] if r.get('rc') else []) + [r['cwd'], r['title'] or '-'])
 
 
 def cmd_sessions(args):

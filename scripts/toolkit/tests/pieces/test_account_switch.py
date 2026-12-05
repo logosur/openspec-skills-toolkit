@@ -124,7 +124,24 @@ class AccountSwitchTest(unittest.TestCase):
         out = subprocess.run([sys.executable, SCRIPT, 'hook'], input=json.dumps(payload), capture_output=True,
                              text=True, env=self.env(CLAUDE_CODE_ENTRYPOINT=entrypoint), timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
-        return json.loads(out.stdout)["hookSpecificOutput"]["additionalContext"] if out.stdout.strip() else ""
+        steps = json.loads(out.stdout)["hookSpecificOutput"]["additionalContext"] if out.stdout.strip() else ""
+        return self.with_list(steps, sid)
+
+    def mine_text(self, sid, **env):
+        """What `mine` prints for the claimant `sid`, with extra environment (e.g. another config dir)."""
+        out = subprocess.run([sys.executable, SCRIPT, 'mine'], capture_output=True, text=True,
+                             env=self.env(CLAUDE_CODE_SESSION_ID=sid, **env), timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout
+
+    def with_list(self, steps, sid):
+        """The steps a claimant is given plus what its first step makes it run: the steps carry no list and no text, `mine`
+        gives both. Most tests ask what the claimant ends up knowing, so they read the two together."""
+        if not steps:
+            return ""
+        rc, listed = self.run_rc('mine', sid=sid)
+        self.assertEqual(rc, 0, listed)
+        return steps + "\n" + listed
 
     def run_rc(self, *args, sid=None):
         """(exit code, stdout) of a subcommand, as the session `sid` (none: no CLAUDE_CODE_SESSION_ID)."""
@@ -193,6 +210,50 @@ class AccountSwitchTest(unittest.TestCase):
                 mock.patch.object(mod, 'paused_project', lambda cwd: False):
             self.assertEqual([s['sessionId'] for s in mod.stopped_sessions(folder)], ['local_hard1'])
 
+    def test_a_run_of_any_scheduled_task_is_never_resumed_but_an_ordinary_session_is(self):
+        # a run of the revive task cut by the limit is listed as hard by its transcript; its timer recreates its work
+        for cli in ('plain', 'revive', 'other-task', 'own'):
+            self.transcript(cli, [user('x'), answer(LIMIT, error=True)])
+        folder = self.app_folder('c', 'd')
+        runs = {'plain': {}, 'revive': {'scheduledTaskId': 'some-revive-task'},
+                'other-task': {'scheduledTaskId': 'another-task'}, 'own': {'scheduledTaskId': 'account-switch-resume'}}
+        for cli, extra in runs.items():
+            with open(os.path.join(folder, f'local_{cli}.json'), 'w') as fh:
+                json.dump(dict({'sessionId': f'local_{cli}', 'cliSessionId': cli, 'title': cli,
+                                'lastActivityAt': time.time() * 1000}, **extra), fh)
+        mod = self.module()
+        with mock.patch.object(mod, 'paused_project', lambda cwd: False):
+            self.assertEqual([s['sessionId'] for s in mod.stopped_sessions(folder)], ['local_plain'])
+        self.assertTrue(all(mod.is_scheduled_run(dict(r, sessionId='x')) for c, r in runs.items() if r))
+        self.assertFalse(mod.is_scheduled_run({'sessionId': 'x', 'scheduledTaskId': None}))
+        self.assertFalse(mod.is_scheduled_run({'sessionId': 'x'}))
+
+    def test_a_run_of_a_scheduled_task_is_not_refreshed_and_is_left_alone(self):
+        self.idle('rep', ago=1800)
+        self.record('rep', scheduledTaskId='another-task')
+        self.event([], at=time.time() - 60)
+        self.app_log_lines(('local_rep', 55, 2))
+        mod = self.module()
+        event = self.saved_event()
+        self.assertFalse(mod.refresh_tasks(event))
+        self.assertEqual(event['sessions'], [])
+        self.assertTrue(mod.leave_alone('local_rep'))
+        self.record('rep')   # the same session as an ordinary one is neither
+        self.assertFalse(mod.leave_alone('local_rep'))
+        self.assertTrue(mod.refresh_tasks(self.saved_event()))
+
+    def test_an_event_that_already_lists_a_scheduled_run_does_not_resume_it(self):
+        # events written before the exclusion: both the claim and the list drop it
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.transcript('run1', [user('x'), answer(LIMIT, error=True)])
+        self.record('hard1')
+        self.record('run1', scheduledTaskId='another-task')
+        self.event([('hard1', 'hard'), ('run1', 'hard')])
+        text = self.hook(mode='bypassPermissions')
+        self.assertIn('local_hard1 ', text)
+        self.assertNotIn('local_run1', text)
+        self.assertEqual([s['sessionId'] for s in self.saved_event()['sessions']], ['local_hard1'])
+
     def test_fresh_event_is_left_to_the_task_unless_the_session_is_in_bypass(self):
         self.transcript('soft1', [user('x'), answer('Se ha alcanzado tu límite de uso, así que paro aquí.')])
         self.event([('soft1', 'soft')])
@@ -203,7 +264,7 @@ class AccountSwitchTest(unittest.TestCase):
     def test_brief_claims_even_after_a_hook_and_prints_the_steps(self):
         self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
         self.event([('hard1', 'hard')], claimed_by='someone', claimed_at=time.time())
-        text = self.run_cmd('brief', '--wait', '0')
+        text = self.with_list(self.run_cmd('brief', '--wait', '0'), '?')
         self.assertIn('local_hard1', text)
         self.assertTrue(self.saved_event()['claimed_by'].startswith('scheduled-task:'))
 
@@ -230,7 +291,7 @@ class AccountSwitchTest(unittest.TestCase):
         deadline = time.strftime('%H:%M', time.localtime(self.saved_event()['claimed_at'] + 30 * 60))
         self.assertIn(f'Vale hasta las {deadline}', text)
         self.assertIn('no envíes nada ni preguntes', text)
-        self.assertLess(text.index('Vale hasta las'), text.index('\n1. Envía'))
+        self.assertLess(text.index('Vale hasta las'), text.index('\n1. Ejecuta ahora'))
 
     def test_brief_with_nothing_pending_says_so(self):
         self.assertIn('Nada que hacer', self.run_cmd('brief', '--wait', '0'))
@@ -347,8 +408,8 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertIn('local_hard1', self.hook(mode='bypassPermissions'))
 
     def test_quoting_the_marker_is_not_a_delivery(self):
-        quote = {"type": "assistant", "timestamp": self.delivery()["timestamp"],
-                 "message": {"role": "assistant", "content": [{"type": "text", "text": "[cambio de cuenta] sigue"}]}}
+        quote = {"type": "user", "timestamp": self.delivery()["timestamp"],
+                 "message": {"role": "user", "content": [{"type": "tool_result", "content": "[cambio de cuenta] sigue"}]}}
         self.transcript('hard1', [quote, user('x'), answer(LIMIT, error=True)])
         self.event([('hard1', 'hard')], at=time.time() - 300)
         self.assertIn('local_hard1', self.hook(mode='bypassPermissions'))
@@ -428,8 +489,108 @@ class AccountSwitchTest(unittest.TestCase):
         text = self.hook(mode='bypassPermissions')
         self.assertIn('account-switch mine', text)
         self.assertLess(text.index('account-switch mine'), text.index('«[cambio de cuenta]'))
-        self.assertIn('\n1. Envía', text)
+        self.assertIn('\n1. Ejecuta ahora `~/.claude/scripts/account-switch mine`', text)
         self.assertIn('\n3. Al terminar', text)
+
+    def test_the_steps_carry_no_list_and_no_text_so_the_only_way_to_them_is_mine(self):
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.event([('hard1', 'hard')])
+        out = subprocess.run([sys.executable, SCRIPT, 'hook'], input=json.dumps({"session_id": 'claimer',
+                             "permission_mode": 'bypassPermissions'}), capture_output=True, text=True,
+                             env=self.env(CLAUDE_CODE_ENTRYPOINT='claude-desktop'), timeout=30)
+        steps = json.loads(out.stdout)["hookSpecificOutput"]["additionalContext"]
+        for leaked in ('local_hard1', '«[cambio de cuenta]', 'Tu proceso se cerró'):
+            self.assertNotIn(leaked, steps)
+        self.assertIn('Ejecuta ahora `~/.claude/scripts/account-switch mine`, antes de enviar nada', steps)
+        self.assertIn('local_hard1', self.mine_text('claimer'))
+        brief = self.run_cmd('brief', '--wait', '0')   # the scheduled task's way in: the same, nothing to act on yet
+        self.assertIn('account-switch mine', brief)
+        self.assertNotIn('local_hard1', brief)
+
+    # --- the list is true at the moment it is asked: no session that already runs again ------------------------------
+
+    def mine_out(self):
+        rc, out = self.run_rc('mine', sid='me')
+        self.assertEqual(rc, 0, out)
+        return out
+
+    def test_mine_leaves_out_a_session_that_ran_a_turn_since_the_switch_whatever_its_kind(self):
+        # the revive task wakes the supervisors some minutes after the claim; the sender gets to them later still
+        self.idle('boss')
+        self.idle('rep')
+        for cli in ('hard1', 'hard2', 'soft1'):
+            self.transcript(cli, [user('x'), answer(LIMIT, error=True)])
+        self.claimed_event(sessions=(('boss', 'watcher'), ('rep', 'tasks'), ('hard1', 'hard'), ('hard2', 'hard'),
+                                     ('soft1', 'soft')))
+        out = self.mine_out()
+        for cli in ('boss', 'rep', 'hard1', 'hard2', 'soft1'):
+            self.assertIn(f'local_{cli} ', out)
+        woke = self.stamped(answer('Sigo con lo mío.'), 20)
+        self.transcript('boss', [user('x'), woke])
+        self.transcript('rep', [user('x'), woke])
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True), user('y'), woke])
+        self.transcript('soft1', [user('x'), woke])
+        out = self.mine_out()
+        self.assertIn('   - local_hard2 · hard2', out)
+        for cli in ('boss', 'rep', 'hard1', 'soft1'):
+            self.assertNotIn(f'local_{cli} ', out)
+        self.assertNotIn('vigilante', out)   # the watcher block is gone with its only session
+
+    def test_mine_says_nothing_is_left_when_every_listed_session_already_ran_a_turn(self):
+        self.idle('boss')
+        self.claimed_event(sessions=(('boss', 'watcher'),))
+        self.assertIn('Faltan', self.mine_out())
+        self.transcript('boss', [user('x'), self.stamped(answer('Rearmo el vigilante.'), 30)])
+        out = self.mine_out()
+        self.assertIn('No falta ninguna: ejecuta `~/.claude/scripts/account-switch done`.', out)
+        self.assertNotIn('Faltan', out)
+
+    def test_a_refused_attempt_after_the_switch_is_not_a_turn(self):
+        # the new account had no usage yet: the answer that came back is the limit error again
+        self.transcript('hard1', [user('x'), self.stamped(answer(LIMIT, error=True), 20)])
+        self.claimed_event(sessions=(('hard1', 'hard'),))
+        self.assertIn('local_hard1 ', self.mine_out())
+
+    def test_a_turn_from_before_the_switch_does_not_drop_a_session(self):
+        self.idle('boss', ago=1800)   # the switch was 300 s ago
+        self.claimed_event(sessions=(('boss', 'watcher'),))
+        self.assertIn('local_boss ', self.mine_out())
+
+    def test_a_questions_session_that_ran_a_turn_is_still_listed_by_mine(self):
+        item = self.item()
+        self.questions_event([item], claimed_by='me', claimed_at=time.time() - 60)
+        self.transcript('box', [user('x'), self.stamped(answer('Sigo.'), 20)])
+        out = self.mine_out()
+        self.assertIn('local_box ', out)
+        self.assertIn(item, out)
+
+    def test_mine_leaves_out_what_was_archived_or_is_a_scheduled_run_after_the_claim(self):
+        self.idle('boss')
+        self.idle('rep')
+        self.claimed_event(sessions=(('boss', 'watcher'), ('rep', 'tasks')))
+        self.record('boss')
+        self.record('rep')
+        self.assertIn('local_boss ', self.mine_out())
+        self.record('boss', isArchived=True)
+        self.record('rep', scheduledTaskId='some-other-task')
+        self.assertIn('No falta ninguna', self.mine_out())
+
+    def test_the_claim_leaves_out_a_session_that_ran_a_turn_of_any_kind(self):
+        self.idle('boss')
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True), user('y'),
+                                  self.stamped(answer('Sigo con lo mío.'), 20)])
+        self.event([('boss', 'watcher'), ('hard1', 'hard')], at=time.time() - 300)
+        self.transcript('boss', [user('x'), self.stamped(answer('Rearmo.'), 20)])
+        self.assertEqual(self.hook(mode='bypassPermissions'), '')
+        self.assertTrue(self.saved_event()['done'])
+
+    def test_ran_a_turn_since_ignores_the_limit_error_answers_only(self):
+        mod = self.module()
+        self.transcript('x1', [user('a'), self.stamped(answer(LIMIT, error=True), 20)])
+        self.assertFalse(mod.ran_turn_since('x1', time.time() - 100))
+        self.transcript('x1', [user('a'), self.stamped(answer(LIMIT, error=True), 20), self.stamped(answer('Hecho.'), 5)])
+        self.assertTrue(mod.ran_turn_since('x1', time.time() - 100))
+        self.assertFalse(mod.ran_turn_since('x1', time.time() - 1))
 
     # --- done: only the claimant closes the event -------------------------------------------------------------
 
@@ -476,7 +637,7 @@ class AccountSwitchTest(unittest.TestCase):
     def test_brief_ignores_not_before_because_the_account_is_answering(self):
         self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
         self.event([('hard1', 'hard')], not_before=time.time() + 3600)
-        self.assertIn('local_hard1', self.run_cmd('brief', '--wait', '0'))
+        self.assertIn('local_hard1', self.with_list(self.run_cmd('brief', '--wait', '0'), '?'))
         event = self.saved_event()
         self.assertTrue(event['claimed_by'].startswith('scheduled-task:'))
         self.assertIsNone(event['not_before'], 'the recorded limit is over once the task runs')
@@ -537,7 +698,7 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertIn('Esto es tuyo aunque esas sesiones sean de otros proyectos', text)
         self.assertIn('rules/cambio-de-cuenta.md', text)
         self.assertIn('account-switch release', text)
-        self.assertLess(text.index('account-switch release'), text.index('\n1. Envía'))
+        self.assertLess(text.index('account-switch release'), text.index('\n1. Ejecuta ahora'))
 
     def test_status_shows_when_the_new_account_has_usage_again(self):
         for hour, minute, other_day in ((10, 0, False), (22, 30, True)):   # now + 3 h: later today / past midnight
@@ -612,8 +773,9 @@ class AccountSwitchTest(unittest.TestCase):
         out = subprocess.run([sys.executable, script, 'hook'], input=json.dumps({"session_id": 'claimer',
                              "permission_mode": 'bypassPermissions'}), capture_output=True, text=True,
                              env=self.env(CLAUDE_CODE_ENTRYPOINT='claude-desktop'), timeout=30)
-        self.assertIn('local_hard1', out.stdout)
+        self.assertIn('account-switch mine', out.stdout)
         self.assertEqual(self.saved_event()['claimed_by'], 'claimer')
+        self.assertIn('local_hard1', self.mine_text('claimer'))
 
     def test_mine_says_nobody_claimed_it_yet_when_there_is_no_claimant(self):
         self.event([('hard1', 'hard')])
@@ -670,8 +832,9 @@ class AccountSwitchTest(unittest.TestCase):
         out = subprocess.run([sys.executable, SCRIPT, 'brief', '--wait', '0'], capture_output=True, text=True,
                              timeout=60, env=self.env(CLAUDE_TOOLKIT_CONFIG_DIR=config))
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertIn('«[account switch] ', out.stdout)
-        self.assertNotIn('[cambio de cuenta]', out.stdout)
+        text = out.stdout + self.mine_text('?', CLAUDE_TOOLKIT_CONFIG_DIR=config)
+        self.assertIn('«[account switch] ', text)
+        self.assertNotIn('[cambio de cuenta]', text)
 
     def test_an_empty_marker_in_the_config_keeps_the_default(self):
         self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
@@ -679,7 +842,7 @@ class AccountSwitchTest(unittest.TestCase):
         config = self.config_dir(supervision={'account_switch_marker': ''})
         out = subprocess.run([sys.executable, SCRIPT, 'brief', '--wait', '0'], capture_output=True, text=True,
                              timeout=60, env=self.env(CLAUDE_TOOLKIT_CONFIG_DIR=config))
-        self.assertIn('«[cambio de cuenta] ', out.stdout)
+        self.assertIn('«[cambio de cuenta] ', out.stdout + self.mine_text('?', CLAUDE_TOOLKIT_CONFIG_DIR=config))
 
     # --- sessions that hold a supervision role and lost their background watcher ------------------------------------
 
@@ -800,7 +963,7 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertIn('supervisor-lock wait', text)
         self.assertIn('wait-closer', text)
         lines = text.splitlines()
-        plain = next(i for i, l in enumerate(lines) if l.startswith('1. Envía'))
+        plain = next(i for i, l in enumerate(lines) if l.startswith('   Envía a estas'))
         other = next(i for i, l in enumerate(lines) if l.startswith('   Y a estas otras'))
         self.assertLess(plain, other)
         self.assertIn('«[cambio de cuenta] ', lines[plain])
@@ -1334,8 +1497,8 @@ class AccountSwitchTest(unittest.TestCase):
         item = self.item()
         self.questions_event([item])
         text = self.hook(mode='bypassPermissions')
-        first = next(line for line in text.splitlines() if line.startswith('1. Envía'))
-        self.assertIn('account-switch mine', first)
+        self.assertIn('account-switch mine', text)
+        first = next(line for line in text.splitlines() if line.startswith('   Envía a estas'))
         self.assertIn(self.module().questions_text([item]), first)
         self.assertEqual(text.count('«[cambio de cuenta] '), 1)
         self.assertNotIn('Sigue exactamente donde lo dejaste', text)
@@ -1395,7 +1558,7 @@ class SubprojectAccountSwitchTest(unittest.TestCase):
     kept apart, and each one gets the text of its own scope (supervisor-subprojects, task 6.2). The fixtures are borrowed
     from AccountSwitchTest, so the legacy cases above stay the only ones that run twice."""
 
-    for _name in ('setUp', 'transcript', 'event', 'saved_event', 'env', 'hook', 'app_folder', 'lock', 'record',
+    for _name in ('setUp', 'transcript', 'event', 'saved_event', 'env', 'hook', 'with_list', 'run_rc', 'app_folder', 'lock', 'record',
                   'stamped', 'idle', 'rows', 'dialog_open', 'box', 'project', 'ask', 'item', 'queue_file', 'module', 'sent_text'):
         locals()[_name] = AccountSwitchTest.__dict__[_name]
     del _name

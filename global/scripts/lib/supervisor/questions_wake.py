@@ -19,8 +19,9 @@ What is announced is recorded before it is printed, under the store lock, so a l
 Advisory: the caller logs any failure and prints nothing for it.
 """
 import os
+import time
 
-from . import closable, cloud, lock as lock_mod, providers, subprojects, util
+from . import closable, cloud, human_turns, lock as lock_mod, providers, subprojects, util
 
 ANSWERED_WINDOW_S = 24 * 3600   # an answer older than this is never announced
 ANSWERED_HOLD_S = 600           # an answer held while the questions session is busy fires alone after this long
@@ -68,20 +69,49 @@ def unannounced(key, answers):
     return {i: t for i, t in answers.items() if i not in data}
 
 
+def answer_since(row, since):
+    """The epoch of the newest genuine developer input in the questions session's transcript after `since` (a typed
+    message or an answered dialog, `human_turns.last_human_input`: a turn a session or a scheduled task opened, such as the
+    wake line of a supervisor, is not one), None when there is none, and True when it cannot be told (no transcript on
+    the row, or a read that failed): then the turn count alone decides, as it always did."""
+    path = row.get('transcript') if row else None
+    if not path:
+        return True
+    try:
+        return human_turns.last_human_input(path, since + 0.001)
+    except (OSError, TimeoutError):
+        return True
+
+
 def turn_trigger(key, mailbox, row):
-    """(old, new) when the registered questions session completed more turns than last recorded, else None. Records
-    the current count in every case it can read one (first sight, another id, fewer turns: silently)."""
+    """(old, new) when the registered questions session completed more turns than last recorded and the developer
+    answered in between, else None. Records the current count in every case it can read one (first sight, another id,
+    fewer turns, a turn nobody answered: silently); `human_at` is the newest developer input already accounted for."""
     if not mailbox or not row or row.get('turns') is None:
         return None
     turns = int(row['turns'])
     path = announced_path(key, 'questions-turns')
+    state = util.read_json(path, {})
+    state = state if isinstance(state, dict) else {}
+    old = util.num(state.get('turns'))
+    human_at = util.num(state.get('human_at'))
+    grown = state.get('id') == mailbox and old is not None and turns > old
+    answered = None
+    if grown:
+        answered = answer_since(row, human_at if human_at is not None else util.file_mtime(path))
     with lock_mod.Store():
+        # the file may have changed since it was read: the count of the one that wrote last is the one that counts
         state = util.read_json(path, {})
         state = state if isinstance(state, dict) else {}
-        old = util.num(state.get('turns'))
-        fired = (int(old), turns) if state.get('id') == mailbox and old is not None and turns > old else None
+        if state.get('id') != mailbox or util.num(state.get('turns')) != old:
+            grown, answered, old = False, None, util.num(state.get('turns'))
+        fired = (int(old), turns) if grown and answered is not None else None
         if state.get('id') != mailbox or old != turns:
-            util.write_json_atomic(path, {'id': mailbox, 'turns': turns})
+            if state.get('id') != mailbox or human_at is None:
+                human_at = time.time()   # first sight or another session: what is already there is not new
+            elif isinstance(answered, float):
+                human_at = answered
+            util.write_json_atomic(path, {'id': mailbox, 'turns': turns, 'human_at': human_at})
     return fired
 
 
