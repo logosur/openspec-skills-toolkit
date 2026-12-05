@@ -15,9 +15,12 @@ Every key belongs to one class (`KEYS`):
     restrict  the project asks for LESS than the machine allows (never sent to the cloud, no worktrees here).
               Honoured as soon as the file says so.
     declare   the project describes itself (how its repository is divided). Honoured as soon as the file says so.
+    decide    an operational decision of the project's supervisor (or of the session, where nobody supervises the
+              project), written with its reason. Honoured as soon as the file says so; never needs the owner.
     grant     the project asks for MORE than the machine allows (an exemption from a gate, extra permissions).
               Honoured only while the machine's owner has approved that exact file: `project-override approve`
-              records its SHA-256 in the machine's state, and any later edit of the file needs a new approval.
+              records its SHA-256 in the machine's state, and any later edit of the file needs a new approval,
+              except an edit whose only change of content is to `decide` keys.
 
 A repository is content somebody else may have written, so a file can never widen its own authority: unknown pieces,
 unknown keys, values of the wrong shape, a file that is not a JSON object, a link that leaves the project and a grant
@@ -37,7 +40,7 @@ import os
 import time
 
 DIR = os.path.join('.claude', 'toolkit-override')
-RESTRICT, DECLARE, GRANT = 'restrict', 'declare', 'grant'
+RESTRICT, DECLARE, DECIDE, GRANT = 'restrict', 'declare', 'decide', 'grant'
 MAX_BYTES = 262144
 
 # piece -> project key -> (shape, class, what it means). The one table of what a project may say about itself.
@@ -66,8 +69,9 @@ KEYS = {
     'supervision': {
         'deploy_excluded': (bool, RESTRICT, 'never pushed or deployed without the developer, even where deploys '
                                             'are pre-authorised'),
-        'actions_auto_allowed': (list, GRANT, 'workflows of this project that may keep an automatic trigger: '
-                                              '[{"workflow": "<file name>", "why": "<reason>"}]'),
+        'actions_auto_allowed': (list, DECIDE, "workflows of this project that keep an automatic trigger, decided by "
+                                               "the project's supervisor with a real reason: "
+                                               '[{"workflow": "<file name>", "why": "<reason>"}]'),
         'free_messages': (bool, GRANT, 'sessions of this project may write to any session without a dialog'),
         'subprojects': (dict, DECLARE, 'how this repository is divided among supervisors: {id: {...}}'),
     },
@@ -206,16 +210,38 @@ def _shape_ok(value, shape) -> bool:
     return isinstance(value, shape) and not isinstance(value, bool)
 
 
+REASON_MIN_CHARS = 20
+REASON_MIN_WORDS = 4
+PLACEHOLDERS = frozenset(('reason', 'motivo', 'todo', 'tbd', 'n/a', 'na', 'none', '-', '...', 'x', 'needed', 'required',
+                          'necesario', 'because', 'porque'))
+
+
+def reason_problem(why) -> str:
+    """'' when `why` reads as a reason, else what is wrong: missing, blank, a placeholder or filler (fewer than
+    REASON_MIN_WORDS words or REASON_MIN_CHARS characters). Low thresholds: they reject filler, not short honest reasons."""
+    if not isinstance(why, str) or not why.strip():
+        return 'needs a non-empty "why"'
+    text = ' '.join(why.split())
+    if '<reason>' in text.lower() or '<motivo>' in text.lower() or text.lower().strip(' .!:;,') in PLACEHOLDERS:
+        return f'"why" is a placeholder, not a reason: {text!r}'
+    if len(text) < REASON_MIN_CHARS or len(text.split()) < REASON_MIN_WORDS:
+        return (f'"why" is too short to be a reason ({text!r}): say what the workflow does that nothing else can, in '
+                f'at least {REASON_MIN_WORDS} words')
+    return ''
+
+
 def _entries_ok(key: str, value) -> str:
     """'' when the entries of a list key are well formed, else what is wrong with them."""
     if key != 'actions_auto_allowed':
         return ''
     for entry in value:
-        if not (isinstance(entry, dict) and all(isinstance(entry.get(f), str) and entry.get(f).strip()
-                                                for f in ('workflow', 'why'))):
-            return 'each entry needs a non-empty "workflow" (a file name) and a non-empty "why"'
+        if not (isinstance(entry, dict) and isinstance(entry.get('workflow'), str) and entry['workflow'].strip()):
+            return 'each entry needs a non-empty "workflow" (a file name) and a "why" that gives the reason'
         if '/' in entry['workflow'] or '\\' in entry['workflow']:
             return '"workflow" is a file name, not a path'
+        problem = reason_problem(entry.get('why'))
+        if problem:
+            return f'{entry["workflow"]}: {problem}'
     return ''
 
 
@@ -257,10 +283,55 @@ def _approvals() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _content_digests(piece: str, raw: bytes):
+    """(digest of the whole content, digest of the content without its `decide` keys) of a file's bytes, both over
+    canonical JSON so formatting does not count; (None, None) when the bytes are not a JSON object."""
+    try:
+        data = json.loads(raw.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError):
+        return None, None
+    if not isinstance(data, dict):
+        return None, None
+    decided = {key for key, spec in (KEYS.get(piece) or {}).items() if spec[1] == DECIDE}
+
+    def canon(obj):
+        return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(',', ':'),
+                                         ensure_ascii=False).encode('utf-8')).hexdigest()
+    return canon(data), canon({k: v for k, v in data.items() if k not in decided})
+
+
+def _upgrade(main: str, piece: str, raw: bytes) -> None:
+    """Add the content digests to an approval recorded before they existed, its file unchanged. Best effort: a
+    failure is ignored and retried at the next read."""
+    content, grants = _content_digests(piece, raw)
+    if content is None:
+        return
+
+    def change(data):
+        entry = (data.get(os.path.realpath(main)) or {}).get(piece)
+        if isinstance(entry, dict) and entry.get('sha256') == digest(raw) and 'grants_sha256' not in entry:
+            entry['content_sha256'], entry['grants_sha256'] = content, grants
+    try:
+        _write_approvals(change)
+    except Exception:
+        pass
+
+
 def approved(main: str, piece: str, raw: bytes) -> bool:
-    """True when the machine's owner approved exactly these bytes as `piece` of the project at `main`."""
+    """True when the machine's owner approved these bytes as `piece` of the project at `main`, or bytes whose content
+    differs from these only in `decide` keys (an edit the project's supervisor may make without the owner). Any other
+    edit, a formatting-only one included, needs a new approval."""
     entry = (_approvals().get(os.path.realpath(main)) or {}).get(piece)
-    return isinstance(entry, dict) and entry.get('sha256') == digest(raw)
+    if not isinstance(entry, dict):
+        return False
+    if entry.get('sha256') == digest(raw):
+        if 'grants_sha256' not in entry:
+            _upgrade(main, piece, raw)
+        return True
+    if not entry.get('grants_sha256'):
+        return False
+    content, grants = _content_digests(piece, raw)
+    return grants == entry['grants_sha256'] and content != entry.get('content_sha256')
 
 
 def _write_approvals(change) -> None:
@@ -281,6 +352,9 @@ def approve(main: str, piece: str, raw: bytes, note: str = '') -> None:
     """Record that these bytes of `piece` are approved for the project at `main` (the owner's act, never a piece's)."""
     def change(data):
         entry = {'sha256': digest(raw), 'ts': time.strftime('%Y-%m-%dT%H:%M:%S%z')}
+        content, grants = _content_digests(piece, raw)
+        if content is not None:
+            entry['content_sha256'], entry['grants_sha256'] = content, grants
         if note:
             entry['note'] = note
         data.setdefault(os.path.realpath(main), {})[piece] = entry
@@ -349,7 +423,8 @@ def status(cwd=None) -> list[dict]:
             path = os.path.join(folder, name)
             raw = _read_file(path, (top, main))
             if raw is None:
-                rows.append({'piece': piece, 'path': path, 'main': main, 'approved': False, 'keys': {},
+                rows.append({'piece': piece, 'path': path, 'main': main, 'approved': False, 'needs_approval': False,
+                             'keys': {},
                              'problems': ['not a regular file inside the project, or too large']})
                 continue
             values, problems = parse(piece, raw)
@@ -358,6 +433,7 @@ def status(cwd=None) -> list[dict]:
             for key, value in values.items():
                 kind = KEYS[piece][key][1]
                 keys[key] = {'class': kind, 'value': value, 'effective': kind != GRANT or ok}
-            rows.append({'piece': piece, 'path': path, 'main': main, 'approved': ok, 'keys': keys,
-                         'problems': problems, 'raw': raw})
+            needs = any(info['class'] == GRANT for info in keys.values())
+            rows.append({'piece': piece, 'path': path, 'main': main, 'approved': ok, 'needs_approval': needs,
+                         'keys': keys, 'problems': problems, 'raw': raw})
     return rows

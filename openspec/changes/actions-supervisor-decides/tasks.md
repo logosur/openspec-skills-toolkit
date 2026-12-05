@@ -6,14 +6,14 @@ One implementer, in order; each task has its own check before the next starts. `
 
 ## 1. The class and the reason (requirements: keys the supervisor decides; the reason is mandatory)
 
-- [ ] 1.1 `project_override.py`: class `DECIDE`, `actions_auto_allowed` moves to it, `reason_problem(why)` (design D2)
+- [x] 1.1 `project_override.py`: class `DECIDE`, `actions_auto_allowed` moves to it, `reason_problem(why)` (design D2)
       used by the entry check. Check: `PO` with a test that a decided key is in force unapproved and that each filler
       `why` is a problem; the class table test accepts the four classes.
-- [ ] 1.2 Approval digests (design D3): `approve` records `sha256`, `content_sha256`, `grants_sha256`; `approved()`
+- [x] 1.2 Approval digests (design D3): `approve` records `sha256`, `content_sha256`, `grants_sha256`; `approved()`
       accepts a change only in `decide` keys; a legacy entry is upgraded when read with its file unchanged. Check: `PO`
       with the three scenarios of «Editing a decided key keeps the approval of the other keys»; the existing «any edit
       needs a new approval» test still passes unchanged.
-- [ ] 1.3 `project-override`: docstring, `keys` (class `decide`, shape `a list`), `show` (`no approval needed`).
+- [x] 1.3 `project-override`: docstring, `keys` (class `decide`, shape `a list`), `show` (`no approval needed`).
       Check: `PO` asserts `keys --json` class `decide` and the `show` text.
 
 ## 2. Detector, signal and gate (requirements: undeclared signalled; supervisor decides; who writes it; texts)
