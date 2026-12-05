@@ -10,7 +10,7 @@ proyecto.
 | Orquestador | Reparte una spec en micro-tareas; no escribe código | El de la supervisora; más barato si el reparto es simple | Alto |
 | Implementador | Escribe código en micro-tareas, cada una con su comprobación | Más barato; más capaz para una pieza compleja | Medio o alto |
 | Panel | Hasta tres agentes de solo lectura que votan | Más capaz | Alto |
-| Mensajero | Sesión de preguntas: abre los diálogos y nada más | Más barato | Bajo |
+| Mensajero | Sesión de preguntas (abre los diálogos) y sesión de informes (repite el informe guardado, tal cual); nada más | Más barato | Bajo |
 | Cierre | Comprueba en disco lo terminado; no escribe código | Más barato | Medio o alto |
 | Consumo | Una sesión por máquina: confirma hallazgos de consumo, pregunta y aplica solo lo autorizado | Más barato | Medio |
 
