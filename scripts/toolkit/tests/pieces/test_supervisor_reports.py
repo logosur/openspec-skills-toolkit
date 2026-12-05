@@ -1375,5 +1375,267 @@ print(json.dumps([human.human_input(rec('hola')), human.human_input(rec(settings
         self.assertNotIn(slot, self.stop())
 
 
+def clock_env(iso):
+    return {'SUPERVISOR_REPORTS_NOW': iso}
+
+
+class ReportsDeliveryBase(ReportsRealLockBase):
+    """A supervision with a registered reports session and a fixed past start, driven with a fake clock."""
+    DAY = '2026-12-05'
+    MARKER = '[informe de supervisión]'
+
+    def setUp(self):
+        super().setUp()
+        self.app_record('local_r', cwd=self.repo_dir, cliSessionId='cli-r')
+        self.edit_lock(reports='local_r', started='2026-12-01T09:00:00+00:00')
+
+    def at(self, hhmm):
+        return f'{self.DAY}T{hhmm}:00+00:00'
+
+    def ensure(self, hhmm):
+        r = self.run_cli('report', '--ensure', '--session', 'local_sup', '--now', self.at(hhmm))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def revive(self, hhmm, **env):
+        r = self.run_cli('revive', '--json', env=dict(clock_env(self.at(hhmm)), **env))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        out['reports'] = [t for t in out['targets'] if t['reason'] == 'report']
+        return out
+
+    def state(self):
+        return read_json(os.path.join(self.reports_home(self.key), 'state.json'))['slots']
+
+    def stored(self, slot):
+        with open(os.path.join(self.reports_home(self.key), slot.replace(':', '') + '.md'), encoding='utf-8') as fh:
+            return fh.read()
+
+
+class ReportsReviveTest(ReportsDeliveryBase):
+    """`revive` wakes the reports session with the report itself, spaced, bounded and only for the newest slot."""
+
+    def test_a_due_slot_is_planned_with_the_marker_and_the_stored_report_between_two_lines(self):
+        self.assertIn('GENERATED', self.ensure('10:02'))
+        out = self.revive('10:05')
+        (target,) = out['reports']
+        self.assertEqual((target['session_id'], target['slot'], target['attempt']), ('local_r', f'{self.DAY}T10:00', 1))
+        message = target['message']
+        self.assertTrue(message.startswith(self.MARKER))
+        self.assertEqual(message.split('\n')[1], '---')
+        self.assertEqual(message.split('\n')[-1], '---')
+        self.assertEqual('\n'.join(message.split('\n')[2:-1]), self.stored(f'{self.DAY}T10:00').rstrip('\n'))
+        first = message.split('\n')[0]
+        self.assertIn('10:00', first)
+        self.assertNotIn('local_', first)
+        entry = read_json(os.path.join(self.home, '.claude', 'supervisor', 'revive.json'))['report:' + self.key]
+        import hashlib
+        self.assertEqual((entry['kind'], entry['session'], entry['cli']), ('report', 'local_r', 'cli-r'))
+        self.assertEqual(entry['message_sha'], hashlib.sha256(message.strip().encode('utf-8')).hexdigest())
+
+    def test_the_text_line_of_the_plan_names_session_lock_slot_and_attempt(self):
+        self.ensure('10:02')
+        r = self.run_cli('revive', env=clock_env(self.at('10:05')))
+        self.assertIn(f'REPORT local_r {self.key} {self.DAY}T10:00 attempt=1/3', r.stdout)
+
+    def test_a_busy_reports_session_is_skipped(self):
+        self.ensure('10:02')
+        self.cli_record('local_r', status='busy')
+        out = self.revive('10:05')
+        self.assertEqual(out['reports'], [])
+        self.assertTrue(any(n.startswith('BUSY local_r') for n in out['notes']), out['notes'])
+        self.assertEqual(self.state()[f'{self.DAY}T10:00']['attempts'], 0)
+
+    def test_attempts_are_spaced_bounded_and_then_given_up(self):
+        self.ensure('10:02')
+        slot = f'{self.DAY}T10:00'
+        self.assertEqual(len(self.revive('10:05')['reports']), 1)
+        wait = self.revive('10:12')
+        self.assertEqual(wait['reports'], [])
+        self.assertTrue(any(n.startswith('WAIT-REPORT') for n in wait['notes']), wait['notes'])
+        self.assertEqual([t['attempt'] for t in self.revive('10:20')['reports']], [2])
+        self.assertEqual([t['attempt'] for t in self.revive('10:35')['reports']], [3])
+        self.assertEqual(self.revive('10:40')['reports'], [])
+        last = self.revive('10:50')
+        self.assertEqual(last['reports'], [])
+        self.assertTrue(any(n.startswith(f'GIVEUP-REPORT {self.key} {slot}') for n in last['notes']), last['notes'])
+        self.assertEqual(self.state()[slot]['status'], 'giveup')
+        self.assertEqual(self.revive('11:10')['reports'], [])
+        revive_json = read_json(os.path.join(self.home, '.claude', 'supervisor', 'revive.json'))
+        self.assertNotIn('report:' + self.key, revive_json)
+
+    def test_only_the_newest_slot_is_planned_and_the_older_one_is_named_in_its_report(self):
+        self.ensure('02:03')
+        self.ensure('10:02')
+        out = self.revive('10:05')
+        self.assertEqual([t['slot'] for t in out['reports']], [f'{self.DAY}T10:00'])
+        self.assertEqual(self.state()[f'{self.DAY}T02:00']['status'], 'superseded')
+        self.assertIn('02:00', self.stored(f'{self.DAY}T10:00').split('## 6.')[1])
+
+    def test_a_published_slot_plans_nothing_and_forgets_its_entry(self):
+        self.ensure('10:02')
+        self.revive('10:05')
+        path = os.path.join(self.reports_home(self.key), 'state.json')
+        state = read_json(path)
+        state['slots'][f'{self.DAY}T10:00'].update(status='published', published_by='reports')
+        with open(path, 'w') as fh:
+            json.dump(state, fh)
+        self.assertEqual(self.revive('10:25')['reports'], [])
+        revive_json = read_json(os.path.join(self.home, '.claude', 'supervisor', 'revive.json'))
+        self.assertNotIn('report:' + self.key, revive_json)
+
+    def test_an_archived_or_missing_reports_session_is_not_woken(self):
+        self.ensure('10:02')
+        self.app_record('local_r', archived=True, cwd=self.repo_dir, cliSessionId='cli-r')
+        self.assertEqual(self.revive('10:05')['reports'], [])
+
+    def test_the_option_off_plans_nothing(self):
+        self.ensure('10:02')
+        self.config_reports(enabled=False)
+        self.assertEqual(self.revive('10:05')['reports'], [])
+
+    def test_an_account_without_usage_holds_the_wake_and_a_later_run_sends_it(self):
+        self.ensure('10:02')
+        held = self.revive('10:05', SUPERVISOR_USAGE='no')
+        self.assertEqual(held['reports'], [])
+        self.assertTrue(any('out of usage' in n for n in held['notes']), held['notes'])
+        self.assertEqual(len(self.revive('10:20', SUPERVISOR_USAGE='yes')['reports']), 1)
+
+    def test_a_standby_machine_wakes_nobody(self):
+        self.ensure('10:02')
+        self.env['MACHINE_ROLE_HOST'] = 'this-host'
+        with open(os.path.join(self.config, 'machine-role.json'), 'w') as fh:
+            json.dump({'hosts': {'this-host': 'standby'}, 'default': 'active'}, fh)
+        held = self.revive('10:05')
+        self.assertEqual(held['reports'], [])
+        self.assertTrue(any('standby' in n for n in held['notes']), held['notes'])
+
+    def test_a_paused_project_wakes_nobody_and_generates_nothing(self):
+        env = self.pause_bin(True)
+        self.env.update(env)
+        self.assertEqual(self.ensure('10:02'), '')
+        self.assertEqual(self.revive('10:05')['reports'], [])
+
+    def test_a_fallback_episode_holds_the_wakes_and_afterwards_only_the_newest_slot_goes(self):
+        self.ensure('10:02')
+        script = os.path.join(self.home, '.claude', 'scripts', 'fallback-mode')
+        folder = os.path.join(self.home, '.claude', 'state', 'fallback-mode')
+        os.makedirs(os.path.dirname(script), exist_ok=True)
+        os.makedirs(folder, exist_ok=True)
+        open(script, 'w').close()
+        import time
+        state_file = os.path.join(folder, 'state.json')
+        with open(state_file, 'w') as fh:
+            json.dump({'mode': 'fallback', 'episode': 4, 'written_at': time.time()}, fh)
+        self.assertEqual(self.revive('10:05')['reports'], [])
+        self.ensure('18:02')
+        self.assertEqual(self.revive('18:05')['reports'], [])
+        os.remove(state_file)
+        out = self.revive('19:15')
+        self.assertEqual([t['slot'] for t in out['reports']], [f'{self.DAY}T18:00'])
+        self.assertEqual(self.state()[f'{self.DAY}T10:00']['status'], 'superseded')
+
+
+class ReportsDeliveryTest(ReportsDeliveryBase):
+    """The Stop of the reports session: its answer to a waking message must be the stored report."""
+
+    def setUp(self):
+        super().setUp()
+        self.ensure('10:02')
+        self.slot = f'{self.DAY}T10:00'
+        self.transcript = os.path.join(self.tmp, 'reports-session.jsonl')
+        open(self.transcript, 'w').close()
+        self.n = 0
+
+    def write(self, *records):
+        with open(self.transcript, 'a') as fh:
+            for rec in records:
+                self.n += 1
+                fh.write(json.dumps({'timestamp': f'2026-12-05T10:05:{self.n:02d}.000Z', **rec}) + '\n')
+
+    def woken(self, text=None, wrapped=True):
+        from_revive = text if text is not None else self.revive('10:05')['reports'][0]['message']
+        body = f'<cross-session-message from="local_task">\n{from_revive}\n</cross-session-message>' if wrapped else from_revive
+        self.write({'type': 'user', 'message': {'role': 'user', 'content': body}})
+        return from_revive
+
+    def developer(self, text='¿qué tal va?'):
+        self.write({'type': 'user', 'origin': {'kind': 'human'}, 'message': {'role': 'user', 'content': text}})
+
+    def stop(self, final, active=False):
+        payload = {'hook_event_name': 'Stop', 'session_id': 'cli-r', 'cwd': self.repo_dir, 'stop_hook_active': active,
+                   'last_assistant_message': final, 'transcript_path': self.transcript}
+        r = self.run_cli('hook', stdin=json.dumps(payload))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn('Traceback', r.stderr)
+        return json.loads(r.stdout)['reason'] if r.stdout.strip() else ''
+
+    def entry(self):
+        return self.state()[self.slot]
+
+    def test_a_verbatim_answer_publishes_the_slot_as_the_reports_sessions(self):
+        self.woken()
+        answer = self.stored(self.slot).replace('\n## 1.', ' \n## 1.', 1) + '\n\n'
+        self.assertEqual(self.stop(answer), '')
+        self.assertEqual((self.entry()['status'], self.entry()['published_by']), ('published', 'reports'))
+        status = self.run_cli('report', '--status', '--session', 'local_sup', '--now', self.at('10:30'))
+        self.assertIn(f'OK {self.key} {self.slot} by=reports', status.stdout)
+        self.assertEqual(status.returncode, 0)
+
+    def test_the_unwrapped_message_is_recognised_too(self):
+        self.woken(wrapped=False)
+        self.assertEqual(self.stop(self.stored(self.slot)), '')
+        self.assertEqual(self.entry()['published_by'], 'reports')
+
+    def test_a_summary_is_refused_once_then_counted_as_a_failed_attempt(self):
+        self.woken()
+        summary = 'Resumen: todo va bien y hay dos cosas pendientes.'
+        reason = self.stop(summary)
+        self.assertIn('exactamente el informe', reason)
+        self.assertIn('10:00', reason)
+        self.assertEqual(self.entry()['status'], 'generated')
+        self.assertEqual(self.entry().get('failures') or 0, 0)
+        self.assertEqual(self.stop(summary, active=True), '')
+        self.assertEqual(self.entry()['status'], 'generated')
+        self.assertEqual(self.entry()['failures'], 1)
+        status = self.run_cli('report', '--status', '--session', 'local_sup', '--now', self.at('10:05'))
+        self.assertIn('reason=wrong-text', status.stdout)
+
+    def test_the_second_try_may_be_the_right_one(self):
+        self.woken()
+        self.assertIn('exactamente', self.stop('otra cosa'))
+        self.assertEqual(self.stop(self.stored(self.slot), active=True), '')
+        self.assertEqual(self.entry()['published_by'], 'reports')
+
+    def test_a_turn_the_developer_opened_is_not_judged(self):
+        self.woken()
+        self.developer()
+        self.assertEqual(self.stop('Va bien, gracias.'), '')
+        self.assertEqual(self.entry()['status'], 'generated')
+        self.assertEqual(self.entry().get('failures') or 0, 0)
+
+    def test_a_session_with_no_waking_message_is_not_judged(self):
+        self.developer()
+        self.assertEqual(self.stop('hola'), '')
+        self.assertEqual(self.entry()['status'], 'generated')
+
+    def test_a_waking_message_of_an_unknown_text_is_not_judged(self):
+        self.woken(text=f'{self.MARKER} demo, informe de las 10:00. Responde.\n---\n# Otro informe\n---')
+        self.assertEqual(self.stop('lo que sea'), '')
+        self.assertEqual(self.entry()['status'], 'generated')
+
+    def test_a_published_slot_is_not_judged_again(self):
+        self.woken()
+        self.assertEqual(self.stop(self.stored(self.slot)), '')
+        self.assertEqual(self.stop('otra cosa'), '')
+        self.assertEqual(self.entry()['published_by'], 'reports')
+
+    def test_a_paused_project_is_not_judged(self):
+        self.woken()
+        self.env.update(self.pause_bin(True))
+        self.assertEqual(self.stop('otra cosa'), '')
+        self.assertEqual(self.entry()['status'], 'generated')
+
+
 if __name__ == '__main__':
     unittest.main()

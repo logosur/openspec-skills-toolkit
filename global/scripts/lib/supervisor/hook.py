@@ -103,6 +103,13 @@ def _hook_decide(raw):
     session = payload.get('session_id')
     local = census.local_owner_of(session, locks)
     if local is None:
+        if event == 'Stop':
+            # the reports session's answer is compared with the stored report on every Stop, retries included
+            reports_id, reports_lock = reports_stop.reports_lock_of(session, locks)
+            if reports_id:
+                reason = reports_stop.session_stop(reports_lock, payload, session)
+                if reason:
+                    return json.dumps({'decision': 'block', 'reason': reason})
         if event == 'Stop' and not payload.get('stop_hook_active'):
             closer, closer_lock = closing.closer_lock_of(session, locks)
             if closer:
