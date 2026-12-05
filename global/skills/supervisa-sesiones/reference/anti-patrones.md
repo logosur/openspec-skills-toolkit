@@ -117,3 +117,6 @@
 60. En un proyecto en pausa, dejar la skill vieja «porque está en pausa» (la pausa no exime de recargar: vigilar a las
     sesiones del proyecto es tu responsabilidad), o tomar el aviso de recarga de la tarea de reanimación por una
     reanudación: retomar trabajo, lanzar o escribir a sesiones o tocar rutinas por él.
+61. Dejar sesiones de tu supervisión sin Remote Control con `remote_control_always` activa («es una hija», «el desarrollador
+    no mira»): vigilar a las sesiones de tu proyecto es responsabilidad tuya. Tampoco vale insistir sin fin con una que la
+    app rechaza (`rc --declined <id>`), ni activarlo en un proyecto en pausa.
