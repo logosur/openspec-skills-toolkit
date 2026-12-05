@@ -1,0 +1,436 @@
+"""Session recycling, detector: which sessions of a supervision are due for a fresh context, and whether it may run now.
+
+A long-lived session re-reads its whole conversation on every cold wake. The detector decides per session of a lock
+(owner, questions, closing session, children behind `roles`) whether a trigger of D3 fired in its current episode and the
+saving over a fresh context reaches the role's minimum (`due`), and whether any blocker of D5 holds (`runnable`). It only
+reads: applying a recycle is `recycle_apply`, the baton is `baton`. Off by default (`recycle.enabled`): with it off no
+function here reads a transcript, writes a file or changes an exit code.
+
+Triggers, in report order: T1 long idle ahead, T2 rotation ahead (only through `--usage-pct`), T3 cycle boundary, T4
+compactions, T5 big after compaction, T6 age, T7 context ceiling. Each fires once per episode: `served` in the state is
+the episode a recycle already answered.
+"""
+import contextlib
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+from . import (backlog, census, ctxread, developer, lock as lock_mod, projects, providers, rc, settings,
+               titles, transcripts, util)
+
+TRIGGERS = ('T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7')
+EXIT_RUNNABLE = 1
+EXIT_HELD = 10
+GIT_STATE = ('MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD')
+FLIGHT_TYPES = re.compile(r'deploy|despliegue|install|instal|merge|integra', re.I)
+FLIGHT_FINAL = re.compile(r'^\W*(hecho|ok|done|terminad|fallid|failed|error|cancelad|abortad|cerrad|completad|n/?a|-)', re.I)
+CHILD = titles.CHILD_ROLE
+
+
+def cfg():
+    return settings.RECYCLE
+
+
+def enabled():
+    return bool(cfg()['enabled'])
+
+
+# ----------------------------------------------------------------------------------------------------------- state
+
+def state_path():
+    return os.path.join(util.home(), 'recycle-state.json')
+
+
+def marker_dir():
+    return os.path.join(util.home(), 'recycle')
+
+
+def marker_path(sid):
+    return os.path.join(marker_dir(), re.sub(r'[^A-Za-z0-9_.-]', '_', str(sid)) + '.json')
+
+
+def read_marker(sid):
+    data = util.read_json(marker_path(sid), {})
+    return data if isinstance(data, dict) else {}
+
+
+def state_load():
+    data = util.read_json(state_path(), {})
+    data = data if isinstance(data, dict) else {}
+    for field in ('locks', 'sessions'):
+        if not isinstance(data.get(field), dict):
+            data[field] = {}
+    return data
+
+
+@contextlib.contextmanager
+def state_locked():
+    """The detector's state under its own flock for the whole read-modify-write; yields the data to change in place."""
+    os.makedirs(util.home(), exist_ok=True)
+    with open(state_path() + '.lock', 'a') as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            data = state_load()
+            before = json.dumps(data, sort_keys=True)
+            yield data
+            if json.dumps(data, sort_keys=True) != before:
+                util.write_json_atomic(state_path(), data)
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def phase_class(lock):
+    return 'guard' if backlog.on_guard(lock) else 'cycle'
+
+
+def observe_lock(data, lock, now):
+    """Track the lock's guard/cycle changes: each change is a cycle boundary (T3) and starts a guard stretch (T1)."""
+    entry = data['locks'].setdefault(lock['key'], {})
+    current = phase_class(lock)
+    if entry.get('phase_class') is None:
+        entry.update(phase_class=current, phase_since=now, cycle_seq=0)
+    elif entry['phase_class'] != current:
+        entry.update(phase_class=current, phase_since=now, cycle_seq=int(entry.get('cycle_seq') or 0) + 1)
+    return entry
+
+
+def observe_ceiling(entry, ctx, ceiling):
+    """T7 episodes: a reading at or above the ceiling after one below (or the first one ever) opens a new episode."""
+    if not ceiling or ctx is None:
+        return
+    if ctx >= ceiling:
+        if not entry.get('above'):
+            entry['above'] = True
+            entry['t7_seq'] = int(entry.get('t7_seq') or 0) + 1
+    else:
+        entry['above'] = False
+
+
+# ---------------------------------------------------------------------------------------------------------- sessions
+
+def lock_sessions(lock):
+    """[(role, local id)] of the sessions of the lock that have a live app record, restricted to the enabled roles."""
+    records = titles.app_records()
+    wanted = set(cfg()['roles'])
+    return [(role, sid) for role, sid in rc.sessions_of(lock, records) if role in wanted], records
+
+
+def cli_pid(sid):
+    """Pid of the live CLI process of a session (its CLI session file), else None."""
+    best = None
+    for rec in census.read_json_files(os.path.join(census.cli_dir(), '*.json')):
+        if (rec.get('hostSessionId') or rec.get('sessionId')) == sid and census.pid_alive(rec.get('pid')):
+            best = rec.get('pid')
+    return best
+
+
+def rows_by_id(project):
+    return {r['id']: r for r in census.collect_sessions(project, False, {}, activity=True)}
+
+
+def baseline_of(sid):
+    """Epoch of the last applied recycle of the session (the start of its current context), else None."""
+    stamp = util.num(read_marker(sid).get('applied_at'))
+    return stamp
+
+
+# ---------------------------------------------------------------------------------------------------------- triggers
+
+def fired_triggers(role, facts, entry, sess, lock, now, usage_pct=None, wait_timeout=None):
+    """{trigger: episode key} of the triggers that fired for a session in its current episode (served ones excluded)."""
+    c = cfg()
+    info, ctx = facts.get('info'), facts.get('ctx')
+    out = {}
+    ttl_s = c['cache_ttl_min'] * 60
+    if role == 'supervisor':
+        if phase_class(lock) == 'guard':
+            out['T1'] = f'guard:{int(entry.get("phase_since") or 0)}'
+        elif wait_timeout is not None and wait_timeout > ttl_s:
+            out['T1'] = 'wait'
+    elif facts.get('idle_s') is not None and facts['idle_s'] >= c['helper_idle_min'] * 60 and facts.get('status') != 'busy':
+        out['T1'] = f'idle:{int(facts.get("last_activity") or 0)}'
+    if usage_pct is not None and usage_pct >= c['rotation_usage_pct']:
+        out['T2'] = f'usage:{int(now // 18000)}'
+    if role == 'supervisor' and c['cycle_boundary'] and int(entry.get('cycle_seq') or 0) > 0:
+        out['T3'] = f'cycle:{int(entry["cycle_seq"])}'
+    base = baseline_of(facts['sid'])
+    if info is not None:
+        since = ctxread.compactions_since(info, base)
+        last = max(info['compactions']) if info['compactions'] else None
+        if since >= c['after_compactions']:
+            out['T4'] = f'compact:{int(last or 0)}'
+        if since >= 1 and info.get('post_compact') is not None and info['post_compact'] >= c['post_compact_tokens']:
+            out['T5'] = f'compact:{int(last or 0)}'
+    if c['max_age_h'] > 0 and facts.get('born') is not None:
+        age = now - (base or facts['born'])
+        if age >= c['max_age_h'] * 3600:
+            out['T6'] = f'age:{int(age // 86400)}'
+    ceiling = c['max_context_tokens']
+    if ceiling and ctx is not None and ctx >= ceiling:
+        out['T7'] = f'ceiling:{int(sess.get("t7_seq") or 0)}'
+    served = sess.get('served') if isinstance(sess.get('served'), dict) else {}
+    return {t: k for t, k in out.items() if served.get(t) != k or k == 'wait'}
+
+
+def saving_of(role, ctx):
+    c = cfg()
+    fresh = c['fresh_base_tokens'] + c['pickup_tokens'].get(role, c['pickup_tokens']['child'])
+    return ctx - fresh
+
+
+# ---------------------------------------------------------------------------------------------------------- blockers
+
+def git_blocker(lock):
+    """True when a merge, rebase, cherry-pick or revert is in progress in any checkout of the project."""
+    root = lock.get('checkout')
+    if not root:
+        return False
+    try:
+        listing = subprocess.run(['git', '-C', root, 'worktree', 'list', '--porcelain'], capture_output=True, text=True,
+                                 timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    paths = [line[9:] for line in listing.splitlines() if line.startswith('worktree ')] or [root]
+    for path in paths:
+        try:
+            gitdir = subprocess.run(['git', '-C', path, 'rev-parse', '--absolute-git-dir'], capture_output=True, text=True,
+                                    timeout=10).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if gitdir and any(os.path.exists(os.path.join(gitdir, name)) for name in GIT_STATE):
+            return True
+    return False
+
+
+def flight_rows(lock):
+    """[dict(unit, type, owner, state)] of the «Trabajo en vuelo» table of the project's registry (empty when absent)."""
+    registry = lock.get('registry')
+    if not registry:
+        return []
+    path = registry if os.path.isfile(registry) else os.path.join(registry, 'registry.md')
+    try:
+        with open(path, encoding='utf-8') as fh:
+            text = fh.read()
+    except OSError:
+        return []
+    rows, inside = [], False
+    for line in text.splitlines():
+        if line.startswith('## '):
+            inside = 'trabajo en vuelo' in line.lower()
+            continue
+        if not inside or not line.lstrip().startswith('|'):
+            continue
+        cells = [c.strip() for c in line.strip().strip('|').split('|')]
+        if len(cells) < 7 or set(''.join(cells)) <= set('-: ') or cells[0].lower() == 'unidad':
+            continue
+        rows.append({'unit': cells[0], 'type': cells[1], 'owner': cells[2], 'state': cells[6]})
+    return rows
+
+
+def in_flight(row):
+    return not FLIGHT_FINAL.match(row['state'] or '')
+
+
+def shell_children(pid, keep=()):
+    """Command lines of the `bash -c` / `sh -c` descendants of `pid`, minus those that mention anything in `keep`."""
+    kids = {}
+    try:
+        names = [n for n in os.listdir('/proc') if n.isdigit()]
+    except OSError:
+        return []
+    for name in names:
+        try:
+            with open(f'/proc/{name}/stat') as fh:
+                stat = fh.read()
+            ppid = int(stat.rsplit(')', 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        kids.setdefault(ppid, []).append(int(name))
+    found, stack = [], list(kids.get(int(pid), []))
+    while stack:
+        child = stack.pop()
+        stack.extend(kids.get(child, []))
+        try:
+            with open(f'/proc/{child}/cmdline', 'rb') as fh:
+                argv = [a.decode('utf-8', 'replace') for a in fh.read().split(b'\0') if a]
+        except OSError:
+            continue
+        if len(argv) >= 3 and os.path.basename(argv[0]) in ('bash', 'sh') and argv[1] == '-c':
+            line = ' '.join(argv[2:])
+            if not any(k in line for k in keep):
+                found.append(line)
+    return found
+
+
+def open_subagent(path):
+    """True when the transcript tail has an Agent/Task `tool_use` without its `tool_result`."""
+    if not path:
+        return False
+    pending = {}
+    for rec in transcripts.conv_records(path):
+        for item in transcripts.content_items(rec):
+            if item.get('type') == 'tool_use' and item.get('name') in ('Agent', 'Task'):
+                pending[item.get('id')] = True
+            elif item.get('type') == 'tool_result':
+                pending.pop(item.get('tool_use_id'), None)
+    return bool(pending)
+
+
+def open_dialog(path):
+    if not path:
+        return False
+    pending = {}
+    for rec in transcripts.conv_records(path):
+        for item in transcripts.content_items(rec):
+            if item.get('type') == 'tool_use' and item.get('name') == 'AskUserQuestion':
+                pending[item.get('id')] = True
+            elif item.get('type') == 'tool_result':
+                pending.pop(item.get('tool_use_id'), None)
+    return bool(pending)
+
+
+def asked_items(lock, sid):
+    """Number of ask-queue items `asked` to the session, or None when the queue cannot be read."""
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), '..', 'ask-queue')
+    script = os.path.normpath(script)
+    if not os.path.isfile(script):
+        return 0
+    try:
+        out = subprocess.run([sys.executable, script, 'list', '--project', lock.get('checkout') or '.', '--open', '--json'],
+                             capture_output=True, text=True, timeout=20)
+        items = json.loads(out.stdout or '[]')
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if not isinstance(items, list):
+        return None
+    return sum(1 for i in items if isinstance(i, dict) and i.get('status') == 'asked' and i.get('asked_to') == sid)
+
+
+def first_blocker(role, sid, lock, facts, record, now, caller, project_dir=None):
+    """The id of the first blocker (D5) that holds the recycle of this session, else None."""
+    c = cfg()
+    if providers.pause_of(lock.get('checkout')) or providers.fallback_of():
+        return 'B1'
+    path = facts.get('path')
+    payload = {'transcript_path': path, 'cwd': facts.get('cwd')}
+    from . import ask_gate  # lazily: ask_gate imports half the package
+    if ask_gate.developer_present(payload, sid, now) is not None:
+        return 'B2'
+    if path:
+        last = max([r['_ts'] for r in transcripts.conv_records(path) if r.get('type') == 'assistant'] or [0])
+        if any(ts > last for ts, _, _ in developer.developer_messages(path, now)):
+            return 'B3'
+    if git_blocker(lock):
+        return 'B4'
+    rows = flight_rows(lock)
+    if any(in_flight(r) and FLIGHT_TYPES.search(r['type'] or '') for r in rows):
+        return 'B5'
+    pid = cli_pid(sid)
+    keep = ('supervisor-lock wait',)
+    if (pid and shell_children(pid, keep)) or open_subagent(path) \
+            or any(in_flight(r) and r['owner'] == sid and not FLIGHT_TYPES.search(r['type'] or '') for r in rows):
+        return 'B6'
+    if facts.get('status') == 'busy' and sid != caller:
+        return 'B7'
+    if role == 'questions':
+        asked = asked_items(lock, sid)
+        if open_dialog(path) or asked is None or asked > 0:
+            return 'B8'
+    if role == 'closer' and any(in_flight(r) and r['owner'] == sid for r in rows if 'cierre' in (r['type'] or '').lower()):
+        return 'B9'
+    marker = read_marker(sid)
+    declined = util.num(marker.get('declined_at'))
+    if declined is not None and now - declined < c['declined_wait_min'] * 60:
+        return 'B10'
+    if util.num(marker.get('applied_at')) is not None and util.num(marker.get('picked_up_at')) is None \
+            and marker.get('declined_at') is None and not marker.get('error'):
+        return 'B11'
+    if role == CHILD:
+        spawned = (record or {}).get('spawnedFrom')
+        if not (isinstance(spawned, dict) and spawned.get('sessionId') == lock.get('session_id')):
+            return 'B12'
+    if (record or {}).get('steeredByRemoteClient') is True:
+        return 'B13'
+    return None
+
+
+# ---------------------------------------------------------------------------------------------------------- report
+
+def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=None):
+    """One row per enabled-role session of the lock. Never raises: a session that cannot be read is simply not due."""
+    c = cfg()
+    sessions, records = lock_sessions(lock)
+    census_rows = rows_by_id(project) if project else {}
+    out = []
+    with state_locked() as data:
+        entry = observe_lock(data, lock, now)
+        for role, sid in sessions:
+            sess = data['sessions'].setdefault(sid, {})
+            row_c = census_rows.get(sid) or {}
+            record = records.get(sid) or {}
+            cli = record.get('cliSessionId') if isinstance(record.get('cliSessionId'), str) else None
+            path = row_c.get('transcript') or (transcripts.session_files(cli, record.get('cwd'))[0] if cli else None)
+            try:
+                info = ctxread.read(path) if path else None
+            except Exception:
+                util.hook_log('wait-errors.log', 'recycle read failed: ' + repr(sys.exc_info()[1])[:300])
+                info = None
+            ctx = info['ctx_now'] if info else None
+            observe_ceiling(sess, ctx, c['max_context_tokens'])
+            facts = {'sid': sid, 'info': info, 'ctx': ctx, 'path': path, 'cwd': record.get('cwd'),
+                     'status': row_c.get('status'), 'idle_s': row_c.get('idle_s'),
+                     'last_activity': row_c.get('last_activity'),
+                     'born': (util.num(record.get('createdAt')) or 0) / 1000 or None}
+            fired = fired_triggers(role, facts, entry, sess, lock, now, usage_pct,
+                                   wait_timeout if sid == caller else None) if ctx is not None else {}
+            saving = saving_of(role, ctx) if ctx is not None else None
+            min_saving = c['min_saving_tokens'].get(role, c['min_saving_tokens']['child'])
+            due = bool(fired) and saving is not None and saving >= min_saving
+            trigger = next((t for t in TRIGGERS if t in fired), None) if due else None
+            held = first_blocker(role, sid, lock, facts, record, now, caller) if due else None
+            ceiling = c['max_context_tokens']
+            out.append({'session': sid, 'role': role, 'ctx_now': ctx, 'max_context_tokens': ceiling,
+                        'tokens_to_ceiling': (max(0, ceiling - ctx) if ceiling and ctx is not None else None),
+                        'due': due, 'trigger': trigger, 'triggers': sorted(fired), 'episodes': fired if due else {},
+                        'saving': saving, 'min_saving': min_saving, 'held': held, 'runnable': bool(due and not held)})
+    return out
+
+
+def line_of(row):
+    base = f'RECYCLE {row["session"]} {row["role"]} {row["trigger"]} ctx={row["ctx_now"]} saving={row["saving"]}'
+    return base + (' runnable' if row['runnable'] else f' held={row["held"]}')
+
+
+def exit_code(rows):
+    if any(r['runnable'] for r in rows):
+        return EXIT_RUNNABLE
+    return EXIT_HELD if any(r['due'] for r in rows) else 0
+
+
+def cmd_recycle(args):
+    """`recycle [--session S] [--json] [--usage-pct N] [--wait-timeout SECONDS] [--dir D] [--subproject ID]`."""
+    if not enabled():
+        if args.json:
+            print(json.dumps({'enabled': False, 'sessions': []}))
+        else:
+            print('RECYCLE-OFF session recycling is off (recycle.enabled)')
+        return 0
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
+    with lock_mod.Store() as store:
+        lock = store.read(project['key'])
+    if lock is None:
+        print(f'NO LOCK {project["key"]}', file=sys.stderr)
+        return 0
+    rows = evaluate(lock, time.time(), caller=args.session, usage_pct=args.usage_pct, wait_timeout=args.wait_timeout,
+                    project=project)
+    if args.json:
+        print(json.dumps({'enabled': True, 'lock': lock.get('key'), 'sessions': rows}, indent=2, sort_keys=True))
+    else:
+        for row in rows:
+            if row['due']:
+                print(line_of(row))
+    return exit_code(rows)

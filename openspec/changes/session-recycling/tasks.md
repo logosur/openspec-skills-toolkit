@@ -82,18 +82,18 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
 
 ## 1. Configuration and reading
 
-- [ ] 1.1 Add the `recycle` object to `global/config/supervision.json` and `settings.DEFAULTS`, with per-key validation
+- [x] 1.1 Add the `recycle` object to `global/config/supervision.json` and `settings.DEFAULTS`, with per-key validation
   (SR «Off restores today's behaviour»; D12), including `max_context_tokens` (default 200 000, 0 = off, other invalid
   values keep 200 000).
   Check: unit tests for each wrong type (string, negative, `null`, list, map) keeping the default; `enabled` wrong is off;
   `max_context_tokens` 0 stays 0.
-- [ ] 1.2 Transcript reader for context now, compactions and post-compaction context (SR «Context size and compactions»).
+- [x] 1.2 Transcript reader for context now, compactions and post-compaction context (SR «Context size and compactions»).
   Check: fixtures with 0, 1 and 3 compactions, a sidechain call that must be ignored, an unreadable file, and a scan over
   budget.
 
 ## 2. Detector
 
-- [ ] 2.1 Triggers T1–T6 with their episodes, and the saving formula (SR «due only when…»; D3, D4). T2 only through
+- [x] 2.1 Triggers T1–T6 with their episodes, and the saving formula (SR «due only when…»; D3, D4). T2 only through
   `--usage-pct` (0.7: no usage reading exists).
   Check: one test per scenario of that requirement; mutating each threshold comparison makes a test fail.
 - [ ] 2.1b Trigger T7, the context ceiling `max_context_tokens` (SR «The context ceiling makes a recycle due…»; D3):
