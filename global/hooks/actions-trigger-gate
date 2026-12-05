@@ -7,9 +7,17 @@ already exist; this hook stops a session from writing a new one, or leaving an o
 
 What it denies: a Write, Edit or MultiEdit of `<anything>/.github/workflows/<file>.yml|.yaml` whose RESULTING content has
 a trigger in its top-level `on` other than `workflow_dispatch` and `workflow_call`. The resulting content is the written
-text, or the file with the edits applied; an edit that removes the automatic triggers passes. A workflow the project
-allow-lists in its own override (`actions_auto_allowed` in `<project>/.claude/toolkit-override/supervision.json`, a grant
-key: it counts only while the machine's owner approved that exact file) passes. A file with no readable `on` passes.
+text, or the file with the edits applied; an edit that removes the automatic triggers passes. A workflow the project's
+supervisor declared in the project's own override (`actions_auto_allowed` in
+`<project>/.claude/toolkit-override/supervision.json`, a `decide` key with a real reason, in force as written: nobody
+approves it) passes. A file with no readable `on` passes.
+
+Who declares it: the project's supervisor (or the session itself where nobody supervises the project). A Write, Edit or
+MultiEdit of `<anything>/.claude/toolkit-override/supervision.json` that changes the value of `actions_auto_allowed` is
+denied when the session is a supervised child or the questions session of a project with a live supervisor lock (the
+role lookup of the ask gate, `supervisor.session_roles`). The lock owner and an unsupervised session pass, and so does
+an edit that leaves the key's value as it was or a resulting file that is not JSON (it then counts as absent). Writes
+made through Bash are not looked at, as for the workflow files.
 
 Config piece `supervision` (a wrong-shaped or missing value keeps the default): `actions_manual_only` false (the whole
 hook is silent unless it is true), `actions_exempt_paths` [] (absolute folders where it does not apply; the real values
@@ -41,13 +49,19 @@ DEFAULTS = {'actions_manual_only': False, 'actions_exempt_paths': []}
 TOOLS = ('Write', 'Edit', 'MultiEdit')
 STATE_DIR = os.environ.get('ACTIONS_TRIGGER_GATE_STATE') or os.path.expanduser('~/.cache/claude-toolkit/actions-trigger-gate')
 
-REASON = ('actions-trigger-gate: {path} would start on its own ({triggers}). The owner\'s order is that CI workflows run '
-          'only by hand. Keep only `workflow_dispatch` (or `workflow_call`) in `on:`, run the quality gate locally or '
-          'with `cloud-tests`, and publish with the project\'s normal flow. A workflow the project truly cannot do '
-          'without is declared in `.claude/toolkit-override/supervision.json` as `actions_auto_allowed` '
-          '([{{"workflow": "{name}", "why": "<reason>"}}]); only the machine\'s owner approves that file '
-          '(`project-override approve`), so register the question with `ask-queue add --default "Keep it manual"` and '
-          'keep the workflow manual until he does.')
+REASON = ('actions-trigger-gate: {path} would start on its own ({triggers}). CI workflows run by hand: keep only '
+          '`workflow_dispatch` (or `workflow_call`) in `on:`, run routine checks (tests, lint) locally or with '
+          '`cloud-tests`, and publish with the project\'s normal flow. An automatic trigger is kept only when what the '
+          'workflow does has no other means, and the project\'s supervisor decides it: it declares the workflow in '
+          '`.claude/toolkit-override/supervision.json` as `actions_auto_allowed` ([{{"workflow": "{name}", "why": '
+          '"<what it does that nothing else can>"}}]), in force as soon as it is written. A session under a supervisor '
+          'tells its supervisor which workflow and why, and leaves the workflow manual meanwhile.')
+DECLARER_REASON = ('actions-trigger-gate: whether a workflow of this project keeps an automatic trigger is decided by the '
+                   'project\'s supervisor, not by this session: leave `actions_auto_allowed` in {path} as it is. Say in '
+                   'your report which workflow needs it and why (what it does that nothing else can); the supervisor '
+                   'decides and declares it. Meanwhile the workflow stays manual.')
+OVERRIDE_TAIL = '/.claude/toolkit-override/supervision.json'
+DECLARERS = ('owner', 'free')   # session roles that may change actions_auto_allowed
 
 
 def _append(name, text):
@@ -99,19 +113,70 @@ def nearest_dir(path):
     return here or None
 
 
+def _declared(text):
+    """The value of `actions_auto_allowed` in a supervision override's text; KeyError when the text is not a JSON
+    object (nothing can be said about it)."""
+    try:
+        data = json.loads(text) if text.strip() else {}
+    except ValueError:
+        raise KeyError('not json')
+    if not isinstance(data, dict):
+        raise KeyError('not an object')
+    return data.get('actions_auto_allowed')
+
+
+def session_role(session, cwd):
+    """The supervision role of a CLI session in the project of `cwd` ('owner', 'mailbox', 'supervised', 'free'); 'free'
+    when the supervision library is missing or fails (the gate then lets the write through)."""
+    try:
+        from supervisor import session_roles
+        return session_roles.session_role(session, cwd)[0]
+    except Exception:
+        log_error()
+        return 'free'
+
+
+def decide_declaration(payload, tool, tool_input, path, cwd):
+    """Deny a supervised child or the questions session that changes actions_auto_allowed (see the module docstring)."""
+    try:
+        with open(path, encoding='utf-8', errors='replace') as handle:
+            before = handle.read()
+    except OSError:
+        before = ''
+    try:
+        changed = _declared(before if before.strip() else '{}') != _declared(resulting_content(tool, tool_input, path))
+    except KeyError:
+        return
+    if not changed:
+        return
+    sid = str(payload.get('session_id') or '-')
+    role = session_role(sid, cwd or nearest_dir(path) or os.getcwd())
+    if role in DECLARERS:
+        log_decision(sid, f'declare-{role}', path)
+        return
+    log_decision(sid, f'deny-declare-{role}', path)
+    deny(DECLARER_REASON.format(path=path))
+
+
 def decide(payload):
     tool = payload.get('tool_name')
     tool_input = payload.get('tool_input')
     if wt is None or tool not in TOOLS or not isinstance(tool_input, dict):
         return
     path = tool_input.get('file_path') or ''
-    if not isinstance(path, str) or not wt.is_workflow_path(path):
+    if not isinstance(path, str):
+        return
+    override = ('/' + path.replace(os.sep, '/')).endswith(OVERRIDE_TAIL)
+    if not override and not wt.is_workflow_path(path):
         return
     cfg = _load_config('supervision', DEFAULTS)
     if cfg.get('actions_manual_only') is not True:
         return
     cwd = payload.get('cwd') if isinstance(payload.get('cwd'), str) else ''
     path = os.path.join(cwd, path) if cwd and not os.path.isabs(path) else path
+    if override:
+        decide_declaration(payload, tool, tool_input, path, cwd)
+        return
     exempt = cfg.get('actions_exempt_paths')
     if isinstance(exempt, list) and wt.exempt(path, exempt):
         return
