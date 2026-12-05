@@ -1,3 +1,8 @@
+# Declaring a workflow (`actions_auto_allowed` in `.claude/toolkit-override/supervision.json`) is the supervisor's: the
+# probes about it build a project `demo` with a live supervisor lock (session `cli-sup`) through `files`, and a project
+# `quiet` nobody supervises. The hook fails open: a role or a lock that cannot be computed, or any exception, lets the
+# call through (see its docstring); `test_actions_manual_only.GateFailureTest` covers those, because a probe cannot
+# make the supervision library fail.
 # The hook is silent unless the option `actions_manual_only` of the `supervision` config piece is on, so the probes that
 # need it use a throwaway repository with that config.
 piece: actions-trigger-gate
@@ -40,5 +45,48 @@ probes:
     stdout: empty
   - name: unparseable stdin fails open
     stdin_raw: "{not json"
+    exit: [0]
+    stdout: empty
+  # --- who may declare a workflow --------------------------------------------------------------------------------
+  - name: a supervised child cannot declare an automatic workflow
+    repo: demo
+    config_json: {actions_manual_only: true}
+    env: {SUPERVISOR_LOCK_HOME: "{dir}/sup", SUPERVISOR_SESSIONS_DIR: "{dir}/cli", SUPERVISOR_APP_SESSIONS_GLOB: "{dir}/app/*/*/local_*.json"}
+    files:
+      sup/locks/demo.json: {key: demo, project: demo, checkout: "{repo}", common_dir: "{repo}/.git", session_id: local_sup, state: running, phase: "", round: 0, started: "{now}", heartbeat: "{now}"}
+      cli/sup.json: {sessionId: cli-sup, hostSessionId: local_sup}
+    stdin: {tool_name: Write, session_id: cli-child, tool_input: {file_path: .claude/toolkit-override/supervision.json, content: '{"actions_auto_allowed": [{"workflow": "deps.yml", "why": "builds the cloud test image when the lock file changes"}]}'}}
+    exit: [0]
+    stdout: json
+    contains: ['"deny"', "decided by the project's supervisor", 'actions_auto_allowed']
+  - name: the supervisor of the project declares it
+    repo: demo
+    config_json: {actions_manual_only: true}
+    env: {SUPERVISOR_LOCK_HOME: "{dir}/sup", SUPERVISOR_SESSIONS_DIR: "{dir}/cli", SUPERVISOR_APP_SESSIONS_GLOB: "{dir}/app/*/*/local_*.json"}
+    stdin: {tool_name: Write, session_id: cli-sup, tool_input: {file_path: .claude/toolkit-override/supervision.json, content: '{"actions_auto_allowed": [{"workflow": "deps.yml", "why": "builds the cloud test image when the lock file changes"}]}'}}
+    exit: [0]
+    stdout: empty
+  - name: a child cannot write the declaration over a file that is not JSON
+    repo: demo
+    config_json: {actions_manual_only: true}
+    env: {SUPERVISOR_LOCK_HOME: "{dir}/sup", SUPERVISOR_SESSIONS_DIR: "{dir}/cli", SUPERVISOR_APP_SESSIONS_GLOB: "{dir}/app/*/*/local_*.json"}
+    files:
+      demo/.claude/toolkit-override/supervision.json: "{"
+    stdin: {tool_name: Write, session_id: cli-child, tool_input: {file_path: .claude//toolkit-override/./supervision.json, content: '{"actions_auto_allowed": [{"workflow": "deps.yml", "why": "builds the cloud test image when the lock file changes"}]}'}}
+    exit: [0]
+    stdout: json
+    contains: ['"deny"', "decided by the project's supervisor"]
+  - name: a child may edit another key of the override
+    repo: demo
+    config_json: {actions_manual_only: true}
+    env: {SUPERVISOR_LOCK_HOME: "{dir}/sup", SUPERVISOR_SESSIONS_DIR: "{dir}/cli", SUPERVISOR_APP_SESSIONS_GLOB: "{dir}/app/*/*/local_*.json"}
+    stdin: {tool_name: Write, session_id: cli-child, tool_input: {file_path: .claude/toolkit-override/supervision.json, content: '{"deploy_excluded": true}'}}
+    exit: [0]
+    stdout: empty
+  - name: in a project nobody supervises the session declares it
+    repo: quiet
+    config_json: {actions_manual_only: true}
+    env: {SUPERVISOR_LOCK_HOME: "{dir}/sup", SUPERVISOR_SESSIONS_DIR: "{dir}/cli", SUPERVISOR_APP_SESSIONS_GLOB: "{dir}/app/*/*/local_*.json"}
+    stdin: {tool_name: Write, session_id: cli-child, tool_input: {file_path: .claude/toolkit-override/supervision.json, content: '{"actions_auto_allowed": [{"workflow": "deps.yml", "why": "builds the cloud test image when the lock file changes"}]}'}}
     exit: [0]
     stdout: empty

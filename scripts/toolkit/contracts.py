@@ -15,6 +15,10 @@ global/contracts/<piece>.yaml:
       repo: demo-repo          # run inside a throwaway git repository of this name (kept across the probes of one
                                # contract, so a later probe sees what an earlier one wrote), with an empty toolkit config
       config_json: {...}       # with `repo`: the content of the piece's own config file for this probe
+      files: {path: content}   # files written before the probe, under the contract's scratch folder (a relative path
+                               # that stays inside it); a string is written as is, anything else as JSON. Placeholders
+                               # in contents and in `env` values: {dir} the scratch folder, {repo} the probe's
+                               # repository (both real paths), {now} the current time in ISO 8601
       exit: [0]
       stdout: empty | json | empty-or-json | any
       contains: text           # optional substring of stdout (or a list of them: all must occur)
@@ -33,6 +37,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import yaml
@@ -101,6 +106,32 @@ def _repo(parent: Path, name: str) -> Path:
     return path
 
 
+def _expand(value, places: dict):
+    """`value` with every `{dir}`, `{repo}` and `{now}` of its strings replaced, through lists and objects."""
+    if isinstance(value, str):
+        for name, text in places.items():
+            value = value.replace('{' + name + '}', text)
+        return value
+    if isinstance(value, list):
+        return [_expand(item, places) for item in value]
+    if isinstance(value, dict):
+        return {key: _expand(item, places) for key, item in value.items()}
+    return value
+
+
+def _write_probe_files(probe: dict, folder: Path, places: dict) -> str:
+    """Write the `files` of a probe under FOLDER; '' when done, else why a path was refused."""
+    root = folder.resolve()
+    for rel, content in (probe.get('files') or {}).items():
+        target = (root / rel).resolve() if not Path(rel).is_absolute() else Path(rel)
+        if Path(rel).is_absolute() or root not in target.parents:
+            return f'files: {rel!r} must be a relative path inside the contract scratch folder'
+        target.parent.mkdir(parents=True, exist_ok=True)
+        content = _expand(content, places)
+        target.write_text(content if isinstance(content, str) else json.dumps(content), encoding='utf-8')
+    return ''
+
+
 def _default_config_dir(scratch: Path, number: int, piece: str, probe: dict) -> Path:
     """A config dir of its own for one probe: the toolkit's shipped defaults, plus the probe's `config_json` for its
     piece. A probe never reads the machine's installed config, so a value the override tuned (a switch turned on, a
@@ -138,7 +169,9 @@ def run_probes(target: Path, only_sources: set[str] | None = None, manifest: dic
                 cwd = Path(os.environ['HOME'])
                 if probe.get('repo'):
                     cwd = _repo(repos, probe['repo'])
-                env = dict(base, **{k: str(v) for k, v in (probe.get('env') or {}).items()})
+                places = {'dir': os.path.realpath(repos), 'repo': os.path.realpath(cwd),
+                          'now': datetime.now().astimezone().isoformat(timespec='seconds')}
+                env = dict(base, **{k: _expand(str(v), places) for k, v in (probe.get('env') or {}).items()})
                 if probe.get('repo'):
                     config = repos / 'config'
                     shutil.rmtree(config, ignore_errors=True)
@@ -151,6 +184,11 @@ def run_probes(target: Path, only_sources: set[str] | None = None, manifest: dic
                         scratch, ran, contract.get('config', contract['piece']), probe))
                 if probe.get('corrupt_config'):
                     env['CLAUDE_TOOLKIT_CONFIG_DIR'] = str(corrupt)
+                if probe.get('files'):
+                    refused = _write_probe_files(probe, repos, places)
+                    if refused:
+                        failures.append(Failure(contract['piece'], probe['name'], refused))
+                        continue
                 stdin = probe['stdin_raw'] if 'stdin_raw' in probe else (json.dumps(probe['stdin']) if 'stdin' in probe else '')
                 try:
                     r = subprocess.run(_argv(path) + [str(a) for a in probe.get('args') or []], input=stdin,
