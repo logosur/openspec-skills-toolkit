@@ -18,6 +18,11 @@ except ImportError:  # a copy of the package without the toolkit library: the de
     def _load_config(piece, defaults):
         return dict(defaults)
 try:
+    from toolkit_config import load as _load_raw
+except ImportError:  # a copy of the package without the toolkit library: the defaults
+    def _load_raw(piece, defaults=None):
+        return dict(defaults or {})
+try:
     from toolkit_config import load_minutes as _load_minutes
 except ImportError:  # a library older than `no-limit`, or none: the option is off
     def _load_minutes(piece, key):
@@ -73,7 +78,74 @@ DEFAULTS = {
     'decision_criterion': 'la opción mejor fundada en lo documentado (ante la duda, la más reversible)',
     'subprojects': {},
 }
+# The task watchdog (specs session-wait-watchdog and machine-queue-fairness). Kept apart from DEFAULTS because a wrong
+# value of these is reported on stderr (`_checked`), where load_checked drops it without a word.
+WATCHDOG_DEFAULTS = {
+    'waits_poll_s': 60,
+    'wait_unbounded_after_min': 20,
+    'wait_max_bound_min': 120,
+    'wait_stale_output_min': 10,
+    'deadwait_reannounce_min': 30,
+    'waits_stop_blocks_max': 2,
+    'developer_wait_paths': ['$XDG_DOWNLOAD_DIR', '$XDG_DESKTOP_DIR'],
+    'wait_gate_enabled': True,
+    'queued_exit_after_min': 60,
+    'queued_exit_renew_min': 120,
+    'slot_streak_decision_min': 120,
+    'slot_decision_renew_min': 120,
+    'streak_gap_s': 120,
+}
 CONFIG = _load_config('supervision', DEFAULTS)
+_RAW_CONFIG = _load_raw('supervision')
+
+
+def _watchdog_ok(key, value):
+    default = WATCHDOG_DEFAULTS[key]
+    if isinstance(default, bool):
+        return isinstance(value, bool)
+    if isinstance(default, list):
+        return isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
+    return (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+            and (not isinstance(default, int) or float(value).is_integer()))
+
+
+def watchdog_value(key, raw=None):
+    """The value of a watchdog key: the config piece's, or its default with one stderr line when it is of the wrong
+    type or out of range (zero, negative, not finite, a fraction where a count is meant)."""
+    default = WATCHDOG_DEFAULTS[key]
+    source = _RAW_CONFIG if raw is None else raw
+    if key not in source:
+        return default
+    value = source[key]
+    if _watchdog_ok(key, value):
+        return int(value) if isinstance(default, int) and not isinstance(default, bool) else value
+    print(f'supervisor-lock: config supervision.{key}={value!r} is not valid; using {default!r}', file=sys.stderr)
+    return default
+
+
+WAITS_POLL_S = watchdog_value('waits_poll_s')
+WAIT_UNBOUNDED_AFTER_MIN = watchdog_value('wait_unbounded_after_min')
+WAIT_MAX_BOUND_MIN = watchdog_value('wait_max_bound_min')
+WAIT_STALE_OUTPUT_MIN = watchdog_value('wait_stale_output_min')
+DEADWAIT_REANNOUNCE_MIN = watchdog_value('deadwait_reannounce_min')
+WAITS_STOP_BLOCKS_MAX = watchdog_value('waits_stop_blocks_max')
+DEVELOPER_WAIT_PATHS = tuple(watchdog_value('developer_wait_paths'))
+WAIT_GATE_ENABLED = watchdog_value('wait_gate_enabled')
+QUEUED_EXIT_AFTER_MIN = watchdog_value('queued_exit_after_min')
+QUEUED_EXIT_RENEW_MIN = watchdog_value('queued_exit_renew_min')
+SLOT_STREAK_DECISION_MIN = watchdog_value('slot_streak_decision_min')
+SLOT_DECISION_RENEW_MIN = watchdog_value('slot_decision_renew_min')
+STREAK_GAP_S = watchdog_value('streak_gap_s')
+
+
+def max_bound_min(cwd=None):
+    """The longest bound, in minutes, a background wait may have in the project of `cwd`: the machine's value, or the
+    project's own `wait_max_bound_min` when the machine's owner approved its override file (a key that relaxes a
+    control, class grant) and it is a positive whole number."""
+    value = project_get('supervision', 'wait_max_bound_min', cwd, None)
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return WAIT_MAX_BOUND_MIN
 
 # markers of automatic messages (the first one also tells an automatic turn from the developer's)
 ACCOUNT_SWITCH_MARKER = CONFIG['account_switch_marker']

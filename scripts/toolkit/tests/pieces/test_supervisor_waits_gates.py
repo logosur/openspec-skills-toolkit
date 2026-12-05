@@ -1,0 +1,137 @@
+"""The turn-end gates of dead waits: the lock owner's (reads the watcher's cache) and a supervised session's own
+(reads only its own process subtree)."""
+import json
+import os
+import time
+
+from scripts.toolkit.tests.pieces.test_supervisor_waits import LOOP
+from scripts.toolkit.tests.pieces.test_supervisor_waits_signal import SignalBase
+
+WATCHER = '~/.claude/scripts/supervisor-lock wait --owner local_sup --timeout 600'
+
+
+class GateBase(SignalBase):
+    def setUp(self):
+        super().setUp()
+        self.env.update(SUPERVISOR_SELFTEST_NO_REPORT='1', SUPERVISOR_SELFTEST_NO_TITLES='1',
+                        SUPERVISOR_SESSIONS_DIR=self.cli)
+        # the supervisor's own CLI process: a synthetic entry under the test runner's real pid
+        self.owner_pid = os.getpid()
+        self.add_session(self.owner_pid, session='cli-sup', host='local_sup', cwd=self.repo_dir)
+
+    def stop(self, session, tasks=True):
+        payload = {'hook_event_name': 'Stop', 'session_id': session, 'cwd': self.repo_dir, 'stop_hook_active': False,
+                   'last_assistant_message': 'Sigo con ello.'}
+        if tasks:
+            payload['background_tasks'] = [{'status': 'running', 'command': WATCHER}]
+        r = self.hook(payload)
+        return json.loads(r.stdout)['reason'] if r.stdout.strip() else ''
+
+    def hook(self, payload):
+        import subprocess
+        import sys
+        from scripts.toolkit.tests.pieces.test_supervisor_waits_signal import ENTRY
+        r = subprocess.run([sys.executable, ENTRY, 'hook'], input=json.dumps(payload), capture_output=True, text=True,
+                           env=self.env, timeout=60, cwd=self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn('Traceback', r.stderr)
+        return r
+
+
+class OwnerGateTest(GateBase):
+    def setUp(self):
+        super().setUp()
+        self.add_wait(101, self.cli_pid, LOOP, age=30 * 60, cwd=self.repo_dir)
+        self.assertEqual(len(self.deadwaits(self.watch())), 1)     # announces and writes the cache the gate reads
+
+    def test_unattended_dead_wait(self):
+        reason = self.stop('cli-sup')
+        self.assertIn('supervisor-lock waits --text local_a', reason)
+        self.assertIn('--sent local_a --pid 101', reason)
+
+    def test_attended(self):
+        self.cli_run('waits', '--dir', self.repo_dir, '--sent', 'local_a', '--pid', '101', '--delivery', 'delivered')
+        self.assertEqual(self.stop('cli-sup'), '')
+
+    def test_a_failed_delivery_does_not_count(self):
+        self.cli_run('waits', '--dir', self.repo_dir, '--sent', 'local_a', '--pid', '101', '--delivery', 'error')
+        self.assertIn('waits --text local_a', self.stop('cli-sup'))
+
+    def test_bounded(self):
+        first, second, third = (self.stop('cli-sup') for _ in range(3))
+        self.assertIn('waits --text local_a', first)
+        self.assertIn('waits --text local_a', second)
+        self.assertEqual(third, '')
+
+    def test_the_supervisors_own_dead_wait(self):
+        self.cli_run('waits', '--dir', self.repo_dir, '--sent', 'local_a', '--pid', '101', '--delivery', 'delivered')
+        self.add_wait(201, self.owner_pid, 'until [ -f /tmp/own-result ]; do sleep 5; done', age=30 * 60, cwd=self.repo_dir)
+        self.watch(timeout='2')
+        reason = self.stop('cli-sup')
+        self.assertIn('espera propia muerta', reason)
+        self.assertIn('kill 201', reason)
+
+    def test_a_session_the_developer_drives_does_not_block(self):
+        cache_path = os.path.join(self.env['SUPERVISOR_LOCK_HOME'], 'waits', f'{self.key}.cache.json')
+        with open(cache_path) as fh:
+            cache = json.load(fh)
+        cache['waits'][0]['driven'] = True
+        with open(cache_path, 'w') as fh:
+            json.dump(cache, fh)
+        self.assertEqual(self.stop('cli-sup'), '')
+
+    def test_a_stale_cache_blocks_nothing(self):
+        cache_path = os.path.join(self.env['SUPERVISOR_LOCK_HOME'], 'waits', f'{self.key}.cache.json')
+        with open(cache_path) as fh:
+            cache = json.load(fh)
+        cache['time'] = time.time() - 3600
+        with open(cache_path, 'w') as fh:
+            json.dump(cache, fh)
+        self.assertEqual(self.stop('cli-sup'), '')
+
+    def test_a_broken_cache_fails_open(self):
+        with open(os.path.join(self.env['SUPERVISOR_LOCK_HOME'], 'waits', f'{self.key}.cache.json'), 'w') as fh:
+            fh.write('{broken')
+        self.assertEqual(self.stop('cli-sup'), '')
+
+
+class OwnGateTest(GateBase):
+    def test_a_child_ends_its_turn_with_a_dead_loop(self):
+        self.add_wait(101, self.cli_pid, LOOP, age=30 * 60, cwd=self.repo_dir)
+        reason = self.stop('cli-a', tasks=False)
+        self.assertTrue(reason.startswith('[espera muerta]'), reason)
+        self.assertIn('pid 101', reason)
+        self.assertIn('UNBOUNDED', reason)
+
+    def test_once_per_wait_and_class(self):
+        self.add_wait(101, self.cli_pid, LOOP, age=30 * 60, cwd=self.repo_dir)
+        self.assertNotEqual(self.stop('cli-a', tasks=False), '')
+        self.assertEqual(self.stop('cli-a', tasks=False), '')
+        self.add_wait(102, self.cli_pid, 'until [ -f /tmp/other-result ]; do sleep 5; done', age=40 * 60,
+                      cwd=self.repo_dir)
+        self.assertIn('pid 102', self.stop('cli-a', tasks=False))
+
+    def test_a_legitimate_wait_does_not_block(self):
+        self.add_wait(101, self.cli_pid, 'timeout 900 ' + LOOP, age=30 * 60, cwd=self.repo_dir)
+        self.assertEqual(self.stop('cli-a', tasks=False), '')
+
+    def test_only_its_own_subtree_is_read(self):
+        self.add_wait(201, self.owner_pid, LOOP, age=30 * 60, cwd=self.repo_dir)     # the supervisor's, not the child's
+        self.assertEqual(self.stop('cli-a', tasks=False), '')
+
+    def test_the_questions_session_is_covered_too(self):
+        self.add_session(os.getppid(), session='cli-box', host='local_box', cwd=self.repo_dir)
+        self.write(os.path.join(self.tmp, 'app', 'acct', 'org', 'local_box.json'),
+                   json.dumps({'sessionId': 'local_box', 'cliSessionId': 'cli-box', 'cwd': self.repo_dir,
+                               'title': 'Preguntas de la supervisión de demo', 'lastActivityAt': 5}))
+        self.add_wait(301, os.getppid(), LOOP, age=30 * 60, cwd=self.repo_dir)
+        self.assertTrue(self.stop('cli-box', tasks=False).startswith('[espera muerta]'))
+
+    def test_the_hook_stays_fast_with_two_thousand_processes(self):
+        self.add_wait(101, self.cli_pid, LOOP, age=30 * 60, cwd=self.repo_dir)
+        for n in range(2000):
+            self.add_proc(10_000 + n, 1, ['worker', str(n)], age=100, fds=[])
+        started = time.monotonic()
+        reason = self.stop('cli-a', tasks=False)
+        self.assertLess(time.monotonic() - started, 4.0)
+        self.assertTrue(reason.startswith('[espera muerta]'), reason)
