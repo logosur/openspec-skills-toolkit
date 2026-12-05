@@ -130,8 +130,12 @@ def _hook_decide(raw):
             guard_report.record_report(owner, payload, session)
         except Exception:
             util.hook_log('hook-errors.log', traceback.format_exc().rstrip())
-        # the same for a status report of the reports session that the supervisor itself delivered (never raises)
-        reports_stop.note_final_text(owner, language.final_text(payload, session))
+        # the same for a status report of the reports session that the supervisor itself delivered. Reading the final
+        # text can raise (a transcript scan over its budget): that must never cost the controls behind this one
+        try:
+            reports_stop.note_final_text(owner, language.final_text(payload, session))
+        except Exception:
+            util.hook_log('hook-errors.log', 'reports-final-text\n' + traceback.format_exc().rstrip())
     paused = (providers.pause_of(owner.get('checkout')) or providers.fallback_of()) \
         if event in ('Stop', 'SessionStart') else None
     fallback = paused if paused and 'mode' in paused and 'episode' in paused else None
