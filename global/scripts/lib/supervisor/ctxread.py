@@ -2,23 +2,33 @@
 
 The context of a session is `input + cache_creation + cache_read` tokens of the `usage` of its newest main-chain
 assistant record. A compaction is a user record with `isCompactSummary` true; the context right after one is the first
-assistant record after it. Subagent work (`isSidechain`) never counts. The file is scanned forward once and then only
-from where the last scan stopped, so a poll every few minutes costs one small read; the scan has a time budget, and a
-file that cannot be read in time or at all gives None (the caller treats that as «not due», never as due).
+assistant record after it. Subagent work (`isSidechain`) never counts.
+
+Transcripts reach 1 GB, and the Stop hook has a 10 s limit, so a read never starts at byte 0 of a big file (review
+defect 2). A cold read takes only the last `TAIL_BYTES` (aligned to the next line); what was learned is kept on disk
+(`<supervisor home>/ctxcache/`, one small file per transcript, valid for the same inode, a size not smaller than the
+one read and the same bytes just before the point read), so the next read of any process only scans what was appended since. When more than `TAIL_BYTES` were appended
+since the cached read, only the new tail is read and the compactions in between are unknown (`partial`). Compactions
+before the window of a cold read are unknown too: `partial` says so, and an unknown compaction can only make a session
+less due, never more. A file that cannot be read gives no data; a scan over its time budget gives no data with the
+reason `budget`; a window with no usable assistant record gives `ctx_now` None with the reason `no-usage-in-tail`.
 """
+import hashlib
 import json
 import os
 import time
 
 from . import util
 
-SCAN_BUDGET_S = 20
+TAIL_BYTES = 4 << 20       # the most a read takes from a transcript (a cold read, or a gap since the cached one)
+SCAN_BUDGET_S = 2          # a 4 MB window parses in tens of milliseconds; past this the reading is «no data»
 _CHUNK = 1 << 20
-_STATE = {}   # path -> (offset, inode, state): the incremental scan of a transcript
+CACHE_DIR = 'ctxcache'
 
 
 def _fresh():
-    return {'ctx_now': None, 'ctx_ts': None, 'post_compact': None, 'compactions': [], 'await_post': False}
+    return {'ctx_now': None, 'ctx_ts': None, 'post_compact': None, 'compactions': [], 'await_post': False,
+            'partial': False}
 
 
 def _usage_tokens(rec):
@@ -65,36 +75,107 @@ def _take(state, line):
         state['await_post'] = False
 
 
-def read(path, budget_s=SCAN_BUDGET_S):
-    """{ctx_now, ctx_ts, post_compact, compactions: [epoch of each compact summary]} or None when unreadable/over budget.
+# ------------------------------------------------------------------------------------------------------- disk cache
 
-    `ctx_now` is None while the transcript has no usable assistant record yet."""
+def cache_path(path):
+    digest = hashlib.sha1(os.path.realpath(path).encode('utf-8', 'replace')).hexdigest()[:24]
+    return os.path.join(util.home(), CACHE_DIR, digest + '.json')
+
+
+SIG_BYTES = 256
+
+
+def _signature(path, offset):
+    """Digest of the bytes just before `offset`: a file rewritten in place (same inode, not shorter) does not match."""
+    try:
+        with open(path, 'rb') as fh:
+            fh.seek(max(0, offset - SIG_BYTES))
+            return hashlib.sha1(fh.read(min(offset, SIG_BYTES))).hexdigest()
+    except OSError:
+        return None
+
+
+def _cache_load(path, st):
+    """(offset, state) of the cached scan of this very file, else None (another inode, a shorter file, other bytes
+    before the cached offset, no cache)."""
+    data = util.read_json(cache_path(path), None)
+    if not isinstance(data, dict) or data.get('path') != os.path.realpath(path) or data.get('inode') != st.st_ino:
+        return None
+    offset, state = data.get('offset'), data.get('state')
+    if not isinstance(offset, int) or offset > st.st_size or not isinstance(state, dict):
+        return None
+    if data.get('sig') != _signature(path, offset):
+        return None
+    base = _fresh()
+    for key in base:
+        if key in state:
+            base[key] = state[key]
+    if not isinstance(base['compactions'], list):
+        return None
+    return offset, base
+
+
+def _cache_save(path, st, offset, state):
+    try:
+        target = cache_path(path)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        util.write_json_atomic(target, {'path': os.path.realpath(path), 'inode': st.st_ino, 'offset': offset,
+                                        'sig': _signature(path, offset), 'state': state, 'at': time.time()})
+    except OSError:
+        pass   # a cache that cannot be written only costs a tail read next time
+
+
+# ---------------------------------------------------------------------------------------------------------- reading
+
+def read_info(path, budget_s=SCAN_BUDGET_S, max_bytes=TAIL_BYTES):
+    """(info, reason). `info` is {ctx_now, ctx_ts, post_compact, compactions: [epoch of each compact summary], partial,
+    bytes_read} or None; `reason` is None, 'unreadable', 'budget' or 'no-usage-in-tail' (`ctx_now` is None)."""
     try:
         st = os.stat(path)
     except (OSError, TypeError):
-        return None
-    cached = _STATE.get(path)
-    if cached and cached[1] == st.st_ino and cached[0] <= st.st_size:
-        offset, _, state = cached
+        return None, 'unreadable'
+    cached = _cache_load(path, st)
+    if cached and st.st_size - cached[0] <= max_bytes:
+        offset, state, align = cached[0], cached[1], False
     else:
-        offset, state = 0, _fresh()
+        offset = max(0, st.st_size - max_bytes)
+        align = offset > 0
+        state = cached[1] if cached else _fresh()
+        if cached:   # more was appended than one window: what lies in between is unknown
+            state['await_post'] = False
+        state['partial'] = bool(state['partial'] or align)
     deadline = time.monotonic() + budget_s
+    read_bytes = 0
     try:
         with open(path, 'rb') as fh:
             fh.seek(offset)
             tail = b''
             while True:
                 if time.monotonic() > deadline:
-                    return None
-                chunk = fh.read(_CHUNK)
+                    if not align:   # keep the progress (from a line boundary): the next read goes on from here
+                        _cache_save(path, st, offset, state)
+                    return None, 'budget'
+                chunk = fh.read(min(_CHUNK, max(0, st.st_size - offset - len(tail))) or _CHUNK)
                 if not chunk:
                     break
+                read_bytes += len(chunk)
                 data = tail + chunk
                 lines = data.split(b'\n')
                 tail = lines.pop()   # an unfinished last line waits for the next read
+                if align:
+                    if not lines:
+                        tail = b''   # no line boundary yet: drop the cut line we started in
+                        offset += len(data)
+                        continue
+                    cut = lines.pop(0)
+                    offset += len(cut) + 1
+                    data = data[len(cut) + 1:]
+                    align = False
                 for line in lines:
                     _take(state, line)
                 offset += len(data) - len(tail)
+                if offset + len(tail) >= st.st_size:
+                    break
             if tail:   # a last line with no newline yet: read it, but resume before it
                 probe = {k: (list(v) if isinstance(v, list) else v) for k, v in state.items()}
                 _take(probe, tail)
@@ -102,10 +183,18 @@ def read(path, budget_s=SCAN_BUDGET_S):
             else:
                 result = state
     except OSError:
-        return None
-    _STATE[path] = (offset, st.st_ino, state)
-    return {'ctx_now': result['ctx_now'], 'ctx_ts': result['ctx_ts'], 'post_compact': result['post_compact'],
-            'compactions': list(result['compactions'])}
+        return None, 'unreadable'
+    _cache_save(path, st, offset, state)
+    info = {'ctx_now': result['ctx_now'], 'ctx_ts': result['ctx_ts'], 'post_compact': result['post_compact'],
+            'compactions': list(result['compactions']), 'partial': bool(result['partial']), 'bytes_read': read_bytes}
+    return info, (None if info['ctx_now'] is not None else 'no-usage-in-tail')
+
+
+def read(path, budget_s=SCAN_BUDGET_S, max_bytes=TAIL_BYTES):
+    """The `info` of `read_info`, or None when the transcript is unreadable or its scan ran over the budget.
+
+    `ctx_now` is None while the transcript (or the window read of it) has no usable assistant record."""
+    return read_info(path, budget_s, max_bytes)[0]
 
 
 def compactions_since(info, since):
@@ -115,8 +204,12 @@ def compactions_since(info, since):
 
 
 def forget(path=None):
-    """Drop the cached scan of one transcript, or of all (tests)."""
-    if path is None:
-        _STATE.clear()
-    else:
-        _STATE.pop(path, None)
+    """Drop the cached scan of one transcript, or of every transcript (tests)."""
+    folder = os.path.join(util.home(), CACHE_DIR)
+    targets = [cache_path(path)] if path else ([os.path.join(folder, n) for n in os.listdir(folder)]
+                                               if os.path.isdir(folder) else [])
+    for target in targets:
+        try:
+            os.unlink(target)
+        except OSError:
+            pass

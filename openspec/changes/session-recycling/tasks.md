@@ -223,10 +223,19 @@ Each item: first a test that reproduces the finding and fails, then the fix, the
 
 - [x] 10.1 **The asking command is not work in flight (defect 1).** B6 and `baton --lint` skip the chain of processes
   that runs the command itself (this process and its ancestors: the Bash tool's `bash -c`, the hook's shell); any other
-  shell child of the session still holds it (D14.20).
+  shell child of the session still holds it (D15.20).
   Check: `OwnCommandIsNotInFlightTest`: `recycle`, `--apply`, `baton --lint` and the Stop hook run through a `bash -c`
   child of the session's process; a second background command still gives `held=B6` and `in-flight-unlisted`.
+- [x] 10.2 **The context is read from the end, within a byte cap (defect 2).** `ctxread` reads at most the last 4 MB of a
+  transcript and keeps what it learned on disk (`ctxcache/`, checked by inode, size and the bytes before the point
+  read), so the next process reads only what was appended; a scan over its budget or an unreadable file is a row with
+  `no_data` (and a `NO-DATA` line), never a silent «not due». The Stop hook's recycle block evaluates only its own
+  session and takes the others from the last full evaluation (D15.22). `open_subagent` and the other walks already read
+  a bounded tail.
+  Check: `BoundedReadTest`: a cold read of a 300 MB transcript takes under 0.5 s and reads under 8 MB, the next process
+  reads under 64 KB, the budget gives `budget`, an unreadable file a `no_data` row, and the Stop block with twelve
+  300 MB sessions opens only its own transcript in under 1 s.
 - [x] 10.6 **Background subagents are work in flight (defect 6).** B6 and the lint count every subagent of the session's
-  live CLI process whose `meta.json` has no `finished` (D14.21), besides the foreground call without its result.
+  live CLI process whose `meta.json` has no `finished` (D15.21), besides the foreground call without its result.
   Check: `BackgroundSubagentTest`: a running one holds B6, the lint and `--apply`; a finished one, one of an older
   process and one of a session without a live process do not.
