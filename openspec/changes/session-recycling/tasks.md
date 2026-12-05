@@ -1,0 +1,180 @@
+# Tasks — session-recycling
+
+Requirement references: **SR** = `specs/session-recycling/spec.md`. Design decisions: **D1**–**D13** and facts **F**/**H**
+in `design.md`.
+
+## 0. Feasibility, before any code (real app, throwaway sessions only)
+
+Every test runs on throwaway sessions:
+- the parent opens them in a turn the developer began;
+- they are titled `recycle-probe-<n>` and sit in a scratch folder outside any project, so no lock or supervision sees them;
+- they are archived at the end.
+
+Each test writes its observation to `evidence/feasibility.md`: what was done, what the app answered, and the transcript
+and CLI ids before and after. Each ends with the branch it selects. No test touches a real supervisor.
+
+- [ ] 0.1 **Remote Control without a client (H4, B13).**
+  - Steps: probe P1 (idle) gets Remote Control on, with no client connected. The parent calls clear on P1. Then the
+    same with a client connected (the developer's phone or a browser).
+  - Then, if the first clear is refused: Remote Control off on P1, clear, Remote Control on. Note the bridge copy's
+    title before and after.
+  - Settles: B13 is «client connected» only (first clear accepted), or «Remote Control on» (refused). In the second
+    case, add to task 4.4 the off/clear/on sequence through the scheduled task, and to 5.2 a titles sync check for the new
+    bridge copy.
+- [ ] 0.2 **What wakes a cleared session; does its watcher survive (H3).**
+  - Steps: probe P2 starts `bash -c 'sleep 90; echo DONE'` with `run_in_background`, then clears itself (`"self"`) and
+    ends its turn.
+  - Observe:
+    - whether the process is still alive after the clear (`ps`);
+    - whether its exit starts a turn in the fresh context, and what that turn receives;
+    - whether anything else starts a turn.
+  - Settles: branch A of D9 (survives and wakes) or branch B (killed, or survives without waking). Record which.
+- [ ] 0.3 **SessionStart on a clear; owner mapping (H1, H2).**
+  - Steps: the probe folder's `.claude/settings.local.json` (never the user-level settings) declares a SessionStart hook
+    that appends its stdin payload to a scratch file. The parent clears P3.
+  - Record:
+    - `source`;
+    - `session_id` before and after;
+    - the CLI record (`sessionId`, `hostSessionId`);
+    - the app record (`cliSessionId`) at the moment the hook ran, and 5 s later.
+  - Settles:
+    - H2 (source `clear`: SR «pick-up text» holds as written; another value: the hook branch matches that value);
+    - H1 (records already updated: no change; lagging: the pick-up text also goes in the first wake's message, and
+      `local_owner_of` retries once after 2 s for `clear`).
+- [ ] 0.4 **Lock, titles and the skill proof across a clear.**
+  - Steps: in a scratch `SUPERVISOR_HOME`, P4 acquires a test lock (`supervisor-lock acquire`), sets `--skill-seen`, has
+    a title. The parent clears P4.
+  - Check:
+    - `status --session <P4>` still says `MINE`;
+    - `titles --json` proposes no rename;
+    - `get_session` shows the same title;
+    - the Stop gate, with `skill_seen` nulled by hand, blocks P4's next turn end until it invokes the skill.
+  - Settles: D1 holds as written, or the lookups that break are added to task 3.
+- [ ] 0.5 **What a fresh context carries (H5).**
+  - Steps: P5 invokes two skills, then clears itself. In the fresh context it invokes one of them again. Record the
+    context breakdown (the app's context view, or the first assistant record's `usage`) right after the clear and after
+    the second invocation.
+  - Settles: `fresh_base_tokens` and `pickup_tokens` (D4) for this machine. Expected: base only, then base + one skill.
+    Record the measured numbers in `evidence/diagnosis.md`.
+- [ ] 0.6 **Starter rights after DETACH (H6).**
+  - Steps: the parent starts P6 as its child, then detaches it to the top level as `titles` asks for a questions session,
+    then calls clear on it. Also try clear on a session the parent did not start.
+  - Settles: «clear» (accepted: D6 as written) or «message» (refused: helpers clear themselves on the supervisor's
+    message; SR «Helpers» branch).
+- [ ] 0.7 **Cache lifetime and usage reading (H7, T2).**
+  - Steps:
+    - over the last 7 days of usage-watch records, measure the share of `cw1h` against `cw5` in supervision sessions,
+      and, for wakes after idle gaps of 6, 30 and 90 minutes, whether the first call was a cache write or a read;
+    - check whether anything under `global/scripts/lib/supervisor/` already reads the account's usage percentage.
+  - Settles:
+    - `cache_ttl_min` (5 or 60);
+    - whether `--usage-pct` stays required (D13).
+
+## 1. Configuration and reading
+
+- [ ] 1.1 Add the `recycle` object to `global/config/supervision.json` and `settings.DEFAULTS`, with per-key validation
+  (SR «Off restores today's behaviour»; D12).
+  Check: unit tests for each wrong type (string, negative, `null`, list, map) keeping the default; `enabled` wrong is off.
+- [ ] 1.2 Transcript reader for context now, compactions and post-compaction context (SR «Context size and compactions»).
+  Check: fixtures with 0, 1 and 3 compactions, a sidechain call that must be ignored, an unreadable file, and a scan over
+  budget.
+
+## 2. Detector
+
+- [ ] 2.1 Triggers T1–T6 with their episodes, and the saving formula (SR «due only when…»; D3, D4).
+  Check: one test per scenario of that requirement; mutating each threshold comparison makes a test fail.
+- [ ] 2.2 Blockers B1–B13 (SR «runs only when no blocker holds»; D5). Reuse `providers.pause_of`,
+  `ask_gate.developer_present`, `developer.developer_messages`, census and the ask queue; never re-implement presence.
+  Check: one test per blocker scenario; each blocker alone holds a due recycle.
+- [ ] 2.3 `supervisor-lock recycle [--session] [--json] [--usage-pct]` with exit codes 0, 1 and 5, and `RECYCLE-OFF`
+  (D13).
+  Check: self-test checks for each exit code, with output tokens.
+
+## 3. Baton
+
+- [ ] 3.1 `recycle --baton-path` with the template and its fall-back (SR «written to the configured path»).
+  Check: default, template, relative template, unknown placeholder.
+- [ ] 3.2 `baton --lint` with every finding of SR «A baton that fails the lint blocks the recycle».
+  Check: one fixture per finding plus a clean baton; mutation of the size and age checks fails a test.
+
+## 4. Apply, clear and pick-up
+
+- [ ] 4.1 `recycle --apply`, `--done`, `--picked-up` with the marker, `skill_seen` reset and logs (SR «Applying a recycle»,
+  «pick-up is confirmed»).
+  Check: refusal writes nothing (lock file and marker directory unchanged); success writes all three; `--picked-up`
+  without a marker exits 7.
+- [ ] 4.2 SessionStart branch for `clear` with a fresh marker, per role, after the pause/fallback branch and only with the
+  option on (SR «SessionStart hook gives a recycled session its pick-up text»; branch chosen by 0.3).
+  Check: scenarios of that requirement, plus `compact`/`startup`/`resume` unchanged byte for byte.
+- [ ] 4.3 Wake of the fresh context, branch selected by 0.2. Either:
+  - **A:** `wait --after-recycle` and `PICKUP`;
+  - **B:** the Stop-gate exemption while the marker is fresh, and the `recycled` reason in `revive` with its text.
+
+  Check: the scenarios of SR «A cleared supervisor is woken»; a stale marker gives no exemption.
+- [ ] 4.4 Scheduled task: deliver `recycled` targets (and, only if 0.1 required it, the Remote Control off/clear/on steps)
+  in `global/scheduled-tasks/reanimar-supervisoras/SKILL.md`.
+  Check: contract probe in `global/contracts/` for the new reason; the task text names no project.
+- [ ] 4.5 Clear dropped and pick-up failed detection (SR «pick-up is confirmed and a failed pick-up falls back»).
+  Check: both scenarios.
+
+## 5. Signals and gate
+
+- [ ] 5.1 `RECYCLE` line in `beat` (stderr) and as a `wait` exit, in a cycle and in guard, once per episode (SR «Signals,
+  gate and backstop»).
+  Check: a guard watcher exits once per idle stretch; a cycle watcher does not repeat.
+- [ ] 5.2 Stop-gate block, at most `stop_blocks_max` per session and trigger episode, placed after the developer, cut and
+  titles blocks.
+  Check: the gate-limit scenario; a held recycle never blocks.
+
+## 6. Helpers and children
+
+- [ ] 6.1 Helpers: role texts and the clear by the supervisor (or the message branch from 0.6) (SR «Helpers»).
+  Check: scenario «Idle closing session cleared»; a questions session with an asked item is never cleared.
+- [ ] 6.2 Children, behind `roles` containing `child` (SR «Children»).
+  Check: dirty worktree, unpushed commit, check not recorded, developer-started child: each refuses.
+
+## 7. Skill and rule texts
+
+- [ ] 7.1 Supervision skill references, in Spanish like the rest of the skill, with code and commands in English:
+  - `vigilancia.md`: the `RECYCLE` and `PICKUP` rows of the signal table, and the self-recycle order;
+  - `arranque.md`: the pick-up after a recycle;
+  - `registro-y-cierre.md`: the baton next to the registry, and what goes where;
+  - `anti-patrones.md`: never clear with work in flight, never clear a session the developer drives, never copy the
+    registry into the baton;
+  - `cambios.md`: a dated entry with the one-time steps.
+
+  Check: `supervisor-lock skill-lint` passes; the core stays under its limit.
+- [ ] 7.2 Default proposal texts of `large-context` and `large-context-group` in `global/scripts/lib/usage_watch/config.py`
+  (SR «large-context points to recycling»).
+  Check: usage-watch self-test passes; the text contains no `supervisor-lock`.
+
+## 8. Repository checks
+
+- [ ] 8.1 Self-test checks for every exit code and signal; unit tests in `scripts/toolkit/tests/pieces/`.
+  Check: `supervisor-lock self-test` passes on the repo copy.
+- [ ] 8.2 Validators and privacy check.
+  Check: `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py` and
+  `python3 scripts/privacy-check.py --staged --require-private` exit 0.
+- [ ] 8.3 Full suite in the cloud (`cloud-tests request --suite full --ref <branch>`); its green is cited with
+  `cloud-tests result <run>`.
+
+## 9. Production verification (after install, with the option on in the private override)
+
+- [ ] 9.1 [prod-verify] **Helpers first.** Turn on `roles: ["questions", "closer"]` only. Over 48 hours, compare with the
+  48 hours before:
+  - per helper, the cold-write tokens of each first response after an idle gap over the cache lifetime;
+  - the number of helper wakes that rewrote more than 100 000 tokens.
+
+  Accept when the median cold write per helper wake falls below 120 000.
+- [ ] 9.2 [prod-verify] **Supervisors.** Add `supervisor`. Over the next account rotation and 48 hours, compare against
+  `evidence/diagnosis.md` M2:
+  - the cold-write tokens in the 40 minutes after the rotation;
+  - the mean context per supervisor call;
+  - `recycle --report` (context before and after, pick-up delay);
+  - every `PICKUP-FAILED`.
+
+  Accept when no pick-up failed, and the mean supervisor context per call is at least 25 % below the 48 hours before.
+- [ ] 9.3 [prod-verify] **Calibration.** If 9.2 shows the fresh context after pick-up more than 20 % above
+  `fresh_base_tokens + pickup_tokens`, or 0.7 found a cache lifetime other than 60 minutes, update the defaults and
+  record the decision in `design.md` (new D-entry with the numbers).
+- [ ] 9.4 Archive the change (`/archiva-tarea session-recycling`).
