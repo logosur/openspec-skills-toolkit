@@ -7,6 +7,7 @@ through a temporary config directory and nothing reads the machine's own state.
 import importlib.util
 import json
 import os
+import re
 import sys
 import unittest
 
@@ -564,6 +565,49 @@ class DeclarationGateTest(sl.TitlesBase):
         with open(os.path.join(self.config, 'supervision.json'), 'w') as handle:
             json.dump({'actions_manual_only': False}, handle)
         self.assertEqual(self.write('cli-child', {'actions_auto_allowed': self.ENTRY}), '')
+
+
+class TextsTest(unittest.TestCase):
+    """No shipped text sends the decision about an automatic workflow to the developer; the criterion lives in the
+    skill's reference, not in its core. Reads files only."""
+
+    SKILL = REPO_ROOT / 'global/skills/supervisa-sesiones'
+    TO_THE_OWNER = re.compile(r'project-override approve|aprueba el due|lo aprueba|owner approves|owner has not approved|'
+                              r'ask-queue add|keep it manual|mantenerlo manual', re.I)
+
+    def shipped(self):
+        roots = [REPO_ROOT / 'global', REPO_ROOT / 'README.md']
+        for root in roots:
+            for path in ([root] if root.is_file() else sorted(p for p in root.rglob('*') if p.is_file())):
+                try:
+                    yield path, path.read_text(encoding='utf-8')
+                except (UnicodeDecodeError, OSError):
+                    continue
+
+    def test_no_paragraph_about_the_key_asks_the_owner(self):
+        for path, text in self.shipped():
+            for block in re.split(r'\n\s*\n|\n(?=\s*(?:[-*|]|\d+\.)\s)', text):
+                if 'actions_auto_allowed' in block:
+                    with self.subTest(file=str(path.relative_to(REPO_ROOT)), block=block[:80]):
+                        self.assertIsNone(self.TO_THE_OWNER.search(block), block)
+
+    def test_the_criterion_is_in_the_reference_and_not_in_the_core(self):
+        text = (self.SKILL / 'reference/vigilancia.md').read_text(encoding='utf-8')
+        start = text.index('### Workflows automáticos: decide la supervisora')
+        section = text[start:text.index('\n### ', start + 4)]
+        for word in ('actions_auto_allowed', 'cloud-tests', 'panel', 'en su nombre', 'no va a la cola'):
+            self.assertIn(word, section)
+        row = next(line for line in text.splitlines() if line.startswith('| `ACTIONS'))
+        for word in ('ask-queue', 'dueño', 'aprueba'):
+            self.assertNotIn(word, row)
+        self.assertNotIn('actions_auto_allowed', (self.SKILL / 'SKILL.md').read_text(encoding='utf-8'))
+
+    def test_the_reload_step_closes_the_old_question(self):
+        text = (self.SKILL / 'reference/cambios.md').read_text(encoding='utf-8')
+        start = text.index('## 2026-12-05 (5)')
+        entry = text[start:text.index('\n## ', start + 4)]
+        for word in ('ask-queue close', 'no la vuelvas a presentar', '$L workflows', 'en su nombre'):
+            self.assertIn(word, entry)
 
 
 if __name__ == '__main__':

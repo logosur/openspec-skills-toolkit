@@ -28,7 +28,7 @@ One implementer, in order; each task has its own check before the next starts. `
 
 ## 3. Texts
 
-- [ ] 3.1 `reference/vigilancia.md` (row `ACTIONS` and the criterion section), `reference/anti-patrones.md` (57),
+- [x] 3.1 `reference/vigilancia.md` (row `ACTIONS` and the criterion section), `reference/anti-patrones.md` (57),
       `reference/cambios.md` (2026-12-05 reload step), `README.md` (classes and table), `global/rules/override-de-proyecto.md`.
       Check: `grep -rn "actions_auto_allowed" global README.md` shows no text that asks the owner to approve it;
       `PO` README table test passes.
