@@ -34,21 +34,24 @@ closing sessions, the title and the sidebar position stay as they are.
 
 - **When.** A recycle becomes *due* when a cold wake is foreseeable and the saving is worth it:
   - the session is about to sit idle for longer than the prompt cache lives (guard, a long wait, an idle helper);
-  - the account is close to its usage limit, so a rotation is near;
+  - the account is close to its usage limit, so a rotation is near (only when the supervisor passes the usage figure it
+    reads from the app; the automatic signals cannot read it);
   - as backstops, a number of compactions since the last recycle, or the context size right after a compaction.
 
   It only *runs* at a safe point. Nothing may be in flight that reports back to the session, there may be no merge,
   deploy or install under way, no unanswered message of the developer, the developer may not be driving the session, the
   project may not be paused, and the app may not have refused recently.
 - **Helpers first.** The supervisor clears its own idle questions and closing sessions. Their state is already on disk
-  (the ask queue, the closable list), so they need no baton, only their role text at the next wake.
+  (the ask queue, the closable list), so they need no baton. At the next wake they get only their role text, which
+  points them to the section of the supervision skill that holds their brief.
 - **The supervisor recycles itself.** Before the clear it writes a **baton**: a short hand-over note that holds only what
   lives in the conversation and nowhere else (the developer's open orders, word for word; what to read first; what to
   verify on disk before trusting it), plus a pointer to the registry, which stays the single home of the state. The baton
   file goes where the machine's private config says, which is meant to be the developer's vault. Without that config it
   goes next to the registry. A lint command checks the baton, and a baton that fails the lint blocks the recycle.
-- **Pick-up.** `supervisor-lock recycle --apply` writes a marker on disk, resets the lock's skill-seen proof and logs the
-  context size; then the session clears itself. On the clear, the SessionStart hook recognises the marker and gives the
+- **Pick-up.** `supervisor-lock recycle --apply` writes a marker on disk and logs the context size; then the session
+  queues a clear of itself, and its last turn on the old context ends without any Stop-hook block reopening it. Once the
+  clear is observed, the lock's proof that the skill was loaded counts as missing, so the fresh context must load it again. On the clear, the SessionStart hook recognises the marker and gives the
   fresh context its pick-up order: invoke the skill, prove its version, read the baton and the registry state, run the
   baton's checks on disk, re-arm the watcher. A new `revive` reason, `recycled`, wakes a cleared supervisor that nothing
   else wakes. If the pick-up fails, the session falls back to today's re-entry path, and the old transcript stays readable
