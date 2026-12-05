@@ -19,6 +19,21 @@ def proc_cwd(pid):
         return None
 
 
+def vitals_fields(job):
+    """` vitals=<verdict> cpu=<n>% rss=<n>GiB output=<age>` from the `vitals` of a holder in heavy-job's JSON, the only
+    liveness the supervision states about a job: it comes from the job's whole process tree and its output, never from
+    the parent process alone. A holder without vitals (an older heavy-job) says `vitals=unknown`."""
+    v = job.get('vitals') if isinstance(job.get('vitals'), dict) else {}
+    parts = [f' vitals={v.get("verdict") if v.get("verdict") in ("progressing", "stalled") else "unknown"}']
+    if util.num(v.get('tree_cpu_pct')) is not None:
+        parts.append(f'cpu={round(v["tree_cpu_pct"])}%')
+    if util.num(v.get('tree_rss_kib')) is not None:
+        parts.append(f'rss={v["tree_rss_kib"] / 1048576:.1f}GiB')
+    if util.num(v.get('output_age_s')) is not None:
+        parts.append('output=' + util.span(v['output_age_s']).replace(' ', ''))
+    return ' '.join(parts)
+
+
 def heavy_job_items(project, state, now=None):
     """Queue and slot facts of the project: ([queued], [long holders], text of the slots) from heavy-job's JSON."""
     now = time.time() if now is None else now
@@ -39,7 +54,7 @@ def heavy_job_items(project, state, now=None):
             alive = census.pid_alive(j.get('pid'))
             slots_text.append(f'hueco {",".join(str(s) for s in j.get("shown_slots") or j.get("slots") or [])} '
                               f'«{(j.get("label") or "-")[:60]}» de {j.get("project") or "?"} desde hace {util.span(held)}'
-                              f'{"" if alive else " (SU PROCESO NO EXISTE)"}')
+                              f'{vitals_fields(j)}{"" if alive else " (SU PROCESO NO EXISTE)"}')
             if match(j.get('cwd')):
                 holders.append((j, held))
     return queued, holders, slots_text, waiting
@@ -77,8 +92,8 @@ def heavy_events(project, state, now=None):
             names = '; '.join(f'«{(q.get("label") or "-")[:40]}» de {q.get("project") or "?"} ({util.span(w)})'
                               for q, w in (others or waiting)[:4])
             items.append((f'S{j.get("pid")}@{j.get("started")}',
-                          f'SLOTHELD pid={j.get("pid")} {util.span(held)} con hueco «{(j.get("label") or "-")[:60]}» '
-                          f'mientras esperan {len(waiting)}: {names}'))
+                          f'SLOTHELD pid={j.get("pid")} {util.span(held)} con hueco «{(j.get("label") or "-")[:60]}»'
+                          f'{vitals_fields(j)} mientras esperan {len(waiting)}: {names}'))
     reannounce = {'Q': QUEUED_REANNOUNCE_S, 'S': SLOTHELD_REANNOUNCE_S}
     lines = []
     for prefix in ('Q', 'S'):

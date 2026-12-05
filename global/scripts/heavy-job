@@ -215,6 +215,45 @@ CONFIG = _load_config('heavy-job', {'default_slots': 4, 'reap_grace_s': 10, 'orp
                                     'memory_psi_some_max_pct': 10, 'memory_top_holders': 10})
 SUPERVISION = _load_config('supervision', {'presence_min': 20})
 
+# Task watchdog settings (vitals and the checkpoint yield). A wrong value falls back to its default with one stderr
+# line; `load_checked` would drop it without a word, so these are read raw and checked here.
+WATCH_DEFAULTS = {'vitals_min_cpu_pct': 5, 'vitals_output_stale_s': 600,
+                  'yield': {'enabled': False, 'streak_max_min': 180, 'grace_min': 20}}
+_WATCH_WARNED = set()
+
+
+def _watch_positive(value):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool) and value == value
+            and value not in (float('inf'), float('-inf')) and value > 0)
+
+
+def _watch_bad(name, value, default):
+    if name not in _WATCH_WARNED:
+        _WATCH_WARNED.add(name)
+        print(f'heavy-job: config heavy-job.{name}={value!r} is not valid; using {default!r}', file=sys.stderr)
+    return default
+
+
+def watch_setting(key):
+    """A watchdog setting of the `heavy-job` config piece, with its default for a missing or wrong value. `yield` is
+    returned whole (a dict with its three keys, each checked on its own)."""
+    default = WATCH_DEFAULTS[key]
+    raw = _load_raw_config('heavy-job')
+    raw = raw if isinstance(raw, dict) else {}
+    if key not in raw:
+        return dict(default) if isinstance(default, dict) else default
+    value = raw[key]
+    if not isinstance(default, dict):
+        return value if _watch_positive(value) else _watch_bad(key, value, default)
+    if not isinstance(value, dict):
+        return _watch_bad(key, value, dict(default))
+    out = {}
+    for name, fallback in default.items():
+        item = value.get(name, fallback)
+        ok = isinstance(item, bool) if isinstance(fallback, bool) else _watch_positive(item)
+        out[name] = item if ok else _watch_bad(f'{key}.{name}', item, fallback)
+    return out
+
 # 0 = wait as long as needed. A limit would make a queued job die and lose its place.
 DEFAULT_MAX_WAIT = 0
 # Cloud tests (optional: cloud-tests comes with this module, and a project opts in with its .claude/cloud-tests.json):
@@ -1517,6 +1556,186 @@ def admission_inputs(pool, by_pool, unwrapped, mine):
     return holders, held + len(mine)
 
 
+# --------------------------------------------------------------------------------------------------------
+# Vitals: is a running job doing anything? Read from its whole process tree and its output, never from the parent
+# process alone (a wrapper that waits for a busy child is idle and alive).
+# --------------------------------------------------------------------------------------------------------
+VITALS_FILE = 'vitals.json'
+VITALS_FRESH_S = 600        # a stored sample older than this is not a baseline
+VITALS_KEEP_S = 30          # the stored baseline moves forward only when the window is at least this long
+VITALS_SAMPLE_S = 1.0       # the window of a sample taken on the spot
+
+
+def span_text(seconds):
+    seconds = int(seconds)
+    if seconds < 60:
+        return f'{seconds} s'
+    if seconds < 3600:
+        return f'{seconds // 60} min'
+    return f'{seconds // 3600} h {seconds % 3600 // 60} min'
+
+
+def tree_pids(root, pid):
+    """The pids of `pid` and every descendant under the /proc at `root`, or None when `pid` cannot be read there."""
+    children = {}
+    present = set()
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return None
+    for name in names:
+        if not name.isdigit():
+            continue
+        fields = _stat_fields_at(root, int(name))
+        if fields is None or fields[0] in ('Z', 'X'):
+            continue
+        present.add(int(name))
+        children.setdefault(fields[1], []).append(int(name))
+    if pid not in present:
+        return None
+    found, stack = [], [pid]
+    while stack:
+        cur = stack.pop()
+        if cur in found:
+            continue
+        found.append(cur)
+        stack.extend(children.get(cur, ()))
+    return found
+
+
+def _stat_fields_at(root, pid):
+    data = _read_bytes(os.path.join(root, str(pid), 'stat'))
+    if not data:
+        return None
+    try:
+        rest = data[data.rindex(b')') + 2:].split()
+        return rest[0].decode('ascii', 'replace'), int(rest[1])
+    except (ValueError, IndexError):
+        return None
+
+
+def tree_totals(root, pids):
+    """(CPU ticks used so far, resident KiB) summed over `pids`."""
+    ticks = rss = 0
+    for pid in pids:
+        data = _read_bytes(os.path.join(root, str(pid), 'stat'))
+        if data:
+            try:
+                rest = data[data.rindex(b')') + 2:].split()
+                ticks += int(rest[11]) + int(rest[12])
+            except (ValueError, IndexError):
+                pass
+        fields = _proc_status(root, pid)
+        rss += _status_kib(fields, 'VmRSS') if fields else 0
+    return ticks, rss
+
+
+def detached_output_age(info, now):
+    """Seconds since the detached job's log last changed, or None for an attached job or an unreadable log."""
+    job_id = info.get('detached')
+    if not job_id or not DETACHED_ID_RE.match(str(job_id)):
+        return None
+    try:
+        return max(0.0, now - os.stat(os.path.join(detached_root(), job_id, 'log')).st_mtime)
+    except OSError:
+        return None
+
+
+def vitals_verdict(cpu, output_age, window, running_s, min_cpu, stale_s):
+    """progressing | stalled | unknown (design D15). Stalled needs a CPU reading taken over a real window (or an output
+    to look at) and a job that has run at least `stale_s`: a job that has only just started, or one read for a
+    second, is not called stalled."""
+    if (cpu is not None and cpu >= min_cpu) or (output_age is not None and output_age <= stale_s):
+        return 'progressing'
+    if cpu is None or running_s is None or running_s < stale_s:
+        return 'unknown'
+    if output_age is None and window < VITALS_KEEP_S:
+        return 'unknown'
+    return 'stalled'
+
+
+def job_vitals(holders, now=None, sleep=time.sleep):
+    """Fill `vitals` on each holder dict (the info of a running job): `tree_cpu_pct`, `tree_rss_kib`, `output_age_s`
+    and `verdict`. CPU is measured against the previous sample stored in the state dir when it is younger than
+    VITALS_FRESH_S, else over one second on the spot. Never raises: a failure leaves the verdict `unknown`."""
+    now = time.time() if now is None else now
+    root = proc_root()
+    min_cpu = watch_setting('vitals_min_cpu_pct')
+    stale_s = watch_setting('vitals_output_stale_s')
+    path = os.path.join(state_dir(), VITALS_FILE)
+    stored = read_json(path)
+    stored = stored if isinstance(stored, dict) else {}
+    clk = os.sysconf('SC_CLK_TCK') or 100
+    work = []
+    for info in holders:
+        vitals = {'tree_cpu_pct': None, 'tree_rss_kib': None, 'output_age_s': None, 'verdict': 'unknown'}
+        info['vitals'] = vitals
+        try:
+            vitals['output_age_s'] = detached_output_age(info, now)
+            pids = tree_pids(root, int(info['pid'])) if info.get('pid') else None
+            if pids is None:
+                if vitals['output_age_s'] is not None and vitals['output_age_s'] <= stale_s:
+                    vitals['verdict'] = 'progressing'
+                continue
+            ticks, rss = tree_totals(root, pids)
+            vitals['tree_rss_kib'] = rss
+            key = f'{info["pid"]}:{info.get("started_ts")}'
+            base = stored.get(key) if isinstance(stored.get(key), dict) else None
+            if base and 0 < now - base.get('ts', 0) <= VITALS_FRESH_S:
+                work.append((info, vitals, key, pids, ticks, now, base, False))
+            else:
+                work.append((info, vitals, key, pids, ticks, now, {'ts': now, 'ticks': ticks}, True))
+        except Exception:
+            continue
+    if any(item[-1] for item in work):
+        sleep(VITALS_SAMPLE_S)
+    end = now + VITALS_SAMPLE_S if any(item[-1] for item in work) else now
+    fresh = {}
+    for info, vitals, key, pids, ticks, taken, base, spot in work:
+        try:
+            if spot:
+                pids2 = tree_pids(root, int(info['pid']))
+                if pids2 is None:
+                    continue
+                ticks2, rss = tree_totals(root, pids2)
+                vitals['tree_rss_kib'] = rss
+                window, delta = end - base['ts'], ticks2 - base['ticks']
+                latest = {'ts': end, 'ticks': ticks2}
+            else:
+                window, delta = taken - base['ts'], ticks - base['ticks']
+                latest = {'ts': taken, 'ticks': ticks}
+            cpu = round(100 * delta / clk / window, 1) if window > 0 and delta >= 0 else None
+            vitals['tree_cpu_pct'] = cpu
+            started = info.get('started_ts')
+            running = (end - started) if isinstance(started, (int, float)) else None
+            vitals['verdict'] = vitals_verdict(cpu, vitals['output_age_s'], window, running, min_cpu, stale_s)
+            fresh[key] = latest if (spot or window >= VITALS_KEEP_S) else base
+        except Exception:
+            continue
+    for item in work:
+        key = item[2]
+        fresh.setdefault(key, item[6])
+    try:
+        write_json(path, fresh)
+    except OSError:
+        pass
+    return holders
+
+
+def vitals_text(vitals):
+    """One line with a job's vitals, for the text status."""
+    if not vitals:
+        return None
+    parts = [f'vitales: {vitals["verdict"]}']
+    if vitals.get('tree_cpu_pct') is not None:
+        parts.append(f'CPU del árbol {vitals["tree_cpu_pct"]:.0f} %')
+    if vitals.get('tree_rss_kib') is not None:
+        parts.append(f'RSS {gib(vitals["tree_rss_kib"])}')
+    if vitals.get('output_age_s') is not None:
+        parts.append(f'salida hace {span_text(vitals["output_age_s"])}')
+    return ', '.join(parts[:1]) + (' — ' + ', '.join(parts[1:]) if len(parts) > 1 else '')
+
+
 def collect_status():
     specs = [pool_spec(CPU_POOL)]
     if light_slot_count() > 0:
@@ -1530,6 +1749,10 @@ def collect_status():
     for state in states:
         held = [e['slot'] for e in state['slots'] if e['held']]
         by_pool[state['spec']['name']] = (slot_holders(state['spec']['dir'], held), len(held))
+    running = [e['holder'] for state in states for e in state['slots']
+               if e['held'] and e['holder'] and not secondary_slot(e)]
+    if running:
+        job_vitals(running, now)
     pools = {}
     for state in states:
         spec = state['spec']
@@ -1697,6 +1920,9 @@ def print_pool(pool, title):
                   f'{info.get("weight")}, huecos {",".join(map(str, shown))})')
             continue
         print(f'  {slot_label(entry)}: ' + (f'OCUPADO por {holder_text(entry)}' if entry['held'] else 'libre'))
+        line = vitals_text((entry.get('holder') or {}).get('vitals')) if entry['held'] else None
+        if line:
+            print(f'      {line}')
     for item in pool['stale']:
         print(f'  (json obsoleto ignorado en el hueco {item.get("shown", item["slot"])}: pid {item["info"].get("pid")})')
     if pool['queue']:
