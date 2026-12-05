@@ -122,12 +122,12 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
   set only on an observed clear (SR «Applying a recycle leaves a marker and logs», «A clear counts only when observed…», «pick-up is confirmed»; D7).
   Check: refusal writes nothing (lock file and marker directory unchanged); success writes the marker and both log lines
   and leaves `skill_seen` unchanged; `--done self --result cleared` exits 7; `--picked-up` without a marker exits 7.
-- [ ] 4.1b Stop exemption of the applying turn, and the skill check that treats `skill_seen < cleared_at` as missing
+- [x] 4.1b Stop exemption of the applying turn, and the skill check that treats `skill_seen < cleared_at` as missing
   (SR «The applying turn ends without being reopened», «A clear counts only when observed…»).
   Check: the scenarios of those two requirements (guard entry exempt once, only one Stop exempt, the developer writing
   during the recycle gets the developer block and `not-cleared`, the skill proof after the clear); with the exemption code
   removed, the guard-entry scenario fails; with the user-record check removed, the developer scenario fails.
-- [ ] 4.2 SessionStart branch for `clear` with a fresh marker, per role, after the pause/fallback branch and only with the
+- [x] 4.2 SessionStart branch for `clear` with a fresh marker, per role, after the pause/fallback branch and only with the
   option on, as an optimisation (SR «SessionStart hook gives a recycled supervisor its pick-up text» and «A recycled
   helper gets its role text»; 0.3 not observed).
   Check: scenarios of that requirement, plus `compact`/`startup`/`resume` unchanged byte for byte.
