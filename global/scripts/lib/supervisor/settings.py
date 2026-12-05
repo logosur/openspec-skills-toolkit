@@ -72,6 +72,31 @@ DEFAULTS = {
     'archive_preauthorised': False,
     'decision_criterion': 'la opción mejor fundada en lo documentado (ante la duda, la más reversible)',
     'subprojects': {},
+    'reports': {
+        'enabled': True,
+        'slots': ['02:00', '10:00', '18:00'],
+        'timezone': '',
+        'session_title': 'Informes de la supervisión de {project}',
+        'session_titles': ['informes de la supervisión'],
+        'previous_suffix': ' (anterior)',
+        'marker': '[informe de supervisión]',
+        'poll_s': 60,
+        'generate_grace_min': 15,
+        'deliver_grace_min': 45,
+        'notify_after_min': 120,
+        'retry_min': 15,
+        'max_attempts': 3,
+        'no_reports_grace_min': 10,
+        'declined_wait_min': 120,
+        'auto_adopt': True,
+        'full_tokens': 130000,
+        'max_chars': 6000,
+        'max_items': 8,
+        'objective_max_chars': 240,
+        'section_timeout_s': 60,
+        'section_max_chars': 4000,
+        'keep_days': 14,
+    },
 }
 CONFIG = _load_config('supervision', DEFAULTS)
 
@@ -194,3 +219,61 @@ QUEUED_MARK = 'ask-queue'   # a hold whose reason names it parks a session whose
 def archive_queued(hold):
     """True when a hold says the archiving decision is queued for the developer."""
     return isinstance(hold, dict) and QUEUED_MARK in str(hold.get('reason') or '')
+
+
+# --- the reports session (status reports): one object of the piece, validated key by key -----------------------------
+# The installer merges a piece shallowly, so a machine that sets `reports` replaces the whole object: every key is
+# checked on its own and a wrong or missing one keeps its default (a wrong `enabled` is off, never on by accident).
+
+def _slot_ok(value):
+    """True for a time of day written `HH:MM` (00:00 to 23:59, two digits each)."""
+    if not isinstance(value, str) or len(value) != 5 or value[2] != ':':
+        return False
+    hh, mm = value[:2], value[3:]
+    return hh.isdigit() and mm.isdigit() and int(hh) < 24 and int(mm) < 60
+
+
+def _valid_reports(raw):
+    """The `reports` object with every key valid: wrong values keep the default of that key."""
+    default = DEFAULTS['reports']
+    raw = raw if isinstance(raw, dict) else {}
+    out = dict(default)
+    enabled = raw.get('enabled', default['enabled'])
+    out['enabled'] = enabled if isinstance(enabled, bool) else False
+    slots = raw.get('slots')
+    if (isinstance(slots, list) and slots and all(_slot_ok(v) for v in slots) and len(set(slots)) == len(slots)):
+        out['slots'] = sorted(slots)
+    for key in ('timezone',):
+        if isinstance(raw.get(key), str):
+            out[key] = raw[key].strip()
+    for key in ('session_title', 'previous_suffix', 'marker'):
+        if isinstance(raw.get(key), str) and raw[key].strip():
+            out[key] = raw[key]
+    if isinstance(raw.get('session_titles'), list) and raw['session_titles'] and all(
+            isinstance(v, str) and v.strip() for v in raw['session_titles']):
+        out['session_titles'] = list(raw['session_titles'])
+    if isinstance(raw.get('auto_adopt'), bool):
+        out['auto_adopt'] = raw['auto_adopt']
+    bounds = {'poll_s': (5, 3600), 'generate_grace_min': (1, 720), 'deliver_grace_min': (1, 1440),
+              'notify_after_min': (1, 2880), 'retry_min': (1, 1440), 'max_attempts': (1, 20),
+              'no_reports_grace_min': (0, 1440), 'declined_wait_min': (0, 10080), 'full_tokens': (1000, 10 ** 7),
+              'max_chars': (500, 100000), 'max_items': (1, 100), 'objective_max_chars': (20, 5000),
+              'section_timeout_s': (1, 3600), 'section_max_chars': (100, 100000), 'keep_days': (1, 3650)}
+    for key, (low, high) in bounds.items():
+        value = raw.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and low <= value <= high:
+            out[key] = value
+    if out['notify_after_min'] <= out['deliver_grace_min']:   # the last resort comes after the supervisor's rung
+        out['deliver_grace_min'], out['notify_after_min'] = default['deliver_grace_min'], default['notify_after_min']
+    return out
+
+
+REPORTS = _valid_reports(CONFIG.get('reports'))
+REPORTS_ON = REPORTS['enabled']
+REPORTS_MARKER = REPORTS['marker']
+REPORTS_TITLES = tuple(str(t).lower() for t in REPORTS['session_titles'])
+
+
+def reports_title(project, label=None):
+    """The title a supervisor gives to the reports session of `project` (or its subproject `label`)."""
+    return REPORTS['session_title'].replace('{project}', scoped_project(project, label))

@@ -13,24 +13,27 @@ session or send a message to a real session while implementing. `T=scripts.toolk
   `evidence/diagnosis.md`. If it fails, D10's gate moves the instruction to the block of the *next* developer turn's
   first tool call instead (PreToolUse reminder), and SR «opened in the first developer turn» is updated before task 6.
   Check: the evidence entry exists with the app's literal result.
+  NOT OBSERVED by the implementer (no app tools); the design does not depend on it, see `evidence/diagnosis.md`.
 - [ ] 0.2 UNKNOWN H2: how the app shows a long message one session sends to another (whole or folded). Send a 6 000
   character text between two scratch sessions of a scratch checkout. If it is folded, the reports session's answer (not
   the incoming message) is what the developer reads, and D7 stays as written; record it. Check: the evidence entry
   exists with a screenshot path outside the repository named in words.
+  NOT OBSERVED by the implementer (no screenshot); the report that counts is the session's own answer, see evidence.
 - [ ] 0.3 UNKNOWN H3: whether `clear_session` works on a session the developer started. Only matters with recycling on;
   record the result and, if it is refused, make task 9.1 add the `reports` role with «rotate instead of clear».
   Check: the evidence entry exists.
+  INFERRED from a real recycling probe, not tested for a developer-started session; see `evidence/diagnosis.md`.
 
 ## 1. Settings and the override key (SR: slots; project sections; D14, D13)
 
-- [ ] 1.1 `settings.py`: DEFAULTS `reports` object with every key of D14 and their defaults; validation (slots `HH:MM`,
+- [x] 1.1 `settings.py`: DEFAULTS `reports` object with every key of D14 and their defaults; validation (slots `HH:MM`,
   sorted, unique, else the default three; numbers within their bounds, else the default); title template
   `Informes de la supervisión de {project}` and recognition list `["informes de la supervisión"]`. Check: a new unit
   test class `ReportsSettingsTest` (valid, invalid slots, duplicated slots, out-of-range numbers, `enabled` false)
   passes.
-- [ ] 1.2 `global/config/supervision.json`: the `reports` object with the defaults. Check: `python3 -c "import json;
+- [x] 1.2 `global/config/supervision.json`: the `reports` object with the defaults. Check: `python3 -c "import json;
   json.load(open('global/config/supervision.json'))"` exits 0 and the self-test config probe still passes in a temp HOME.
-- [ ] 1.3 `project_override.py`: key `reports_sections`, piece `supervision`, class DECLARE, with its shape validation
+- [x] 1.3 `project_override.py`: key `reports_sections`, piece `supervision`, class DECLARE, with its shape validation
   (`heading` a non-empty string ≤ 80 characters, `argv` a non-empty list of strings). Check: `project-override keys`
   lists it as declare; a unit test with a valid and three invalid shapes passes.
 

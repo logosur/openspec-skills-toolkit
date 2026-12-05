@@ -67,5 +67,30 @@
   "excluded_projects": [],
   "archive_preauthorised": false,
   "decision_criterion": "la opción mejor fundada en lo documentado (ante la duda, la más reversible)",
-  "subprojects": {}
+  "subprojects": {},
+  "reports": {
+    "enabled": true,
+    "slots": ["02:00", "10:00", "18:00"],
+    "timezone": "",
+    "session_title": "Informes de la supervisión de {project}",
+    "session_titles": ["informes de la supervisión"],
+    "previous_suffix": " (anterior)",
+    "marker": "[informe de supervisión]",
+    "poll_s": 60,
+    "generate_grace_min": 15,
+    "deliver_grace_min": 45,
+    "notify_after_min": 120,
+    "retry_min": 15,
+    "max_attempts": 3,
+    "no_reports_grace_min": 10,
+    "declined_wait_min": 120,
+    "auto_adopt": true,
+    "full_tokens": 130000,
+    "max_chars": 6000,
+    "max_items": 8,
+    "objective_max_chars": 240,
+    "section_timeout_s": 60,
+    "section_max_chars": 4000,
+    "keep_days": 14
+  }
 }

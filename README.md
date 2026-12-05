@@ -204,6 +204,7 @@ Every key belongs to one of three classes:
 | `supervision.json` | `actions_auto_allowed` | grant | CI workflows of it that may keep an automatic trigger: `[{"workflow": "<file name>", "why": "<reason>"}]` |
 | `supervision.json` | `free_messages` | grant | its sessions may write to any session without a dialog |
 | `supervision.json` | `subprojects` | declare | how its repository is divided among supervisors: `{id: {...}}` (wins over the machine's entry for it) |
+| `supervision.json` | `reports_sections` | declare | a section it adds to the supervision reports: `{"heading": "<text>", "argv": ["<program>", "<arg>", ...]}`; only a file git tracks at HEAD runs |
 | `test-account.json` | `forbidden` | restrict | no test-account file is ever written inside it |
 | `worktree-location.json` | `no_worktrees` | restrict | no worktree is ever created for it |
 
