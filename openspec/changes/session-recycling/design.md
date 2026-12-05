@@ -486,6 +486,15 @@ An independent read-only review found twelve defects; these are the decisions ta
     `/bin/bash -c source <snapshot> … eval '<command>'`, a direct child of the session's CLI process (observed on this
     machine), and the Stop hook runs as a shell child of the same process. B6 and the baton lint therefore skip this
     process and all its ancestors when they walk the CLI's shell children; any other shell child still counts.
+21. **A running subagent is read from its meta file** (defect 6). The Agent tool answers at once for a background
+    subagent («Async agent launched successfully»), so a `tool_use` without its result no longer shows it. Observed on this
+    machine: each subagent of a session has `<transcripts>/<cli id>/subagents/agent-<id>.meta.json` and `.jsonl`; the meta
+    gets `"finished": true` when the subagent stops, foreground or background (776 of 800 recent metas had it). The 24 without
+    it were almost all left by processes that a restart killed: subagents run inside the CLI process, so a meta last written
+    before the session's current process started (`startedAt` of its CLI session file) is dead, and a session with no live
+    process runs none. B6 and the baton lint count every unfinished meta written by the current process. The task
+    notification in the parent transcript is not used: it is an `attachment` record that the tail readers skip, and the
+    meta says the same thing.
 
 ## Risks / Trade-offs
 
