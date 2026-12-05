@@ -163,10 +163,10 @@ def cmd_watchdog(args, pushed=frozenset()):
             print(f'NOMAILBOX {key} {owner.get("title") or "-"} since {owner.get("started")}')
             no_mailbox.append((key, owner))
         if lock_mod.lacks_reports(owner):
-            adopted = reports.adopt_one(owner)   # exactly one session with the exact title: registered, no card, no open
-            if adopted:
-                print(f'REPORTS-ADOPTED {key} {adopted[0]} «{adopted[1]}»')
-            elif owner.get('started'):
+            adopted = reports.adopt_one(owner)   # the most recent session with the reports title: registered, no open
+            for line in reports.adoption_lines(key, adopted):
+                print(line)
+            if not adopted and owner.get('started'):
                 print(f'NOREPORTS {key} {owner.get("title") or "-"} since {owner.get("started")}')
         for slot, why in reports.unseen_slots(owner, reports.clock()):
             print(f'REPORTUNSEEN {key} {slot}')

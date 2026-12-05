@@ -198,6 +198,21 @@ def child_task(title, project, label=None):
     return title
 
 
+def is_reports_title(title, lock):
+    """True when `title` is the lock's reports-session title: the configured one (`reports_title`), alone or as the child
+    rename of this module would have left it (`worker_session_title` around it, the same `worker_title` and `child_task`
+    rule), case, accents and spaces folded. The one recogniser of the reports session by title: adoption
+    (`reports.candidates`), the child rename and the census of helpers (`closing.is_reports_row`) all call it."""
+    lock = lock or {}
+    project = lock.get('project') or lock.get('key')
+    text = _norm(title)
+    if not project or not text:
+        return False
+    label = subprojects.lock_label(lock)
+    want = settings.reports_title(project, label)
+    return text in (_norm(want), _norm(settings.worker_title(project, child_task(want, project, label), label)))
+
+
 def child_rename(lock, sid, rec, named):
     """(current, expected) when the app record `rec` is a child of the lock's supervisor that must carry the worker
     title, else None. Left alone: a session with a fixed role (`named`), one the supervisor did not open, an archived
@@ -211,7 +226,7 @@ def child_rename(lock, sid, rec, named):
     current = ' '.join(str(rec.get('title') or '').split())
     label = subprojects.lock_label(lock)
     if not current or util.title_refusal(current) or fits_worker_title(current, project, label) \
-            or _fixed_role_title(current, project, label):
+            or _fixed_role_title(current, project, label) or (settings.REPORTS_ON and is_reports_title(current, lock)):
         return None
     return current, settings.worker_title(project, child_task(current, project, label), label)
 

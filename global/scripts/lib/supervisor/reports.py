@@ -264,9 +264,10 @@ reports_ids = util.reports_ids
 
 
 def candidates(owner):
-    """[(local id, title)] of the non-archived app sessions of the lock's scope whose title is exactly the configured
-    one, leaving out the lock's own sessions (supervisor, questions, closing) and the ones already registered."""
-    wanted = util.fold_text(reports_session_title(owner))
+    """[(local id, title)] of the non-archived app sessions of the lock's scope whose title is the reports title
+    (`titles.is_reports_title`: the configured one, alone or with the prefix the child rename puts in front), leaving
+    out the lock's own sessions (supervisor, questions, closing) and the ones already registered. The most recently
+    active first (then by id): the one adoption takes."""
     root = os.path.realpath(owner.get('checkout') or '')
     skip = {owner.get('session_id'), owner.get('mailbox'), owner.get('closer')} | set(reports_ids(owner))
     found = []
@@ -277,12 +278,10 @@ def candidates(owner):
         real = os.path.realpath(cwd)
         if not root or not (real == root or real.startswith(root + os.sep) or real.startswith(root + '/')):
             continue
-        if ' '.join(util.fold_text(title).split()) != ' '.join(wanted.split()):
+        if not titles.is_reports_title(title, owner) or not session_roles.title_in_lock_scope(title, owner):
             continue
-        if not session_roles.title_in_lock_scope(title, owner):
-            continue
-        found.append((sid, title))
-    return sorted(found)
+        found.append((-(util.num(rec.get('lastActivityAt')) or 0), sid, title))
+    return [(sid, title) for _, sid, title in sorted(found)]
 
 
 def hint_text(owner):
@@ -296,9 +295,10 @@ def hint_text(owner):
         sid, title = found[0]
         return f'{head}. Ya existe «{title}» ({sid}): regístrala con `{register.replace("<local_id>", sid)}`.'
     if len(found) > 1:
-        ids = ', '.join(f'{sid}' for sid, _ in found)
-        return (f'{head}. Hay varias con ese título ({ids}): elige una y regístrala con `{register}`; las demás se '
-                f'cierran y archivan.')
+        sid = found[0][0]
+        others = ', '.join(f'{other}' for other, _ in found[1:])
+        return (f'{head}. Hay varias con ese título: la de actividad más reciente es {sid}; regístrala con '
+                f'`{register.replace("<local_id>", sid)}`. Las demás ({others}) no se tocan.')
     return (f'{head}. Ábrela como sesión de nivel superior con el título «{reports_session_title(owner)}», el modelo y '
             f'el esfuerzo de la fila Messenger de la regla de modelo por rol, y regístrala con `{register}`.')
 
@@ -377,12 +377,13 @@ def section_hint(owner):
 
 
 def adopt_one(owner):
-    """The watchdog's adoption: when `auto_adopt` is on and exactly one session of the scope carries the exact title,
-    register it under the lock's flock. Returns (id, title) or None; with two or more candidates it adopts none."""
+    """The adoption (watchdog, `beat`, the watcher, the owner's developer turn): when `auto_adopt` is on and the lock
+    lacks a reports session, register the candidate of `candidates` with the most recent activity under the lock's
+    flock. Returns (id, title, [ids of the other candidates, left untouched]) or None."""
     if not settings.REPORTS['auto_adopt'] or not lacks_reports(owner):
         return None
     found = candidates(owner)
-    if len(found) != 1:
+    if not found:
         return None
     sid, title = found[0]
     with lock_mod.Store() as store:
@@ -392,7 +393,17 @@ def adopt_one(owner):
         lock_mod.register_reports(current, sid)
         store.write(owner['key'], current)
     owner['reports'] = sid
-    return sid, title
+    return sid, title, [other for other, _ in found[1:]]
+
+
+def adoption_lines(key, adopted):
+    """`REPORTS-ADOPTED <key> <id> «title»` and, with other candidates, `REPORTS-OTHERS <key> <ids>`."""
+    if not adopted:
+        return []
+    lines = [f'REPORTS-ADOPTED {key} {adopted[0]} «{adopted[1]}»']
+    if adopted[2]:
+        lines.append(f'REPORTS-OTHERS {key} {" ".join(adopted[2])}')
+    return lines
 
 
 def project_name(owner):

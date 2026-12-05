@@ -108,31 +108,45 @@ without such a call SHALL NOT count.
 - **WHEN** a developer turn ends now, and another developer turn ends 3 hours later
 - **THEN** the first returns no block for the reports session and the second blocks once
 
-### Requirement: An existing session with the exact title is adopted without opening one
+### Requirement: An existing session with the reports title is adopted without opening one
 
-With `reports.auto_adopt` on, when a lock lacks its reports session and exactly one non-archived app session in the lock's
-scope carries the exact configured title and is not the lock's questions or closing session, the watchdog SHALL register
-it as the lock's `reports` and log one line. With two or more such sessions it SHALL register none.
+A session carries the reports title when its title, case, accents and spaces folded, is the configured title or that
+title as the toolkit's own child rename leaves it (`worker_session_title` around it, by the same `worker_title` rule):
+one function, `titles.is_reports_title`, decides it for adoption, for the child rename (which leaves such a session
+alone) and for the census of helpers. With `reports.auto_adopt` on, when a lock lacks its reports session and one or
+more non-archived app sessions in the lock's scope carry the reports title and are not the lock's questions or closing
+session, the first of the watchdog, `beat`, the watcher and the owner's developer turn to see them SHALL register the
+one with the most recent activity as the lock's `reports` and print one adoption line; the other candidates SHALL be
+listed and left untouched. A registered session is never replaced by a candidate. With such a session there SHALL be no
+`NOREPORTS`, no `REPORTDUE … no-session`, no block asking to open a session and no second series of reports.
 
-**Detector**: the app records scanned by exact title within the lock's scope.
-**Signal**: the adoption line in the watchdog log; with several candidates, the `beat` hint lists their ids.
-**Gate**: none for one candidate (registration is automatic); the developer-turn open block for several.
-**Test**: synthetic app records through `watchdog` and `beat`.
+**Detector**: the app records scanned with `titles.is_reports_title` within the lock's scope.
+**Signal**: `REPORTS-ADOPTED <key> <id> «<title>»` and, with others, `REPORTS-OTHERS <key> <ids>`.
+**Gate**: none (registration is automatic); the developer-turn open block runs only when nothing was adoptable.
+**Test**: synthetic app records through `watchdog`, `beat`, `wait`, `titles` and the owner's Stop hook.
 
 #### Scenario: One candidate
 - **GIVEN** a lock without `reports` and one app record in its checkout titled exactly as configured
 - **WHEN** the watchdog runs
 - **THEN** the lock's `reports` is that record's id and the watchdog log has one adoption line
 
+#### Scenario: The title the child rename gave it
+- **GIVEN** a lock without `reports` and an app record titled «<project> · Informes de la supervisión de <project>»
+- **WHEN** the watchdog, `beat`, the watcher or a developer turn of the owner runs first
+- **THEN** that one adopts it, and none of `NOREPORTS`, `REPORTDUE … no-session`, the `SIN SESIÓN DE INFORMES` hint or
+  the open block appears; `titles` proposes no child rename for it
+
 #### Scenario: Two candidates
-- **GIVEN** two such records
-- **WHEN** the watchdog and `beat` run
-- **THEN** the lock still has no `reports` and the `beat` hint lists both ids
+- **GIVEN** two such records, the second more recently active
+- **WHEN** the watchdog runs
+- **THEN** the lock's `reports` is the second, the log lists the first in `REPORTS-OTHERS`, and the first is not
+  renamed, closed or archived
 
 #### Scenario: A similar title of a working session is not a candidate
-- **GIVEN** an app record titled «Sesión de informes de conducta» in the same checkout
+- **GIVEN** app records titled «Sesión de informes de conducta», «Informes de la supervisión de <project> y más cosas»
+  and «<project> · Informes de la supervisión de <other project>» in the same checkout
 - **WHEN** the watchdog runs
-- **THEN** it is not adopted and stays a normal session for the census
+- **THEN** none is adopted and they stay normal sessions for the census
 
 ### Requirement: The reports session is a helper, not project work
 

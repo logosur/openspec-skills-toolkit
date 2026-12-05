@@ -192,6 +192,7 @@ def hold_while_fallback(project, interval):
 GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', 'MODELSTALL', 'HANDOFF', 'IDLE',
                 'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
                 'ANSWERED', 'FALLBACK', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'REPORTDUE')
+REPORTS_ADOPT_EVERY_S = 600   # the watcher tries to adopt a reports session at most this often
 REPORTDUE_REANNOUNCE_S = 10 ** 9   # a slot is announced once: the Stop hook asks for it at most twice
 
 
@@ -540,6 +541,13 @@ def wait_events(args):
                     # rung 2: a slot the reports session cannot deliver is the supervisor's own to show (also on guard)
                     current.setdefault('key', project['key'])
                     due = reports.due_slots(current, reports.clock())
+                    if any(why == 'no-session' for _, why in due) \
+                            and time.monotonic() - polled.get('reports_adopt', -1e9) >= REPORTS_ADOPT_EVERY_S:
+                        # a session with the reports title is adopted before anyone is told there is none (it reads
+                        # every app record, so at most once every REPORTS_ADOPT_EVERY_S, and only while one is missing)
+                        polled['reports_adopt'] = time.monotonic()
+                        if reports.adopt_one(current):
+                            due = reports.due_slots(current, reports.clock())
                     out += cloud.announce_once(project['key'], 'reportdue',
                                                [(slot, f'REPORTDUE {slot} {why}') for slot, why in due], REPORTDUE_REANNOUNCE_S)
             except Exception:

@@ -236,9 +236,14 @@ the cross-session form; this is a second guard).
 - **Signals:** `beat` stderr `SIN SESIÓN DE INFORMES: …` every beat (naming an existing session with the exact title if
   there is one, as `no_mailbox_hint` does); the flag `SIN SESIÓN DE INFORMES` in `list` and `status`; the watchdog line
   `NOREPORTS <key> <title> since <started>`; and, once a slot exists, `REPORTDUE … no-session` (D9).
-- **Adoption without any open:** when exactly one non-archived app session of the lock's scope carries the exact
-  title and is not the lock's questions or closing session, the watchdog registers it (`reports_auto_adopt`, default on)
-  and logs it. With two or more, it adopts none and the hint lists them.
+- **Adoption without any open:** a session carries the reports title when its folded title is the configured one or
+  that title as the toolkit's own child rename leaves it (`titles.is_reports_title`, the one recogniser, also used by
+  the child rename, which leaves it alone, and by `closing.is_reports_row`). When the lock lacks its session, the
+  watchdog, `beat`, the watcher (at most every 10 min, only when it would say `REPORTDUE … no-session`) and the owner's
+  developer turn adopt the candidate with the most recent activity (`reports_auto_adopt`, default on), print
+  `REPORTS-ADOPTED` and list the others in `REPORTS-OTHERS` without touching them. *Changed after the independent review
+  (2026-12-05):* the first version matched the exact title only and adopted none of two, so a session the child rename
+  had prefixed was asked for again, reported as missing and kept a second series of reports.
 - **Gate in a developer turn:** when the turn being stopped contains a genuine developer input (as `human_turns`
   defines it) newer than the session's previous final message, the supervisor's Stop gate blocks once with the exact
   `start_session` to call (title, model and effort of the Messenger row, no worktree, inherited mode), then

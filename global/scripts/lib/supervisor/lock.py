@@ -419,6 +419,9 @@ def reports_hint(owner):
         if not lacks_reports(owner):
             return ''
         from . import reports
+        adopted = reports.adopt_one(owner)   # a session with the reports title is registered, not asked for again
+        if adopted:
+            return '\n'.join(reports.adoption_lines(owner.get('key'), adopted))
         return reports.hint_text(owner)
     except Exception:
         return ''

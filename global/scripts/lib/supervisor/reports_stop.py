@@ -99,6 +99,11 @@ def open_block(owner, local, recs, now):
         return ''
     if not developer_turn(recs):
         return ''
+    try:
+        if reports.adopt_one(owner):   # a session with the reports title exists: registered, no second one opened
+            return ''
+    except Exception:
+        util.hook_log('hook-errors.log', 'reports-adopt\n' + traceback.format_exc().rstrip())
     title = reports.reports_session_title(owner)
     done = start_session_results(recs, title)
     refused = [text for bad, text in done if bad]
