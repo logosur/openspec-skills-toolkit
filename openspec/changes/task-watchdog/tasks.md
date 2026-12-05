@@ -15,30 +15,30 @@ Rules for every task:
 
 ## 0. Hypotheses (settle before the code that depends on them)
 
-- [ ] 0.1 H1: time one `waits.snapshot` (cmdline, stat, fd of the current uid) on a machine with at least 40 live
+- [x] 0.1 H1: time one `waits.snapshot` (cmdline, stat, fd of the current uid) on a machine with at least 40 live
   sessions, ten times. Check: the median is under 500 ms; if not, the poll reads `fd` only for waits with a file target
   and the result is noted in `design.md` F-table.
-- [ ] 0.2 H2: in a scratch session, start a background `sleep 600`, kill it by pid from the same session and from a
+- [x] 0.2 H2: in a scratch session, start a background `sleep 600`, kill it by pid from the same session and from a
   second shell. Check: write down whether the harness delivers a completion to the session in each case; if it does not,
   the D5 text tells the session to use `TaskStop` instead of `kill`.
-- [ ] 0.3 H3: find a read-only way to get a cloud run's state (`cloud-tests status`, the ledger file, `poll` output).
+- [x] 0.3 H3: find a read-only way to get a cloud run's state (`cloud-tests status`, the ledger file, `poll` output).
   Check: a documented command or file that answers `queued|sent|done|expired|superseded` without launching or moving
   anything; `JOB_DONE` and the `--run` checks of `queue-exit`/`slot-decision` use it. If none exists, add
   `cloud-tests state RUN --json` in the heavy-jobs module first, with its own test.
 
 ## 1. Waits detector (WW: every session is read; one class; bounds; developer waits)
 
-- [ ] 1.1 `waits.snapshot(proc_root)` and `session_waits(project, rows, snap, now)`: Bash-tool commands (D2) under each
+- [x] 1.1 `waits.snapshot(proc_root)` and `session_waits(project, rows, snap, now)`: Bash-tool commands (D2) under each
   live CLI process of the census rows, watcher and `heavy-job run|hold` excluded. Check: tests «a child's background
   loop is found», «a subagent's command counts», «the watcher itself is not a wait», «a heavy job is not a wait», «a
   process of another project is ignored».
-- [ ] 1.2 Bound parsing (D4). Check: tests «unbounded loop past the limit», «five-day timeout», «heavy-job wait without a
+- [x] 1.2 Bound parsing (D4). Check: tests «unbounded loop past the limit», «five-day timeout», «heavy-job wait without a
   timeout», plus counted `for` loops and the `cloud-tests` defaults.
-- [ ] 1.3 Target resolution (D4): detached job id, pid forms, `pgrep -f` with self-exclusion, file forms, same-command
+- [x] 1.3 Target resolution (D4): detached job id, pid forms, `pgrep -f` with self-exclusion, file forms, same-command
   variables. Check: one unit test per form, and an unresolved form gives `UNKNOWN_TARGET`.
-- [ ] 1.4 `classify` with the D3 precedence and its proof text. Check: tests «job already ended», «pid gone»,
+- [x] 1.4 `classify` with the D3 precedence and its proof text. Check: tests «job already ended», «pid gone»,
   «pgrep finds its own loop», «output can no longer change», «output still written», «bounded live job», «queued job».
-- [ ] 1.5 Developer paths (D6): XDG tokens resolved with `xdg-user-dir`, fallback folders, config list. Check: test
+- [x] 1.5 Developer paths (D6): XDG tokens resolved with `xdg-user-dir`, fallback folders, config list. Check: test
   «a file expected in the download folder» with `XDG_DOWNLOAD_DIR` pointing into the temporary `HOME`.
 
 ## 2. Signal, command and escalation (WW: signalled with escalation; exact text)
