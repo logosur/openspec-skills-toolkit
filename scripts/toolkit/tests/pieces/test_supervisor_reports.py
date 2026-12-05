@@ -1312,15 +1312,63 @@ print(json.dumps([human.human_input(rec('hola')), human.human_input(rec(settings
     CODE = ('## Objetivos\n| Objetivo | Criterio | Estado |\n|---|---|---|\n'
             '| Terminar T3.2 en local_ab12cd34 | pruebas en verde | en curso |\n')
 
-    def test_lint_findings_block_once_per_registry_version(self):
-        self.registry(self.BAD)
-        first = self.stop()
-        self.assertIn('tabla de objetivos', first)
-        self.assertEqual(self.stop(), '')
+    def test_lint_findings_block_once_per_report_turn_however_often_the_registry_changes(self):
+        blocks = []
+        for n in range(20):   # a supervisor rewrites its registry every round: still one block in this report turn
+            self.registry((self.BAD if n % 2 else self.CODE) + f'\n<!-- ronda {n} -->\nnota {n}\n')
+            reason = self.stop()
+            if 'el informe a horas fijas' in reason:
+                blocks.append(reason)
+        self.assertEqual(len(blocks), 1, blocks)
+        self.assertIn('objetivo 1', blocks[0])   # it names the concrete cell
+        self.assertIn('códigos internos', blocks[0])
+        self.assertIn('REPORTLINT', self.run_cli('report', '--lint', '--session', 'local_sup').stdout)   # on demand
+
+    def test_the_next_report_turn_may_ask_again(self):
         self.registry(self.CODE)
-        third = self.stop()
-        self.assertIn('código interno', third)
+        self.assertIn('códigos internos', self.stop())
         self.assertEqual(self.stop(), '')
+        state = self.hook_state()
+        state['lint_turn'] = '2000-01-01T10:00'   # the turn of an earlier slot
+        with open(os.path.join(self.home, '.claude', 'supervisor', 'reports', self.key, 'hook.json'), 'w') as fh:
+            json.dump(state, fh)
+        self.assertIn('códigos internos', self.stop())
+
+    LONG = ('Que la aplicación arranque en menos de dos segundos en un móvil de gama baja. Para eso se reduce el '
+            'paquete inicial y las pantallas secundarias se cargan solo cuando hacen falta, sin cambiar lo que ve el '
+            'usuario. También se mide en tres modelos distintos y se anota el resultado de cada uno en la tabla de '
+            'seguimiento del proyecto para compararlo con la versión anterior.')
+    REALISTIC = ('# Registro de la supervisión de demo\n\n## Meta (F0b)\nDejar la versión 2 publicada en '
+                 'pre-producción y comprobada desde fuera (fuente: docs/meta.md).\n\n'
+                 '## Objetivos (F0b)\n| Objetivo | Criterio de hecho | Estado | Fuente |\n|---|---|---|---|\n'
+                 '| Que los pagos con tarjeta funcionen | Un pago de prueba completo | hecho (verificado: python3 -m '
+                 'unittest tests/test_pagos.py) | docs/meta.md |\n'
+                 '| Que el informe diario llegue a su hora | Tres informes seguidos | hecho (verificado: make smoke) | '
+                 'orden |\n'
+                 '| Revisar los textos de la tienda | Los revisa una persona | espera autorización | orden |\n'
+                 '| Publicar la versión nueva cuando pasen las pruebas (rama feature/v2) | Está en pre-producción | '
+                 'en curso | orden |\n'
+                 f'| {LONG} | Medido en tres móviles | en curso | orden |\n\n'
+                 '## Trabajo en vuelo (§W)\n| Unidad | Tipo | Dueño | Inicio | Plazo | Última señal | Estado |\n'
+                 '|---|---|---|---|---|---|---|\n'
+                 '| local_ab12cd34-ef56 | sesión | supervisora | 10:00 | 12:00 | 10:30 | implementando T3.2 en '
+                 'feature/pagos |\n'
+                 '| 3f2a9c1d | CI | nube | 09:00 | 11:00 | 10:40 | esperando |\n'
+                 '| feature/textos | rama | local_99aa88bb | 08:00 | 12:00 | 10:00 | en curso |\n')
+
+    def test_a_realistic_registry_gives_no_finding_for_what_the_report_does_not_print(self):
+        self.registry(self.REALISTIC)
+        r = self.run_cli('report', '--lint', '--session', 'local_sup')
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, 'REPORTLINT-OK'))
+        self.assertEqual(self.stop(), '')
+        text = self.run_cli('report', '--session', 'local_sup').stdout
+        self.assertIn('- Que los pagos con tarjeta funcionen — hecho y comprobado', text)
+        self.assertIn('- Publicar la versión nueva cuando pasen las pruebas (rama) — en curso', text)
+        self.assertIn('Meta: Dejar la versión 2 publicada en pre-producción y comprobada desde fuera (fuente).', text)
+        self.assertIn(self.LONG.split('. ')[0] + '. ', text)   # cut after a whole sentence, not in a word
+        self.assertNotIn('seguimiento del proyecto', text)
+        for code in ('local_', 'feature/', '3f2a9c1d', 'T3.2', 'docs/meta.md', 'tests/test_pagos.py', '…:'):
+            self.assertNotIn(code, text)
 
     def test_a_clean_registry_and_a_missing_one_do_not_block(self):
         self.assertEqual(self.stop(), '')

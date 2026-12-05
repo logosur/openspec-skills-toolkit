@@ -19,12 +19,15 @@ integración y despliegue, estado de la supervisión) y, si el proyecto la decla
 | `$L report --status [--session <id> \| --all] [--json]` | Por supervisión: `OK`, `DUE`, `MISSED`, `NOREPORTS`, `PAUSED` (u `OFF`). Sale con 1 si un informe va tarde |
 | `$L report --show <hueco\|latest> --session <id>` | Imprime un informe guardado y anota que se ha mostrado |
 | `$L report --verify <hueco>` | Vuelve a dibujar la foto guardada y la compara con el texto: `VERIFY-OK` o `VERIFY-DIFF` |
-| `$L report --lint` | Revisa las celdas del registro que el informe imprime: `REPORTLINT-OK` o líneas `REPORTLINT` (sale con 1) |
+| `$L report --lint` | Revisa el informe tal como saldrá (no el registro tal cual): `REPORTLINT-OK` o líneas `REPORTLINT` (sale con 1) |
 | `$L beat --session <id> --reports <local_id>` | Registra la sesión de informes de la supervisión |
 
 El informe solo lee estado real. Lo que no se pueda leer sale con una frase fija («Nada espera de ti ahora.»), nunca
-inventado. Los objetivos salen de la tabla `## Objetivos` del registro, así que cada celda tiene que estar en lenguaje
-llano y dentro de `reports.objective_max_chars`; `report --lint` lo comprueba y el hook de fin de turno lo exige.
+inventado. Los objetivos salen de la tabla `## Objetivos` del registro. El informe ya los deja legibles: un
+`hecho (verificado: <comando>)` sale como «hecho y comprobado», un código interno suelto (una ruta, una rama, un id)
+se omite, una celda larga se corta al final de una frase y el trabajo en vuelo sale sin sus ids. Lo que aun así no se
+entiende (sin tabla de objetivos, o un objetivo con dos o más códigos o que se queda sin palabras sin ellos) lo dice
+`report --lint`, y el hook de fin de turno te lo pide como mucho una vez por turno de informe.
 
 ## La escalera: quién se lo enseña al desarrollador
 

@@ -498,6 +498,40 @@ def parse_registry(text):
             'has_table': header is not None}
 
 
+NO_UNIT_WORDS = 'trabajo anotado sin descripción en palabras'
+
+
+def composed_registry(parsed, limit):
+    """The registry cells as the report prints them (the composer's half of D6): every printed cell through
+    `report_render.readable` (loose codes omitted, long text cut with sense); a canonical state kept raw, because the
+    renderer replaces it by fixed words; the work in flight without its ids. Returns (goal, objective rows, in-flight
+    rows, [(where, raw, shown)] of each printed objective cell). Collect and lint both read it, so the lint judges
+    exactly what he will read."""
+    cells = []
+    goal = report_render.readable(parsed['goal'], limit) if parsed['goal'] else ''
+    if parsed['goal']:
+        cells.append(('goal', parsed['goal'], goal))
+    rows = []
+    for i, row in enumerate(parsed['objectives'], 1):
+        objective = report_render.readable(row['objective'], limit)
+        criterion = report_render.readable(row['criterion'], limit)
+        canonical = report_render.state_is_canonical(row['state'])
+        state = row['state'] if canonical else report_render.readable(row['state'], limit)
+        rows.append({'objective': objective, 'criterion': criterion, 'state': state})
+        cells.append((f'objective {i}', row['objective'], objective))
+        if not report_render.objective_state(row['state'])[1]:   # a done objective does not print its criterion
+            cells.append((f'criterion {i}', row['criterion'], criterion))
+        if not canonical:
+            cells.append((f'state {i}', row['state'], state))
+    flight = []
+    for f in parsed['in_flight']:
+        unit, state = report_render.readable(f['unit'], 120), report_render.readable(f['state'], 80)
+        if not unit:
+            unit, state = state or NO_UNIT_WORDS, ''
+        flight.append({'unit': unit, 'state': state})
+    return goal, rows, flight, cells
+
+
 # ---------------------------------------------------------------- collecting the snapshot
 
 def _heavy_items(project):
@@ -646,7 +680,8 @@ def collect(owner, due, now):
         registry = parse_registry(registry_text(owner))
     except Exception:
         log_error(traceback.format_exc())
-    snap['objectives'] = {'goal': registry['goal'], 'rows': registry['objectives']}
+    goal, rows, flight, _ = composed_registry(registry, limits['objective_max_chars'])
+    snap['objectives'] = {'goal': goal, 'rows': rows}
 
     def source(func, default):
         try:
@@ -655,9 +690,7 @@ def collect(owner, due, now):
             log_error(f'source of {key} failed\n' + traceback.format_exc())
             return default
     snap['work'] = {'sessions': source(lambda: _sessions(owner, project, now), []) if project else [],
-                    'in_flight': [{'unit': report_render.clip(report_render.plain(f['unit']), 120),
-                                   'state': report_render.clip(report_render.plain(f['state']), 80)}
-                                  for f in registry['in_flight']]}
+                    'in_flight': flight}
     snap['queue'] = {'heavy': source(lambda: _heavy_items(project), None) if project else None,
                      'cloud': source(lambda: _cloud_items(project), None) if project else None}
     snap['asks'] = source(lambda: _asks(owner, project), None) if project else None
@@ -983,24 +1016,22 @@ def cmd_status_lines(owners, now):
 # ---------------------------------------------------------------- lint of what a report will print
 
 def lint_registry(owner):
-    """[(kind, where, excerpt)] findings over the registry cells the report prints: no-objectives, too-long,
-    internal-code. The goal, every objective cell and the work in flight are read."""
+    """[(kind, where, excerpt)] findings over the report as it will be composed, never over the registry as written:
+    what the composer already makes readable (a canonical state with its command, a long cell cut with sense, one loose
+    code omitted, the ids of the work in flight) is not a finding. Left: `no-objectives` (no table or an empty one) and
+    `internal-code` for a printed objective cell that held two or more codes, or that has fewer than two words left
+    once its code is omitted (the composer prints it, but it no longer says anything)."""
     parsed = parse_registry(registry_text(owner))
-    limit = settings.REPORTS['objective_max_chars']
     found = []
     if not parsed['objectives']:
         found.append(('no-objectives', 'registry', ''))
-    cells = [('goal', parsed['goal'])] if parsed['goal'] else []
-    for i, row in enumerate(parsed['objectives'], 1):
-        cells += [(f'objective {i}', row['objective']), (f'criterion {i}', row['criterion']),
-                  (f'state {i}', row['state'])]
-    cells += [(f'in flight {i}', f['unit'] + ' ' + f['state']) for i, f in enumerate(parsed['in_flight'], 1)]
-    for where, text in cells:
-        text = ' '.join(str(text or '').split())
-        if where.startswith(('objective', 'goal')) and len(text) > limit:
-            found.append(('too-long', where, report_render.clip(text, 60)))
-        for start, end, _ in report_render.find_codes(text):
-            found.append(('internal-code', where, report_render.clip(text[max(0, start - 10):end + 10], 60)))
+    for where, raw, shown in composed_registry(parsed, settings.REPORTS['objective_max_chars'])[3]:
+        raw = ' '.join(str(raw or '').split())
+        codes = report_render.find_codes(raw)
+        words = [w for w in shown.split() if re.search(r'[^\W\d_]{2,}', w)]
+        if report_render.find_codes(shown) or len(codes) > 1 or (codes and len(words) < 2):
+            start, end, _ = codes[0] if codes else (0, 0, '')
+            found.append(('internal-code', where, report_render.clip(raw[max(0, start - 10):end + 10], 60)))
     return found
 
 

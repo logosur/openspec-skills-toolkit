@@ -143,25 +143,34 @@ Datos tomados a las <HH:MM>. Próximo informe: <weekday> a las <HH:MM>.
   characters with six sections; the limit is about a minute and a half of reading.
 - **Objective states in words:** `hecho (verificado: …)` → «hecho y comprobado» (the command is not shown);
   `espera autorización` → «pendiente de una autorización»; `espera a un tercero` → «esperando a otra persona o servicio»;
-  `límite duro` → «necesita una decisión tuya que no se puede tomar en tu lugar»; anything else → the registry text as
-  written (linted, D6).
+  `límite duro` → «necesita una decisión tuya que no se puede tomar en tu lugar»; anything else → the registry text
+  made readable by the composer (D6).
 
 ### D6 — Objectives in sight, and a lint that sends bad text back to its author
 
 - Section 1 is always first, and the summary line counts objectives done of total.
-- The renderer never rewrites the supervisor's words; it clips an objective cell to `objective_max_chars` (240) with
-  «…». *Why 240:* the median objective bullet in F4 is 563 characters; 240 is two lines of the app's chat.
-- `report --lint --session <owner>` reads what the report will print from the registry (meta, objective cells, work in
-  flight) and the project section, and prints one `REPORTLINT <kind> <where> «<excerpt>»` per finding, exit 1 if any.
-  Kinds: `no-objectives` (table missing or empty), `too-long` (> `objective_max_chars`), `internal-code` (an app session
-  id `local_…`, a hexadecimal run of 7 to 40 characters with both a letter and a digit, a branch-like `word/word`
-  starting with `feature|fix|hotfix|release`, a path with a file extension or starting with `~/` or `/`, a task id like
-  `T3` or `T3.2`). With `--slot <slot>` it checks a stored report instead: `shape` (a heading missing or out of
-  order), `too-long` (over `max_chars`) and `internal-code` in the renderer's own text; the self-test runs it on its
-  fixtures, so a renderer regression fails there and never waits for a supervisor.
-- Signal: `beat` prints the findings on stderr. Gate: the supervisor's Stop hook asks it once per registry version
-  (sha of the registry file) to rewrite those cells in plain words. *Rejected: the renderer strips codes.* That would
-  be rewriting the author's text, and the author would never learn to stop.
+- **The composer makes the registry readable** (`reports.composed_registry`, used by `collect`): every printed cell goes
+  through `report_render.readable` — each loose internal code omitted with the brackets, quotes or `:` it leaves empty,
+  then a cell longer than `objective_max_chars` (240) cut after its last whole sentence that fits (when that keeps at
+  least a third of the limit; else between words, with «…»). A canonical state is kept raw because the renderer prints
+  fixed words for it. The work in flight is printed without its ids; a unit that is only an id prints its state, or
+  «trabajo anotado sin descripción en palabras». *Why 240:* the median objective bullet in F4 is 563 characters; 240 is
+  two lines of the app's chat. Internal codes: an app session id `local_…`, a hexadecimal run of 7 to 40 characters
+  with both a letter and a digit, a branch-like `word/word` starting with `feature|fix|hotfix|release`, a path with a
+  file extension or starting with `~/` or `/`, a task id like `T3` or `T3.2`.
+- `report --lint --session <owner>` judges **the composed report, not the registry**: it reads the same
+  `composed_registry` and prints one `REPORTLINT <kind> <where> «<excerpt>»` per finding, exit 1 if any. Kinds left:
+  `no-objectives` (table missing or empty) and `internal-code` (a printed objective cell with two or more codes, or with
+  fewer than two words once its one code is omitted). Never a finding: `hecho (verificado: <comando>)` (the skill's own
+  format, printed as «hecho y comprobado»), a long cell, one loose code, a done objective's criterion, the work in
+  flight. With `--slot <slot>` it checks a stored report instead: `shape`, `too-long` (over `max_chars`) and
+  `internal-code` in the renderer's own text; the self-test runs it on its fixtures.
+- Gate: the supervisor's Stop hook blocks **at most once per supervisor and report turn** (the newest slot that has
+  passed, `hook.json` `lint_turn`), naming the cells in words; `report --lint` shows the same on demand. *Changed after
+  the independent review (2026-12-05):* the first version linted the registry as written and blocked once per registry
+  sha; supervisors rewrite their registry every round, so it blocked almost every turn, and it flagged the command of
+  `hecho (verificado: …)`, which the skill requires and the report never prints. *Rejected: send every code back to the
+  author* — a control that interrupts turn after turn costs more than the code it removes.
 
 ### D7 — Delivery: the app task wakes the reports session with the report itself
 
