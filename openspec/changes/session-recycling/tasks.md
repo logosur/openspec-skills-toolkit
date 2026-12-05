@@ -226,3 +226,7 @@ Each item: first a test that reproduces the finding and fails, then the fix, the
   shell child of the session still holds it (D14.20).
   Check: `OwnCommandIsNotInFlightTest`: `recycle`, `--apply`, `baton --lint` and the Stop hook run through a `bash -c`
   child of the session's process; a second background command still gives `held=B6` and `in-flight-unlisted`.
+- [x] 10.6 **Background subagents are work in flight (defect 6).** B6 and the lint count every subagent of the session's
+  live CLI process whose `meta.json` has no `finished` (D14.21), besides the foreground call without its result.
+  Check: `BackgroundSubagentTest`: a running one holds B6, the lint and `--apply`; a finished one, one of an older
+  process and one of a session without a live process do not.

@@ -129,13 +129,61 @@ def role_of(lock, sid):
     return None
 
 
-def cli_pid(sid):
-    """Pid of the live CLI process of a session (its CLI session file), else None."""
+def cli_record(sid):
+    """The CLI session file of the live process of a session (pid alive), else None."""
     best = None
     for rec in census.read_json_files(os.path.join(census.cli_dir(), '*.json')):
         if (rec.get('hostSessionId') or rec.get('sessionId')) == sid and census.pid_alive(rec.get('pid')):
-            best = rec.get('pid')
+            best = rec
     return best
+
+
+def cli_pid(sid):
+    """Pid of the live CLI process of a session (its CLI session file), else None."""
+    rec = cli_record(sid)
+    return rec.get('pid') if rec else None
+
+
+SUBAGENT_SLACK_S = 5
+
+
+def running_subagents(rec):
+    """Names of the subagents of the session's live CLI process that have not finished (review defect 6).
+
+    A subagent runs inside the CLI process. Its `<transcripts>/<cli id>/subagents/agent-<id>.meta.json` gets
+    `"finished": true` when it stops, foreground or background (observed on 800 metas). A meta without it is running
+    only if the current process wrote it: one last written before the process started died with an older process (a
+    restart, an account switch). No live process, no running subagent."""
+    if not rec or not isinstance(rec.get('sessionId'), str):
+        return []
+    cli = rec['sessionId']
+    main, _ = transcripts.session_files(cli, rec.get('cwd'))
+    base = os.path.dirname(main) if main else os.path.join(transcripts.projects_dir(), transcripts.slug_of(rec.get('cwd')))
+    started = (util.num(rec.get('startedAt')) or 0) / 1000
+    out = []
+    for meta_path in sorted(glob.glob(os.path.join(glob.escape(base), glob.escape(cli), 'subagents', 'agent-*.meta.json'))):
+        meta = util.read_json(meta_path, {})
+        if not isinstance(meta, dict) or meta.get('finished') is True:
+            continue
+        log = meta_path[:-len('.meta.json')] + '.jsonl'
+        last = max(util.file_mtime(meta_path) or 0, util.file_mtime(log) or 0)
+        if started and last < started - SUBAGENT_SLACK_S:
+            continue
+        out.append(os.path.basename(meta_path)[:-len('.meta.json')])
+    return out
+
+
+def in_flight_sources(sid, path):
+    """[description] of the work in flight of a session that its own process reports: its shell children other than its
+    watcher and the asking command, a subagent call without its result in the transcript tail, a running subagent."""
+    rec = cli_record(sid)
+    found = []
+    if rec and rec.get('pid'):
+        found += [f'shell {line[:60]}' for line in shell_children(rec['pid'], ('supervisor-lock wait',))]
+    if open_subagent(path):
+        found.append('subagent call without result')
+    found += [f'subagent {name}' for name in running_subagents(rec)]
+    return found
 
 
 def rows_by_id(project):
@@ -367,9 +415,7 @@ def first_blocker(role, sid, lock, facts, record, now, caller, project_dir=None)
     rows = flight_rows(lock)
     if any(in_flight(r) and FLIGHT_TYPES.search(r['type'] or '') for r in rows):
         return 'B5'
-    pid = cli_pid(sid)
-    keep = ('supervisor-lock wait',)
-    if (pid and shell_children(pid, keep)) or open_subagent(path) \
+    if in_flight_sources(sid, path) \
             or any(in_flight(r) and r['owner'] == sid and WAITED_TYPES.search(r['type'] or '') for r in rows):
         return 'B6'
     if facts.get('status') == 'busy' and sid != caller:
