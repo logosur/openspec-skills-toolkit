@@ -10,7 +10,7 @@ from datetime import datetime
 from . import (
     actions, ask_gate, backlog, census, closable, closing, cloud,
     deny, developer, guard_report, interrupted, language, lint,
-    lock as lock_mod, providers, rc, session_roles, subprojects, supervised, titles, util,
+    lock as lock_mod, providers, rc, recycle, recycle_hook, session_roles, subprojects, supervised, titles, util,
 )
 
 
@@ -103,6 +103,11 @@ def _hook_decide(raw):
     session = payload.get('session_id')
     local = census.local_owner_of(session, locks)
     if local is None:
+        if event == 'SessionStart':
+            text = recycle_hook.helper_session_start(payload, locks)
+            return recycle_hook.additional_context(text) if text else ''
+        if event == 'Stop' and recycle_hook.helper_exempt(payload, locks):
+            return ''   # the applying turn of a recycled helper: its queued clear must not be reopened
         if event == 'Stop' and not payload.get('stop_hook_active'):
             closer, closer_lock = closing.closer_lock_of(session, locks)
             if closer:
@@ -145,6 +150,8 @@ def _hook_decide(raw):
                            f'`supervisor-lock beat --session {local} --skill-seen`); ese aviso no es una reanudación.')
             return json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': context}})
         return ''
+    if event == 'Stop' and recycle_hook.exempt_stop(owner, local, payload):
+        return ''   # the applying turn of a recycle: exactly one Stop passes with no block of any kind
     where = (f'{owner.get("project")} (cerrojo {owner.get("key")}, fase {owner.get("phase") or "-"}, '
              f'ronda {owner.get("round")}')
     if event == 'PreToolUse':
@@ -170,6 +177,9 @@ def _hook_decide(raw):
     if event == 'SessionStart':
         head = (f'Esta sesión es la supervisora de {where}, último latido hace '
                 f'{util.age_seconds(owner.get("heartbeat")) // 60} min). ')
+        picked = recycle_hook.session_start_context(owner, local, payload)
+        if picked:
+            return recycle_hook.additional_context(head + picked)
         if payload.get('source') == 'compact':  # the skill core is still whole in the context: do not load it twice
             context = (head + f'El contexto se ha compactado: la vigilancia anterior ya no existe, pero el núcleo de la '
                        f'skill supervisa-sesiones sigue entero en tu contexto, así que no la vuelvas a invocar. Rearma '
@@ -188,7 +198,10 @@ def _hook_decide(raw):
         return json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': context}})
     if event == 'Stop' and not payload.get('stop_hook_active'):
         mtime = lint.skill_newer(owner)  # before the watcher check: an old watcher runs old code and never says so
-        if mtime is not None and util.num(owner.get('skill_seen')) is None:
+        reread = recycle_hook.skill_missing_after_clear(owner, local)   # a fresh context must prove the skill again
+        if reread and mtime is None:
+            mtime = lint.skill_mtime() or time.time()
+        if mtime is not None and (reread or util.num(owner.get('skill_seen')) is None):
             reason = (f'Tienes el cerrojo de supervisor de {subprojects.lock_project_name(owner)} y no consta que hayas cargado la skill '
                       f'supervisa-sesiones. Antes de terminar el turno: invócala con la herramienta Skill, sigue su '
                       f'arranque (incluido abrir la sesión de preguntas y registrarla con beat --mailbox) y confirma con '
@@ -212,6 +225,7 @@ def _hook_decide(raw):
                 reason = (developer.developer_block(owner, local, payload) or paused_limit_block(owner, local)
                           or interrupted.cut_block(owner, local)
                           or titles.stop_block(owner, local)
+                          or recycle.stop_block(owner, local)
                           or actions.stop_block(owner, local)
                           or rc.stop_block(owner, local)
                           or ('' if closing.closer_attending(owner) else closable.closable_block(owner, local))
