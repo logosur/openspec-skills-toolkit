@@ -81,16 +81,16 @@ Rules for every task:
 
 ## 6. Stalled queue and slot holder (QF: streaks; way out; holder answers; WE: ALLIDLE)
 
-- [ ] 6.1 Repository streaks from the git common dir of each job's `cwd`, gaps of `streak_gap_s`, state per pool in the
+- [x] 6.1 Repository streaks from the git common dir of each job's `cwd`, gaps of `streak_gap_s`, state per pool in the
   supervisor home. Check: tests «two worktrees, one repository», «a gap breaks it».
-- [ ] 6.2 `QUEUESTALL` and `supervisor-lock queue-exit` with its checks and renewal; `holder paused|unsupervised`.
+- [x] 6.2 `QUEUESTALL` and `supervisor-lock queue-exit` with its checks and renewal; `holder paused|unsupervised`.
   Check: tests «one hour in the queue», «cloud way out without a run», «a reason too short», «park, then expiry», «holder without a
   supervisor».
-- [ ] 6.3 `queue_block` in the owner's Stop chain. Check: tests «missing record», «recorded».
-- [ ] 6.4 `SLOTHELD` fields, `supervisor-lock slot-decision`, `slot_block`. Check: tests «twelve hours holding both
+- [x] 6.3 `queue_block` in the owner's Stop chain. Check: tests «missing record», «recorded».
+- [x] 6.4 `SLOTHELD` fields, `supervisor-lock slot-decision`, `slot_block`. Check: tests «twelve hours holding both
   slots», «holding one slot of two», «stalled holder», «yield refused for a non-resumable job», «decision forms
   are checked».
-- [ ] 6.5 `ALLIDLE` masking bounded by `queued_exit_after_min` and the exit record. Check: the five scenarios of WE, and
+- [x] 6.5 `ALLIDLE` masking bounded by `queued_exit_after_min` and the exit record. Check: the five scenarios of WE, and
   the existing wake-economy tests still pass.
 
 ## 7. Checkpoint yield (QF: arrival order kept; resumable jobs yield)

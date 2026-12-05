@@ -9,7 +9,7 @@ from datetime import datetime
 
 from . import (
     actions, ask_gate, backlog, census, closable, closing, cloud,
-    deny, developer, guard_report, interrupted, language, lint,
+    deny, developer, fairness, guard_report, interrupted, language, lint,
     lock as lock_mod, providers, rc, session_roles, subprojects, supervised, titles, util, waits,
 )
 
@@ -214,6 +214,7 @@ def _hook_decide(raw):
                 reason = (developer.developer_block(owner, local, payload) or paused_limit_block(owner, local)
                           or interrupted.cut_block(owner, local)
                           or waits.stop_block(owner, local)
+                          or fairness.queue_block(owner, local) or fairness.slot_block(owner, local)
                           or titles.stop_block(owner, local)
                           or actions.stop_block(owner, local)
                           or rc.stop_block(owner, local)

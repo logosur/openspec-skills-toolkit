@@ -320,6 +320,25 @@ carry a bound; `--resumable` and the yield exist, off unless the owner turns the
 - **Invalid new settings fall back with one stderr line** through `settings.watchdog_value`, because the generic loader
   drops wrong shapes silently.
 
+- **Streaks are polled, not reconstructed.** `streaks.json` (machine-wide, per pool) keeps the repository that holds every
+  slot, the start and the last poll that saw it; a poll within `streak_gap_s` plus one poll interval (60 s) continues it,
+  a later one starts a new streak at the earliest start of the current holders. Every supervisor's poll refreshes it, so
+  the first poll after a restart sees only the current holders' start. Slots held by two repositories, or free, end it.
+- **`waiting` and `oldest` are per pool.** A holder of the test pool is not waited for by a job of the light pool, so
+  `SLOTHELD` counts the waiters of the holder's own pool (the first announcement still needs the 60 min of holding).
+- **A decision owed also raises `SLOTHELD`.** A holder that owes a decision (every slot held by its repository for the
+  streak, or stalled, with waiters) is announced even before its own job has held a slot 60 min: the gate and the
+  signal must not disagree. `decision=needed|<kind>` closes the line.
+- **Job names in the records.** A job is recorded under its detached id when it has one (it survives a yield), else its
+  pid. Both are accepted by the commands. The record of a slot-decision or a queue-exit renews by time
+  (`generation` = the time of the newest record), so an expired record produces a new announcement id.
+- **The gates read a snapshot.** The Stop hooks never run `heavy-job`; the watcher writes `<home>/queue/<key>.cache.json`
+  on each heavy poll (the stalls and the decisions owed) and a snapshot older than 15 min blocks nothing. A paused
+  project and a fallback episode ask nothing.
+- **`project_job_queued` follows the revised ALLIDLE requirement,** so two fixtures that queued a job «since the 26th»
+  or «two hours ago» (and expected it to hide ALLIDLE) now queue it five and thirty minutes ago: the assertions are
+  unchanged, the wait they describe is the one the requirement still lets hide it.
+
 ## Risks / Trade-offs
 
 - **False dead waits** → each class needs a fact about the target, not a pattern about intent; the supervisor never
