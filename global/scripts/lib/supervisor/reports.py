@@ -15,6 +15,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 import traceback
 import unicodedata
@@ -621,17 +622,20 @@ def text_sha(text):
     return hashlib.sha256(report_render.normalise(text).encode('utf-8')).hexdigest()
 
 
-def locks_for(session=None, every=False):
-    """[(key, lock)] the command covers: the lock of `session`, or every lock of the machine."""
+def locks_for(session=None, every=False, key=None):
+    """[(key, lock)] the command covers: every lock of the machine, the lock a session belongs to (as its supervisor,
+    mailbox, closer or reports session, under any id it answers to), or the lock of one key."""
+    ids = set(census.session_aliases(session)) if session else set()
     found = []
     for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
-        key = os.path.basename(path)[:-5]
+        name = os.path.basename(path)[:-5]
         owner = util.read_json(path, None)
         if not isinstance(owner, dict):
             continue
-        owner.setdefault('key', key)
-        if every or (session and session in (owner.get('session_id'), owner.get('reports'))):
-            found.append((key, owner))
+        owner.setdefault('key', name)
+        mine = {owner.get('session_id'), owner.get('mailbox'), owner.get('closer')} | set(reports_ids(owner))
+        if every or (key and key == name) or (ids and ids & mine):
+            found.append((name, owner))
     return found
 
 
@@ -685,7 +689,8 @@ def slot_status(owner, now):
             if now - (util.num(entry.get('instant')) or now) >= cfg['deliver_grace_min'] * 60:
                 late = True
     elif not lines:
-        lines.append(f'NONE {key}')
+        pending = due and due['id'] not in state['slots'] and due['epoch'] >= started - cfg['generate_grace_min'] * 60
+        lines.append(f'DUE {key} {due["id"]} attempts=0 reason=generating' if pending else f'OK {key} - by=-')
     if lacks_reports(owner, now):
         lines.append(f'NOREPORTS {key}')
         late = True
@@ -766,3 +771,96 @@ def verify_slot(key, slot):
 
 def normalised(text):
     return unicodedata.normalize('NFC', report_render.normalise(text))
+
+
+# ---------------------------------------------------------------- the command
+
+def now_due(now, tz=None):
+    """A due-slot dict for the instant `now` itself, for `report` without flags (the report for now, never stored)."""
+    tz = zone() if tz is None else tz
+    around = [s for s in slots_around(now, tz, back_days=0, forward_days=2) if s[0] > now]
+    nxt = around[0] if around else (now + 86400, slot_id(now + 86400, tz))
+    return {'epoch': now, 'id': slot_id(now, tz), 'next_epoch': nxt[0], 'next_id': nxt[1]}
+
+
+def slot_arg(text, key):
+    """The slot id a `--show`/`--verify` argument names: an id, its file stem, or `latest`; None when it is unknown."""
+    if text == 'latest':
+        return newest_generated(state_read(key))[0]
+    if re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{4}', text or ''):
+        text = text[:13] + ':' + text[13:]
+    return text if os.path.exists(slot_path(key, text, 'md')) else None
+
+
+def selected_locks(args):
+    if getattr(args, 'all', False):
+        return locks_for(every=True)
+    if getattr(args, 'session', None):
+        return locks_for(session=args.session)
+    from . import projects as projects_mod
+    project = projects_mod.resolve_supervision(args.dir, None, None)
+    return locks_for(key=project['key'])
+
+
+def cmd_report(args):
+    now = parse_now(getattr(args, 'now', None))
+    modes = [m for m in ('ensure', 'status', 'show', 'verify', 'lint') if getattr(args, m, None)]
+    if len(modes) > 1:
+        util.die('report: choose one of --ensure, --status, --show, --verify, --lint', 2)
+    mode = modes[0] if modes else 'now'
+    if mode == 'status' and not getattr(args, 'session', None) and not args.all:
+        args.all = True
+    if mode == 'ensure' and not getattr(args, 'session', None) and not args.all:
+        args.all = True
+    if not settings.REPORTS_ON:
+        print('OFF')
+        return 7 if mode == 'now' else 0
+    owners = selected_locks(args)
+    if mode == 'status':
+        lines, code = cmd_status_lines(owners, now)
+        if args.json:
+            print(json.dumps({'ok': code == 0, 'locks': [dict(slot_status(o, now), key=k) for k, o in owners]},
+                             indent=2, sort_keys=True, default=str))
+        else:
+            for line in lines:
+                print(line)
+        return code
+    if mode == 'ensure':
+        for _, owner in owners:
+            for line in ensure_quietly(ensure_one, owner, now) or []:
+                print(line)
+        return 0
+    if not owners:
+        util.die('report: no supervision found for this session or directory', 3)
+    key, owner = owners[0]
+    if mode == 'now':
+        if hold_state(owner)[0] or providers.machine_standby():
+            print(f'PAUSED {key}')
+            return 7
+        text = report_render.render(collect(owner, now_due(now), now))
+        sys.stdout.write(text)
+        return 0
+    if mode == 'lint':
+        found = lint_registry(owner)
+        for finding in found:
+            print(lint_line(finding))
+        if not found:
+            print('REPORTLINT-OK')
+        return 1 if found else 0
+    slot = slot_arg(args.show if mode == 'show' else args.verify, key)
+    if slot is None:
+        if mode == 'verify':
+            print('VERIFY-MISSING ' + str(getattr(args, 'verify')))
+            return 1
+        print(f'unknown slot {args.show!r} for {key}', file=sys.stderr)
+        return 3
+    if mode == 'show':
+        def change(state):
+            if slot in state['slots']:
+                state['slots'][slot]['shown_at'] = now
+        state_update(key, change)
+        sys.stdout.write(read_slot_text(key, slot))
+        return 0
+    ok, line = verify_slot(key, slot)
+    print('VERIFY-OK' if ok else f'VERIFY-DIFF {line}')
+    return 0 if ok else 1
