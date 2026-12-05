@@ -193,6 +193,50 @@ class AccountSwitchTest(unittest.TestCase):
                 mock.patch.object(mod, 'paused_project', lambda cwd: False):
             self.assertEqual([s['sessionId'] for s in mod.stopped_sessions(folder)], ['local_hard1'])
 
+    def test_a_run_of_any_scheduled_task_is_never_resumed_but_an_ordinary_session_is(self):
+        # a run of the revive task cut by the limit is listed as hard by its transcript; its timer recreates its work
+        for cli in ('plain', 'revive', 'other-task', 'own'):
+            self.transcript(cli, [user('x'), answer(LIMIT, error=True)])
+        folder = self.app_folder('c', 'd')
+        runs = {'plain': {}, 'revive': {'scheduledTaskId': 'some-revive-task'},
+                'other-task': {'scheduledTaskId': 'another-task'}, 'own': {'scheduledTaskId': 'account-switch-resume'}}
+        for cli, extra in runs.items():
+            with open(os.path.join(folder, f'local_{cli}.json'), 'w') as fh:
+                json.dump(dict({'sessionId': f'local_{cli}', 'cliSessionId': cli, 'title': cli,
+                                'lastActivityAt': time.time() * 1000}, **extra), fh)
+        mod = self.module()
+        with mock.patch.object(mod, 'paused_project', lambda cwd: False):
+            self.assertEqual([s['sessionId'] for s in mod.stopped_sessions(folder)], ['local_plain'])
+        self.assertTrue(all(mod.is_scheduled_run(dict(r, sessionId='x')) for c, r in runs.items() if r))
+        self.assertFalse(mod.is_scheduled_run({'sessionId': 'x', 'scheduledTaskId': None}))
+        self.assertFalse(mod.is_scheduled_run({'sessionId': 'x'}))
+
+    def test_a_run_of_a_scheduled_task_is_not_refreshed_and_is_left_alone(self):
+        self.idle('rep', ago=1800)
+        self.record('rep', scheduledTaskId='another-task')
+        self.event([], at=time.time() - 60)
+        self.app_log_lines(('local_rep', 55, 2))
+        mod = self.module()
+        event = self.saved_event()
+        self.assertFalse(mod.refresh_tasks(event))
+        self.assertEqual(event['sessions'], [])
+        self.assertTrue(mod.leave_alone('local_rep'))
+        self.record('rep')   # the same session as an ordinary one is neither
+        self.assertFalse(mod.leave_alone('local_rep'))
+        self.assertTrue(mod.refresh_tasks(self.saved_event()))
+
+    def test_an_event_that_already_lists_a_scheduled_run_does_not_resume_it(self):
+        # events written before the exclusion: both the claim and the list drop it
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.transcript('run1', [user('x'), answer(LIMIT, error=True)])
+        self.record('hard1')
+        self.record('run1', scheduledTaskId='another-task')
+        self.event([('hard1', 'hard'), ('run1', 'hard')])
+        text = self.hook(mode='bypassPermissions')
+        self.assertIn('local_hard1 ', text)
+        self.assertNotIn('local_run1', text)
+        self.assertEqual([s['sessionId'] for s in self.saved_event()['sessions']], ['local_hard1'])
+
     def test_fresh_event_is_left_to_the_task_unless_the_session_is_in_bypass(self):
         self.transcript('soft1', [user('x'), answer('Se ha alcanzado tu límite de uso, así que paro aquí.')])
         self.event([('soft1', 'soft')])

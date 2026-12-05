@@ -474,6 +474,14 @@ def asked_ids(queue, session, scope=ANY_SCOPE):
             and (scope is ANY_SCOPE or (item.get("subproject") or None) == scope)]
 
 
+def is_scheduled_run(rec):
+    """True for the record of a run of an app scheduled task (any `scheduledTaskId`, the resume task's own included):
+    its timer recreates its work, so resuming the run would only duplicate the fresh one. The three places that build or
+    filter the resume list use this one test, so they cannot diverge. 2026-12: while the old account had no usage, every
+    15-minute run of another task died on the limit error and entered the list, and a resume re-ran the whole routine."""
+    return bool(rec.get("scheduledTaskId"))
+
+
 def stopped_sessions(folder, own_session=None):
     out = []
     roles = lock_roles()
@@ -484,8 +492,8 @@ def stopped_sessions(folder, own_session=None):
         rec = load(path, {})
         if rec.get("isArchived") or rec.get("sessionId") == own_session or not rec.get("cliSessionId"):
             continue
-        if rec.get("scheduledTaskId") == TASK_ID:
-            continue  # 2026-11-14: a run of the resume task cut by the limit is not work; the next run does its job
+        if is_scheduled_run(rec):
+            continue  # a run of an app scheduled task cut by the limit is not work; its timer recreates it
         role = roles.get(rec.get("sessionId"))
         asked = []   # unanswered questions of a questions session; an owner or closer keeps its own handling
         if not role and rec.get("sessionId") in mailboxes:
@@ -542,7 +550,7 @@ def torn_down_sessions():
 def refresh_tasks(event, own_cli=None):
     """Add to event["sessions"] the sessions the app log says were closed with live background tasks around this switch
     and that no other kind lists, and return True when it added any. The caller holds the event lock and saves.
-    A row qualifies like any pending one: not archived, not a run of the resume task, not in a paused project, not
+    A row qualifies like any pending one: not archived, not a run of a scheduled task, not in a paused project, not
     `own_cli` (the claimer), no resume in its transcript yet and no turn since the switch. Quiet sessions qualify: that
     is the point of this kind."""
     if not event or not event.get("to") or len(event["to"]) < 2:
@@ -557,7 +565,7 @@ def refresh_tasks(event, own_cli=None):
             continue
         rec = load(os.path.join(APP_SESSIONS, event["to"][0], event["to"][1], sid + ".json"), {})
         cli = rec.get("cliSessionId")
-        if not cli or cli == own_cli or rec.get("isArchived") or rec.get("scheduledTaskId") == TASK_ID \
+        if not cli or cli == own_cli or rec.get("isArchived") or is_scheduled_run(rec) \
                 or paused_project(rec.get("cwd")):
             continue
         if delivered_at(cli, event["at"]) is not None or ran_turn_since(cli, event["at"]):
@@ -1270,11 +1278,11 @@ def ran_turn_since(cli_session_id, since):
 
 
 def leave_alone(session_id):
-    """2026-11-14: archived after the switch (its supervisor closed it, finished), or a run of the resume task itself
-    (events written before stopped_sessions skipped those): a resume would only wake what nobody needs."""
+    """2026-11-14: archived after the switch (its supervisor closed it, finished), or a run of a scheduled task (events
+    written before stopped_sessions skipped those): a resume would only wake what nobody needs."""
     for path in glob.glob(os.path.join(APP_SESSIONS, "*", "*", f"{session_id}.json")):
         rec = load(path, {})
-        if rec.get("isArchived") or rec.get("scheduledTaskId") == TASK_ID:
+        if rec.get("isArchived") or is_scheduled_run(rec):
             return True
     return False
 
