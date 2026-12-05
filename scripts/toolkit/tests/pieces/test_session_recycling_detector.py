@@ -237,3 +237,133 @@ class TriggerTest(Base):
         self.write_config(max_context_tokens=1)
         self.recycle(check_exit=0)
         self.assertFalse(self.rows()['local_sup']['due'])
+
+
+class BlockerTest(Base):
+    """Each blocker alone holds a due recycle (tasks 2.2). The supervisor is above the ceiling, so it is due by T7."""
+
+    def setUp(self):
+        super().setUp()
+        self.set_context(260000)
+
+    def held(self, session='local_sup'):
+        return self.rows(session=session)[session]['held']
+
+    def test_nothing_holds_it_by_default(self):
+        self.assertIsNone(self.held())
+
+    def test_b1_a_paused_project(self):
+        with open(os.path.join(self.pause_home, 'demo.json'), 'w') as handle:
+            json.dump({'key': 'demo', 'name': 'demo', 'checkout': os.path.realpath(self.repo_dir),
+                       'paused_at': '2026-12-01T10:00:00+00:00', 'blocked': []}, handle)
+        self.assertEqual(self.held(), 'B1')
+
+    def test_b2_the_developer_wrote_here_minutes_ago(self):
+        when = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 240))
+        self.transcript('cli-sup', {'type': 'user', 'timestamp': when, 'message': {'role': 'user', 'content': 'hola'}},
+                        self.call(260000, when))
+        self.assertEqual(self.held(), 'B2')
+
+    def test_b3_an_old_developer_message_nobody_answered(self):
+        when = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 3 * 3600))
+        before = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 4 * 3600))
+        self.transcript('cli-sup', self.call(260000, before),
+                        {'type': 'user', 'timestamp': when, 'message': {'role': 'user', 'content': 'hola'}})
+        self.assertEqual(self.held(), 'B3')
+
+    def test_b4_a_rebase_in_a_worktree(self):
+        os.makedirs(os.path.join(self.repo_dir, '.git', 'rebase-merge'))
+        self.assertEqual(self.held(), 'B4')
+
+    def registry(self, rows):
+        folder = os.path.join(self.repo_dir, '.claude', 'context', 'supervisor')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, 'SUPERVISOR-20261205.md'), 'w') as handle:
+            handle.write('## Trabajo en vuelo (§W)\n| Unidad | Tipo | Dueño | Inicio | Plazo | Última señal | Estado |\n'
+                         '|---|---|---|---|---|---|---|\n' + rows + '\n\n## Cola de decisiones\n')
+
+    def test_b5_a_deploy_in_flight_but_not_a_finished_one(self):
+        self.registry('| despliegue demo | deploy | local_sup | 10:00 | 11:00 | 10:05 | running |')
+        self.assertEqual(self.held(), 'B5')
+        self.registry('| despliegue demo | deploy | local_sup | 10:00 | 11:00 | 10:05 | hecho |')
+        self.assertIsNone(self.held())
+
+    def test_b6_a_heavy_job_the_session_waits_for(self):
+        self.registry('| suite | heavy-job | local_sup | 10:00 | 11:00 | 10:05 | running |')
+        self.assertEqual(self.held(), 'B6')
+
+    def test_b6_a_subagent_without_its_result(self):
+        use = {'type': 'assistant', 'timestamp': STAMP, 'message': {'model': 'm', 'usage': {
+            'input_tokens': 3, 'cache_read_input_tokens': 259997}, 'content': [
+                {'type': 'tool_use', 'id': 't1', 'name': 'Agent', 'input': {}}]}}
+        self.transcript('cli-sup', use)
+        self.assertEqual(self.held(), 'B6')
+        done = {'type': 'user', 'timestamp': STAMP, 'message': {'role': 'user', 'content': [
+            {'type': 'tool_result', 'tool_use_id': 't1', 'content': 'x'}]}}
+        self.transcript('cli-sup', use, done)
+        self.assertIsNone(self.held())
+
+    def cli_process(self, pid, session='local_sup', cli='cli-sup'):
+        with open(os.path.join(self.env['SUPERVISOR_SESSIONS_DIR'], f'{session}.json'), 'w') as handle:
+            json.dump({'sessionId': cli, 'hostSessionId': session, 'pid': pid, 'cwd': self.repo_dir, 'status': 'idle',
+                       'updatedAt': int(time.time() * 1000)}, handle)
+
+    def test_b6_a_live_shell_child_but_not_the_sessions_own_watcher(self):
+        import subprocess
+        # this process stands for the CLI of the session: its children are what B6 looks at
+        self.cli_process(os.getpid())
+        keep = subprocess.Popen(['bash', '-c', 'sleep 30; true # supervisor-lock wait --owner local_sup'])
+        self.addCleanup(lambda: (keep.kill(), keep.wait()))
+        self.assertIsNone(self.held())
+        job = subprocess.Popen(['bash', '-c', 'sleep 30; true # heavy-job wait 123'])
+        self.addCleanup(lambda: (job.kill(), job.wait()))
+        time.sleep(0.3)
+        self.assertEqual(self.held(), 'B6')
+
+    def test_b8_a_questions_session_with_an_open_dialog(self):
+        self.set_context(260000, who='box', idle_min=90)
+        self.assertIsNone(self.held('local_box'))
+        use = {'type': 'assistant', 'timestamp': STAMP, 'message': {'model': 'm', 'usage': {
+            'input_tokens': 3, 'cache_read_input_tokens': 259997}, 'content': [
+                {'type': 'tool_use', 'id': 'q1', 'name': 'AskUserQuestion', 'input': {}}]}}
+        self.transcript('cli-box', use, idle_min=90)
+        self.assertEqual(self.held('local_box'), 'B8')
+
+    def test_b9_a_closing_session_with_an_unfinished_closure(self):
+        self.set_context(260000, who='closer', idle_min=90)
+        self.assertIsNone(self.held('local_closer'))
+        folder = os.path.join(self.repo_dir, '.claude', 'context', 'supervisor')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, 'SUPERVISOR-20261205.md'), 'w') as handle:
+            handle.write('## Trabajo en vuelo (§W)\n| Unidad | Tipo | Dueño | Inicio | Plazo | Última señal | Estado |\n'
+                         '|---|---|---|---|---|---|---|\n| cierre de una sesión | cierre | local_closer | 10:00 | 11:00 | '
+                         '10:05 | en curso |\n')
+        self.assertEqual(self.held('local_closer'), 'B9')
+
+    def marker(self, sid, **fields):
+        folder = self.mkdir(os.path.join('home', '.claude', 'supervisor', 'recycle'))
+        with open(os.path.join(folder, sid + '.json'), 'w') as handle:
+            json.dump(fields, handle)
+
+    def test_b10_the_app_refused_recently_and_the_wait_ends(self):
+        self.marker('local_sup', applied_at=time.time() - 3600, declined_at=time.time() - 1800)
+        self.assertEqual(self.held(), 'B10')
+        self.marker('local_sup', applied_at=time.time() - 9000, declined_at=time.time() - 121 * 60)
+        self.assertIsNone(self.held())
+
+    def test_b11_a_previous_recycle_not_picked_up(self):
+        self.marker('local_sup', applied_at=time.time() - 600)
+        self.assertEqual(self.held(), 'B11')
+        self.marker('local_sup', applied_at=time.time() - 600, picked_up_at=time.time() - 300)
+        self.assertIsNone(self.held())
+
+    def test_b12_a_child_the_supervisor_did_not_open(self):
+        self.record('local_child', 'demo · tarea', titleSource='tool', cliSessionId='cli-child',
+                    spawnedFrom={'sessionId': 'local_other'})
+        self.write_config(roles=['supervisor', 'questions', 'closer', 'child'])
+        self.assertNotIn('local_child', self.rows())   # not a session of this lock: it is not even listed
+
+    def test_b13_a_remote_control_client_is_connected(self):
+        self.record('local_sup', 'Supervisora de demo', titleSource='tool', cliSessionId='cli-sup',
+                    steeredByRemoteClient=True)
+        self.assertEqual(self.held(), 'B13')
