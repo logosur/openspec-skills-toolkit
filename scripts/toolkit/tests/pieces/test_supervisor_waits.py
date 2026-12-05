@@ -32,12 +32,12 @@ class WaitsBase(unittest.TestCase):
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix='waits-test-'))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.btime, self.now = BTIME, NOW
         self.home = self.mkdir('home')
         self.proc = self.mkdir('proc')
         self.jobs = self.mkdir('jobs')
         self.cli = self.mkdir('cli')
-        with open(os.path.join(self.proc, 'stat'), 'w') as fh:
-            fh.write(f'cpu 1 2 3\nbtime {BTIME}\n')
+        self.set_clock(BTIME, NOW)
         self.fake_cloud = os.path.join(self.tmp, 'cloud-tests')
         self.cloud_states = os.path.join(self.tmp, 'cloud-states.json')
         self.write(self.cloud_states, '{}')
@@ -68,13 +68,19 @@ class WaitsBase(unittest.TestCase):
 
     # -------------------------------------------------------- the synthetic /proc
 
+    def set_clock(self, btime, now):
+        """Boot time of the synthetic machine and the moment `now` of the code under test."""
+        self.btime, self.now = btime, now
+        with open(os.path.join(self.proc, 'stat'), 'w') as fh:
+            fh.write(f'cpu 1 2 3\nbtime {btime}\n')
+
     def add_proc(self, pid, ppid, argv, age=0, cwd=None, fds=()):
         """A process `age` seconds old at NOW; `fds` are paths it has open."""
         base = os.path.join(self.proc, str(pid))
         os.makedirs(os.path.join(base, 'fd'), exist_ok=True)
         with open(os.path.join(base, 'cmdline'), 'wb') as fh:
             fh.write(b'\0'.join(a.encode() for a in argv) + b'\0')
-        start_ticks = int((NOW - age - BTIME) * os.sysconf('SC_CLK_TCK'))
+        start_ticks = int((self.now - age - self.btime) * os.sysconf('SC_CLK_TCK'))
         fields = ['S', str(ppid)] + ['0'] * 17 + [str(start_ticks)] + ['0'] * 5
         with open(os.path.join(base, 'stat'), 'w') as fh:
             fh.write(f'{pid} (proc) ' + ' '.join(fields) + '\n')
@@ -94,7 +100,7 @@ class WaitsBase(unittest.TestCase):
     def add_job(self, job_id=JOB_ID, state='finished', code=0):
         base = os.path.join(self.jobs, job_id)
         os.makedirs(base, exist_ok=True)
-        self.write(os.path.join(base, 'job.json'), json.dumps({'id': job_id, 'requested_ts': NOW - 5000}))
+        self.write(os.path.join(base, 'job.json'), json.dumps({'id': job_id, 'requested_ts': self.now - 5000}))
         self.write(os.path.join(base, 'log'), 'step one\nlast line of the log\n')
         if state == 'finished':
             self.write(os.path.join(base, 'exit.json'), json.dumps({'code': code, 'ended': '2026-12-01T10:30:00+00:00'}))
@@ -108,7 +114,7 @@ class WaitsBase(unittest.TestCase):
     # -------------------------------------------------------- running the code under test
 
     def py(self, code, env=None):
-        prog = ('import json, sys\nsys.path.insert(0, %r)\nfrom supervisor import waits\nNOW = %r\n' % (LIB, NOW)
+        prog = ('import json, sys\nsys.path.insert(0, %r)\nfrom supervisor import waits\nNOW = %r\n' % (LIB, self.now)
                 + textwrap.dedent(code) + '\nprint(json.dumps(result))\n')
         r = subprocess.run([sys.executable, '-c', prog], capture_output=True, text=True, timeout=60, cwd=self.tmp,
                            env=dict(self.env, **(env or {})))
@@ -229,6 +235,19 @@ class BoundTest(WaitsBase):
         self.add_session(100)
         self.add_wait(101, 100, LOOP, age=10 * 60)
         self.assertEqual(self.classify(LOOP)[0], 'LIVE')
+
+    def test_a_command_that_does_other_work_is_not_judged_by_its_age(self):
+        cmd = 'make build; ' + LOOP
+        self.add_session(100)
+        self.add_wait(101, 100, cmd, age=30 * 60)
+        self.assertTrue(self.parse(cmd)['compound'])
+        self.assertEqual(self.classify(cmd)[0], 'LIVE')
+
+    def test_scaffolding_around_a_wait_is_not_other_work(self):
+        for cmd in ('cd /tmp && ' + LOOP + ' && echo finished', "timeout 90 bash -c '" + LOOP + "'",
+                    'F=/tmp/x; until [ -f $F ]; do sleep 5; done', 'cd /w && heavy-job wait %s' % JOB_ID):
+            with self.subTest(cmd=cmd):
+                self.assertFalse(self.parse(cmd)['compound'])
 
     def test_five_day_timeout(self):
         cmd = "timeout 5d bash -c 'until [ -f /tmp/some-result ]; do sleep 5; done'"
@@ -351,7 +370,7 @@ class ClassTest(WaitsBase):
     def test_output_can_no_longer_change(self):
         log = os.path.join(self.tmp, 'out.log')
         self.write(log, 'working\n')
-        os.utime(log, (NOW - 3000, NOW - 3000))
+        os.utime(log, (self.now - 3000, self.now - 3000))
         cmd = 'timeout 900 bash -c \'until grep -q FINISHED %s; do sleep 5; done\'' % log
         self.add_session(100)
         self.add_wait(101, 100, cmd, age=1500)
@@ -362,7 +381,7 @@ class ClassTest(WaitsBase):
     def test_output_still_written(self):
         log = os.path.join(self.tmp, 'out.log')
         self.write(log, 'working\n')
-        os.utime(log, (NOW - 3000, NOW - 3000))
+        os.utime(log, (self.now - 3000, self.now - 3000))
         cmd = 'timeout 900 bash -c \'until grep -q FINISHED %s; do sleep 5; done\'' % log
         self.add_session(100)
         self.add_proc(7779, 1, ['make', 'long'], fds=[log])      # a process outside the loop still holds the file
@@ -372,7 +391,7 @@ class ClassTest(WaitsBase):
     def test_output_recently_written_is_live(self):
         log = os.path.join(self.tmp, 'out.log')
         self.write(log, 'working\n')
-        os.utime(log, (NOW - 20, NOW - 20))
+        os.utime(log, (self.now - 20, self.now - 20))
         cmd = 'timeout 900 bash -c \'until grep -q FINISHED %s; do sleep 5; done\'' % log
         self.add_session(100)
         self.add_wait(101, 100, cmd, age=1500)

@@ -191,7 +191,7 @@ def hold_while_fallback(project, interval):
 # it hundreds of times a day.
 GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', 'MODELSTALL', 'HANDOFF', 'IDLE',
                 'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
-                'ANSWERED', 'FALLBACK', 'FALLBACK_END', 'ACTIONS', 'RCOFF')
+                'ANSWERED', 'FALLBACK', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'DEADWAIT')
 
 
 # A turn a transient API error cut (a network drop) ends with no process exit and no message the app lets through, but
@@ -475,9 +475,10 @@ def wait_events(args):
     quiet_levels = set(levels(first, time.time())) | set(due)
     heads_before = heads()
     last_beat = time.monotonic()
-    polled = {'cloud': -1e9, 'heavy': -1e9, 'backlog': -1e9, 'askdue': -1e9, 'actions': -1e9, 'rc': -1e9}
+    polled = {'cloud': -1e9, 'heavy': -1e9, 'backlog': -1e9, 'askdue': -1e9, 'actions': -1e9, 'rc': -1e9,
+              'waits': -1e9}
 
-    def machine_events():
+    def machine_events(rows=None):
         """Cloud sessions of the project and its jobs in the machine queue, polled every few minutes and
         announced once per item (persisted), even when already true at the start of the wait."""
         out = []
@@ -516,6 +517,16 @@ def wait_events(args):
             # a session of the supervision that stays without Remote Control (option remote_control_always), once per set
             polled['rc'] = time.monotonic()
             out += rc.events(project)
+        if rows is not None and time.monotonic() - polled['waits'] >= settings.WAITS_POLL_S:
+            # waits that cannot end well in any session of the project (own subtree of each CLI process), once per
+            # (wait, step) and again, a step higher, while the wait outlives its announcement
+            polled['waits'] = time.monotonic()
+            try:
+                if not providers.pause_of(project.get('checkout')):
+                    from . import waits   # lazily: the launch gate loads that module on its own
+                    out += waits.poll(project, args.owner, [r for r in rows.values() if r['id'] not in excluded - {args.owner}])
+            except Exception:
+                util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
         if time.monotonic() - polled['heavy'] >= machine_queue.HEAVY_POLL_S:
             polled['heavy'] = time.monotonic()
             try:
@@ -686,7 +697,7 @@ def wait_events(args):
         line = None if args.guard else all_idle(after)
         if line:
             events.append(line)
-        events.extend(machine_events())
+        events.extend(machine_events(rows))
         heads_now = heads()
         for name in refs:
             if heads_now[name] != heads_before[name]:

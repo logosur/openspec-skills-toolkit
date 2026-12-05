@@ -24,7 +24,7 @@ from scripts.toolkit.paths import REPO_ROOT
 
 ENTRY = str(REPO_ROOT / 'global/scripts/supervisor-lock')
 SKILL = REPO_ROOT / 'global/skills/supervisa-sesiones/SKILL.md'
-SUBCOMMANDS = ('project', 'registry-dir', 'acquire', 'reclaim', 'beat', 'release', 'assign', 'open', 'closable', 'hold', 'cloud',
+SUBCOMMANDS = ('project', 'registry-dir', 'acquire', 'reclaim', 'beat', 'release', 'assign', 'open', 'closable', 'waits', 'hold', 'cloud',
                'cloud-archive', 'cloud-send', 'status', 'backlog', 'integrate', 'skill-lint', 'wait-closer', 'mode', 'list',
                'usage-role', 'sessions', 'wait', 'watchdog', 'titles', 'workflows', 'rc', 'revive', 'hook', 'self-test')
 EXPORTS = ('cli_dir', 'collect_sessions', 'pid_alive', 'read_json_files', 'read_locks', 'resolve', 'resolve_supervision',

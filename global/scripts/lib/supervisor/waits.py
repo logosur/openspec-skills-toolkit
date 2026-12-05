@@ -265,6 +265,18 @@ def file_of_reader(seg, command):
     return files[0] if files else None
 
 
+OTHER_WORK_FILLER = re.compile(
+    r"""\btimeout\s+(?:-\S+\s+)*\d+\w*|\b(?:bash|sh)\s+-c\b|\bcd\s+\S+|\bexport\s+\S+|\bset\s+[-+]\w+|\becho\b[^;&|\n]*"""
+    r"""|\b(?:true|false)\b|(?<![\w$-])[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s;&|()]+)|\d*[<>]+&?\S*|[;&|(){}!:\n'"\s]""")
+
+
+def has_other_work(text, start, end):
+    """True when `text` outside [start, end) holds a command that is not a wait's own scaffolding: the command then
+    does more than wait, and its age alone says nothing about it."""
+    rest = text[:start] + ' ' + text[end:]
+    return bool(OTHER_WORK_FILLER.sub(' ', rest).strip())
+
+
 def parse_wait(cmd):
     """The wait a command is, or None: {shape, canonical, bound_s, job, runs, pids, pgreps, files, absence,
     command}. `bound_s` is None when nothing bounds it."""
@@ -283,25 +295,31 @@ def parse_wait(cmd):
             'jobs': re.findall(r'(?<![\w-])(' + DETACHED_ID + r')(?![\w-])', text),
             'runs': re.findall(r'(?<![\w-])(' + RUN_ID + r')(?![\w-])', text)}
     variables = assignments(text)
-    canon = None
+    canon, span_ = None, None
     m = HEAVY_WAIT.search(text)
     if m:
         seg = segment(text, m)
         canon, t = 'heavy-job wait', option_seconds(seg, '--timeout')
+        span_ = (m.start(), m.start() + len(seg))
         if t:
             bounds.append(t)
     elif (m := HEAVY_MEMORY.search(text)):
         seg = segment(text, m)
         canon, t = 'heavy-job memory --wait', option_seconds(seg, '--max-wait')
+        span_ = (m.start(), m.start() + len(seg))
         if t:
             bounds.append(t)
     elif (m := BUILD_WAIT.search(text)):
         canon = 'cloud-tests build-wait'
-        t = option_seconds(segment(text, m), '--timeout-min', 60)
+        seg = segment(text, m)
+        span_ = (m.start(), m.start() + len(seg))
+        t = option_seconds(seg, '--timeout-min', 60)
         bounds.append(t if t else DEFAULT_BUILD_WAIT_S)
     elif (m := CLOUD_WAIT.search(text)):
         canon = 'cloud-tests wait'
-        t = option_seconds(segment(text, m), '--timeout')
+        seg = segment(text, m)
+        span_ = (m.start(), m.start() + len(seg))
+        t = option_seconds(seg, '--timeout')
         bounds.append(t if t else DEFAULT_CLOUD_WAIT_S)
     if canon:
         wait.update(shape='canonical', canonical=canon)
@@ -317,12 +335,14 @@ def parse_wait(cmd):
                 loop = fl
         if loop and SLEEP.search(text):
             wait['shape'] = 'poll loop'
+            span_ = (loop.start(), loop.end())
             cond, body = (loop.group(2), loop.group(3)) if loop.re is LOOP else (loop.group(1), loop.group(2))
             keyword = loop.group(1) if loop.re is LOOP else 'for'
             scan_loop(wait, keyword, cond, body, variables)
         elif FOLLOW.search(inner):
             wait['shape'] = 'follow'
             fm = FOLLOW.search(inner)
+            span_ = (text.find(fm.group(0)), text.find(fm.group(0)) + len(segment(inner, fm)))
             target = file_of_reader(segment(inner, fm), 'tail')
             if target:
                 wait['content'].append(substitute(target, variables, ''))
@@ -330,12 +350,15 @@ def parse_wait(cmd):
             sm = BARE_SLEEP.match(inner)
             if sm:
                 wait['shape'] = 'sleep'
+                span_ = (0, len(text))
                 bounds.append(duration(sm.group(1), sm.group(2)))
             elif re.match(r'\s*sleep\s+infinity\s*$', inner):
                 wait['shape'] = 'sleep'
+                span_ = (0, len(text))
             else:
                 return None
     wait['bound_s'] = min(bounds) if bounds else None
+    wait['compound'] = bool(span_) and has_other_work(text, *span_)
     wait['variables'] = variables
     return wait
 
@@ -462,7 +485,7 @@ class Env:
         self.max_bound_s = cfg.get('max_bound_s', settings.max_bound_min(cwd) * 60)
         self.stale_s = cfg.get('stale_s', settings.WAIT_STALE_OUTPUT_MIN * 60)
         self.dev_paths = cfg.get('dev_paths') or developer_paths()
-        self.grace_s = cfg.get('grace_s', DEAD_GRACE_S)
+        self.grace_s = cfg.get('grace_s', float(os.environ.get('SUPERVISOR_WAITS_GRACE_S') or DEAD_GRACE_S))
         self.run_state = cfg.get('run_state', cloud_run_state)
 
 
@@ -526,7 +549,7 @@ def classify(wait, pid, env):
         if under(resolve_path(path, cwd), env.dev_paths):
             return 'DEVELOPER', f'espera algo que solo el desarrollador puede dejar en {path}'
     bound = wait['bound_s']
-    if bound is None and age is not None and age >= env.unbounded_after_s:
+    if bound is None and age is not None and age >= env.unbounded_after_s and not wait.get('compound'):
         return 'UNBOUNDED', f'lleva {util.span(age)} sin ningún límite de tiempo'
     if bound is not None and bound > env.max_bound_s:
         return 'OVERLONG', f'su límite es de {util.span(bound)}, por encima de {util.span(env.max_bound_s)}'
@@ -587,8 +610,8 @@ def session_waits(rows, snap, now=None, env=None):
 
 
 def stuck_waits(cli_pid, snap=None, env=None):
-    """The dead waits under a CLI process when every command alive under it is one (no heavy job, no other command, no
-    live wait), else None: the session has nothing of its own running, only waits that cannot end well."""
+    """The dead waits under a CLI process when every Bash-tool command alive under it is one (no heavy job, no other
+    command, no live wait), else None: the session has nothing of its own running, only waits that cannot end well."""
     snap = snap or snapshot()
     env = env or Env(snap)
     dead = []
@@ -596,11 +619,9 @@ def stuck_waits(cli_pid, snap=None, env=None):
         argv = snap.procs[pid]['argv']
         cmd = bash_tool_command(argv)
         if cmd is None:
-            if any(os.path.basename(a) == 'heavy-job' for a in argv[:3]) and not (len(argv) > 2 and argv[1] == 'wait'):
-                return None
             continue
         wait = parse_wait(cmd)
-        if wait is None:
+        if wait is None or wait.get('compound'):
             return None
         rec = wait_record('-', pid, wait, env)
         if not rec['dead']:
@@ -692,8 +713,6 @@ def poll(project, owner_id, rows, now=None, snap=None):
         rec['attended'] = bool(rec['dead'] and attended(key, rec))
         if rec['dead'] and not rec['driven']:
             items.append((f'{rec["wid"]}#{rec["step"]}', deadwait_line(rec)))
-        elif rec['dead']:
-            rec['step'] = max(1, rec['step'] - (1 if rec['step'] > 1 else 0))   # a driven session does not escalate
     lines = cloud.announce_once(key, 'deadwait', items, settings.DEADWAIT_REANNOUNCE_MIN * 60, now)
     with lock_mod.Store():
         util.write_json_atomic(path_of(key, 'cache'), {'time': now, 'owner': owner_id, 'waits': records})
@@ -790,6 +809,31 @@ def own_stop_block(payload, now=None):
     except Exception:
         util.hook_log('hook-errors.log', 'own-stop-block\n' + __import__('traceback').format_exc().rstrip())
     return ''
+
+
+def stop_own(payload, lock):
+    """`own_stop_block` for a session of a live, unpaused supervision, else ''. Paused projects and fallback episodes
+    keep every session still: nothing is asked of them."""
+    from . import providers
+    if providers.pause_of((lock or {}).get('checkout')) or providers.fallback_of():
+        return ''
+    return own_stop_block(payload)
+
+
+def stop_supervised(payload):
+    """The Stop block json when a supervised or questions session ends its turn with a dead wait of its own, else ''.
+    Never raises."""
+    session = str(payload.get('session_id') or '')
+    try:
+        from . import session_roles
+        role, lock = session_roles.session_role(session, payload.get('cwd'))
+        if role not in ('supervised', 'mailbox'):
+            return ''
+        reason = stop_own(payload, lock)
+        return json.dumps({'decision': 'block', 'reason': reason}) if reason else ''
+    except Exception:
+        util.hook_log('hook-errors.log', f'waits-stop-supervised {session[:8]}\n' + __import__('traceback').format_exc().rstrip())
+        return ''
 
 
 # ---------------------------------------------------------------- the launch gate

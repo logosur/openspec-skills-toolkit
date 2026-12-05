@@ -10,7 +10,7 @@ from datetime import datetime
 from . import (
     actions, ask_gate, backlog, census, closable, closing, cloud,
     deny, developer, guard_report, interrupted, language, lint,
-    lock as lock_mod, providers, rc, session_roles, subprojects, supervised, titles, util,
+    lock as lock_mod, providers, rc, session_roles, subprojects, supervised, titles, util, waits,
 )
 
 
@@ -107,13 +107,15 @@ def _hook_decide(raw):
             closer, closer_lock = closing.closer_lock_of(session, locks)
             if closer:
                 try:
-                    reason = closing.closer_stop(closer, closer_lock, payload) or language.english_block(payload, session)
+                    reason = (closing.closer_stop(closer, closer_lock, payload) or language.english_block(payload, session)
+                              or waits.stop_own(payload, closer_lock))
                 except Exception:
                     util.hook_log('hook-errors.log', traceback.format_exc().rstrip())
                     reason = ''
                 return json.dumps({'decision': 'block', 'reason': reason}) if reason else ''
             # a supervised session may not end its turn on a question, nor in English
-            return supervised.stop_supervised_question(payload) or supervised.stop_supervised_english(payload)
+            return (supervised.stop_supervised_question(payload) or supervised.stop_supervised_english(payload)
+                    or waits.stop_supervised(payload))
         return ask_gate.ask_gate_decide(payload, locks) if event == 'PreToolUse' else ''
     owner = locks[local]
     if event == 'Stop':
@@ -211,6 +213,7 @@ def _hook_decide(raw):
                 # the developer's own messages first; a cut is resumed, never closed
                 reason = (developer.developer_block(owner, local, payload) or paused_limit_block(owner, local)
                           or interrupted.cut_block(owner, local)
+                          or waits.stop_block(owner, local)
                           or titles.stop_block(owner, local)
                           or actions.stop_block(owner, local)
                           or rc.stop_block(owner, local)

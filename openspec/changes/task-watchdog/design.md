@@ -310,6 +310,13 @@ carry a bound; `--resumable` and the yield exist, off unless the owner turns the
   call, not the wait. `--timeout`, `--timeout-min` and `--max-wait` count only on the canonical commands.
 - **`STALE_OUTPUT` needs three facts:** a content-testing form (`grep`, `tail`, `cat`), a file older than
   `wait_stale_output_min`, and no process outside the loop's own subtree holding the file open.
+- **Compound commands are not `UNBOUNDED` and not stuck.** A command that does other work besides waiting (a loop run
+  in the background next to a real job in the same command) has a different purpose than the wait it contains, so it is
+  parsed with `compound` set, never classified `UNBOUNDED` and ignored by the stuck check of `closable`.
+- **A quiet child with only dead waits and no verdict is `STUCK`, not `CLOSABLE`.** The spec read both ways; only a
+  close verdict plus dead waits gives `CLOSABLE <id> deadwait`, so a child that never reported is not closed on a
+  leftover loop alone.
+- **The grace is overridable for tests** with `SUPERVISOR_WAITS_GRACE_S`; the default is 120 s.
 - **Invalid new settings fall back with one stderr line** through `settings.watchdog_value`, because the generic loader
   drops wrong shapes silently.
 

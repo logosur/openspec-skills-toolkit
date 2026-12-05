@@ -43,20 +43,20 @@ Rules for every task:
 
 ## 2. Signal, command and escalation (WW: signalled with escalation; exact text)
 
-- [ ] 2.1 Watcher poll every `waits_poll_s`, cache `<home>/waits/<key>.json`, `DEADWAIT` via `announce_once` with
+- [x] 2.1 Watcher poll every `waits_poll_s`, cache `<home>/waits/<key>.json`, `DEADWAIT` via `announce_once` with
   steps, quiet when paused or in fallback; add `DEADWAIT` to `GUARD_EVENTS`. Check: tests «first announcement»,
   «escalation», «not repeated inside the interval», «paused project».
-- [ ] 2.2 `supervisor-lock waits` (`--json`, `--session`, `--text`, `--sent … --pid … --delivery`), `driven` from
+- [x] 2.2 `supervisor-lock waits` (`--json`, `--session`, `--text`, `--sent … --pid … --delivery`), `driven` from
   `presence_min`. Check: tests «text for a child», «recording the delivery», «a session the developer drives».
-- [ ] 2.3 `wait-closer` and `closable`: dead waits are not work, `STUCK` category, `CLOSABLE <id> deadwait` (D10). Check:
+- [x] 2.3 `wait-closer` and `closable`: dead waits are not work, `STUCK` category, `CLOSABLE <id> deadwait` (D10). Check:
   tests «stuck child», «finished child with a leftover loop», «a live wait is still work», and the existing closable
   tests still pass.
 
 ## 3. Turn-end gates (WW: supervisor gate; supervised session gate)
 
-- [ ] 3.1 `waits.stop_block(owner, local)` after `cut_block` in the owner's chain, bounded per `(pid, step)`. Check:
+- [x] 3.1 `waits.stop_block(owner, local)` after `cut_block` in the owner's chain, bounded per `(pid, step)`. Check:
   tests «unattended dead wait», «attended», «bounded», «the supervisor's own dead wait».
-- [ ] 3.2 `waits.own_stop_block(payload)` in the supervised, questions and closer Stop paths, own subtree only, once per
+- [x] 3.2 `waits.own_stop_block(payload)` in the supervised, questions and closer Stop paths, own subtree only, once per
   `(pid, class)`. Check: tests «a child ends its turn with a dead loop», «once per wait and class», «a legitimate wait
   does not block»; the hook still answers within its 4 s budget in a test with 2 000 synthetic processes.
 
