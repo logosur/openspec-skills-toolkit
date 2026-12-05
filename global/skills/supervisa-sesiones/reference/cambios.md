@@ -28,6 +28,7 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
    --reason «…»`; para cada trabajo tuyo que tenga todos los huecos desde hace `slot_streak_decision_min`,
    `supervisor-lock slot-decision --session <id> --job <pid o id> --decision <continue|yield|cloud|stop-own> --reason «…»`.
    Sin esos registros, `QUEUESTALL` y `SLOTHELD` repiten y el fin de turno de la sesión se bloquea.
+
 ## 2026-12-05 (5): los workflows automáticos los decides tú, no el desarrollador
 
 1. Lee en `vigilancia.md` la sección «Workflows automáticos: decide la supervisora» y la fila `ACTIONS`. La clave
