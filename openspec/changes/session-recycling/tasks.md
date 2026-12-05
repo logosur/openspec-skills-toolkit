@@ -48,7 +48,8 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
     - `status --session <P4>` still says `MINE`;
     - `titles --json` proposes no rename;
     - `get_session` shows the same title;
-    - the Stop gate, with `skill_seen` nulled by hand, blocks P4's next turn end until it invokes the skill.
+    - the Stop gate, with `skill_seen` set before the clear and the clear recorded as `cleared_at`, blocks P4's next
+      turn end until it invokes the skill (D7, «The skill proof»).
   - Settles: D1 holds as written, or the lookups that break are added to task 3.
 - [ ] 0.5 **What a fresh context carries (H5).**
   - Steps: P5 invokes two skills, then clears itself. In the fresh context it invokes one of them again. Record the
@@ -81,12 +82,13 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
 
 ## 2. Detector
 
-- [ ] 2.1 Triggers T1–T6 with their episodes, and the saving formula (SR «due only when…»; D3, D4).
+- [ ] 2.1 Triggers T1–T6 with their episodes, and the saving formula (SR «due only when…»; D3, D4). T2 only through
+  `--usage-pct`, unless 0.7 found a usage reading.
   Check: one test per scenario of that requirement; mutating each threshold comparison makes a test fail.
 - [ ] 2.2 Blockers B1–B13 (SR «runs only when no blocker holds»; D5). Reuse `providers.pause_of`,
   `ask_gate.developer_present`, `developer.developer_messages`, census and the ask queue; never re-implement presence.
   Check: one test per blocker scenario; each blocker alone holds a due recycle.
-- [ ] 2.3 `supervisor-lock recycle [--session] [--json] [--usage-pct]` with exit codes 0, 1 and 5, and `RECYCLE-OFF`
+- [ ] 2.3 `supervisor-lock recycle [--session] [--json] [--usage-pct]` with exit codes 0, 1 and 10 (5 is already `NOT OWNER`), and `RECYCLE-OFF`
   (D13).
   Check: self-test checks for each exit code, with output tokens.
 
@@ -99,10 +101,13 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
 
 ## 4. Apply, clear and pick-up
 
-- [ ] 4.1 `recycle --apply`, `--done`, `--picked-up` with the marker, `skill_seen` reset and logs (SR «Applying a recycle»,
-  «pick-up is confirmed»).
-  Check: refusal writes nothing (lock file and marker directory unchanged); success writes all three; `--picked-up`
-  without a marker exits 7.
+- [ ] 4.1 `recycle --apply`, `--done` (`queued|cleared|declined|error`), `--picked-up` with the marker and logs; `cleared_at`
+  set only on an observed clear (SR «Applying a recycle», «pick-up is confirmed»; D7).
+  Check: refusal writes nothing (lock file and marker directory unchanged); success writes the marker and both log lines
+  and leaves `skill_seen` unchanged; `--done self --result cleared` exits 7; `--picked-up` without a marker exits 7.
+- [ ] 4.1b Stop exemption of the applying turn, and the skill check that treats `skill_seen < cleared_at` as missing
+  (SR «The applying turn ends without being reopened»).
+  Check: the three scenarios of that requirement; with the exemption code removed, the guard-entry scenario fails.
 - [ ] 4.2 SessionStart branch for `clear` with a fresh marker, per role, after the pause/fallback branch and only with the
   option on (SR «SessionStart hook gives a recycled session its pick-up text»; branch chosen by 0.3).
   Check: scenarios of that requirement, plus `compact`/`startup`/`resume` unchanged byte for byte.
@@ -128,8 +133,10 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
 
 ## 6. Helpers and children
 
-- [ ] 6.1 Helpers: role texts and the clear by the supervisor (or the message branch from 0.6) (SR «Helpers»).
-  Check: scenario «Idle closing session cleared»; a questions session with an asked item is never cleared.
+- [ ] 6.1 Helpers: role texts (naming the brief's file and section; `wait-closer` for the closing session) and the clear
+  by the supervisor (or the message branch from 0.6) (SR «Helpers», «SessionStart hook…»; D6).
+  Check: scenario «Idle closing session cleared» and «Closing session after a recycle»; a questions session with an asked
+  item is never cleared; `wait-closer` alone does not hold the closing session (B6).
 - [ ] 6.2 Children, behind `roles` containing `child` (SR «Children»).
   Check: dirty worktree, unpushed commit, check not recorded, developer-started child: each refuses.
 

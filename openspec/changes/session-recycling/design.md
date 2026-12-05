@@ -78,6 +78,16 @@ T1 and T2 are the ones the measurement points to. T4 and T5 catch a busy session
 alone predicts no cost. A trigger fires once per *episode*: T1 per idle stretch, T2 per usage window, T3 per cycle, T4 and
 T5 per compaction, T6 per day. The Stop gate counts its blocks per episode.
 
+**T2 needs a usage reading.** `wait`, `beat` and the Stop hook cannot ask the app for the account's usage, so until task
+0.7 finds a reading the supervision package can use, T2 fires only when the supervisor itself runs
+`recycle --usage-pct N` with the number the app's usage tool gave it (the skill tells it to, in each tick where it
+already reads that tool). The signals and the gate carry T1 and T3–T6 only. This is stated so T2 is not taken for
+automatic.
+
+**A process restart is not a trigger.** A restart (app restart, crash, account switch) cannot be predicted from inside the
+session. T1 already recycles the idle sessions that such a restart would wake cold, and T2 covers the rotation that is
+foreseeable.
+
 *Rejected: N compactions as the main trigger.* A session that compacts often is busy, so its cache is warm and the
 recycle saves less there. The session that costs the most is the idle one whose next wake is cold (M2: 22 of 36 had been
 idle 7 h).
@@ -116,7 +126,7 @@ Evaluated for the target session right before `--apply` and again in the hook. A
 | B3 | An unanswered developer message | `developer.developer_messages` newer than the session's last assistant turn end |
 | B4 | A merge, rebase, cherry-pick or revert in progress in any checkout of the project | git state files (`MERGE_HEAD`, `rebase-merge/`, `rebase-apply/`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`) |
 | B5 | A deploy or install under way | a «Trabajo en vuelo» row of the registry of type deploy, install, merge or integration not in a final state; the project's deploy lock held (`flock` file named in the project's runbook, when the registry names it) |
-| B6 | Work in flight that reports back to the session | live child processes of the session's CLI process other than its own watcher; a subagent `tool_use` without its `tool_result` in the transcript tail; a heavy job or cloud run of the project waited by this session (a «Trabajo en vuelo» row whose owner is the session and whose state is not final) |
+| B6 | Work in flight that reports back to the session | live child processes of the session's CLI process other than its own watcher (`supervisor-lock wait --owner <id>` for the owner, `supervisor-lock wait-closer` for the closing session); a subagent `tool_use` without its `tool_result` in the transcript tail; a heavy job or cloud run of the project waited by this session (a «Trabajo en vuelo» row whose owner is the session and whose state is not final) |
 | B7 | The session is busy | census `status == busy` |
 | B8 | Questions session: an open dialog, or queue items `asked` to it | an `AskUserQuestion` without result in its tail; `ask-queue` items in state `asked` with `to == session` |
 | B9 | Closing session: busy, or a candidate it took and has not finished | census status; the closer's assigned CLOSABLE rows not in a final state |
@@ -135,7 +145,15 @@ queue for the questions session, `closable` and the registry's «Cierres» for t
   session, the supervisor sends it the recycle text by message instead (same project, allowed), and it clears itself at
   its turn end.
 - **No baton, no wake.** The next notice the helper gets lands in a small context. The SessionStart hook (or, if H2
-  fails, the first lines of that notice) gives it its role text: who it is, for which lock, and where its state lives.
+  fails, the first lines of that notice) gives it its role text:
+  - who it is, and for which lock;
+  - where its state lives;
+  - **where its brief is.** Today a helper knows its job from the supervisor's first message, and the clear drops it. The
+    role text names the file and section of the supervision skill that hold the brief the supervisor uses to open it
+    (`reference/f5-decisiones.md`, «La sesión de preguntas»; `reference/f4b-cierre-de-sesiones.md`, the closing
+    session's brief), and tells the helper to read it first.
+  - **For the closing session, re-arm `wait-closer`.** Its next useful wake depends on that watcher, and whether a
+    watcher survives a clear is unknown (H3).
 - **Never** with B8 or B9. A cleared questions session would lose the open dialog (the same loss `account-switch` 4c works
   around after a switch).
 
@@ -152,15 +170,31 @@ Order of one recycle (runs at a turn end; the clear happens once the turn ends, 
 5. `supervisor-lock recycle --apply --session <id> --target self` re-checks blockers and the lint, then:
    - writes the marker `recycle/<id>.json` with `applied_at`, `trigger`, `ctx_before`, `baton_path`, `baton_sha`, the
      CLI session id and the transcript path before the clear;
-   - sets the lock's `skill_seen` to null;
-   - appends one line to `recycle.log` and one to the registry's history file.
-6. It arms its watcher with `--after-recycle` (D9) and calls the app's clear on `"self"`. The turn ends.
-7. The app reports the result:
-   - `recycle --done self --result cleared`;
+   - appends one line to `recycle.log` and one to the registry's history file;
+   - leaves the lock's `skill_seen` **untouched** (see «The skill proof» below).
+6. It arms its watcher with `--after-recycle` (D9), when branch A applies, and calls the app's clear on `"self"`.
+7. It records the app's answer:
+   - `recycle --done self --result queued`: a self-clear only queues until the turn ends (F16);
    - or `--result declined --why <text>`: the marker keeps `declined_at`, and B10 holds for `declined_wait_min`;
    - or `--result error`.
 
-   A refused clear is never retried in the same turn.
+   A refused clear is never retried in the same turn. The turn ends.
+8. `cleared_at` is recorded when the clear is **observed**, never on the session's word. Either the SessionStart hook
+   fires with `source: "clear"` and a fresh marker, or the detector sees a new transcript or a new CLI id for the session.
+   For a helper or a child, `--done <id> --result cleared` is valid, because the starter's clear of an idle session is
+   immediate; observation still sets `cleared_at`.
+
+**The applying turn must end on the old context without being reopened.** Between `--apply` (marker applied) and the
+observed clear, the owner's whole Stop branch is exempt: the hook returns `''` and logs one line. Otherwise any Stop block
+(the report block at guard entry, which is when T1 fires; titles; the language check; the missing watcher) would reopen
+the turn on the big context, and the queued clear would be dropped or paid for. The exemption ends at `cleared_at`, at
+`declined`/`error`, or at `pickup_deadline_min`, whichever comes first.
+
+**The skill proof.** `--apply` does not touch `skill_seen`. Doing so would make the Stop gate (F7: `skill_newer` returns
+the skill's mtime when `skill_seen` is missing) block the applying turn itself. The old context would then invoke the
+skill again, pay for it, and set `skill_seen` again, so the fresh context would never have to prove anything. Instead,
+the Stop gate's skill check treats `skill_seen < cleared_at` as missing. The fresh context is then blocked until it
+invokes the skill and runs `beat --skill-seen`, which is the existing proof of the version.
 
 *Rejected: the scheduled task or a helper clears the supervisor.* Only the session itself or its starter may clear it
 (F16), and the starter of a supervisor is the developer.
@@ -235,14 +269,14 @@ orders and the next step are not in the registry today, and he asked for a baton
 - **The first wake.**
   - **Branch A, H3 holds:** the watcher armed with `--after-recycle` exits `PICKUP <id>` as soon as it sees the clear
     (a new transcript or a new CLI id), and its exit starts the first turn.
-  - **Branch B, H3 fails:** the Stop gate lets the turn of step 6 end without a watcher while the marker is fresh. A new
+  - **Branch B, H3 fails:** the applying turn already ends without a watcher, under the Stop exemption of D7. A new
     `revive` reason, `recycled`, lists every supervisor with a fresh marker, a cleared transcript and no turn since. The
     scheduled task sends the pick-up text with the revive marker; latency ≤ 15 minutes.
   - **Helpers** need no wake (D6).
 
 **Order of the pick-up (supervisor):**
 
-1. Invoke the skill. `skill_seen` is null, so the Stop gate demands it (F7).
+1. Invoke the skill. `skill_seen` is older than `cleared_at`, so the Stop gate demands it (D7, «The skill proof»).
 2. `beat --session <id> --skill-seen`. This proves the skill version, with the existing check.
 3. Read the baton.
 4. Read the registry state sections only.
@@ -323,18 +357,19 @@ The machine's private override turns it on and sets `baton_path` to the vault.
 ### D13 — Commands and exit codes
 | Command | Output | Exit |
 |---|---|---|
-| `recycle [--session S] [--json] [--usage-pct N]` | one line per lock session with a due recycle: `RECYCLE <id> <role> <trigger> ctx=<n> saving=<n> runnable` or `… held=<blocker>`; `PICKUP-FAILED <id>` | 0 nothing due · 1 at least one due and runnable · 5 due but all held |
+| `recycle [--session S] [--json] [--usage-pct N]` | one line per lock session with a due recycle: `RECYCLE <id> <role> <trigger> ctx=<n> saving=<n> runnable` or `… held=<blocker>`; `PICKUP-FAILED <id>` | 0 nothing due · 1 at least one due and runnable · 10 due but all held (5 is taken: `NOT OWNER`) |
 | `recycle --baton-path --session S` | the absolute baton path | 0 |
 | `baton --lint --session S [--json]` | `BATON-OK` or one `BATON <finding>` per problem | 0 ok · 1 findings |
 | `recycle --apply --session S --target T` | `APPLIED <T> …` plus the clear to call | 0 applied · 7 refused (blocker or lint) |
-| `recycle --done T --result cleared\|declined\|error [--why W]` | `DONE`/`DECLINED` | 0 |
+| `recycle --done T --result queued\|cleared\|declined\|error [--why W]` | `DONE`/`DECLINED` (`cleared` only for a target the caller cleared, never for `self`) | 0 |
 | `recycle --picked-up --session S` | `PICKED-UP <S> ctx=<n>` | 0 · 7 without a fresh marker |
 | `recycle --report [--json] [--days N]` | per recycle: role, trigger, ctx before, first ctx after, mean ctx of the next 20 calls | 0 |
 
 With the option off, `recycle` prints `RECYCLE-OFF` and exits 0, and the other subcommands refuse with 7.
 
-The account's usage percentage for T2 comes from `--usage-pct`, which the supervisor fills from the app's usage tool. If
-task 0.7 finds a usage reading the supervision package can already read, the flag becomes optional.
+The account's usage percentage for T2 comes from `--usage-pct`, which the supervisor fills from the app's usage tool; the
+signals and the gate never see T2 (D3). If task 0.7 finds a usage reading the supervision package can already read, the
+flag becomes optional and T2 joins the signals.
 
 ## Risks / Trade-offs
 
