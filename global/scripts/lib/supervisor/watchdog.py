@@ -4,7 +4,7 @@ import os
 import time
 from datetime import datetime
 
-from . import census, cloud, lock as lock_mod, providers, revival, settings, subprojects, titles, transcripts, util
+from . import census, cloud, lock as lock_mod, providers, reports, revival, settings, subprojects, titles, transcripts, util
 
 
 def stale_reason(rec, now, window):
@@ -120,6 +120,8 @@ def cmd_watchdog(args, pushed=frozenset()):
         owner = store.read(key)
         if not owner:
             continue
+        owner.setdefault('key', key)
+        reports.ensure_for(owner)   # its own pause and standby checks; silent, never raises, never changes this output
         if (providers.pause_of(owner.get('checkout')) or providers.fallback_of()):
             continue  # a project the developer paused is quiet on purpose: no alert, no incident
         if os.environ.get('SUPERVISOR_WATCHDOG_CLOUD', '1') != '0' and owner.get('checkout'):
@@ -144,6 +146,12 @@ def cmd_watchdog(args, pushed=frozenset()):
             # a healthy supervisor with no questions session has nowhere to present the final batch
             print(f'NOMAILBOX {key} {owner.get("title") or "-"} since {owner.get("started")}')
             no_mailbox.append((key, owner))
+        if lock_mod.lacks_reports(owner):
+            adopted = reports.adopt_one(owner)   # exactly one session with the exact title: registered, no card, no open
+            if adopted:
+                print(f'REPORTS-ADOPTED {key} {adopted[0]} «{adopted[1]}»')
+            elif owner.get('started'):
+                print(f'NOREPORTS {key} {owner.get("title") or "-"} since {owner.get("started")}')
         incidents.append((key, owner, kind, reason, ts, detail, (live.get(owner.get('session_id')) or {}).get('sessionId') in pushed))
     if not args.notify:
         return 0

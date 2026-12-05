@@ -34,7 +34,8 @@ ANNOUNCE_ONCE_S = 10 ** 9             # a set is announced once (the 48 h memory
 NO_RC_ENV = 'SUPERVISOR_SELFTEST_NO_RC'   # the self-test switches the Stop gate off, as with the titles gate
 
 ROLE_WORDS = {'supervisor': 'tu propia sesión (session_id "self")', 'questions': 'la sesión de preguntas',
-              'closer': 'la sesión de cierre', titles.CHILD_ROLE: 'una sesión hija'}
+              'closer': 'la sesión de cierre', 'reports': 'la sesión de informes',
+              titles.CHILD_ROLE: 'una sesión hija'}
 
 
 def state_path():
