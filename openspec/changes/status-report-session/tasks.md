@@ -120,9 +120,9 @@ session or send a message to a real session while implementing. `T=scripts.toolk
 
 ## 8. Ladder rungs 2 and 3 (SR: when the reports session cannot deliver; D9)
 
-- [ ] 8.1 `watch.py`: `REPORTDUE <slot> <reason>` once per slot through `announce_once`, also on guard; add it to
+- [x] 8.1 `watch.py`: `REPORTDUE <slot> <reason>` once per slot through `announce_once`, also on guard; add it to
   `GUARD_EVENTS`. Check: unit test through `wait --guard` with a fake clock (once, not twice).
-- [ ] 8.2 `watchdog.py`: `REPORTUNSEEN` and one notification per slot with the text of D9; never marks published.
+- [x] 8.2 `watchdog.py`: `REPORTUNSEEN` and one notification per slot with the text of D9; never marks published.
   Check: unit test with a stub notifier counting calls.
 
 ## 9. Full session (SR: a full reports session gets a fresh context; D11)

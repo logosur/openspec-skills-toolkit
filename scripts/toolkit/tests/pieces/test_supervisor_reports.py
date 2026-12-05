@@ -1637,5 +1637,118 @@ class ReportsDeliveryTest(ReportsDeliveryBase):
         self.assertEqual(self.entry()['status'], 'generated')
 
 
+class ReportsLadderTest(ReportsDeliveryBase):
+    """Rungs 2 and 3: the watcher tells the supervisor, then the watchdog notifies once; neither marks a slot published."""
+    SLOT = '2026-12-05T10:00'
+
+    def setUp(self):
+        super().setUp()
+        self.edit_lock(reports='')    # no reports session unless a test registers one
+        self.notified = os.path.join(self.tmp, 'notified.log')
+        path = os.path.join(self.tmp, 'notify.sh')
+        with open(path, 'w') as fh:
+            fh.write(f'#!/bin/sh\necho "$@" >> {self.notified}\nexit 0\n')
+        os.chmod(path, 0o755)
+        self.env['SUPERVISOR_NOTIFY'] = path
+        self.ensure('10:02')
+
+    def wait(self, hhmm, timeout='2'):
+        r = self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--guard', '--interval', '0.1',
+                         '--timeout', timeout, env=clock_env(self.at(hhmm)))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def watchdog(self, hhmm, *flags, adoptable=False):
+        if not adoptable:    # the watchdog adopts a live session with the exact title: keep the one of setUp out of reach
+            self.app_record('local_r', archived=True, cwd=self.repo_dir, cliSessionId='cli-r')
+        r = self.run_cli('watchdog', *flags, env=clock_env(self.at(hhmm)))
+        self.assertIn(r.returncode, (0, 1), r.stderr)
+        return r.stdout
+
+    def notices(self):
+        try:
+            with open(self.notified, encoding='utf-8') as fh:
+                return [line for line in fh.read().splitlines() if 'Informe sin entregar' in line]
+        except OSError:
+            return []
+
+    # ---- rung 2
+
+    def test_the_watcher_names_a_slot_nobody_can_deliver_once_also_on_guard(self):
+        out = self.wait('10:46')
+        self.assertIn(f'REPORTDUE {self.SLOT} no-session', out.splitlines())
+        self.assertNotIn('REPORTDUE', self.wait('10:47'))
+
+    def test_inside_the_grace_the_watcher_says_nothing(self):
+        self.assertNotIn('REPORTDUE', self.wait('10:30'))
+
+    def test_the_reason_is_the_one_that_applies(self):
+        self.app_record('local_r', archived=True, cwd=self.repo_dir)
+        self.edit_lock(reports='local_r')
+        self.assertIn(f'REPORTDUE {self.SLOT} archived', self.wait('10:46').splitlines())
+
+    def test_a_working_reports_session_is_not_taken_over(self):
+        self.edit_lock(reports='local_r')
+        self.assertNotIn('REPORTDUE', self.wait('10:46'))
+
+    def test_a_given_up_slot_is_named_with_that_reason(self):
+        self.edit_lock(reports='local_r')
+        path = os.path.join(self.reports_home(self.key), 'state.json')
+        state = read_json(path)
+        state['slots'][self.SLOT]['status'] = 'giveup'
+        with open(path, 'w') as fh:
+            json.dump(state, fh)
+        self.assertIn(f'REPORTDUE {self.SLOT} giveup', self.wait('10:46').splitlines())
+
+    def test_a_paused_project_announces_nothing(self):
+        # the watcher holds while the project is paused: it neither times out nor prints, so it is still sleeping
+        import subprocess
+        with self.assertRaises(subprocess.TimeoutExpired) as held:
+            self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--guard', '--interval', '0.1',
+                         '--timeout', '1', env=dict(clock_env(self.at('10:46')), **self.pause_bin(True)), timeout=6)
+        self.assertNotIn('REPORTDUE', (held.exception.stdout or b'').decode() if isinstance(held.exception.stdout, bytes)
+                         else (held.exception.stdout or ''))
+
+    def test_the_option_off_announces_nothing(self):
+        self.config_reports(enabled=False)
+        self.assertNotIn('REPORTDUE', self.wait('10:46'))
+
+    # ---- rung 3
+
+    def test_the_watchdog_prints_and_notifies_once_and_never_marks_the_slot_published(self):
+        self.assertNotIn('REPORTUNSEEN', self.watchdog('11:30', '--notify'))
+        self.assertEqual(self.notices(), [])
+        first = self.watchdog('12:01', '--notify')
+        second = self.watchdog('12:06', '--notify')
+        self.assertIn(f'REPORTUNSEEN {self.key} {self.SLOT}', first.splitlines())
+        self.assertIn(f'REPORTUNSEEN {self.key} {self.SLOT}', second.splitlines())
+        (notice,) = self.notices()
+        self.assertIn('10:00', notice)
+        self.assertIn('demo', notice)
+        self.assertIn('la supervisión no tiene sesión de informes', notice)
+        self.assertIn('Informes de la supervisión de demo', notice)
+        entry = self.state()[self.SLOT]
+        self.assertEqual(entry['status'], 'generated')
+        self.assertTrue(entry['notified_at'])
+
+    def test_without_notify_the_watchdog_only_prints(self):
+        self.assertIn('REPORTUNSEEN', self.watchdog('12:01'))
+        self.assertEqual(self.notices(), [])
+
+    def test_a_paused_project_or_the_option_off_notifies_nothing(self):
+        self.env.update(self.pause_bin(True))
+        self.assertNotIn('REPORTUNSEEN', self.watchdog('12:01', '--notify'))
+        self.assertEqual(self.notices(), [])
+
+    def test_a_published_slot_is_never_notified(self):
+        path = os.path.join(self.reports_home(self.key), 'state.json')
+        state = read_json(path)
+        state['slots'][self.SLOT].update(status='published', published_by='supervisor')
+        with open(path, 'w') as fh:
+            json.dump(state, fh)
+        self.assertNotIn('REPORTUNSEEN', self.watchdog('12:01', '--notify'))
+        self.assertEqual(self.notices(), [])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -191,7 +191,8 @@ def hold_while_fallback(project, interval):
 # it hundreds of times a day.
 GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', 'MODELSTALL', 'HANDOFF', 'IDLE',
                 'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
-                'ANSWERED', 'FALLBACK', 'FALLBACK_END', 'ACTIONS', 'RCOFF')
+                'ANSWERED', 'FALLBACK', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'REPORTDUE')
+REPORTDUE_REANNOUNCE_S = 10 ** 9   # a slot is announced once: the Stop hook asks for it at most twice
 
 
 # A turn a transient API error cut (a network drop) ends with no process exit and no message the app lets through, but
@@ -536,6 +537,11 @@ def wait_events(args):
                 current = lock_mod.Store().read(project['key']) or {}
                 if current.get('session_id') == args.owner:
                     reports.ensure_for(current)
+                    # rung 2: a slot the reports session cannot deliver is the supervisor's own to show (also on guard)
+                    current.setdefault('key', project['key'])
+                    due = reports.due_slots(current, reports.clock())
+                    out += cloud.announce_once(project['key'], 'reportdue',
+                                               [(slot, f'REPORTDUE {slot} {why}') for slot, why in due], REPORTDUE_REANNOUNCE_S)
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
         if time.monotonic() - polled['heavy'] >= machine_queue.HEAVY_POLL_S:
