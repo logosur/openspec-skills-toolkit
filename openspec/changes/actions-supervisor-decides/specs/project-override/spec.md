@@ -46,13 +46,11 @@ recorded before this requirement SHALL be upgraded the first time it is read wit
 - **THEN** it is not in force (a formatting-only edit needs a new approval), and it is again in force if the exact
   bytes that were approved are restored
 
-### Requirement: A digest that cannot be computed never approves, and approvals are never lost
+### Requirement: A digest that cannot be computed never approves
 
 The content digests SHALL be computable for any text a JSON file can hold, a lone surrogate included, with the same
-canonical form for every text that was encodable; for a file whose digests cannot be computed no content-digest match
-SHALL ever count as an approval. The approvals file SHALL be written only by an explicit `approve` or `revoke` of the
-owner, or by the upgrade of a legacy entry that was found in it; a file that cannot be read SHALL never be written over,
-and every write SHALL be atomic (temporary file in the same folder, then replace) under the same lock.
+canonical form for every text that was encodable. For a file whose digests cannot be computed no content-digest match
+SHALL ever count as an approval.
 
 #### Scenario: A lone surrogate in a reason does not break the approvals
 
@@ -60,6 +58,12 @@ and every write SHALL be atomic (temporary file in the same folder, then replace
 - **WHEN** `approve`, `show` and `check` run and a decided key of the file changes
 - **THEN** none of them fails with a traceback, the entry is a problem of the file (not text), and `free_messages`
   stays in force
+
+### Requirement: Approvals are never lost by a read or a failed write
+
+The approvals file SHALL be written only by an explicit `approve` or `revoke` of the owner, or by the upgrade of a legacy
+entry that was found in it. A file that cannot be read SHALL never be written over, and every write SHALL be atomic
+(temporary file in the same folder, then replace) under the same lock.
 
 #### Scenario: A failed read never empties the approvals
 

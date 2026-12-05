@@ -61,17 +61,9 @@ naming the bad entry, and `supervisor-lock workflows` SHALL print a note saying 
 ### Requirement: Only the supervisor, or an unsupervised session, writes the declaration
 
 `actions-trigger-gate` SHALL deny a Write, Edit or MultiEdit of `.claude/toolkit-override/supervision.json` that changes
-the value of `actions_auto_allowed` unless nobody supervises the project the FILE belongs to (no supervisor lock that
-still supervises it, a linked worktree counting as its repository) or the writing session owns that project's lock. The
-project is the file's, never the session's working directory. The reason SHALL say that the project's supervisor
-decides. The same file SHALL be recognised under any spelling of its path (`//`, `.`, `..`, symbolic links). An edit that
-leaves the key's value unchanged SHALL pass.
-
-The current file SHALL be read as the project reads it: absent, empty, not JSON or not an object declares nothing, and a
-byte order mark is ignored. A resulting text that is not a JSON object SHALL count as a change of the key when the
-current file declares it (it would erase it) and SHALL pass when the current file declares nothing. When the hook cannot
-tell (an exception, a missing library, a lock or a role that cannot be computed) it SHALL let the call through and
-record it in its error log and, for an unknown role, as `allow-unknown-role` in its decision log.
+the value of `actions_auto_allowed`, unless nobody supervises the project the FILE belongs to (a linked worktree counts
+as its repository) or the writing session owns that project's lock. The project is the file's, never the session's
+working directory; the reason SHALL say that the project's supervisor decides; an unchanged value SHALL pass.
 
 #### Scenario: A supervised child cannot declare an automatic workflow
 
@@ -90,6 +82,13 @@ record it in its error log and, for an unknown role, as `allow-unknown-role` in 
 - **GIVEN** the same lock and a `supervision.json` with an `actions_auto_allowed` entry
 - **WHEN** a supervised child edits only `subprojects`
 - **THEN** the hook allows it
+
+### Requirement: The declaration gate reads the file as the project does and fails open
+
+The gate SHALL recognise the file under any spelling of its path and read the current file as the project does
+(absent, empty, not JSON or not an object declares nothing; a byte order mark is ignored). A resulting text that is not
+a JSON object SHALL be a change of the key only when the current file declares it. When the hook cannot tell, it SHALL
+let the call through and record it in its logs.
 
 #### Scenario: A child cannot get round the gate with a file that is not JSON
 
