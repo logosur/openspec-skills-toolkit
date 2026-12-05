@@ -214,6 +214,7 @@ def cmd_self_test(args):
         return 2
     os.environ['SUPERVISOR_SELFTEST_NO_REPORT'] = '1'  # report_block has its own checks below
     os.environ['SUPERVISOR_SELFTEST_NO_TITLES'] = '1'  # the rename gate of Stop has its own tests (test_supervisor_titles)
+    os.environ['SUPERVISOR_SELFTEST_NO_ACTIONS'] = '1'  # the workflow gate of Stop has its own tests (test_actions_manual_only)
     tmp = tempfile.mkdtemp(prefix='supervisor-lock-test-')
     lock_home = os.path.join(tmp, 'home')
     sessions_dir = os.path.join(tmp, 'cli-sessions')

@@ -54,6 +54,8 @@ DEFAULTS = {
     'worker_session_title': '{project} · {task}',
     'remote_previous_suffix': ' (conexión anterior)',
     'titles_sync': True,
+    'actions_manual_only': False,
+    'actions_exempt_paths': [],
     'skill_file': '~/.claude/skills/supervisa-sesiones/SKILL.md',
     'guard_section': '## Motivo de la guardia',
     'skill_anchors': ['## Prohibido', '## §0', '## Nunca parada', '$L backlog', '$L wait-closer',
@@ -144,6 +146,12 @@ def worker_title(project, task, label=None):
 REMOTE_PREVIOUS_SUFFIX = CONFIG['remote_previous_suffix']
 # the watchdog and `beat` keep the titles in line on their own when this is on (`supervisor-lock titles` always works)
 TITLES_SYNC = CONFIG['titles_sync']
+
+# GitHub Actions only by hand: with this on, a workflow of the project with an automatic trigger is signalled (`beat`,
+# `wait`, the Stop hook) and a session cannot write one (hook `actions-trigger-gate`). Off by default: the toolkit knows
+# no project's policy. `actions_exempt_paths` (absolute folders, e.g. forks of upstream projects) are never checked.
+ACTIONS_MANUAL_ONLY = CONFIG['actions_manual_only']
+ACTIONS_EXEMPT_PATHS = tuple(CONFIG['actions_exempt_paths'])
 
 
 # the skill a supervisor runs on, the anchors its core must keep and what else its lint reads

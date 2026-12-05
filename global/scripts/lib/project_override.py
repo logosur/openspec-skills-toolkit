@@ -66,6 +66,8 @@ KEYS = {
     'supervision': {
         'deploy_excluded': (bool, RESTRICT, 'never pushed or deployed without the developer, even where deploys '
                                             'are pre-authorised'),
+        'actions_auto_allowed': (list, GRANT, 'workflows of this project that may keep an automatic trigger: '
+                                              '[{"workflow": "<file name>", "why": "<reason>"}]'),
         'free_messages': (bool, GRANT, 'sessions of this project may write to any session without a dialog'),
         'subprojects': (dict, DECLARE, 'how this repository is divided among supervisors: {id: {...}}'),
     },
@@ -204,6 +206,19 @@ def _shape_ok(value, shape) -> bool:
     return isinstance(value, shape) and not isinstance(value, bool)
 
 
+def _entries_ok(key: str, value) -> str:
+    """'' when the entries of a list key are well formed, else what is wrong with them."""
+    if key != 'actions_auto_allowed':
+        return ''
+    for entry in value:
+        if not (isinstance(entry, dict) and all(isinstance(entry.get(f), str) and entry.get(f).strip()
+                                                for f in ('workflow', 'why'))):
+            return 'each entry needs a non-empty "workflow" (a file name) and a non-empty "why"'
+        if '/' in entry['workflow'] or '\\' in entry['workflow']:
+            return '"workflow" is a file name, not a path'
+    return ''
+
+
 def parse(piece: str, raw: bytes):
     """(known keys with a value of the right shape, problems) of a file's bytes; never raises."""
     known = KEYS.get(piece)
@@ -220,7 +235,10 @@ def parse(piece: str, raw: bytes):
         if key not in known:
             problems.append(f'unknown key {key!r}')
         elif not _shape_ok(value, known[key][0]):
-            problems.append(f'{key!r} must be {"true or false" if known[key][0] is bool else "an object"}')
+            kind = {bool: 'true or false', list: 'a list'}.get(known[key][0], 'an object')
+            problems.append(f'{key!r} must be {kind}')
+        elif known[key][0] is list and _entries_ok(key, value):
+            problems.append(f'{key!r}: {_entries_ok(key, value)}')
         else:
             values[key] = value
     return values, problems
