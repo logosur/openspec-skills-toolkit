@@ -82,3 +82,50 @@ class OwnCommandIsNotInFlightTest(CliProcessMixin, hk.HookBase):
         r = as_bash_tool(self, 'hook', stdin=json.dumps(payload))
         self.assertIn('recycle --apply --session local_sup --target self', json.loads(r.stdout or '{}').get('reason', ''),
                       r.stderr)
+
+
+class BackgroundSubagentTest(CliProcessMixin, ap.ApplyBase):
+    """Defect 6: a background subagent whose launch result already arrived («Async agent launched») is still in flight
+    while its `meta.json` has no `finished`, as long as the session's current CLI process wrote it."""
+
+    def setUp(self):
+        super().setUp()
+        self.cli_process(os.getpid(), started=time.time() - 3600)
+        slug = ''.join(c if c.isalnum() or c == '-' else '-' for c in self.repo_dir)
+        self.subagents = self.mkdir(os.path.join('projects', slug, 'cli-sup', 'subagents'))
+
+    def subagent(self, name='agent-a1', finished=None, age_s=10):
+        meta = {'agentType': 'general-purpose', 'requestShape': 'background', 'toolUseId': 'toolu_x'}
+        if finished is not None:
+            meta['finished'] = finished
+        for suffix, text in (('.meta.json', json.dumps(meta)), ('.jsonl', '{"type":"user"}\n')):
+            path = os.path.join(self.subagents, name + suffix)
+            with open(path, 'w') as handle:
+                handle.write(text)
+            stamp = time.time() - age_s
+            os.utime(path, (stamp, stamp))
+
+    def held(self):
+        return self.rows()['local_sup']['held']
+
+    def test_a_running_background_subagent_holds_b6_and_the_lint(self):
+        self.subagent()
+        self.assertEqual(self.held(), 'B6')
+        code, lines, _ = self.lint()
+        self.assertIn('BATON in-flight-unlisted 1', lines)
+        r = self.apply()
+        self.assertEqual(r.returncode, 7)
+        self.assertIn('held=B6', r.stderr)
+
+    def test_a_finished_subagent_does_not(self):
+        self.subagent(finished=True)
+        self.assertIsNone(self.held())
+
+    def test_a_subagent_of_a_previous_process_is_dead(self):
+        self.subagent(age_s=2 * 3600)          # written before the current CLI process started: it died with the old one
+        self.assertIsNone(self.held())
+
+    def test_without_a_live_cli_process_no_subagent_runs(self):
+        self.subagent()
+        os.unlink(os.path.join(self.env['SUPERVISOR_SESSIONS_DIR'], 'local_sup.json'))
+        self.assertIsNone(self.held())

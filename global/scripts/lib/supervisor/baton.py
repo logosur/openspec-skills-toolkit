@@ -130,11 +130,7 @@ def newest_registry(lock):
 
 def in_flight_findings(lock, sid):
     """A live source of B6 (a shell child of the session's CLI, a subagent) while the registry has no in-flight row of it."""
-    pid = recycle.cli_pid(sid)
-    live = len(recycle.shell_children(pid, ('supervisor-lock wait',))) if pid else 0
-    path = recycle_transcript(sid)
-    if path and recycle.open_subagent(path):
-        live += 1
+    live = len(recycle.in_flight_sources(sid, recycle_transcript(sid)))
     if not live:
         return []
     rows = [r for r in recycle.flight_rows(lock) if recycle.in_flight(r) and r['owner'] == sid]
