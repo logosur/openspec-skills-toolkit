@@ -13,7 +13,9 @@ Every test runs on throwaway sessions:
 Each test writes its observation to `evidence/feasibility.md`: what was done, what the app answered, and the transcript
 and CLI ids before and after. Each ends with the branch it selects. No test touches a real supervisor.
 
-- [ ] 0.1 **Remote Control without a client (H4, B13).**
+- [ ] 0.1 **Remote Control without a client (H4, B13).** *Partly observed (`evidence/feasibility.md`): a clear with Remote
+  Control on and no client was accepted, and Remote Control reads off afterwards. With a client connected: not observed,
+  not run. Settles: B13 is «client connected» only.*
   - Steps: probe P1 (idle) gets Remote Control on, with no client connected. The parent calls clear on P1. Then the
     same with a client connected (the developer's phone or a browser).
   - Then, if the first clear is refused: Remote Control off on P1, clear, Remote Control on. Note the bridge copy's
@@ -21,7 +23,8 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
   - Settles: B13 is «client connected» only (first clear accepted), or «Remote Control on» (refused). In the second
     case, add to task 4.4 the off/clear/on sequence through the scheduled task, and to 5.2 a titles sync check for the new
     bridge copy.
-- [ ] 0.2 **What wakes a cleared session; does its watcher survive (H3).**
+- [x] 0.2 **What wakes a cleared session; does its watcher survive (H3).** *Observed: the background job dies with the
+  clear and nothing wakes the session. Settles: branch B.*
   - Steps: probe P2 starts `bash -c 'sleep 90; echo DONE'` with `run_in_background`, then clears itself (`"self"`) and
     ends its turn.
   - Observe:
@@ -29,7 +32,8 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
     - whether its exit starts a turn in the fresh context, and what that turn receives;
     - whether anything else starts a turn.
   - Settles: branch A of D9 (survives and wakes) or branch B (killed, or survives without waking). Record which.
-- [ ] 0.3 **SessionStart on a clear; owner mapping (H1, H2).**
+- [ ] 0.3 **SessionStart on a clear; owner mapping (H1, H2).** *Not observed: no trace of the hook in the probe (a session
+  that owns no lock writes nothing). Settles nothing; the pick-up does not depend on the hook.*
   - Steps: the probe folder's `.claude/settings.local.json` (never the user-level settings) declares a SessionStart hook
     that appends its stdin payload to a scratch file. The parent clears P3.
   - Record:
@@ -41,7 +45,8 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
     - H2 (source `clear`: the two SR «SessionStart hook gives a recycled …» requirements hold as written; another value: the hook branch matches that value);
     - H1 (records already updated: no change; lagging: the pick-up text also goes in the first wake's message, and
       `local_owner_of` retries once after 2 s for `clear`).
-- [ ] 0.4 **Lock, titles and the skill proof across a clear.**
+- [ ] 0.4 **Lock, titles and the skill proof across a clear.** *Not observed beyond the title sync (`titles` proposed no
+  rename after the clears); the probe held no lock.*
   - Steps: in a scratch `SUPERVISOR_HOME`, P4 acquires a test lock (`supervisor-lock acquire`), sets `--skill-seen`, has
     a title. The parent clears P4.
   - Check:
@@ -51,18 +56,22 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
     - the Stop gate, with `skill_seen` set before the clear and the clear recorded as `cleared_at`, blocks P4's next
       turn end until it invokes the skill (D7, «The skill proof»).
   - Settles: D1 holds as written, or the lookups that break are added to task 3.
-- [ ] 0.5 **What a fresh context carries (H5).**
+- [ ] 0.5 **What a fresh context carries (H5).** *Partly observed: base about 96 800, first turn 112 769. Two skills invoked
+  and one again: not run. Defaults set to 97 000 (D4).*
   - Steps: P5 invokes two skills, then clears itself. In the fresh context it invokes one of them again. Record the
     context breakdown (the app's context view, or the first assistant record's `usage`) right after the clear and after
     the second invocation.
   - Settles: `fresh_base_tokens` and `pickup_tokens` (D4) for this machine. Expected: base only, then base + one skill.
     Record the measured numbers in `evidence/diagnosis.md`.
-- [ ] 0.6 **Starter rights after DETACH (H6).**
+- [x] 0.6 **Starter rights after DETACH (H6).** *Observed: the app refuses a parent that clears a detached helper.
+  Settles: branch «message».*
   - Steps: the parent starts P6 as its child, then detaches it to the top level as `titles` asks for a questions session,
     then calls clear on it. Also try clear on a session the parent did not start.
   - Settles: «clear» (accepted: D6 as written) or «message» (refused: helpers clear themselves on the supervisor's
     message; SR «Helpers» branch).
-- [ ] 0.7 **Cache lifetime and usage reading (H7, T2).**
+- [x] 0.7 **Cache lifetime and usage reading (H7, T2).** *Observed: the 1-hour lifetime on the probe's first response (the
+  7-day share and the 6, 30, 90 minute gaps were not measured); the usage cache holds only a boolean, so `--usage-pct`
+  stays required.*
   - Steps:
     - over the last 7 days of usage-watch records, measure the share of `cw1h` against `cw5` in supervision sessions,
       and, for wakes after idle gaps of 6, 30 and 90 minutes, whether the first call was a cache write or a read;
@@ -74,8 +83,10 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
 ## 1. Configuration and reading
 
 - [ ] 1.1 Add the `recycle` object to `global/config/supervision.json` and `settings.DEFAULTS`, with per-key validation
-  (SR «Off restores today's behaviour»; D12).
-  Check: unit tests for each wrong type (string, negative, `null`, list, map) keeping the default; `enabled` wrong is off.
+  (SR «Off restores today's behaviour»; D12), including `max_context_tokens` (default 200 000, 0 = off, other invalid
+  values keep 200 000).
+  Check: unit tests for each wrong type (string, negative, `null`, list, map) keeping the default; `enabled` wrong is off;
+  `max_context_tokens` 0 stays 0.
 - [ ] 1.2 Transcript reader for context now, compactions and post-compaction context (SR «Context size and compactions»).
   Check: fixtures with 0, 1 and 3 compactions, a sidechain call that must be ignored, an unreadable file, and a scan over
   budget.
@@ -83,14 +94,20 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
 ## 2. Detector
 
 - [ ] 2.1 Triggers T1–T6 with their episodes, and the saving formula (SR «due only when…»; D3, D4). T2 only through
-  `--usage-pct`, unless 0.7 found a usage reading.
+  `--usage-pct` (0.7: no usage reading exists).
   Check: one test per scenario of that requirement; mutating each threshold comparison makes a test fail.
+- [ ] 2.1b Trigger T7, the context ceiling `max_context_tokens` (SR «The context ceiling makes a recycle due…»; D3):
+  once per crossing from below, bound by the blockers and the minimum saving, evaluated by `recycle`, `beat`, `wait` and
+  the Stop gate, off with 0.
+  Check: one test per scenario of that requirement (below, exactly at, above with a blocker, 0, invalid, one episode per
+  crossing); mutating `>=` to `>` makes the «exactly at» test fail.
 - [ ] 2.2 Blockers B1–B13 (SR «runs only when no blocker holds»; D5). Reuse `providers.pause_of`,
   `ask_gate.developer_present`, `developer.developer_messages`, census and the ask queue; never re-implement presence.
   Check: one test per blocker scenario; each blocker alone holds a due recycle.
-- [ ] 2.3 `supervisor-lock recycle [--session] [--json] [--usage-pct]` with exit codes 0, 1 and 10 (5 is already `NOT OWNER`), and `RECYCLE-OFF`
-  (D13).
-  Check: self-test checks for each exit code, with output tokens.
+- [ ] 2.3 `supervisor-lock recycle [--session] [--json] [--usage-pct] [--wait-timeout]` with exit codes 0, 1 and 10 (5 is
+  already `NOT OWNER`), `RECYCLE-OFF`, and the per-session report of D13b (context now, ceiling in force, tokens to the
+  ceiling, trigger, first blocker).
+  Check: self-test checks for each exit code, with output tokens; a test that the JSON answers the ceiling question.
 
 ## 3. Baton
 
@@ -111,14 +128,13 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
   during the recycle gets the developer block and `not-cleared`, the skill proof after the clear); with the exemption code
   removed, the guard-entry scenario fails; with the user-record check removed, the developer scenario fails.
 - [ ] 4.2 SessionStart branch for `clear` with a fresh marker, per role, after the pause/fallback branch and only with the
-  option on (SR «SessionStart hook gives a recycled supervisor its pick-up text» and «… helper its role text»; branch chosen by 0.3).
+  option on, as an optimisation (SR «SessionStart hook gives a recycled supervisor its pick-up text» and «A recycled
+  helper gets its role text»; 0.3 not observed).
   Check: scenarios of that requirement, plus `compact`/`startup`/`resume` unchanged byte for byte.
-- [ ] 4.3 Wake of the fresh context, branch selected by 0.2. Either:
-  - **A:** `wait --after-recycle` and `PICKUP`;
-  - **B:** the `recycled` reason in `revive` with its text (the applying turn already ends under the single exempt Stop
-    of 4.1b).
-
-  Check: the scenarios of SR «A cleared supervisor is woken by its own watcher» or «… by the scheduled task».
+- [ ] 4.3 Wake of the fresh context, **branch B** selected by 0.2: the `recycled` reason in `revive` with its text (the
+  applying turn already ends under the single exempt Stop of 4.1b). No `--after-recycle` and no `PICKUP`.
+  Check: the scenarios of SR «A cleared supervisor is woken by the scheduled task»; `rc.off_rows` skips a session between
+  its clear and its pick-up.
 - [ ] 4.4 Scheduled task: deliver `recycled` targets (and, only if 0.1 required it, the Remote Control off/clear/on steps)
   in `global/scheduled-tasks/reanimar-supervisoras/SKILL.md`.
   Check: contract probe in `global/contracts/` for the new reason; the task text names no project.
@@ -136,8 +152,9 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
 
 ## 6. Helpers and children
 
-- [ ] 6.1 Helpers: role texts (naming the brief's file and section; `wait-closer` for the closing session) and the clear
-  by the supervisor (or the message branch from 0.6) (SR «Helpers», «SessionStart hook…»; D6).
+- [ ] 6.1 Helpers (message branch from 0.6): role texts (naming the brief's file and section; `wait-closer` for the closing
+  session) by `recycle --wake-text`, the recycle message printed by `--apply --target <helper>`, and the exempt first
+  Stop of the helper (SR «Helpers clear themselves when the supervisor asks», «A recycled helper gets its role text»; D6).
   Check: scenario «Idle closing session cleared» and «Closing session after a recycle»; a questions session with an asked
   item is never cleared; `wait-closer` alone does not hold the closing session (B6).
 - [ ] 6.2 Children, behind `roles` containing `child` (SR «Children»).
@@ -154,6 +171,8 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
   - `cambios.md`: a dated entry with the one-time steps.
 
   Check: `supervisor-lock skill-lint` passes; the core stays under its limit.
+- [x] 7.3 Add `model: sonnet` to the frontmatter of the source `global/scheduled-tasks/account-switch-resume/SKILL.md`.
+  Check: the catalog validator passes.
 - [ ] 7.2 Default proposal texts of `large-context` and `large-context-group` in `global/scripts/lib/usage_watch/config.py`
   (SR «large-context points to recycling»).
   Check: usage-watch self-test passes; the text contains no `supervisor-lock`.

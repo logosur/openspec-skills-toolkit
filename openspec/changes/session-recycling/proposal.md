@@ -38,6 +38,9 @@ closing sessions, the title and the sidebar position stay as they are.
     reads from the app; the automatic signals cannot read it);
   - as backstops, a number of compactions since the last recycle, or the context size right after a compaction.
 
+  - as a size limit, the context ceiling `max_context_tokens` (200 000 by default, 0 turns it off): a session whose
+    context reaches it is due at the end of its current turn, without waiting for it to idle.
+
   It only *runs* at a safe point. Nothing may be in flight that reports back to the session, there may be no merge,
   deploy or install under way, no unanswered message of the developer, the developer may not be driving the session, the
   project may not be paused, and the app may not have refused recently.
@@ -51,10 +54,10 @@ closing sessions, the title and the sidebar position stay as they are.
   goes next to the registry. A lint command checks the baton, and a baton that fails the lint blocks the recycle.
 - **Pick-up.** `supervisor-lock recycle --apply` writes a marker on disk and logs the context size; then the session
   queues a clear of itself, and its last turn on the old context ends without any Stop-hook block reopening it. Once the
-  clear is observed, the lock's proof that the skill was loaded counts as missing, so the fresh context must load it again. On the clear, the SessionStart hook recognises the marker and gives the
-  fresh context its pick-up order: invoke the skill, prove its version, read the baton and the registry state, run the
-  baton's checks on disk, re-arm the watcher. A new `revive` reason, `recycled`, wakes a cleared supervisor that nothing
-  else wakes. If the pick-up fails, the session falls back to today's re-entry path, and the old transcript stays readable
+  clear is observed, the lock's proof that the skill was loaded counts as missing, so the fresh context must load it again. A new `revive` reason, `recycled`, wakes the cleared supervisor (the real run showed that
+  nothing else does) with the pick-up order: switch Remote Control on again, invoke the skill, prove its version, read the
+  baton and the registry state, run the baton's checks on disk, re-arm the watcher. The SessionStart hook can give the
+  same text, but nothing depends on it. If the pick-up fails, the session falls back to today's re-entry path, and the old transcript stays readable
   through the path the marker kept.
 - **Enforcement, in the house pattern.**
   - Detector: `supervisor-lock recycle --json`, with exit codes.

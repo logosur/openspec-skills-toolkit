@@ -5,7 +5,7 @@
 Defines when a session of a supervision (supervisor, questions session, closing session and, optionally, a child the
 supervisor started) is recycled. It also defines how: the app clears the session's conversation, and the fresh context
 picks up the work from the registry and a baton. All of it applies so that no session carries an old context through a
-foreseeable cold wake. Key names and defaults are in `design.md` D12; triggers T1–T6 in D3; blockers B1–B13 in D5.
+foreseeable cold wake. Key names and defaults are in `design.md` D12; triggers T1–T7 in D3; blockers B1–B13 in D5.
 Requirements marked **[HYPOTHESIS: task 0.n]** hold only once that task has passed; the task says what changes if it
 fails.
 
@@ -13,7 +13,7 @@ fails.
 
 ### Requirement: Off restores today's behaviour
 With `recycle.enabled` not exactly `true`, or the `supervision` piece unreadable, no part of this capability SHALL act.
-`supervisor-lock recycle` SHALL print `RECYCLE-OFF` and exit 0; `--apply`, `--picked-up` and `baton --lint` SHALL exit 7
+`supervisor-lock recycle` SHALL print `RECYCLE-OFF` and exit 0; `--apply`, `--picked-up`, `--wake-text` and `baton --lint` SHALL exit 7
 and write nothing. No `RECYCLE` or `PICKUP` line, Stop block, `recycled` revive target or new SessionStart text SHALL
 appear, even with a recycle marker on disk.
 
@@ -45,34 +45,34 @@ A transcript it cannot read, or a scan over its time budget, SHALL make the sess
 - **THEN** the context now is 165 000, the post-compaction context is 165 000, and compactions since start is 1
 
 ### Requirement: A recycle is due only when a trigger fired and the saving reaches the role's minimum
-A session SHALL be reported due when at least one enabled trigger of T1–T6 fired in its current episode **and**
+A session SHALL be reported due when at least one enabled trigger of T1–T7 fired in its current episode **and**
 `ctx_now − (fresh_base_tokens + pickup_tokens[role]) ≥ min_saving_tokens[role]`. A role not listed in `recycle.roles`
 SHALL never be due.
 
 #### Scenario: Guard entry of a large supervisor (T1)
 - **GIVEN** the defaults, a supervisor at 170 000 tokens, nothing in flight, and `beat --phase guardia` just accepted
 - **WHEN** `recycle --session <owner> --json` runs
-- **THEN** it reports `RECYCLE <owner> supervisor T1 ctx=170000 saving=60000 runnable` and exits 1
+- **THEN** it reports `RECYCLE <owner> supervisor T1 ctx=170000 saving=53000 runnable` and exits 1
 
 #### Scenario: Below the minimum
 - **GIVEN** the defaults and a supervisor at 140 000 tokens entering guard
 - **WHEN** the detector runs
-- **THEN** nothing is due (saving 30 000 < 40 000) and the exit code is 0
+- **THEN** nothing is due (saving 23 000 < 40 000) and the exit code is 0
 
 #### Scenario: A short wait inside the cache lifetime is not T1
-- **GIVEN** `cache_ttl_min` 60 and a supervisor at 250 000 arming `wait --timeout 600`
-- **WHEN** the detector runs
-- **THEN** T1 does not fire for that wait
+- **GIVEN** `cache_ttl_min` 60, `max_context_tokens` 0 (T7 off) and a supervisor at 250 000 about to arm `wait --timeout 600`
+- **WHEN** `recycle --wait-timeout 600` runs
+- **THEN** T1 does not fire for that wait, and with `--wait-timeout 4000` it does
 
 #### Scenario: Idle helper (T1)
 - **GIVEN** the defaults and a questions session at 140 000 tokens, idle for 61 minutes, with no dialog open and no queue
   item asked to it
 - **WHEN** the detector runs for its lock
-- **THEN** it reports `RECYCLE <questions id> questions T1 … runnable` (saving 47 000 ≥ 30 000)
+- **THEN** it reports `RECYCLE <questions id> questions T1 … runnable` (saving 40 000 ≥ 30 000)
 
 #### Scenario: Rotation ahead (T2)
 - **GIVEN** the defaults and the supervisor runs `recycle --usage-pct 92`
-- **WHEN** the detector runs on a lock whose closing session is at 130 000 and idle
+- **WHEN** the detector runs on a lock whose closing session is at 135 000 and idle
 - **THEN** the closing session is due by T2 even though it has been idle only 5 minutes
 
 #### Scenario: T2 is never evaluated without a usage reading
@@ -83,7 +83,7 @@ SHALL never be due.
 #### Scenario: Compactions backstop (T4) and big after compaction (T5)
 - **GIVEN** a busy-then-idle supervisor with 2 compactions since start and 155 000 right after the last one
 - **WHEN** the detector runs at a safe point
-- **THEN** both T4 and T5 have fired and the report names the first in the order T1, T2, T3, T4, T5, T6
+- **THEN** both T4 and T5 have fired and the report names the first in the order T1, T2, T3, T4, T5, T6, T7
 
 #### Scenario: Role not enabled
 - **GIVEN** `roles` is `["supervisor"]` and an idle closing session at 290 000
@@ -94,6 +94,50 @@ SHALL never be due.
 - **GIVEN** the defaults and a supervisor alive for eight days at 120 000
 - **WHEN** the detector runs
 - **THEN** nothing is due
+
+### Requirement: The context ceiling makes a recycle due by size alone (T7)
+`recycle.max_context_tokens` (default 200 000) SHALL make a session due when its context now is at or above that value and
+the role's minimum saving is reached, without the session being idle. T7 SHALL fire once per crossing from below, and
+`recycle`, `beat`, `wait` and the Stop gate SHALL evaluate it under the same blockers as the other triggers. The value 0
+SHALL turn it off; any other invalid value SHALL keep 200 000.
+
+#### Scenario: Below the ceiling
+- **GIVEN** the defaults and a supervisor at 199 999 tokens, with no other trigger fired
+- **WHEN** `recycle --json` runs
+- **THEN** it is not due, exit 0, and its row reads `tokens_to_ceiling` 1
+
+#### Scenario: Exactly at the ceiling
+- **GIVEN** the defaults and a supervisor at 200 000 tokens that is busy in its own turn
+- **WHEN** `recycle --session <owner> --json` runs
+- **THEN** it reports `RECYCLE <owner> supervisor T7 ctx=200000 saving=83000 runnable` and exits 1
+
+#### Scenario: Above the ceiling with a blocker
+- **GIVEN** a supervisor at 260 000 tokens and a merge in progress in the project
+- **WHEN** the detector runs
+- **THEN** it reports `held=B4` and exits 10, and `--apply` exits 7
+
+#### Scenario: Ceiling off
+- **GIVEN** `max_context_tokens` 0 and a supervisor at 400 000 tokens with no other trigger fired
+- **WHEN** the detector runs
+- **THEN** nothing is due, exit 0, and the row reads `max_context_tokens` 0 and `tokens_to_ceiling` null
+
+#### Scenario: Invalid ceiling
+- **GIVEN** `max_context_tokens` is `"big"`, `-5`, `null` or `true`
+- **WHEN** `recycle --json` runs
+- **THEN** every case reads `max_context_tokens` 200 000, as with the default
+
+#### Scenario: One episode per crossing
+- **GIVEN** a supervisor above the ceiling whose recycle is held by B2, whose context then falls below the ceiling after
+  a compaction and rises above it again
+- **WHEN** `wait` evaluates the recycle on each poll
+- **THEN** it exits once with a `RECYCLE … T7` line for the first crossing, not again while it stays above, and once more
+  for the second crossing
+
+#### Scenario: The ceiling is answerable with one command
+- **GIVEN** a lock with a supervisor at 150 000 and an idle closing session at 120 000
+- **WHEN** `recycle --json` runs
+- **THEN** each row names its `ctx_now`, the `max_context_tokens` in force, the `tokens_to_ceiling`, the `trigger` that made
+  it due (or null) and the first `held` blocker (or null)
 
 ### Requirement: A due recycle runs only when no blocker holds
 The detector, `--apply` and the hook SHALL evaluate B1–B13 for the target. With any blocker present:
@@ -157,10 +201,15 @@ A blocker SHALL never be bypassed by a flag.
 - **WHEN** the detector runs
 - **THEN** the session is `held=B10`, and after 121 minutes it is runnable again
 
-#### Scenario: Not started by the clearer (B12)
-- **GIVEN** a child whose app record shows the developer started it, `roles` containing `child`
-- **WHEN** the supervisor runs `--apply --target <child>`
-- **THEN** it exits 7 with `held=B12`
+#### Scenario: Not a session of this lock (B12)
+- **GIVEN** a session of another project, and a child whose app record shows the developer started it (`roles` containing `child`)
+- **WHEN** the supervisor runs `--apply --target <that session>` for each
+- **THEN** each exits 7 with `held=B12`
+
+#### Scenario: The busy owner may recycle itself (B7)
+- **GIVEN** a due owner whose census status is busy because it is running the command
+- **WHEN** `--apply --session <owner> --target self` runs
+- **THEN** B7 does not hold, and for any other target a busy status holds it
 
 ### Requirement: The baton is written to the configured path and holds only the hand-over delta
 `recycle --baton-path --session S` SHALL print the path to write: `baton_path` with `{project}`, `{key}` and `{role}`
@@ -220,14 +269,20 @@ The lint SHALL also report:
 - **THEN** it exits 1 with `BATON registry-stale`
 
 ### Requirement: Applying a recycle leaves a marker and logs
-On success, `recycle --apply --session S --target T` SHALL:
-- write `recycle/<T>.json` with `applied_at`, `role`, `trigger`, `ctx_before`, the CLI session id and transcript path
-  before the clear, and, for a supervisor, `baton_path` and `baton_sha`;
-- leave the lock's `skill_seen` unchanged;
-- append one line to `recycle.log` and one to the lock's history file;
-- print `APPLIED <T>` and the exact clear call (`"self"` when T = S).
+On success, `recycle --apply --session S --target T` SHALL write the marker `recycle/<T>.json`, leave the lock's
+`skill_seen` unchanged, append one line to `recycle.log` and one to the lock's history file, and print `APPLIED <T>`. It
+SHALL write nothing when it refuses.
 
-It SHALL write nothing when it refuses.
+#### Scenario: Marker content
+- **GIVEN** a runnable supervisor
+- **WHEN** `--apply --target self` succeeds
+- **THEN** the marker holds `applied_at`, `role`, `trigger`, `ctx_before`, the CLI session id (`cli_before`) and transcript
+  path before the clear, `baton_path` and `baton_sha`, and the output shows the clear call for `"self"`
+
+#### Scenario: A helper is not cleared by the supervisor
+- **GIVEN** a runnable closing session
+- **WHEN** `--apply --target <closer>` succeeds
+- **THEN** the output holds the recycle message to send, which starts with `[reciclar sesión]`, and no clear call (task 0.6)
 
 #### Scenario: Apply leaves the skill proof alone
 - **GIVEN** a runnable supervisor with `skill_seen` set
@@ -265,8 +320,9 @@ recycle `not-cleared` at once, lift B11 and re-evaluate B2 and B3.
 
 
 ### Requirement: A clear counts only when observed, and the fresh context must prove the skill
-`cleared_at` SHALL be set only when the SessionStart hook sees `source: "clear"` with a fresh marker, or the detector sees
-a new transcript or CLI id for the session, never from the session's own report. After `cleared_at`, the Stop gate's
+`cleared_at` SHALL be set only when the app record of the session no longer shows the CLI session id the marker kept
+(`cliSessionId` is null or another id), or the SessionStart hook sees `source: "clear"` with a fresh marker, never from
+the session's own report and never from the appearance of a new transcript (it appears only with the first message). After `cleared_at`, the Stop gate's
 skill check SHALL treat a `skill_seen` older than `cleared_at` as missing.
 
 #### Scenario: The fresh context must prove the skill
@@ -274,8 +330,9 @@ skill check SHALL treat a `skill_seen` older than `cleared_at` as missing.
 - **WHEN** the fresh context ends a turn
 - **THEN** the Stop gate blocks it with today's «load the skill» text
 
-### Requirement: The SessionStart hook gives a recycled supervisor its pick-up text [HYPOTHESIS: task 0.3]
-On `source: "clear"` with the option on and a fresh marker (applied less than `pickup_deadline_min` ago, not picked up)
+### Requirement: The SessionStart hook gives a recycled supervisor its pick-up text [HYPOTHESIS: task 0.3, not observed]
+This is an optimisation: the pick-up never depends on it, because the scheduled task delivers the same text (task 0.3 saw
+no trace of the hook). On `source: "clear"` with the option on and a fresh marker (applied less than `pickup_deadline_min` ago, not picked up)
 for the lock owner, the hook SHALL return the pick-up order of `design.md` D9 with the baton path and the lock. On
 `clear` without a fresh marker, and on `compact`, `startup` and `resume`, it SHALL return today's text.
 
@@ -291,46 +348,37 @@ for the lock owner, the hook SHALL return the pick-up order of `design.md` D9 wi
 - **THEN** the context is today's «new process» text
 
 
-### Requirement: The SessionStart hook gives a recycled helper its role text [HYPOTHESIS: task 0.3]
-On `source: "clear"` with a fresh marker for a lock's questions or closing session, the hook SHALL return its role text:
-who it is and for which lock, where its state lives, and the file and section of the supervision skill that hold its
-brief, to be read first. For the closing session it SHALL also say to re-arm `supervisor-lock wait-closer`.
+### Requirement: A recycled helper gets its role text [HYPOTHESIS: task 0.3, not observed, for the hook path]
+`recycle --wake-text <helper>` SHALL print the role text of a helper with a fresh marker, and the supervisor SHALL start its
+next message to that helper with it. The SessionStart hook SHALL return the same text when it fires on a clear with a
+fresh marker.
 
 #### Scenario: Questions session after a recycle
 - **GIVEN** a fresh marker for the lock's `mailbox`
-- **WHEN** SessionStart fires with `source: "clear"` for it
-- **THEN** the context says it is the questions session of that lock, that its state is the ask queue, and which
+- **WHEN** `recycle --wake-text <mailbox>` runs (or SessionStart fires with `source: "clear"` for it)
+- **THEN** the text says it is the questions session of that lock, that its state is the ask queue, and which
   reference section holds its brief, and nothing else of the supervisor's order
 
 #### Scenario: Closing session after a recycle
 - **GIVEN** a fresh marker for the lock's `closer`
-- **WHEN** SessionStart fires with `source: "clear"` for it
-- **THEN** the context names the closing session's brief in the supervision skill and the `wait-closer` command to re-arm
-
-### Requirement: A cleared supervisor is woken by its own watcher [HYPOTHESIS: task 0.2]
-In branch A of `design.md` D9, `wait --owner <id> --after-recycle` SHALL exit with `PICKUP <id>` within one poll after
-the session's transcript or CLI id changes, and its exit SHALL start the fresh context's first turn within
-`pickup_deadline_min` of the clear, without anyone typing.
-
-#### Scenario: Watcher sees the clear
-- **GIVEN** branch A, and an owner that applied a recycle and armed `wait --owner <id> --after-recycle`
-- **WHEN** the session's transcript path changes after the clear
-- **THEN** the watcher exits with `PICKUP <id>` at its next poll
-
+- **WHEN** `recycle --wake-text <closer>` runs (or SessionStart fires with `source: "clear"` for it)
+- **THEN** the text names the closing session's brief in the supervision skill and the `wait-closer` command to re-arm,
+  and, with `remote_control_always` on, Remote Control to switch on again
 
 ### Requirement: A cleared supervisor is woken by the scheduled task
-In branch B of `design.md` D9, the applying turn SHALL end under the single exempt Stop, and `revive --json` SHALL list a
-target with `reason: "recycled"` for every owner with a fresh marker, a cleared transcript and no assistant turn since
-the clear. The target's message SHALL carry the revive marker and the pick-up order.
+The applying turn SHALL end under the single exempt Stop, and `revive --json` SHALL list a target with
+`reason: "recycled"` for every supervisor whose marker was applied in the last 24 hours, has no `picked_up_at` and whose
+app record has no CLI session id (the clear happened and nothing has woken the session). The target's message SHALL carry
+the revive marker and the whole pick-up order. A session with a CLI session id, or one already picked up, SHALL NOT be
+listed.
 
 #### Scenario: Branch B wake
-- **GIVEN** a lock owner with a marker applied 3 minutes ago, a new transcript with no assistant record, and no process
-  waiting
+- **GIVEN** a lock owner with a marker applied 3 minutes ago and an app record whose `cliSessionId` is null
 - **WHEN** `revive --json` runs
-- **THEN** it lists `{reason: "recycled", session_id: <owner>}` with the pick-up text
+- **THEN** it lists `{reason: "recycled", session_id: <owner>}` with the pick-up text, and with the option off it lists nothing
 
-#### Scenario: Already picked up
-- **GIVEN** the same owner after `recycle --picked-up`
+#### Scenario: Already woken or picked up
+- **GIVEN** the same owner after the wake reached it (`cliSessionId` set), or after `recycle --picked-up`
 - **WHEN** `revive --json` runs
 - **THEN** no `recycled` target is listed for it
 
@@ -345,28 +393,33 @@ The skill reference SHALL tell the session to follow today's re-entry path, and 
 bounded search, never reading it whole.
 
 #### Scenario: Deadline passed
-- **GIVEN** a marker applied 25 minutes ago with `cleared_at` set (a new transcript exists), no `picked_up_at`, and
-  `pickup_deadline_min` 20
+- **GIVEN** a supervisor marker applied 25 minutes ago with `cleared_at` set (its app record no longer shows the old CLI
+  id), no `picked_up_at`, and `pickup_deadline_min` 20
 - **WHEN** the detector runs
 - **THEN** it prints `PICKUP-FAILED <id>` and reports no new recycle for that session
 
 #### Scenario: Clear dropped by the app
-- **GIVEN** a marker applied 2 minutes ago, no `cleared_at`, the same transcript and CLI id as before the clear, and a
+- **GIVEN** a marker applied 2 minutes ago, no `cleared_at` (the app record still shows the CLI id of the marker), and a
   developer message after `applied_at`
 - **WHEN** the detector runs (it does not wait for `pickup_deadline_min`)
 - **THEN** it marks the recycle `not-cleared`, lifts B11 and re-evaluates (now held by B2 or B3)
 
-### Requirement: Helpers are cleared by the supervisor without a baton [HYPOTHESIS: task 0.6 for the questions session]
-With `questions` or `closer` in `roles`, a due and runnable helper SHALL be reported to the supervisor, which clears it
-after `--apply --target <helper>`. No baton SHALL be required. A refusal SHALL be recorded with `--done … declined`. If
-task 0.6 selects branch «message», the supervisor sends the helper the recycle text instead and the helper clears itself
-at its turn end.
+### Requirement: Helpers clear themselves when the supervisor asks, without a baton
+A due and runnable helper (`questions` or `closer` in `roles`) SHALL be reported to the supervisor, which runs
+`--apply --target <helper>` and sends the message that command prints; the helper then clears itself, because the app
+refuses a parent that clears a detached helper (task 0.6). No baton SHALL be required, and no `PICKUP-FAILED` is reported
+for a helper, which may sleep after its clear.
+
+#### Scenario: The helper's first Stop is exempt
+- **GIVEN** an applied helper marker and a helper that ran `recycle --done <id> --result queued`
+- **WHEN** its first Stop hook runs after `applied_at`
+- **THEN** it returns no block, and a refusal of the app is recorded with `--done … declined`
 
 #### Scenario: Idle closing session cleared
 - **GIVEN** a due, runnable closing session started by the supervisor
-- **WHEN** the supervisor applies and clears it
-- **THEN** the marker exists without `baton_path`, and the next notice to the closing session gets the closer role text
-  from the hook
+- **WHEN** the supervisor applies and the closing session clears itself
+- **THEN** the marker exists without `baton_path`, no clear call was printed for it, and the next message to the closing
+  session starts with the closer role text
 
 ### Requirement: Children are recycled only when enabled, at a verified boundary
 With `child` in `roles`, a child SHALL be runnable only if all of these hold:
@@ -385,10 +438,21 @@ After the clear, the supervisor SHALL send it the brief again with the tasks sti
 - **WHEN** `--apply --target <child>` runs
 - **THEN** it exits 7 with `held=dirty-worktree`
 
+### Requirement: Remote Control is restored after a clear
+A clear leaves Remote Control off and the session with no process (task 0.1). With `remote_control_always` on, `rc` SHALL
+NOT list a session as off, and `RCOFF` SHALL NOT name it, between its observed clear and its pick-up (or, for a helper,
+for `pickup_deadline_min` after the clear), and the pick-up order SHALL start by switching it on again.
+
+#### Scenario: Off between the clear and the pick-up
+- **GIVEN** `remote_control_always` on, a supervisor session reported off for longer than `rc_off_grace_min`, and a marker
+  with `cleared_at` set 5 minutes ago and no `picked_up_at`
+- **WHEN** `rc.off_rows` of the lock is evaluated
+- **THEN** that session is not named; after `pickup_deadline_min` it is named again
+
 ### Requirement: Recycles are signalled by beat and wait
 `beat` SHALL print on stderr one `RECYCLE <id> <role> <trigger> runnable` line per runnable recycle of its lock. `wait`,
 in a cycle and in guard, SHALL exit with a `RECYCLE` line once per session and trigger episode. `beat`, `wait` and the
-Stop gate SHALL evaluate T1 and T3–T6 only; T2 needs `recycle --usage-pct`.
+Stop gate SHALL evaluate T1 and T3–T7 only; T2 needs `recycle --usage-pct`.
 
 #### Scenario: Guard watcher
 - **GIVEN** a supervisor on guard whose closing session becomes due by T1

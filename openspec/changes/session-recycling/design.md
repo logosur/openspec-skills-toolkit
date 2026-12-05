@@ -32,6 +32,12 @@ Labels: **FACT** read in the code or measured; **INFERENCE** follows from facts;
 | H6 | The app still treats the supervisor as the starter of a questions session after `DETACH` moved it to the top level | UNKNOWN | task 0.6 |
 | H7 | The app's prompt cache lifetime for these sessions is 5 min or 1 h | UNKNOWN (usage-watch records `cw5` and `cw1h` separately) | task 0.7 |
 
+**Settled by the feasibility run (`evidence/feasibility.md`).** H3 fails (a background job dies with the clear and
+nothing wakes the session): branch B of D9 is the only wake. H6 fails (a parent cannot clear a detached helper): helpers
+clear themselves on the supervisor's message. H4 holds without a client; with a client it was not observed. H1 and H2 were
+not observed, so nothing depends on the SessionStart hook. H7: the 1-hour lifetime was seen; the 7-day share was not
+measured. The decisions that follow from these results are D14.
+
 ## Goals / Non-Goals
 
 **Goals:**
@@ -73,10 +79,25 @@ The saving exists only when the next wake would be cold anyway (D4). So the main
 | T4 | **Compactions.** Compactions since the last recycle (or the session start) reach `after_compactions` | all roles | 2 |
 | T5 | **Big after compaction.** The context right after the latest compaction is at least `post_compact_tokens` | all roles | 150 000 |
 | T6 | **Age.** Time since the last recycle or start reaches `max_age_h` | all roles | 0 (off) |
+| T7 | **Context ceiling.** The session's current context (the reading of D4) is at or above `max_context_tokens` | all roles | 200 000; 0 turns it off |
 
 T1 and T2 are the ones the measurement points to. T4 and T5 catch a busy session that never idles. T6 is off, because age
 alone predicts no cost. A trigger fires once per *episode*: T1 per idle stretch, T2 per usage window, T3 per cycle, T4 and
-T5 per compaction, T6 per day. The Stop gate counts its blocks per episode.
+T5 per compaction, T6 per day, T7 per crossing of the ceiling from below. The Stop gate counts its blocks per episode.
+
+**T7, the size ceiling.** The other triggers predict a cold wake; T7 is a pure size limit that needs no prediction, so a
+session that is busy and never idles still gets a bound. Above about 200 000 tokens the cost of re-reading the context on
+every call overtakes, in a few calls, the one-off cost of writing a fresh context of about 113 000 (fixed base plus the
+pick-up). Rules:
+- It is *due* when `ctx_now >= max_context_tokens` (the same reading as D4) **and** the saving of D4 reaches the role's
+  minimum. A value of 0 turns T7 off; any other invalid value keeps 200 000 (D12).
+- It is applied at the **end of the current turn**, without waiting for the session to go idle (the owner reads it in
+  `beat`, in `wait` and at its Stop), under the same blockers (D5) as every other trigger. A helper is cleared only once it
+  is idle, because B7 holds while it is busy.
+- **One episode per crossing from below.** The detector keeps, per session, whether the last reading was above the
+  ceiling. A reading below the ceiling re-arms it, which a recycle or a compaction causes. The first reading of a session
+  already above the ceiling counts as a crossing, so a session that was above when the option was switched on is not
+  ignored. Between two crossings a held recycle stays due but is signalled once.
 
 **T2 needs a usage reading.** `wait`, `beat` and the Stop hook cannot ask the app for the account's usage, so until task
 0.7 finds a reading the supervision package can use, T2 fires only when the supervisor itself runs
@@ -103,9 +124,9 @@ idle 7 h).
 
 | Key | Default | Source of the default |
 |---|---|---|
-| `fresh_base_tokens` | 90 000 | M1: fixed base 90 000 |
+| `fresh_base_tokens` | 97 000 | M1 measured 90 000; the feasibility run measured 96 800 and a first turn of 112 769 (0.5), so the larger one is the default |
 | `pickup_tokens` | supervisor 20 000, questions 3 000, closer 3 000, child 10 000 | INFERENCE: skill core ≤ 17 500 chars, one reference, baton ≤ 8 KB, registry state ≤ 20 KB; helpers get one role text |
-| `min_saving_tokens` | supervisor 40 000, questions 30 000, closer 30 000, child 40 000 | M2: helpers woke at 135 000–293 000, supervisors at 150 000–290 000; with these values a helper above ~123 000 and a supervisor above ~150 000 are due, which covers every measured case |
+| `min_saving_tokens` | supervisor 40 000, questions 30 000, closer 30 000, child 40 000 | M2: helpers woke at 135 000–293 000, supervisors at 150 000–290 000; with these values a helper above ~130 000 and a supervisor above ~157 000 are due, which covers every measured case |
 
 Why the saving pays (INFERENCE from M2): a cold wake of an old context costs `ctx × w`; the fresh one costs `fresh × w`,
 and every later call reads `fresh` instead of `ctx` at the read rate `r`. At 165 000 the first wake alone saves about
@@ -127,38 +148,46 @@ Evaluated for the target session right before `--apply` and again in the hook. A
 | B4 | A merge, rebase, cherry-pick or revert in progress in any checkout of the project | git state files (`MERGE_HEAD`, `rebase-merge/`, `rebase-apply/`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`) |
 | B5 | A deploy or install under way | a «Trabajo en vuelo» row of the registry of type deploy, install, merge or integration not in a final state; the project's deploy lock held (`flock` file named in the project's runbook, when the registry names it) |
 | B6 | Work in flight that reports back to the session | live child processes of the session's CLI process other than its own watcher (`supervisor-lock wait --owner <id>` for the owner, `supervisor-lock wait-closer` for the closing session); a subagent `tool_use` without its `tool_result` in the transcript tail; a heavy job or cloud run of the project waited by this session (a «Trabajo en vuelo» row whose owner is the session and whose state is not final) |
-| B7 | The session is busy | census `status == busy` |
+| B7 | The session is busy. The session that runs the command itself (`--session` equals the target) is exempt: it is busy by definition | census `status == busy` |
 | B8 | Questions session: an open dialog, or queue items `asked` to it | an `AskUserQuestion` without result in its tail; `ask-queue` items in state `asked` with `to == session` |
 | B9 | Closing session: busy, or a candidate it took and has not finished | census status; the closer's assigned CLOSABLE rows not in a final state |
 | B10 | The app refused a clear of this session less than `declined_wait_min` ago | the marker's `declined_at` |
 | B11 | A previous recycle not picked up yet | a marker with `applied_at` and no `picked_up_at` |
-| B12 | The clearer may not clear it: not itself and not a session it started; or a child the developer started | app record of the target (`started_by`, or the lock's own record of which sessions it opened) |
-| B13 | Remote Control on (only if task 0.1 shows the clear is refused without a client too; otherwise only «client connected») | `get_session` of the target |
+| B12 | The target is not a session of this lock (the owner itself, its questions session, its closing session, or a child it opened), or it is a child the developer started. Nothing here lets the owner *clear* another session: a helper or child is asked by message to clear itself (D6, D14) | the lock's records and the app record of the target (`spawnedFrom`) |
+| B13 | A Remote Control client is connected (0.1: without a client the clear is accepted; with one it was not observed) | the app record's `steeredByRemoteClient`; its meaning with a connected client is **not verified** |
 
 A blocker found at Stop never blocks the turn: it only means «not now». The detector names the first blocker it found.
 
-### D6 — Helpers first: the supervisor clears its idle questions and closing sessions
+### D6 — Helpers first: they clear themselves when the supervisor asks
 They are the purest case (M2: 98 % of their cost at a wake was old conversation), and their state is on disk: the ask
 queue for the questions session, `closable` and the registry's «Cierres» for the closing session.
 
-- **Who clears:** the supervisor, with the app's clear on a session it started (F16). If H6 fails for the questions
-  session, the supervisor sends it the recycle text by message instead (same project, allowed), and it clears itself at
-  its turn end.
-- **No baton, no wake.** The next notice the helper gets lands in a small context. The SessionStart hook (or, if H2
-  fails, the first lines of that notice) gives it its role text:
+- **Who clears: the helper itself** (task 0.6: the app refuses a parent that clears a detached helper). The supervisor runs
+  `recycle --apply --session <owner> --target <helper>`, which writes the marker and prints the **recycle message** to
+  send. The message starts with the automatic marker `[reciclar sesión]`, so no reader takes it for the developer's input
+  or an answer. The helper runs `recycle --done <its id> --result queued`, queues a clear of itself and ends its turn.
+  No code path has the supervisor call the app's clear on a helper.
+- **The helper's applying turn ends without being reopened**: its first Stop after `applied_at` is exempt under the same
+  rules as the owner's (D7), so the closing session's own Stop check and the supervised gates cannot reopen it.
+- **No baton, no wake.** The next notice the helper gets lands in a small context. The hook cannot be relied on (H2 not
+  observed), so the role text travels **at the start of the supervisor's next message** to that helper:
+  `recycle --wake-text <helper>` prints it (and the hook returns the same text when it does fire). It says:
   - who it is, and for which lock;
   - where its state lives;
   - **where its brief is.** Today a helper knows its job from the supervisor's first message, and the clear drops it. The
     role text names the file and section of the supervision skill that hold the brief the supervisor uses to open it
     (`reference/f5-decisiones.md`, «La sesión de preguntas»; `reference/f4b-cierre-de-sesiones.md`, the closing
-    session's brief), and tells the helper to read it first.
-  - **For the closing session, re-arm `wait-closer`.** Its next useful wake depends on that watcher, and whether a
-    watcher survives a clear is unknown (H3).
+    session's brief), and tells the helper to read it first;
+  - **for the closing session, re-arm `wait-closer`**, because the clear killed its watcher (H3 fails), and, when
+    `remote_control_always` is on, to switch Remote Control on again (the clear leaves it off).
+- **A helper needs no pick-up deadline.** It may sleep for hours after its clear, and that is correct. For a helper the
+  recycle is complete once the clear is observed; `PICKUP-FAILED` is a supervisor-only finding.
 - **Never** with B8 or B9. A cleared questions session would lose the open dialog (the same loss `account-switch` 4c works
   around after a switch).
 
 *Rejected: helpers recycle themselves on a timer.* They have no watcher of their own for that, and the rule would live in
-two places.
+two places. *Rejected: the revive reason `recycled` also wakes helpers.* It would cost an extra fresh wake that the next
+real notice makes unnecessary.
 
 ### D7 — The supervisor recycles itself, with a baton, at a safe point
 Order of one recycle (runs at a turn end; the clear happens once the turn ends, F16):
@@ -172,17 +201,18 @@ Order of one recycle (runs at a turn end; the clear happens once the turn ends, 
      CLI session id and the transcript path before the clear;
    - appends one line to `recycle.log` and one to the registry's history file;
    - leaves the lock's `skill_seen` **untouched** (see «The skill proof» below).
-6. It arms its watcher with `--after-recycle` (D9), when branch A applies, and calls the app's clear on `"self"`.
+6. It calls the app's clear on `"self"`. It arms no watcher: the clear kills it (H3 fails) and the scheduled task wakes the
+   fresh context (D9).
 7. It records the app's answer:
    - `recycle --done self --result queued`: a self-clear only queues until the turn ends (F16);
    - or `--result declined --why <text>`: the marker keeps `declined_at`, and B10 holds for `declined_wait_min`;
    - or `--result error`.
 
    A refused clear is never retried in the same turn. The turn ends.
-8. `cleared_at` is recorded when the clear is **observed**, never on the session's word. Either the SessionStart hook
-   fires with `source: "clear"` and a fresh marker, or the detector sees a new transcript or a new CLI id for the session.
-   For a helper or a child, `--done <id> --result cleared` is valid, because the starter's clear of an idle session is
-   immediate; observation still sets `cleared_at`.
+8. `cleared_at` is recorded when the clear is **observed**, never on the session's word. The reading is the app record's
+   `cliSessionId`: after a clear it is `null` (or a new id) and differs from the `cli_before` the marker kept. The
+   SessionStart hook with `source: "clear"` and a fresh marker also counts when it fires. A new transcript does **not**
+   count: it appears only when a message arrives (task 0.1), so waiting for it would never see a clear that nobody woke.
 
 **The applying turn must end on the old context without being reopened.** Exactly one Stop is exempt: the owner's first
 Stop after `applied_at`, and only if its transcript has no user record (typed message or answered dialog) after
@@ -190,7 +220,7 @@ Stop after `applied_at`, and only if its transcript has no user record (typed me
 big context, and the queued clear would be dropped or paid for: the report block at guard entry (which is when T1
 fires), titles, the language check, the missing watcher.
 
-Any later Stop gets the normal gates. A user record after `applied_at` with no `cleared_at` means the app dropped the
+Any later Stop gets the normal gates. A user record after `applied_at` with no `cleared_at` (the record's `cliSessionId` still equals `cli_before`) means the app dropped the
 queued clear (F16). The recycle is then marked `not-cleared` at once, at that Stop or at the next detector run, without
 waiting for `pickup_deadline_min`; B11 is lifted, and B2/B3 are evaluated again. So a developer who writes during the
 recycle gets his answer, and the supervisor cannot end that turn without its watcher.
@@ -263,24 +293,26 @@ integration. The baton holds only what exists **only in the conversation**, plus
 orders and the next step are not in the registry today, and he asked for a baton through the vault.
 
 ### D9 — Pick-up: what the fresh context receives, from whom, in what order
-**Who delivers it.** Two paths, so that one failing never leaves the session asleep:
+**Who delivers it: the scheduled task, always.** The clear leaves the session with no process, kills its watcher and wakes
+nothing (task 0.2), so nobody else can start the fresh context's first turn.
 
-- **SessionStart hook on a clear with a fresh marker.** A marker counts as fresh when `applied_at` is less than
-  `pickup_deadline_min` old and there is no `picked_up_at`.
-  - Supervisor: the pick-up text.
-  - Helper: its role text.
-  - A clear without a marker (the developer's own clear) keeps today's text (F5).
-  - Depends on H1 and H2.
-- **The first wake.**
-  - **Branch A, H3 holds:** the watcher armed with `--after-recycle` exits `PICKUP <id>` as soon as it sees the clear
-    (a new transcript or a new CLI id), and its exit starts the first turn.
-  - **Branch B, H3 fails:** the applying turn already ends without a watcher, under the Stop exemption of D7. A new
-    `revive` reason, `recycled`, lists every supervisor with a fresh marker, a cleared transcript and no turn since. The
-    scheduled task sends the pick-up text with the revive marker; latency ≤ 15 minutes.
-  - **Helpers** need no wake (D6).
+- A new `revive` reason, `recycled`, lists every supervisor whose marker was applied in the last 24 hours, has no
+  `picked_up_at` and whose app record has **no CLI session id** (`cliSessionId` is `null`: the clear happened and no
+  message has reached the session yet). The scheduled task sends the target's `message`, which carries the revive marker
+  and the **whole pick-up order**, so the text does not depend on the hook. It is planned like the other reasons (a retry
+  every `REVIVE_RETRY_S`, `REVIVE_MAX_ATTEMPTS` tries). Latency: up to 15 minutes. The recycle only runs when nothing is in
+  flight, so a sleeping supervisor for that time is accepted.
+- **SessionStart hook on a clear with a fresh marker:** an optimisation only, because nobody observed it (H2). When it
+  fires it returns the same text. A clear without a marker (the developer's own clear) keeps today's text (F5).
+- A fresh Remote Control state: the clear leaves it off, and the fresh context switches it on again as the first step of
+  the pick-up when `remote_control_always` is on. `rc.off_rows` skips a session between its clear and its pick-up for
+  `pickup_deadline_min`, so `RCOFF` does not name it meanwhile.
+- **Helpers** are not woken (D6).
 
 **Order of the pick-up (supervisor):**
 
+0. If `remote_control_always` is on: `set_remote_control` on `"self"` with enabled true, then
+   `supervisor-lock rc --report <id> --state on` (the clear left it off).
 1. Invoke the skill. `skill_seen` is older than `cleared_at`, so the Stop gate demands it (D7, «The skill proof»).
 2. `beat --session <id> --skill-seen`. This proves the skill version, with the existing check.
 3. Read the baton.
@@ -292,7 +324,7 @@ orders and the next step are not in the registry today, and he asked for a baton
 
 **Fall-back.** Any of these means the pick-up failed:
 
-- no hook text and no wake within `pickup_deadline_min`;
+- no wake delivered and no pick-up recorded within `pickup_deadline_min` of the observed clear (a supervisor only; D6);
 - a missing baton, or a baton that fails the lint after the clear;
 - a skill invocation that fails.
 
@@ -338,7 +370,7 @@ key's default; a wrong `enabled` is off.
 "recycle": {
   "enabled": false,
   "roles": ["questions", "closer", "supervisor"],
-  "fresh_base_tokens": 90000,
+  "fresh_base_tokens": 97000,
   "pickup_tokens": {"supervisor": 20000, "questions": 3000, "closer": 3000, "child": 10000},
   "min_saving_tokens": {"supervisor": 40000, "questions": 30000, "closer": 30000, "child": 40000},
   "cache_ttl_min": 60,
@@ -350,6 +382,7 @@ key's default; a wrong `enabled` is off.
   "max_age_h": 0,
   "declined_wait_min": 120,
   "pickup_deadline_min": 20,
+  "max_context_tokens": 200000,
   "stop_blocks_max": 2,
   "baton_path": "",
   "baton_max_bytes": 8192,
@@ -359,10 +392,15 @@ key's default; a wrong `enabled` is off.
 
 The machine's private override turns it on and sets `baton_path` to the vault.
 
+`max_context_tokens` is validated on its own: a number that is a whole non-negative value is taken as it is, **0 turns
+T7 off** and any other value (a string, a negative number, `null`, a boolean, a list, a map, a non-finite number) keeps
+200 000. It is never routed through a «positive only» helper, which would turn 0 into the default.
+
 ### D13 — Commands and exit codes
 | Command | Output | Exit |
 |---|---|---|
-| `recycle [--session S] [--json] [--usage-pct N]` | one line per lock session with a due recycle: `RECYCLE <id> <role> <trigger> ctx=<n> saving=<n> runnable` or `… held=<blocker>`; `PICKUP-FAILED <id>` | 0 nothing due · 1 at least one due and runnable · 10 due but all held (5 is taken: `NOT OWNER`) |
+| `recycle [--session S] [--json] [--usage-pct N] [--wait-timeout SECONDS]` | one line per lock session with a due recycle: `RECYCLE <id> <role> <trigger> ctx=<n> saving=<n> runnable` or `… held=<blocker>`; `PICKUP-FAILED <id>`. `--json` also reports, for **every** session of the lock whether due or not, its context, the ceiling in force, the tokens left to it and the trigger that makes it due (D13b) | 0 nothing due · 1 at least one due and runnable · 10 due but all held (5 is taken: `NOT OWNER`) |
+| `recycle --wake-text TARGET` | the role text of a recycled helper, to start the supervisor's next message to it; empty (exit 7) when the helper has no fresh marker | 0 · 7 |
 | `recycle --baton-path --session S` | the absolute baton path | 0 |
 | `baton --lint --session S [--json]` | `BATON-OK` or one `BATON <finding>` per problem | 0 ok · 1 findings |
 | `recycle --apply --session S --target T` | `APPLIED <T> …` plus the clear to call | 0 applied · 7 refused (blocker or lint) |
@@ -370,11 +408,53 @@ The machine's private override turns it on and sets `baton_path` to the vault.
 | `recycle --picked-up --session S` | `PICKED-UP <S> ctx=<n>` | 0 · 7 without a fresh marker |
 | `recycle --report [--json] [--days N]` | per recycle: role, trigger, ctx before, first ctx after, mean ctx of the next 20 calls | 0 |
 
-With the option off, `recycle` prints `RECYCLE-OFF` and exits 0, and the other subcommands refuse with 7.
+With the option off, `recycle` prints `RECYCLE-OFF` and exits 0 (with `--json`, `{"enabled": false, "max_context_tokens": <value in force>}`), and the other subcommands refuse with 7.
+
+### D13b — What `recycle --json` answers
+So a supervisor can answer «what is the ceiling of this session and how far is it» with one command, `recycle --json`
+prints `{"enabled", "max_context_tokens", "sessions": [...]}` with one row per session of the lock (owner, questions
+session, closing session, and children only when `child` is in `roles`):
+
+| Field | Meaning |
+|---|---|
+| `session`, `role` | the local id and the role |
+| `ctx_now` | the context now (D4 reading), or `null` when it cannot be read |
+| `max_context_tokens` | the ceiling in force (0 = T7 off) |
+| `tokens_to_ceiling` | `max(0, ceiling − ctx_now)`, or `null` when T7 is off or `ctx_now` is unknown |
+| `due` | true when a trigger fired and the saving reaches the minimum |
+| `trigger` | the first trigger that fired in the order T1…T7, or `null` |
+| `ceiling_trigger` | `T7` when the ceiling alone makes (or, once crossed, would make) the session due, that is, T7 is on, the role is enabled and the saving at the ceiling reaches the role's minimum; `null` otherwise |
+| `saving`, `min_saving` | the saving of D4 and the role's minimum |
+| `held` | the first blocker, or `null` |
+| `runnable` | `due` and not held |
 
 The account's usage percentage for T2 comes from `--usage-pct`, which the supervisor fills from the app's usage tool; the
 signals and the gate never see T2 (D3). If task 0.7 finds a usage reading the supervision package can already read, the
 flag becomes optional and T2 joins the signals.
+
+### D14 — What the feasibility run changed
+Each item follows the branch its «Settles» clause names; none of them is a new design.
+1. **Branch B only.** There is no `--after-recycle` and no `PICKUP` watcher line (H3 fails). The `recycled` revive reason
+   is the wake (D9).
+2. **A clear is observed through the app record** (`cliSessionId` null or different from the marker's `cli_before`), not
+   through a new transcript, which does not exist until a message arrives (D7 step 8). A cleared session that was not
+   woken has no readable transcript, so it is «not due» until its first turn.
+3. **Helpers clear themselves** (H6 fails): the supervisor sends the recycle message and the helper runs the clear on
+   itself (D6). The marker is written by `--apply --target <helper>` and the clear call it prints applies only to
+   `"self"`.
+4. **The role text of a helper rides on the supervisor's next message** (`recycle --wake-text`), because the hook was not
+   observed (D6).
+5. **Remote Control** is off after a clear: the supervisor's pick-up switches it on again, and `RCOFF` skips a session
+   between its clear and its pick-up (D9).
+6. **B13** is «client connected» only, read from `steeredByRemoteClient` of the app record; its meaning with a client
+   connected is not verified (D5).
+7. **`--usage-pct` stays required** for T2 (task 0.7): the usage cache of the supervision package holds only a boolean.
+8. **`fresh_base_tokens` is 97 000** (task 0.5).
+9. **Deploy lock of B5** is not read: the registry rows of type deploy, install, merge or integration decide, because the
+   toolkit knows no standard lock file for a project's deploys.
+10. **Owner not identified by its children**: B6 counts only descendants of the session's CLI process that are shell
+    commands (`bash -c`, `sh -c`) other than its own watcher. MCP servers and the app's helpers are children of the CLI
+    process too and would hold every session forever.
 
 ## Risks / Trade-offs
 
@@ -383,10 +463,11 @@ flag becomes optional and T2 joins the signals.
     fall-back (old transcript searchable, «Resume previous session»).
   - Residual: a subtle judgement held only in the conversation. Accepted; the registry is already the declared memory.
 - **A clear dropped by the app** (a message arrived first). The marker stays fresh with no clear observed. The detector
-  sees no new transcript after `pickup_deadline_min`, treats the recycle as not done, clears the marker and re-evaluates.
+  sees the app record's `cliSessionId` unchanged after `pickup_deadline_min`, treats the recycle as not done, clears the
+  marker and re-evaluates.
   No double clear can happen, because B11 holds while the marker is fresh.
 - **Wake latency, branch B.** Up to 15 minutes of a sleeping supervisor. Accepted: the recycle only runs when nothing is
-  in flight. Branch A removes it.
+  in flight.
 - **Privacy.** The baton quotes the developer. It is written only to the private override path or the git-ignored
   registry directory. Tests use synthetic text.
 - **Dialog presence lost.** With `dialog_presence_min: no-limit`, an answered dialog counts as presence for as long as the
