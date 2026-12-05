@@ -12,9 +12,9 @@ owner's approval of the keys that would give the project more than the machine a
   check [--project DIR]               exit 1 when a file is wrong (not JSON, unknown piece or key, wrong shape)
   approve [--project DIR] --note TEXT [PIECE ...]
                                       approve the current content of the files (all, or the pieces named). Only an
-                                      approved file can grant; any later edit needs a new approval. This is the
-                                      decision of the machine's owner: an agent runs it only on the owner's order,
-                                      and writes that order in --note.
+                                      approved file can grant; any later edit needs a new approval, except one that
+                                      changes only `decide` keys. This is the decision of the machine's owner: an
+                                      agent runs it only on the owner's order, and writes that order in --note.
   revoke [--project DIR] [PIECE ...]  forget the approval
   keys [--json]                       every piece and key a project may set, with its class
   machine [--json]                    the entries of this machine's config that select one project, and the project
@@ -22,7 +22,8 @@ owner's approval of the keys that would give the project more than the machine a
   path [--project DIR] [PIECE]        where the project's override folder (or one piece's file) is
 
 Classes: restrict (asks for less: in force as written), declare (describes the project: in force as written),
-grant (asks for more: in force only while the file is approved).
+decide (an operational decision of the project's supervisor, with its reason: in force as written, never needs the
+owner), grant (asks for more: in force only while the file is approved).
 
 Exit codes: 0 done, 1 something is wrong or missing, 2 usage.
 """
@@ -52,6 +53,8 @@ def _project(args):
 def _state(row) -> str:
     if row['problems'] and not row['keys']:
         return 'ignored'
+    if not row.get('needs_approval'):
+        return 'no approval needed'
     return 'approved' if row['approved'] else 'not approved'
 
 
@@ -71,8 +74,14 @@ def cmd_show(args) -> int:
     for row in rows:
         print(f'{row["piece"]}  ({row["path"]}; {_state(row)})')
         for key, info in sorted(row['keys'].items()):
-            force = 'in force' if info['effective'] else 'NOT in force: needs `project-override approve`'
-            print(f'  {key} = {json.dumps(info["value"], ensure_ascii=False)}  [{info["class"]}] {force}')
+            if not info['effective']:
+                force = 'NOT in force: needs `project-override approve`'
+            elif info['class'] == po.DECIDE:
+                force = "in force (decided by the project's supervisor; no approval)"
+            else:
+                force = 'in force'
+            shown = json.dumps(info['value'], ensure_ascii=False).encode('utf-8', 'backslashreplace').decode('utf-8')
+            print(f'  {key} = {shown}  [{info["class"]}] {force}')
         for problem in row['problems']:
             print(f'  ! {problem}')
     return 0
@@ -111,7 +120,12 @@ def cmd_approve(args) -> int:
             failed = True
             print(f'{row["piece"]}: not approved, fix the file first: {"; ".join(row["problems"])}')
             continue
-        po.approve(row['main'], row['piece'], row['raw'], args.note.strip())
+        try:
+            po.approve(row['main'], row['piece'], row['raw'], args.note.strip())
+        except (OSError, po.ApprovalsError) as exc:
+            print(f'{row["piece"]}: not approved, the approvals could not be saved: {exc}')
+            failed = True
+            continue
         grants = sorted(k for k, info in row['keys'].items() if info['class'] == po.GRANT)
         print(f'{row["piece"]}: approved' + (f' (now in force: {", ".join(grants)})' if grants else ''))
     if not rows and not missing:
@@ -125,7 +139,12 @@ def cmd_revoke(args) -> int:
         return 1
     pieces = args.pieces or sorted(po.KEYS)
     for piece in pieces:
-        if po.revoke(found[1], piece):
+        try:
+            removed = po.revoke(found[1], piece)
+        except (OSError, po.ApprovalsError) as exc:
+            print(f'{piece}: the approvals could not be changed, nothing was removed: {exc}')
+            return 1
+        if removed:
             print(f'{piece}: approval removed')
         elif args.pieces:
             print(f'{piece}: was not approved')
@@ -133,7 +152,8 @@ def cmd_revoke(args) -> int:
 
 
 def cmd_keys(args) -> int:
-    table = {piece: {key: {'shape': 'true/false' if spec[0] is bool else 'object', 'class': spec[1], 'meaning': spec[2]}
+    shapes = {bool: 'true/false', list: 'list', dict: 'object'}
+    table = {piece: {key: {'shape': shapes.get(spec[0], 'object'), 'class': spec[1], 'meaning': spec[2]}
                      for key, spec in keys.items()} for piece, keys in po.KEYS.items()}
     if args.json:
         print(json.dumps(table, indent=2))

@@ -521,6 +521,26 @@ class SupervisorSubprojectContractTest(Sandbox):
         self.assertEqual((ran, len(failures)), (1, 1))
         self.assertIn('stderr lacks', failures[0].detail)
 
+    def test_the_runner_writes_the_files_of_a_probe_and_expands_its_placeholders(self):
+        self.assertEqual(self.run_cli('install')[0], 0)
+        piece = self.write('hooks/echo-files', '#!/usr/bin/env python3\nimport os, sys, json\n'
+                           'print(open(os.path.join(os.environ["WHERE"], "a", "lock.json")).read())\n'
+                           'print(open(os.path.join(os.environ["WHERE"], "raw.txt")).read())\n')
+        piece.chmod(0o755)
+        probe = {'name': 'files', 'repo': 'demo-repo', 'env': {'WHERE': '{dir}'},
+                 'files': {'a/lock.json': {'checkout': '{repo}', 'nested': ['{repo}/.git']}, 'raw.txt': 'in {repo} now'},
+                 'contains': ['"checkout": "', '/demo-repo", "nested": ["', '/demo-repo/.git"]', 'in /']}
+        contract = {'piece': 'echo-files', 'dest': 'hooks/echo-files', 'probes': [probe]}
+        with unittest.mock.patch.object(contracts, 'load_all', return_value=[contract]):
+            self.assertEqual(contracts.run_probes(self.target), (1, []))
+            probe['files'] = {'/etc/escape': 'x'}
+            ran, failures = contracts.run_probes(self.target)
+            self.assertEqual((ran, len(failures)), (1, 1))
+            self.assertIn('relative', failures[0].detail)
+            probe['files'] = {'../escape': 'x'}
+            ran, failures = contracts.run_probes(self.target)
+            self.assertEqual((ran, len(failures)), (1, 1))
+
 
 if __name__ == '__main__':
     unittest.main()
