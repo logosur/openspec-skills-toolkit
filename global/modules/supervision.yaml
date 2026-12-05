@@ -17,6 +17,13 @@ notes:
     One repository can have more than one supervisor only when the machine's private override declares `subprojects`
     for it (supervision config piece, shipped empty): up to N+1 locks for N declarations, never two for the same
     scope. Without declarations nothing changes. The detail is skills/supervisa-sesiones/reference/subproyectos.md.
+  - >-
+    Status reports (reports piece key in the supervision config, on by default for a running supervision): three reports a
+    day (02:00, 10:00 and 18:00 by default) written by `supervisor-lock` without any model, shown by a per-supervision
+    reports session whose only turn is to repeat the stored text, with a ladder when it cannot (the supervisor shows it,
+    then one desktop notice). A project may add one section of its own through the override key `reports_sections`
+    (a command its repository tracks). Paused projects, standby machines and `reports.enabled: false` change nothing.
+    The detail is skills/supervisa-sesiones/reference/informes.md.
   - No message exception is on until the supervision config piece lists it (message_exceptions).
   - account-switch comes with the accounts module; without it the account-switch exception and resumes do nothing.
   - >-
@@ -84,6 +91,7 @@ files:
   - {src: global/skills/supervisa-sesiones/reference/modo-reserva.md, dest: skills/supervisa-sesiones/reference/modo-reserva.md}
   - {src: global/skills/supervisa-sesiones/reference/f5-decisiones.md, dest: skills/supervisa-sesiones/reference/f5-decisiones.md}
   - {src: global/skills/supervisa-sesiones/reference/f6-f9.md, dest: skills/supervisa-sesiones/reference/f6-f9.md}
+  - {src: global/skills/supervisa-sesiones/reference/informes.md, dest: skills/supervisa-sesiones/reference/informes.md}
   - {src: global/skills/supervisa-sesiones/reference/modo-publicar-primero.md, dest: skills/supervisa-sesiones/reference/modo-publicar-primero.md}
   - {src: global/skills/supervisa-sesiones/reference/piezas-opcionales.md, dest: skills/supervisa-sesiones/reference/piezas-opcionales.md}
   - {src: global/skills/supervisa-sesiones/reference/subproyectos.md, dest: skills/supervisa-sesiones/reference/subproyectos.md}

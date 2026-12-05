@@ -146,7 +146,7 @@ session or send a message to a real session while implementing. `T=scripts.toolk
   turn», rotation, migration of D15), rows in `vigilancia.md` for every new signal, a line in `arranque.md`, one entry
   at the top of `cambios.md`; `global/rules/modelo-por-rol.md` Messenger row names the reports session;
   `global/modules/supervision.yaml` notes. Check: `grep -c` for each signal name in `vigilancia.md` is at least 1.
-- [ ] 10.4 The core `SKILL.md` does not grow. Check: `python3 -c "print(len(open('global/skills/supervisa-sesiones/SKILL.md',
+- [x] 10.4 The core `SKILL.md` does not grow. Check: `python3 -c "print(len(open('global/skills/supervisa-sesiones/SKILL.md',
   encoding='utf-8').read()))"` prints at most 13 746, and `skill-lint` on the skill reports ok.
 
 ## 11. Self-test and gates

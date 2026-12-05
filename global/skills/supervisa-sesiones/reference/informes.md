@@ -1,0 +1,84 @@
+# supervisa-sesiones: informes de estado y su sesión
+
+> Referencia del núcleo (`../SKILL.md`). Se lee al arrancar, al ver una señal `REPORT…` o `SIN SESIÓN DE INFORMES`, y
+> antes de migrar un informe propio de un proyecto.
+
+Toda supervisión activa tiene una **sesión de informes**: una sesión de nivel superior, de la fila Messenger de la regla
+de modelo por rol, que no hace nada más que mostrarle al desarrollador el informe de estado que la máquina ya ha escrito.
+Tres veces al día (por defecto a las 02:00, 10:00 y 18:00, `reports.slots` y `reports.timezone` de la pieza
+`supervision`) `supervisor-lock` genera el informe sin ningún modelo: el mismo estado produce siempre el mismo texto.
+Tiene seis secciones en lenguaje llano (objetivos, trabajo en curso, colas y nube, lo que espera al desarrollador,
+integración y despliegue, estado de la supervisión) y, si el proyecto la declara, una séptima. Con la opción
+`reports.enabled` apagada, o con el proyecto en pausa, no se genera ni se avisa nada.
+
+## Comandos
+
+| Comando | Qué hace |
+|---------|----------|
+| `$L report --ensure [--session <id> \| --all]` | Escribe el hueco que toca si falta. Lo hacen solos `beat`, el vigilante y el vigía; no hace falta lanzarlo |
+| `$L report --status [--session <id> \| --all] [--json]` | Por supervisión: `OK`, `DUE`, `MISSED`, `NOREPORTS`, `PAUSED` (u `OFF`). Sale con 1 si un informe va tarde |
+| `$L report --show <hueco\|latest> --session <id>` | Imprime un informe guardado y anota que se ha mostrado |
+| `$L report --verify <hueco>` | Vuelve a dibujar la foto guardada y la compara con el texto: `VERIFY-OK` o `VERIFY-DIFF` |
+| `$L report --lint` | Revisa las celdas del registro que el informe imprime: `REPORTLINT-OK` o líneas `REPORTLINT` (sale con 1) |
+| `$L beat --session <id> --reports <local_id>` | Registra la sesión de informes de la supervisión |
+
+El informe solo lee estado real. Lo que no se pueda leer sale con una frase fija («Nada espera de ti ahora.»), nunca
+inventado. Los objetivos salen de la tabla `## Objetivos` del registro, así que cada celda tiene que estar en lenguaje
+llano y dentro de `reports.objective_max_chars`; `report --lint` lo comprueba y el hook de fin de turno lo exige.
+
+## La escalera: quién se lo enseña al desarrollador
+
+1. **La sesión de informes.** Pasados los minutos de espera, `revive` le escribe «[informe de supervisión] …» con el
+   informe entre dos líneas `---`. Su único turno es repetirlo tal cual. El hook de fin de turno compara su mensaje
+   con el guardado: si coincide, el hueco queda `published` por `reports`; si no, le devuelve el turno una vez, y tras
+   `reports.max_attempts` intentos fallidos el hueco pasa a `giveup`.
+2. **La supervisora.** Si no hay sesión, está archivada, la app se negó, se rindió o contestó otro texto, el vigilante
+   (también de guardia) te da `REPORTDUE <hueco> <motivo>` una vez por hueco. En tu siguiente fin de turno el hook te
+   pide, como mucho dos veces por hueco, que ejecutes `$L report --show <hueco> --session <tu id>` y pongas ese texto
+   entero como mensaje final. Eso lo deja `published` por `supervisor`.
+3. **El escritorio.** Si pasan `reports.notify_after_min` minutos y el hueco sigue sin entregar, el vigía imprime
+   `REPORTUNSEEN <clave> <hueco>` y manda una notificación («Informe sin entregar…») una sola vez por hueco. Una
+   notificación no entrega nada: el hueco sigue sin publicar y el siguiente informe vuelve a nombrarlo.
+
+Motivos de `REPORTDUE`: `no-session`, `archived`, `declined`, `giveup`, `wrong-text`.
+
+## Abrirla y mantenerla
+
+- **Sin sesión de informes** (`SIN SESIÓN DE INFORMES` en `beat` y en `list`, `NOREPORTS` del vigía): en el primer fin de
+  turno tras un mensaje del desarrollador, el hook te da la llamada exacta a `start_session` (título
+  `Informes de la supervisión de <proyecto>`, modelo y esfuerzo de la fila Messenger), el `detach_session` y el
+  `beat --reports`. Si la app se niega, `$L beat --session <id> --reports-declined "<qué contestó>"` y sigues; la
+  supervisión reintenta tras `reports.declined_wait_min`. Si ya existe una sesión con ese título exacto en el alcance, el
+  vigía la adopta sola (`REPORTS-ADOPTED`, `reports.auto_adopt`); con dos o más no adopta ninguna.
+- **Es de la casa:** nunca se cierra ni se archiva mientras esté registrada, no cuenta como trabajo del proyecto y no
+  genera `TURN`, `STATUS`, `IDLE`, `HUNG`, `HANDOFF`, `CLOSABLE` ni `NOWAKE`.
+- **Fuera de un turno del desarrollador** el hook no puede abrir una sesión (la app solo lo permite entonces): un turno
+  automático (aviso de tarea, vigilante, otra sesión) no bloquea por la falta de la sesión de informes. Lo que sí
+  funciona sin él es la escalera: el informe se genera, `REPORTDUE` y el hook de la supervisora lo entregan en su propia
+  ventana, y la notificación llega al escritorio. La sesión se abre en el primer turno que escriba el desarrollador.
+- **Modo reserva, pausa y máquina en espera:** durante un episodio de reserva se sigue generando pero no se despierta a
+  nadie; después solo se entrega el hueco más reciente y los anteriores pasan a `superseded`. Un proyecto en pausa no
+  genera nada y lo saltado no se recupera después.
+
+## Sección propia de un proyecto
+
+Un proyecto añade una séptima sección declarando en `.claude/toolkit-override/supervision.json` la clave
+`reports_sections` (`{"heading": "...", "argv": ["python3", "ruta/del/script"]}`; el script lo versiona el proyecto).
+Se ejecuta sin shell en la raíz del repositorio, con `section_timeout_s`, un entorno reducido (`PATH`, `HOME`, `LANG`,
+`TZ`, `SUPERVISOR_REPORT_NOW`, `SUPERVISOR_REPORT_SLOT`) y su salida limitada a `section_max_chars`. Las rutas relativas
+no pueden salir del repositorio, algún elemento tiene que ser un fichero versionado en el `HEAD` y un programa absoluto
+tiene que ser un intérprete conocido (`python3`, `python`, `bash`, `sh`, `node`, `php`) que esté en el `PATH`. Si algo
+de eso falla, `beat` imprime `REPORTCMD <motivo> <clave> <hueco>` (`invalid`, `exit`, `timeout`, `too-long`, `encoding`
+o `empty`); la sección dice «La sección propia del proyecto no se pudo generar.» y el resto del informe no cambia.
+
+## Migrar el informe que ya tenía un proyecto
+
+1. Su script pasa a imprimir solo lo propio del proyecto; los objetivos, las preguntas, la cola de la máquina y el
+   estado de la supervisión los pone el toolkit.
+2. Sus objetivos escritos a mano pasan a la tabla `## Objetivos` del registro, una fila por objetivo, con
+   `report --lint` limpio antes de cambiar.
+3. El proyecto declara `reports_sections` (versionado, para que pase la regla del fichero rastreado).
+4. Un día con los dos informes a la vez y una lista de qué encabezado y qué tipo de línea del antiguo está en cuál del
+   nuevo; nada se descarta sin su motivo en el registro de decisiones del proyecto.
+5. Se adopta su sesión de informes (`beat --reports` o la adopción del vigía), esa sesión para su propia espera, su regla
+   antigua dice que queda sustituida y los ficheros viejos se quedan como historial.
