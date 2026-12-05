@@ -114,7 +114,7 @@ def holder_note(cwd):
     waiting supervisor cannot count on that project answering for it."""
     if not isinstance(cwd, str) or not cwd:
         return ''
-    if providers.pause_of(cwd):
+    if providers.pause_of(cwd) or providers.fallback_of():   # in a fallback episode no session answers either
         return ' holder paused'
     from . import lock as lock_mod
     locks = [lock for lock in lock_mod.all_lock_files() if lock_mod.lock_still_supervises(lock)]
@@ -161,7 +161,7 @@ def heavy_events(project, state, now=None):
         everything = pool['repo'] is not None and pool['repo'] == mine_repo
         streak = pool['streak_s'] if everything else 0
         stalled = (j.get('vitals') or {}).get('verdict') == 'stalled'
-        paused = bool(providers.pause_of(j.get('cwd')))
+        paused = bool(providers.pause_of(j.get('cwd')) or providers.fallback_of())
         needs = not paused and ((everything and streak >= SLOT_DECISION_AFTER_S) or stalled)
         if held < SLOTHELD_AFTER_S and not needs:
             continue
