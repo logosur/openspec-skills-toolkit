@@ -12,14 +12,10 @@ fails.
 ## ADDED Requirements
 
 ### Requirement: Off restores today's behaviour
-With `recycle.enabled` false, missing, of the wrong type, or the `supervision` piece unreadable, no part of this capability
-SHALL act. In that state:
-- `supervisor-lock recycle` SHALL print `RECYCLE-OFF` and exit 0;
-- `--apply`, `--picked-up` and `baton --lint` SHALL exit 7 and write nothing;
-- `beat` and `wait` SHALL print no `RECYCLE` or `PICKUP` line;
-- the Stop gate SHALL add no block;
-- `revive` SHALL list no `recycled` target;
-- the SessionStart hook SHALL give every source the text it gives today, even with a recycle marker on disk.
+With `recycle.enabled` not exactly `true`, or the `supervision` piece unreadable, no part of this capability SHALL act.
+`supervisor-lock recycle` SHALL print `RECYCLE-OFF` and exit 0; `--apply`, `--picked-up` and `baton --lint` SHALL exit 7
+and write nothing. No `RECYCLE` or `PICKUP` line, Stop block, `recycled` revive target or new SessionStart text SHALL
+appear, even with a recycle marker on disk.
 
 #### Scenario: A marker on disk with the option off
 - **GIVEN** `recycle.enabled` false and a fresh marker `recycle/<id>.json` for the lock owner
@@ -187,29 +183,13 @@ SHALL be refused, and the path SHALL fall back to the registry directory. The ba
 - **WHEN** it runs
 - **THEN** it prints the registry-directory default and stderr names the refused template
 
-### Requirement: A baton that fails the lint blocks the recycle
-`baton --lint --session S` SHALL exit 1 with one `BATON <finding>` line per problem and 0 with `BATON-OK`. It SHALL find
-each of the following:
-- a missing section;
+### Requirement: The baton lint finds structural problems
+`baton --lint --session S` SHALL exit 1 with one `BATON <finding>` line per problem, and 0 with `BATON-OK`. It SHALL find:
+- a missing section, or an empty one without «none»;
 - a header that disagrees with the lock (key, session, phase);
-- a size over `baton_max_bytes`;
-- a baton older than the registry's last rewrite;
-- a registry rewrite older than `baton_registry_max_age_min`;
-- a live in-flight item (B6 sources) without a «Trabajo en vuelo» row;
-- a developer message of the last 6 hours that is neither quoted nor listed as answered;
-- an empty section without «none».
+- a size over `baton_max_bytes`.
 
 `recycle --apply` for a supervisor SHALL run the lint and exit 7 on any finding.
-
-#### Scenario: Missing open orders
-- **GIVEN** a developer message in the owner's transcript 2 hours ago and a baton whose «Developer's open orders» says «none»
-- **WHEN** `baton --lint` runs
-- **THEN** it exits 1 with a `BATON unquoted-order` line
-
-#### Scenario: Stale registry
-- **GIVEN** a registry last rewritten 45 minutes ago
-- **WHEN** the lint runs with the default 30
-- **THEN** it exits 1 with `BATON registry-stale`
 
 #### Scenario: Oversized
 - **GIVEN** a baton of 9 000 bytes
@@ -221,13 +201,31 @@ each of the following:
 - **WHEN** the lint runs
 - **THEN** it exits 0 with `BATON-OK`
 
-### Requirement: Applying a recycle leaves a marker, resets the skill proof and logs
+
+### Requirement: The baton lint finds stale or missing hand-over content
+The lint SHALL also report:
+- a baton older than the registry's last rewrite;
+- a registry rewrite older than `baton_registry_max_age_min`;
+- a live in-flight item (the B6 sources) without a «Trabajo en vuelo» row;
+- a developer message of the last 6 hours that the baton neither quotes nor lists as answered.
+
+#### Scenario: Missing open orders
+- **GIVEN** a developer message in the owner's transcript 2 hours ago and a baton whose «Developer's open orders» says «none»
+- **WHEN** `baton --lint` runs
+- **THEN** it exits 1 with a `BATON unquoted-order` line
+
+#### Scenario: Stale registry
+- **GIVEN** a registry last rewritten 45 minutes ago
+- **WHEN** the lint runs with the default 30
+- **THEN** it exits 1 with `BATON registry-stale`
+
+### Requirement: Applying a recycle leaves a marker and logs
 On success, `recycle --apply --session S --target T` SHALL:
 - write `recycle/<T>.json` with `applied_at`, `role`, `trigger`, `ctx_before`, the CLI session id and transcript path
   before the clear, and, for a supervisor, `baton_path` and `baton_sha`;
 - leave the lock's `skill_seen` unchanged;
 - append one line to `recycle.log` and one to the lock's history file;
-- print `APPLIED <T>` followed by the exact clear call to make (`"self"` when T = S).
+- print `APPLIED <T>` and the exact clear call (`"self"` when T = S).
 
 It SHALL write nothing when it refuses.
 
@@ -240,42 +238,46 @@ It SHALL write nothing when it refuses.
 - **WHEN** the owner runs `recycle --done self --result cleared`
 - **THEN** it is refused (7): a self-clear is recorded as `queued`, and `cleared_at` comes only from observing the clear
 
+#### Scenario: App answer recorded
+- **WHEN** `recycle --done <T> --result declined --why "remote control"` runs
+- **THEN** the marker keeps `declined_at`, B10 holds for `declined_wait_min`, and `applied_at` no longer counts as fresh
+
 ### Requirement: The applying turn ends without being reopened
-From `--apply` of the owner until its clear is observed (`cleared_at`), or until `declined`, `error` or
-`pickup_deadline_min`, the owner's Stop hook SHALL return no block of any kind and SHALL log one line. That covers the
-watcher check, the report, titles, language, cut and developer blocks. `cleared_at` SHALL be set only when the
-SessionStart hook sees `source: "clear"` with a fresh marker, or the detector sees a new transcript or CLI id for the
-session. After `cleared_at`, the Stop gate's skill check SHALL treat `skill_seen` older than `cleared_at` as missing.
+The owner's first Stop after `applied_at` SHALL return no block of any kind and SHALL log one `recycle-exempt` line,
+only if no user record (typed message or answered dialog) follows `applied_at` and the marker is not `declined` or
+`error`. Later Stops SHALL get the normal gates. A user record after `applied_at` with no `cleared_at` SHALL mark the
+recycle `not-cleared` at once, lift B11 and re-evaluate B2 and B3.
 
 #### Scenario: Guard entry with a recycle applied
 - **GIVEN** an owner that entered guard (the report block would fire), applied a recycle and queued its self-clear
 - **WHEN** its Stop hook runs before the clear
 - **THEN** it returns no block and `hook.log` has one `recycle-exempt` line
 
+#### Scenario: Only one Stop is exempt
+- **GIVEN** an applied marker whose first Stop was already exempt, and no clear observed
+- **WHEN** the owner's Stop hook runs again
+- **THEN** the usual blocks apply, the missing-watcher block included
+
+#### Scenario: The developer writes during the recycle
+- **GIVEN** an applied marker, a developer message in the transcript after `applied_at`, and no clear observed
+- **WHEN** the owner's Stop hook runs
+- **THEN** the developer block fires as today, and the marker is `not-cleared`
+
+
+### Requirement: A clear counts only when observed, and the fresh context must prove the skill
+`cleared_at` SHALL be set only when the SessionStart hook sees `source: "clear"` with a fresh marker, or the detector sees
+a new transcript or CLI id for the session, never from the session's own report. After `cleared_at`, the Stop gate's
+skill check SHALL treat a `skill_seen` older than `cleared_at` as missing.
+
 #### Scenario: The fresh context must prove the skill
 - **GIVEN** `skill_seen` at 10:00, a clear observed at 10:05 and no `beat --skill-seen` since
 - **WHEN** the fresh context ends a turn
 - **THEN** the Stop gate blocks it with today's «load the skill» text
 
-#### Scenario: Exemption expires
-- **GIVEN** a marker applied 25 minutes ago, no clear observed, and `pickup_deadline_min` 20
-- **WHEN** the owner's Stop hook runs
-- **THEN** the usual blocks apply again
-
-#### Scenario: App answer recorded
-- **WHEN** `recycle --done <T> --result declined --why "remote control"` runs
-- **THEN** the marker keeps `declined_at`, B10 holds for `declined_wait_min`, and `applied_at` no longer counts as fresh
-
-### Requirement: The SessionStart hook gives a recycled session its pick-up text [HYPOTHESIS: task 0.3]
+### Requirement: The SessionStart hook gives a recycled supervisor its pick-up text [HYPOTHESIS: task 0.3]
 On `source: "clear"` with the option on and a fresh marker (applied less than `pickup_deadline_min` ago, not picked up)
-for the session, the hook SHALL return a pick-up context:
-- **for the owner:** the pick-up order of `design.md` D9, the baton path and the lock;
-- **for a questions or closing session:** its role text. It says who it is and for which lock, and where its state
-  lives. It names the file and section of the supervision skill that hold its brief, and tells it to read that first.
-  For the closing session, it also tells it to re-arm `supervisor-lock wait-closer`.
-
-On `clear` without a fresh marker it SHALL return today's text. On `compact`, `startup` and `resume` it SHALL return
-today's text.
+for the lock owner, the hook SHALL return the pick-up order of `design.md` D9 with the baton path and the lock. On
+`clear` without a fresh marker, and on `compact`, `startup` and `resume`, it SHALL return today's text.
 
 #### Scenario: Owner after a recycle
 - **GIVEN** the option on and a fresh marker for the owner
@@ -288,6 +290,12 @@ today's text.
 - **WHEN** SessionStart fires with `source: "clear"` for the owner
 - **THEN** the context is today's «new process» text
 
+
+### Requirement: The SessionStart hook gives a recycled helper its role text [HYPOTHESIS: task 0.3]
+On `source: "clear"` with a fresh marker for a lock's questions or closing session, the hook SHALL return its role text:
+who it is and for which lock, where its state lives, and the file and section of the supervision skill that hold its
+brief, to be read first. For the closing session it SHALL also say to re-arm `supervisor-lock wait-closer`.
+
 #### Scenario: Questions session after a recycle
 - **GIVEN** a fresh marker for the lock's `mailbox`
 - **WHEN** SessionStart fires with `source: "clear"` for it
@@ -299,16 +307,21 @@ today's text.
 - **WHEN** SessionStart fires with `source: "clear"` for it
 - **THEN** the context names the closing session's brief in the supervision skill and the `wait-closer` command to re-arm
 
-### Requirement: A cleared supervisor is woken to pick up
-The fresh context SHALL get a first turn within `pickup_deadline_min` of the clear without anyone typing.
+### Requirement: A cleared supervisor is woken by its own watcher [HYPOTHESIS: task 0.2]
+In branch A of `design.md` D9, `wait --owner <id> --after-recycle` SHALL exit with `PICKUP <id>` within one poll after
+the session's transcript or CLI id changes, and its exit SHALL start the fresh context's first turn within
+`pickup_deadline_min` of the clear, without anyone typing.
 
-- **Branch A [HYPOTHESIS: task 0.2]:** `wait --owner <id> --after-recycle` SHALL exit with `PICKUP <id>` within one poll
-  after the session's transcript or CLI id changes, and its exit SHALL start the first turn.
-- **Branch B:**
-  - the Stop gate SHALL let the turn that applied the recycle end without a watcher while the marker is fresh;
-  - `revive --json` SHALL list a target with `reason: "recycled"` for every owner with a fresh marker, a cleared
-    transcript and no assistant turn since the clear;
-  - the target's message SHALL carry the revive marker and the pick-up order.
+#### Scenario: Watcher sees the clear
+- **GIVEN** branch A, and an owner that applied a recycle and armed `wait --owner <id> --after-recycle`
+- **WHEN** the session's transcript path changes after the clear
+- **THEN** the watcher exits with `PICKUP <id>` at its next poll
+
+
+### Requirement: A cleared supervisor is woken by the scheduled task
+In branch B of `design.md` D9, the applying turn SHALL end under the single exempt Stop, and `revive --json` SHALL list a
+target with `reason: "recycled"` for every owner with a fresh marker, a cleared transcript and no assistant turn since
+the clear. The target's message SHALL carry the revive marker and the pick-up order.
 
 #### Scenario: Branch B wake
 - **GIVEN** a lock owner with a marker applied 3 minutes ago, a new transcript with no assistant record, and no process
@@ -338,17 +351,16 @@ bounded search, never reading it whole.
 - **THEN** it prints `PICKUP-FAILED <id>` and reports no new recycle for that session
 
 #### Scenario: Clear dropped by the app
-- **GIVEN** a marker applied 25 minutes ago, no `cleared_at`, the same transcript and CLI id as before the clear, and a
+- **GIVEN** a marker applied 2 minutes ago, no `cleared_at`, the same transcript and CLI id as before the clear, and a
   developer message after `applied_at`
-- **WHEN** the detector runs
-- **THEN** it marks the recycle `not-cleared`, clears B11 and re-evaluates (now held by B2 or B3)
+- **WHEN** the detector runs (it does not wait for `pickup_deadline_min`)
+- **THEN** it marks the recycle `not-cleared`, lifts B11 and re-evaluates (now held by B2 or B3)
 
 ### Requirement: Helpers are cleared by the supervisor without a baton [HYPOTHESIS: task 0.6 for the questions session]
 With `questions` or `closer` in `roles`, a due and runnable helper SHALL be reported to the supervisor, which clears it
-with the app's clear on that session after `--apply --target <helper>`. No baton SHALL be required for a helper. If the
-app refuses because the supervisor is not its starter, the supervisor SHALL record `--done … declined`. Only after task
-0.6 has passed with branch «message», the supervisor sends the helper the recycle text by message, and the helper clears
-itself at its turn end.
+after `--apply --target <helper>`. No baton SHALL be required. A refusal SHALL be recorded with `--done … declined`. If
+task 0.6 selects branch «message», the supervisor sends the helper the recycle text instead and the helper clears itself
+at its turn end.
 
 #### Scenario: Idle closing session cleared
 - **GIVEN** a due, runnable closing session started by the supervisor
@@ -373,23 +385,26 @@ After the clear, the supervisor SHALL send it the brief again with the tasks sti
 - **WHEN** `--apply --target <child>` runs
 - **THEN** it exits 7 with `held=dirty-worktree`
 
-### Requirement: Signals, gate and backstop follow the house pattern
-- `beat` SHALL print on stderr one `RECYCLE <id> <role> <trigger> runnable` line per runnable recycle of its lock.
-- `wait`, in a cycle and in guard, SHALL exit with a `RECYCLE` line once per session and trigger episode.
-- `beat`, `wait` and the Stop gate SHALL evaluate T1 and T3–T6 only; T2 needs `recycle --usage-pct` (see the T2 scenarios).
-- The owner's Stop gate SHALL block the turn end while a recycle of its lock is runnable, at most `stop_blocks_max` times
-  per session and trigger episode. The text SHALL say which session, which trigger and the commands to run.
-- The scheduled task SHALL deliver `recycled` targets as it delivers the other reasons.
-
-#### Scenario: Gate limit
-- **GIVEN** a runnable recycle of the questions session and `stop_blocks_max` 2
-- **WHEN** the owner ends three turns in a row without acting on it
-- **THEN** the first two are blocked and the third passes, with a line in `hook.log`
+### Requirement: Recycles are signalled by beat and wait
+`beat` SHALL print on stderr one `RECYCLE <id> <role> <trigger> runnable` line per runnable recycle of its lock. `wait`,
+in a cycle and in guard, SHALL exit with a `RECYCLE` line once per session and trigger episode. `beat`, `wait` and the
+Stop gate SHALL evaluate T1 and T3–T6 only; T2 needs `recycle --usage-pct`.
 
 #### Scenario: Guard watcher
 - **GIVEN** a supervisor on guard whose closing session becomes due by T1
 - **WHEN** its `wait --guard` polls
 - **THEN** it exits with `RECYCLE <closer> closer T1 …` once, and not again for the same idle stretch
+
+
+### Requirement: The Stop gate and the scheduled task enforce a runnable recycle
+The owner's Stop gate SHALL block the turn end while a recycle of its lock is runnable, at most `stop_blocks_max` times per
+session and trigger episode, naming the session, the trigger and the commands to run. The scheduled task SHALL deliver
+`recycled` targets as it delivers the other reasons.
+
+#### Scenario: Gate limit
+- **GIVEN** a runnable recycle of the questions session and `stop_blocks_max` 2
+- **WHEN** the owner ends three turns in a row without acting on it
+- **THEN** the first two are blocked and the third passes, with a line in `hook.log`
 
 ### Requirement: Recycles are measured
 `recycle --report --json` SHALL list each recycle of the last `--days` days (default 7) with:

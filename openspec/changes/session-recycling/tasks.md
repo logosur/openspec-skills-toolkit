@@ -38,7 +38,7 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
     - the CLI record (`sessionId`, `hostSessionId`);
     - the app record (`cliSessionId`) at the moment the hook ran, and 5 s later.
   - Settles:
-    - H2 (source `clear`: SR «pick-up text» holds as written; another value: the hook branch matches that value);
+    - H2 (source `clear`: the two SR «SessionStart hook gives a recycled …» requirements hold as written; another value: the hook branch matches that value);
     - H1 (records already updated: no change; lagging: the pick-up text also goes in the first wake's message, and
       `local_owner_of` retries once after 2 s for `clear`).
 - [ ] 0.4 **Lock, titles and the skill proof across a clear.**
@@ -96,26 +96,29 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
 
 - [ ] 3.1 `recycle --baton-path` with the template and its fall-back (SR «written to the configured path»).
   Check: default, template, relative template, unknown placeholder.
-- [ ] 3.2 `baton --lint` with every finding of SR «A baton that fails the lint blocks the recycle».
+- [ ] 3.2 `baton --lint` with every finding of SR «The baton lint finds structural problems» and «… stale or missing hand-over content».
   Check: one fixture per finding plus a clean baton; mutation of the size and age checks fails a test.
 
 ## 4. Apply, clear and pick-up
 
 - [ ] 4.1 `recycle --apply`, `--done` (`queued|cleared|declined|error`), `--picked-up` with the marker and logs; `cleared_at`
-  set only on an observed clear (SR «Applying a recycle», «pick-up is confirmed»; D7).
+  set only on an observed clear (SR «Applying a recycle leaves a marker and logs», «A clear counts only when observed…», «pick-up is confirmed»; D7).
   Check: refusal writes nothing (lock file and marker directory unchanged); success writes the marker and both log lines
   and leaves `skill_seen` unchanged; `--done self --result cleared` exits 7; `--picked-up` without a marker exits 7.
 - [ ] 4.1b Stop exemption of the applying turn, and the skill check that treats `skill_seen < cleared_at` as missing
-  (SR «The applying turn ends without being reopened»).
-  Check: the three scenarios of that requirement; with the exemption code removed, the guard-entry scenario fails.
+  (SR «The applying turn ends without being reopened», «A clear counts only when observed…»).
+  Check: the scenarios of those two requirements (guard entry exempt once, only one Stop exempt, the developer writing
+  during the recycle gets the developer block and `not-cleared`, the skill proof after the clear); with the exemption code
+  removed, the guard-entry scenario fails; with the user-record check removed, the developer scenario fails.
 - [ ] 4.2 SessionStart branch for `clear` with a fresh marker, per role, after the pause/fallback branch and only with the
-  option on (SR «SessionStart hook gives a recycled session its pick-up text»; branch chosen by 0.3).
+  option on (SR «SessionStart hook gives a recycled supervisor its pick-up text» and «… helper its role text»; branch chosen by 0.3).
   Check: scenarios of that requirement, plus `compact`/`startup`/`resume` unchanged byte for byte.
 - [ ] 4.3 Wake of the fresh context, branch selected by 0.2. Either:
   - **A:** `wait --after-recycle` and `PICKUP`;
-  - **B:** the Stop-gate exemption while the marker is fresh, and the `recycled` reason in `revive` with its text.
+  - **B:** the `recycled` reason in `revive` with its text (the applying turn already ends under the single exempt Stop
+    of 4.1b).
 
-  Check: the scenarios of SR «A cleared supervisor is woken»; a stale marker gives no exemption.
+  Check: the scenarios of SR «A cleared supervisor is woken by its own watcher» or «… by the scheduled task».
 - [ ] 4.4 Scheduled task: deliver `recycled` targets (and, only if 0.1 required it, the Remote Control off/clear/on steps)
   in `global/scheduled-tasks/reanimar-supervisoras/SKILL.md`.
   Check: contract probe in `global/contracts/` for the new reason; the task text names no project.
@@ -124,11 +127,11 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
 
 ## 5. Signals and gate
 
-- [ ] 5.1 `RECYCLE` line in `beat` (stderr) and as a `wait` exit, in a cycle and in guard, once per episode (SR «Signals,
-  gate and backstop»).
+- [ ] 5.1 `RECYCLE` line in `beat` (stderr) and as a `wait` exit, in a cycle and in guard, once per episode (SR «Recycles are
+  signalled by beat and wait»).
   Check: a guard watcher exits once per idle stretch; a cycle watcher does not repeat.
 - [ ] 5.2 Stop-gate block, at most `stop_blocks_max` per session and trigger episode, placed after the developer, cut and
-  titles blocks.
+  titles blocks (SR «The Stop gate and the scheduled task enforce a runnable recycle»).
   Check: the gate-limit scenario; a held recycle never blocks.
 
 ## 6. Helpers and children
