@@ -256,6 +256,11 @@ class ScheduledTaskTextTest(unittest.TestCase):
             self.text = fh.read()
         self.head, _, self.body = self.text.partition('\n---\n')
 
+    def test_the_task_declares_the_model_it_runs_on(self):
+        # the app honours `model:` in a task's frontmatter; without it every run starts on the app's default model
+        keys = dict(line.split(':', 1) for line in self.head.splitlines() if ':' in line and not line.startswith(' '))
+        self.assertEqual(keys.get('model', '').strip(), 'sonnet')
+
     def test_the_description_names_the_renames(self):
         self.assertIn('set_session_title', self.head)
         self.assertIn('proyectos en pausa', self.head)
