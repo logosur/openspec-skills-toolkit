@@ -2,11 +2,27 @@
 blockers, in a throwaway HOME with synthetic app records and transcripts. Nothing reads the machine's own state."""
 import json
 import os
+import subprocess
 import time
 
 from scripts.toolkit.tests.pieces import test_supervisor_lock as sl
 
 STAMP = '2026-12-05T10:00:00Z'
+
+
+def spawn(argv):
+    """A test process that never holds the runner's output open (a CI step piped to `tee` waits for every writer)."""
+    return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+
+
+def reap(job):
+    """Stop a process of `spawn` and its own process group (the `sleep` of a `bash -c`), then collect it."""
+    try:
+        os.killpg(job.pid, 9)
+    except OSError:
+        pass
+    job.wait()
 
 
 class Base(sl.TitlesBase):
@@ -259,7 +275,7 @@ class BlockerTest(Base):
         self.assertEqual(self.held(), 'B1')
 
     def test_b2_the_developer_wrote_here_minutes_ago(self):
-        when = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 240))
+        when = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 120))   # inside fresh_min (3)
         self.transcript('cli-sup', {'type': 'user', 'timestamp': when, 'message': {'role': 'user', 'content': 'hola'}},
                         self.call(260000, when))
         self.assertEqual(self.held(), 'B2')
@@ -312,11 +328,11 @@ class BlockerTest(Base):
         import subprocess
         # this process stands for the CLI of the session: its children are what B6 looks at
         self.cli_process(os.getpid())
-        keep = subprocess.Popen(['bash', '-c', 'sleep 30; true # supervisor-lock wait --owner local_sup'])
-        self.addCleanup(lambda: (keep.kill(), keep.wait()))
+        keep = spawn(['bash', '-c', 'sleep 30; true # supervisor-lock wait --owner local_sup'])
+        self.addCleanup(reap, keep)
         self.assertIsNone(self.held())
-        job = subprocess.Popen(['bash', '-c', 'sleep 30; true # heavy-job wait 123'])
-        self.addCleanup(lambda: (job.kill(), job.wait()))
+        job = spawn(['bash', '-c', 'sleep 30; true # heavy-job wait 123'])
+        self.addCleanup(reap, job)
         time.sleep(0.3)
         self.assertEqual(self.held(), 'B6')
 
@@ -351,8 +367,8 @@ class BlockerTest(Base):
         import subprocess
         self.set_context(260000, who='closer', idle_min=90)
         self.cli_process(os.getpid(), session='local_closer', cli='cli-closer')
-        watcher = subprocess.Popen(['bash', '-c', 'sleep 30; true # supervisor-lock wait-closer --session local_closer'])
-        self.addCleanup(lambda: (watcher.kill(), watcher.wait()))
+        watcher = spawn(['bash', '-c', 'sleep 30; true # supervisor-lock wait-closer --session local_closer'])
+        self.addCleanup(reap, watcher)
         time.sleep(0.3)
         self.assertIsNone(self.held('local_closer'))
 

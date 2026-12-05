@@ -143,7 +143,7 @@ Evaluated for the target session right before `--apply` and again in the hook. A
 | Id | Blocker | How it is read |
 |---|---|---|
 | B1 | Project paused, or machine-wide fallback episode | `providers.pause_of`, `providers.fallback_of` |
-| B2 | The developer drives the session | `ask_gate.developer_present` within `presence_min` (dialog presence included when its option is on) |
+| B2 | The developer drives the session | a genuine developer input here (a message, an answered dialog) less than `fresh_min` old, the threshold of «he is driving it»; neither `presence_min` nor dialog presence (D15.23) |
 | B3 | An unanswered developer message | `developer.developer_messages` newer than the session's last assistant turn end |
 | B4 | A merge, rebase, cherry-pick or revert in progress in any checkout of the project | git state files (`MERGE_HEAD`, `rebase-merge/`, `rebase-apply/`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`) |
 | B5 | A deploy or install under way | a «Trabajo en vuelo» row of the registry of type deploy, install, merge or integration not in a final state; the project's deploy lock held (`flock` file named in the project's runbook, when the registry names it) |
@@ -512,6 +512,12 @@ An independent read-only review found twelve defects; these are the decisions ta
     stored verdict can at most cost one refused apply. Measured: a cold read of a 300 MB transcript, 0.03 s and 4 MB; the
     Stop block with twelve 300 MB sessions, 0.1 s, opening only its own transcript.
 
+23. **B2 is the short threshold only** (defect 5). B2 used the ask gate's presence, which with `dialog_presence_min:
+    no-limit` counts one answered dialog for as long as the session lives, so a supervisor whose developer once answered a
+    dialog could never be recycled. B2 now holds only while the newest genuine developer input in the session (a typed
+    message or an answered dialog) is under `fresh_min` minutes old, the same threshold the ask gate uses for «he is
+    driving this session». A message he left unanswered is B3, whatever its age, so no order is lost by the shorter B2.
+
 ## Risks / Trade-offs
 
 - **Lost context.** Something known only in the conversation is not in the baton or the registry.
@@ -528,7 +534,7 @@ An independent read-only review found twelve defects; these are the decisions ta
   registry directory. Tests use synthetic text.
 - **Dialog presence lost.** With `dialog_presence_min: no-limit`, an answered dialog counts as presence for as long as the
   session exists; after a clear the transcript no longer shows it. Accepted: B2 already prevents a clear while the
-  developer is present, and after his absence the next dialog he answers restores it.
+  developer is writing (`fresh_min`), and after his absence the next dialog he answers restores it.
 - **Stop-gate noise.** At most `stop_blocks_max` blocks per session and trigger episode, then only the signal and the
   scheduled task.
 
