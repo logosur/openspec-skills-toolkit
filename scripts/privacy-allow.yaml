@@ -11,3 +11,7 @@ allow:
   - path: scripts/privacy-patterns.yaml
     pattern: '*'
     reason: The pattern definitions themselves.
+  - path: 'commit * scripts/toolkit/tests/pieces/test_supervisor_reports.py'
+    pattern: home-path
+    match: '^/home/\w{7}$'
+    reason: An invented generic path in a fixture that proves the report renderer finds paths; later commits use a path outside any home folder.
