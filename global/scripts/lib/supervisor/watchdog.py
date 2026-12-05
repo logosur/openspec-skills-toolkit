@@ -4,7 +4,7 @@ import os
 import time
 from datetime import datetime
 
-from . import census, cloud, lock as lock_mod, providers, revival, settings, subprojects, titles, transcripts, util
+from . import census, cloud, lock as lock_mod, providers, reports, revival, settings, subprojects, titles, transcripts, util
 
 
 def stale_reason(rec, now, window):
@@ -120,6 +120,8 @@ def cmd_watchdog(args, pushed=frozenset()):
         owner = store.read(key)
         if not owner:
             continue
+        owner.setdefault('key', key)
+        reports.ensure_for(owner)   # its own pause and standby checks; silent, never raises, never changes this output
         if (providers.pause_of(owner.get('checkout')) or providers.fallback_of()):
             continue  # a project the developer paused is quiet on purpose: no alert, no incident
         if os.environ.get('SUPERVISOR_WATCHDOG_CLOUD', '1') != '0' and owner.get('checkout'):

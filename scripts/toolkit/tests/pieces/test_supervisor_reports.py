@@ -786,5 +786,77 @@ class ReportCommandTest(ReportsBase):
         self.assertEqual((r.returncode, r.stdout), (0, ''))
 
 
+class ReportGeneratorsTest(ReportsBase):
+    """The watchdog, the watcher and the heartbeat write the due slot by themselves, silently."""
+
+    FAKE_NOW = '2026-12-20T10:05:00+00:00'
+    SLOT = '2026-12-20T1000.md'
+
+    def setUp(self):
+        super().setUp()
+        self.env.update(SUPERVISOR_NUDGE='', SUPERVISOR_NOTIFY='', SUPERVISOR_REPORTS_NOW=self.FAKE_NOW,
+                        SUPERVISOR_SESSIONS_DIR=self.mkdir('cli-sessions'))
+        self.repo_dir = self.repo('proj')
+        r = self.run_cli('acquire', '--dir', self.repo_dir, '--session', 'local_sup')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.key = json.loads(self.run_cli('project', '--dir', self.repo_dir, '--json').stdout)['key']
+
+    def slot_files(self):
+        folder = self.reports_home(self.key)
+        return sorted(n for n in os.listdir(folder) if n.endswith('.md')) if os.path.isdir(folder) else []
+
+    def test_the_watchdog_writes_the_slot_once_across_two_runs_and_prints_nothing_new(self):
+        first = self.run_cli('watchdog')
+        second = self.run_cli('watchdog')
+        self.assertEqual(self.slot_files(), [self.SLOT])
+        self.assertEqual((first.returncode, second.returncode), (0, 0))
+        self.assertNotIn('GENERATED', first.stdout + second.stdout)
+        state = read_json(os.path.join(self.reports_home(self.key), 'state.json'))
+        self.assertEqual(list(state['slots']), ['2026-12-20T10:00'])
+
+    def test_a_raising_collector_leaves_the_watchdog_output_and_exit_code_unchanged(self):
+        fine = self.run_cli('watchdog')
+        shutil_target = self.reports_home(self.key)
+        import shutil
+        shutil.rmtree(shutil_target)
+        broken = self.run_cli('watchdog', env={'SUPERVISOR_REPORTS_RAISE': '1'})
+        self.assertEqual((broken.returncode, broken.stdout), (fine.returncode, fine.stdout))
+        self.assertEqual(self.slot_files(), [])
+        log = Path(self.home) / '.claude' / 'supervisor' / 'report-errors.log'
+        self.assertIn('collector forced to fail', log.read_text())
+
+    def test_the_heartbeat_writes_the_slot_and_prints_only_its_own_line(self):
+        r = self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup')
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, f'BEAT {self.key}'))
+        self.assertEqual(self.slot_files(), [self.SLOT])
+
+    def test_the_watcher_writes_the_slot_without_adding_an_event(self):
+        r = self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--interval', '0.1', '--timeout', '1.5',
+                         '--all-idle-after', '0')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.split(), ['TIMEOUT', '1.5s'])
+        self.assertEqual(self.slot_files(), [self.SLOT])
+
+    def test_the_watcher_of_a_former_owner_writes_nothing(self):
+        r = self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_old', '--interval', '0.1', '--timeout', '1',
+                         '--all-idle-after', '0')
+        self.assertEqual(self.slot_files(), [])
+
+    def test_with_the_option_off_no_generator_writes_anything(self):
+        self.config_reports(enabled=False)
+        self.run_cli('watchdog')
+        self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup')
+        self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--interval', '0.1', '--timeout', '1',
+                     '--all-idle-after', '0')
+        self.assertEqual(self.slot_files(), [])
+        self.assertFalse(os.path.exists(self.reports_home(self.key)))
+
+    def test_a_paused_project_gets_no_slot_from_any_generator(self):
+        env = self.pause_bin(True)
+        self.run_cli('watchdog', env=env)
+        self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', env=env)
+        self.assertEqual(self.slot_files(), [])
+
+
 if __name__ == '__main__':
     unittest.main()

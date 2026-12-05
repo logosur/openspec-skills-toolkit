@@ -29,6 +29,7 @@ except ImportError:   # Python without zoneinfo: only the machine's zone
 from . import census, lock as lock_mod, projects, providers, report_render, settings, subprojects, titles, util
 
 RAISE_ENV = 'SUPERVISOR_REPORTS_RAISE'   # tests only: makes the collector raise, to prove no caller breaks
+NOW_ENV = 'SUPERVISOR_REPORTS_NOW'       # tests only: an ISO time that replaces the clock of every generator
 STATE_VERSION = 1
 SUPERVISED_STATES = ('running', 'paused')
 
@@ -193,6 +194,11 @@ def previous_slots(epoch, count, tz):
     return [s for s in reversed(around) if s[0] < epoch][:count]
 
 
+def clock():
+    """Now, as epoch seconds; `SUPERVISOR_REPORTS_NOW` (tests only) fixes it."""
+    return parse_now(os.environ.get(NOW_ENV))
+
+
 def parse_now(text):
     """Epoch of a `--now` ISO time (a naive one is read in the reports zone); the real clock when absent."""
     if not text:
@@ -246,7 +252,7 @@ def lacks_reports(owner, now=None):
     if paused or fallback:
         return False
     started = util.parse_ts(owner.get('started'))
-    now = time.time() if now is None else now
+    now = clock() if now is None else now
     if started is None or now - started <= settings.REPORTS['no_reports_grace_min'] * 60:
         return False
     return reports_record(owner) is None
@@ -641,7 +647,7 @@ def locks_for(session=None, every=False, key=None):
 
 def ensure_all(now=None):
     """`report --ensure --all` in-process: every lock of the machine. The lines it would print."""
-    now = time.time() if now is None else now
+    now = clock() if now is None else now
     lines = []
     for _, owner in locks_for(every=True):
         lines += ensure_quietly(ensure_one, owner, now) or []
@@ -650,7 +656,7 @@ def ensure_all(now=None):
 
 def ensure_for(owner, now=None):
     """The generator `beat` and the watcher call: one lock, never raises."""
-    return ensure_quietly(ensure_one, owner, time.time() if now is None else now) or []
+    return ensure_quietly(ensure_one, owner, clock() if now is None else now) or []
 
 
 # ---------------------------------------------------------------- the status of every slot
