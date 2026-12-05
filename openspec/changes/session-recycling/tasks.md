@@ -104,7 +104,7 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
 - [x] 2.2 Blockers B1–B13 (SR «runs only when no blocker holds»; D5). Reuse `providers.pause_of`,
   `ask_gate.developer_present`, `developer.developer_messages`, census and the ask queue; never re-implement presence.
   Check: one test per blocker scenario; each blocker alone holds a due recycle.
-- [ ] 2.3 `supervisor-lock recycle [--session] [--json] [--usage-pct] [--wait-timeout]` with exit codes 0, 1 and 10 (5 is
+- [x] 2.3 `supervisor-lock recycle [--session] [--json] [--usage-pct] [--wait-timeout]` with exit codes 0, 1 and 10 (5 is
   already `NOT OWNER`), `RECYCLE-OFF`, and the per-session report of D13b (context now, ceiling in force, tokens to the
   ceiling, trigger, first blocker).
   Check: self-test checks for each exit code, with output tokens; a test that the JSON answers the ceiling question.
@@ -187,9 +187,9 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
 
 ## 8. Repository checks
 
-- [ ] 8.1 Self-test checks for every exit code and signal; unit tests in `scripts/toolkit/tests/pieces/`.
+- [x] 8.1 Self-test checks for every exit code and signal; unit tests in `scripts/toolkit/tests/pieces/`.
   Check: `supervisor-lock self-test` passes on the repo copy.
-- [ ] 8.2 Validators and privacy check.
+- [x] 8.2 Validators and privacy check.
   Check: `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py` and
   `python3 scripts/privacy-check.py --staged --require-private` exit 0.
 - [ ] 8.3 Full suite in the cloud (`cloud-tests request --suite full --ref <branch>`); its green is cited with
