@@ -398,15 +398,28 @@ def asked_items(lock, sid):
     return sum(1 for i in items if isinstance(i, dict) and i.get('status') == 'asked' and i.get('asked_to') == sid)
 
 
+def developer_fresh(path, now):
+    """True when the developer wrote here (or answered a dialog here) less than `fresh_min` ago: the short threshold of
+    «he is driving this session» (review defect 5). The presence window and dialog presence are not used: with
+    `dialog_presence_min: no-limit` one answered dialog would hold the recycle for ever. An older unanswered message is
+    B3. A scan over its budget holds the recycle (a recycle not done costs nothing)."""
+    if not path:
+        return False
+    from . import ask_gate, human_turns  # lazily: ask_gate imports half the package
+    try:
+        return human_turns.last_human_input(path, now - ask_gate.ask_gate_fresh_minutes() * 60) is not None
+    except TimeoutError:
+        util.hook_log('wait-errors.log', 'recycle B2 presence scan over budget: held')
+        return True
+
+
 def first_blocker(role, sid, lock, facts, record, now, caller, project_dir=None):
     """The id of the first blocker (D5) that holds the recycle of this session, else None."""
     c = cfg()
     if providers.pause_of(lock.get('checkout')) or providers.fallback_of():
         return 'B1'
     path = facts.get('path')
-    payload = {'transcript_path': path, 'cwd': facts.get('cwd')}
-    from . import ask_gate  # lazily: ask_gate imports half the package
-    if ask_gate.developer_present(payload, sid, now) is not None:
+    if developer_fresh(path, now):
         return 'B2'
     if path:
         last = max([r['_ts'] for r in transcripts.conv_records(path) if r.get('type') == 'assistant'] or [0])

@@ -165,9 +165,15 @@ A blocker SHALL never be bypassed by a flag.
 - **THEN** it exits 7 with `held=B1` and the lock's `skill_seen` is unchanged
 
 #### Scenario: The developer is writing here (B2)
-- **GIVEN** a due supervisor and a genuine developer message in its transcript 4 minutes ago, `presence_min` 20
+- **GIVEN** a due supervisor and a genuine developer message in its transcript 2 minutes ago, `fresh_min` 3
 - **WHEN** the detector runs
 - **THEN** the session is reported `held=B2`
+
+#### Scenario: Presence older than `fresh_min` does not hold B2
+- **GIVEN** a due supervisor whose last developer input is a message answered 4 minutes ago, or a dialog answered an
+  hour ago with `dialog_presence_min: no-limit`
+- **WHEN** the detector runs
+- **THEN** the session is not held by B2 (an unanswered message of any age is still B3)
 
 #### Scenario: An unanswered developer message (B3)
 - **GIVEN** a developer message in the supervisor's transcript newer than its last assistant turn end, 3 hours old
