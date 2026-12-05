@@ -192,7 +192,7 @@ def events(project):
     project is paused. Never raises."""
     try:
         from . import cloud  # lazily: cloud imports this package's lock module
-        if not settings.RC_ALWAYS or providers.pause_of(project.get('checkout')):
+        if not settings.RC_ALWAYS or providers.pause_of(project.get('checkout')) or providers.fallback_of():
             return []
         lock = lock_mod.Store().read(project['key'])
         if not lock or not eligible(lock):

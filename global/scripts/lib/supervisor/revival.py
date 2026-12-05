@@ -234,7 +234,7 @@ def skill_supervisors(after_s=None, now=None):
         changed = lint.skill_newer(owner)
         if changed is None or now - changed <= after_s or util.age_seconds(owner.get('started')) <= after_s:
             continue
-        out.append((key, owner, changed, bool(providers.pause_of(owner.get('checkout')))))
+        out.append((key, owner, changed, bool(providers.pause_of(owner.get('checkout')) or providers.fallback_of())))
     return out
 
 
