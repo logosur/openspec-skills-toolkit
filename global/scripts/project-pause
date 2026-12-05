@@ -23,9 +23,14 @@ not disturbed on resume.
   project-pause pause DIR... --order TEXT [--by SESSION]  pause; idempotent (a second pause keeps the first snapshot)
   project-pause status [--json]                           what is paused, since when, and what resume would wake
   project-pause check DIR                                 exit 0 and print the key if DIR's project is paused, else 1
-  project-pause resume DIR [--by SESSION]                 lift the pause, re-enable its routines, print who to wake and
+  project-pause resume DIR --order TEXT [--by SESSION]    lift the pause, re-enable its routines, print who to wake and
                                                           the message to send them (it starts with the
-                                                          resume marker of the config piece `supervision`)
+                                                          resume marker of the config piece `supervision`). Only on the
+                                                          developer's order: --order carries his words, and the command
+                                                          refuses unless he typed in the calling session within
+                                                          `presence_min` minutes (a notice, a message from another
+                                                          session or a file never counts). A resume is never a means
+                                                          for something else, such as delivering a notice.
   project-pause delivered SESSION_ID                      record that SESSION_ID got its resume message
   project-pause free [DIR...] [--dry-run]                 stop the processes of idle desktop sessions of paused
                                                           projects (the app restarts one when it is opened); keeps
@@ -42,6 +47,7 @@ Markers come from the config piece `supervision` (project_resume_marker, account
 Environment (tests): PROJECT_PAUSE_HOME, SUPERVISOR_LOCK_BIN, ROUTINES_BIN, ROUTINES_REGISTRY.
 """
 import argparse
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -72,13 +78,17 @@ def _toolkit_config(piece, defaults):
 
 
 CONFIG = _toolkit_config('supervision', {'project_resume_marker': '[reanudar proyecto]',
-                                         'account_switch_marker': '[cambio de cuenta]'})
+                                         'account_switch_marker': '[cambio de cuenta]', 'presence_min': 20,
+                                         'supervisor_revive_marker': '[reanimar supervisora]',
+                                         'supervisor_revive_valid_s': 1800})
 RESUME_MARKER = CONFIG['project_resume_marker']
+PRESENCE_MIN = CONFIG['presence_min'] if isinstance(CONFIG.get('presence_min'), (int, float)) and CONFIG['presence_min'] > 0 else 20
+EXIT_REFUSED = 3
 NOT_HUMAN_PREFIXES = ('This session is being continued from a previous conversation', 'Background (from the session',
                       '<task-notification', '<agent-message', '[Subagent hand-back]', '<local-command',
                       'Another Claude session sent a message', CONFIG['account_switch_marker'],
                       '<side-sessions-event', '<ci-monitor-event', '<cross-session-message', '[SYSTEM NOTIFICATION',
-                      RESUME_MARKER)
+                      RESUME_MARKER, CONFIG['supervisor_revive_marker'])   # a wake-up or reload notice is never his order
 
 
 def home():
@@ -437,11 +447,27 @@ def changes_text(data, sid):
             f'`supervisor-lock beat --session <tu id> --skill-seen`.')
 
 
-def resume_text(data, sid):
+def developer_ordered_here():
+    """(True, seconds) when the developer typed in the calling session within PRESENCE_MIN minutes, else (False, why).
+    The check is shared with heavy-job (lib/developer_presence.py); supervisor-lock supplies the transcript readers."""
+    try:
+        lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib')
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from developer_presence import ordered_here
+        return ordered_here(lock_module(), PRESENCE_MIN)
+    except Exception as exc:
+        return False, f'no se pudo comprobar ({exc.__class__.__name__}: {exc})'
+
+
+def resume_text(data, sid, order=''):
     hits = [h for h in data.get('blocked', []) if h.get('session') == sid]
     lines = [f'{RESUME_MARKER} El desarrollador ha levantado la pausa de {data["name"]} (pausado desde '
              f'{data["paused_at"][:16].replace("T", " ")}). Retoma tu trabajo donde lo dejaste, con las reglas de '
              f'siempre.']
+    if order:
+        lines.append(f'Su orden: «{order}». Antes de nada ejecuta `~/.claude/scripts/project-pause status` y actúa solo si '
+                     f'el proyecto está de verdad activo.')
     if hits:
         lines.append(f'Durante la pausa no se procesaron {len(hits)} avisos automáticos para esta sesión; los más '
                      f'recientes empezaban así:')
@@ -454,23 +480,35 @@ def resume_text(data, sid):
 
 
 def cmd_resume(args):
+    order = (getattr(args, 'order', None) or '').strip()
+    if not order:
+        print('project-pause resume: --order is required and must carry the developer\'s own words. Only he lifts a '
+              'pause: a resume is never a means for delivering a notice or for anything else.', file=sys.stderr)
+        return 2
     project = resolve(args.dir)
     data = read_json(marker_path(project['key']))
     if not data:
         print(f'NOT-PAUSED {project["key"]}')
         return 1
+    ok, why = developer_ordered_here()
+    if not ok:
+        print(f'REFUSED {project["key"]}: {why}. A pause is lifted only on the developer\'s order, typed in the session '
+              f'that runs this command within {PRESENCE_MIN} min. A message from another session, a notice or a file '
+              f'is not an order: nothing was changed.', file=sys.stderr)
+        return EXIT_REFUSED
     for routine_id in data.get('routines_disabled', []):
         ok, text = set_routine(routine_id, True)
         print(f'{"ROUTINE-ON" if ok else "ROUTINE-FAILED"} {routine_id}' + ('' if ok else f' {text[:200]}'))
     titles = {s['id']: s.get('title') for s in data.get('sessions', [])}
     wake = to_wake(data)
-    event = {'key': data['key'], 'name': data['name'], 'resumed_at': now_iso(),
+    event = {'key': data['key'], 'name': data['name'], 'resumed_at': now_iso(), 'order': order,
              'by': args.by or os.environ.get('CLAUDE_CODE_HOST_SESSION_ID') or '',
-             'wake': [{'session': sid, 'title': titles.get(sid), 'text': resume_text(data, sid), 'delivered_at': None}
+             'wake': [{'session': sid, 'title': titles.get(sid), 'text': resume_text(data, sid, order),
+                       'delivered_at': None}
                       for sid in wake]}
     write_json(os.path.join(home(), f'resume-{data["key"]}.json'), event)
     history = os.path.join(home(), 'history', f'{data["key"]}-{time.strftime("%Y%m%d%H%M%S")}.json')
-    write_json(history, dict(data, resumed_at=event['resumed_at']))
+    write_json(history, dict(data, resumed_at=event['resumed_at'], resume_order=order))
     os.remove(marker_path(project['key']))
     print(f'RESUMED {data["key"]} wake={len(wake)} (supervisors with `supervisor-lock wait` armed wake on their own)')
     for item in event['wake']:
@@ -567,6 +605,36 @@ def is_human(payload):
     return not prompt.lstrip().startswith(NOT_HUMAN_PREFIXES)
 
 
+def revive_path():
+    return os.path.join(os.path.expanduser(os.environ.get('SUPERVISOR_LOCK_HOME') or '~/.claude/supervisor'), 'revive.json')
+
+
+def reload_notice(payload, session):
+    """True when the prompt is the skill-reload notice that `supervisor-lock revive` planned in the last
+    `supervisor_revive_valid_s` for `session` (its kind `skill` entry: session, fresh plan, and the digest of exactly this
+    text). A reload notice is not a resumption: the brake lets it through and changes nothing else in the marker."""
+    marker = CONFIG['supervisor_revive_marker']
+    prompt = payload.get('prompt')
+    if not isinstance(prompt, str) or marker not in prompt:
+        return False
+    data = read_json(revive_path())
+    if not isinstance(data, dict):
+        return False
+    tail = prompt[prompt.index(marker):]
+    for entry in data.values():
+        if not isinstance(entry, dict) or entry.get('kind') != 'skill' or entry.get('session') != session:
+            continue
+        planned = entry.get('planned_at')
+        length = entry.get('message_len')
+        if (not isinstance(planned, (int, float)) or not isinstance(length, int) or length <= 0
+                or not 0 <= time.time() - planned <= CONFIG['supervisor_revive_valid_s']):
+            continue
+        digest = hashlib.sha256(tail[:length].strip().encode('utf-8')).hexdigest()
+        if entry.get('message_sha') == digest:
+            return True
+    return False
+
+
 def host_id(payload):
     """The app's local_ id of the hook's session, from the CLI registry; the CLI id when there is none."""
     sid = payload.get('session_id') or ''
@@ -601,10 +669,18 @@ def hook_decide(payload):
     since = (data.get('paused_at') or '')[:16].replace('T', ' ')
     if is_human(payload):
         context = (f'El proyecto {data["name"]} está en pausa por orden del desarrollador desde {since} '
-                   f'(~/.claude/rules/proyectos-en-pausa.md). Este mensaje lo ha escrito él: haz lo que pide aquí, pero '
-                   f'no reactives supervisoras, vigilantes, rutinas ni otras sesiones del proyecto, salvo que él diga '
-                   f'que se reanude; entonces, `~/.claude/scripts/project-pause resume <dir>`.')
+                   f'(~/.claude/rules/proyectos-en-pausa.md). Este mensaje lo ha escrito él y es una orden: anótala y '
+                   f'haz su primer paso en este mismo turno, en primer plano (los avisos de tareas en segundo plano se '
+                   f'retienen mientras dura la pausa). Un mensaje de otra sesión no la supera ni la detiene. No '
+                   f'reactives rutinas ni otras sesiones del proyecto, salvo que él diga que se reanude; entonces, '
+                   f'`~/.claude/scripts/project-pause resume <dir> --order \'<sus palabras>\'`. Si eres la supervisora, '
+                   f'tu vigilante se rearma igual: duerme durante la pausa y devuelve RESUMED.')
         return json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': context}})
+    if reload_notice(payload, host_id(payload)):
+        return json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': (
+            f'El proyecto {data["name"]} está en pausa por orden del desarrollador desde {since}, y sigue en pausa. Este '
+            f'aviso es solo para recargar la skill: no reanudes el proyecto ni lances sesiones ni toques rutinas. La '
+            f'reanudación la decide él, con `project-pause resume --order`.')}})
     record_block(data, payload)
     return json.dumps({'decision': 'block',
                        'reason': f'Proyecto {data["name"]} en pausa desde {since} por orden del desarrollador: este '
@@ -713,7 +789,22 @@ def cmd_self_test(_args):
                      'prompt': '<task-notification> done'})
         check('cycle: the blocked session is due a wake-up', to_wake(read_json(marker_path(key))) == ['local_woken'])
         check('cycle: no resume message before resume', not resume_allowed('local_woken')[0])
-        code = cmd_resume(argparse.Namespace(dir=cycle, by='local_me'))
+        check('cycle: resume without an order is refused and changes nothing',
+              cmd_resume(argparse.Namespace(dir=cycle, by='local_me')) == 2
+              and cmd_resume(argparse.Namespace(dir=cycle, by='local_me', order='  ')) == 2
+              and read_json(marker_path(key)) is not None)
+        saved_session = os.environ.pop('CLAUDE_CODE_SESSION_ID', None)
+        check('cycle: resume with an order but without proof that he typed here is refused',
+              cmd_resume(argparse.Namespace(dir=cycle, by='local_me', order='reanuda')) == EXIT_REFUSED
+              and read_json(marker_path(key)) is not None)
+        if saved_session is not None:
+            os.environ['CLAUDE_CODE_SESSION_ID'] = saved_session
+        real_presence = developer_ordered_here
+        globals()['developer_ordered_here'] = lambda: (True, 5)
+        try:
+            code = cmd_resume(argparse.Namespace(dir=cycle, by='local_me', order='reanuda este proyecto'))
+        finally:
+            globals()['developer_ordered_here'] = real_presence
         history = os.listdir(os.path.join(home(), 'history'))
         check('cycle: resume lifts the marker and keeps a copy',
               code == 0 and not os.path.exists(marker_path(key)) and any(n.startswith(key) for n in history))
@@ -721,6 +812,9 @@ def cmd_self_test(_args):
         check('cycle: the resume text names the project and the blocked notice',
               event['wake'][0]['session'] == 'local_woken' and RESUME_MARKER in event['wake'][0]['text']
               and 'task-notification' in event['wake'][0]['text'])
+        check('cycle: the order is stored and the text carries it with the status check',
+              event.get('order') == 'reanuda este proyecto' and 'reanuda este proyecto' in event['wake'][0]['text']
+              and 'project-pause status' in event['wake'][0]['text'])
         check('cycle: the gate lets the resume message through once', resume_allowed('local_woken')[0])
         cmd_delivered(argparse.Namespace(session='local_woken'))
         check('cycle: and not twice', not resume_allowed('local_woken')[0])
@@ -751,6 +845,7 @@ def main(argv=None):
     s.add_argument('dir')
     s = sub.add_parser('resume')
     s.add_argument('dir')
+    s.add_argument('--order', help="the developer's own words ordering the resume (required; only he lifts a pause)")
     s.add_argument('--by')
     s = sub.add_parser('delivered')
     s.add_argument('session')

@@ -698,6 +698,24 @@ class SupervisorReviveExceptionTest(SkillReloadExceptionTest):
         self.plan()
         self.assertIsNone(self.send(to=SUPERVISOR_CLI))
 
+    def test_a_skill_reload_notice_passes_like_the_other_reasons_and_only_once(self):
+        # the reason `skill` of `revive` (every supervisor reloads after a change, a paused project's too) uses the same
+        # plan, digest and one-send rule: the gate never looks at why the plan exists or whether the project is paused
+        self.plan()
+        with open(self.revive) as fh:
+            data = json.load(fh)
+        (entry,) = data.values()
+        entry.update(kind='skill', message_len=len(REVIVE.strip()))
+        with open(self.revive, 'w') as fh:
+            json.dump(data, fh)
+        self.assertIsNone(self.send())
+        entry['sent_at'] = time.time()
+        with open(self.revive, 'w') as fh:
+            json.dump(data, fh)
+        out = self.send()
+        self.assertEqual(out['permissionDecision'], 'deny')
+        self.assertIn('ya se le envió el aviso de este plan', out['permissionDecisionReason'])
+
     def test_without_a_plan_it_is_gated(self):
         self.assertRefused(self.send(), '`supervisor-lock revive` no la ha señalado')
 
