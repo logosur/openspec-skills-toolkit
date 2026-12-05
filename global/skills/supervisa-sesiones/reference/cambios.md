@@ -16,6 +16,58 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-05 (4): Remote Control siempre activo en las sesiones de tu supervisión
+
+1. Lee en `vigilancia.md` la fila `RCOFF`. Con `remote_control_always` activa (pieza `supervision`) y el proyecto activo,
+   todas las sesiones de tu supervisión (la tuya, la de preguntas, la de cierre y las hijas que abriste) deben tener
+   Remote Control. Vigilarlas es responsabilidad tuya.
+2. Una vez ahora, si la opción está activa y el proyecto no está en pausa: `supervisor-lock rc`, y para cada sesión que no
+   esté `on`, `set_remote_control` con `enabled` en true y `supervisor-lock rc --report <id> --state on` (o
+   `--declined <id>` si la app se niega). Con una sesión sin proceso, primero despiértala con la línea exacta «[activar Remote Control] Espera sin hacer nada; solo
+   hace falta un proceso activo.»: la marca evita que el turno de la sesión de preguntas se tome por una respuesta del
+   desarrollador (`ANSWERED` solo sale con una respuesta suya, un mensaje o un diálogo contestado, no con cualquier turno).
+3. Después, `RCOFF` te avisa de las que sigan apagadas pasados los minutos de gracia. En un proyecto en pausa no hay nada
+   que activar: no se emite ni se exige.
+
+## 2026-12-05 (3): toda supervisora recarga la skill tras cada cambio, esté en pausa o no
+
+1. Lee en `vigilancia.md` el punto 6 de «Proyecto en pausa» y la fila del aviso «[reanimar supervisora]» por la skill. Hasta
+   ahora, en un proyecto en pausa nadie te avisaba de que la skill había cambiado (tu vigilante duerme durante la pausa y
+   los avisos automáticos se retienen), y una supervisora con la skill vieja vigila mal a las sesiones de su proyecto.
+   Vigilarlas es responsabilidad tuya, también en pausa.
+2. `supervisor-lock revive` nombra ahora con el motivo `skill` a todo cerrojo cuyo último `--skill-seen` es anterior al cambio de la
+   skill (de sus referencias, de una regla global o de `supervisor-lock`) en más de `skill_reload_after_min` (15 min, pieza
+   `supervision`), también los de proyectos en pausa. Se avisa una vez por versión de la skill y cerrojo. La tarea de
+   reanimación lo envía como los demás motivos.
+3. Si recibes ese aviso en una pausa, solo recargas: invoca la skill, aplica las entradas de este fichero y ejecuta
+   `supervisor-lock beat --session <tu id> --skill-seen`. No es una reanudación: la pausa sigue, no retomas trabajo, no
+   lances ni escribas a sesiones, no toques rutinas. La reanudación es decisión del desarrollador.
+4. Una vez ahora, si ya estás recargando este cambio, no hagas nada más por esto.
+
+## 2026-12-05 (2): una pausa solo la levanta el desarrollador, y una supervisora en pausa sabe qué hacer
+
+1. Lee en `vigilancia.md` el apartado «Proyecto en pausa». `project-pause resume` ya pide `--order '<sus palabras>'` y se
+   niega si el desarrollador no ha escrito hace poco en la sesión que lo ejecuta: levantar una pausa para entregar un
+   aviso, o para cualquier otra cosa, ya no es posible. El texto que reciben las sesiones despertadas lleva su orden y les
+   manda ejecutar antes `project-pause status`.
+2. Una vez ahora, si tu proyecto está en pausa: no hagas nada por tu cuenta; rearma tu vigilante (duerme durante la
+   pausa y devuelve `RESUMED`) y deja en el registro lo pendiente. Lo que el desarrollador te escriba pasa y es una
+   orden: haz su primer paso en ese turno, en primer plano.
+
+## 2026-12-05: los workflows de GitHub Actions que se lanzan solos se detectan y se corrigen
+
+1. Lee en `vigilancia.md` la fila `ACTIONS` y en `arranque.md` (F0c) la línea de `$L workflows`. La orden del dueño es que
+   GitHub Actions solo se use donde sea imprescindible (hoy, un build de iOS lanzado a mano): la puerta de calidad corre en
+   local o con `cloud-tests`. Con `actions_manual_only` activa en la pieza `supervision`, tu vigilante sale con
+   `ACTIONS <n> <rutas>` una vez por conjunto de workflows, `beat` imprime las líneas `AUTO` y el hook de fin de turno te
+   devuelve el turno hasta 2 veces por conjunto.
+2. Una vez ahora: ejecuta `$L workflows`. Para cada línea `AUTO <ruta> <disparadores>`: quita sus disparadores automáticos
+   (borra el workflow o deja solo `workflow_dispatch`), corrige la documentación del proyecto que diga que la puerta corre en
+   GitHub, publica con el flujo normal del proyecto, desactívalo en GitHub (`gh workflow disable <fichero>`) y sigue
+   ejecutando la puerta en local o con `cloud-tests`. Uno que el proyecto no pueda perder se declara en
+   `.claude/toolkit-override/supervision.json` (`actions_auto_allowed`) y solo lo aprueba el dueño de la máquina: hasta
+   entonces sigue siendo manual. Para y vuelve a armar tu vigilante una vez, para que corra con el código nuevo.
+
 ## 2026-12-04 (2): nombres de sesión aplicados sin depender de la supervisora
 
 1. Lee en `arranque.md` el apartado «Nombres de sesión»: ahora los aplican tres piezas (tú al abrir, el hook de fin de

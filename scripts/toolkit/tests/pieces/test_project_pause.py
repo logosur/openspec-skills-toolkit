@@ -16,7 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
 from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
@@ -64,6 +64,9 @@ class Sandbox(unittest.TestCase):
                         CLAUDE_TOOLKIT_CONFIG_DIR=self.cfg, ROUTINES_BIN=self.routines_bin,
                         ROUTINES_REGISTRY=self.registry, FAKE_ROUTINES_LOG=self.routines_log, **GIT_ENV)
         self.env.pop('FAKE_ROUTINES_FAIL', None)
+        self.projects = os.path.join(self.tmp, 'projects')
+        self.env.update(SUPERVISOR_PROJECTS_DIR=self.projects)
+        self.env.pop('CLAUDE_CODE_SESSION_ID', None)
         # in-process calls read the environment when they run: keep them inside the sandbox
         patcher = mock.patch.dict(os.environ, self.env)
         patcher.start()
@@ -74,6 +77,22 @@ class Sandbox(unittest.TestCase):
         os.makedirs(path)
         subprocess.run(['git', 'init', '-q', path], check=True, env=self.env)
         return os.path.realpath(path)
+
+    def typed(self, session, minutes_ago=1, human=True):
+        """A transcript of `session` whose last user record was written `minutes_ago` minutes ago, by the developer or,
+        with human=False, by a notice (a background task report)."""
+        stamp = datetime.fromtimestamp(time.time() - minutes_ago * 60, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+        text = 'reanuda el proyecto' if human else '<task-notification> done'
+        record = {'type': 'user', 'timestamp': stamp, 'message': {'role': 'user', 'content': [{'type': 'text', 'text': text}]}}
+        if human:
+            record['origin'] = {'kind': 'human'}
+        folder = os.path.join(self.projects, 'slug')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, session + '.jsonl'), 'w') as fh:
+            fh.write(json.dumps(record) + '\n')
+
+    def as_session(self, session):
+        return dict(self.env, CLAUDE_CODE_SESSION_ID=session)
 
     def run_cli(self, *args, stdin='', env=None):
         return subprocess.run([sys.executable, SCRIPT, *args], input=stdin, capture_output=True, text=True,
@@ -293,23 +312,62 @@ class CycleTests(Sandbox):
         self.assertEqual((data['order'], data['by'], data['routines_disabled']), ('test order', 'local_me', ['nightly']))
         self.assertEqual(data['wake'], ['local_woken'])
 
-        done = self.run_cli('resume', repo, '--by', 'local_me')
+        self.typed('cli-me')
+        done = self.run_cli('resume', repo, '--by', 'local_me', '--order', 'reanuda el proyecto',
+                            env=self.as_session('cli-me'))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('ROUTINE-ON nightly', done.stdout)
         self.assertIn('WAKE local_woken', done.stdout)
         self.assertEqual(self.calls(), ['disable nightly', 'enable nightly'])
         self.assertEqual(self.run_cli('check', repo).returncode, 1)
-        self.assertEqual(self.run_cli('resume', repo).returncode, 1)
+        self.assertEqual(self.run_cli('resume', repo, '--order', 'otra vez').returncode, 1)
         self.assertTrue(any(n.startswith(key) for n in os.listdir(os.path.join(self.state, 'history'))))
         with open(os.path.join(self.state, f'resume-{key}.json')) as fh:
             event = json.load(fh)
         text = event['wake'][0]['text']
         self.assertTrue(text.startswith('[reanudar proyecto]'))
         self.assertIn('task-notification', text)
+        self.assertEqual(event['order'], 'reanuda el proyecto')
+        self.assertIn('«reanuda el proyecto»', text)
+        self.assertIn('project-pause status', text)
         mod = self.module()
         self.assertTrue(mod.resume_allowed('local_woken')[0])
         self.assertEqual(self.run_cli('delivered', 'local_woken').returncode, 0)
         self.assertFalse(mod.resume_allowed('local_woken')[0])
+
+    def test_resume_needs_his_order_and_proof_that_he_typed_in_this_session(self):
+        repo = self.repo()
+        self.write_registry(repo)
+        self.assertEqual(self.run_cli('pause', repo, '--order', 'o').returncode, 0)
+        before = self.calls()
+
+        def refused(*args, env=None, code=3):
+            done = self.run_cli('resume', repo, *args, env=env)
+            self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+            self.assertEqual(self.run_cli('check', repo).returncode, 0, 'still paused')
+            self.assertEqual(self.calls(), before, 'no routine was switched on')
+            return done.stderr
+
+        self.assertIn('--order is required', refused(code=2))
+        self.assertIn('--order is required', refused('--order', '   ', code=2))
+        refused('--by', 'local_me', code=2)
+        self.assertIn('falta CLAUDE_CODE_SESSION_ID', refused('--order', 'reanuda'))
+        self.assertIn('no encuentro la conversación', refused('--order', 'reanuda', env=self.as_session('cli-none')))
+        self.typed('cli-old', minutes_ago=45)
+        self.assertIn('no ha escrito en esta sesión', refused('--order', 'reanuda', env=self.as_session('cli-old')))
+        self.typed('cli-notice', minutes_ago=1, human=False)
+        self.assertIn('no ha escrito en esta sesión', refused('--order', 'reanuda', env=self.as_session('cli-notice')))
+        self.typed('cli-sender')   # he typed in ANOTHER session: the message of that one is no proof here
+        self.assertIn('no encuentro la conversación', refused('--order', 'reanuda', env=self.as_session('cli-other')))
+        self.assertEqual(self.run_cli('resume', repo, '--order', 'reanuda', env=self.as_session('cli-sender')).returncode, 0)
+        self.assertEqual(self.run_cli('check', repo).returncode, 1)
+
+    def test_the_usage_and_the_docs_show_the_order(self):
+        usage = self.run_cli('resume', '--help').stdout
+        self.assertIn('--order', usage)
+        with open(SCRIPT, encoding='utf-8') as handle:
+            doc = handle.read().split('import argparse')[0]
+        self.assertIn('resume DIR --order TEXT', doc)
 
     def test_a_failing_routines_command_is_reported_and_the_pause_still_happens(self):
         repo = self.repo()
@@ -407,7 +465,8 @@ class SubprojectPauseTest(Sandbox):
         self.three_locks(repo)
         key, data = self.paused(repo)
         self.assertEqual(sorted(data['wake']), ['local_main', 'local_mkt', 'local_web'])
-        done = self.run_cli('resume', repo)
+        self.typed('cli-me')
+        done = self.run_cli('resume', repo, '--order', 'reanuda', env=self.as_session('cli-me'))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('wake=3', done.stdout)
         with open(os.path.join(self.state, f'resume-{key}.json')) as fh:
@@ -455,6 +514,52 @@ class SelfTestTests(Sandbox):
         done = self.run_cli('self-test', env=dict(self.env, SUPERVISOR_LOCK_BIN=os.path.join(self.tmp, 'absent')))
         self.assertEqual(done.returncode, 0, done.stdout[-500:])
         self.assertIn('skip cycle', done.stdout)
+
+
+class SharedPresenceTest(unittest.TestCase):
+    """lib/developer_presence.py: the one check behind `project-pause resume` and `heavy-job priority`."""
+
+    @staticmethod
+    def lib():
+        spec = importlib.util.spec_from_file_location('developer_presence',
+                                                      REPO_ROOT / 'global/scripts/lib/developer_presence.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    class Fake:
+        def __init__(self, path='/t.jsonl', seen=None, error=None):
+            self.path, self.seen, self.error, self.cutoffs = path, seen, error, []
+
+        def session_files(self, sid, cwd):
+            return self.path, []
+
+        def last_human_input(self, path, cutoff):
+            self.cutoffs.append(cutoff)
+            if self.error:
+                raise self.error
+            return self.seen
+
+    def test_the_answers(self):
+        lib = self.lib()
+        self.assertEqual(lib.ordered_here(self.Fake(seen=990.0), 20, session_id='s', now=1000.0), (True, 10))
+        fake = self.Fake()
+        ok, why = lib.ordered_here(fake, 20, session_id='s', now=1000.0)
+        self.assertFalse(ok)
+        self.assertIn('en los últimos 20 min', why)
+        self.assertEqual(fake.cutoffs, [1000.0 - 20 * 60])
+        self.assertIn('falta CLAUDE_CODE_SESSION_ID', lib.ordered_here(self.Fake(), 20, session_id=' ')[1])
+        self.assertIn('no encuentro', lib.ordered_here(self.Fake(path=None), 20, session_id='s')[1])
+        self.assertIn('demasiado larga', lib.ordered_here(self.Fake(error=TimeoutError()), 20, session_id='s')[1])
+        self.assertIn('no se pudo comprobar (ValueError: x)', lib.ordered_here(self.Fake(error=ValueError('x')), 20,
+                                                                              session_id='s')[1])
+
+    def test_the_session_comes_from_the_environment_by_default(self):
+        lib = self.lib()
+        with mock.patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'abc'}):
+            self.assertEqual(lib.ordered_here(self.Fake(seen=1000.0), 20, now=1000.0), (True, 0))
+        with mock.patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': ''}):
+            self.assertFalse(lib.ordered_here(self.Fake(seen=1000.0), 20)[0])
 
 
 if __name__ == '__main__':

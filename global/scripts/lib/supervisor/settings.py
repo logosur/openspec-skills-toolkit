@@ -45,6 +45,7 @@ DEFAULTS = {
     'slotheld_reannounce_min': 120,
     'all_idle_backoff_max_min': 120,
     'nowake_min': 20,
+    'skill_reload_after_min': 15,
     'app_sessions_dir': '~/.config/Claude/claude-code-sessions',
     'questions_session_titles': ['sesión de preguntas', 'preguntas de la supervisión', 'buzón de preguntas'],
     'questions_session_title': 'Sesión de preguntas de {project}',
@@ -54,6 +55,10 @@ DEFAULTS = {
     'worker_session_title': '{project} · {task}',
     'remote_previous_suffix': ' (conexión anterior)',
     'titles_sync': True,
+    'remote_control_always': False,
+    'rc_off_grace_min': 30,
+    'actions_manual_only': False,
+    'actions_exempt_paths': [],
     'skill_file': '~/.claude/skills/supervisa-sesiones/SKILL.md',
     'guard_section': '## Motivo de la guardia',
     'skill_anchors': ['## Prohibido', '## §0', '## Nunca parada', '$L backlog', '$L wait-closer',
@@ -97,6 +102,9 @@ SLOTHELD_REANNOUNCE_MIN = _positive('slotheld_reannounce_min')
 ALL_IDLE_BACKOFF_MAX_MIN = _positive('all_idle_backoff_max_min')
 # minutes an idle, live session may stay silent (no handback, no dialog, no subagent working) before NOWAKE names it
 NOWAKE_MIN = _positive('nowake_min')
+# minutes a supervisor may go on without reloading the skill after a change before `revive` names it (`skill` reason),
+# paused projects included
+SKILL_RELOAD_AFTER_MIN = _positive('skill_reload_after_min')
 # the sessions a transient API error cut: at most this many are woken per `revive` run (the newest cuts first, the
 # rest in the next run), and only cuts younger than this many hours (an older entry of revive.json is forgotten)
 APIERR_MAX_WAKES_PER_RUN = max(1, int(_positive('apierr_max_wakes_per_run')))
@@ -144,6 +152,22 @@ def worker_title(project, task, label=None):
 REMOTE_PREVIOUS_SUFFIX = CONFIG['remote_previous_suffix']
 # the watchdog and `beat` keep the titles in line on their own when this is on (`supervisor-lock titles` always works)
 TITLES_SYNC = CONFIG['titles_sync']
+
+# Remote Control always on for the sessions of a supervision of an active project (`rc`, the signal RCOFF and the Stop
+# gate). Off by default: the toolkit knows no project's policy. `rc_off_grace_min`: minutes a session may stay off before
+# its supervisor is told.
+RC_ALWAYS = CONFIG['remote_control_always']
+RC_OFF_GRACE_MIN = _positive('rc_off_grace_min')
+# First words of the one-line message a supervisor sends to a session without a process so Remote Control can be turned
+# on. The transcript readers do not count a message that starts with it as the developer's input (`human_turns`), so the
+# turn it opens is never taken for an answer (`questions_wake`).
+RC_WAKE_MARKER = '[activar Remote Control]'
+
+# GitHub Actions only by hand: with this on, a workflow of the project with an automatic trigger is signalled (`beat`,
+# `wait`, the Stop hook) and a session cannot write one (hook `actions-trigger-gate`). Off by default: the toolkit knows
+# no project's policy. `actions_exempt_paths` (absolute folders, e.g. forks of upstream projects) are never checked.
+ACTIONS_MANUAL_ONLY = CONFIG['actions_manual_only']
+ACTIONS_EXEMPT_PATHS = tuple(CONFIG['actions_exempt_paths'])
 
 
 # the skill a supervisor runs on, the anchors its core must keep and what else its lint reads

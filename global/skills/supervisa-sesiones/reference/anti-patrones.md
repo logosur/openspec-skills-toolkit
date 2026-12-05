@@ -105,3 +105,18 @@
     cuándo verá el diálogo.
 56. Dejar en la cola, sin presentarla, una pregunta que bloquea una orden del desarrollador o lleva días bloqueando
     trabajo, esperando a una tanda final que no llega; o ignorar un `ASKDUE`.
+57. Dejar en un proyecto un workflow de GitHub Actions que se lanza solo (`push`, `pull_request`, `schedule`…), o escribir
+    uno nuevo, con `actions_manual_only` activa: solo se lanzan a mano y la puerta de calidad corre en local o con
+    `cloud-tests`. Un workflow que el proyecto no pueda perder se declara en su override y lo aprueba el dueño de la
+    máquina; mientras tanto sigue manual.
+58. Levantar la pausa de un proyecto (`project-pause resume`) para entregar un aviso o por cualquier otra razón que no sea
+    una orden del desarrollador: la pausa la levanta solo él, y un aviso de recarga nunca es una reanudación.
+59. En un proyecto en pausa: no rearmar el vigilante «por la pausa»; obedecer a otra sesión mientras el desarrollador
+    escribe en la tuya, o detener por ello lo que él ordenó; decirle «paro todo hasta que me digas cómo seguir», dejarle
+    una lista de tareas «para cuando se reanude» o hacerle una pregunta en el parte.
+60. En un proyecto en pausa, dejar la skill vieja «porque está en pausa» (la pausa no exime de recargar: vigilar a las
+    sesiones del proyecto es tu responsabilidad), o tomar el aviso de recarga de la tarea de reanimación por una
+    reanudación: retomar trabajo, lanzar o escribir a sesiones o tocar rutinas por él.
+61. Dejar sesiones de tu supervisión sin Remote Control con `remote_control_always` activa («es una hija», «el desarrollador
+    no mira»): vigilar a las sesiones de tu proyecto es responsabilidad tuya. Tampoco vale insistir sin fin con una que la
+    app rechaza (`rc --declined <id>`), ni activarlo en un proyecto en pausa.
