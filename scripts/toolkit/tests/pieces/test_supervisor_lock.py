@@ -4228,7 +4228,7 @@ class SelfTestTest(Base):
         self.assertEqual(failed, [], r.stdout[-3000:] + r.stderr[-2000:])
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
         checks = sum(1 for line in r.stdout.splitlines() if line.startswith('ok '))
-        self.assertGreaterEqual(checks, 583 if SKILL.is_file() else 582)
+        self.assertGreaterEqual(checks, 590 if SKILL.is_file() else 589)
         for name in ('subprojects: three locks', 'subprojects: same scope HELD', 'subprojects: legacy main'):
             self.assertIn('ok ' + name + '\n', r.stdout)
         self.assertTrue(r.stdout.rstrip().endswith('ok: 0 failed'))

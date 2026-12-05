@@ -131,6 +131,31 @@ def _record_refusal(owner, text):
         util.hook_log('hook-errors.log', 'reports-declined\n' + traceback.format_exc().rstrip())
 
 
+def full_block(owner, local, recs, now):
+    """A developer turn of a supervision whose reports session is full and that session-recycling does not clear: ask
+    for the rotation once. Outside a developer turn nothing is forced (`beat` still prints REPORTFULL)."""
+    if not developer_turn(recs):
+        return ''
+    found = reports.full_session(owner)
+    if not found:
+        return ''
+    old, tokens = found
+    title = reports.reports_session_title(owner)
+    if start_session_results(recs, title):
+        return ''   # the new session was opened (or refused) in this turn: registering it is left to the beat hint
+    key = owner['key']
+    return (f'Antes de terminar el turno: la sesión de informes ({old}) tiene ya {tokens} tokens de contexto y no hay '
+            f'limpieza automática que la renueve. El desarrollador te acaba de escribir, el único momento en que la app '
+            f'abre una sesión nueva: llama a start_session con el título exacto «{title}», el modelo y el esfuerzo de la '
+            f'fila Messenger de la regla de modelo por rol, la carpeta del proyecto y sin worktree; registra la nueva con '
+            f'`supervisor-lock beat --session {local} --reports <id>` (la antigua pasa a «{title}'
+            f'{settings.REPORTS["previous_suffix"]}» y sigue sin contar como trabajo) y sácala de tu ventana con '
+            f'detach_session. La antigua se archiva solo si F4b te lo autoriza; si no, una sola pregunta: '
+            f'`ask-queue add --project "{owner.get("checkout")}" --key reports-previous:{key} --question "¿Archivo la sesión '
+            f'de informes anterior?" --default "Dejarla sin archivar" --why "Ya no se usa y ocupa sitio en la lista" '
+            f'--blocks nada`. Si la app se niega, no lo reintentes: los informes siguen saliendo igualmente.')
+
+
 LINT_WORDS = {
     'no-objectives': 'no hay tabla de objetivos: escribe «## Objetivos» con una fila por objetivo (qué se quiere, cuándo '
                      'está hecho y cómo va)',
@@ -213,7 +238,8 @@ def stop_reasons(owner, local, payload, session, now=None):
         since = now - 3600 if since is None else since
         path = payload.get('transcript_path')
         recs = turn_records(path, since) if isinstance(path, str) else []
-        parts = [open_block(owner, local, recs, now), lint_block(owner, local, state), due_block(owner, local, state, now)]
+        parts = [open_block(owner, local, recs, now), full_block(owner, local, recs, now), lint_block(owner, local, state),
+                 due_block(owner, local, state, now)]
         state['last_stop'] = now
         write_state(key, state)
         return '\n\n'.join(p for p in parts if p)
