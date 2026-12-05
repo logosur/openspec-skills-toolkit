@@ -14,13 +14,6 @@ TAIL_BYTES = 4 * 1024 * 1024
 DUE_BLOCKS_MAX = 2
 _RE_REFUSAL = re.compile(r'refus|declin|denied|reject|not (?:started|allowed|permitted|available)|cannot|can\'t|failed|'
                          r'error|rechaz|no se pudo|no puede|denegad|fall[oó]', re.I)
-_REASON_WORDS = {
-    'no-session': 'la supervisión no tiene sesión de informes',
-    'archived': 'la sesión de informes está archivada o ya no existe',
-    'declined': 'la app se negó a abrir la sesión de informes',
-    'giveup': 'la sesión de informes no contestó con el informe tras varios intentos',
-    'wrong-text': 'la sesión de informes contestó con un texto que no era el informe',
-}
 
 
 # ---------------------------------------------------------------- hook state and the turn's records
@@ -200,7 +193,7 @@ def due_block(owner, local, state, now):
         asked.append((sid, reason))
     if not asked:
         return ''
-    rows = '\n'.join(f'- el de las {hour_of(sid)}: {_REASON_WORDS.get(reason, reason)}; `supervisor-lock report --show '
+    rows = '\n'.join(f'- el de las {hour_of(sid)}: {reports.REASON_WORDS.get(reason, reason)}; `supervisor-lock report --show '
                      f'{sid} --session {local}`' for sid, reason in asked)
     return (f'Antes de terminar el turno: hay un informe de estado que el desarrollador no ha recibido:\n{rows}\n'
             f'Ejecuta ese comando y pon el texto que imprime, tal cual y entero, como mensaje final de este turno, sin '

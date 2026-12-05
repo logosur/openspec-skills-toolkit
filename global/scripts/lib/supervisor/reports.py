@@ -636,6 +636,51 @@ def due_slots(owner, now):
         return []
 
 
+REASON_WORDS = {
+    'no-session': 'la supervisión no tiene sesión de informes',
+    'archived': 'la sesión de informes está archivada o ya no existe',
+    'declined': 'la app se negó a abrir la sesión de informes',
+    'giveup': 'la sesión de informes no contestó con el informe tras varios intentos',
+    'wrong-text': 'la sesión de informes contestó con un texto que no era el informe',
+}
+
+
+def unseen_slots(owner, now):
+    """[(slot id, reason)] of the slots still unpublished `notify_after_min` after their instant (rung 3 of the ladder):
+    generated or given up, whatever the reason; the reason is `undelivered_reason` or 'pending'. Oldest first. Empty
+    while the lock generates nothing. Never raises."""
+    try:
+        if not generating(owner):
+            return []
+        limit = settings.REPORTS['notify_after_min'] * 60
+        return [(sid, undelivered_reason(owner, entry) or 'pending')
+                for sid, entry in sorted(state_read(owner['key'])['slots'].items())
+                if entry.get('status') in ('generated', 'giveup') and now - (util.num(entry.get('instant')) or now) >= limit]
+    except Exception:
+        log_error('unseen_slots\n' + traceback.format_exc())
+        return []
+
+
+def unseen_notice(owner, slot, reason):
+    """(title, text) of the one desktop notice of an undelivered report: project, hour, why, and what he can do."""
+    why = REASON_WORDS.get(reason, 'todavía no ha podido mostrarse')
+    return (f'Informe sin entregar: {project_name(owner)}',
+            f'El informe de las {slot[11:16]} de {project_name(owner)} no ha llegado a mostrarse: {why}. Puedes pedirlo '
+            f'escribiendo en la sesión supervisora «enséñame el informe de las {slot[11:16]}», o abrir una sesión con '
+            f'el título exacto «{reports_session_title(owner)}».')
+
+
+def mark_notified(key, slot, now):
+    """Stamp `notified_at` once per slot; True when this call was the first (the notice is sent by that caller)."""
+    def change(state):
+        entry = state['slots'].get(slot)
+        if entry is None or entry.get('notified_at'):
+            return False
+        entry['notified_at'] = now
+        return True
+    return state_update(key, change)
+
+
 def mark_published(key, slot, by, now):
     """Record that the developer has the slot's report: status `published`, `published_at`, `published_by`."""
     def change(state):

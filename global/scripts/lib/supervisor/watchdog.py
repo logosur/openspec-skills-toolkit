@@ -2,6 +2,7 @@
 import glob
 import os
 import time
+import traceback
 from datetime import datetime
 
 from . import census, cloud, lock as lock_mod, providers, reports, revival, settings, subprojects, titles, transcripts, util
@@ -104,6 +105,21 @@ def warn_no_mailbox(flagged, every):
             locked.write(key, current)
 
 
+def warn_unseen_reports(unseen):
+    """The last rung of the reports ladder: one desktop notice per undelivered slot (`notified_at` in its state). A
+    notice is not a delivery: the slot stays unpublished. Never raises."""
+    for owner, slot, why in unseen:
+        try:
+            entry = reports.state_read(owner['key'])['slots'].get(slot) or {}
+            if entry.get('notified_at'):
+                continue
+            title, text = reports.unseen_notice(owner, slot, why)
+            if providers.notify(title, text):
+                reports.mark_notified(owner['key'], slot, reports.clock())
+        except Exception:
+            reports.log_error('warn_unseen_reports\n' + traceback.format_exc())
+
+
 def cmd_watchdog(args, pushed=frozenset()):
     """Report supervisor locks whose owner is gone (DEAD) or silent (STALE, with the reason); --notify tells the developer once.
 
@@ -112,7 +128,7 @@ def cmd_watchdog(args, pushed=frozenset()):
     for rec in census.read_json_files(os.path.join(census.cli_dir(), '*.json')):
         if census.pid_alive(rec.get('pid')) and rec.get('hostSessionId'):
             live[rec['hostSessionId']] = rec
-    incidents, no_mailbox = [], []
+    incidents, no_mailbox, unseen = [], [], []
     store = lock_mod.Store()  # reads need no lock: writes are atomic replaces
     now = time.time()
     for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
@@ -152,10 +168,14 @@ def cmd_watchdog(args, pushed=frozenset()):
                 print(f'REPORTS-ADOPTED {key} {adopted[0]} «{adopted[1]}»')
             elif owner.get('started'):
                 print(f'NOREPORTS {key} {owner.get("title") or "-"} since {owner.get("started")}')
+        for slot, why in reports.unseen_slots(owner, reports.clock()):
+            print(f'REPORTUNSEEN {key} {slot}')
+            unseen.append((owner, slot, why))
         incidents.append((key, owner, kind, reason, ts, detail, (live.get(owner.get('session_id')) or {}).get('sessionId') in pushed))
     if not args.notify:
         return 0
     warn_no_mailbox(no_mailbox, [(k, o) for k, o, *_ in incidents])
+    warn_unseen_reports(unseen)
     for key, owner, kind, reason, ts, detail, was_pushed in incidents:
         stamp = datetime.fromtimestamp(ts).strftime('%H:%M') if ts else util.clock(owner.get('heartbeat'))
         title, project = owner.get('title') or owner.get('session_id'), subprojects.lock_project_name(owner, key)
