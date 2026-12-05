@@ -62,13 +62,13 @@ Rules for every task:
 
 ## 4. Launch gate (WW: born bounded; never-ending and hand-made polls; developer waits; fail open)
 
-- [ ] 4.1 `global/hooks/wait-gate` (PreToolUse on `Bash|mcp__.*__run_in_terminal`, background and terminal only),
+- [x] 4.1 `global/hooks/wait-gate` (PreToolUse on `Bash|mcp__.*__run_in_terminal`, background and terminal only),
   shared parsing with `waits.py`, deny log. Check: tests «the harness's usual until loop», «same loop with a bound»,
   «foreground», «canonical wait without a timeout», «eight-hour bound», «watcher is exempt».
-- [ ] 4.2 Self-matching `pgrep -f`/`pkill -f`, hand-made polls of detached ids and cloud runs, developer paths. Check:
+- [x] 4.2 Self-matching `pgrep -f`/`pkill -f`, hand-made polls of detached ids and cloud runs, developer paths. Check:
   tests «self-matching pgrep», «hand-made poll of a detached job», «waiting for a download».
-- [ ] 4.3 Fail open, `wait_gate_enabled`. Check: tests «unparseable input», «turned off».
-- [ ] 4.4 Wiring: line in `global/settings/hooks.supervision.json`, file in `global/modules/supervision.yaml`, contract
+- [x] 4.3 Fail open, `wait_gate_enabled`. Check: tests «unparseable input», «turned off».
+- [x] 4.4 Wiring: line in `global/settings/hooks.supervision.json`, file in `global/modules/supervision.yaml`, contract
   `global/contracts/wait-gate.yaml` with probes (bounded passes, unbounded background denied, foreground passes,
   corrupt config still works, bad stdin passes). Check: `python3 scripts/validate-toolkit.py` exits 0.
 
