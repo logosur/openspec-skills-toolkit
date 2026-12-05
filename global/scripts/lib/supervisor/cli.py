@@ -3,7 +3,7 @@ import argparse
 import sys
 
 from . import (
-    actions, backlog, census, closable, closing, cloud, hook as hook_mod, integration,
+    actions, backlog, baton, census, closable, closing, cloud, hook as hook_mod, integration,
     lint, lock as lock_mod, projects, rc, recycle, revival, settings, subprojects, titles, usage_role, watch,
     watchdog, workmode,
 )
@@ -166,6 +166,10 @@ def build_parser():
                    help="the account's usage of the current window in percent, as the app's usage tool gave it (T2)")
     p.add_argument('--wait-timeout', type=float, default=None, metavar='SECONDS',
                    help='the timeout of the watcher the caller is about to arm: above cache_ttl_min it is T1')
+    p.add_argument('--baton-path', action='store_true', help='print the absolute path of the baton of --session')
+    p = add('baton', baton.cmd_baton, json_out=True, scoped=True)
+    p.add_argument('--lint', action='store_true', required=True, help='report every problem of the baton of --session')
+    p.add_argument('--session', required=True)
     p = add('revive', revival.cmd_revive, json_out=True, directory=False)
     p.add_argument('--plan', action='store_true',
                    help='(default) list the supervisors, and the sessions an API error cut, to wake now')

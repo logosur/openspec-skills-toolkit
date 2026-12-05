@@ -121,6 +121,14 @@ def lock_sessions(lock):
     return [(role, sid) for role, sid in rc.sessions_of(lock, records) if role in wanted], records
 
 
+def role_of(lock, sid):
+    """The role of a session of the lock (any role, enabled or not), else None."""
+    for role, other in rc.sessions_of(lock, titles.app_records([sid])):
+        if other == sid:
+            return role
+    return None
+
+
 def cli_pid(sid):
     """Pid of the live CLI process of a session (its CLI session file), else None."""
     best = None
@@ -213,7 +221,7 @@ def flight_rows(lock):
     registry = lock.get('registry')
     if not registry:
         return []
-    folder = registry if os.path.isdir(registry) else os.path.dirname(registry)
+    folder = os.path.dirname(registry) if registry.endswith('.md') else registry
     files = sorted(glob.glob(os.path.join(glob.escape(folder), 'SUPERVISOR-*.md')), key=util.file_mtime)
     path = files[-1] if files else registry   # the newest registry of the folder is the live one (as for the guard)
     try:
@@ -428,6 +436,14 @@ def cmd_recycle(args):
         lock = store.read(project['key'])
     if lock is None:
         print(f'NO LOCK {project["key"]}', file=sys.stderr)
+        return 0
+    if getattr(args, 'baton_path', False):
+        from . import baton  # lazily: baton imports this module
+        role = role_of(lock, args.session) if args.session else None
+        if role is None:
+            print(f'NOT A SESSION OF {lock["key"]}: {args.session}', file=sys.stderr)
+            return 7
+        print(baton.baton_path(lock, role, warn=lambda note: print(note, file=sys.stderr)))
         return 0
     rows = evaluate(lock, time.time(), caller=args.session, usage_pct=args.usage_pct, wait_timeout=args.wait_timeout,
                     project=project)

@@ -111,9 +111,9 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
 
 ## 3. Baton
 
-- [ ] 3.1 `recycle --baton-path` with the template and its fall-back (SR «written to the configured path»).
+- [x] 3.1 `recycle --baton-path` with the template and its fall-back (SR «written to the configured path»).
   Check: default, template, relative template, unknown placeholder.
-- [ ] 3.2 `baton --lint` with every finding of SR «The baton lint finds structural problems» and «… stale or missing hand-over content».
+- [x] 3.2 `baton --lint` with every finding of SR «The baton lint finds structural problems» and «… stale or missing hand-over content».
   Check: one fixture per finding plus a clean baton; mutation of the size and age checks fails a test.
 
 ## 4. Apply, clear and pick-up
