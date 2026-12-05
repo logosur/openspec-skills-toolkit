@@ -184,11 +184,16 @@ Order of one recycle (runs at a turn end; the clear happens once the turn ends, 
    For a helper or a child, `--done <id> --result cleared` is valid, because the starter's clear of an idle session is
    immediate; observation still sets `cleared_at`.
 
-**The applying turn must end on the old context without being reopened.** Between `--apply` (marker applied) and the
-observed clear, the owner's whole Stop branch is exempt: the hook returns `''` and logs one line. Otherwise any Stop block
-(the report block at guard entry, which is when T1 fires; titles; the language check; the missing watcher) would reopen
-the turn on the big context, and the queued clear would be dropped or paid for. The exemption ends at `cleared_at`, at
-`declined`/`error`, or at `pickup_deadline_min`, whichever comes first.
+**The applying turn must end on the old context without being reopened.** Exactly one Stop is exempt: the owner's first
+Stop after `applied_at`, and only if its transcript has no user record (typed message or answered dialog) after
+`applied_at`. For that Stop the hook returns `''` and logs one line. Otherwise any Stop block would reopen the turn on the
+big context, and the queued clear would be dropped or paid for: the report block at guard entry (which is when T1
+fires), titles, the language check, the missing watcher.
+
+Any later Stop gets the normal gates. A user record after `applied_at` with no `cleared_at` means the app dropped the
+queued clear (F16). The recycle is then marked `not-cleared` at once, at that Stop or at the next detector run, without
+waiting for `pickup_deadline_min`; B11 is lifted, and B2/B3 are evaluated again. So a developer who writes during the
+recycle gets his answer, and the supervisor cannot end that turn without its watcher.
 
 **The skill proof.** `--apply` does not touch `skill_seen`. Doing so would make the Stop gate (F7: `skill_newer` returns
 the skill's mtime when `skill_seen` is missing) block the applying turn itself. The old context would then invoke the
