@@ -183,12 +183,106 @@ class Projects(Base):
         self.assertEqual(po.checkout_of(os.path.join(self.repo, '.git')), (self.repo, self.repo))
 
 
+REASON = 'builds the cloud test image when the lock file changes'
+DECIDED = {'actions_auto_allowed': [{'workflow': 'deps.yml', 'why': REASON}]}
+
+
+class Decided(Base):
+    """Keys the project's supervisor decides (class `decide`) and how they leave an approval alone."""
+
+    def test_a_decided_key_is_in_force_without_any_approval(self):
+        self.write('supervision', DECIDED)
+        self.assertEqual(po.get('supervision', 'actions_auto_allowed', self.repo), DECIDED['actions_auto_allowed'])
+        self.assertEqual(po.KEYS['supervision']['actions_auto_allowed'][1], po.DECIDE)
+
+    def test_a_filler_reason_is_a_problem_and_the_key_counts_as_absent(self):
+        for why in ('', '   ', 'x', 'needed', 'TODO', 'n/a', '<reason>', 'the <motivo> goes here please', 'CI', 'needed for CI',
+                    'required by the build'[:19], None, 3):
+            with self.subTest(why=why):
+                entry = {'workflow': 'deps.yml'} if why is None else {'workflow': 'deps.yml', 'why': why}
+                self.write('supervision', {'actions_auto_allowed': [entry]})
+                values, problems = po.parse('supervision', po.locate('supervision', self.repo)[1])
+                self.assertNotIn('actions_auto_allowed', values)
+                self.assertTrue(any('actions_auto_allowed' in p and 'deps.yml' in p or 'why' in p for p in problems),
+                                problems)
+                self.assertIsNone(po.get('supervision', 'actions_auto_allowed', self.repo))
+
+    def test_a_short_honest_reason_passes(self):
+        for why in (REASON, 'the iOS build runs only on macOS', 'publishes the docs site on release tags'):
+            self.assertEqual(po.reason_problem(why), '', why)
+
+    def test_declaring_a_workflow_keeps_an_approved_grant(self):
+        path = self.write('supervision', {'free_messages': True})
+        self.approve('supervision')
+        with open(path, 'w', encoding='utf-8') as handle:
+            json.dump(dict({'free_messages': True}, **DECIDED), handle, indent=2)
+        self.assertTrue(po.flag('supervision', 'free_messages', self.repo), 'only a decided key changed')
+        with open(path, 'w', encoding='utf-8') as handle:
+            json.dump({'free_messages': True, 'actions_auto_allowed': [{'workflow': 'other.yml', 'why': REASON}]}, handle)
+        self.assertTrue(po.flag('supervision', 'free_messages', self.repo), 'the supervisor changes its mind again')
+
+    def test_changing_the_grant_or_only_the_formatting_withdraws_it(self):
+        path = self.write('supervision', dict({'free_messages': True}, **DECIDED))
+        self.approve('supervision')
+        with open(path, 'w', encoding='utf-8') as handle:
+            json.dump(dict({'free_messages': False}, **DECIDED), handle)
+        self.assertIsNot(po.get('supervision', 'free_messages', self.repo), False, 'unapproved: the default')
+        self.assertFalse(po.flag('supervision', 'free_messages', self.repo))
+        with open(path, 'w', encoding='utf-8') as handle:
+            json.dump(dict({'free_messages': True, 'deploy_excluded': True}, **DECIDED), handle)
+        self.assertFalse(po.flag('supervision', 'free_messages', self.repo), 'another non-decided key changed')
+        with open(path, 'w', encoding='utf-8') as handle:
+            json.dump(dict({'free_messages': True}, **DECIDED), handle, indent=4)
+        self.assertFalse(po.flag('supervision', 'free_messages', self.repo), 'formatting only: a new approval')
+
+    def test_an_approval_recorded_before_keeps_working_and_is_upgraded(self):
+        path = self.write('supervision', {'free_messages': True})
+        raw = po.locate('supervision', self.repo)[1]
+        state = os.path.join(self.tmp, 'state')
+        os.makedirs(state)
+        with open(os.path.join(state, 'approved.json'), 'w', encoding='utf-8') as handle:
+            json.dump({self.repo: {'supervision': {'sha256': po.digest(raw), 'ts': 'x', 'note': 'old'}}}, handle)
+        self.assertTrue(po.flag('supervision', 'free_messages', self.repo))
+        with open(os.path.join(state, 'approved.json'), encoding='utf-8') as handle:
+            entry = json.load(handle)[self.repo]['supervision']
+        self.assertEqual((entry['note'], entry['sha256']), ('old', po.digest(raw)))
+        self.assertIn('grants_sha256', entry)
+        with open(path, 'w', encoding='utf-8') as handle:
+            json.dump(dict({'free_messages': True}, **DECIDED), handle)
+        self.assertTrue(po.flag('supervision', 'free_messages', self.repo))
+
+    def test_a_legacy_approval_of_other_bytes_is_not_upgraded(self):
+        self.write('supervision', {'free_messages': True})
+        state = os.path.join(self.tmp, 'state')
+        os.makedirs(state)
+        with open(os.path.join(state, 'approved.json'), 'w', encoding='utf-8') as handle:
+            json.dump({self.repo: {'supervision': {'sha256': 'f' * 64, 'ts': 'x'}}}, handle)
+        self.assertFalse(po.flag('supervision', 'free_messages', self.repo))
+        with open(os.path.join(state, 'approved.json'), encoding='utf-8') as handle:
+            self.assertNotIn('grants_sha256', json.load(handle)[self.repo]['supervision'])
+
+    def test_show_and_keys_say_who_decides(self):
+        self.write('supervision', DECIDED)
+        out = self.cli('show').stdout
+        self.assertIn('no approval needed', out)
+        self.assertIn("[decide] in force (decided by the project's supervisor; no approval)", out)
+        self.assertEqual(self.cli('check').returncode, 0)
+        table = json.loads(self.cli('keys', '--json').stdout)
+        self.assertEqual(table['supervision']['actions_auto_allowed']['class'], 'decide')
+        self.assertEqual(table['supervision']['actions_auto_allowed']['shape'], 'list')
+        self.write('supervision', dict({'free_messages': True}, **DECIDED))
+        out = self.cli('show').stdout
+        self.assertIn('not approved', out)
+        self.assertIn('[grant] NOT in force', out)
+        self.assertIn('[decide] in force', out)
+
+
 class Table(unittest.TestCase):
     def test_every_key_has_a_shape_a_class_and_a_meaning(self):
         for piece, keys in po.KEYS.items():
             for key, (shape, kind, meaning) in keys.items():
                 self.assertIn(shape, (bool, dict, list), (piece, key))
-                self.assertIn(kind, (po.RESTRICT, po.DECLARE, po.GRANT), (piece, key))
+                self.assertIn(kind, (po.RESTRICT, po.DECLARE, po.DECIDE, po.GRANT), (piece, key))
                 self.assertTrue(meaning.strip(), (piece, key))
 
     def test_every_machine_key_maps_to_a_project_key(self):
