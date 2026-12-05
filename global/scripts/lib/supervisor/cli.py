@@ -166,6 +166,13 @@ def build_parser():
                    help="the account's usage of the current window in percent, as the app's usage tool gave it (T2)")
     p.add_argument('--wait-timeout', type=float, default=None, metavar='SECONDS',
                    help='the timeout of the watcher the caller is about to arm: above cache_ttl_min it is T1')
+    p.add_argument('--apply', action='store_true', help='re-check the blockers and the baton, write the marker, print the next step')
+    p.add_argument('--target', metavar='ID|self', help='with --apply: the session to recycle')
+    p.add_argument('--done', metavar='ID|self', help='record the app answer for this session (with --result)')
+    p.add_argument('--result', choices=('queued', 'cleared', 'declined', 'error'), help='with --done')
+    p.add_argument('--why', help='with --done declined|error: the reason')
+    p.add_argument('--picked-up', action='store_true', help='confirm that --session picked up from its baton')
+    p.add_argument('--wake-text', metavar='ID', help='print the role text of a recycled helper (starts the next message to it)')
     p.add_argument('--baton-path', action='store_true', help='print the absolute path of the baton of --session')
     p = add('baton', baton.cmd_baton, json_out=True, scoped=True)
     p.add_argument('--lint', action='store_true', required=True, help='report every problem of the baton of --session')

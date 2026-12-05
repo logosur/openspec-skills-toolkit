@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 
-from . import (backlog, census, ctxread, developer, lock as lock_mod, projects, providers, rc, settings,
+from . import (backlog, recycle_apply, census, ctxread, developer, lock as lock_mod, projects, providers, rc, settings,
                titles, transcripts, util)
 
 TRIGGERS = ('T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7')
@@ -354,12 +354,15 @@ def first_blocker(role, sid, lock, facts, record, now, caller, project_dir=None)
             return 'B8'
     if role == 'closer' and any(in_flight(r) and r['owner'] == sid for r in rows if 'cierre' in (r['type'] or '').lower()):
         return 'B9'
-    marker = read_marker(sid)
+    marker = facts.get('marker') or read_marker(sid)
     declined = util.num(marker.get('declined_at'))
     if declined is not None and now - declined < c['declined_wait_min'] * 60:
         return 'B10'
-    if util.num(marker.get('applied_at')) is not None and util.num(marker.get('picked_up_at')) is None \
-            and marker.get('declined_at') is None and not marker.get('error'):
+    applied = util.num(marker.get('applied_at'))
+    if applied is not None and now - applied < 24 * 3600 and util.num(marker.get('picked_up_at')) is None \
+            and marker.get('declined_at') is None and not marker.get('error') \
+            and util.num(marker.get('not_cleared_at')) is None \
+            and not (role != 'supervisor' and util.num(marker.get('cleared_at')) is not None):
         return 'B11'
     if role == CHILD:
         spawned = (record or {}).get('spawnedFrom')
@@ -392,8 +395,10 @@ def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=
                 util.hook_log('wait-errors.log', 'recycle read failed: ' + repr(sys.exc_info()[1])[:300])
                 info = None
             ctx = info['ctx_now'] if info else None
+            marker = recycle_apply.observe(sid, record, now) if os.path.exists(marker_path(sid)) else {}
+            failed = recycle_apply.pickup_failed(marker, role, now)
             observe_ceiling(sess, ctx, c['max_context_tokens'])
-            facts = {'sid': sid, 'info': info, 'ctx': ctx, 'path': path, 'cwd': record.get('cwd'),
+            facts = {'sid': sid, 'info': info, 'marker': marker, 'ctx': ctx, 'path': path, 'cwd': record.get('cwd'),
                      'status': row_c.get('status'), 'idle_s': row_c.get('idle_s'),
                      'last_activity': row_c.get('last_activity'),
                      'born': (util.num(record.get('createdAt')) or 0) / 1000 or None}
@@ -401,14 +406,15 @@ def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=
                                    wait_timeout if sid == caller else None) if ctx is not None else {}
             saving = saving_of(role, ctx) if ctx is not None else None
             min_saving = c['min_saving_tokens'].get(role, c['min_saving_tokens']['child'])
-            due = bool(fired) and saving is not None and saving >= min_saving
+            due = bool(fired) and saving is not None and saving >= min_saving and not failed
             trigger = next((t for t in TRIGGERS if t in fired), None) if due else None
             held = first_blocker(role, sid, lock, facts, record, now, caller) if due else None
             ceiling = c['max_context_tokens']
             out.append({'session': sid, 'role': role, 'ctx_now': ctx, 'max_context_tokens': ceiling,
                         'tokens_to_ceiling': (max(0, ceiling - ctx) if ceiling and ctx is not None else None),
                         'due': due, 'trigger': trigger, 'triggers': sorted(fired), 'episodes': fired if due else {},
-                        'saving': saving, 'min_saving': min_saving, 'held': held, 'runnable': bool(due and not held)})
+                        'saving': saving, 'min_saving': min_saving, 'held': held, 'runnable': bool(due and not held),
+                        'pickup_failed': failed})
     return out
 
 
@@ -426,6 +432,10 @@ def exit_code(rows):
 def cmd_recycle(args):
     """`recycle [--session S] [--json] [--usage-pct N] [--wait-timeout SECONDS] [--dir D] [--subproject ID]`."""
     if not enabled():
+        if getattr(args, 'apply', False) or getattr(args, 'done', None) or getattr(args, 'picked_up', False) \
+                or getattr(args, 'wake_text', None):
+            print('RECYCLE-OFF session recycling is off (recycle.enabled)', file=sys.stderr)
+            return 7
         if args.json:
             print(json.dumps({'enabled': False, 'sessions': []}))
         else:
@@ -437,6 +447,14 @@ def cmd_recycle(args):
     if lock is None:
         print(f'NO LOCK {project["key"]}', file=sys.stderr)
         return 0
+    if getattr(args, 'apply', False):
+        return recycle_apply.cmd_apply(args)
+    if getattr(args, 'done', None):
+        return recycle_apply.cmd_done(args)
+    if getattr(args, 'picked_up', False):
+        return recycle_apply.cmd_picked_up(args)
+    if getattr(args, 'wake_text', None):
+        return recycle_apply.cmd_wake_text(args)
     if getattr(args, 'baton_path', False):
         from . import baton  # lazily: baton imports this module
         role = role_of(lock, args.session) if args.session else None
@@ -451,6 +469,8 @@ def cmd_recycle(args):
         print(json.dumps({'enabled': True, 'lock': lock.get('key'), 'sessions': rows}, indent=2, sort_keys=True))
     else:
         for row in rows:
+            if row['pickup_failed']:
+                print(f'PICKUP-FAILED {row["session"]}')
             if row['due']:
                 print(line_of(row))
     return exit_code(rows)

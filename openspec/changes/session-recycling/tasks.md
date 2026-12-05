@@ -118,7 +118,7 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
 
 ## 4. Apply, clear and pick-up
 
-- [ ] 4.1 `recycle --apply`, `--done` (`queued|cleared|declined|error`), `--picked-up` with the marker and logs; `cleared_at`
+- [x] 4.1 `recycle --apply`, `--done` (`queued|cleared|declined|error`), `--picked-up` with the marker and logs; `cleared_at`
   set only on an observed clear (SR «Applying a recycle leaves a marker and logs», «A clear counts only when observed…», «pick-up is confirmed»; D7).
   Check: refusal writes nothing (lock file and marker directory unchanged); success writes the marker and both log lines
   and leaves `skill_seen` unchanged; `--done self --result cleared` exits 7; `--picked-up` without a marker exits 7.
@@ -138,7 +138,7 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
 - [ ] 4.4 Scheduled task: deliver `recycled` targets (and, only if 0.1 required it, the Remote Control off/clear/on steps)
   in `global/scheduled-tasks/reanimar-supervisoras/SKILL.md`.
   Check: contract probe in `global/contracts/` for the new reason; the task text names no project.
-- [ ] 4.5 Clear dropped and pick-up failed detection (SR «pick-up is confirmed and a failed pick-up falls back»).
+- [x] 4.5 Clear dropped and pick-up failed detection (SR «pick-up is confirmed and a failed pick-up falls back»).
   Check: both scenarios.
 
 ## 5. Signals and gate
