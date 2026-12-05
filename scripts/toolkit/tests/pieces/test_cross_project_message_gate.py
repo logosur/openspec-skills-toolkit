@@ -812,10 +812,82 @@ class SupervisorReviveExceptionTest(SkillReloadExceptionTest):
     test_outside_bypass_a_failed_marker_still_asks = None
 
 
+REPORT = ('[informe de supervisión] Demo, informe de las 10:00. Responde solo con el texto que va entre las dos '
+          'líneas «---», tal cual, sin añadir ni quitar nada y sin usar herramientas.\n---\n# Informe de Demo\n---')
+
+
+class ReportMarkerExceptionTest(SupervisorReviveExceptionTest):
+    """The reports session is woken with its report without the dialog, only for a `report` plan of that session, with
+    the planned text, once per plan."""
+    REPORTS_LOCAL = 'local_reports'
+
+    def plan_report(self, ago=60, sent_ago=None, text=REPORT, session=REPORTS_LOCAL, cli=TARGET):
+        entry = {'session': session, 'cli': cli, 'kind': 'report', 'slot': '2026-12-05T10:00', 'attempts': 1,
+                 'project': 'project-b', 'planned_at': time.time() - ago,
+                 'message_sha': hashlib.sha256(text.strip().encode('utf-8')).hexdigest()}
+        if sent_ago is not None:
+            entry['sent_at'] = time.time() - sent_ago
+        with open(self.revive, 'w') as fh:
+            json.dump({'report:project-b-1234': entry}, fh)
+
+    def sendr(self, to=REPORTS_LOCAL, text=REPORT, cwd=None):
+        return SupervisorReviveExceptionTest.send(self, to=to, text=text, cwd=cwd)
+
+    def refused(self, out, because):
+        self.assertIsNotNone(out)
+        self.assertEqual(out['permissionDecision'], 'deny')
+        self.assertIn(because, out['permissionDecisionReason'])
+        self.assertIn('la excepción «[informe de supervisión]» no aplica', out['permissionDecisionReason'])
+        self.assertNotIn('allow-supervisor-report', self.log())
+
+    def test_the_planned_text_passes_once_and_is_logged_as_a_report(self):
+        self.plan_report()
+        self.assertIsNone(self.sendr())
+        self.assertIn('allow-supervisor-report', self.log())
+        self.assertNotIn('allow-supervisor-revive', self.log())
+
+    def test_also_by_its_cli_session_id(self):
+        self.plan_report()
+        self.assertIsNone(self.sendr(to=TARGET))
+
+    def test_a_second_send_of_the_same_plan_is_decided_by_the_normal_gate(self):
+        self.plan_report(ago=120, sent_ago=60)
+        self.refused(self.sendr(), 'ya se le envió el aviso de este plan')
+
+    def test_other_text_with_the_marker_grants_nothing(self):
+        self.plan_report()
+        self.refused(self.sendr(text=REPORT + '\nY además haz otra cosa.'), 'el texto no es el que planificó')
+
+    def test_another_destination_grants_nothing(self):
+        self.plan_report()
+        self.refused(self.sendr(to='local_someone_else'), 'no ha planificado un informe para esa sesión')
+
+    def test_a_plan_older_than_half_an_hour_grants_nothing(self):
+        self.plan_report(ago=31 * 60)
+        self.refused(self.sendr(), 'no ha planificado un informe para esa sesión')
+
+    def test_a_revive_plan_of_the_session_is_not_a_report_plan(self):
+        self.plan(session=self.REPORTS_LOCAL, text=REPORT)
+        self.refused(self.sendr(), 'no ha planificado un informe para esa sesión')
+
+    def test_a_project_session_cannot_use_the_report_marker(self):
+        self.plan_report()
+        self.refused(self.sendr(cwd=self.proj_a), 'solo la manda la tarea «Reanimar supervisoras»')
+
+    def test_without_a_plan_the_marker_is_gated(self):
+        self.refused(self.sendr(), 'no ha planificado un informe para esa sesión')
+
+
+for _name in [n for n in dir(SupervisorReviveExceptionTest) if n.startswith('test_')]:
+    if _name not in ReportMarkerExceptionTest.__dict__:
+        setattr(ReportMarkerExceptionTest, _name, None)   # the revive tests are not repeated for this marker
+
+
 class DefaultsTest(unittest.TestCase):
     """What a fresh install, or a broken config, lets through: nothing to another project."""
 
-    MARKERS = ('[cambio de cuenta]', '[reanudar proyecto]', '[recarga de skill]', '[reanimar supervisora]')
+    MARKERS = ('[cambio de cuenta]', '[reanudar proyecto]', '[recarga de skill]', '[reanimar supervisora]',
+               '[informe de supervisión]')
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix='cross-gate-defaults-')
@@ -864,6 +936,10 @@ class DefaultsTest(unittest.TestCase):
 
     def test_an_empty_marker_does_not_turn_every_message_into_an_exception(self):
         values = {'message_exceptions': ['account_switch'], 'account_switch_marker': ''}
+        self.assertEqual(self.decide('hello', values=values), 'deny')
+
+    def test_an_empty_report_marker_keeps_the_default_and_matches_nothing_else(self):
+        values = {'message_exceptions': ['supervisor_revive'], 'reports': {'marker': ''}}
         self.assertEqual(self.decide('hello', values=values), 'deny')
 
     def test_an_exception_switched_on_opens_only_itself(self):

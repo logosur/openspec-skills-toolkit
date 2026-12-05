@@ -104,17 +104,17 @@ session or send a message to a real session while implementing. `T=scripts.toolk
 
 ## 7. Delivery (SR: woken from outside; proven by comparison; message gate; D7, D8)
 
-- [ ] 7.1 `revival.py`: reason `report` (newest unpublished slot, busy skip, `retry_min`, `max_attempts` then `giveup`
+- [x] 7.1 `revival.py`: reason `report` (newest unpublished slot, busy skip, `retry_min`, `max_attempts` then `giveup`
   and `GIVEUP-REPORT`, supersede older slots), the message of D7, its sha in `revive.json` with kind `report`, held by
   the existing pause, fallback, standby and no-usage holds. Check: unit test class `ReportsReviveTest` with every
   scenario of SR «woken from outside» and the fallback scenario of SR «paused projects».
-- [ ] 7.2 `hook.py`: the reports-session Stop branch (newest incoming message carries the marker for a slot; compare
+- [x] 7.2 `hook.py`: the reports-session Stop branch (newest incoming message carries the marker for a slot; compare
   after the normalisation of D7; `published_at`/`published_by`; one block on mismatch, then a counted failure; a
   developer-opened turn is not judged). Check: unit test class `ReportsDeliveryTest`.
-- [ ] 7.3 `global/hooks/cross-project-message-gate`: the marker exception for a planned `report` entry with the same sha,
+- [x] 7.3 `global/hooks/cross-project-message-gate`: the marker exception for a planned `report` entry with the same sha,
   once per plan, within `supervisor_revive_valid_s`; decision log entries. Check: the gate's unit tests with a temp
   `revive.json` for each SR scenario of «message gate».
-- [ ] 7.4 `global/scheduled-tasks/reanimar-supervisoras/SKILL.md`: add `report` to the list of reasons; the sending step
+- [x] 7.4 `global/scheduled-tasks/reanimar-supervisoras/SKILL.md`: add `report` to the list of reasons; the sending step
   is unchanged. Check: `grep -n "report" global/scheduled-tasks/reanimar-supervisoras/SKILL.md` shows it, and the
   existing revive tests pass.
 

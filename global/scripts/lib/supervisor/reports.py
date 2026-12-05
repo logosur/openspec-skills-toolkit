@@ -647,6 +647,54 @@ def mark_published(key, slot, by, now):
     return state_update(key, change)
 
 
+def wake_message(owner, slot):
+    """The text the reports session is woken with (D7): the marker, one line with the project and the hour, the
+    instruction, and the stored report between two `---` lines. None when the slot has no stored text."""
+    text = read_slot_text(owner['key'], slot)
+    if text is None:
+        return None
+    return (f'{settings.REPORTS_MARKER} {project_name(owner)}, informe de las {slot[11:16]}. Responde solo con el texto '
+            f'que va entre las dos líneas «---», tal cual, sin añadir ni quitar nada y sin usar herramientas.\n---\n'
+            f'{text.rstrip(chr(10))}\n---')
+
+
+def wake_body(message):
+    """The report inside a wake message: what lies between its first `---` line and its last. '' when it has none."""
+    lines = str(message or '').split('\n')
+    marks = [i for i, line in enumerate(lines) if line.strip() == '---']
+    if len(marks) < 2:
+        return ''
+    return '\n'.join(lines[marks[0] + 1:marks[-1]])
+
+
+def plan_wake(owner, now, busy):
+    """What `revive` does for the newest slot of one lock: ('plan', slot, attempt, message), ('giveup', slot),
+    ('wait', slot, minutes), ('busy', slot) or None (nothing to deliver). Counts the attempt in the state; the caller
+    holds the revive lock. Never raises."""
+    try:
+        key, cfg = owner['key'], settings.REPORTS
+        slot, entry = newest_generated(state_read(key))
+        if slot is None or entry.get('status') != 'generated':
+            return None
+        if busy:
+            return ('busy', slot)
+        attempts, last = int(entry.get('attempts') or 0), util.num(entry.get('planned_at')) or 0
+        since = now - last
+        if attempts and since < cfg['retry_min'] * 60:
+            return ('wait', slot, int(since / 60))
+        if attempts >= cfg['max_attempts']:
+            state_update(key, lambda state: state['slots'][slot].update(status='giveup', giveup_at=now))
+            return ('giveup', slot)
+        message = wake_message(owner, slot)
+        if message is None:
+            return None
+        state_update(key, lambda state: state['slots'][slot].update(attempts=attempts + 1, planned_at=now))
+        return ('plan', slot, attempts + 1, message)
+    except Exception:
+        log_error('plan_wake\n' + traceback.format_exc())
+        return None
+
+
 def prune(key, now):
     """Drop the files and entries of slots older than `keep_days`. Under the state lock."""
     cutoff = now - settings.REPORTS['keep_days'] * 86400

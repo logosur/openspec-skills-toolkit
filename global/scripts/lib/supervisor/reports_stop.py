@@ -1,13 +1,14 @@
 """The supervisor's Stop links for the reports session: open it in a developer turn, send unreadable registry text
 back, and hand over a report nobody else could deliver. Each link returns a reason (or ''), once by its own rule, and
 `stop_reasons` joins them so the turn still gets one block."""
+import glob
 import json
 import os
 import re
 import time
 import traceback
 
-from . import ask_gate, human_turns, lock as lock_mod, reports, report_render, settings, util
+from . import ask_gate, census, human_turns, language, lock as lock_mod, reports, report_render, settings, util
 
 TAIL_BYTES = 4 * 1024 * 1024
 DUE_BLOCKS_MAX = 2
@@ -225,4 +226,108 @@ def stop_reasons(owner, local, payload, session, now=None):
         return '\n\n'.join(p for p in parts if p)
     except Exception:
         util.hook_log('hook-errors.log', 'reports-stop\n' + traceback.format_exc().rstrip())
+        return ''
+
+
+# ---------------------------------------------------------------- the reports session's own Stop
+
+def reports_lock_of(session, locks):
+    """(local id, lock) when the CLI session `session` is the registered reports session of one of `locks`, else
+    (None, None). Only the current one: a previous reports session is not asked to deliver."""
+    mine = {lock.get('reports'): lock for lock in locks.values()
+            if isinstance(lock.get('reports'), str) and lock.get('reports')}
+    if not mine:
+        return None, None
+    for rec in census.read_json_files(os.path.join(census.cli_dir(), '*.json')):
+        if rec.get('sessionId') == session and rec.get('hostSessionId') in mine:
+            return rec['hostSessionId'], mine[rec['hostSessionId']]
+    app_base = os.path.dirname(census.app_glob())
+    for local, lock in mine.items():
+        for rec in census.read_json_files(os.path.join(app_base, glob.escape(local) + '.json')):
+            if rec.get('cliSessionId') == session:
+                return local, lock
+    return None, None
+
+
+def record_text(rec):
+    """The text a transcript record brings into the session: a user message or a queued one; '' for anything else
+    (a tool result included)."""
+    if rec.get('type') == 'attachment':
+        att = rec.get('attachment')
+        content = att.get('prompt') if isinstance(att, dict) and att.get('type') == 'queued_command' else None
+    elif rec.get('type') == 'user':
+        content = (rec.get('message') or {}).get('content')
+        if isinstance(content, list) and any(isinstance(i, dict) and i.get('type') == 'tool_result' for i in content):
+            return ''
+    else:
+        return ''
+    return human_turns.block_text(content)[0]
+
+
+def newest_incoming(recs):
+    """('report', text) when the newest incoming message of the transcript carries the report marker, ('human', text)
+    when it is the developer's, (None, '') when there is none. Other automatic notices are not messages."""
+    for rec in reversed(recs):
+        text = record_text(rec)
+        if not text:
+            continue
+        if settings.REPORTS_MARKER in text:
+            return 'report', text
+        if human_turns.human_input(rec):
+            return 'human', text
+    return None, ''
+
+
+def slot_of_message(key, text):
+    """The slot whose stored report is the one inside the waking message, or None (an older or unknown message)."""
+    body = reports.normalised(reports.wake_body(text))
+    if not body:
+        return None
+    for sid, entry in sorted(reports.state_read(key)['slots'].items(), reverse=True):
+        if entry.get('status') in ('generated', 'giveup') and reports.normalised(reports.read_slot_text(key, sid) or '') == body:
+            return sid
+    return None
+
+
+def count_failure(key, slot, now):
+    def change(state):
+        entry = state['slots'].get(slot)
+        if entry is not None:
+            entry['failures'] = int(entry.get('failures') or 0) + 1
+            entry['wrong_at'] = now
+    reports.state_update(key, change)
+
+
+def session_stop(owner, payload, session, now=None):
+    """The Stop of the reports session: the answer to a waking message has to be the stored report, nothing else.
+    Equal after normalising: published by the reports session. Different: one block asking for exactly the report,
+    and on the retry a counted failure. A turn the developer opened is not judged. Returns the reason or ''. Never
+    raises."""
+    try:
+        if not reports.generating(owner):
+            return ''
+        now = time.time() if now is None else now
+        key = owner['key']
+        path = payload.get('transcript_path')
+        recs = turn_records(path, 0) if isinstance(path, str) else []
+        kind, text = newest_incoming(recs)
+        if kind != 'report':
+            return ''
+        slot = slot_of_message(key, text)
+        if slot is None:
+            return ''
+        stored = reports.read_slot_text(key, slot)
+        final = language.final_text(payload, session)
+        if reports.normalised(final) == reports.normalised(stored):
+            reports.mark_published(key, slot, 'reports', now)
+            return ''
+        if payload.get('stop_hook_active'):
+            count_failure(key, slot, now)
+            util.hook_log('hook.log', f'{key} reports session answered {slot} with another text twice; not blocked again')
+            return ''
+        return (f'Tu mensaje final tiene que ser exactamente el informe de las {hour_of(slot)}: el texto que va entre '
+                f'las dos líneas «---» del mensaje que te despertó, tal cual, sin resumirlo, sin añadir ni quitar nada '
+                f'y sin usar herramientas. Escríbelo ahora como mensaje final.')
+    except Exception:
+        util.hook_log('hook-errors.log', 'reports-session-stop\n' + traceback.format_exc().rstrip())
         return ''
