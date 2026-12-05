@@ -1160,5 +1160,220 @@ class ReportsTitlesTest(ReportsRealLockBase):
             json.dump({'remote_control_always': True}, fh)
 
 
+class ReportsStopTest(ReportsRealLockBase):
+    """The supervisor's Stop links: open the reports session in a developer turn, the lint gate, the ladder's rung 2."""
+    TITLE = 'Informes de la supervisión de demo'
+    OFFER = 'mcp__ccd_session__start_session'
+
+    def setUp(self):
+        super().setUp()
+        self.app_record('local_sup', title='Supervisión de demo', cwd=self.repo_dir, cliSessionId='cli-sup')
+        self.transcript = os.path.join(self.tmp, 'sup.jsonl')
+        open(self.transcript, 'w').close()
+        self.clock = 0.0
+
+    PARTE = ('En espera, no parada. Esperamos a que la implementadora pase las pruebas completas; sin ese verde no se '
+             'integra. Lo acabo de comprobar: su trabajo es el primero de la cola (`heavy-job status`: primero de 10) y '
+             'main no se ha movido (`git log -1 origin/main`: 3f2a9c1). ' + 'Sigo mirando la cola y relanzo si muere. ' * 4)
+
+    def stamp(self):
+        import time
+        self.clock = max(self.clock + 0.002, time.time())
+        return datetime.datetime.fromtimestamp(self.clock, datetime.timezone.utc).strftime(
+            '%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z'
+
+    def write(self, *records):
+        with open(self.transcript, 'a') as fh:
+            for rec in records:
+                fh.write(json.dumps({'timestamp': self.stamp(), **rec}) + '\n')
+
+    def developer(self, text='sigue con lo que estabas haciendo'):
+        self.write({'type': 'user', 'origin': {'kind': 'human'}, 'message': {'role': 'user', 'content': text}})
+
+    def automatic(self):
+        self.write({'type': 'user', 'origin': {'kind': 'task-notification'},
+                    'message': {'role': 'user', 'content': '<task-notification>una tarea acabó</task-notification>'}})
+
+    def stop(self, text=None, active=False):
+        text = self.PARTE if text is None else text
+        payload = {'hook_event_name': 'Stop', 'session_id': 'cli-sup', 'cwd': self.repo_dir,
+                   'stop_hook_active': active, 'last_assistant_message': text, 'transcript_path': self.transcript,
+                   'background_tasks': [{'status': 'running', 'command':
+                                         '~/.claude/scripts/supervisor-lock wait --owner local_sup --timeout 600'}]}
+        r = self.run_cli('hook', stdin=json.dumps(payload))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn('Traceback', r.stderr)
+        return json.loads(r.stdout)['reason'] if r.stdout.strip() else ''
+
+    def offer(self, ident, result, error=False, title=None):
+        self.write({'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+            {'type': 'tool_use', 'id': ident, 'name': self.OFFER, 'input': {'title': title or self.TITLE, 'prompt': 'x'}}]}},
+            {'type': 'user', 'message': {'role': 'user', 'content': [
+                {'type': 'tool_result', 'tool_use_id': ident, 'content': result, 'is_error': error}]}})
+
+    def hook_state(self):
+        return read_json(os.path.join(self.home, '.claude', 'supervisor', 'reports', self.key, 'hook.json'))
+
+    def test_a_developer_turn_without_a_reports_session_blocks_once_with_the_call(self):
+        self.age(30)
+        self.developer()
+        reason = self.stop()
+        for piece in (self.TITLE, 'start_session', 'beat --session local_sup --reports', 'detach_session', 'Messenger'):
+            self.assertIn(piece, reason)
+        self.assertEqual(self.stop(active=True), '')
+
+    def test_an_automatic_turn_does_not_block_for_it(self):
+        self.age(30)
+        self.automatic()
+        self.assertNotIn(self.TITLE, self.stop())
+
+    def test_the_next_automatic_turn_after_a_developer_one_does_not_block_either(self):
+        self.age(30)
+        self.developer()
+        self.assertIn(self.TITLE, self.stop())
+        self.automatic()
+        self.assertNotIn(self.TITLE, self.stop())
+
+    def test_a_young_lock_or_a_registered_session_is_not_asked(self):
+        self.developer()
+        self.assertNotIn(self.TITLE, self.stop())
+        self.age(30)
+        self.app_record('local_r', cwd=self.repo_dir)
+        self.edit_lock(reports='local_r')
+        self.developer()
+        self.assertNotIn(self.TITLE, self.stop())
+
+    def test_the_option_off_asks_nothing(self):
+        self.config_reports(enabled=False)
+        self.age(30)
+        self.developer()
+        self.assertNotIn(self.TITLE, self.stop())
+
+    def test_a_paused_project_asks_nothing(self):
+        self.age(30)
+        self.developer()
+        self.env.update(self.pause_bin(True))
+        self.assertEqual(self.stop(), '')
+
+    def test_a_refusal_in_the_transcript_is_recorded_and_not_asked_again(self):
+        self.age(30)
+        self.developer()
+        self.offer('t1', 'La app rechazó abrir la sesión: solo en un turno del desarrollador', error=True)
+        self.assertNotIn(self.TITLE, self.stop())
+        lock = self.lock()
+        self.assertIn('rechaz', lock['reports_declined_text'])
+        self.assertTrue(lock['reports_declined_at'])
+        self.developer()
+        self.assertNotIn(self.TITLE, self.stop())
+
+    def test_a_refusal_of_another_session_is_not_this_ones(self):
+        self.age(30)
+        self.developer()
+        self.offer('t1', 'rechazado', error=True, title='Otra sesión de trabajo')
+        self.assertIn(self.TITLE, self.stop())
+        self.assertNotIn('reports_declined_at', self.lock())
+
+    def test_a_claimed_refusal_without_a_call_does_not_count(self):
+        self.age(30)
+        self.beat('--reports-declined', 'no se pudo')
+        self.developer()
+        self.assertIn(self.TITLE, self.stop())
+
+    def test_the_wait_ends_on_the_next_developer_turn_after_the_delay(self):
+        self.age(30)
+        recent = datetime.datetime.now().astimezone() - datetime.timedelta(minutes=30)
+        self.edit_lock(reports_declined_at=recent.isoformat(timespec='seconds'), reports_declined_text='no')
+        self.developer()
+        self.assertNotIn(self.TITLE, self.stop())
+        old = datetime.datetime.now().astimezone() - datetime.timedelta(hours=3)
+        self.edit_lock(reports_declined_at=old.isoformat(timespec='seconds'))
+        self.developer()
+        self.assertIn(self.TITLE, self.stop())
+
+    def test_the_marker_message_is_not_a_developer_input(self):
+        out = self.python(tsl.LOADER + """
+import json
+lock = load('supervisor_lock')
+human, settings = lock._module('human_turns'), lock._module('settings')
+rec = lambda text: {'type': 'user', 'origin': {'kind': 'human'}, 'message': {'content': text}}
+print(json.dumps([human.human_input(rec('hola')), human.human_input(rec(settings.REPORTS_MARKER + ' demo, informe'))]))
+""")
+        self.assertEqual(json.loads(out), [True, False])
+
+    # ---- the lint gate
+
+    def registry(self, text):
+        path = os.path.join(self.tmp, 'SUPERVISOR-demo.md')
+        with open(path, 'w') as fh:
+            fh.write(text)
+        self.edit_lock(registry=path)
+
+    BAD = '## Meta\nQue el producto salga.\n'
+    CODE = ('## Objetivos\n| Objetivo | Criterio | Estado |\n|---|---|---|\n'
+            '| Terminar T3.2 en local_ab12cd34 | pruebas en verde | en curso |\n')
+
+    def test_lint_findings_block_once_per_registry_version(self):
+        self.registry(self.BAD)
+        first = self.stop()
+        self.assertIn('tabla de objetivos', first)
+        self.assertEqual(self.stop(), '')
+        self.registry(self.CODE)
+        third = self.stop()
+        self.assertIn('código interno', third)
+        self.assertEqual(self.stop(), '')
+
+    def test_a_clean_registry_and_a_missing_one_do_not_block(self):
+        self.assertEqual(self.stop(), '')
+        self.registry('## Objetivos\n| Objetivo | Criterio | Estado |\n|---|---|---|\n'
+                      '| Que el login funcione | un usuario entra | en curso |\n')
+        self.assertEqual(self.stop(), '')
+
+    # ---- rung 2: the supervisor delivers
+
+    def slot_in_the_past(self, minutes=50):
+        instant = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes)
+        hhmm = instant.strftime('%H:%M')
+        self.config_reports(slots=[hhmm])
+        self.age(600)
+        self.edit_lock(registry='')
+        later = (instant + datetime.timedelta(minutes=1)).isoformat(timespec='seconds')
+        r = self.run_cli('report', '--ensure', '--session', 'local_sup', '--now', later)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        slot = instant.strftime('%Y-%m-%dT%H:%M')
+        self.assertIn(f'GENERATED {self.key} {slot}', r.stdout)
+        return slot
+
+    def test_an_undelivered_slot_blocks_at_most_twice_naming_the_show_command(self):
+        slot = self.slot_in_the_past()
+        first = self.stop()
+        self.assertIn(f'report --show {slot} --session local_sup', first)
+        self.assertIn(slot[11:16], first)
+        self.assertIn(f'report --show {slot}', self.stop())
+        self.assertEqual(self.stop(), '')
+
+    def test_a_final_text_with_the_stored_report_publishes_it_as_the_supervisors(self):
+        slot = self.slot_in_the_past()
+        stored = self.run_cli('report', '--show', slot, '--session', 'local_sup').stdout
+        self.assertEqual(self.stop(self.PARTE + '\n\n' + stored), '')
+        entry = read_json(os.path.join(self.home, '.claude', 'supervisor', 'reports', self.key, 'state.json'))
+        entry = entry['slots'][slot]
+        self.assertEqual((entry['status'], entry['published_by']), ('published', 'supervisor'))
+        self.assertEqual(self.stop(), '')
+
+    def test_the_supervisors_text_counts_also_on_a_retry(self):
+        slot = self.slot_in_the_past()
+        stored = self.run_cli('report', '--show', slot, '--session', 'local_sup').stdout
+        self.stop(stored, active=True)
+        state = read_json(os.path.join(self.home, '.claude', 'supervisor', 'reports', self.key, 'state.json'))
+        self.assertEqual(state['slots'][slot]['status'], 'published')
+
+    def test_a_slot_with_a_working_reports_session_is_not_taken_over(self):
+        slot = self.slot_in_the_past()
+        self.app_record('local_r', cwd=self.repo_dir)
+        self.edit_lock(reports='local_r')
+        self.assertEqual(self.stop(), '')
+        self.assertNotIn(slot, self.stop())
+
+
 if __name__ == '__main__':
     unittest.main()

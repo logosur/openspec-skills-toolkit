@@ -98,7 +98,9 @@ session or send a message to a real session while implementing. `T=scripts.toolk
   registry sha), `reports_due_block` (at most two per slot, cleared when the final text contains the stored report),
   `reports_full_block` (developer turn only, recycling off). One block per turn as today. Check: unit test class
   `ReportsStopTest` with every hook scenario of those four SR requirements.
-- [ ] 6.2 `human_turns.py`: a message carrying `reports.marker` is automatic. Check: unit test on `human_input`.
+  PARTLY DONE: the open, lint and due links and `ReportsStopTest` (17 tests, passing) are in; the full-session link
+  needs the context reading of 9.2, so it lands there and this box is marked then.
+- [x] 6.2 `human_turns.py`: a message carrying `reports.marker` is automatic. Check: unit test on `human_input`.
 
 ## 7. Delivery (SR: woken from outside; proven by comparison; message gate; D7, D8)
 
