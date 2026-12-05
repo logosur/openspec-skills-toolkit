@@ -158,6 +158,10 @@ TITLES_SYNC = CONFIG['titles_sync']
 # its supervisor is told.
 RC_ALWAYS = CONFIG['remote_control_always']
 RC_OFF_GRACE_MIN = _positive('rc_off_grace_min')
+# First words of the one-line message a supervisor sends to a session without a process so Remote Control can be turned
+# on. The transcript readers do not count a message that starts with it as the developer's input (`human_turns`), so the
+# turn it opens is never taken for an answer (`questions_wake`).
+RC_WAKE_MARKER = '[activar Remote Control]'
 
 # GitHub Actions only by hand: with this on, a workflow of the project with an automatic trigger is signalled (`beat`,
 # `wait`, the Stop hook) and a session cannot write one (hook `actions-trigger-gate`). Off by default: the toolkit knows
