@@ -303,6 +303,18 @@ def hint_text(owner):
             f'el esfuerzo de la fila Messenger de la regla de modelo por rol, y regístrala con `{register}`.')
 
 
+def section_hint(owner):
+    """`REPORTCMD <reason> <key> <slot>` for the newest slot whose project section did not come out (stderr of `beat`);
+    '' when the newest slot has none. Only reads; never raises."""
+    try:
+        slots = state_read(owner['key'])['slots']
+        newest = max(slots) if slots else None
+        reason = (slots.get(newest) or {}).get('section_reason') if newest else None
+        return f'REPORTCMD {reason} {owner["key"]} {newest}' if reason else ''
+    except Exception:
+        return ''
+
+
 def adopt_one(owner):
     """The watchdog's adoption: when `auto_adopt` is on and exactly one session of the scope carries the exact title,
     register it under the lock's flock. Returns (id, title) or None; with two or more candidates it adopts none."""
@@ -594,8 +606,10 @@ def collect(owner, due, now):
     snap['supervision'] = source(lambda: _supervision(owner, now), {'state': 'none', 'heartbeat': None,
                                                                    'reports_session': False})
     snap['notes'] = source(lambda: _notes(owner, key, due['epoch'], tz), [])
-    section, _ = source(lambda: project_section(owner, due, now), (None, None))
+    section, why = source(lambda: project_section(owner, due, now), (None, None))
     snap['project_section'] = section
+    if why:
+        snap['section_reason'] = why   # why the project's section is missing or failed: `ensure_one` prints REPORTCMD
     return snap
 
 
@@ -800,9 +814,14 @@ def ensure_one(owner, now, force_dir=None):
         def change(state):
             state['slots'][due['id']] = {'instant': due['epoch'], 'generated_at': now, 'status': 'generated',
                                          'attempts': 0, 'failures': 0, 'sha': text_sha(text)}
+            if snapshot.get('section_reason'):
+                state['slots'][due['id']]['section_reason'] = snapshot['section_reason']
         state_update(key, change)
         prune(key, now)
-    return [f'GENERATED {key} {due["id"]}']
+    lines = [f'GENERATED {key} {due["id"]}']
+    if snapshot.get('section_reason'):
+        lines.append(f'REPORTCMD {snapshot["section_reason"]} {key} {due["id"]}')
+    return lines
 
 
 def text_sha(text):

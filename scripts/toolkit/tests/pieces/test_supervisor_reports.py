@@ -1750,5 +1750,260 @@ class ReportsLadderTest(ReportsDeliveryBase):
         self.assertEqual(self.notices(), [])
 
 
+class ReportsSectionsTest(ReportsRealLockBase):
+    """The section a project adds: what runs, what is refused, and what happens when it fails (D13)."""
+    SLOT = '2026-12-05T10:00'
+    FAILED = 'La sección propia del proyecto no se pudo generar.'
+    PRINT = 'import os, sys\nprint("Hoy: 3")\nprint(os.environ.get("SUPERVISOR_REPORT_NOW"))\n' \
+            'print(os.environ.get("SUPERVISOR_REPORT_SLOT"))\nprint(sorted(os.environ))\nprint(os.path.realpath(os.getcwd()))\n' \
+            'print(sys.argv[1:])\n'
+
+    def setUp(self):
+        super().setUp()
+        self.edit_lock(started='2026-12-01T09:00:00+00:00')
+
+    def git(self, *args):
+        import subprocess
+        subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', *args], cwd=self.repo_dir, check=True,
+                       capture_output=True, env=self.env)
+
+    def script(self, rel, body, commit=True, mode=None):
+        path = os.path.join(self.repo_dir, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'wb') as fh:
+            fh.write(body if isinstance(body, bytes) else body.encode('utf-8'))
+        if commit:
+            self.git('add', rel)
+            self.git('commit', '-q', '-m', 'add ' + os.path.basename(rel))
+        return path
+
+    def declare(self, argv, heading='Del proyecto'):
+        folder = os.path.join(self.repo_dir, '.claude', 'toolkit-override')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, 'supervision.json'), 'w') as fh:
+            json.dump({'reports_sections': {'heading': heading, 'argv': argv}}, fh)
+
+    def generate(self):
+        r = self.run_cli('report', '--ensure', '--session', 'local_sup', '--now', '2026-12-05T10:02:00+00:00',
+                         env=clock_env('2026-12-05T10:02:00+00:00'))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = r.stdout.splitlines()
+        self.assertTrue([l for l in lines if l.startswith('GENERATED ')], r.stdout)
+        path = os.path.join(self.reports_home(self.key), self.SLOT.replace(':', '') + '.md')
+        with open(path, encoding='utf-8') as fh:
+            return fh.read(), lines
+
+    def reportcmd(self, lines):
+        return [l for l in lines if l.startswith('REPORTCMD ')]
+
+    def assertAbsent(self, text, lines, reason=None):
+        self.assertNotIn('## 7.', text)
+        self.assertEqual(len(self.reportcmd(lines)), 1 if reason else 0, lines)
+        if reason:
+            self.assertTrue(self.reportcmd(lines)[0].startswith('REPORTCMD ' + reason + ' '), lines)
+
+    def assertFailed(self, text, lines, reason):
+        self.assertIn('## 7. Del proyecto\n\n' + self.FAILED, text)
+        self.assertTrue(self.reportcmd(lines)[0].startswith('REPORTCMD ' + reason + ' '), lines)
+        for number in range(1, 7):
+            self.assertIn(f'## {number}.', text)
+
+    def test_a_tracked_script_prints_its_text_as_section_seven(self):
+        self.script('tools/section.py', self.PRINT)
+        self.declare(['python3', 'tools/section.py', '$(touch pwned)'])
+        text, lines = self.generate()
+        section = text.split('## 7. Del proyecto\n\n', 1)[1]
+        self.assertTrue(section.startswith('Hoy: 3\n2026-12-05T10:00:00+00:00\n' + self.SLOT + '\n'), section)
+        self.assertEqual(self.reportcmd(lines), [])
+        self.assertIn(os.path.realpath(self.repo_dir), section)
+        self.assertIn("['$(touch pwned)']", section)
+        self.assertFalse(os.path.exists(os.path.join(self.repo_dir, 'pwned')))   # no shell
+        names = eval(section.splitlines()[3])
+        self.assertLessEqual(set(names), {'PATH', 'HOME', 'LANG', 'TZ', 'SUPERVISOR_REPORT_NOW', 'SUPERVISOR_REPORT_SLOT'})
+        self.assertNotIn('SUPERVISOR_REPORTS_NOW', names)
+
+    def test_the_same_state_gives_the_same_text(self):
+        self.script('tools/section.py', 'print("Hoy: 3")\n')
+        self.declare(['python3', 'tools/section.py'])
+        first, _ = self.generate()
+        os.remove(os.path.join(self.reports_home(self.key), self.SLOT.replace(':', '') + '.md'))
+        os.remove(os.path.join(self.reports_home(self.key), 'state.json'))
+        second, _ = self.generate()
+        self.assertEqual(first, second)
+
+    def test_an_untracked_script_does_not_run(self):
+        marker = os.path.join(self.repo_dir, 'ran')
+        self.script('tools/planted.py', f'open({marker!r}, "w").close()\nprint("x")\n', commit=False)
+        self.declare(['python3', 'tools/planted.py'])
+        text, lines = self.generate()
+        self.assertAbsent(text, lines, 'invalid')
+        self.assertFalse(os.path.exists(marker))
+
+    def test_a_path_that_escapes_the_repository_does_not_run(self):
+        outside = os.path.join(self.tmp, 'other')
+        marker = os.path.join(self.tmp, 'ran-outside')
+        os.makedirs(outside, exist_ok=True)
+        with open(os.path.join(outside, 'x.py'), 'w') as fh:
+            fh.write(f'open({marker!r}, "w").close()\nprint("x")\n')
+        self.script('tools/ok.py', 'print("ok")\n')
+        for argv in (['python3', '../other/x.py'], ['python3', 'tools/ok.py', '../other/x.py'],
+                     ['python3', os.path.join(outside, 'x.py')]):
+            with self.subTest(argv=argv):
+                self.declare(argv)
+                text, lines = self.generate_again()
+                self.assertAbsent(text, lines, 'invalid')
+                self.assertFalse(os.path.exists(marker))
+
+    def test_a_tracked_link_that_points_outside_does_not_run(self):
+        outside = os.path.join(self.tmp, 'elsewhere.py')
+        with open(outside, 'w') as fh:
+            fh.write('print("x")\n')
+        os.symlink(outside, os.path.join(self.repo_dir, 'link.py'))
+        self.git('add', 'link.py')
+        self.git('commit', '-q', '-m', 'link')
+        self.declare(['python3', 'link.py'])
+        text, lines = self.generate()
+        self.assertAbsent(text, lines, 'invalid')
+
+    def test_only_an_interpreter_of_the_allow_list_runs_as_a_program(self):
+        import shutil
+        self.script('tools/section.py', 'print("Hoy: 3")\n')
+        for argv in (['/usr/bin/env', 'python3', 'tools/section.py'], ['cat', 'tools/section.py'],
+                     [shutil.which('git'), 'tools/section.py']):
+            with self.subTest(argv=argv):
+                self.declare(argv)
+                text, lines = self.generate_again()
+                self.assertAbsent(text, lines, 'invalid')
+        self.declare([shutil.which('python3'), 'tools/section.py'])
+        text, lines = self.generate_again()
+        self.assertIn('## 7. Del proyecto\n\nHoy: 3', text)
+        self.assertEqual(self.reportcmd(lines), [])
+
+    def generate_again(self):
+        for name in (self.SLOT.replace(':', '') + '.md', 'state.json'):
+            try:
+                os.remove(os.path.join(self.reports_home(self.key), name))
+            except OSError:
+                pass
+        return self.generate()
+
+    def test_a_timeout_leaves_the_failure_sentence_and_the_rest_of_the_report(self):
+        import time
+        self.config_reports(section_timeout_s=1)
+        self.script('tools/slow.py', 'import time\ntime.sleep(60)\nprint("late")\n')
+        self.declare(['python3', 'tools/slow.py'])
+        started = time.monotonic()
+        text, lines = self.generate()
+        self.assertLess(time.monotonic() - started, 40)
+        self.assertFailed(text, lines, 'timeout')
+
+    def test_a_failing_script_says_so(self):
+        self.script('tools/bad.py', 'import sys\nprint("partial")\nsys.exit(3)\n')
+        self.declare(['python3', 'tools/bad.py'])
+        text, lines = self.generate()
+        self.assertFailed(text, lines, 'exit')
+        self.assertNotIn('partial', text)
+
+    def test_an_output_that_is_not_utf8_says_so(self):
+        self.script('tools/latin.py', 'import sys\nsys.stdout.buffer.write("caf\\xe9".encode("latin-1"))\n')
+        self.declare(['python3', 'tools/latin.py'])
+        text, lines = self.generate()
+        self.assertFailed(text, lines, 'encoding')
+
+    def test_an_output_past_the_cap_says_so_and_is_not_printed(self):
+        self.config_reports(section_max_chars=100)
+        self.script('tools/long.py', 'print("y" * 5000)\n')
+        self.declare(['python3', 'tools/long.py'])
+        text, lines = self.generate()
+        self.assertFailed(text, lines, 'too-long')
+        self.assertNotIn('yyyy', text)
+
+    def test_an_empty_output_says_so(self):
+        self.script('tools/empty.py', 'pass\n')
+        self.declare(['python3', 'tools/empty.py'])
+        text, lines = self.generate()
+        self.assertFailed(text, lines, 'empty')
+
+    def test_a_beat_repeats_the_signal_while_the_slot_has_no_section(self):
+        self.script('tools/planted.py', 'print("x")\n', commit=False)
+        self.declare(['python3', 'tools/planted.py'])
+        self.generate()
+        err = self.beat(env=clock_env('2026-12-05T10:30:00+00:00')).stderr
+        self.assertEqual([l for l in err.splitlines() if l.startswith('REPORTCMD invalid ')],
+                         [f'REPORTCMD invalid {self.key} {self.SLOT}'])
+
+    def test_without_a_declaration_nothing_runs_and_nothing_is_printed(self):
+        self.script('tools/section.py', 'print("Hoy: 3")\n')
+        text, lines = self.generate()
+        self.assertAbsent(text, lines)
+        for number in range(1, 7):
+            self.assertIn(f'## {number}.', text)
+
+
+class ReportsPauseTest(ReportsDeliveryBase):
+    """A paused project makes no report, wakes nobody and blocks nothing; what it skipped is never made up later."""
+    stamp, write, developer, stop = (ReportsStopTest.stamp, ReportsStopTest.write, ReportsStopTest.developer,
+                                     ReportsStopTest.stop)
+    PARTE = ReportsStopTest.PARTE
+
+    def setUp(self):
+        super().setUp()
+        self.edit_lock(reports='')
+        self.app_record('local_r', archived=True, cwd=self.repo_dir, cliSessionId='cli-r')
+        self.app_record('local_sup', title='Supervisión de demo', cwd=self.repo_dir, cliSessionId='cli-sup')
+        self.transcript = os.path.join(self.tmp, 'sup.jsonl')
+        open(self.transcript, 'w').close()
+        self.clock = 0.0
+        self.notified = os.path.join(self.tmp, 'notified.log')
+        path = os.path.join(self.tmp, 'notify.sh')
+        with open(path, 'w') as fh:
+            fh.write(f'#!/bin/sh\necho "$@" >> {self.notified}\nexit 0\n')
+        os.chmod(path, 0o755)
+        self.env['SUPERVISOR_NOTIFY'] = path
+        self.env.update(self.pause_bin(True))
+
+    def silent(self):
+        return not os.path.exists(self.reports_home(self.key)) and not os.path.exists(self.notified)
+
+    def test_every_command_and_link_is_silent_for_a_paused_project(self):
+        import subprocess
+        self.assertEqual(self.ensure('10:03'), '')
+        for hhmm in ('10:03', '18:03'):
+            out = self.run_cli('watchdog', '--notify', env=clock_env(self.at(hhmm))).stdout
+            for signal in ('NOREPORTS', 'REPORTUNSEEN', 'REPORTS-ADOPTED', 'REPORTDUE'):
+                self.assertNotIn(signal, out)
+        self.assertEqual(self.revive('10:05')['reports'], [])
+        with self.assertRaises(subprocess.TimeoutExpired):    # the watcher holds: it neither prints nor times out
+            self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--guard', '--interval', '0.1',
+                         '--timeout', '1', env=clock_env(self.at('10:46')), timeout=6)
+        self.age(30)
+        self.developer()
+        self.assertEqual(self.stop(), '')
+        self.assertTrue(self.silent())
+
+    def test_the_status_says_paused_and_exits_clean(self):
+        r = self.run_cli('report', '--status', '--session', 'local_sup', '--now', self.at('10:50'),
+                         env=clock_env(self.at('10:50')))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f'PAUSED {self.key}', r.stdout)
+
+    def test_what_a_pause_skipped_is_not_made_up_when_it_is_lifted(self):
+        self.assertEqual(self.ensure('02:03'), '')
+        self.assertEqual(self.ensure('10:03'), '')
+        history = os.path.join(self.tmp, 'pause-home', 'history')
+        os.makedirs(history)
+        with open(os.path.join(history, f'{self.key}-1.json'), 'w') as fh:    # the pause, as project-pause records it
+            json.dump({'paused_at': '2026-12-04T17:00:00+00:00', 'resumed_at': f'{self.DAY}T11:00:00+00:00'}, fh)
+        self.env.update(self.pause_bin(False), PROJECT_PAUSE_HOME=os.path.join(self.tmp, 'pause-home'))
+        self.assertEqual(self.ensure('11:05'), '')                      # the 10:00 window is over: nothing to write
+        self.assertEqual(self.state() if os.path.exists(self.reports_home(self.key)) else {}, {})
+        self.assertIn(f'GENERATED {self.key} {self.DAY}T18:00', self.ensure('18:03'))
+        self.assertEqual(sorted(self.state()), [f'{self.DAY}T18:00'])
+        text = self.stored(f'{self.DAY}T18:00')
+        section = text.split('## 6.', 1)[1].split('Datos tomados')[0]
+        self.assertNotIn('10:00', section)
+        self.assertNotIn('02:00', section)
+
+
 if __name__ == '__main__':
     unittest.main()
