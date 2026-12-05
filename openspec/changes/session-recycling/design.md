@@ -479,6 +479,14 @@ Each item follows the branch its «Settles» clause names; none of them is a new
 19. **The SessionStart pick-up text is an optimisation only**: no trace shows that hook firing after a clear, so the same
     text always travels in the revive message.
 
+### D15 — What the independent review changed (2026-12-05)
+An independent read-only review found twelve defects; these are the decisions taken to fix them (tasks 10.x).
+
+20. **The asking command is not in flight** (defect 1). The Bash tool runs every command of a session as
+    `/bin/bash -c source <snapshot> … eval '<command>'`, a direct child of the session's CLI process (observed on this
+    machine), and the Stop hook runs as a shell child of the same process. B6 and the baton lint therefore skip this
+    process and all its ancestors when they walk the CLI's shell children; any other shell child still counts.
+
 ## Risks / Trade-offs
 
 - **Lost context.** Something known only in the conversation is not in the baton or the registry.
