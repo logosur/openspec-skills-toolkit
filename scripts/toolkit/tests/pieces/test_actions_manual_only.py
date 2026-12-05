@@ -4,12 +4,18 @@ Piece 1.1: the tolerant reader of a workflow's triggers (`global/scripts/lib/wor
 `supervisor-lock workflows`. Everything runs in a throwaway HOME with synthetic repositories; the option is switched on
 through a temporary config directory and nothing reads the machine's own state.
 """
+import datetime
+import glob
 import importlib.util
+import io
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces import test_supervisor_lock as sl
@@ -576,13 +582,205 @@ class DeclarationGateTest(sl.TitlesBase):
                                                   'new_string': 'other.yml'})
         self.assertIn("decided by the project's supervisor", removes, 'changing the entry is a decision too')
 
-    def test_option_off_unparseable_and_other_files_pass(self):
-        self.assertEqual(self.call('cli-child', 'Write', {'file_path': self.path, 'content': '{not json'}), '')
+    DENIED = "decided by the project's supervisor"
+
+    def existing_raw(self, data):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path, 'wb') as handle:
+            handle.write(data if isinstance(data, bytes) else data.encode('utf-8'))
+
+    def test_option_off_and_other_files_pass(self):
         other = os.path.join(self.repo_dir, '.claude', 'toolkit-override', 'cloud-tests.json')
         self.assertEqual(self.write('cli-child', {'actions_auto_allowed': self.ENTRY}, path=other), '')
         with open(os.path.join(self.config, 'supervision.json'), 'w') as handle:
             json.dump({'actions_manual_only': False}, handle)
         self.assertEqual(self.write('cli-child', {'actions_auto_allowed': self.ENTRY}), '')
+
+    def test_a_result_that_is_not_json_passes_when_the_file_declared_nothing(self):
+        self.assertEqual(self.call('cli-child', 'Write', {'file_path': self.path, 'content': '{not json'}), '',
+                         'no file yet: nothing is declared, nothing is lost')
+        self.existing({'deploy_excluded': True})
+        self.assertEqual(self.call('cli-child', 'Write', {'file_path': self.path, 'content': '{not json'}), '')
+        self.existing_raw('{garbage')
+        self.assertEqual(self.call('cli-child', 'Write', {'file_path': self.path, 'content': '[1, 2'}), '')
+
+    def test_a_current_file_that_is_not_json_declares_nothing(self):
+        """Write `{` first and the JSON with the key afterwards: the second write adds the key and is denied."""
+        for current in ('{', '', '   \n', '[]', 'null', '"x"', b'\xff\xfe\x00', '\ufeff{'):
+            with self.subTest(current=current):
+                self.existing_raw(current)
+                self.assertIn(self.DENIED, self.write('cli-child', {'actions_auto_allowed': self.ENTRY}))
+                self.assertEqual(self.write('cli-sup', {'actions_auto_allowed': self.ENTRY}), '', 'the supervisor passes')
+                self.assertEqual(self.write('cli-child', {'deploy_excluded': True}), '', 'another key is none of its business')
+
+    def test_a_byte_order_mark_is_tolerated_when_reading(self):
+        self.existing_raw('\ufeff' + json.dumps({'actions_auto_allowed': self.ENTRY}))
+        edit = self.call('cli-child', 'Edit', {'file_path': self.path, 'old_string': '{"actions_auto_allowed"',
+                                               'new_string': '{"deploy_excluded": true, "actions_auto_allowed"'})
+        self.assertEqual(edit, '', 'the key is as it was: a child may edit the rest')
+        removes = self.call('cli-child', 'Write', {'file_path': self.path, 'content': '\ufeff{}'})
+        self.assertIn(self.DENIED, removes)
+
+    def test_a_child_cannot_erase_a_declaration_with_something_that_is_not_json(self):
+        self.existing({'actions_auto_allowed': self.ENTRY})
+        for content in ('{', '', 'garbage', '[]', json.dumps({'actions_auto_allowed': 'x'}), '{}'):
+            with self.subTest(content=content):
+                self.assertIn(self.DENIED, self.call('cli-child', 'Write', {'file_path': self.path, 'content': content}))
+        broken = self.call('cli-child', 'Edit', {'file_path': self.path, 'old_string': '[{', 'new_string': '{'})
+        self.assertIn(self.DENIED, broken, 'an edit that breaks the JSON removes the declaration')
+        self.assertEqual(self.call('cli-sup', 'Write', {'file_path': self.path, 'content': '{'}), '',
+                         'the supervisor owns the file')
+        same = self.call('cli-child', 'Write', {'file_path': self.path, 'content': json.dumps(
+            {'actions_auto_allowed': self.ENTRY}, indent=4)})
+        self.assertEqual(same, '', 'the same declaration, other formatting')
+
+    def test_every_spelling_of_the_path_is_the_same_file(self):
+        folder = os.path.dirname(self.path)
+        os.makedirs(folder, exist_ok=True)
+        link = os.path.join(self.repo_dir, 'innocent.json')
+        os.symlink(self.path, link)
+        dirlink = os.path.join(self.repo_dir, 'overrides')
+        os.symlink(folder, dirlink)
+        spellings = (folder + '//supervision.json', folder + '/./supervision.json',
+                     os.path.join(self.repo_dir, '.claude', 'x', '..', 'toolkit-override', 'supervision.json'),
+                     os.path.join(dirlink, 'supervision.json'), link, '.claude//toolkit-override/./supervision.json')
+        for spelling in spellings:
+            with self.subTest(path=spelling):
+                self.assertIn(self.DENIED, self.write('cli-child', {'actions_auto_allowed': self.ENTRY}, path=spelling))
+                self.assertEqual(self.write('cli-sup', {'actions_auto_allowed': self.ENTRY}, path=spelling), '')
+
+    def test_the_workflow_path_is_normalised_too(self):
+        folder = os.path.join(self.repo_dir, '.github', 'workflows')
+        os.makedirs(folder)
+        for spelling in (folder + '/./ci.yml', os.path.join(self.repo_dir, '.github', 'x', '..', 'workflows', 'ci.yml'),
+                         os.path.join(self.repo_dir, '.github', 'workflows', '', 'ci.yml')):
+            with self.subTest(path=spelling):
+                reason = self.call('cli-child', 'Write', {'file_path': spelling, 'content': 'on: push\n'})
+                self.assertIn('would start on its own', reason)
+
+    def test_the_project_of_the_file_decides_not_the_cwd_of_the_session(self):
+        elsewhere = self.mkdir('elsewhere')          # not under any lock
+        reason = self.write('cli-child', {'actions_auto_allowed': self.ENTRY}, cwd=elsewhere)
+        self.assertIn(self.DENIED, reason, 'a child whose cwd is outside the project writes the project file')
+        self.assertEqual(self.write('cli-sup', {'actions_auto_allowed': self.ENTRY}, cwd=elsewhere), '')
+        rel = self.call('cli-child', 'Write', {'file_path': os.path.relpath(self.path, elsewhere),
+                                               'content': json.dumps({'actions_auto_allowed': self.ENTRY})}, cwd=elsewhere)
+        self.assertIn(self.DENIED, rel)
+        for stray in (os.path.dirname(self.repo_dir), '/', os.path.expanduser('~')):
+            self.assertIn(self.DENIED, self.write('cli-child', {'actions_auto_allowed': self.ENTRY}, cwd=stray), stray)
+
+    def test_the_supervisor_of_another_project_does_not_decide_here(self):
+        other = self.repo('other')
+        self.record('local_sup2', 'Supervisora de other', titleSource='tool', cliSessionId='cli-sup2', cwd=other)
+        r = self.run_cli('acquire', '--dir', other, '--session', 'local_sup2')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(self.DENIED, self.write('cli-sup2', {'actions_auto_allowed': self.ENTRY}),
+                      'it holds a lock, but not the lock of the project of this file')
+        mine = os.path.join(other, '.claude', 'toolkit-override', 'supervision.json')
+        self.assertEqual(self.write('cli-sup2', {'actions_auto_allowed': self.ENTRY}, path=mine, cwd=other), '')
+
+    def test_a_linked_worktree_of_the_supervised_project_is_the_same_project(self):
+        import subprocess
+        linked = os.path.join(self.tmp, 'linked')
+        subprocess.run(['git', '-C', self.repo_dir, 'worktree', 'add', '-q', '-b', 'x', linked], check=True,
+                       capture_output=True, env=self.env)
+        path = os.path.join(linked, '.claude', 'toolkit-override', 'supervision.json')
+        self.assertIn(self.DENIED, self.write('cli-child', {'actions_auto_allowed': self.ENTRY}, path=path, cwd=linked))
+        self.assertEqual(self.write('cli-sup', {'actions_auto_allowed': self.ENTRY}, path=path, cwd=linked), '')
+
+    def test_a_stale_supervisor_of_the_project_may_still_declare(self):
+        """`session_role` calls the owner of a stale lock `free`: nobody supervises, so nobody is kept from it."""
+        # a lock whose heartbeat is older than its TTL but within the stale-supervision window
+        lock = glob.glob(os.path.join(self.home, '.claude', 'supervisor', 'locks', '*.json'))[0]
+        with open(lock) as handle:
+            data = json.load(handle)
+        data['heartbeat'] = (datetime.datetime.now().astimezone() - datetime.timedelta(hours=3)).isoformat(timespec='seconds')
+        with open(lock, 'w') as handle:
+            json.dump(data, handle)
+        self.assertEqual(self.write('cli-sup', {'actions_auto_allowed': self.ENTRY}), '')
+        self.assertIn(self.DENIED, self.write('cli-child', {'actions_auto_allowed': self.ENTRY}),
+                      'a stale lock still supervises its project')
+
+
+class GateFailureTest(unittest.TestCase):
+    """The hook never breaks a session: when it cannot tell, it lets the call through and says why in errors.log."""
+
+    def setUp(self):
+        import importlib.machinery
+        self.tmp = tempfile.mkdtemp(prefix='actions-gate-')
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        loader = importlib.machinery.SourceFileLoader('actions_trigger_gate_under_test', HOOK)
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        self.hook = importlib.util.module_from_spec(spec)
+        loader.exec_module(self.hook)
+        self.hook.STATE_DIR = os.path.join(self.tmp, 'state')
+        self.hook._load_config = lambda piece, defaults: {'actions_manual_only': True, 'actions_exempt_paths': []}
+        self.path = os.path.join(self.tmp, 'p', '.claude', 'toolkit-override', 'supervision.json')
+        self.payload = {'tool_name': 'Write', 'session_id': 'child', 'cwd': self.tmp, 'tool_input': {
+            'file_path': self.path, 'content': json.dumps({'actions_auto_allowed': [{'workflow': 'a.yml',
+                                                                                      'why': 'only this can build it'}]})}}
+
+    def run_hook(self):
+        out = io.StringIO()
+        with mock.patch('sys.stdout', out):
+            self.hook.decide(self.payload)
+        return out.getvalue()
+
+    def errors(self):
+        try:
+            with open(os.path.join(self.hook.STATE_DIR, 'errors.log')) as handle:
+                return handle.read()
+        except OSError:
+            return ''
+
+    def test_main_swallows_whatever_decide_raises(self):
+        with mock.patch.object(self.hook, 'decide', side_effect=RuntimeError('boom')), \
+                mock.patch('sys.stdin', io.StringIO(json.dumps(self.payload))), mock.patch('sys.stdout', io.StringIO()) as out:
+            self.assertEqual(self.hook.main(), 0)
+        self.assertEqual(out.getvalue(), '')
+        self.assertIn('RuntimeError: boom', self.errors())
+
+    def test_a_lock_lookup_that_fails_lets_the_write_through_and_says_so(self):
+        import supervisor.lock
+        with mock.patch.object(supervisor.lock, 'all_lock_files', side_effect=OSError('no lock directory')):
+            self.assertEqual(self.run_hook(), '')
+        self.assertIn('OSError: no lock directory', self.errors())
+        self.assertIn('allow-unknown-role', self.decisions())
+
+    def test_a_role_that_cannot_be_computed_lets_the_write_through_and_says_so(self):
+        import supervisor.lock
+        import supervisor.session_roles
+        lock = {'key': 'k', 'checkout': self.tmp, 'heartbeat': '2999-01-01T00:00:00+00:00', 'state': 'running'}
+        with mock.patch.object(supervisor.lock, 'all_lock_files', return_value=[lock]), \
+                mock.patch.object(supervisor.lock, 'lock_containing', return_value=lock), \
+                mock.patch.object(supervisor.session_roles, 'session_role', side_effect=ValueError('no role')):
+            self.assertEqual(self.run_hook(), '')
+        self.assertIn('ValueError: no role', self.errors())
+        self.assertIn('allow-unknown-role', self.decisions())
+
+    def test_a_missing_supervision_library_lets_the_write_through(self):
+        with mock.patch.dict(sys.modules, {'supervisor': None, 'supervisor.lock': None, 'supervisor.session_roles': None}):
+            self.assertEqual(self.run_hook(), '')
+        self.assertIn('allow-unknown-role', self.decisions())
+
+    def test_a_denial_is_still_a_denial_when_the_role_is_known(self):
+        import supervisor.lock
+        import supervisor.session_roles
+        lock = {'key': 'k', 'checkout': self.tmp}
+        with mock.patch.object(supervisor.lock, 'all_lock_files', return_value=[lock]), \
+                mock.patch.object(supervisor.lock, 'lock_still_supervises', return_value=True), \
+                mock.patch.object(supervisor.lock, 'lock_containing', return_value=lock), \
+                mock.patch.object(supervisor.session_roles, 'session_role', return_value=('supervised', lock)):
+            out = self.run_hook()
+        self.assertIn("decided by the project's supervisor", out)
+        self.assertIn('deny-declare-supervised', self.decisions())
+
+    def decisions(self):
+        try:
+            with open(os.path.join(self.hook.STATE_DIR, 'decisions.log')) as handle:
+                return handle.read()
+        except OSError:
+            return ''
 
 
 class TextsTest(unittest.TestCase):
