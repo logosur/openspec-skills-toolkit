@@ -230,7 +230,7 @@ into the catalog itself (`catalog-agnostic` in `scripts/validate-toolkit.py`). S
 ## Privacy
 
 This repository is public; the override is not. `scripts/privacy-check.py` runs before every commit
-and in CI:
+and in the `full` suite of the cloud runner (see «How the suites run» below):
 
 - generic patterns in the repo (`scripts/privacy-patterns.yaml`): public IPs, e-mail addresses,
   account UUIDs, home paths, dated personal orders, API keys and private keys; exceptions only with a
