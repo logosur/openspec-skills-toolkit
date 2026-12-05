@@ -105,3 +105,7 @@
     cuándo verá el diálogo.
 56. Dejar en la cola, sin presentarla, una pregunta que bloquea una orden del desarrollador o lleva días bloqueando
     trabajo, esperando a una tanda final que no llega; o ignorar un `ASKDUE`.
+57. Dejar en un proyecto un workflow de GitHub Actions que se lanza solo (`push`, `pull_request`, `schedule`…), o escribir
+    uno nuevo, con `actions_manual_only` activa: solo se lanzan a mano y la puerta de calidad corre en local o con
+    `cloud-tests`. Un workflow que el proyecto no pueda perder se declara en su override y lo aprueba el dueño de la
+    máquina; mientras tanto sigue manual.

@@ -16,6 +16,20 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-05: los workflows de GitHub Actions que se lanzan solos se detectan y se corrigen
+
+1. Lee en `vigilancia.md` la fila `ACTIONS` y en `arranque.md` (F0c) la línea de `$L workflows`. La orden del dueño es que
+   GitHub Actions solo se use donde sea imprescindible (hoy, un build de iOS lanzado a mano): la puerta de calidad corre en
+   local o con `cloud-tests`. Con `actions_manual_only` activa en la pieza `supervision`, tu vigilante sale con
+   `ACTIONS <n> <rutas>` una vez por conjunto de workflows, `beat` imprime las líneas `AUTO` y el hook de fin de turno te
+   devuelve el turno hasta 2 veces por conjunto.
+2. Una vez ahora: ejecuta `$L workflows`. Para cada línea `AUTO <ruta> <disparadores>`: quita sus disparadores automáticos
+   (borra el workflow o deja solo `workflow_dispatch`), corrige la documentación del proyecto que diga que la puerta corre en
+   GitHub, publica con el flujo normal del proyecto, desactívalo en GitHub (`gh workflow disable <fichero>`) y sigue
+   ejecutando la puerta en local o con `cloud-tests`. Uno que el proyecto no pueda perder se declara en
+   `.claude/toolkit-override/supervision.json` (`actions_auto_allowed`) y solo lo aprueba el dueño de la máquina: hasta
+   entonces sigue siendo manual. Para y vuelve a armar tu vigilante una vez, para que corra con el código nuevo.
+
 ## 2026-12-04 (2): nombres de sesión aplicados sin depender de la supervisora
 
 1. Lee en `arranque.md` el apartado «Nombres de sesión»: ahora los aplican tres piezas (tú al abrir, el hook de fin de
