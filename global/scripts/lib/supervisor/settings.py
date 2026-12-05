@@ -55,6 +55,8 @@ DEFAULTS = {
     'worker_session_title': '{project} · {task}',
     'remote_previous_suffix': ' (conexión anterior)',
     'titles_sync': True,
+    'remote_control_always': False,
+    'rc_off_grace_min': 30,
     'actions_manual_only': False,
     'actions_exempt_paths': [],
     'skill_file': '~/.claude/skills/supervisa-sesiones/SKILL.md',
@@ -150,6 +152,12 @@ def worker_title(project, task, label=None):
 REMOTE_PREVIOUS_SUFFIX = CONFIG['remote_previous_suffix']
 # the watchdog and `beat` keep the titles in line on their own when this is on (`supervisor-lock titles` always works)
 TITLES_SYNC = CONFIG['titles_sync']
+
+# Remote Control always on for the sessions of a supervision of an active project (`rc`, the signal RCOFF and the Stop
+# gate). Off by default: the toolkit knows no project's policy. `rc_off_grace_min`: minutes a session may stay off before
+# its supervisor is told.
+RC_ALWAYS = CONFIG['remote_control_always']
+RC_OFF_GRACE_MIN = _positive('rc_off_grace_min')
 
 # GitHub Actions only by hand: with this on, a workflow of the project with an automatic trigger is signalled (`beat`,
 # `wait`, the Stop hook) and a session cannot write one (hook `actions-trigger-gate`). Off by default: the toolkit knows

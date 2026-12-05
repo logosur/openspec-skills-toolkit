@@ -38,6 +38,8 @@
   "worker_session_title": "{project} · {task}",
   "remote_previous_suffix": " (conexión anterior)",
   "titles_sync": true,
+  "remote_control_always": false,
+  "rc_off_grace_min": 30,
   "actions_manual_only": false,
   "actions_exempt_paths": [],
   "skill_file": "~/.claude/skills/supervisa-sesiones/SKILL.md",

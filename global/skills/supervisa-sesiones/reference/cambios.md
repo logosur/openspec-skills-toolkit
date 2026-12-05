@@ -16,6 +16,17 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-05 (4): Remote Control siempre activo en las sesiones de tu supervisión
+
+1. Lee en `vigilancia.md` la fila `RCOFF`. Con `remote_control_always` activa (pieza `supervision`) y el proyecto activo,
+   todas las sesiones de tu supervisión (la tuya, la de preguntas, la de cierre y las hijas que abriste) deben tener
+   Remote Control. Vigilarlas es responsabilidad tuya.
+2. Una vez ahora, si la opción está activa y el proyecto no está en pausa: `supervisor-lock rc`, y para cada sesión que no
+   esté `on`, `set_remote_control` con `enabled` en true y `supervisor-lock rc --report <id> --state on` (o
+   `--declined <id>` si la app se niega). Con una sesión sin proceso, primero despiértala con una línea.
+3. Después, `RCOFF` te avisa de las que sigan apagadas pasados los minutos de gracia. En un proyecto en pausa no hay nada
+   que activar: no se emite ni se exige.
+
 ## 2026-12-05 (3): toda supervisora recarga la skill tras cada cambio, esté en pausa o no
 
 1. Lee en `vigilancia.md` el punto 6 de «Proyecto en pausa» y la fila del aviso «[reanimar supervisora]» por la skill. Hasta
