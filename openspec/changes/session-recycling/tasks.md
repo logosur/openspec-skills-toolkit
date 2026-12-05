@@ -215,3 +215,14 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
   `fresh_base_tokens + pickup_tokens`, or 0.7 found a cache lifetime other than 60 minutes, update the defaults and
   record the decision in `design.md` (new D-entry with the numbers).
 - [ ] 9.4 Archive the change (`/archiva-tarea session-recycling`).
+
+## 10. Review fixes (independent review of 2026-12-05, verdict «not fit»)
+
+Each item: first a test that reproduces the finding and fails, then the fix, then the test green. The tests live in
+`scripts/toolkit/tests/pieces/test_session_recycling_review.py` unless the item says otherwise.
+
+- [x] 10.1 **The asking command is not work in flight (defect 1).** B6 and `baton --lint` skip the chain of processes
+  that runs the command itself (this process and its ancestors: the Bash tool's `bash -c`, the hook's shell); any other
+  shell child of the session still holds it (D14.20).
+  Check: `OwnCommandIsNotInFlightTest`: `recycle`, `--apply`, `baton --lint` and the Stop hook run through a `bash -c`
+  child of the session's process; a second background command still gives `held=B6` and `in-flight-unlisted`.
