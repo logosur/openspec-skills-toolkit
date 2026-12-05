@@ -427,6 +427,8 @@ session, closing session, and children only when `child` is in `roles`):
 | `saving`, `min_saving` | the saving of D4 and the role's minimum |
 | `held` | the first blocker, or `null` |
 | `runnable` | `due` and not held |
+| `no_data` | why `ctx_now` is unknown: `no-transcript`, `unreadable`, `budget` or `no-usage-in-tail`; `null` when read (D15.22) |
+| `ctx_partial` | true when the reading started inside the transcript, so older compactions are unknown (D15.22) |
 
 The account's usage percentage for T2 comes from `--usage-pct`, which the supervisor fills from the app's usage tool; the
 signals and the gate never see T2 (D3). If task 0.7 finds a usage reading the supervision package can already read, the
@@ -495,6 +497,20 @@ An independent read-only review found twelve defects; these are the decisions ta
     process runs none. B6 and the baton lint count every unfinished meta written by the current process. The task
     notification in the parent transcript is not used: it is an `attachment` record that the tail readers skip, and the
     meta says the same thing.
+
+22. **The context is read from the end, with a byte cap and a disk cache** (defect 2). A transcript reaches 1 GB and the
+    Stop hook has 10 s, so `ctxread` never scans from byte 0: a cold read takes the last 4 MB (aligned to the next line),
+    and its result is kept in `<supervisor home>/ctxcache/<digest>.json` with the offset reached, the inode and a digest
+    of the 256 bytes before that offset; the next read of any process (the hook, `wait`, `recycle`) only scans what was
+    appended, unless more than 4 MB were, when it reads the new tail. Compactions before a cold window are unknown
+    (`ctx_partial`); an unknown compaction can only make T4/T5 fire later, never sooner, which is the safe side. A
+    reading that fails says why in its row (`no_data`: `no-transcript`, `unreadable`, `budget`, `no-usage-in-tail`) and
+    the text report prints `NO-DATA <session> <role> <reason>` for the two that are faults. The Stop hook's recycle
+    block evaluates only the session that stops (no census, only its app record) and takes the other sessions' verdicts
+    from the last full evaluation (stored per session, trusted for 10 minutes and dropped once an apply follows it):
+    their transcripts are read by `wait` every two minutes, never by the hook. `--apply` re-evaluates in full, so a stale
+    stored verdict can at most cost one refused apply. Measured: a cold read of a 300 MB transcript, 0.03 s and 4 MB; the
+    Stop block with twelve 300 MB sessions, 0.1 s, opening only its own transcript.
 
 ## Risks / Trade-offs
 

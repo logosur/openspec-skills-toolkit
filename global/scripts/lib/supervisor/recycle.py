@@ -114,11 +114,13 @@ def observe_ceiling(entry, ctx, ceiling):
 
 # ---------------------------------------------------------------------------------------------------------- sessions
 
-def lock_sessions(lock):
-    """[(role, local id)] of the sessions of the lock that have a live app record, restricted to the enabled roles."""
-    records = titles.app_records()
+def lock_sessions(lock, only=None):
+    """[(role, local id)] of the sessions of the lock that have a live app record, restricted to the enabled roles (and
+    to the ids of `only`, whose app records alone are then read)."""
+    records = titles.app_records(list(only) if only is not None else None)
     wanted = set(cfg()['roles'])
-    return [(role, sid) for role, sid in rc.sessions_of(lock, records) if role in wanted], records
+    return [(role, sid) for role, sid in rc.sessions_of(lock, records)
+            if role in wanted and (only is None or sid in only)], records
 
 
 def role_of(lock, sid):
@@ -447,11 +449,15 @@ def first_blocker(role, sid, lock, facts, record, now, caller, project_dir=None)
 
 # ---------------------------------------------------------------------------------------------------------- report
 
-def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=None):
-    """One row per enabled-role session of the lock. Never raises: a session that cannot be read is simply not due."""
+NO_DATA_SHOWN = ('unreadable', 'budget')   # the reasons of «no data» that the text report prints (D15.22)
+
+
+def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=None, only=None):
+    """One row per enabled-role session of the lock (of `only`, when given: the Stop hook's own session, with no census
+    and no stored row). Never raises: a session that cannot be read is not due, and its row says why (`no_data`)."""
     c = cfg()
-    sessions, records = lock_sessions(lock)
-    census_rows = rows_by_id(project) if project else {}
+    sessions, records = lock_sessions(lock, only)
+    census_rows = rows_by_id(project) if project and only is None else {}
     out = []
     with state_locked() as data:
         entry = observe_lock(data, lock, now)
@@ -462,10 +468,10 @@ def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=
             cli = record.get('cliSessionId') if isinstance(record.get('cliSessionId'), str) else None
             path = row_c.get('transcript') or (transcripts.session_files(cli, record.get('cwd'))[0] if cli else None)
             try:
-                info = ctxread.read(path) if path else None
+                info, no_data = ctxread.read_info(path) if path else (None, 'no-transcript')
             except Exception:
                 util.hook_log('wait-errors.log', 'recycle read failed: ' + repr(sys.exc_info()[1])[:300])
-                info = None
+                info, no_data = None, 'unreadable'
             ctx = info['ctx_now'] if info else None
             marker = recycle_apply.observe(sid, record, now) if os.path.exists(marker_path(sid)) else {}
             failed = recycle_apply.pickup_failed(marker, role, now)
@@ -482,11 +488,14 @@ def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=
             trigger = next((t for t in TRIGGERS if t in fired), None) if due else None
             held = first_blocker(role, sid, lock, facts, record, now, caller) if due else None
             ceiling = c['max_context_tokens']
-            out.append({'session': sid, 'role': role, 'ctx_now': ctx, 'max_context_tokens': ceiling,
-                        'tokens_to_ceiling': (max(0, ceiling - ctx) if ceiling and ctx is not None else None),
-                        'due': due, 'trigger': trigger, 'triggers': sorted(fired), 'episodes': fired if due else {},
-                        'saving': saving, 'min_saving': min_saving, 'held': held, 'runnable': bool(due and not held),
-                        'pickup_failed': failed})
+            row = {'session': sid, 'role': role, 'ctx_now': ctx, 'max_context_tokens': ceiling,
+                   'tokens_to_ceiling': (max(0, ceiling - ctx) if ceiling and ctx is not None else None),
+                   'due': due, 'trigger': trigger, 'triggers': sorted(fired), 'episodes': fired if due else {},
+                   'saving': saving, 'min_saving': min_saving, 'held': held, 'runnable': bool(due and not held),
+                   'pickup_failed': failed, 'no_data': no_data, 'ctx_partial': bool(info and info.get('partial'))}
+            if only is None:   # what the Stop hook knows of the other sessions (D15.22)
+                sess[LAST_ROW_KEY] = dict(row, lock=lock.get('key'), at=now)
+            out.append(row)
     return out
 
 
@@ -504,6 +513,8 @@ def exit_code(rows):
 # ------------------------------------------------------------------------------------------------------- signals
 
 RECYCLE_POLL_S = 120             # how often `wait` re-evaluates the recycle
+LAST_ROW_KEY = 'last_row'
+LAST_ROW_MAX_S = 5 * RECYCLE_POLL_S   # a stored row older than this is not trusted by the Stop hook
 ANNOUNCE_S = 24 * 3600           # a trigger episode is announced once; it can only come back after this long
 STOP_BLOCKS_KEY = 'stops'
 
@@ -554,7 +565,7 @@ def stop_block(owner, local):
     try:
         if not enabled():
             return ''
-        rows = runnable_rows(owner, caller=local)
+        rows = stop_rows(owner, local, time.time())
         if not rows:
             return ''
         limit = cfg()['stop_blocks_max']
@@ -574,6 +585,26 @@ def stop_block(owner, local):
     except Exception:
         util.hook_log('hook-errors.log', 'recycle.stop_block failed: ' + repr(sys.exc_info()[1])[:300])
         return ''
+
+
+def stop_rows(lock, local, now):
+    """The runnable rows the Stop hook may block on, without reading any other session's transcript (review defect 2):
+    its own session evaluated now, the others as the last full evaluation (`wait`, `recycle`, `beat`) left them, if it
+    is at most `LAST_ROW_MAX_S` old and no apply came after it. `--apply` re-evaluates in full before acting."""
+    if providers.pause_of(lock.get('checkout')) or providers.fallback_of():
+        return []
+    rows = [r for r in evaluate(lock, now, caller=local, only=[local]) if r['runnable']]
+    with state_locked() as data:
+        stored = [(sid, sess.get(LAST_ROW_KEY)) for sid, sess in data['sessions'].items() if sid != local]
+    for sid, last in sorted(stored, key=lambda item: item[0]):
+        if not isinstance(last, dict) or not last.get('runnable') or last.get('lock') != lock.get('key'):
+            continue
+        at = util.num(last.get('at')) or 0
+        applied = util.num(read_marker(sid).get('applied_at'))
+        if now - at > LAST_ROW_MAX_S or (applied is not None and applied >= at):
+            continue
+        rows.append({k: v for k, v in last.items() if k not in ('lock', 'at')})
+    return rows
 
 
 def stop_text(owner, local, row):
@@ -638,6 +669,8 @@ def cmd_recycle(args):
         print(json.dumps({'enabled': True, 'lock': lock.get('key'), 'sessions': rows}, indent=2, sort_keys=True))
     else:
         for row in rows:
+            if row['no_data'] in NO_DATA_SHOWN:
+                print(f'NO-DATA {row["session"]} {row["role"]} {row["no_data"]}')
             if row['pickup_failed']:
                 print(f'PICKUP-FAILED {row["session"]}')
             if row['due']:

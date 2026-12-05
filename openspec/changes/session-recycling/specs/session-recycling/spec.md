@@ -31,12 +31,25 @@ appear, even with a recycle marker on disk.
 The detector SHALL take a session's context as `input_tokens + cache_creation_input_tokens + cache_read_input_tokens` of
 the newest main-chain assistant record in its transcript tail. It SHALL count a compaction as a record with
 `isCompactSummary` true, and SHALL take the context right after a compaction from the first assistant record after it.
-A transcript it cannot read, or a scan over its time budget, SHALL make the session «not due», never due.
+A transcript it cannot read, or a scan over its time budget, SHALL make the session «not due», never due, and its row
+SHALL say why in `no_data`. A read SHALL never scan a transcript from byte 0 when it is bigger than 4 MB: a cold read
+takes the last 4 MB, and the next read of any process takes only what was appended since (a cache on disk). The Stop
+hook's recycle block SHALL read no transcript but its own session's.
 
 #### Scenario: Unreadable transcript
 - **GIVEN** a lock owner whose transcript path does not exist
 - **WHEN** `recycle --json` runs
-- **THEN** that session is not reported as due and the exit code is 0
+- **THEN** that session is not reported as due, its `no_data` is `no-transcript`, and the exit code is 0
+
+#### Scenario: A 300 MB transcript
+- **GIVEN** a session whose transcript is 300 MB and was never read before
+- **WHEN** the detector reads it
+- **THEN** it takes under 0.5 s, reads under 8 MB, and gives the context of the newest assistant record
+
+#### Scenario: Twelve sessions at the Stop hook
+- **GIVEN** a lock with twelve sessions of 300 MB transcripts each
+- **WHEN** the supervisor's Stop hook evaluates its recycle block
+- **THEN** it opens only the supervisor's own transcript and takes under 1 s
 
 #### Scenario: Context after a compaction
 - **GIVEN** a transcript with an assistant record of 287 000 context, a compact summary, then an assistant record of

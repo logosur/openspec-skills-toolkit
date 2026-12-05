@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from scripts.toolkit.tests.pieces import test_supervisor_lock as sl
 
@@ -97,6 +98,10 @@ class ReaderTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.path = os.path.join(self.dir, 's.jsonl')
+        # the reader keeps its scans on disk under the supervisor's state folder: a temporary one here
+        patcher = mock.patch.dict(os.environ, {'SUPERVISOR_LOCK_HOME': os.path.join(self.dir, 'state')})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         ctxread.forget()
 
     def write(self, *recs, mode='w'):

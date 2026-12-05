@@ -5,8 +5,10 @@ import shlex
 import subprocess
 import sys
 import time
+import unittest
 
 from scripts.toolkit.tests.pieces import test_session_recycling_apply as ap
+from scripts.toolkit.tests.pieces import test_session_recycling_detector as det
 from scripts.toolkit.tests.pieces import test_session_recycling_hook as hk
 from scripts.toolkit.tests.pieces import test_supervisor_lock as sl
 
@@ -129,3 +131,116 @@ class BackgroundSubagentTest(CliProcessMixin, ap.ApplyBase):
         self.subagent()
         os.unlink(os.path.join(self.env['SUPERVISOR_SESSIONS_DIR'], 'local_sup.json'))
         self.assertIsNone(self.held())
+
+
+BIG = 300 << 20                 # the size of a transcript of a long-lived session (the review measured up to 1 GB)
+MEASURE = '''
+import builtins, json, os, sys, time
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(sys.argv[1])), 'lib'))
+opened, real_open = [], builtins.open
+def spy(file, *args, **kwargs):
+    if isinstance(file, str) and file.endswith('.jsonl'):
+        opened.append(os.path.basename(file))
+    return real_open(file, *args, **kwargs)
+builtins.open = spy
+def rchar():
+    with real_open('/proc/self/io') as fh:
+        return int(next(line for line in fh if line.startswith('rchar')).split()[1])
+from supervisor import ctxread, lock as lock_mod, recycle
+before, start = rchar(), time.monotonic()
+'''
+
+
+def big_transcript(path, head=(), tail=(), size=BIG):
+    """A sparse transcript of `size` bytes: `head` records, then a hole with a newline every MB (cheap on disk, but every
+    byte of it is read by a scan from byte 0), then `tail` records at its end."""
+    with open(path, 'wb') as handle:
+        for rec in head:
+            handle.write(json.dumps(rec).encode() + b'\n')
+        end = b''.join(json.dumps(rec).encode() + b'\n' for rec in tail)
+        for mark in range(1 << 20, size - len(end) - (1 << 20), 1 << 20):
+            handle.seek(mark)
+            handle.write(b'\n')
+        handle.seek(size - len(end) - 1)
+        handle.write(b'\n' + end)
+    return path
+
+
+class BoundedReadTest(det.Base):
+    """Defect 2: the context of a session is read from the end of its transcript within a byte cap, never from byte 0,
+    and the Stop hook's recycle block reads no other session's transcript."""
+
+    def big(self, cli, ctx, compact_first=True):
+        path = self.transcript(cli)
+        head = [self.compact('2026-12-01T10:00:00Z')] if compact_first else []
+        return big_transcript(path, head, [self.call(ctx)])
+
+    def measure(self, code):
+        return json.loads(self.python(MEASURE + code + '''
+print(json.dumps(dict(out, spent=time.monotonic() - start, read=rchar() - before, opened=sorted(set(opened)))))
+''', env={'T_PATH': getattr(self, 't_path', '')}))
+
+    def test_a_cold_read_of_a_300_mb_transcript_takes_the_tail_only(self):
+        self.t_path = self.big('cli-sup', 250000)
+        got = self.measure("info = ctxread.read(os.environ['T_PATH']); out = {'ctx': info['ctx_now'], "
+                           "'partial': info.get('partial')}")
+        self.assertLess(got['read'], 8 << 20, got)
+        self.assertLess(got['spent'], 0.5, got)
+        self.assertEqual((got['ctx'], got['partial']), (250000, True))
+
+    def test_the_next_process_reads_only_what_was_appended(self):
+        self.t_path = self.big('cli-sup', 250000)
+        self.measure("ctxread.read(os.environ['T_PATH']); out = {}")
+        with open(self.t_path, 'a') as handle:
+            handle.write(json.dumps(self.compact()) + '\n' + json.dumps(self.call(120000)) + '\n')
+        got = self.measure("info = ctxread.read(os.environ['T_PATH']); out = {'ctx': info['ctx_now'], "
+                           "'post': info['post_compact'], 'compactions': len(info['compactions'])}")
+        self.assertEqual((got['ctx'], got['post'], got['compactions']), (120000, 120000, 1))
+        self.assertLess(got['read'], 64 << 10, got)
+
+    def test_a_scan_over_its_budget_is_no_data_with_its_reason(self):
+        self.t_path = self.big('cli-sup', 250000)
+        got = self.measure("info, reason = ctxread.read_info(os.environ['T_PATH'], budget_s=-1); "
+                           "out = {'info': info, 'reason': reason}")
+        self.assertEqual((got['info'], got['reason']), (None, 'budget'))
+
+    @unittest.skipIf(os.geteuid() == 0, 'root reads any file')
+    def test_an_unreadable_transcript_is_a_visible_no_data_row(self):
+        self.set_context(100000)
+        path = self.set_context(250000, who='closer', idle_min=61)
+        os.chmod(path, 0)
+        self.addCleanup(os.chmod, path, 0o644)
+        rows = self.rows()
+        self.assertEqual((rows['local_closer']['due'], rows['local_closer']['no_data']), (False, 'unreadable'))
+        self.assertEqual((rows['local_box']['due'], rows['local_box']['no_data']), (False, 'no-transcript'))
+        self.assertIsNone(rows['local_sup']['no_data'])
+        self.assertIn('NO-DATA local_closer closer unreadable', self.recycle().stdout)
+
+    def twelve(self):
+        self.write_config(roles=['supervisor', 'questions', 'closer', 'child'])
+        for n in range(2, 10):
+            self.record(f'local_child{n}', f'demo · tarea {n}', titleSource='tool', cliSessionId=f'cli-child{n}',
+                        spawnedFrom={'sessionId': 'local_sup'})
+        clis = ['cli-sup', 'cli-box', 'cli-closer', 'cli-child'] + [f'cli-child{n}' for n in range(2, 10)]
+        self.assertEqual(len(clis), 12)
+        return clis
+
+    def test_the_stop_block_with_twelve_sessions_reads_only_its_own_transcript(self):
+        for cli in self.twelve():
+            self.big(cli, 250000 if cli == 'cli-sup' else 100000)
+        got = self.measure("owner = lock_mod.read_locks()['local_sup']; "
+                           "out = {'text': recycle.stop_block(owner, 'local_sup')}")
+        self.assertIn('--target self', got['text'])
+        self.assertEqual(got['opened'], ['cli-sup.jsonl'], got)
+        self.assertLess(got['spent'], 1.0, got)
+
+    def test_a_helper_due_in_the_last_full_evaluation_blocks_without_reading_it_again(self):
+        self.twelve()
+        self.set_context(100000)
+        self.set_context(250000, who='closer', idle_min=61)
+        self.assertTrue(self.rows()['local_closer']['runnable'])       # the full evaluation (`wait`, `recycle`)
+        got = self.measure("owner = lock_mod.read_locks()['local_sup']; "
+                           "out = {'text': recycle.stop_block(owner, 'local_sup')}")
+        self.assertIn('--target local_closer', got['text'])
+        self.assertNotIn('cli-closer.jsonl', got['opened'])
+
