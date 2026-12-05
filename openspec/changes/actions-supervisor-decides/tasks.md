@@ -18,12 +18,12 @@ One implementer, in order; each task has its own check before the next starts. `
 
 ## 2. Detector, signal and gate (requirements: undeclared signalled; supervisor decides; who writes it; texts)
 
-- [ ] 2.1 `workflow_triggers.allow_list()`: no approval; a declaration with problems gives a note with the problem.
+- [x] 2.1 `workflow_triggers.allow_list()`: no approval; a declaration with problems gives a note with the problem.
       Check: `AM` — declared unapproved is `ALLOWED` with its why; a filler why stays `AUTO` with a note.
-- [ ] 2.2 `actions-trigger-gate`: deny reason without approval or `ask-queue`; refuse a change of
+- [x] 2.2 `actions-trigger-gate`: deny reason without approval or `ask-queue`; refuse a change of
       `actions_auto_allowed` by a supervised child or the questions session (design D4). Check: `AM` — child denied,
       owner allowed, free session allowed, child editing another key allowed, never breaks a session.
-- [ ] 2.3 `supervisor/actions.py` `REMEDY`. Check: `AM` — the Stop reason has no `ask-queue`/approval and names the
+- [x] 2.3 `supervisor/actions.py` `REMEDY`. Check: `AM` — the Stop reason has no `ask-queue`/approval and names the
       supervisor.
 
 ## 3. Texts
