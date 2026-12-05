@@ -1877,7 +1877,7 @@ def queue_entry(item):
             'project': info.get('project'), 'weight': info.get('weight', 1), 'mode': info.get('mode'),
             'queued': info.get('queued'), 'argv': info.get('argv') or [], 'paused': paused_cwd(info.get('cwd')),
             'priority': info.get('priority') if isinstance(info.get('priority'), dict) else None,
-            'detached': info.get('detached')}
+            'detached': info.get('detached'), 'cwd': info.get('cwd')}
 
 
 def queue_in_turn_order(queue):
