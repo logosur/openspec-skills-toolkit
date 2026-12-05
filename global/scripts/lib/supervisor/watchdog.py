@@ -146,6 +146,12 @@ def cmd_watchdog(args, pushed=frozenset()):
             # a healthy supervisor with no questions session has nowhere to present the final batch
             print(f'NOMAILBOX {key} {owner.get("title") or "-"} since {owner.get("started")}')
             no_mailbox.append((key, owner))
+        if lock_mod.lacks_reports(owner):
+            adopted = reports.adopt_one(owner)   # exactly one session with the exact title: registered, no card, no open
+            if adopted:
+                print(f'REPORTS-ADOPTED {key} {adopted[0]} «{adopted[1]}»')
+            elif owner.get('started'):
+                print(f'NOREPORTS {key} {owner.get("title") or "-"} since {owner.get("started")}')
         incidents.append((key, owner, kind, reason, ts, detail, (live.get(owner.get('session_id')) or {}).get('sessionId') in pushed))
     if not args.notify:
         return 0

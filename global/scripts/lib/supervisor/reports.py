@@ -26,7 +26,9 @@ try:
 except ImportError:   # Python without zoneinfo: only the machine's zone
     ZoneInfo = None
 
-from . import census, lock as lock_mod, projects, providers, report_render, settings, subprojects, titles, util
+from . import (
+    census, lock as lock_mod, projects, providers, report_render, session_roles, settings, subprojects, titles, util,
+)
 
 RAISE_ENV = 'SUPERVISOR_REPORTS_RAISE'   # tests only: makes the collector raise, to prove no caller breaks
 NOW_ENV = 'SUPERVISOR_REPORTS_NOW'       # tests only: an ISO time that replaces the clock of every generator
@@ -258,11 +260,66 @@ def lacks_reports(owner, now=None):
     return reports_record(owner) is None
 
 
-def reports_ids(owner):
-    """The reports session of a lock and its previous ones: ids that are helpers, never project work."""
-    ids = [owner.get('reports')] if isinstance(owner.get('reports'), str) and owner.get('reports') else []
-    previous = owner.get('reports_previous')
-    return ids + [i for i in (previous if isinstance(previous, list) else []) if isinstance(i, str) and i]
+reports_ids = util.reports_ids
+
+
+def candidates(owner):
+    """[(local id, title)] of the non-archived app sessions of the lock's scope whose title is exactly the configured
+    one, leaving out the lock's own sessions (supervisor, questions, closing) and the ones already registered."""
+    wanted = util.fold_text(reports_session_title(owner))
+    root = os.path.realpath(owner.get('checkout') or '')
+    skip = {owner.get('session_id'), owner.get('mailbox'), owner.get('closer')} | set(reports_ids(owner))
+    found = []
+    for rec in census.read_json_files(census.app_glob(), live_only=True):
+        title, cwd, sid = rec.get('title'), rec.get('cwd'), rec.get('sessionId')
+        if rec.get('isArchived') or not isinstance(title, str) or not isinstance(cwd, str) or not sid or sid in skip:
+            continue
+        real = os.path.realpath(cwd)
+        if not root or not (real == root or real.startswith(root + os.sep) or real.startswith(root + '/')):
+            continue
+        if ' '.join(util.fold_text(title).split()) != ' '.join(wanted.split()):
+            continue
+        if not session_roles.title_in_lock_scope(title, owner):
+            continue
+        found.append((sid, title))
+    return sorted(found)
+
+
+def hint_text(owner):
+    """The text of the SIN SESIÓN DE INFORMES hint (stderr of `beat`)."""
+    owner_id = owner.get('session_id')
+    register = f'supervisor-lock beat --session {owner_id} --reports <local_id>'
+    found = candidates(owner)
+    head = ('SIN SESIÓN DE INFORMES: los informes de las 3 franjas del día no tienen sesión donde mostrarse; '
+            'se generan igual y salen en la sesión supervisora hasta que exista')
+    if len(found) == 1:
+        sid, title = found[0]
+        return f'{head}. Ya existe «{title}» ({sid}): regístrala con `{register.replace("<local_id>", sid)}`.'
+    if len(found) > 1:
+        ids = ', '.join(f'{sid}' for sid, _ in found)
+        return (f'{head}. Hay varias con ese título ({ids}): elige una y regístrala con `{register}`; las demás se '
+                f'cierran y archivan.')
+    return (f'{head}. Ábrela como sesión de nivel superior con el título «{reports_session_title(owner)}», el modelo y '
+            f'el esfuerzo de la fila Messenger de la regla de modelo por rol, y regístrala con `{register}`.')
+
+
+def adopt_one(owner):
+    """The watchdog's adoption: when `auto_adopt` is on and exactly one session of the scope carries the exact title,
+    register it under the lock's flock. Returns (id, title) or None; with two or more candidates it adopts none."""
+    if not settings.REPORTS['auto_adopt'] or not lacks_reports(owner):
+        return None
+    found = candidates(owner)
+    if len(found) != 1:
+        return None
+    sid, title = found[0]
+    with lock_mod.Store() as store:
+        current = store.read(owner['key'])
+        if not current or current.get('session_id') != owner.get('session_id') or not lacks_reports(current):
+            return None
+        lock_mod.register_reports(current, sid)
+        store.write(owner['key'], current)
+    owner['reports'] = sid
+    return sid, title
 
 
 def project_name(owner):
