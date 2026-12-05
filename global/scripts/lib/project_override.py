@@ -237,7 +237,7 @@ def parse(piece: str, raw: bytes):
         if key not in known:
             problems.append(f'unknown key {key!r}')
         elif not _shape_ok(value, known[key][0]):
-            kind = {bool: 'true or false', list: 'a list'}.get(known[key][0], 'an object')
+            kind = {bool: 'true or false', list: 'a list', int: 'a whole number'}.get(known[key][0], 'an object')
             problems.append(f'{key!r} must be {kind}')
         elif known[key][0] is list and _entries_ok(key, value):
             problems.append(f'{key!r}: {_entries_ok(key, value)}')

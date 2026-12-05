@@ -271,6 +271,9 @@ DETACHED_UNIT_PREFIX = 'heavy-job-'
 DETACHED_ID_RE = re.compile(r'^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$')
 DETACHED_DIED = 70          # `wait`: the runner died without leaving an exit code
 WAIT_TIMED_OUT = 124        # `wait --timeout`: the job is still queued or running
+YIELD_EXIT = 78             # a resumable job's exit after the runner asked it to yield: it re-queues at the tail
+YIELD_POLL_S = 30           # how often a resumable job's runner looks at the pool ($HEAVY_JOB_YIELD_POLL overrides it)
+YIELD_GAP_S = 120           # how long the repository may lose a slot without ending its streak
 DETACHED_KEEP_DAYS = 7      # finished detached jobs older than this are pruned at the next launch
 ML_WEIGHT = 2
 DEFAULT_MIN_AVAIL_GIB = 2.5
@@ -1753,6 +1756,11 @@ def collect_status():
                if e['held'] and e['holder'] and not secondary_slot(e)]
     if running:
         job_vitals(running, now)
+    yield_config = watch_setting('yield')
+    for holder in running:
+        asked = holder.get('yield_requested_ts')
+        if isinstance(asked, (int, float)):
+            holder['yield_late'] = now - asked >= yield_config['grace_min'] * 60
     pools = {}
     for state in states:
         spec = state['spec']
@@ -1789,6 +1797,7 @@ def collect_status():
     return dict({key: cpu[key] for key in ('dir', 'slot_count', 'slots', 'stale', 'jobs', 'queue', 'free_effective',
                                            'min_avail_gib', 'settle_s', 'admission')},
                 hostname=socket.gethostname(),
+                **{'yield': yield_config},
                 unwrapped=[dict(u, pool=unwrapped_pool(u)) for u in shown],
                 light=pools.get(LIGHT_POOL),
                 mem_available_kib=mem.get('MemAvailable'),
@@ -1817,6 +1826,8 @@ def holder_text(entry):
     parts.append(f'desde hace {age_text(info.get("started"))}')
     if info.get('detached'):
         parts.append(f'(desacoplado {info["detached"]})')
+    if isinstance(info.get('yield_requested_ts'), (int, float)):
+        parts.append('(se le pidió ceder el hueco' + (' y no lo ha cedido a tiempo: yield-late)' if info.get('yield_late') else ')'))
     text = ' '.join(parts)
     if info.get('argv'):
         text += ': ' + ' '.join(info['argv'])[:120]
@@ -2514,6 +2525,7 @@ def build_info(slots, weight, kind, pid, args, mode, spec=None):
         'argv': list(args.cmd),
         'started': now_iso(),
         'started_ts': time.time(),
+        **({'resumable': True} if getattr(args, 'resumable', False) else {}),
     }
 
 
@@ -2703,6 +2715,73 @@ def nested_job(spec):
     return job
 
 
+def repo_key(cwd, cache=None):
+    """The repository a directory belongs to: its git common dir (every worktree is one repository), else the
+    directory itself; None without a directory."""
+    if not cwd:
+        return None
+    cache = {} if cache is None else cache
+    real = os.path.realpath(cwd)
+    if real not in cache:
+        try:
+            out = subprocess.run(['git', '-C', real, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                                 capture_output=True, text=True, timeout=10)
+            cache[real] = os.path.realpath(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else real
+        except (OSError, subprocess.SubprocessError):
+            cache[real] = real
+    return cache[real]
+
+
+def yield_due(state, mine, config, now, track, cache=None):
+    """True when the runner of a resumable job should ask it to yield now: the job's repository has held every slot
+    of its pool for `yield.streak_max_min` and a job of another repository waits. `track` keeps the streak between
+    polls ({'since', 'lost'}). The streak starts at the earliest start of the jobs that hold the slots when it is first
+    seen and survives a gap of YIELD_GAP_S in which the repository did not hold them all."""
+    slots = state.get('slots') or []
+    held = [e for e in slots if e.get('held')]
+    holders = [e['holder'] for e in held if e.get('holder')]
+    ours = bool(slots) and len(held) == len(slots) and len(holders) == len(held) and \
+        {repo_key(h.get('cwd'), cache) for h in holders} == {mine}
+    if ours:
+        track['lost'] = None
+        if track.get('since') is None:
+            track['since'] = min(h.get('started_ts') or now for h in holders)
+    elif track.get('lost') is None:
+        track['lost'] = now
+    elif now - track['lost'] > YIELD_GAP_S:
+        track['since'] = None
+    if not ours or track.get('since') is None or now - track['since'] < config['streak_max_min'] * 60:
+        return False
+    return any(repo_key((item.get('info') or {}).get('cwd'), cache) != mine for item in state.get('queue') or [])
+
+
+def wait_for_exit(proc, args, spec, directory, slots, info):
+    """`proc.wait()`. A resumable detached job under an enabled yield is also looked at every YIELD_POLL_S: when
+    `yield_due` says so the runner writes HEAVY_JOB_YIELD_FILE once and records when in the holder's json, so `status`
+    can say `yield-late` if the job does not stop in time. Nothing is ever killed; any error here is ignored."""
+    config = watch_setting('yield')
+    yield_file = os.environ.get('HEAVY_JOB_YIELD_FILE')
+    if not getattr(args, 'resumable', False) or not config['enabled'] or not yield_file:
+        return proc.wait()
+    poll = float(os.environ.get('HEAVY_JOB_YIELD_POLL', YIELD_POLL_S))
+    mine, cache, track = repo_key(os.getcwd()), {}, {}
+    while True:
+        try:
+            return proc.wait(timeout=poll)
+        except subprocess.TimeoutExpired:
+            pass
+        if os.path.exists(yield_file):
+            continue
+        try:
+            now = time.time()
+            if yield_due(pool_state(spec), mine, config, now, track, cache):
+                write_json(yield_file, {'requested': now_iso(), 'requested_ts': now})
+                info['yield_requested_ts'] = now
+                write_infos(directory, slots, info)
+        except Exception as exc:
+            print(f'heavy-job: no pude mirar si hay que ceder el hueco: {exc}', file=sys.stderr)
+
+
 def cmd_run(args):
     if getattr(args, 'detach', False):
         return run_detached(args)
@@ -2771,7 +2850,7 @@ def cmd_run(args):
     # Only now: the collector reaps every zombie child but the command, so no helper of this process (build_info runs
     # git) may be alive while it runs, or its Popen would read a reaped status as exit code 0.
     collector = start_collector(proc.pid) if adopted else None
-    code = proc.wait()
+    code = wait_for_exit(proc, args, spec, directory, slots, info)
     if collector is not None:
         collector()
     # Nothing the job started may outlive it (a server that closed its fds, a `cmd &`, a browser started with an
@@ -3069,7 +3148,8 @@ def run_detached(args):
     write_json(os.path.join(base, 'job.json'), {
         'id': job_id, 'argv': list(args.cmd), 'cwd': os.getcwd(), 'env': dict(os.environ),
         'kind': args.kind, 'label': args.label or '', 'weight': args.weight, 'max_wait': args.max_wait,
-        'no_wait': args.no_wait, 'priority_order': order, 'session': os.environ.get('CLAUDE_CODE_SESSION_ID', ''),
+        'no_wait': args.no_wait, 'priority_order': order, 'resumable': bool(getattr(args, 'resumable', False)),
+        'session': os.environ.get('CLAUDE_CODE_SESSION_ID', ''),
         'project': project_of(os.getcwd()), 'requested': now_iso(), 'requested_ts': time.time()})
     how = start_runner(job_id, base, args.label)
     print(job_id)
@@ -3077,6 +3157,21 @@ def run_detached(args):
           f'Resultado: heavy-job wait {job_id} · salida: heavy-job logs {job_id} · parar: heavy-job stop {job_id}',
           file=sys.stderr)
     return 0
+
+
+YIELD_FILE = 'yield-request'
+
+
+def note_yield(base):
+    """Record that the job yielded (`yielded.json`: how many times and when) and take the request away."""
+    path = os.path.join(base, 'yielded.json')
+    record = read_json(path) or {'count': 0}
+    record.update(count=int(record.get('count') or 0) + 1, at=now_iso(), at_ts=time.time())
+    write_json(path, record)
+    try:
+        os.unlink(os.path.join(base, YIELD_FILE))
+    except OSError:
+        pass
 
 
 def cmd_detached_runner(args):
@@ -3100,12 +3195,23 @@ def cmd_detached_runner(args):
     code = 1
     try:
         os.chdir(job['cwd'])
+        resumable = bool(job.get('resumable'))
+        yield_file = os.path.join(base, YIELD_FILE)
+        if resumable:
+            os.environ['HEAVY_JOB_YIELD_FILE'] = yield_file
         ns = argparse.Namespace(command='run', kind=job.get('kind'), label=job.get('label'), max_wait=job.get('max_wait'),
-                                no_wait=job.get('no_wait'), weight=job.get('weight'),
+                                no_wait=job.get('no_wait'), weight=job.get('weight'), resumable=resumable,
                                 priority_order=job.get('priority_order'), cmd=job['argv'], detached_id=args.job_id,
                                 on_admitted=lambda: write_json(os.path.join(base, 'runner.json'),
                                                                dict(runner, admitted=now_iso())))
-        code = cmd_run(ns)
+        while True:
+            code = cmd_run(ns)
+            if not (resumable and code == YIELD_EXIT and os.path.exists(yield_file)):
+                break
+            # it stopped at a checkpoint because it was asked to: its slots are free; it takes a new ticket at the
+            # tail of the queue, with the same id, and runs again only when it is the head and passes admission
+            note_yield(base)
+            write_json(os.path.join(base, 'runner.json'), runner)
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, int) else 1
     except OSError as exc:
@@ -3207,6 +3313,10 @@ def build_parser():
         if name == 'run':
             p.add_argument('--detach', action='store_true',
                            help='return at once with an id; the job waits and runs outside this session')
+            p.add_argument('--resumable', action='store_true',
+                           help='with --detach: the command can stop between units of work (exit 78 when '
+                                '$HEAVY_JOB_YIELD_FILE appears) and continue when run again; with the yield turned on '
+                                'it gives its slots back to a waiting job of another repository and re-queues')
     p = sub.add_parser('priority', help='poner primero en su cola un trabajo que espera, por orden del desarrollador')
     p.add_argument('pid', type=int, help='el pid de la línea de la cola en `heavy-job status`')
     p.add_argument('--order', required=True, metavar='SUS PALABRAS', help='la orden del desarrollador, literal')
@@ -3258,6 +3368,8 @@ def main(argv=None):
         parser.error(f'{args.command}: falta el comando tras --')
     if args.command in ('run', 'hold') and args.weight is not None and args.weight < 1:
         parser.error(f'{args.command}: --weight debe ser un entero >= 1')
+    if args.command == 'run' and args.resumable and not args.detach:
+        parser.error('run: --resumable solo vale con --detach (un trabajo atado a una sesión no puede re-encolarse)')
     if args.command in ('status', 'scan', 'memory', 'wait', 'logs', 'stop', 'jobs', '_detached') and args.cmd:
         parser.error(f'{args.command}: no admite comando')
     if args.command == 'priority' and args.cmd:

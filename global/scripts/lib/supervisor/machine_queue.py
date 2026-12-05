@@ -81,6 +81,11 @@ def project_view(project, state, now=None, streaks=False):
     return view
 
 
+def yield_note(job):
+    """` yield-late` when the runner asked this job to yield its slots and it has not, past the grace."""
+    return ' yield-late' if job.get('yield_late') else ''
+
+
 def heavy_job_items(project, state, now=None):
     """Queue and slot facts of the project: ([queued], [long holders], text of the slots, [waiting]) from heavy-job's
     JSON, each queued or held job as (item, seconds)."""
@@ -171,7 +176,7 @@ def heavy_events(project, state, now=None):
         decision = f' decision={record["decision"]}' if record else (' decision=needed' if needs else '')
         items.append((f'S{j.get("pid")}@{j.get("started")}#{fairness.generation(key, "decisions", entry["job"])}',
                       f'SLOTHELD pid={j.get("pid")} {util.span(held)} con hueco «{(j.get("label") or "-")[:60]}»'
-                      f'{vitals_fields(j)} streak={fairness.compact(streak)} all={"yes" if everything else "no"} '
+                      f'{vitals_fields(j)}{yield_note(j)} streak={fairness.compact(streak)} all={"yes" if everything else "no"} '
                       f'waiting={len(waiting)} oldest={fairness.compact(oldest)}{decision} '
                       f'mientras esperan {len(waiting)}: {names}'))
     try:
