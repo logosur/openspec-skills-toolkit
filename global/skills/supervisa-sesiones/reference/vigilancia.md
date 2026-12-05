@@ -83,8 +83,9 @@ Ejemplo:
 En espera, no parada: el vigilante me despierta a las HH:MM o cuando termine la suite de la implementadora. No necesito nada.
 
 Esperamos a que la implementadora pase la suite completa de su rama; sin ese verde no hay nada que integrar. Lo acabo de
-comprobar: su proceso sigue vivo (`ps -p <pid>`: vivo, 41 min), la suite avanza (`tail -1 suite.log`: 812 de 1300 tests,
-hace 2 min), la rama de integración no se ha movido (`git log -1 --format=%h main`: <sha>, el mismo que en el parte anterior) y no
+comprobar: su trabajo sigue vivo y avanza (`heavy-job status`: ocupa un hueco desde hace 41 min, CPU 380 %, salida
+nueva hace 12 s; el estado lee el árbol de procesos del trabajo, no solo el proceso padre), la suite avanza
+(`tail -1 suite.log`: 812 de 1300 tests, hace 2 min), la rama de integración no se ha movido (`git log -1 --format=%h main`: <sha>, el mismo que en el parte anterior) y no
 queda ninguna sesión terminada sin cerrar (`supervisor-lock closable`: 0). Si a las HH:MM la salida no ha crecido,
 empiezo la escalera.
 ```
@@ -121,7 +122,10 @@ empiezo la escalera.
 | `ACTIONS <n> <rutas>` (también de guardia) | Con `actions_manual_only` activa (pieza `supervision`), el proyecto tiene `n` workflows de GitHub Actions que se lanzan solos (cualquier disparador salvo `workflow_dispatch` y `workflow_call`) y su override no los permite. Una vez por conjunto de workflows; `beat` repite las líneas `AUTO <ruta> <disparadores>` en stderr y el hook de fin de turno te lo exige, como mucho 2 veces por conjunto | `$L workflows` lista `AUTO` y `ALLOWED`. Para cada `AUTO`: (1) quita sus disparadores automáticos (borra el workflow o deja solo `workflow_dispatch`); (2) corrige la documentación del proyecto que diga que la puerta de calidad corre en GitHub; (3) publica con el flujo normal del proyecto; (4) desactívalo en GitHub (`gh workflow disable <fichero>`); (5) la puerta de calidad sigue corriendo en local o con `cloud-tests`. Si el proyecto no puede prescindir de uno, se declara en `.claude/toolkit-override/supervision.json` (`actions_auto_allowed`: lista de `{"workflow": "<fichero>", "why": "<motivo>"}`) y solo lo aprueba el dueño de la máquina (`ask-queue`, por defecto «mantenerlo manual»); hasta entonces sigue manual. Un hook (`actions-trigger-gate`) impide escribir uno nuevo |
 | `RCOFF <n> <ids>` (también de guardia) | Con `remote_control_always` activa (pieza `supervision`), `n` sesiones de tu supervisión (la tuya, la de preguntas, la de cierre o una hija) llevan más de `rc_off_grace_min` minutos (30 por defecto) sin Remote Control. Una vez por conjunto de sesiones; el hook de fin de turno te lo exige, como mucho 2 veces por conjunto. Un proyecto en pausa no lo emite | Vigilar a las sesiones de tu proyecto es responsabilidad tuya, y eso incluye que el desarrollador las vea desde el móvil. `$L rc` lista cada sesión con su estado (`RC <id> <rol> on|off|unknown`). Para cada una que no esté `on`: llama a `mcp__ccd_session_mgmt__set_remote_control` con `enabled` en true. Si la app contesta que necesita un proceso activo, escríbele a esa sesión (es de tu proyecto, sin diálogo) exactamente «[activar Remote Control] Espera sin hacer nada; solo hace falta un proceso activo.» (la marca del principio hace que su turno no cuente como una respuesta del desarrollador), y repite la llamada. Cuando lo consigas, `$L rc --report <id> --state on`; si la app se niega, `$L rc --declined <id>` (no se insiste en 24 h) y sigues. La tarea `reanimar-supervisoras` repasa el estado cada 15 min con `list_sessions` y lo registra con `rc --report`; no escribe a las sesiones (el control de mensajes entre proyectos se lo impediría): despertar a una sin proceso es cosa tuya |
 | `CLOUD …` | Una sesión en la nube del repositorio necesita atención (si hay con qué verla) | Ver «Sesiones fuera de la máquina» |
-| `QUEUED`, `SLOTHELD` | Un trabajo pesado del proyecto espera turno, o tiene hueco mucho tiempo mientras otros esperan (módulo `heavy-jobs`) | Decir «en cola, puesto N»; comprobar que quien ocupa avanza; adelantar lo que no depende de ella. Lo de otro proyecto no se toca |
+| `QUEUED` | Un trabajo pesado del proyecto lleva esperando turno más de 20 min (módulo `heavy-jobs`) | Decir «en cola, puesto N» solo como dato: lo que cuenta es `QUEUESTALL`. Adelantar lo que no depende de él. Lo de otro proyecto no se toca |
+| `QUEUESTALL <pid> <tiempo> pos=… ahead=… holder=«…» of <proyecto> streak=… vitals=… [holder paused\|unsupervised]` | Un trabajo tuyo lleva `queued_exit_after_min` (60 min) en cola y nadie registró una salida. La línea dice cuánto espera, cuántos hay delante, quién ocupa los huecos, cuánto lleva un mismo repositorio con todos y si el trabajo de quien ocupa avanza (`vitals`, del árbol de procesos de ese trabajo) | Elegir una salida y registrarla: `supervisor-lock queue-exit --session <id> --job <pid o id> --exit cloud\|other-work\|park --reason «…»` (con `cloud`, `--run <id de cloud-tests>`). La sesión que la lanzó no termina el turno sin ella (compuerta de fin de turno, 2 bloqueos como mucho). Se vuelve a anunciar al caducar la salida (`queued_exit_renew_min`, 120 min). Si quien ocupa está en pausa o sin supervisora, la línea lo dice y se avisa al desarrollador en la tanda, nunca se toca su trabajo |
+| `SLOTHELD pid=… <tiempo> con hueco «…» vitals=… cpu=…% rss=…GiB output=… streak=… all=yes\|no waiting=<n> oldest=… [decision=…] [yield-late]` | Un trabajo tuyo ocupa hueco mucho tiempo mientras otros esperan, o su repositorio tiene todos los huecos `slot_streak_decision_min` (120 min) seguidos, o está parado. Dice cuánto lleva ocupando, cuántos esperan y desde cuándo, y los signos vitales de su árbol de procesos (CPU, memoria, antigüedad de la salida). `decision=needed` si falta tu decisión | Quien ocupa decide y la registra: `supervisor-lock slot-decision --session <id> --job <pid o id> --decision continue\|yield\|cloud\|stop-own --reason «…»` (al menos 20 caracteres; `yield` solo con un trabajo `--resumable` y la opción encendida; `cloud` con `--run`). El hueco de otro proyecto no se toca. `yield-late`: se pidió ceder y no cedió pasada la gracia |
+| `DEADWAIT <id> <clase> pid=… <tiempo> step=<n> «<comando>» — <prueba>` | Una sesión del proyecto, también una hija, tiene en marcha una espera en segundo plano que ya no puede acabar bien: el trabajo ya terminó (`JOB_DONE`), su objetivo murió (`TARGET_DEAD`), la salida que mira no crece (`STALE_OUTPUT`), espera al desarrollador (`DEVELOPER`) o no lleva límite (`UNBOUNDED`). Sale una vez por paso (hasta 3), cada `deadwait_reannounce_min` (30 min) | `supervisor-lock waits --text <id>` imprime el mensaje para esa sesión; se lo envías con SendMessage y lo registras con `supervisor-lock waits --sent <id> --pid <pid> --delivery delivered\|queued\|error`. Solo la sesión puede parar su espera. Tras el paso 3 sin efecto, la escalera. La supervisora nunca mata el proceso |
 | `NEW` | Apareció una sesión del proyecto | Censo (F1) e informe (F2). Su modo se anota, no se cambia |
 | `MODE <id> <modo>` | Cambió el modo de permisos de una sesión | Se anota. No se sube: «Permisos y preguntas» |
 | El hook cita mensajes del desarrollador en tu sesión | El desarrollador te escribió | Contestar eso primero, en prosa; si pide un cambio, decir qué haces y cuándo |
@@ -147,15 +151,18 @@ Cada paso va a **Trabajo en vuelo** con su nuevo plazo.
 
 ### Plazos por defecto
 
-| Qué | Plazo | Señal de vida |
-|-----|-------|---------------|
-| Turno de escritura | 30 min | Commits, eventos, su informe |
-| Sesión ocupada sin actividad (`--hung-after`) | 20 min | Inactividad |
-| Informe de F2 | 15 min | Un turno nuevo |
-| Subagente | 20 min | Su informe |
-| Espera externa (CI, despliegue) | La del runbook o 30 min | La salida del comando |
-| Comando en segundo plano | 10 min sin salida nueva | Líneas nuevas |
-| El cerrojo | 30 min de latido, 2 h en `paused` | Su latido |
+| Qué | Plazo | Señal de vida | Detector |
+|-----|-------|---------------|----------|
+| Turno de escritura | 30 min | Commits, eventos, su informe | ninguno (solo texto) |
+| Sesión ocupada sin actividad (`--hung-after`) | 20 min | Inactividad | `HUNG` |
+| Informe de F2 | 15 min | Un turno nuevo | ninguno (solo texto) |
+| Subagente | 20 min | Su informe | `SUBAGENT_SILENT` (solo los tuyos) |
+| Espera externa (CI, despliegue) | La del runbook o 30 min | La salida del comando | ninguno (solo texto) |
+| Comando en segundo plano | 10 min sin salida nueva | Líneas nuevas | `DEADWAIT` |
+| El cerrojo | 30 min de latido, 2 h en `paused` | Su latido | `supervisor-lock revive` |
+
+`supervisor-lock skill-lint` comprueba que cada fila nombra su detector y cuenta cuántos plazos son solo texto: un plazo
+sin detector no se vigila, solo se escribe.
 
 Son mínimos: cuando el proyecto documenta una duración, manda el runbook, y el plazo se anota al lanzar.
 

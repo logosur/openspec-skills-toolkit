@@ -95,24 +95,24 @@ Rules for every task:
 
 ## 7. Checkpoint yield (QF: arrival order kept; resumable jobs yield)
 
-- [ ] 7.1 `run --detach --resumable`, `HEAVY_JOB_YIELD_FILE`, usage error without `--detach`. Check: test «attached
+- [x] 7.1 `run --detach --resumable`, `HEAVY_JOB_YIELD_FILE`, usage error without `--detach`. Check: test «attached
   resumable».
-- [ ] 7.2 Yield request at the streak cap with waiters, exit 78 handling in the runner, new ticket at the tail with the
+- [x] 7.2 Yield request at the streak cap with waiters, exit 78 handling in the runner, new ticket at the tail with the
   same id, `yield-late` after the grace. Check: tests «off by default», «yield and re-queue», «late yield is not
   forced», «the yielded job goes to the tail», «admission still applies to the head».
 
 ## 8. Configuration (WW and QF: settings with stated defaults)
 
-- [ ] 8.1 Keys of D17 in `global/config/supervision.json` and `global/config/heavy-job.json`, read through `settings.py`
+- [x] 8.1 Keys of D17 in `global/config/supervision.json` and `global/config/heavy-job.json`, read through `settings.py`
   and heavy-job's loader with fallback and one stderr line; `wait_max_bound_min` as a *concede* key of the project
   override. Check: tests «defaults», «wrong value», «unapproved project bound», «wrong yield value»; `project-override keys` lists
   the new key with its class.
 
 ## 9. Skill, rule and coverage lint (WC; D16, D18)
 
-- [ ] 9.1 `watch.SIGNALS` and the two lint checks in `lint.py`. Check: tests «a documented signal nobody emits», «an
+- [x] 9.1 `watch.SIGNALS` and the two lint checks in `lint.py`. Check: tests «a documented signal nobody emits», «an
   emitted signal nobody documents», «empty detector cell», «text-only rows are counted».
-- [ ] 9.2 `reference/vigilancia.md`: rows `DEADWAIT` and `QUEUESTALL`, new `SLOTHELD` fields and remedies (`waits --text`,
+- [x] 9.2 `reference/vigilancia.md`: rows `DEADWAIT` and `QUEUESTALL`, new `SLOTHELD` fields and remedies (`waits --text`,
   `--sent`, `queue-exit`, `slot-decision`), the status-report example with vitals, the `Detector` column of «Plazos»
   (text-only rows of `evidence/diagnosis.md` marked `ninguno (solo texto)`). `reference/cambios.md`: one entry (run
   `waits` once, send its texts, record pending queue exits and slot decisions). `global/rules/trabajos-pesados.md`: one
