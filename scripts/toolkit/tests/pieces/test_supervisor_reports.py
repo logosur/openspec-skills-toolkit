@@ -1281,6 +1281,22 @@ class ReportsStopTest(ReportsRealLockBase):
         self.assertNotIn('start_session', self.stop())
         self.assertEqual(self.lock()['reports'], 'local_r')
 
+    def test_a_final_text_that_raises_does_not_switch_off_the_later_controls(self):
+        payload = {'hook_event_name': 'Stop', 'session_id': 'cli-sup', 'cwd': self.repo_dir, 'stop_hook_active': False,
+                   'last_assistant_message': self.PARTE, 'transcript_path': self.transcript, 'background_tasks': []}
+        out = self.python(tsl.LOADER + f"""
+import json
+lock = load('supervisor_lock')
+hook, language = lock._module('hook'), lock._module('language')
+def over_budget(payload, session):
+    raise TimeoutError('transcript scan over budget')
+language.final_text = over_budget
+print(json.dumps(hook.hook_decide({json.dumps(payload)!r})))
+""")
+        decided = json.loads(out)
+        self.assertTrue(decided, 'the hook returned nothing')
+        self.assertIn('sin vigilante', json.loads(decided)['reason'])
+
     def test_a_young_lock_or_a_registered_session_is_not_asked(self):
         self.developer()
         self.assertNotIn(self.TITLE, self.stop())
