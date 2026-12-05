@@ -239,6 +239,11 @@ def _entry_problem(entry) -> str:
     """'' when one entry of `actions_auto_allowed` is well formed, else what is wrong with it (it names the workflow)."""
     if not (isinstance(entry, dict) and isinstance(entry.get('workflow'), str) and entry['workflow'].strip()):
         return 'each entry needs a non-empty "workflow" (a file name) and a "why" that gives the reason'
+    for field in ('workflow', 'why'):
+        try:
+            str(entry.get(field, '')).encode('utf-8')
+        except UnicodeEncodeError:   # a lone surrogate: it could not be printed or written anywhere
+            return f'{entry["workflow"]!r}: "{field}" has a character that is not text (a lone surrogate)'
     if '/' in entry['workflow'] or '\\' in entry['workflow']:
         return f'{entry["workflow"]}: "workflow" is a file name, not a path'
     problem = reason_problem(entry.get('why'))
@@ -291,35 +296,66 @@ def digest(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _approvals() -> dict:
+class ApprovalsError(Exception):
+    """The approvals file exists but cannot be read or is not an object of approvals."""
+
+
+class ApprovalsBroken(ApprovalsError):
+    """The approvals file was read and is not JSON, or not an object (as opposed to a read that failed)."""
+
+
+def _approvals_path() -> str:
+    return os.path.join(state_dir(), 'approved.json')
+
+
+def _read_approvals() -> dict:
+    """The approvals on disk: {} when there is no file, ApprovalsError when there is one that cannot be read
+    (a failed read says nothing about what the file holds) and ApprovalsBroken when what it holds is not approvals."""
     try:
-        with open(os.path.join(state_dir(), 'approved.json'), encoding='utf-8') as handle:
+        with open(_approvals_path(), encoding='utf-8') as handle:
             data = json.load(handle)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except OSError as exc:
+        raise ApprovalsError(f'{_approvals_path()} cannot be read: {exc}') from exc
+    except ValueError as exc:
+        raise ApprovalsBroken(f'{_approvals_path()} is not valid JSON: {exc}') from exc
+    if not isinstance(data, dict):
+        raise ApprovalsBroken(f'{_approvals_path()} does not hold an object')
+    return data
+
+
+def _approvals() -> dict:
+    """The approvals for a decision: whatever cannot be read is no approval. Never writes."""
+    try:
+        return _read_approvals()
+    except ApprovalsError:
+        return {}
 
 
 def _content_digests(piece: str, raw: bytes):
     """(digest of the whole content, digest of the content without its `decide` keys) of a file's bytes, both over
-    canonical JSON so formatting does not count; (None, None) when the bytes are not a JSON object."""
+    canonical JSON so formatting does not count; (None, None) when they cannot be computed (not a JSON object, nested
+    too deep): such a file is never covered by a content digest. A lone surrogate in a string (`"\\ud800"`) is encoded as
+    is, so the form of every text that has always been encodable does not change."""
     try:
         data = json.loads(raw.decode('utf-8'))
-    except (ValueError, UnicodeDecodeError):
-        return None, None
-    if not isinstance(data, dict):
-        return None, None
-    decided = {key for key, spec in (KEYS.get(piece) or {}).items() if spec[1] == DECIDE}
+        if not isinstance(data, dict):
+            return None, None
+        decided = {key for key, spec in (KEYS.get(piece) or {}).items() if spec[1] == DECIDE}
 
-    def canon(obj):
-        return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(',', ':'),
-                                         ensure_ascii=False).encode('utf-8')).hexdigest()
-    return canon(data), canon({k: v for k, v in data.items() if k not in decided})
+        def canon(obj):
+            text = json.dumps(obj, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+            return hashlib.sha256(text.encode('utf-8', errors='surrogatepass')).hexdigest()
+        return canon(data), canon({k: v for k, v in data.items() if k not in decided})
+    except Exception:  # bad UTF-8, bad JSON, RecursionError: no digest
+        return None, None
 
 
 def _upgrade(main: str, piece: str, raw: bytes) -> None:
     """Add the content digests to an approval recorded before they existed, its file unchanged. Best effort: a
-    failure is ignored and retried at the next read."""
+    failure is ignored and retried at the next read. It writes only an approval it found when it holds the lock, and
+    never over an approvals file it could not read."""
     content, grants = _content_digests(piece, raw)
     if content is None:
         return
@@ -328,9 +364,11 @@ def _upgrade(main: str, piece: str, raw: bytes) -> None:
         entry = (data.get(os.path.realpath(main)) or {}).get(piece)
         if isinstance(entry, dict) and entry.get('sha256') == digest(raw) and 'grants_sha256' not in entry:
             entry['content_sha256'], entry['grants_sha256'] = content, grants
+            return None
+        return False
     try:
         _write_approvals(change)
-    except Exception:
+    except Exception:   # unreadable or broken approvals file included: nothing is written, the next read tries again
         pass
 
 
@@ -351,18 +389,33 @@ def approved(main: str, piece: str, raw: bytes) -> bool:
     return grants == entry['grants_sha256'] and content != entry.get('content_sha256')
 
 
-def _write_approvals(change) -> None:
+def _write_approvals(change, repair: bool = False) -> None:
+    """Read-change-write of the approvals under an exclusive lock (`change` returns False when it has nothing to write), through a temporary file of the same folder and
+    `os.replace`. A file that cannot be read is never written over (ApprovalsError). One that was read and is not
+    approvals is also refused, unless `repair`: the owner's explicit approval then keeps it aside, as
+    `approved.json.broken.<time>`, and starts a new one."""
     folder = state_dir()
     os.makedirs(folder, mode=0o700, exist_ok=True)
     with open(os.path.join(folder, 'approved.lock'), 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        data = _approvals()
-        change(data)
+        try:
+            data = _read_approvals()
+        except ApprovalsBroken:
+            if not repair:
+                raise
+            os.replace(_approvals_path(), f'{_approvals_path()}.broken.{time.strftime("%Y%m%dT%H%M%S")}.{os.getpid()}')
+            data = {}
+        if change(data) is False:   # nothing to record: the file is left as it is, even if it does not exist yet
+            return
         tmp = os.path.join(folder, f'approved.json.{os.getpid()}.tmp')
-        with open(tmp, 'w', encoding='utf-8') as handle:
-            json.dump(data, handle, indent=2, sort_keys=True)
-            handle.write('\n')
-        os.replace(tmp, os.path.join(folder, 'approved.json'))
+        try:
+            with open(tmp, 'w', encoding='utf-8') as handle:
+                json.dump(data, handle, indent=2, sort_keys=True)
+                handle.write('\n')
+            os.replace(tmp, _approvals_path())
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
 
 
 def approve(main: str, piece: str, raw: bytes, note: str = '') -> None:
@@ -375,7 +428,7 @@ def approve(main: str, piece: str, raw: bytes, note: str = '') -> None:
         if note:
             entry['note'] = note
         data.setdefault(os.path.realpath(main), {})[piece] = entry
-    _write_approvals(change)
+    _write_approvals(change, repair=True)
 
 
 def revoke(main: str, piece: str) -> bool:

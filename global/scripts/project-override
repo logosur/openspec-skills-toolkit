@@ -80,7 +80,8 @@ def cmd_show(args) -> int:
                 force = "in force (decided by the project's supervisor; no approval)"
             else:
                 force = 'in force'
-            print(f'  {key} = {json.dumps(info["value"], ensure_ascii=False)}  [{info["class"]}] {force}')
+            shown = json.dumps(info['value'], ensure_ascii=False).encode('utf-8', 'backslashreplace').decode('utf-8')
+            print(f'  {key} = {shown}  [{info["class"]}] {force}')
         for problem in row['problems']:
             print(f'  ! {problem}')
     return 0
@@ -119,7 +120,12 @@ def cmd_approve(args) -> int:
             failed = True
             print(f'{row["piece"]}: not approved, fix the file first: {"; ".join(row["problems"])}')
             continue
-        po.approve(row['main'], row['piece'], row['raw'], args.note.strip())
+        try:
+            po.approve(row['main'], row['piece'], row['raw'], args.note.strip())
+        except (OSError, po.ApprovalsError) as exc:
+            print(f'{row["piece"]}: not approved, the approvals could not be saved: {exc}')
+            failed = True
+            continue
         grants = sorted(k for k, info in row['keys'].items() if info['class'] == po.GRANT)
         print(f'{row["piece"]}: approved' + (f' (now in force: {", ".join(grants)})' if grants else ''))
     if not rows and not missing:
@@ -133,7 +139,12 @@ def cmd_revoke(args) -> int:
         return 1
     pieces = args.pieces or sorted(po.KEYS)
     for piece in pieces:
-        if po.revoke(found[1], piece):
+        try:
+            removed = po.revoke(found[1], piece)
+        except (OSError, po.ApprovalsError) as exc:
+            print(f'{piece}: the approvals could not be changed, nothing was removed: {exc}')
+            return 1
+        if removed:
             print(f'{piece}: approval removed')
         elif args.pieces:
             print(f'{piece}: was not approved')
