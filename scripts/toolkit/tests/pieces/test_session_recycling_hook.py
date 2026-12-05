@@ -93,6 +93,7 @@ class SkillProofTest(HookBase):
             json.dump(lock, handle)
 
     def test_the_fresh_context_must_prove_the_skill_again(self):
+        self.write_config(max_context_tokens=0)   # no recycle block of its own: this test is about the proof alone
         skill = self.skill_file()
         self.lock_set(skill_seen=os.path.getmtime(skill), skill_seen_at=time.time() - 3600)
         self.assertEqual(self.stop(armed=True), '')                          # no clear yet: the proof stands
