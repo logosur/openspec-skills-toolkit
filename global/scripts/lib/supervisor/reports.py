@@ -1,0 +1,768 @@
+"""Status reports of a supervision: slots, snapshots, delivery state and the checks around them.
+
+Three times a day (by default) the machine writes, for every live supervision of an active project, a short report in
+plain words: a snapshot of the real state (`<slot>.json`) and its fixed rendering (`<slot>.md`, `report_render.py`),
+under `<home>/reports/<key>/`. No session writes it and none can rewrite it: a reports session is only woken with the
+stored text and its answer is compared with the file (`hook.py`, `revival.py`). This module holds everything that reads
+the clock, the disk and the other tools; `report_render.py` is the pure half.
+
+Every public function is safe to call from a watcher, a heartbeat or a timer: callers go through `ensure_quietly`,
+which sends any error to `report-errors.log` and never changes what they print or return.
+"""
+import fcntl
+import glob
+import json
+import os
+import re
+import subprocess
+import time
+import traceback
+import unicodedata
+from datetime import datetime, timedelta, timezone
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:   # Python without zoneinfo: only the machine's zone
+    ZoneInfo = None
+
+from . import census, lock as lock_mod, projects, providers, report_render, settings, subprojects, titles, util
+
+RAISE_ENV = 'SUPERVISOR_REPORTS_RAISE'   # tests only: makes the collector raise, to prove no caller breaks
+STATE_VERSION = 1
+SUPERVISED_STATES = ('running', 'paused')
+
+
+# ---------------------------------------------------------------- folders and state
+
+def reports_dir(key):
+    return os.path.join(util.home(), 'reports', key)
+
+
+def slot_stem(slot):
+    """File stem of a slot id: `2026-11-30T10:00` -> `2026-11-30T1000`."""
+    return slot.replace(':', '')
+
+
+def slot_path(key, slot, ext):
+    return os.path.join(reports_dir(key), slot_stem(slot) + '.' + ext)
+
+
+def read_slot_text(key, slot):
+    try:
+        with open(slot_path(key, slot, 'md'), encoding='utf-8') as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def read_slot_snapshot(key, slot):
+    return util.read_json(slot_path(key, slot, 'json'), None)
+
+
+class _FileLock:
+    """An flock on `<reports dir>/<name>`; blocking by default."""
+
+    def __init__(self, key, name, blocking=True):
+        self.key, self.name, self.blocking = key, name, blocking
+        self.fh = None
+        self.held = False
+
+    def __enter__(self):
+        os.makedirs(reports_dir(self.key), exist_ok=True)
+        self.fh = open(os.path.join(reports_dir(self.key), self.name), 'w')
+        try:
+            fcntl.flock(self.fh, fcntl.LOCK_EX | (0 if self.blocking else fcntl.LOCK_NB))
+            self.held = True
+        except OSError:
+            self.fh.close()
+            self.fh = None
+        return self
+
+    def __exit__(self, *exc):
+        if self.fh is not None:
+            fcntl.flock(self.fh, fcntl.LOCK_UN)
+            self.fh.close()
+
+
+def state_read(key):
+    """The delivery state of a lock's reports: {'slots': {slot id: entry}}; empty when nothing was generated."""
+    data = util.read_json(os.path.join(reports_dir(key), 'state.json'), None)
+    if not isinstance(data, dict) or not isinstance(data.get('slots'), dict):
+        return {'version': STATE_VERSION, 'slots': {}}
+    return data
+
+
+def state_update(key, change):
+    """Read-modify-write of the state under its own short lock; `change(state)` mutates it. Returns its result."""
+    with _FileLock(key, '.state.lock'):
+        state = state_read(key)
+        result = change(state)
+        util.write_json_atomic(os.path.join(reports_dir(key), 'state.json'), state)
+        return result
+
+
+def log_error(text):
+    try:
+        util.hook_log('report-errors.log', text.rstrip())
+    except OSError:
+        pass
+
+
+def ensure_quietly(func, *args, **kwargs):
+    """Run `func` and swallow everything: a report must never change what its caller prints, returns or exits with."""
+    try:
+        return func(*args, **kwargs)
+    except BaseException as err:   # SystemExit of a helper included: the caller's contract wins
+        if isinstance(err, KeyboardInterrupt):
+            raise
+        log_error(traceback.format_exc())
+        return None
+
+
+# ---------------------------------------------------------------- slots and time
+
+def zone():
+    """The configured time zone (a `ZoneInfo`), or None for the machine's own."""
+    name = settings.REPORTS['timezone']
+    if name and ZoneInfo is not None:
+        try:
+            return ZoneInfo(name)
+        except Exception:
+            log_error(f'unknown reports.timezone {name!r}: the machine zone is used')
+    return None
+
+
+def to_epoch(naive, tz):
+    """Epoch of the wall time `naive` in `tz` (None: the machine's zone). A time that does not exist (the clock jumped
+    over it) becomes the first minute that does; a repeated one is its first occurrence."""
+    probe = naive
+    for _ in range(24 * 60):
+        aware = probe.replace(tzinfo=tz) if tz is not None else probe.astimezone()
+        stamp = aware.timestamp()
+        if datetime.fromtimestamp(stamp, tz).replace(tzinfo=None) == probe:
+            return stamp
+        probe += timedelta(minutes=1)
+    return naive.replace(tzinfo=timezone.utc).timestamp()
+
+
+def wall(epoch, tz):
+    return datetime.fromtimestamp(epoch, tz)
+
+
+def slot_id(epoch, tz):
+    return wall(epoch, tz).strftime('%Y-%m-%dT%H:%M')
+
+
+def slots_of_day(day, tz, slots=None):
+    """[(epoch, id)] of the slots of the calendar day `day` (a date), in time order, without repeats."""
+    found = {}
+    for text in (slots or settings.REPORTS['slots']):
+        hour, minute = int(text[:2]), int(text[3:])
+        epoch = to_epoch(datetime(day.year, day.month, day.day, hour, minute), tz)
+        found[epoch] = slot_id(epoch, tz)
+    return sorted(found.items())
+
+
+def slots_around(now, tz, back_days=1, forward_days=1):
+    """Every slot from `back_days` before the day of `now` to `forward_days` after it."""
+    today = wall(now, tz).date()
+    out = []
+    for offset in range(-back_days, forward_days + 1):
+        out += slots_of_day(today + timedelta(days=offset), tz)
+    return sorted(set(out))
+
+
+def due_slot(now, tz=None):
+    """{'epoch', 'id', 'next_epoch', 'next_id'} of the newest slot whose instant has passed (`now` is epoch seconds),
+    None when there is none within the last two days."""
+    tz = zone() if tz is None else tz
+    around = slots_around(now, tz, back_days=2, forward_days=1)
+    past = [s for s in around if s[0] <= now]
+    future = [s for s in around if s[0] > now]
+    if not past:
+        return None
+    nxt = future[0] if future else (past[-1][0] + 86400, '')
+    return {'epoch': past[-1][0], 'id': past[-1][1], 'next_epoch': nxt[0],
+            'next_id': nxt[1] or slot_id(nxt[0], tz)}
+
+
+def previous_slots(epoch, count, tz):
+    """The `count` slots before the instant `epoch`, newest first."""
+    around = slots_around(epoch, tz, back_days=3, forward_days=0)
+    return [s for s in reversed(around) if s[0] < epoch][:count]
+
+
+def parse_now(text):
+    """Epoch of a `--now` ISO time (a naive one is read in the reports zone); the real clock when absent."""
+    if not text:
+        return time.time()
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        util.die(f'--now: not an ISO time: {text!r}', 2)
+    if moment.tzinfo is None:
+        return to_epoch(moment, zone())
+    return moment.timestamp()
+
+
+# ---------------------------------------------------------------- what a lock is, and whether it is covered
+
+def hold_state(owner):
+    """(the pause marker of the lock's project, the provider-fallback state): both stop the wakes, never the files."""
+    return providers.pause_of(owner.get('checkout')), providers.fallback_of()
+
+
+def covered(owner):
+    """True when reports are made for this lock at all: the option on, a lock of a live supervision. A paused project
+    and a standby machine make nothing (`generating`)."""
+    return bool(settings.REPORTS_ON and isinstance(owner, dict) and owner.get('key')
+                and owner.get('state') in SUPERVISED_STATES)
+
+
+def generating(owner):
+    """True when slots are written for this lock now: covered, project not paused, machine not on standby."""
+    return covered(owner) and not hold_state(owner)[0] and not providers.machine_standby()
+
+
+def reports_record(owner):
+    """The non-archived app record of the lock's reports session, or None."""
+    sid = (owner or {}).get('reports')
+    if not isinstance(sid, str) or not sid:
+        return None
+    try:
+        return titles.app_records([sid]).get(sid)
+    except Exception:
+        return None
+
+
+def lacks_reports(owner, now=None):
+    """True for a supervision that should have a reports session and has none: option on, lock running (any phase,
+    the guard included), project not paused, no provider-fallback episode, started more than `no_reports_grace_min`
+    ago, and no `reports` field or its record archived or missing."""
+    if not (settings.REPORTS_ON and isinstance(owner, dict) and owner.get('state') == 'running'):
+        return False
+    paused, fallback = hold_state(owner)
+    if paused or fallback:
+        return False
+    started = util.parse_ts(owner.get('started'))
+    now = time.time() if now is None else now
+    if started is None or now - started <= settings.REPORTS['no_reports_grace_min'] * 60:
+        return False
+    return reports_record(owner) is None
+
+
+def reports_ids(owner):
+    """The reports session of a lock and its previous ones: ids that are helpers, never project work."""
+    ids = [owner.get('reports')] if isinstance(owner.get('reports'), str) and owner.get('reports') else []
+    previous = owner.get('reports_previous')
+    return ids + [i for i in (previous if isinstance(previous, list) else []) if isinstance(i, str) and i]
+
+
+def project_name(owner):
+    return subprojects.lock_project_name(owner, owner.get('key'))
+
+
+def reports_session_title(owner):
+    return settings.reports_title(owner.get('project') or owner.get('key'), subprojects.lock_label(owner))
+
+
+# ---------------------------------------------------------------- the registry
+
+def registry_file(owner):
+    """The file of the lock's registry: the file itself, or the newest `SUPERVISOR-*.md` of its folder."""
+    path = os.path.expanduser(str((owner or {}).get('registry') or ''))
+    if not path:
+        return ''
+    if os.path.isdir(path):
+        files = glob.glob(os.path.join(glob.escape(path), 'SUPERVISOR-*.md'))
+        return max(files, key=util.file_mtime, default='')
+    return path
+
+
+def registry_text(owner):
+    path = registry_file(owner)
+    try:
+        with open(path, encoding='utf-8', errors='replace') as fh:
+            return fh.read(2_000_000)
+    except OSError:
+        return ''
+
+
+def registry_sha(owner):
+    import hashlib
+    return hashlib.sha256(registry_text(owner).encode('utf-8')).hexdigest()[:16]
+
+
+def _sections(text):
+    """{folded heading words: [lines]} of a registry, by its `## ` headings."""
+    out, name = {}, None
+    for line in re.sub(r'<!--.*?-->', '', text, flags=re.S).split('\n'):
+        if line.startswith('## '):
+            name = report_render.fold(line[3:])
+            out[name] = []
+        elif name is not None:
+            out[name].append(line)
+    return out
+
+
+def _find(sections, prefix):
+    for name, lines in sections.items():
+        if name.startswith(prefix):
+            return lines
+    return None
+
+
+def _table(lines):
+    """(header cells, [row cells]) of the first markdown table of `lines`; rows without a visible cell are dropped."""
+    header, rows = None, []
+    for line in lines or []:
+        line = line.strip()
+        if not line.startswith('|'):
+            continue
+        cells = [c.strip() for c in line.strip('|').split('|')]
+        if all(re.fullmatch(r':?-{2,}:?', c) or not c for c in cells) and any(cells):
+            continue
+        if header is None:
+            header = cells
+            continue
+        if any(cells) and not all(re.fullmatch(r'<[^>]*>', c) or not c for c in cells):
+            rows.append(cells)
+    return header, rows
+
+
+def _column(header, rows, *names):
+    folded = [report_render.fold(h) for h in (header or [])]
+    for name in names:
+        for i, h in enumerate(folded):
+            if h.startswith(name):
+                return [r[i] if i < len(r) else '' for r in rows]
+    return [''] * len(rows)
+
+
+def parse_registry(text):
+    """{'goal', 'objectives': [{objective, criterion, state}], 'in_flight': [{unit, state}], 'steps': [str],
+    'has_table': bool} read from the registry text; every part may be empty."""
+    sections = _sections(text or '')
+    meta = ' '.join(l.strip() for l in (_find(sections, 'meta') or []) if l.strip() and not l.strip().startswith('|'))
+    header, rows = _table(_find(sections, 'objetivos'))
+    objectives = [{'objective': o, 'criterion': c, 'state': s}
+                  for o, c, s in zip(_column(header, rows, 'objetivo'), _column(header, rows, 'criterio'),
+                                     _column(header, rows, 'estado')) if o]
+    fheader, frows = _table(_find(sections, 'trabajo en vuelo'))
+    flight = [{'unit': u, 'state': s}
+              for u, s in zip(_column(fheader, frows, 'unidad'), _column(fheader, frows, 'estado')) if u
+              and not report_render.fold(s).startswith(('hecho', 'terminad', 'cerrad', 'archivad'))]
+    iheader, irows = _table(_find(sections, 'integracion y despliegue'))
+    steps = []
+    for step, result in zip(_column(iheader, irows, 'paso'), _column(iheader, irows, 'resultado')):
+        if step:
+            steps.append(f'{step} — {result}' if result else step)
+    return {'goal': meta, 'objectives': objectives, 'in_flight': flight, 'steps': steps,
+            'has_table': header is not None}
+
+
+# ---------------------------------------------------------------- collecting the snapshot
+
+def _heavy_items(project):
+    """[{'kind', 'label', 'place', 'minutes'}] of the project's jobs, or None when heavy-job cannot be read."""
+    from . import machine_queue
+    state = providers.heavy_job_state()
+    if not isinstance(state, dict):
+        return None
+    queued, holders, _, waiting = machine_queue.heavy_job_items(project, state)
+    order = [id(q) for q, _ in waiting]
+    out = [{'kind': 'queued', 'label': report_render.plain(q.get('label') or 'trabajo sin nombre'),
+            'place': order.index(id(q)) + 1 if id(q) in order else 1, 'minutes': int(waited // 60)}
+           for q, waited in queued]
+    out += [{'kind': 'holding', 'label': report_render.plain(j.get('label') or 'trabajo sin nombre'),
+             'place': None, 'minutes': int(held // 60)} for j, held in holders]
+    return out
+
+
+CLOUD_WORDS = {'RUNNER': 'trabajando', 'WORKING': 'trabajando', 'RECENT': 'trabajando', 'HUNG': 'sin dar señales',
+               'WAITING': 'esperando una respuesta', 'CHECK': 'parada', 'HOLD': 'parada'}
+
+
+def _cloud_items(project):
+    from . import cloud
+    rows, _ = cloud.cloud_rows(project)
+    if rows is None:
+        return None
+    return [{'state': CLOUD_WORDS.get(r.get('verdict'), 'parada'),
+             'title': report_render.plain(r.get('title') or 'sesión sin nombre')} for r in rows]
+
+
+def _asks(owner, project):
+    """presented/unpresented questions of the project's ask-queue, or None when the queue is not installed."""
+    queue = providers.ask_queue_module()
+    scope = subprojects.queue_scope(project)
+    root = queue.project_root(project['checkout'])
+    items = [i for i in queue.read_items(queue.queue_path(root)) if queue.in_scope(i, scope)]
+    presented = [report_render.clip(report_render.plain(i.get('question')), 160) for i in items
+                 if i.get('status') == 'asked']
+    unpresented = sum(1 for i in items if i.get('status') == 'open')
+    mailbox_title = settings.questions_title(owner.get('project') or owner.get('key'), subprojects.lock_label(owner))
+    return {'presented': presented, 'unpresented': unpresented, 'questions_title': mailbox_title}
+
+
+def _last_commit(owner):
+    checkout = owner.get('checkout')
+    if not checkout or not os.path.isdir(checkout):
+        return None
+    out = subprocess.run(['git', '-C', checkout, 'log', '-1', '--format=%s%x1f%cI'], capture_output=True, text=True,
+                         timeout=20).stdout.strip()
+    if '\x1f' not in out:
+        return None
+    subject, stamp = out.split('\x1f', 1)
+    return {'subject': report_render.clip(report_render.plain(subject), 120), 'date': stamp[:10]}
+
+
+def _sessions(owner, project, now):
+    rows = census.open_sessions(project, owner)
+    out = []
+    for row in rows:
+        if not row.get('live') and not row.get('app'):
+            continue
+        idle = row.get('idle_s')
+        out.append({'title': report_render.clip(report_render.plain(row.get('title') or 'sesión sin nombre'), 90),
+                    'working': bool(row.get('live') and row.get('status') == 'busy'),
+                    'idle_min': int((idle or 0) // 60)})
+    return sorted(out, key=lambda s: (not s['working'], s['idle_min'], s['title']))
+
+
+def _supervision(owner, now):
+    stale = lock_mod.is_stale(owner)
+    paused = owner.get('state') == 'paused'
+    state = ('stale' if stale else 'paused' if paused
+             else 'guard' if str(owner.get('phase') or '').lower().startswith('guardia') else 'working')
+    beat = util.parse_ts(owner.get('heartbeat'))
+    return {'state': state, 'heartbeat': wall(beat, zone()).strftime('%H:%M') if beat else None,
+            'reports_session': reports_record(owner) is not None}
+
+
+def _notes(owner, key, slot_epoch, tz):
+    """The earlier slots of this lock the developer did not get, with why: [{'time', 'kind', 'reason'}]."""
+    started = util.parse_ts(owner.get('started')) or 0
+    state = state_read(key)
+    notes = []
+    for epoch, sid in reversed(previous_slots(slot_epoch, len(settings.REPORTS['slots']), tz)):
+        if epoch < started:
+            continue
+        entry = state['slots'].get(sid)
+        if entry is None:
+            if skipped_by_pause(owner, epoch):
+                continue
+            notes.append({'time': sid[11:], 'kind': 'missed', 'reason': None})
+        elif entry.get('status') in ('superseded', 'giveup'):
+            notes.append({'time': sid[11:], 'kind': 'undelivered', 'reason': entry.get('reason') or 'held'})
+    return notes
+
+
+def skipped_by_pause(owner, epoch):
+    """True when the project was paused at `epoch`, by the optional project-pause history. Unknown reads as no."""
+    try:
+        base = lock_mod.base_key_of(owner)
+        marker = hold_state(owner)[0]
+        if marker and (util.parse_ts(marker.get('paused_at')) or 0) <= epoch:
+            return True
+        folder = os.environ.get('PROJECT_PAUSE_HOME') or os.path.expanduser('~/.claude/state/project-pause')
+        for path in glob.glob(os.path.join(glob.escape(folder), 'history', glob.escape(base) + '-*.json')):
+            data = util.read_json(path, {})
+            begin, end = util.parse_ts(data.get('paused_at')), util.parse_ts(data.get('resumed_at'))
+            if begin is not None and end is not None and begin <= epoch <= end:
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def project_section(owner, slot, now):
+    """(section dict or None, reason or None): the project's own section from its override, run under the rails."""
+    try:
+        from . import report_sections
+    except ImportError:   # the runner of the project's sections is optional until a project declares one
+        return None, None
+    return report_sections.run(owner, slot, now)
+
+
+def collect(owner, due, now):
+    """The snapshot of a slot: every value the report prints, already formatted, from the real state. Each source has
+    its own try: an absent one is recorded as absent and never raised."""
+    if os.environ.get(RAISE_ENV):
+        raise RuntimeError('collector forced to fail (test)')
+    tz = zone()
+    key = owner['key']
+    limits = {k: settings.REPORTS[k] for k in ('max_items', 'max_chars', 'objective_max_chars')}
+    when, nxt = wall(due['epoch'], tz), wall(due['next_epoch'], tz)
+    snap = {'version': report_render.VERSION, 'project': project_name(owner), 'slot': due['id'], 'limits': limits,
+            'when': {'weekday': report_render.WEEKDAYS[when.weekday()], 'day': when.day,
+                     'month': report_render.MONTHS[when.month - 1], 'time': when.strftime('%H:%M')},
+            'next': {'weekday': report_render.WEEKDAYS[nxt.weekday()], 'time': nxt.strftime('%H:%M')},
+            'data_time': wall(now, tz).strftime('%H:%M')}
+    project = None
+    try:
+        project = projects.project_of_lock(owner)
+    except BaseException:
+        project = None
+    registry = {'goal': '', 'objectives': [], 'in_flight': [], 'steps': [], 'has_table': False}
+    try:
+        registry = parse_registry(registry_text(owner))
+    except Exception:
+        log_error(traceback.format_exc())
+    snap['objectives'] = {'goal': registry['goal'], 'rows': registry['objectives']}
+
+    def source(func, default):
+        try:
+            return func()
+        except BaseException:
+            log_error(f'source of {key} failed\n' + traceback.format_exc())
+            return default
+    snap['work'] = {'sessions': source(lambda: _sessions(owner, project, now), []) if project else [],
+                    'in_flight': [{'unit': report_render.clip(report_render.plain(f['unit']), 120),
+                                   'state': report_render.clip(report_render.plain(f['state']), 80)}
+                                  for f in registry['in_flight']]}
+    snap['queue'] = {'heavy': source(lambda: _heavy_items(project), None) if project else None,
+                     'cloud': source(lambda: _cloud_items(project), None) if project else None}
+    snap['asks'] = source(lambda: _asks(owner, project), None) if project else None
+    snap['integration'] = {'last_commit': source(lambda: _last_commit(owner), None),
+                           'last_step': report_render.clip(report_render.plain(registry['steps'][-1]), 200)
+                           if registry['steps'] else None}
+    snap['supervision'] = source(lambda: _supervision(owner, now), {'state': 'none', 'heartbeat': None,
+                                                                   'reports_session': False})
+    snap['notes'] = source(lambda: _notes(owner, key, due['epoch'], tz), [])
+    section, _ = source(lambda: project_section(owner, due, now), (None, None))
+    snap['project_section'] = section
+    return snap
+
+
+# ---------------------------------------------------------------- generating
+
+def undelivered_reason(owner, entry):
+    """Why a slot is not in the developer's hands: no-session, archived, declined, giveup, wrong-text, or None when it
+    only waits for its turn (or for the account's usage)."""
+    if not owner.get('reports'):
+        return 'declined' if owner.get('reports_declined_at') else 'no-session'
+    if reports_record(owner) is None:
+        return 'archived'
+    if entry and entry.get('status') == 'giveup':
+        return 'giveup'
+    if entry and entry.get('failures'):
+        return 'wrong-text'
+    return None
+
+
+def prune(key, now):
+    """Drop the files and entries of slots older than `keep_days`. Under the state lock."""
+    cutoff = now - settings.REPORTS['keep_days'] * 86400
+
+    def change(state):
+        for sid in [s for s, e in state['slots'].items() if (util.num(e.get('instant')) or 0) < cutoff]:
+            state['slots'].pop(sid, None)
+            for ext in ('md', 'json'):
+                try:
+                    os.remove(slot_path(key, sid, ext))
+                except OSError:
+                    pass
+    state_update(key, change)
+
+
+def supersede_older(owner, key, newest_sid):
+    """Mark every older unpublished slot `superseded`, with the reason it was left (so the newer report can name it)."""
+    def change(state):
+        for sid, entry in state['slots'].items():
+            if sid != newest_sid and entry.get('status') in ('generated', 'giveup') and sid < newest_sid:
+                entry['reason'] = undelivered_reason(owner, entry) or ('giveup' if entry.get('status') == 'giveup'
+                                                                      else 'held')
+                entry['status'] = 'superseded'
+                entry['superseded_by'] = newest_sid
+    state_update(key, change)
+
+
+def ensure_one(owner, now, force_dir=None):
+    """Write the newest due slot of one lock if it is missing and still inside its generation window. Returns the
+    lines to print (`GENERATED <key> <slot>`), none when nothing was written."""
+    if not generating(owner):
+        return []
+    key = owner['key']
+    due = due_slot(now)
+    if not due or now - due['epoch'] > settings.REPORTS['generate_grace_min'] * 60:
+        return []
+    started = util.parse_ts(owner.get('started'))
+    if started is not None and due['epoch'] + settings.REPORTS['generate_grace_min'] * 60 < started:
+        return []   # the supervision began after this slot's window closed: nothing was missed
+    if os.path.exists(slot_path(key, due['id'], 'md')):
+        return []
+    with _FileLock(key, '.lock', blocking=False) as gen:
+        if not gen.held:
+            return []   # another generator is on it
+        if os.path.exists(slot_path(key, due['id'], 'md')):
+            return []
+        supersede_older(owner, key, due['id'])
+        snapshot = collect(owner, due, now)
+        text = report_render.render(snapshot)
+        os.makedirs(reports_dir(key), exist_ok=True)
+        # the snapshot first, the text last: a slot exists when its .md does
+        util.write_json_atomic(slot_path(key, due['id'], 'json'), json.loads(json.dumps(snapshot, sort_keys=True)))
+        tmp = slot_path(key, due['id'], 'md') + f'.{os.getpid()}.tmp'
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            fh.write(text)
+        os.replace(tmp, slot_path(key, due['id'], 'md'))
+
+        def change(state):
+            state['slots'][due['id']] = {'instant': due['epoch'], 'generated_at': now, 'status': 'generated',
+                                         'attempts': 0, 'failures': 0, 'sha': text_sha(text)}
+        state_update(key, change)
+        prune(key, now)
+    return [f'GENERATED {key} {due["id"]}']
+
+
+def text_sha(text):
+    import hashlib
+    return hashlib.sha256(report_render.normalise(text).encode('utf-8')).hexdigest()
+
+
+def locks_for(session=None, every=False):
+    """[(key, lock)] the command covers: the lock of `session`, or every lock of the machine."""
+    found = []
+    for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
+        key = os.path.basename(path)[:-5]
+        owner = util.read_json(path, None)
+        if not isinstance(owner, dict):
+            continue
+        owner.setdefault('key', key)
+        if every or (session and session in (owner.get('session_id'), owner.get('reports'))):
+            found.append((key, owner))
+    return found
+
+
+def ensure_all(now=None):
+    """`report --ensure --all` in-process: every lock of the machine. The lines it would print."""
+    now = time.time() if now is None else now
+    lines = []
+    for _, owner in locks_for(every=True):
+        lines += ensure_quietly(ensure_one, owner, now) or []
+    return lines
+
+
+def ensure_for(owner, now=None):
+    """The generator `beat` and the watcher call: one lock, never raises."""
+    return ensure_quietly(ensure_one, owner, time.time() if now is None else now) or []
+
+
+# ---------------------------------------------------------------- the status of every slot
+
+def newest_generated(state):
+    """(slot id, entry) of the newest generated slot, or (None, None)."""
+    if not state['slots']:
+        return None, None
+    sid = max(state['slots'], key=lambda s: util.num(state['slots'][s].get('instant')) or 0)
+    return sid, state['slots'][sid]
+
+
+def slot_status(owner, now):
+    """The delivery picture of one lock: {'line': str, 'late': bool, ...}. See `report --status`."""
+    key = owner['key']
+    if not covered(owner):
+        return {'lines': [], 'late': False}
+    if hold_state(owner)[0]:
+        return {'lines': [f'PAUSED {key}'], 'late': False}
+    lines, late = [], False
+    state = state_read(key)
+    due = due_slot(now)
+    started = util.parse_ts(owner.get('started')) or 0
+    cfg = settings.REPORTS
+    sid, entry = newest_generated(state)
+    if due and due['id'] not in state['slots'] and due['epoch'] >= started - cfg['generate_grace_min'] * 60 \
+            and now - due['epoch'] > cfg['generate_grace_min'] * 60 and not skipped_by_pause(owner, due['epoch']):
+        lines.append(f'MISSED {key} {due["id"]}')
+        late = True
+    if entry is not None:
+        if entry.get('status') == 'published':
+            lines.append(f'OK {key} {sid} by={entry.get("published_by") or "-"}')
+        else:
+            reason = undelivered_reason(owner, entry) or 'pending'
+            lines.append(f'DUE {key} {sid} attempts={entry.get("attempts") or 0} reason={reason}')
+            if now - (util.num(entry.get('instant')) or now) >= cfg['deliver_grace_min'] * 60:
+                late = True
+    elif not lines:
+        lines.append(f'NONE {key}')
+    if lacks_reports(owner, now):
+        lines.append(f'NOREPORTS {key}')
+        late = True
+    return {'lines': lines, 'late': late, 'slot': sid, 'entry': entry}
+
+
+def cmd_status_lines(owners, now):
+    """(lines, exit code) of `report --status`."""
+    if not settings.REPORTS_ON:
+        return ['OFF'], 0
+    lines, late = [], False
+    for _, owner in owners:
+        info = slot_status(owner, now)
+        lines += info['lines']
+        late = late or info['late']
+    return lines, 1 if late else 0
+
+
+# ---------------------------------------------------------------- lint of what a report will print
+
+def lint_registry(owner):
+    """[(kind, where, excerpt)] findings over the registry cells the report prints: no-objectives, too-long,
+    internal-code. The goal, every objective cell and the work in flight are read."""
+    parsed = parse_registry(registry_text(owner))
+    limit = settings.REPORTS['objective_max_chars']
+    found = []
+    if not parsed['objectives']:
+        found.append(('no-objectives', 'registry', ''))
+    cells = [('goal', parsed['goal'])] if parsed['goal'] else []
+    for i, row in enumerate(parsed['objectives'], 1):
+        cells += [(f'objective {i}', row['objective']), (f'criterion {i}', row['criterion']),
+                  (f'state {i}', row['state'])]
+    cells += [(f'in flight {i}', f['unit'] + ' ' + f['state']) for i, f in enumerate(parsed['in_flight'], 1)]
+    for where, text in cells:
+        text = ' '.join(str(text or '').split())
+        if where.startswith(('objective', 'goal')) and len(text) > limit:
+            found.append(('too-long', where, report_render.clip(text, 60)))
+        for start, end, _ in report_render.find_codes(text):
+            found.append(('internal-code', where, report_render.clip(text[max(0, start - 10):end + 10], 60)))
+    return found
+
+
+def lint_line(finding):
+    kind, where, excerpt = finding
+    return f'REPORTLINT {kind} {where} «{excerpt}»'
+
+
+def lint_slot(key, slot):
+    """[(kind, where, excerpt)] of a stored report: shape, too-long and internal codes in the renderer's own text."""
+    text = read_slot_text(key, slot)
+    if text is None:
+        return [('missing', slot, '')]
+    found = [('shape', 'report', p) for p in report_render.shape_problems(text)]
+    snap = read_slot_snapshot(key, slot) or {}
+    max_chars = (snap.get('limits') or {}).get('max_chars', settings.REPORTS['max_chars'])
+    if len(report_render.report_body(text)) > max_chars:
+        found.append(('too-long', 'report', f'{len(report_render.report_body(text))} > {max_chars}'))
+    for start, end, _ in report_render.find_codes(report_render.author_free_text(text)):
+        own = report_render.author_free_text(text)
+        found.append(('internal-code', 'report', report_render.clip(own[max(0, start - 10):end + 10], 60)))
+    return found
+
+
+def verify_slot(key, slot):
+    """(ok, first differing line) of re-rendering the stored snapshot against the stored text."""
+    text, snap = read_slot_text(key, slot), read_slot_snapshot(key, slot)
+    if text is None or snap is None:
+        return False, 0
+    again = report_render.render(snap)
+    if again == text:
+        return True, 0
+    mine, theirs = again.split('\n'), text.split('\n')
+    for i in range(max(len(mine), len(theirs))):
+        if (mine[i] if i < len(mine) else None) != (theirs[i] if i < len(theirs) else None):
+            return False, i + 1
+    return False, 1
+
+
+def normalised(text):
+    return unicodedata.normalize('NFC', report_render.normalise(text))
