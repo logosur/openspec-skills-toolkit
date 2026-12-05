@@ -51,8 +51,10 @@ Motivos de `REPORTDUE`: `no-session`, `archived`, `declined`, `giveup`, `wrong-t
   turno tras un mensaje del desarrollador, el hook te da la llamada exacta a `start_session` (título
   `Informes de la supervisión de <proyecto>`, modelo y esfuerzo de la fila Messenger), el `detach_session` y el
   `beat --reports`. Si la app se niega, `$L beat --session <id> --reports-declined "<qué contestó>"` y sigues; la
-  supervisión reintenta tras `reports.declined_wait_min`. Si ya existe una sesión con ese título exacto en el alcance, el
-  vigía la adopta sola (`REPORTS-ADOPTED`, `reports.auto_adopt`); con dos o más no adopta ninguna.
+  supervisión reintenta tras `reports.declined_wait_min`. Si ya existe en el alcance una sesión con ese título (también
+  con el prefijo «<proyecto> · » que pone el renombrado de sesiones hijas), el vigía, `beat`, el vigilante o tu turno
+  la adoptan solos (`REPORTS-ADOPTED`, `reports.auto_adopt`); con varias, la de actividad más reciente, y las demás salen
+  en `REPORTS-OTHERS` sin tocarlas.
 - **Es de la casa:** nunca se cierra ni se archiva mientras esté registrada, no cuenta como trabajo del proyecto y no
   genera `TURN`, `STATUS`, `IDLE`, `HUNG`, `HANDOFF`, `CLOSABLE` ni `NOWAKE`.
 - **Fuera de un turno del desarrollador** el hook no puede abrir una sesión (la app solo lo permite entonces): un turno

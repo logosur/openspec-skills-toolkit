@@ -964,6 +964,7 @@ class ReportsLockTest(ReportsRealLockBase):
         self.assertNotIn('reports_declined_at', lock)
 
     def test_the_hint_names_the_one_existing_session_with_the_exact_title(self):
+        self.config_reports(auto_adopt=False)   # with it on, beat adopts it instead of hinting
         self.age(30)
         self.app_record('local_r', title='Informes de la supervisión de demo', cwd=self.repo_dir)
         err = self.beat().stderr
@@ -971,6 +972,7 @@ class ReportsLockTest(ReportsRealLockBase):
         self.assertIn('--reports local_r', err)
 
     def test_the_hint_lists_both_ids_when_two_sessions_have_the_title(self):
+        self.config_reports(auto_adopt=False)   # with it on, beat adopts it instead of hinting
         self.age(30)
         self.app_record('local_a', cwd=self.repo_dir)
         self.app_record('local_b', cwd=self.repo_dir)
@@ -995,19 +997,49 @@ class ReportsAdoptionTest(ReportsRealLockBase):
                          [f'REPORTS-ADOPTED {self.key} local_r «Informes de la supervisión de demo»'])
         self.assertNotIn('NOREPORTS', out)
 
-    def test_two_candidates_adopt_none(self):
+    PREFIXED = 'demo · Informes de la supervisión de demo'   # the title the child rename gives it
+
+    def test_two_candidates_adopt_the_most_recent_and_list_the_other_untouched(self):
         self.age(30)
-        self.app_record('local_a', cwd=self.repo_dir)
-        self.app_record('local_b', cwd=self.repo_dir)
+        self.app_record('local_a', cwd=self.repo_dir, lastActivityAt=10)
+        self.app_record('local_b', title=self.PREFIXED, cwd=self.repo_dir, lastActivityAt=20)
         out = self.run_cli('watchdog').stdout
-        self.assertNotIn('reports', self.lock())
-        self.assertIn('NOREPORTS', out)
+        self.assertEqual(self.lock()['reports'], 'local_b')
+        self.assertIn(f'REPORTS-OTHERS {self.key} local_a', out.splitlines())
+        self.assertNotIn('reports_previous', self.lock())
+        self.assertNotIn('NOREPORTS', out)
+
+    def test_the_registered_one_wins_over_any_other_candidate(self):
+        self.age(30)
+        self.app_record('local_a', cwd=self.repo_dir, lastActivityAt=10)
+        self.app_record('local_b', cwd=self.repo_dir, lastActivityAt=20)
+        self.edit_lock(reports='local_a')
+        out = self.run_cli('watchdog').stdout
+        self.assertEqual(self.lock()['reports'], 'local_a')
         self.assertNotIn('REPORTS-ADOPTED', out)
+
+    def test_a_session_with_the_child_title_prefix_is_adopted_and_nothing_asks_for_another(self):
+        self.age(30)
+        self.app_record('local_r', title=self.PREFIXED, cwd=self.repo_dir)
+        out = self.run_cli('watchdog').stdout
+        self.assertEqual(self.lock()['reports'], 'local_r')
+        self.assertIn(f'REPORTS-ADOPTED {self.key} local_r «{self.PREFIXED}»', out.splitlines())
+        self.assertNotIn('NOREPORTS', out)
+        self.assertNotIn('SIN SESIÓN DE INFORMES', self.beat().stderr)
+
+    def test_beat_adopts_it_too_instead_of_asking_to_open_one(self):
+        self.age(30)
+        self.app_record('local_r', title=self.PREFIXED, cwd=self.repo_dir)
+        err = self.beat().stderr
+        self.assertNotIn('SIN SESIÓN DE INFORMES', err)
+        self.assertIn('REPORTS-ADOPTED', err)
+        self.assertEqual(self.lock()['reports'], 'local_r')
 
     def test_a_similar_title_of_a_working_session_is_not_a_candidate(self):
         self.age(30)
         self.app_record('local_x', title='Sesión de informes de conducta', cwd=self.repo_dir)
         self.app_record('local_y', title='Informes de la supervisión de demo y más cosas', cwd=self.repo_dir)
+        self.app_record('local_z', title='demo · Informes de la supervisión de otro', cwd=self.repo_dir)
         self.run_cli('watchdog')
         self.assertNotIn('reports', self.lock())
 
@@ -1135,6 +1167,14 @@ class ReportsTitlesTest(ReportsRealLockBase):
         self.assertIn('RENAME local_old reports-previous «Informes de la supervisión de demo» -> '
                       '«Informes de la supervisión de demo (anterior)»', self.titles())
 
+    def test_the_child_rename_leaves_a_reports_session_with_the_prefix_alone(self):
+        self.app_record('local_c', title='demo · Informes de la supervisión de demo', cwd=self.repo_dir,
+                        spawnedFrom={'sessionId': 'local_sup'})
+        self.app_record('local_e', title='Informes de la supervisión de demo', cwd=self.repo_dir,
+                        spawnedFrom={'sessionId': 'local_sup'})
+        lines = self.titles()
+        self.assertEqual([l for l in lines if 'local_c' in l or 'local_e' in l], [], lines)
+
     def test_a_right_title_at_top_level_prints_nothing(self):
         self.app_record('local_r', title='Informes de la supervisión de demo', cwd=self.repo_dir)
         self.edit_lock(reports='local_r')
@@ -1233,6 +1273,13 @@ class ReportsStopTest(ReportsRealLockBase):
         self.assertIn(self.TITLE, self.stop())
         self.automatic()
         self.assertNotIn(self.TITLE, self.stop())
+
+    def test_a_developer_turn_adopts_a_session_with_the_prefixed_title_instead_of_asking_for_one(self):
+        self.age(30)
+        self.app_record('local_r', title='demo · ' + self.TITLE, cwd=self.repo_dir)
+        self.developer()
+        self.assertNotIn('start_session', self.stop())
+        self.assertEqual(self.lock()['reports'], 'local_r')
 
     def test_a_young_lock_or_a_registered_session_is_not_asked(self):
         self.developer()
@@ -1700,7 +1747,9 @@ class ReportsLadderTest(ReportsDeliveryBase):
         self.env['SUPERVISOR_NOTIFY'] = path
         self.ensure('10:02')
 
-    def wait(self, hhmm, timeout='2'):
+    def wait(self, hhmm, timeout='2', adoptable=False):
+        if not adoptable:    # the watcher adopts a live session with the reports title: keep the one of setUp out of reach
+            self.app_record('local_r', archived=True, cwd=self.repo_dir, cliSessionId='cli-r')
         r = self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--guard', '--interval', '0.1',
                          '--timeout', timeout, env=clock_env(self.at(hhmm)))
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -1727,6 +1776,12 @@ class ReportsLadderTest(ReportsDeliveryBase):
         self.assertIn(f'REPORTDUE {self.SLOT} no-session', out.splitlines())
         self.assertNotIn('REPORTDUE', self.wait('10:47'))
 
+    def test_an_adoptable_session_is_adopted_instead_of_announcing_no_session(self):
+        self.app_record('local_r', title='demo · Informes de la supervisión de demo', cwd=self.repo_dir,
+                        cliSessionId='cli-r')
+        self.assertNotIn('REPORTDUE', self.wait('10:46', adoptable=True))
+        self.assertEqual(self.lock()['reports'], 'local_r')
+
     def test_inside_the_grace_the_watcher_says_nothing(self):
         self.assertNotIn('REPORTDUE', self.wait('10:30'))
 
@@ -1737,7 +1792,7 @@ class ReportsLadderTest(ReportsDeliveryBase):
 
     def test_a_working_reports_session_is_not_taken_over(self):
         self.edit_lock(reports='local_r')
-        self.assertNotIn('REPORTDUE', self.wait('10:46'))
+        self.assertNotIn('REPORTDUE', self.wait('10:46', adoptable=True))
 
     def test_a_given_up_slot_is_named_with_that_reason(self):
         self.edit_lock(reports='local_r')
@@ -1746,7 +1801,7 @@ class ReportsLadderTest(ReportsDeliveryBase):
         state['slots'][self.SLOT]['status'] = 'giveup'
         with open(path, 'w') as fh:
             json.dump(state, fh)
-        self.assertIn(f'REPORTDUE {self.SLOT} giveup', self.wait('10:46').splitlines())
+        self.assertIn(f'REPORTDUE {self.SLOT} giveup', self.wait('10:46', adoptable=True).splitlines())
 
     def test_a_paused_project_announces_nothing(self):
         # the watcher holds while the project is paused: it neither times out nor prints, so it is still sleeping
