@@ -136,8 +136,11 @@ def _hook_decide(raw):
                            f'segundo plano; FALLBACK_END te devolverá la revisión cuando acabe el episodio.')
             else:
                 context = (f'El proyecto {owner.get("project")} está en pausa por orden del desarrollador desde '
-                           f'{paused.get("paused_at")}. No retomes la supervisión, no armes vigilantes ni lances '
-                           f'sesiones: espera a que el desarrollador ordene reanudarlo.')
+                           f'{paused.get("paused_at")}. No retomes la supervisión por tu cuenta ni lances sesiones, y no '
+                           f'levantes la pausa: solo él, con `project-pause resume --order`. Lo que él te escriba aquí '
+                           f'pasa y es una orden: haz su primer paso en este mismo turno, en primer plano. Rearma '
+                           f'supervisor-lock wait --owner {local} en segundo plano: duerme durante la pausa y devuelve '
+                           f'RESUMED.')
             return json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': context}})
         return ''
     where = (f'{owner.get("project")} (cerrojo {owner.get("key")}, fase {owner.get("phase") or "-"}, '

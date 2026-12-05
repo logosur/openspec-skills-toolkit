@@ -21,8 +21,8 @@ notes:
   - account-switch comes with the accounts module; without it the account-switch exception and resumes do nothing.
   - >-
     project-pause keeps a paused project's local sessions still: its automatic notices are held, its supervisor is
-    not woken and its routines (module routines) are switched off until `project-pause resume`. Only the developer
-    pauses or resumes a project.
+    not woken and its routines (module routines) are switched off until `project-pause resume --order '<his words>'`. Only the developer
+    pauses or resumes a project: the command refuses unless he typed in the calling session within `presence_min`.
   - >-
     session-nudge is what `supervisor-lock watchdog --nudge` runs to wake sessions that are stuck or that handed
     their work back to the developer; handoff-guard is the second step of supervisor-stop-gate and catches a
