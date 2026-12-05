@@ -1,0 +1,93 @@
+## ADDED Requirements
+
+### Requirement: Undeclared automatic workflows are signalled and refused
+
+With the option `actions_manual_only` of the config piece `supervision` on, a workflow of the project whose top-level
+`on` has a trigger other than `workflow_dispatch` and `workflow_call` and that the project does not declare SHALL be
+listed as `AUTO` by `supervisor-lock workflows` (exit 1), and `actions-trigger-gate` SHALL deny a Write, Edit or
+MultiEdit whose resulting workflow has such a trigger.
+
+#### Scenario: An undeclared automatic workflow stays AUTO and cannot be written
+
+- **GIVEN** the option on and `.github/workflows/ci.yml` with `on: pull_request`, not declared
+- **WHEN** `supervisor-lock workflows` runs, and a session writes `on: push` to that file
+- **THEN** the command prints `AUTO <path> pull_request` and exits 1, and the hook denies the write
+
+### Requirement: The project's supervisor decides which workflows stay automatic
+
+`actions_auto_allowed` in `<project>/.claude/toolkit-override/supervision.json` SHALL be a key of class `decide`: in
+force as soon as the file says so, without the machine owner's approval. A declared workflow with an automatic trigger
+SHALL be listed as `ALLOWED <path> <triggers> — <why>` and the hook SHALL let it be written.
+
+#### Scenario: A declaration with a reason is in force without any approval
+
+- **GIVEN** the option on, `ios.yml` with `on: push`, and an unapproved `supervision.json` declaring
+  `{"workflow": "ios.yml", "why": "builds the cloud test image when the lock file changes"}`
+- **WHEN** `supervisor-lock workflows --json` runs and a session writes `on: push` to `ios.yml`
+- **THEN** `ios.yml` is in `allowed` with that `why`, no note mentions an approval, and the hook allows the write
+
+#### Scenario: The key is listed as decided by the supervisor
+
+- **WHEN** `project-override keys --json` runs
+- **THEN** `supervision.actions_auto_allowed.class` is `decide`
+
+### Requirement: The reason is mandatory and must be a reason
+
+Each entry SHALL have a `why` of at least 20 characters and 4 words that is not a placeholder (`<reason>`, `TODO`,
+`n/a`, `x`, …). Otherwise the key SHALL count as absent, `project-override check` SHALL exit 1 naming it, and
+`supervisor-lock workflows` SHALL print a note saying the declaration is not in force and why.
+
+#### Scenario: A filler reason does not count and the detector says so
+
+- **GIVEN** the option on, `ios.yml` with `on: push`, and `supervision.json` declaring it with `"why": "needed"`
+- **WHEN** `supervisor-lock workflows --json` and `project-override check` run
+- **THEN** `ios.yml` is in `auto`, a note names `actions_auto_allowed` and the reason problem, and `check` exits 1
+
+### Requirement: Only the supervisor, or an unsupervised session, writes the declaration
+
+`actions-trigger-gate` SHALL deny a Write, Edit or MultiEdit of `.claude/toolkit-override/supervision.json` that changes
+the value of `actions_auto_allowed` when the writing session is a supervised child or the questions session of a
+project with a live supervisor lock; the reason SHALL say that the project's supervisor decides. The lock owner and a
+session of a project nobody supervises SHALL pass, and so SHALL an edit that leaves the key's value unchanged.
+
+#### Scenario: A supervised child cannot declare an automatic workflow
+
+- **GIVEN** the option on and a live supervisor lock on the project
+- **WHEN** a session that is not the lock owner writes `supervision.json` adding an `actions_auto_allowed` entry
+- **THEN** the hook denies and its reason names the supervisor as the one who decides
+
+#### Scenario: The supervisor declares it
+
+- **GIVEN** the same lock
+- **WHEN** the lock owner's session writes the same content
+- **THEN** the hook allows it
+
+#### Scenario: A child may still edit other keys
+
+- **GIVEN** the same lock and a `supervision.json` with an `actions_auto_allowed` entry
+- **WHEN** a supervised child edits only `subprojects`
+- **THEN** the hook allows it
+
+### Requirement: No text of the control sends the decision to the developer
+
+The hook's deny reason, the Stop-hook remedy and the `vigilancia.md` row SHALL NOT mention `ask-queue`, the owner's
+approval or `project-override approve` for `actions_auto_allowed`; they SHALL say the project's supervisor decides and
+declares it with its reason.
+
+#### Scenario: The remedies route the decision to the supervisor
+
+- **WHEN** the hook denies an automatic workflow and the Stop hook blocks a supervisor for one
+- **THEN** neither reason contains `ask-queue`, `approve` or `dueño`/`owner`, and both contain `actions_auto_allowed`
+  and the word for supervisor
+
+### Requirement: The supervisor's criterion is written in the skill's reference
+
+`reference/vigilancia.md` SHALL state the criterion: no GitHub Actions for routine checks, an automatic trigger only
+when what it does has no other means, the panel when the documents do not settle it, and the decision recorded as taken
+on the developer's behalf, never queued. The `SKILL.md` core SHALL NOT grow for it.
+
+#### Scenario: The criterion is in the reference, not in the core
+
+- **WHEN** the skill's files are read
+- **THEN** `reference/vigilancia.md` names `cloud-tests`, the panel and «en su nombre» next to `actions_auto_allowed`,
+  and `SKILL.md` does not mention `actions_auto_allowed`
