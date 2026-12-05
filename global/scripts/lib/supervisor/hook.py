@@ -10,7 +10,7 @@ from datetime import datetime
 from . import (
     actions, ask_gate, backlog, census, closable, closing, cloud,
     deny, developer, guard_report, interrupted, language, lint,
-    lock as lock_mod, providers, rc, session_roles, subprojects, supervised, titles, util,
+    lock as lock_mod, providers, rc, reports_stop, session_roles, subprojects, supervised, titles, util,
 )
 
 
@@ -123,6 +123,8 @@ def _hook_decide(raw):
             guard_report.record_report(owner, payload, session)
         except Exception:
             util.hook_log('hook-errors.log', traceback.format_exc().rstrip())
+        # the same for a status report of the reports session that the supervisor itself delivered (never raises)
+        reports_stop.note_final_text(owner, language.final_text(payload, session))
     paused = (providers.pause_of(owner.get('checkout')) or providers.fallback_of()) \
         if event in ('Stop', 'SessionStart') else None
     fallback = paused if paused and 'mode' in paused and 'episode' in paused else None
@@ -219,6 +221,10 @@ def _hook_decide(raw):
                           or backlog.guard_block(owner, local) or backlog.idle_block(owner, local, payload)
                           or language.english_block(payload, session)
                           or guard_report.report_block(owner, local, payload, session))
+                # the reports session's links ride on whatever block the turn gets, or stand alone: one block per turn
+                extra = reports_stop.stop_reasons(owner, local, payload, session)
+                if extra:
+                    reason = f'{reason}\n\n{extra}' if reason else extra
             except Exception:
                 util.hook_log('hook-errors.log', traceback.format_exc().rstrip())
                 reason = ''

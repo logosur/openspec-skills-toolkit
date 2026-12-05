@@ -615,6 +615,38 @@ def undelivered_reason(owner, entry):
     return None
 
 
+def due_slots(owner, now):
+    """[(slot id, reason)] of the slots the reports session cannot deliver: generated (or given up), unpublished,
+    `deliver_grace_min` after their instant, with a reason of `undelivered_reason`. Oldest first. Empty while the lock
+    generates nothing (paused project, standby machine, option off). Never raises."""
+    try:
+        if not generating(owner):
+            return []
+        grace = settings.REPORTS['deliver_grace_min'] * 60
+        found = []
+        for sid, entry in sorted(state_read(owner['key'])['slots'].items()):
+            if entry.get('status') not in ('generated', 'giveup') or now - (util.num(entry.get('instant')) or now) < grace:
+                continue
+            reason = undelivered_reason(owner, entry)
+            if reason:
+                found.append((sid, reason))
+        return found
+    except Exception:
+        log_error('due_slots\n' + traceback.format_exc())
+        return []
+
+
+def mark_published(key, slot, by, now):
+    """Record that the developer has the slot's report: status `published`, `published_at`, `published_by`."""
+    def change(state):
+        entry = state['slots'].get(slot)
+        if entry is None or entry.get('status') == 'published':
+            return False
+        entry.update(status='published', published_at=now, published_by=by)
+        return True
+    return state_update(key, change)
+
+
 def prune(key, now):
     """Drop the files and entries of slots older than `keep_days`. Under the state lock."""
     cutoff = now - settings.REPORTS['keep_days'] * 86400
