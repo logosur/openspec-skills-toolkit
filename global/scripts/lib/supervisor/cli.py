@@ -4,7 +4,7 @@ import sys
 
 from . import (
     actions, backlog, census, closable, closing, cloud, hook as hook_mod, integration,
-    lint, lock as lock_mod, projects, rc, revival, settings, subprojects, titles, usage_role, watch,
+    lint, lock as lock_mod, projects, rc, reports, revival, settings, subprojects, titles, usage_role, watch,
     watchdog, workmode,
 )
 
@@ -174,6 +174,20 @@ def build_parser():
     p.add_argument('--skill-after', type=float, default=None, metavar='MIN',
                    help='tell every supervisor (a paused project too) that has not reloaded the skill this long after a '
                         'change (default: skill_reload_after_min of the config piece supervision)')
+    p = add('report', reports.cmd_report, json_out=True)
+    p.add_argument('--session', metavar='LOCAL_ID', help='the supervision this session belongs to (supervisor, questions, '
+                   'closing or reports session)')
+    p.add_argument('--all', action='store_true', help='every supervision of the machine (the default of --ensure and --status)')
+    p.add_argument('--ensure', action='store_true', help='write the slot that is due, if it is missing: GENERATED <key> <slot>')
+    p.add_argument('--status', action='store_true', help='per supervision: OK | DUE | MISSED | NOREPORTS | FULL | PAUSED; OFF; '
+                   'exit 1 when a report is late')
+    p.add_argument('--show', metavar='SLOT', help='print a stored report (a slot id, its file stem or `latest`) and '
+                   'record that it was shown; exit 3 when unknown')
+    p.add_argument('--verify', metavar='SLOT', help='render the stored snapshot again and compare it with the stored '
+                   'text: VERIFY-OK, or VERIFY-DIFF <first differing line> (exit 1)')
+    p.add_argument('--lint', action='store_true', help='check the registry cells the report prints: REPORTLINT-OK or '
+                   'REPORTLINT lines (exit 1)')
+    p.add_argument('--now', metavar='ISO', help='tests only: the instant to use instead of the clock')
     add('hook', hook_mod.cmd_hook, directory=False)
     add('self-test', run_self_test)
     return parser

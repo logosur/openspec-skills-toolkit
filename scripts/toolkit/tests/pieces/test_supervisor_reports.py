@@ -162,6 +162,14 @@ class ReportsBase(tsl.Base):
     def setUp(self):
         super().setUp()
         self.env['TZ'] = 'UTC'
+        self.app = self.mkdir('app')
+        self.env['SUPERVISOR_APP_SESSIONS_GLOB'] = os.path.join(self.app, '*', '*', 'local_*.json')
+
+    def app_record(self, local_id, title='Informes de la supervisión de demo', archived=False):
+        folder = self.mkdir(os.path.join('app', 'acct', 'org'))
+        with open(os.path.join(folder, local_id + '.json'), 'w') as fh:
+            json.dump({'sessionId': local_id, 'title': title, 'cwd': self.tmp, 'lastActivityAt': 5,
+                       'isArchived': archived}, fh)
 
     def config_reports(self, **values):
         with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
@@ -170,11 +178,13 @@ class ReportsBase(tsl.Base):
     def call(self, code, env=None):
         return json.loads(self.python(PRELUDE + code, env))
 
-    def write_lock(self, key='demo', **fields):
+    def write_lock(self, key='demo', record=True, **fields):
         checkout = fields.pop('checkout', None) or os.path.join(self.tmp, 'no-such-checkout')
         owner = {'key': key, 'project': key, 'state': 'running', 'checkout': checkout, 'phase': 'F4',
                  'started': '2026-12-01T09:00:00+00:00', 'heartbeat': '2026-12-05T10:00:00+00:00'}
         owner.update(fields)
+        if owner.get('reports') and record:
+            self.app_record(owner['reports'])
         folder = os.path.join(self.home, '.claude', 'supervisor', 'locks')
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, key + '.json'), 'w') as fh:
@@ -592,6 +602,188 @@ class ReportCodesTest(ReportsBase):
     def test_plain_replaces_each_code_with_an_ellipsis(self):
         out = self.call("print(json.dumps(render.plain('Pagos local_9f3c2d1a-77aa   sobre feature/x')))")
         self.assertEqual(out, 'Pagos … sobre …')
+
+
+class ReportCommandTest(ReportsBase):
+    NOW = '2026-12-05T10:05:00+00:00'
+
+    def report(self, *args, now=None, env=None):
+        extra = ['--now', now] if now else []
+        return self.run_cli('report', *args, *extra, env=env)
+
+    def publish(self, slot='2026-12-05T10:00', by='reports', **entry):
+        path = os.path.join(self.reports_home(), 'state.json')
+        state = read_json(path)
+        instant = datetime.datetime.fromisoformat(slot + ':00+00:00').timestamp()
+        state['slots'][slot].update(status='published', published_by=by, instant=instant, **entry)
+        with open(path, 'w') as fh:
+            json.dump(state, fh)
+
+    def test_help_lists_every_flag(self):
+        out = self.run_cli('report', '--help').stdout
+        for flag in ('--ensure', '--status', '--show', '--verify', '--lint', '--now', '--session', '--all', '--json'):
+            self.assertIn(flag, out)
+
+    def test_ensure_writes_the_due_slot_once_and_prints_it(self):
+        self.write_lock()
+        first = self.report('--ensure', '--all', now=self.NOW)
+        self.assertEqual((first.returncode, first.stdout.strip()), (0, 'GENERATED demo 2026-12-05T10:00'))
+        again = self.report('--ensure', '--all', now='2026-12-05T10:06:00+00:00')
+        self.assertEqual((again.returncode, again.stdout.strip()), (0, ''))
+
+    def test_ensure_for_one_session_covers_only_its_supervision(self):
+        self.write_lock(session_id='local_sup1')
+        self.write_lock('other', session_id='local_sup2')
+        r = self.report('--ensure', '--session', 'local_sup2', now=self.NOW)
+        self.assertEqual(r.stdout.strip(), 'GENERATED other 2026-12-05T10:00')
+        self.assertFalse(os.path.exists(self.reports_home('demo')))
+
+    def test_status_healthy_prints_ok_and_exits_zero(self):
+        self.write_lock(reports='local_rep')
+        self.report('--ensure', '--all', now=self.NOW)
+        self.publish()
+        r = self.report('--status', '--session', 'local_rep', now='2026-12-05T10:20:00+00:00')
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, 'OK demo 2026-12-05T10:00 by=reports'))
+
+    def test_status_late_prints_due_and_exits_one(self):
+        self.write_lock(reports='local_rep')
+        self.report('--ensure', '--all', now=self.NOW)
+        r = self.report('--status', '--all', now='2026-12-05T10:50:00+00:00')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('DUE demo 2026-12-05T10:00 attempts=0 reason=pending', r.stdout)
+
+    def test_status_names_an_archived_reports_session(self):
+        self.write_lock(reports='local_rep', record=False)
+        self.report('--ensure', '--all', now=self.NOW)
+        r = self.report('--status', '--all', now='2026-12-05T10:50:00+00:00')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('DUE demo 2026-12-05T10:00 attempts=0 reason=archived', r.stdout)
+        self.assertIn('NOREPORTS demo', r.stdout)
+
+    def test_status_inside_the_grace_is_not_late(self):
+        self.write_lock(reports='local_rep')
+        self.report('--ensure', '--all', now=self.NOW)
+        self.assertEqual(self.report('--status', '--all', now='2026-12-05T10:30:00+00:00').returncode, 0)
+
+    def test_status_missed_when_no_file_exists_past_the_generation_window(self):
+        self.write_lock(reports='local_rep')
+        r = self.report('--status', '--all', now='2026-12-05T10:40:00+00:00')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('MISSED demo 2026-12-05T10:00', r.stdout)
+
+    def test_status_names_a_supervision_without_reports_session(self):
+        self.write_lock()
+        self.report('--ensure', '--all', now=self.NOW)
+        r = self.report('--status', '--all', now='2026-12-05T10:10:00+00:00')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('NOREPORTS demo', r.stdout)
+        self.assertIn('DUE demo 2026-12-05T10:00 attempts=0 reason=no-session', r.stdout)
+
+    def test_status_of_a_paused_project_is_paused_and_exit_zero(self):
+        self.write_lock()
+        r = self.report('--status', '--all', now=self.NOW, env=self.pause_bin(True))
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, 'PAUSED demo'))
+
+    def test_a_pause_that_ended_before_the_slot_is_not_a_missed_report(self):
+        self.write_lock(reports='local_rep')
+        history = os.path.join(self.tmp, 'pause-home', 'history')
+        os.makedirs(history)
+        with open(os.path.join(history, 'demo-20261205120000.json'), 'w') as fh:
+            json.dump({'key': 'demo', 'paused_at': '2026-12-05T09:00:00+00:00',
+                       'resumed_at': '2026-12-05T12:00:00+00:00'}, fh)
+        r = self.report('--status', '--all', now='2026-12-05T12:30:00+00:00',
+                        env={'PROJECT_PAUSE_HOME': os.path.join(self.tmp, 'pause-home')})
+        self.assertNotIn('MISSED', r.stdout)
+
+    def test_status_off_when_the_option_is_off(self):
+        self.config_reports(enabled=False)
+        self.write_lock()
+        r = self.report('--status', '--all', now=self.NOW)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, 'OFF'))
+        self.assertEqual(self.report(now=self.NOW).returncode, 7)
+
+    def test_status_json_carries_the_same_lines(self):
+        self.write_lock(reports='local_rep')
+        self.report('--ensure', '--all', now=self.NOW)
+        self.publish()
+        data = json.loads(self.report('--status', '--all', '--json', now='2026-12-05T10:20:00+00:00').stdout)
+        self.assertTrue(data['ok'])
+        self.assertEqual(data['locks'][0]['lines'], ['OK demo 2026-12-05T10:00 by=reports'])
+
+    def test_show_prints_the_stored_text_and_records_that_it_was_shown(self):
+        self.write_lock(reports='local_rep')
+        self.report('--ensure', '--all', now=self.NOW)
+        r = self.report('--show', '2026-12-05T10:00', '--session', 'local_rep', now='2026-12-05T10:07:00+00:00')
+        self.assertEqual(r.returncode, 0)
+        with open(os.path.join(self.reports_home(), '2026-12-05T1000.md'), encoding='utf-8') as fh:
+            self.assertEqual(r.stdout, fh.read())
+        self.assertIn('shown_at', read_json(os.path.join(self.reports_home(), 'state.json'))['slots']['2026-12-05T10:00'])
+        self.assertEqual(self.report('--show', 'latest', '--session', 'local_rep').returncode, 0)
+
+    def test_show_of_an_unknown_slot_exits_three(self):
+        self.write_lock(reports='local_rep')
+        self.assertEqual(self.report('--show', '2026-01-01T10:00', '--session', 'local_rep').returncode, 3)
+
+    def test_verify_matches_and_catches_an_edited_line(self):
+        self.write_lock(reports='local_rep')
+        self.report('--ensure', '--all', now=self.NOW)
+        ok = self.report('--verify', '2026-12-05T10:00', '--session', 'local_rep')
+        self.assertEqual((ok.returncode, ok.stdout.strip()), (0, 'VERIFY-OK'))
+        path = os.path.join(self.reports_home(), '2026-12-05T1000.md')
+        with open(path, encoding='utf-8') as fh:
+            lines = fh.read().split('\n')
+        lines[4] = lines[4] + ' editada'
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write('\n'.join(lines))
+        bad = self.report('--verify', '2026-12-05T10:00', '--session', 'local_rep')
+        self.assertEqual((bad.returncode, bad.stdout.strip()), (1, 'VERIFY-DIFF 5'))
+
+    def test_verify_of_a_missing_slot_fails(self):
+        self.write_lock(reports='local_rep')
+        r = self.report('--verify', '2026-01-01T10:00', '--session', 'local_rep')
+        self.assertEqual(r.returncode, 1)
+
+    def test_lint_flags_codes_and_a_missing_objectives_table_and_passes_a_clean_registry(self):
+        registry = os.path.join(self.tmp, 'SUPERVISOR-demo.md')
+        self.write_lock(registry=registry, reports='local_rep')
+        with open(registry, 'w') as fh:
+            fh.write('## Meta\n\nUna meta.\n')
+        r = self.report('--lint', '--session', 'local_rep')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('REPORTLINT no-objectives', r.stdout)
+        with open(registry, 'w') as fh:
+            fh.write('## Meta\n\nUna meta.\n\n## Objetivos\n\n| Objetivo | Criterio | Estado |\n|---|---|---|\n'
+                     '| Cerrar T12 en feature/pagos | hecho | En curso |\n')
+        r = self.report('--lint', '--session', 'local_rep')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('REPORTLINT internal-code objective 1', r.stdout)
+        with open(registry, 'w') as fh:
+            fh.write('## Meta\n\nUna meta.\n\n## Objetivos\n\n| Objetivo | Criterio | Estado |\n|---|---|---|\n'
+                     '| Cerrar los pagos | un pago de prueba | En curso |\n')
+        r = self.report('--lint', '--session', 'local_rep')
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, 'REPORTLINT-OK'))
+
+    def test_the_report_for_now_is_printed_and_not_stored(self):
+        self.write_lock(reports='local_rep')
+        r = self.report('--session', 'local_rep', now=self.NOW)
+        self.assertEqual(r.returncode, 0)
+        self.assertTrue(r.stdout.startswith('# Informe de demo — sábado 5 de diciembre, 10:05'))
+        self.assertFalse(os.path.exists(self.reports_home()))
+
+    def test_two_processes_ensuring_at_once_write_one_report(self):
+        import subprocess
+        import sys
+        self.write_lock()
+        procs = [subprocess.Popen([sys.executable, tsl.ENTRY, 'report', '--ensure', '--all', '--now', self.NOW],
+                                  stdout=subprocess.PIPE, text=True, env=self.env, cwd=self.tmp) for _ in range(2)]
+        lines = [line for p in procs for line in p.communicate()[0].splitlines()]
+        self.assertEqual(lines, ['GENERATED demo 2026-12-05T10:00'])
+        self.assertEqual(sorted(n for n in os.listdir(self.reports_home()) if n.endswith('.md')), ['2026-12-05T1000.md'])
+
+    def test_a_failing_generator_does_not_change_the_exit_or_the_output_of_the_command(self):
+        self.write_lock()
+        r = self.report('--ensure', '--all', now=self.NOW, env={'SUPERVISOR_REPORTS_RAISE': '1'})
+        self.assertEqual((r.returncode, r.stdout), (0, ''))
 
 
 if __name__ == '__main__':
