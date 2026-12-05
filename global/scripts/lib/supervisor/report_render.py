@@ -5,8 +5,8 @@ and no file, and it imports nothing of the package: the snapshot already holds e
 words and numbers that are printed (the collector in `reports.py` formats them, in the configured time zone). That is
 what makes two renders of one snapshot identical bytes under any `TZ` or `LANG`, and what `report --verify` checks.
 
-The internal-code patterns (`find_codes`) are shared with `report --lint`: the same function that the renderer's own
-check uses reads the supervisor's registry cells.
+The internal-code patterns (`find_codes`) are shared with `report --lint`, and `readable` is the composer's cleaning of
+a registry cell: `collect` stores what it returns and the lint judges that same text, never the registry as written.
 """
 import re
 import unicodedata
@@ -87,7 +87,7 @@ def find_codes(text):
 
 def plain(text):
     """`text` with each internal code replaced by an ellipsis (session titles, work units and queue labels: words the
-    supervisor did not write for this report). The objectives and the goal are never passed through here."""
+    supervisor did not write for this report). The registry cells go through `readable` instead, which omits them."""
     out, last = [], 0
     for start, end, _ in find_codes(text):
         out.append(text[last:start])
@@ -95,6 +95,51 @@ def plain(text):
         last = end
     out.append(text[last:])
     return re.sub(r'\s+', ' ', ''.join(out)).strip()
+
+
+def omit_codes(text):
+    """`text` with each internal code dropped, together with the brackets, quotes and separators it leaves empty:
+    «Publicar (rama feature/x)» -> «Publicar (rama)», «hecho (verificado: tests/a.py)» -> «hecho (verificado)». Used
+    on the registry cells the report prints, so a loose code the supervisor keeps for itself never reaches him."""
+    out, last = [], 0
+    for start, end, _ in find_codes(text or ''):
+        out.append(text[last:start])
+        last = end
+    out.append((text or '')[last:])
+    s = ''.join(out)
+    s = re.sub(r'`\s*`|«\s*»|"\s*"', '', s)
+    s = re.sub(r'\s*[:;,]\s*(?=[)\]])', '', s)
+    s = re.sub(r'[(\[]\s*[)\]]', '', s)
+    s = re.sub(r'([(\[])\s+', r'\1', s)
+    s = re.sub(r'\s+([,.;:)\]])', r'\1', s)
+    s = re.sub(r'\s+', ' ', s).strip()
+    return s.strip(' ,;:')
+
+
+def clip_sentence(text, limit):
+    """`text` cut to at most `limit` characters with sense: the whole sentences that fit when they are at least a third
+    of the limit, else the whole words that fit with «…» after them."""
+    text = re.sub(r'\s+', ' ', str(text or '')).strip()
+    if len(text) <= limit:
+        return text
+    best = 0
+    for match in re.finditer(r'[.!?;](?=\s)', text):
+        if match.end() > limit:
+            break
+        best = match.end()
+    if best >= limit // 3:
+        cut = text[:best].rstrip()
+        return cut[:-1] + '.' if cut.endswith(';') else cut
+    cut = text[:limit - 1]
+    space = cut.rfind(' ')
+    if space >= limit // 2:
+        cut = cut[:space]
+    return cut.rstrip(' ,;:') + '…'
+
+
+def readable(text, limit):
+    """A registry cell as the report prints it: its loose internal codes omitted and its length cut with sense."""
+    return clip_sentence(omit_codes(text), limit)
 
 
 def clip(text, limit):
@@ -127,6 +172,11 @@ def objective_state(raw):
     if key.startswith('limite duro'):
         return STATE_HARD, False
     return str(raw or '').strip(), False
+
+
+def state_is_canonical(raw):
+    """True for a registry state the report replaces by fixed words (its own text, a command included, is not shown)."""
+    return objective_state(raw)[0] in (STATE_DONE, STATE_DONE_PLAIN, STATE_AUTH, STATE_THIRD, STATE_HARD)
 
 
 def normalise(text):

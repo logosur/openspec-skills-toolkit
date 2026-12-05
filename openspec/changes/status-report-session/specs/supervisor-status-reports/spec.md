@@ -332,8 +332,10 @@ not presented SHALL be counted as noted decisions, with when they will be presen
 ### Requirement: The objectives come first and in words
 
 Section 1 SHALL print the registry's goal and every row of its `## Objetivos` table with its state in words (the
-canonical states mapped as in `design.md` D5, other states verbatim), each cell clipped to `objective_max_chars` with
-«…», and the summary line SHALL count objectives done of total.
+canonical states mapped as in `design.md` D5, other states as written), each printed cell made readable by the
+composer: a loose internal code omitted with the brackets it leaves empty, and a cell longer than `objective_max_chars`
+cut after its last whole sentence that fits (or, when that would keep less than a third, between words with «…»); the
+summary line SHALL count objectives done of total.
 
 **Detector**: the registry parser of `collect`.
 **Signal**: the summary line («N de M objetivos hechos»).
@@ -348,21 +350,31 @@ canonical states mapped as in `design.md` D5, other states verbatim), each cell 
   «necesita una decisión tuya que no se puede tomar en tu lugar», `make test` does not appear, and the summary line says
   1 of 4 done
 
-#### Scenario: A long cell is clipped
-- **GIVEN** an objective cell of 400 characters and `objective_max_chars` 240
-- **WHEN** section 1 is rendered
-- **THEN** that cell is 240 characters ending in «…»
+#### Scenario: A long cell is cut with sense
+- **GIVEN** an objective cell of 400 characters made of sentences and `objective_max_chars` 240
+- **WHEN** the report is composed
+- **THEN** that cell is at most 240 characters and ends at the end of a sentence, never inside a word
+
+#### Scenario: A loose code is omitted
+- **GIVEN** an objective «Publicar la versión nueva (rama feature/v2)» and a goal ending «(fuente: docs/meta.md)»
+- **WHEN** the report is composed
+- **THEN** it prints «Publicar la versión nueva (rama)» and «(fuente)», and `report --lint` has no finding for them
 
 ### Requirement: Unreadable objective text goes back to the supervisor
 
-`report --lint --session <owner>` SHALL print one `REPORTLINT <kind> <where> «<excerpt>»` line per finding —
-`no-objectives`, `too-long`, `internal-code` — over the registry cells the report prints and the project section, and
-exit 1 when there is any.
+`report --lint --session <owner>` SHALL judge the report as it will be composed, never the registry as written, and
+print one `REPORTLINT <kind> <where> «<excerpt>»` line per finding — `no-objectives` (no table, or an empty one) and
+`internal-code` (a printed objective cell that held two or more internal codes, or that keeps fewer than two words once
+its code is omitted) — and exit 1 when there is any. What the composer already makes readable is never a finding: a
+canonical state with its command (`hecho (verificado: <comando>)`, the format the skill requires), a long cell, one
+loose code, the criterion of a done objective, and every cell of the work in flight (its units and ids are not printed
+as written). No finding may contradict a format the skill requires in the registry.
 
-**Detector**: `report --lint`.
-**Signal**: `beat` prints the findings on stderr.
-**Gate**: the owner's Stop hook blocks once per registry version (the sha of the registry file) while findings remain, naming each cell to rewrite in plain words.
-**Test**: synthetic registries through `report --lint`, `beat` and the hook.
+**Detector**: `report --lint`, over `reports.composed_registry`, the same function `collect` uses.
+**Signal**: the `REPORTLINT` lines, on demand.
+**Gate**: the owner's Stop hook blocks at most once per supervisor and report turn (the newest slot that has passed),
+however often the registry changes, naming each cell to rewrite in plain words.
+**Test**: synthetic registries through `report --lint` and the hook; a realistic registry gives no finding.
 
 #### Scenario: No objectives table
 - **GIVEN** a registry without `## Objetivos`
@@ -370,15 +382,22 @@ exit 1 when there is any.
 - **THEN** section 1 says «La supervisora no tiene objetivos anotados.» and lint prints `REPORTLINT no-objectives` and
   exits 1
 
-#### Scenario: Codes and length in a cell
-- **GIVEN** an objective cell of 400 characters that contains `local_ab12cd34` and `T3.2`
+#### Scenario: Two codes in a cell
+- **GIVEN** an objective cell «Terminar T3.2 en local_ab12cd34»
 - **WHEN** `report --lint` runs
-- **THEN** it prints one `too-long` and two `internal-code` findings for that row
+- **THEN** it prints one `internal-code` finding for that objective and exits 1
 
-#### Scenario: The gate asks once per registry version
-- **GIVEN** lint findings and an owner turn ending with the watcher armed
-- **WHEN** the Stop hook runs twice on the same registry, then once after the registry changed and still has findings
-- **THEN** it blocks the first time, not the second, and again the third
+#### Scenario: A realistic registry has no finding for what is not printed
+- **GIVEN** objectives `hecho (verificado: python3 -m unittest tests/test_pagos.py)` and `hecho (verificado: make
+  smoke)`, a goal that names its source file, a long objective, and a work-in-flight table whose units are session ids,
+  hashes and branches
+- **WHEN** `report --lint` runs and the owner's turn ends
+- **THEN** it prints `REPORTLINT-OK`, exits 0 and the hook does not block
+
+#### Scenario: The gate asks at most once per report turn
+- **GIVEN** lint findings that remain
+- **WHEN** the owner's turn ends 20 times in a row and the registry changes before each one
+- **THEN** the hook blocks once in that report turn, naming the cells, and may block again only in the next one
 
 ### Requirement: The reports session is woken from outside with the report itself
 

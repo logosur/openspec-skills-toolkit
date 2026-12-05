@@ -159,28 +159,44 @@ def full_block(owner, local, recs, now):
 LINT_WORDS = {
     'no-objectives': 'no hay tabla de objetivos: escribe «## Objetivos» con una fila por objetivo (qué se quiere, cuándo '
                      'está hecho y cómo va)',
-    'too-long': 'es demasiado largo para leerlo de un vistazo: déjalo en una o dos frases',
-    'internal-code': 'lleva un código interno (id de sesión, número de tarea, rama o hash): di en palabras qué es',
+    'internal-code': 'el informe le quita los códigos internos (ids, ramas, rutas, hashes, números de tarea) y lo que '
+                     'queda no se entiende: dilo en palabras',
 }
+WHERE_WORDS = {'goal': 'la meta', 'objective': 'el objetivo {n}', 'criterion': 'el criterio del objetivo {n}',
+               'state': 'el estado del objetivo {n}', 'registry': 'el registro'}
 
 
-def lint_block(owner, local, state):
-    """Registry text the report cannot print in plain words: one block per registry version while findings remain."""
+def where_words(where):
+    """`objective 2` -> «el objetivo 2»: the cell named in words."""
+    kind, _, n = str(where).partition(' ')
+    return WHERE_WORDS.get(kind, where).replace('{n}', n)
+
+
+def report_turn(now):
+    """The report turn `now` falls in: the id of the newest slot that has passed ('' before any)."""
+    due = reports.due_slot(now)
+    return due['id'] if due else ''
+
+
+def lint_block(owner, local, state, now):
+    """Registry text that stays unreadable once the report is composed: at most one block per supervisor and report
+    turn (not per registry version: a supervisor rewrites its registry every round), naming the cells.
+    `report --lint` shows the same findings on demand."""
     if not reports.registry_text(owner):
         return ''
     found = reports.lint_registry(owner)
     if not found:
         return ''
-    sha = reports.registry_sha(owner)
-    if state.get('lint_sha') == sha:
+    turn = report_turn(now)
+    if state.get('lint_turn') == turn:
         return ''
-    state['lint_sha'] = sha
-    rows = '\n'.join(f'- {where}{" «" + excerpt + "»" if excerpt else ""}: {LINT_WORDS.get(kind, kind)}'
+    state['lint_turn'] = turn
+    rows = '\n'.join(f'- {where_words(where)}{" «" + excerpt + "»" if excerpt else ""}: {LINT_WORDS.get(kind, kind)}'
                      for kind, where, excerpt in found[:12])
     return (f'Antes de terminar el turno: el informe a horas fijas se escribe con el texto de tu registro, y tiene esto '
             f'sin arreglar (`supervisor-lock report --lint --session {local}` lo vuelve a comprobar):\n{rows}\n'
-            f'Reescríbelo en el registro con palabras llanas, para alguien que no ha seguido la sesión. Solo te lo '
-            f'recuerdo una vez por versión del registro.')
+            f'Reescríbelo en el registro con palabras llanas, para alguien que no ha seguido la sesión. No te lo vuelvo '
+            f'a pedir hasta el próximo informe.')
 
 
 def contains_report(final_text, key, slot):
@@ -238,7 +254,7 @@ def stop_reasons(owner, local, payload, session, now=None):
         since = now - 3600 if since is None else since
         path = payload.get('transcript_path')
         recs = turn_records(path, since) if isinstance(path, str) else []
-        parts = [open_block(owner, local, recs, now), full_block(owner, local, recs, now), lint_block(owner, local, state),
+        parts = [open_block(owner, local, recs, now), full_block(owner, local, recs, now), lint_block(owner, local, state, now),
                  due_block(owner, local, state, now)]
         state['last_stop'] = now
         write_state(key, state)
