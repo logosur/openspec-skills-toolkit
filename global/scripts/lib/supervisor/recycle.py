@@ -247,25 +247,51 @@ def in_flight(row):
     return not FLIGHT_FINAL.match(row['state'] or '')
 
 
-def shell_children(pid, keep=()):
-    """Command lines of the `bash -c` / `sh -c` descendants of `pid`, minus those that mention anything in `keep`."""
-    kids = {}
+def _parents():
+    """{pid: parent pid} of every process on the machine (empty when /proc cannot be listed)."""
+    parents = {}
     try:
         names = [n for n in os.listdir('/proc') if n.isdigit()]
     except OSError:
-        return []
+        return parents
     for name in names:
         try:
             with open(f'/proc/{name}/stat') as fh:
                 stat = fh.read()
-            ppid = int(stat.rsplit(')', 1)[1].split()[1])
+            parents[int(name)] = int(stat.rsplit(')', 1)[1].split()[1])
         except (OSError, ValueError, IndexError):
             continue
-        kids.setdefault(ppid, []).append(int(name))
+    return parents
+
+
+def own_chain(parents=None):
+    """The pids of this process and of all its ancestors: the command that asks (the Bash tool's `bash -c`, the hook's
+    shell) is never work in flight of the session it runs in."""
+    parents = _parents() if parents is None else parents
+    chain, pid = set(), os.getpid()
+    while pid and pid not in chain:
+        chain.add(pid)
+        pid = parents.get(pid) or (os.getppid() if pid == os.getpid() else 0)
+    return chain
+
+
+def shell_children(pid, keep=()):
+    """Command lines of the `bash -c` / `sh -c` descendants of `pid`, minus those that mention anything in `keep` and minus
+    the chain of processes running this very command (review defect 1: the Bash tool runs every command of a session as a
+    `bash -c` child of its CLI process, so without this the detector would always see itself as work in flight)."""
+    parents = _parents()
+    if not parents:
+        return []
+    kids = {}
+    for child, parent in parents.items():
+        kids.setdefault(parent, []).append(child)
+    mine = own_chain(parents)
     found, stack = [], list(kids.get(int(pid), []))
     while stack:
         child = stack.pop()
         stack.extend(kids.get(child, []))
+        if child in mine:
+            continue
         try:
             with open(f'/proc/{child}/cmdline', 'rb') as fh:
                 argv = [a.decode('utf-8', 'replace') for a in fh.read().split(b'\0') if a]
