@@ -1,0 +1,324 @@
+# Spec Delta — session-wait-watchdog
+
+## Purpose
+
+Defines how the waits alive inside the sessions of a supervision (supervisor, questions session, closing session,
+children and their subagents) are detected, classified, signalled, escalated and gated, and how a new wait is kept
+bounded when it is launched. Detector: `waits.py` over `/proc`. Signal: `DEADWAIT` from `supervisor-lock wait` and
+`wait-closer`. Gates: the Stop hooks of the owner and of every supervised session, and the PreToolUse hook `wait-gate`.
+
+## ADDED Requirements
+
+### Requirement: Every session of a supervision has its waits read
+The watcher of a lock owner SHALL, every `waits_poll_s` seconds, read the commands alive under the CLI process of every
+census row of the supervision that has a live process (the owner, its questions session, its closing session and every
+child), including commands started by their subagents, and SHALL write the waits it finds to a per-lock cache that the
+hooks read.
+
+#### Scenario: A child's background loop is found
+- **GIVEN** a synthetic `/proc` where the CLI process of a child session has a descendant
+  `bash -c source …/shell-snapshots/s.sh … eval 'until [ -s out.log ]; do sleep 30; done'`
+- **WHEN** the watcher polls
+- **THEN** the cache lists that pid under the child's session id, with shape `poll loop` and target `out.log`
+
+#### Scenario: A subagent's command counts for its session
+- **GIVEN** the wait above was launched by a subagent of the questions session (same CLI process)
+- **WHEN** the watcher polls
+- **THEN** it is listed under the questions session's id
+
+#### Scenario: A process of another project is ignored
+- **GIVEN** a wait loop under the CLI process of a session that the census does not attribute to the project
+- **WHEN** the watcher polls
+- **THEN** it does not appear in the project's cache
+
+### Requirement: Only wait shapes are waits
+The detector SHALL recognise as waits only the shapes of design D2 (canonical wait commands, poll loops with `sleep`,
+follows and bare sleeps) and SHALL NOT count the supervisor's own watcher (`supervisor-lock wait`,
+`supervisor-lock wait-closer`) or a `heavy-job run|hold` as a wait.
+
+#### Scenario: The watcher itself is not a wait
+- **GIVEN** the owner's CLI process runs `supervisor-lock wait --owner <id> --timeout 600` in the background
+- **WHEN** the watcher polls
+- **THEN** no wait is listed for it
+
+#### Scenario: A heavy job is not a wait
+- **GIVEN** a child's CLI process runs `heavy-job run --kind tests -- make test`
+- **WHEN** the watcher polls
+- **THEN** no wait is listed for it
+
+### Requirement: Each wait gets exactly one class from facts about its target
+The detector SHALL give each wait one class, the first that holds in this order: `JOB_DONE`, `TARGET_DEAD`,
+`STALE_OUTPUT`, `DEVELOPER`, `UNBOUNDED`, `OVERLONG`, `QUEUED_TARGET`, `LIVE`, `UNKNOWN_TARGET`, with the meaning of
+design D3. The first five are dead waits. Every class SHALL carry the fact that proved it (for example the job's exit
+code and end time, the missing pid, the file's size and age).
+
+#### Scenario: Waiting for a heavy job that already ended
+- **GIVEN** a loop whose command contains the detached job id of a job whose `exit.json` says code 143, ended 3 h ago
+- **WHEN** it is classified
+- **THEN** the class is `JOB_DONE` and the proof names code 143 and the end time
+
+#### Scenario: Waiting for a pid that is gone
+- **GIVEN** `until ! kill -0 4242; do sleep 10; done` and no process 4242
+- **WHEN** it is classified
+- **THEN** the class is `TARGET_DEAD`
+
+#### Scenario: A pgrep that finds its own loop
+- **GIVEN** `while pgrep -f "make smoke" >/dev/null; do sleep 30; done` and no process matching `make smoke` other than
+  the loop's own shell and its children
+- **WHEN** it is classified
+- **THEN** the class is `TARGET_DEAD` and the proof says the pattern matches only the loop itself
+
+#### Scenario: An output that can no longer change
+- **GIVEN** `until grep -qE "passed|failed" run.log; do sleep 20; done`, `run.log` last written 15 min ago with
+  `wait_stale_output_min` 10, and no live process outside the loop holding `run.log` open
+- **WHEN** it is classified
+- **THEN** the class is `STALE_OUTPUT`
+
+#### Scenario: An output still being written is not stale
+- **GIVEN** the same loop while another process of the session holds `run.log` open for writing
+- **WHEN** it is classified
+- **THEN** the class is not `STALE_OUTPUT`
+
+#### Scenario: A bounded wait on a live job is legitimate
+- **GIVEN** `heavy-job wait <id> --timeout 3600` started 10 min ago on a job that is `running`
+- **WHEN** it is classified
+- **THEN** the class is `LIVE` and it is not a dead wait
+
+#### Scenario: A wait on a queued job is left to the queue rules
+- **GIVEN** `heavy-job wait <id> --timeout 3600` on a job that is `queued`
+- **WHEN** it is classified
+- **THEN** the class is `QUEUED_TARGET` and it is not a dead wait
+
+### Requirement: Bounds are read from the command
+The detector SHALL take a wait's bound from a leading `timeout N`, `--timeout`, `--timeout-min`, `--max-wait` or a counted
+`for` loop with `sleep`, and the documented defaults of `cloud-tests wait` and `cloud-tests build-wait`. A wait with no
+bound alive for `wait_unbounded_after_min` SHALL be `UNBOUNDED`; a wait with a bound above `wait_max_bound_min` SHALL be
+`OVERLONG` unless an earlier class holds.
+
+#### Scenario: An unbounded loop past the limit
+- **GIVEN** an `until` loop with no `timeout`, alive 25 min, target unresolved, `wait_unbounded_after_min` 20
+- **WHEN** it is classified
+- **THEN** the class is `UNBOUNDED`
+
+#### Scenario: A five-day timeout
+- **GIVEN** `timeout 432000 bash -c 'until [ -f data.json ]; do sleep 60; done'` on a path outside the developer paths
+- **WHEN** it is classified with `wait_max_bound_min` 120
+- **THEN** the class is `OVERLONG`
+
+#### Scenario: heavy-job wait without a timeout
+- **GIVEN** `heavy-job wait <id>` with no `--timeout`, alive 30 min, on a job that is `running`
+- **WHEN** it is classified
+- **THEN** the class is `UNBOUNDED`
+
+### Requirement: A wait for the developer is a question, not a wait
+A wait whose target is under one of the developer paths (`developer_wait_paths`, default the XDG download and desktop
+directories resolved at run time) SHALL be `DEVELOPER`. Its remedy SHALL be to register the question with `ask-queue`
+(what it blocks in `--blocks`) and stop waiting.
+
+#### Scenario: A file expected in the download folder
+- **GIVEN** `XDG_DOWNLOAD_DIR` resolves to a temporary folder and a loop tests `[ -f <that folder>/export.csv ]`
+- **WHEN** it is classified
+- **THEN** the class is `DEVELOPER` and the remedy names `ask-queue add`
+
+### Requirement: Dead waits are signalled with escalation
+The watcher SHALL emit `DEADWAIT <session> <class> pid=<pid> <age> step=<n> «<command head>» — <proof>` once per
+`(session, pid, step)` for each dead wait, including waits older than the watcher. The step SHALL start at 1 and grow by
+one, up to 3, each time the wait is still alive `deadwait_reannounce_min` after the previous line; step 3 SHALL repeat at
+that interval. No `DEADWAIT` SHALL be emitted in a paused project or during a fallback episode.
+
+#### Scenario: First announcement
+- **GIVEN** a `JOB_DONE` wait in a child and no previous announcement
+- **WHEN** the watcher polls
+- **THEN** it prints one `DEADWAIT … step=1` line and exits
+
+#### Scenario: Escalation
+- **GIVEN** the same wait still alive 31 min after its `step=1` line, with `deadwait_reannounce_min` 30
+- **WHEN** the watcher polls
+- **THEN** it prints `DEADWAIT … step=2`
+
+#### Scenario: Not repeated inside the interval
+- **GIVEN** a `step=1` line printed 5 min ago and the wait still alive
+- **WHEN** a re-armed watcher polls
+- **THEN** no `DEADWAIT` line is printed for it
+
+#### Scenario: Paused project
+- **GIVEN** the project is paused and a child has a dead wait
+- **WHEN** the watcher runs
+- **THEN** no `DEADWAIT` line is printed
+
+### Requirement: The supervisor gets the exact text and records what it did
+`supervisor-lock waits --text <session>` SHALL print one message, starting with `[espera muerta]`, naming each dead wait
+of that session (pid, class, age, proof) and telling the session to stop it by its own pid, act on the result and wait
+from then on with a bounded canonical command. `waits --sent` SHALL record the delivery for the wait's current step. A
+session the developer wrote in within `presence_min` SHALL be listed `driven` and SHALL NOT be escalated.
+
+#### Scenario: Text for a child
+- **GIVEN** a child with one `JOB_DONE` wait
+- **WHEN** `waits --text <child>` runs
+- **THEN** the output starts with `[espera muerta]`, names the pid, the class, the exit code and the instruction to stop
+  it by its own pid
+
+#### Scenario: Recording the delivery
+- **WHEN** `waits --sent <child> --pid <pid> --delivery delivered` runs for a wait at step 1
+- **THEN** the cache shows that wait as attended for step 1
+
+#### Scenario: A session the developer drives
+- **GIVEN** the developer wrote in the child 5 min ago and the child has a dead wait
+- **WHEN** the watcher polls past `deadwait_reannounce_min`
+- **THEN** the wait is listed `driven` and its step does not grow
+
+### Requirement: A supervisor cannot end its turn over an unattended dead wait
+The Stop hook of a lock owner with an armed watcher SHALL block the turn end when the waits cache holds a dead wait of a
+session not `driven` with no `--sent` record for its current step, or a dead wait of the owner's own session. The reason
+SHALL give the `waits --text` and `waits --sent` commands (or, for its own wait, the pid to stop). It SHALL block at most
+`waits_stop_blocks_max` times per `(pid, step)` and SHALL fail open.
+
+#### Scenario: Unattended dead wait
+- **GIVEN** a cache with a child's `TARGET_DEAD` wait at step 1 and no `--sent` record
+- **WHEN** the owner's turn ends with its watcher armed
+- **THEN** the hook prints a block whose reason contains `supervisor-lock waits --text <child>`
+
+#### Scenario: Attended
+- **GIVEN** the same wait with a `--sent` record for step 1
+- **WHEN** the owner's turn ends
+- **THEN** this check does not block
+
+#### Scenario: Bounded
+- **GIVEN** the hook has already blocked twice for that `(pid, step)`
+- **WHEN** the owner's turn ends again
+- **THEN** this check does not block
+
+#### Scenario: The supervisor's own dead wait
+- **GIVEN** the owner's own CLI process runs an `UNBOUNDED` loop
+- **WHEN** its turn ends
+- **THEN** the hook blocks and the reason names that pid
+
+### Requirement: A supervised session cannot end its own turn over its own dead wait
+The Stop hook of a supervised session, of a questions session and of a closing session SHALL check the waits under its
+own CLI process and SHALL block once per `(pid, class)` when one is dead, with the same text as `waits --text`. It SHALL
+work without the supervisor's cache and SHALL fail open.
+
+#### Scenario: A child ends its turn with a dead loop
+- **GIVEN** a supervised child whose CLI process runs a `JOB_DONE` loop
+- **WHEN** the child's turn ends
+- **THEN** the hook blocks with a reason that starts with `[espera muerta]` and names the pid
+
+#### Scenario: Once per wait and class
+- **GIVEN** the hook already blocked that child for that pid and class
+- **WHEN** the child's turn ends again
+- **THEN** this check does not block
+
+#### Scenario: A legitimate wait does not block
+- **GIVEN** the child's only wait is `LIVE`
+- **WHEN** the child's turn ends
+- **THEN** this check does not block
+
+### Requirement: A session stuck on dead waits is not hidden as working
+`closable` SHALL NOT count a dead wait as the session's own work. A quiet session whose only live commands are dead waits
+SHALL be listed `STUCK <id> <class> pid=<pid>` and SHALL NOT be a closing candidate for that reason alone. A session
+that also meets a closing condition (its close verdict, or quiet for the closing idle time with nothing else alive)
+SHALL be a candidate with reason `deadwait`, and `wait-closer` SHALL hand it to the closing session with that reason.
+
+#### Scenario: Stuck child
+- **GIVEN** a child quiet for 3 h whose only live command is a `TARGET_DEAD` loop and who never gave a close verdict
+- **WHEN** `supervisor-lock closable` runs
+- **THEN** it prints `STUCK <child> TARGET_DEAD pid=<pid>` and no `WORKING` or `CLOSABLE` line for it
+
+#### Scenario: Finished child with a leftover loop
+- **GIVEN** a child whose last message is the close verdict and whose only live command is a dead wait
+- **WHEN** `wait-closer` polls
+- **THEN** it emits `CLOSABLE <child> deadwait`
+
+#### Scenario: A live wait is still work
+- **GIVEN** a quiet child whose only live command is a `LIVE` wait
+- **WHEN** `closable` runs
+- **THEN** it prints `WORKING` for that child, as today
+
+### Requirement: New background waits are born bounded
+The PreToolUse hook `wait-gate` SHALL deny a `Bash` call with `run_in_background: true`, or a terminal-tool command, that
+contains a wait (design D2) with no bound or with a bound above `wait_max_bound_min`. The reason SHALL include the same
+command rewritten with a bound. It SHALL NOT judge foreground `Bash` or `Monitor`, which the tools already bound, nor the
+supervisor's watcher commands.
+
+#### Scenario: The harness's usual until loop
+- **WHEN** a session calls Bash in the background with `until grep -q "Ready" dev.log; do sleep 1; done`
+- **THEN** the hook denies it and the reason contains `timeout`
+
+#### Scenario: The same loop with a bound
+- **WHEN** the command is `timeout 1800 bash -c 'until grep -q "Ready" dev.log; do sleep 1; done'`
+- **THEN** the hook prints nothing
+
+#### Scenario: Foreground
+- **WHEN** the unbounded loop is a foreground Bash call
+- **THEN** the hook prints nothing
+
+#### Scenario: A canonical wait without a timeout
+- **WHEN** a background Bash call is `heavy-job wait 20990101-000000-abcdef`
+- **THEN** the hook denies it and the reason contains `--timeout`
+
+#### Scenario: An eight-hour bound
+- **WHEN** a background Bash call is `cloud-tests wait RUN --timeout 28800` with `wait_max_bound_min` 120
+- **THEN** the hook denies it
+
+#### Scenario: The watcher is exempt
+- **WHEN** a background Bash call is `supervisor-lock wait --owner X --timeout 21600`
+- **THEN** the hook prints nothing
+
+### Requirement: Waits that can never end, or that poll what has a canonical command, are refused at launch
+`wait-gate` SHALL deny a background wait whose `pgrep -f` or `pkill -f` pattern appears literally elsewhere in the same
+command (it would match its own shell), and a poll loop whose target is a detached heavy-job id or a cloud run id. The
+reason SHALL give the canonical alternative (`kill -0 <pid>`, `heavy-job wait <id> --timeout <s>`, `cloud-tests wait
+<run> --timeout <s>`).
+
+#### Scenario: Self-matching pgrep
+- **WHEN** a background call is `timeout 600 bash -c 'while pgrep -f "make smoke"; do sleep 5; done'`
+- **THEN** the hook denies it and the reason names `kill -0`
+
+#### Scenario: Hand-made poll of a detached job
+- **WHEN** a background call is `timeout 600 bash -c 'until [ -f ~/.local/state/heavy-job/detached/20990101-000000-abcdef/exit.json ]; do sleep 30; done'`
+- **THEN** the hook denies it and the reason names `heavy-job wait 20990101-000000-abcdef --timeout`
+
+### Requirement: Waiting for the developer is refused at launch
+`wait-gate` SHALL deny a background wait whose target is under a developer path, with a reason that tells the session to
+register the question with `ask-queue add` and go on with what does not depend on it.
+
+#### Scenario: Waiting for a download
+- **GIVEN** `XDG_DOWNLOAD_DIR` resolves to a temporary folder
+- **WHEN** a background call waits for a file in that folder, even with a bound
+- **THEN** the hook denies it and the reason contains `ask-queue add`
+
+### Requirement: The launch gate fails open and can be turned off
+`wait-gate` SHALL let the command go ahead and log the error when its input, its configuration or its own code fails,
+and SHALL print nothing when `wait_gate_enabled` is false. Every deny SHALL be logged with time, session and rule.
+
+#### Scenario: Unparseable input
+- **WHEN** the hook receives `{not json`
+- **THEN** it exits 0 and prints nothing
+
+#### Scenario: Turned off
+- **GIVEN** `wait_gate_enabled` false in the supervision piece
+- **WHEN** an unbounded background loop is launched
+- **THEN** the hook prints nothing
+
+### Requirement: Watchdog settings are configuration with stated defaults
+The watchdog keys and defaults of design D17 SHALL be read from the `supervision` config piece; a value of the wrong
+type or out of range SHALL fall back to its default with one stderr line. A project MAY declare a longer
+`wait_max_bound_min` in its `.claude/toolkit-override/supervision.json`, which SHALL apply only while the machine's
+owner has approved that file.
+
+#### Scenario: Defaults
+- **GIVEN** an empty `supervision` piece
+- **WHEN** the settings are loaded
+- **THEN** `waits_poll_s` is 60, `wait_unbounded_after_min` 20, `wait_max_bound_min` 120, `wait_stale_output_min` 10,
+  `deadwait_reannounce_min` 30, `waits_stop_blocks_max` 2, `developer_wait_paths` is
+  `["$XDG_DOWNLOAD_DIR", "$XDG_DESKTOP_DIR"]` and `wait_gate_enabled` is true
+
+#### Scenario: Wrong value
+- **GIVEN** `wait_max_bound_min` is `"long"` in the override
+- **WHEN** the gate runs
+- **THEN** it uses 120 and stderr says so
+
+#### Scenario: Unapproved project bound
+- **GIVEN** a project override declares `wait_max_bound_min` 300 and the file is not approved
+- **WHEN** a background `heavy-job wait <id> --timeout 14400` is launched in that project
+- **THEN** the hook denies it
