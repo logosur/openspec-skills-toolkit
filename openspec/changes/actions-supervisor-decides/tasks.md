@@ -49,4 +49,5 @@ One implementer, in order; each task has its own check before the next starts. `
 - [x] 4.1 `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py`,
       `python3 scripts/privacy-check.py --range origin/develop..HEAD`, `openspec validate actions-supervisor-decides --strict`,
       `supervisor-lock skill-lint` on the worktree's skill (with the repository's `global/config`). Check: all exit 0.
-- [ ] 4.2 The full suite in the cloud runner (requested by the project's supervisor, not run locally).
+- [x] 4.2 The full suite in the cloud runner (requested by the project's supervisor, not run locally). Green: run
+  `20261205-184851-9925`, suite `full`, 3457 tests, 0 failures, 0 errors, on the commit before this line was checked.
