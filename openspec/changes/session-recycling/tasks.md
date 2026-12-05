@@ -131,11 +131,11 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
   option on, as an optimisation (SR «SessionStart hook gives a recycled supervisor its pick-up text» and «A recycled
   helper gets its role text»; 0.3 not observed).
   Check: scenarios of that requirement, plus `compact`/`startup`/`resume` unchanged byte for byte.
-- [ ] 4.3 Wake of the fresh context, **branch B** selected by 0.2: the `recycled` reason in `revive` with its text (the
+- [x] 4.3 Wake of the fresh context, **branch B** selected by 0.2: the `recycled` reason in `revive` with its text (the
   applying turn already ends under the single exempt Stop of 4.1b). No `--after-recycle` and no `PICKUP`.
   Check: the scenarios of SR «A cleared supervisor is woken by the scheduled task»; `rc.off_rows` skips a session between
   its clear and its pick-up.
-- [ ] 4.4 Scheduled task: deliver `recycled` targets (and, only if 0.1 required it, the Remote Control off/clear/on steps)
+- [x] 4.4 Scheduled task: deliver `recycled` targets (and, only if 0.1 required it, the Remote Control off/clear/on steps)
   in `global/scheduled-tasks/reanimar-supervisoras/SKILL.md`.
   Check: contract probe in `global/contracts/` for the new reason; the task text names no project.
 - [x] 4.5 Clear dropped and pick-up failed detection (SR «pick-up is confirmed and a failed pick-up falls back»).
