@@ -296,6 +296,166 @@ class Decided(Base):
         self.assertIn('[decide] in force', out)
 
 
+class ApprovalRobustness(Base):
+    """What a hostile or unlucky file or state cannot do to approvals: break the digests, silence them, lose them."""
+
+    def approvals_path(self):
+        return os.path.join(self.tmp, 'state', 'approved.json')
+
+    def put_approvals(self, text):
+        os.makedirs(os.path.dirname(self.approvals_path()), exist_ok=True)
+        with open(self.approvals_path(), 'w', encoding='utf-8') as handle:
+            handle.write(text)
+
+    def read_approvals(self):
+        with open(self.approvals_path(), 'rb') as handle:
+            return handle.read()
+
+    def test_a_lone_surrogate_never_breaks_the_digests_or_the_commands(self):
+        text = ('{"free_messages": true, "actions_auto_allowed": '
+                '[{"workflow": "deps.yml", "why": "\\ud800 builds the cloud test image when the lock file changes"}]}')
+        self.write('supervision', text)
+        self.approve('supervision')          # must not raise
+        self.assertTrue(po.flag('supervision', 'free_messages', self.repo), 'approved and still in force')
+        values, problems = po.parse('supervision', po.locate('supervision', self.repo)[1])
+        self.assertNotIn('actions_auto_allowed', values, 'text that cannot be printed is not a reason')
+        self.assertEqual(len(problems), 1, problems)
+        for command in ('show', 'check', 'keys', 'approve --note x supervision'):
+            r = self.cli(*command.split())
+            self.assertNotIn('Traceback', r.stderr, (command, r.stderr))
+        self.write('supervision', '{"free_messages": true, "subprojects": {"web": {"paths": ["\\ud800"]}}}')
+        shown = self.cli('show')
+        self.assertNotIn('Traceback', shown.stderr, 'a surrogate in any other value is shown escaped, not a crash')
+        self.assertIn('\\ud800', shown.stdout)
+        self.write('supervision', text)
+        self.write('supervision', text.replace('deps.yml', 'other.yml'))
+        self.assertTrue(po.flag('supervision', 'free_messages', self.repo), 'a decided key changed: still approved')
+        self.write('supervision', text.replace('true', 'false', 1))
+        self.assertIsNone(po.get('supervision', 'free_messages', self.repo), 'a grant changed: withdrawn')
+
+    def test_an_uncomputable_digest_never_counts_as_approved(self):
+        text = '{"free_messages": true}'
+        self.write('supervision', text)
+        self.approve('supervision')
+        with mock.patch.object(po.json, 'dumps', side_effect=ValueError('boom')):
+            self.assertEqual(po._content_digests('supervision', text.encode()), (None, None))
+        self.write('supervision', '{"free_messages": true, "actions_auto_allowed": []}')
+        with mock.patch.object(po, '_content_digests', return_value=(None, None)):
+            self.assertFalse(po.flag('supervision', 'free_messages', self.repo))
+
+    def test_a_deeply_nested_file_is_a_problem_not_a_crash(self):
+        raw = ('{"free_messages": true, "x": ' + '[' * 60000 + ']' * 60000 + '}').encode()
+        values, problems = po.parse('supervision', raw)
+        self.assertEqual(values, {})
+        self.assertTrue(problems)
+        self.assertEqual(po._content_digests('supervision', raw), (None, None))
+
+    def test_accented_text_keeps_the_stored_canonical_form(self):
+        data = {'free_messages': True, 'actions_auto_allowed': [{'workflow': 'deps.yml', 'why': REASON + ' — acción'}]}
+        canon = lambda obj: po.hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(',', ':'),
+                                                         ensure_ascii=False).encode('utf-8')).hexdigest()
+        self.assertEqual(po._content_digests('supervision', json.dumps(data, ensure_ascii=False).encode()),
+                         (canon(data), canon({'free_messages': True})))
+        path = self.write('supervision', json.dumps(data, ensure_ascii=False))
+        self.approve('supervision')
+        self.assertTrue(po.flag('supervision', 'free_messages', self.repo))
+        data['actions_auto_allowed'][0]['why'] = 'publica la documentación al etiquetar una versión'
+        with open(path, 'w', encoding='utf-8') as handle:
+            json.dump(data, handle, ensure_ascii=False)
+        self.assertTrue(po.flag('supervision', 'free_messages', self.repo), 'accented text, a decided key changed')
+
+    def test_removing_the_decided_key_with_other_formatting_withdraws_the_grant(self):
+        """The written rule: a change of format only (the approved content, other bytes) needs a new approval."""
+        path = self.write('supervision', {'free_messages': True})
+        self.approve('supervision')
+        original = open(path, encoding='utf-8').read()
+        with open(path, 'w', encoding='utf-8') as handle:
+            json.dump(dict({'free_messages': True}, **DECIDED), handle)
+        self.assertTrue(po.flag('supervision', 'free_messages', self.repo))
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write(original)
+        self.assertTrue(po.flag('supervision', 'free_messages', self.repo), 'the very bytes approved are back')
+        with open(path, 'w', encoding='utf-8') as handle:
+            json.dump({'free_messages': True}, handle, indent=2)
+        self.assertFalse(po.flag('supervision', 'free_messages', self.repo), 'same content, other bytes: re-approve')
+
+    def legacy_state(self, raw):
+        self.put_approvals(json.dumps({self.repo: {'supervision': {'sha256': po.digest(raw), 'ts': 'x'}}}))
+
+    def test_a_read_never_rewrites_a_broken_or_unreadable_approvals_file(self):
+        self.write('supervision', {'free_messages': True})
+        found = po.locate('supervision', self.repo)
+        for broken in ('{not json', '', '[]', '"x"'):
+            with self.subTest(broken=broken):
+                self.put_approvals(broken)
+                before = self.read_approvals()
+                po._upgrade(found[2], 'supervision', found[1])
+                self.assertFalse(po.approved(found[2], 'supervision', found[1]))
+                self.assertEqual(self.read_approvals(), before, 'nothing was written')
+        os.chmod(self.approvals_path(), 0o000)
+        self.addCleanup(os.chmod, self.approvals_path(), 0o600)
+        if os.access(self.approvals_path(), os.R_OK):
+            self.skipTest('the file is readable anyway (running as root)')
+        po._upgrade(found[2], 'supervision', found[1])
+        os.chmod(self.approvals_path(), 0o600)
+        self.assertEqual(self.read_approvals(), b'"x"')
+
+    def test_a_failed_read_between_the_check_and_the_upgrade_loses_nothing(self):
+        self.write('supervision', {'free_messages': True})
+        found = po.locate('supervision', self.repo)
+        self.legacy_state(found[1])
+        before = self.read_approvals()
+        real = po._read_approvals
+        calls = []
+
+        def flaky(*args, **kwargs):
+            calls.append(1)
+            if len(calls) > 1:
+                raise po.ApprovalsError('the file could not be read')
+            return real(*args, **kwargs)
+        with mock.patch.object(po, '_read_approvals', flaky):
+            self.assertTrue(po.approved(found[2], 'supervision', found[1]), 'the first read saw the approval')
+        self.assertGreater(len(calls), 1)
+        self.assertEqual(self.read_approvals(), before, 'the second read failed: nothing was written')
+
+    def test_a_missing_file_is_empty_and_an_approval_creates_it(self):
+        self.write('supervision', {'free_messages': True})
+        found = po.locate('supervision', self.repo)
+        po._upgrade(found[2], 'supervision', found[1])
+        self.assertFalse(os.path.exists(self.approvals_path()), 'an upgrade with nothing to upgrade writes nothing')
+        po.approve(found[2], 'supervision', found[1], 'n')
+        self.assertTrue(po.approved(found[2], 'supervision', found[1]))
+
+    def test_an_explicit_approval_keeps_a_broken_file_aside_and_revoke_refuses_it(self):
+        self.write('supervision', {'free_messages': True})
+        found = po.locate('supervision', self.repo)
+        self.put_approvals('{not json')
+        with self.assertRaises(po.ApprovalsError):
+            po.revoke(found[2], 'supervision')
+        self.assertEqual(self.read_approvals(), b'{not json')
+        r = self.cli('revoke', 'supervision')
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertNotIn('Traceback', r.stderr)
+        r = self.cli('approve', '--note', 'owner order', 'supervision')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(po.flag('supervision', 'free_messages', self.repo))
+        aside = [n for n in os.listdir(os.path.dirname(self.approvals_path())) if n.startswith('approved.json.broken')]
+        self.assertEqual(len(aside), 1, aside)
+        with open(os.path.join(os.path.dirname(self.approvals_path()), aside[0]), 'rb') as handle:
+            self.assertEqual(handle.read(), b'{not json')
+
+    def test_the_write_is_atomic_and_leaves_no_temporary_file(self):
+        self.write('supervision', {'free_messages': True})
+        found = po.locate('supervision', self.repo)
+        po.approve(found[2], 'supervision', found[1], 'first')
+        before = self.read_approvals()
+        with mock.patch.object(po.json, 'dump', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                po.approve(found[2], 'supervision', found[1], 'second')
+        self.assertEqual(self.read_approvals(), before)
+        self.assertEqual([n for n in os.listdir(os.path.dirname(self.approvals_path())) if n.endswith('.tmp')], [])
+
+
 class Table(unittest.TestCase):
     def test_every_key_has_a_shape_a_class_and_a_meaning(self):
         for piece, keys in po.KEYS.items():

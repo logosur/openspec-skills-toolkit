@@ -34,6 +34,26 @@ edit needs a new approval» holds. A legacy entry (only `sha256`) whose file is 
 time `approved()` reads it (under the same flock as `approve`; a failure to write is ignored and retried next time), so
 installed approvals gain the exception without the owner doing anything.
 
+Details that keep this safe:
+
+- **Canonical form.** Sorted keys, compact separators, `ensure_ascii=False`, encoded as UTF-8 with `surrogatepass`: a
+  lone surrogate in a string (`"\ud800"`) encodes instead of raising, and the form of every text that was encodable
+  before is unchanged, so no stored digest changes. A file whose digests cannot be computed (not an object, nested too
+  deep, not UTF-8) yields `(None, None)`: `approve` records only the byte digest and `approved()` never accepts a
+  content-digest match with a missing digest. A `why` or `workflow` that is not encodable is itself a problem of the
+  entry, so what the detector prints is always text; `show` prints any other value with backslash escapes.
+- **Back to the approved content with another format.** If the supervisor adds a decided key and later removes it by
+  rewriting the file with other bytes, the canonical content equals the approved one but the bytes do not: this is the
+  written rule («a formatting-only edit withdraws the approval») and it is kept, not special-cased. Restoring the exact
+  bytes that were approved keeps the approval. A test fixes both.
+- **Reading never writes the approvals.** `_read_approvals` tells «no file» (`{}`) from «could not be read»
+  (`ApprovalsError`) and «not an object of approvals» (`ApprovalsBroken`); decisions read through `_approvals()`, which
+  turns both into «no approval» and never writes. The only writers are `approve`, `revoke` and the best-effort
+  `_upgrade`, all through `_write_approvals`: exclusive lock, read strictly inside the lock, temporary file in the same
+  folder, `os.replace`, temporary file removed on failure. A file that cannot be read is never written over; one that was
+  read and is broken is refused as well, except by the owner's explicit `approve`, which keeps it aside as
+  `approved.json.broken.<time>.<pid>` and starts a new file. `_upgrade` writes nothing when it has nothing to upgrade.
+
 ## D4. Who may write the key: the hook, with the ask gate's role lookup
 
 `supervisor.session_roles.session_role(session, cwd)` already says, for the ask gate and the Stop checks, whether a CLI

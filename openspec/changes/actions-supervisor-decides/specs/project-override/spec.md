@@ -37,3 +37,33 @@ recorded before this requirement SHALL be upgraded the first time it is read wit
 - **GIVEN** an approval entry with only `sha256` of the current bytes of a `supervision.json` with `free_messages`
 - **WHEN** a piece reads `free_messages`, and the file is then rewritten adding a valid `actions_auto_allowed` entry
 - **THEN** both reads find `free_messages` in force
+
+#### Scenario: Returning to the approved content in another format withdraws the grant
+
+- **GIVEN** an approved `supervision.json` with `{"free_messages": true}`, to which the supervisor added a valid
+  `actions_auto_allowed` entry and then removed it by rewriting the file with other formatting
+- **WHEN** `free_messages` is read
+- **THEN** it is not in force (a formatting-only edit needs a new approval), and it is again in force if the exact
+  bytes that were approved are restored
+
+### Requirement: A digest that cannot be computed never approves, and approvals are never lost
+
+The content digests SHALL be computable for any text a JSON file can hold, a lone surrogate included, with the same
+canonical form for every text that was encodable; for a file whose digests cannot be computed no content-digest match
+SHALL ever count as an approval. The approvals file SHALL be written only by an explicit `approve` or `revoke` of the
+owner, or by the upgrade of a legacy entry that was found in it; a file that cannot be read SHALL never be written over,
+and every write SHALL be atomic (temporary file in the same folder, then replace) under the same lock.
+
+#### Scenario: A lone surrogate in a reason does not break the approvals
+
+- **GIVEN** an approved `supervision.json` with `free_messages` and an entry whose `why` has a lone surrogate
+- **WHEN** `approve`, `show` and `check` run and a decided key of the file changes
+- **THEN** none of them fails with a traceback, the entry is a problem of the file (not text), and `free_messages`
+  stays in force
+
+#### Scenario: A failed read never empties the approvals
+
+- **GIVEN** a legacy approval entry, and a second read of the approvals file that fails after the first one saw it
+- **WHEN** the upgrade of the legacy entry runs
+- **THEN** the approvals file keeps exactly the bytes it had; a broken or unreadable file is never rewritten by a read,
+  and an explicit `approve` keeps a broken file aside before starting a new one
