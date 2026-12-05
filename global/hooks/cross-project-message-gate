@@ -17,7 +17,8 @@ twice (SendMessage is delivered through a second tool call).
 Exceptions are OFF unless `message_exceptions` in the `supervision` config piece names them. An exception never
 rests on the text of the message alone:
   account_switch     the account-switch marker, from the session holding the current claim of the switch event, to a
-                     session that event lists, once per event.
+                     session that event lists, once per event and only while that session has run no turn since the
+                     switch (a questions session is the exception).
   project_resume     the resume marker, to a session that `project-pause resume` listed, as that script decides.
   skill_reload       the reload marker, from a session started in one of `config_session_dirs`, to a supervisor (the
                      owner of a lock) that has not read the latest change of a skill, a rule or supervisor-lock.
@@ -162,6 +163,32 @@ def delivered_at(cli_session_id: str, since: float):
                     if at is not None and at >= since and isinstance(text, str) and SWITCH_MARKER in text:
                         return at
         except OSError:
+            continue
+    return None
+
+
+def ran_turn_at(cli_session_id: str, since: float):
+    """Epoch of the latest answer that this session's transcript stamps at or after `since`, or None: the session ran a
+    turn since then. An answer that is the API's error (`isApiErrorMessage`, e.g. the usage limit) is a refused attempt,
+    not a turn. Read from the end and stopped at the first real answer, so a long transcript costs little.
+    Same rule as ran_turn_since() in ~/.claude/scripts/account-switch."""
+    for path in glob.glob(os.path.join(SWITCH_PROJECTS, "*", f"{cli_session_id}.jsonl")):
+        try:
+            for raw in _lines_backwards(path):
+                if b'"type":"assistant"' not in raw:
+                    continue
+                try:
+                    entry = json.loads(raw)
+                except ValueError:
+                    continue
+                if entry.get("type") != "assistant" or entry.get("isApiErrorMessage"):
+                    continue
+                at = _iso_epoch(entry.get("timestamp") or "")
+                if at is not None:
+                    if at >= since:
+                        return at
+                    break   # the newest real answer is older than the switch: no turn since
+        except OSError:  # the session was deleted between glob and open
             continue
     return None
 
@@ -361,10 +388,12 @@ def supervisor_revive(to: str, inp: dict, cwd: str, sid: str = ""):
 
 
 def account_switch_resume(to: str, inp: dict, sid: str):
-    """Verdict on a «[cambio de cuenta]» message: None (no marker), ("allow", ""), ("duplicate", HH:MM it got it)
-    or ("stale", reason).
+    """Verdict on a «[cambio de cuenta]» message: None (no marker), ("allow", ""), ("duplicate", HH:MM it got it),
+    ("ran", HH:MM of its latest turn since the switch) or ("stale", reason).
 
-    Allowed only from the session holding the current, fresh claim, to a session the switch left stopped."""
+    Allowed only from the session holding the current, fresh claim, to a session the switch left stopped: one that
+    already ran a turn since the switch (the revive task or the developer woke it) is refused, except a questions
+    session, whose lost dialog a turn does not bring back."""
     text = str(inp.get("message") or inp.get("content") or "")
     if SWITCH_MARKER not in text:
         return None
@@ -396,6 +425,10 @@ def account_switch_resume(to: str, inp: dict, sid: str):
     got = delivered_at(listed.get("cliSessionId") or to, event.get("at") or 0)
     if got is not None:
         return "duplicate", time.strftime("%H:%M", time.localtime(got))
+    if listed.get("kind") != "questions":
+        ran = ran_turn_at(listed.get("cliSessionId") or to, event.get("at") or 0)
+        if ran is not None:
+            return "ran", time.strftime("%H:%M", time.localtime(ran))
     return "allow", ""
 
 
@@ -984,6 +1017,22 @@ def _main() -> int:
                 ),
             },
             "systemMessage": f"cross-project-message-gate: aviso de cambio de cuenta repetido rechazado ({to[:60]})",
+        }, sys.stdout)
+        return 0
+    if switch and switch[0] == "ran":
+        log(sid, "deny-ran-account-switch", to, "ya trabajó desde el cambio, a las " + switch[1])
+        json.dump({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": (
+                    f"cross-project-message-gate: Esta sesión ya trabajó con la cuenta nueva (su último turno es de las "
+                    f"{switch[1]}), así que no necesita el aviso de cambio de cuenta. No lo reintentes ni preguntes al "
+                    "desarrollador. Ejecuta `~/.claude/scripts/account-switch mine`: te dice a quién falta; si no queda "
+                    "ninguna, márcalo como hecho con `~/.claude/scripts/account-switch done`."
+                ),
+            },
+            "systemMessage": f"cross-project-message-gate: aviso de cambio de cuenta a una sesión que ya trabajó rechazado ({to[:60]})",
         }, sys.stdout)
         return 0
     if switch:

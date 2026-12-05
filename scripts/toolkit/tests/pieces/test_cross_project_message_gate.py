@@ -353,10 +353,16 @@ class CrossProjectGateTest(unittest.TestCase):
             TARGET,
             {'type': 'user', 'timestamp': self.stamp(),
              'message': {'role': 'user', 'content': [{'type': 'tool_result', 'content': quote}]}},
-            {'type': 'assistant', 'timestamp': self.stamp(),
-             'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': quote}]}},
             {'type': 'user', 'timestamp': self.stamp(), 'message': {'role': 'user', 'content': RESUME}})
         self.assertAllowed(self.send())
+        # an answer that quotes it is no delivery either; it is a turn since the switch, so the verdict is the other one
+        self.transcript(
+            TARGET,
+            {'type': 'assistant', 'timestamp': self.stamp(),
+             'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': quote}]}})
+        self.assertIsNotNone(self.send())
+        self.assertNotIn('deny-duplicate-account-switch', self.log())
+        self.assertIn('deny-ran-account-switch', self.log())
 
     def test_no_transcript_at_all_is_allowed(self):
         self.event()
@@ -376,6 +382,86 @@ class CrossProjectGateTest(unittest.TestCase):
         os.remove(os.path.join(self.projects, 'proj', f'{TARGET}.jsonl'))
         self.transcript(f'local_{TARGET}', self.peer())  # a file named after the local id is not the transcript
         self.assertAllowed(self.send(to=f'local_{TARGET}'))
+
+    # --- a listed session that already ran a turn since the switch needs no resume ---------------------------------
+
+    def answered(self, ago=100, error=False, text='Sigo con lo mío.'):
+        """An answer of the session itself, `ago` seconds old (error: the API's limit error, a refused attempt)."""
+        entry = {'type': 'assistant', 'timestamp': self.stamp(ago),
+                 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}}
+        if error:
+            entry['isApiErrorMessage'] = True
+        return entry
+
+    def with_kind(self, kind):
+        with open(os.path.join(self.switch, 'event.json')) as fh:
+            data = json.load(fh)
+        for row in data['sessions']:
+            row['kind'] = kind
+        with open(os.path.join(self.switch, 'event.json'), 'w') as fh:
+            json.dump(data, fh)
+
+    def assertRan(self, out):
+        self.assertIsNotNone(out)
+        self.assertEqual(out['permissionDecision'], 'deny')
+        reason = out['permissionDecisionReason']
+        self.assertIn('ya trabajó con la cuenta nueva', reason)
+        self.assertIn('No lo reintentes', reason)
+        self.assertIn('account-switch done', reason)
+        self.assertTrue(self.log().rstrip().endswith('ya trabajó desde el cambio, a las ' + reason.split('las ')[1][:5]))
+
+    def test_a_target_that_ran_a_turn_since_the_switch_is_refused_and_told_to_mark_it_done(self):
+        self.event()   # the event began 300 s ago
+        self.transcript(TARGET, {'type': 'user', 'timestamp': self.stamp(900), 'message': {'content': 'x'}},
+                        self.answered(ago=100))
+        self.assertRan(self.send())
+
+    def test_the_same_target_without_a_turn_since_the_switch_is_allowed(self):
+        self.event()
+        self.transcript(TARGET, self.answered(ago=3600))   # its last answer is from before the switch
+        self.assertAllowed(self.send())
+
+    def test_a_refused_attempt_after_the_switch_is_not_a_turn(self):
+        self.event()
+        self.transcript(TARGET, self.answered(ago=3600), self.answered(ago=100, error=True, text='límite'))
+        self.assertAllowed(self.send())
+        self.transcript(TARGET, self.answered(ago=100), self.answered(ago=50, error=True, text='límite'))
+        self.assertRan(self.send())   # a real answer before the refused one still counts
+
+    def test_every_kind_but_questions_is_refused_after_a_turn_and_questions_keeps_its_resume(self):
+        for kind in ('hard', 'soft', 'watcher', 'tasks'):
+            self.event()
+            self.with_kind(kind)
+            self.transcript(TARGET, self.answered())
+            self.assertRan(self.send())
+        self.event(listed=(TARGET,))
+        self.with_kind('questions')
+        self.transcript(TARGET, self.answered())
+        out = self.send(text=self.questions_text(['q1']))
+        self.assertAllowed(out)   # a turn does not bring its lost dialog back
+
+    def test_a_delivery_is_still_a_duplicate_even_when_the_session_ran_a_turn(self):
+        self.event()
+        self.transcript(TARGET, self.peer(), self.answered(ago=50))
+        self.assertDuplicate(self.send())
+
+    def test_the_ran_denial_is_never_an_ask_in_any_mode_nor_in_the_same_project(self):
+        self.event()
+        self.transcript(TARGET, self.answered())
+        self.transcript(SIBLING, self.answered())
+        for mode in ('default', 'acceptEdits', 'bypassPermissions'):
+            self.assertEqual(self.send(mode=mode)['permissionDecision'], 'deny', mode)
+            self.assertEqual(self.send(to=SIBLING, mode=mode)['permissionDecision'], 'deny', mode)
+
+    def test_the_turn_check_reads_the_end_of_a_long_transcript_and_survives_broken_lines(self):
+        self.event()
+        old = [self.answered(ago=3600 + i) for i in range(2000)]
+        self.transcript(TARGET, *old)
+        self.assertAllowed(self.send())
+        with open(os.path.join(self.projects, 'proj', f'{TARGET}.jsonl'), 'a') as fh:
+            fh.write('{"type":"assistant" broken\n')
+            fh.write(json.dumps(self.answered(ago=20), separators=(',', ':')) + '\n')
+        self.assertRan(self.send())
 
     def test_a_stale_sender_to_an_already_resumed_session_gets_the_stale_reason(self):
         self.event(claimed_by=OTHER)
