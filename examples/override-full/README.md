@@ -29,7 +29,7 @@ inside the throwaway `HOME`, and the folder is removed when every step passes. O
 log per step. `TRY_KEEP=1` keeps it on success too, so you can look around. Pass another folder to try your own
 override the same way: `bash examples/override-full/try.sh ~/.config/claude-toolkit`.
 
-The CI runs the same script on every push, so this example cannot fall behind the toolkit.
+The `full` suite of the cloud runner runs the same script (this repository has no workflow that starts on its own), so this example cannot fall behind the toolkit.
 
 ## Install it for real
 

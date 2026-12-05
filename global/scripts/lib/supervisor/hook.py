@@ -8,9 +8,9 @@ import traceback
 from datetime import datetime
 
 from . import (
-    ask_gate, backlog, census, closable, closing, cloud,
+    actions, ask_gate, backlog, census, closable, closing, cloud,
     deny, developer, guard_report, interrupted, language, lint,
-    lock as lock_mod, providers, session_roles, subprojects, supervised, titles, util,
+    lock as lock_mod, providers, rc, session_roles, subprojects, supervised, titles, util,
 )
 
 
@@ -136,8 +136,13 @@ def _hook_decide(raw):
                            f'segundo plano; FALLBACK_END te devolverá la revisión cuando acabe el episodio.')
             else:
                 context = (f'El proyecto {owner.get("project")} está en pausa por orden del desarrollador desde '
-                           f'{paused.get("paused_at")}. No retomes la supervisión, no armes vigilantes ni lances '
-                           f'sesiones: espera a que el desarrollador ordene reanudarlo.')
+                           f'{paused.get("paused_at")}. No retomes la supervisión por tu cuenta ni lances sesiones, y no '
+                           f'levantes la pausa: solo él, con `project-pause resume --order`. Lo que él te escriba aquí '
+                           f'pasa y es una orden: haz su primer paso en este mismo turno, en primer plano. Rearma '
+                           f'supervisor-lock wait --owner {local} en segundo plano: duerme durante la pausa y devuelve '
+                           f'RESUMED. Una pausa no te exime de recargar la skill: si cambia, la tarea de reanimación te lo '
+                           f'avisa con «[reanimar supervisora]» y solo recargas (la skill, `reference/cambios.md` y '
+                           f'`supervisor-lock beat --session {local} --skill-seen`); ese aviso no es una reanudación.')
             return json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': context}})
         return ''
     where = (f'{owner.get("project")} (cerrojo {owner.get("key")}, fase {owner.get("phase") or "-"}, '
@@ -207,6 +212,8 @@ def _hook_decide(raw):
                 reason = (developer.developer_block(owner, local, payload) or paused_limit_block(owner, local)
                           or interrupted.cut_block(owner, local)
                           or titles.stop_block(owner, local)
+                          or actions.stop_block(owner, local)
+                          or rc.stop_block(owner, local)
                           or ('' if closing.closer_attending(owner) else closable.closable_block(owner, local))
                           or cloud.cloud_block(owner, local)
                           or backlog.guard_block(owner, local) or backlog.idle_block(owner, local, payload)
