@@ -33,15 +33,30 @@ SHALL be listed as `ALLOWED <path> <triggers> — <why>` and the hook SHALL let 
 
 ### Requirement: The reason is mandatory and must be a reason
 
-Each entry SHALL have a `why` of at least 20 characters and 4 words that is not a placeholder (`<reason>`, `TODO`,
-`n/a`, `x`, …). Otherwise the key SHALL count as absent, `project-override check` SHALL exit 1 naming it, and
-`supervisor-lock workflows` SHALL print a note saying the declaration is not in force and why.
+Each entry SHALL have a `why` of at least 20 characters and 4 distinct words (ignoring case and punctuation) that is not
+a placeholder (`<reason>`, `TODO`, `n/a`, `x`, …). An entry that does not SHALL count as absent without voiding the
+other entries of the key (the key counts as absent only when no entry is valid); `project-override check` SHALL exit 1
+naming the bad entry, and `supervisor-lock workflows` SHALL print a note saying which entries are not in force and why.
 
 #### Scenario: A filler reason does not count and the detector says so
 
 - **GIVEN** the option on, `ios.yml` with `on: push`, and `supervision.json` declaring it with `"why": "needed"`
 - **WHEN** `supervisor-lock workflows --json` and `project-override check` run
 - **THEN** `ios.yml` is in `auto`, a note names `actions_auto_allowed` and the reason problem, and `check` exits 1
+
+#### Scenario: A repeated word is not four words
+
+- **GIVEN** the same files and `"why": "todo todo todo todo todo"` (or `"x x x x x x x x x x x x"`)
+- **WHEN** the same commands run
+- **THEN** the result is the one of the previous scenario
+
+#### Scenario: A bad entry voids only itself
+
+- **GIVEN** `ios.yml` and `ci.yml` with automatic triggers and a declaration of both, the first with a real reason and
+  the second with `"why": "todo todo todo todo todo"`
+- **WHEN** `supervisor-lock workflows --json` and `project-override check` run
+- **THEN** `ios.yml` is in `allowed`, `ci.yml` is in `auto`, one note names `ci.yml` and its reason problem and does
+  not name `ios.yml`, and `check` exits 1 naming `ci.yml`
 
 ### Requirement: Only the supervisor, or an unsupervised session, writes the declaration
 

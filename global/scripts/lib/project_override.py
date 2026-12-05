@@ -211,38 +211,52 @@ def _shape_ok(value, shape) -> bool:
 
 
 REASON_MIN_CHARS = 20
-REASON_MIN_WORDS = 4
+REASON_MIN_WORDS = 4   # distinct words, ignoring case and punctuation: «todo todo todo todo» is one
 PLACEHOLDERS = frozenset(('reason', 'motivo', 'todo', 'tbd', 'n/a', 'na', 'none', '-', '...', 'x', 'needed', 'required',
                           'necesario', 'because', 'porque'))
 
 
+PUNCTUATION = ' .,;:!?\'"()[]{}-'
+
+
 def reason_problem(why) -> str:
     """'' when `why` reads as a reason, else what is wrong: missing, blank, a placeholder or filler (fewer than
-    REASON_MIN_WORDS words or REASON_MIN_CHARS characters). Low thresholds: they reject filler, not short honest reasons."""
+    REASON_MIN_WORDS distinct words or REASON_MIN_CHARS characters). Low thresholds: they reject filler, not short
+    honest reasons."""
     if not isinstance(why, str) or not why.strip():
         return 'needs a non-empty "why"'
     text = ' '.join(why.split())
     if '<reason>' in text.lower() or '<motivo>' in text.lower() or text.lower().strip(' .!:;,') in PLACEHOLDERS:
         return f'"why" is a placeholder, not a reason: {text!r}'
-    if len(text) < REASON_MIN_CHARS or len(text.split()) < REASON_MIN_WORDS:
+    words = {word.strip(PUNCTUATION) for word in text.lower().split()} - {''}
+    if len(text) < REASON_MIN_CHARS or len(words) < REASON_MIN_WORDS:
         return (f'"why" is too short to be a reason ({text!r}): say what the workflow does that nothing else can, in '
-                f'at least {REASON_MIN_WORDS} words')
+                f'at least {REASON_MIN_WORDS} different words')
     return ''
 
 
-def _entries_ok(key: str, value) -> str:
-    """'' when the entries of a list key are well formed, else what is wrong with them."""
+def _entry_problem(entry) -> str:
+    """'' when one entry of `actions_auto_allowed` is well formed, else what is wrong with it (it names the workflow)."""
+    if not (isinstance(entry, dict) and isinstance(entry.get('workflow'), str) and entry['workflow'].strip()):
+        return 'each entry needs a non-empty "workflow" (a file name) and a "why" that gives the reason'
+    if '/' in entry['workflow'] or '\\' in entry['workflow']:
+        return f'{entry["workflow"]}: "workflow" is a file name, not a path'
+    problem = reason_problem(entry.get('why'))
+    return f'{entry["workflow"]}: {problem}' if problem else ''
+
+
+def _entries(key: str, value):
+    """(the well formed entries of a list key, one problem per bad entry). A bad entry voids only itself."""
     if key != 'actions_auto_allowed':
-        return ''
+        return list(value), []
+    good, bad = [], []
     for entry in value:
-        if not (isinstance(entry, dict) and isinstance(entry.get('workflow'), str) and entry['workflow'].strip()):
-            return 'each entry needs a non-empty "workflow" (a file name) and a "why" that gives the reason'
-        if '/' in entry['workflow'] or '\\' in entry['workflow']:
-            return '"workflow" is a file name, not a path'
-        problem = reason_problem(entry.get('why'))
+        problem = _entry_problem(entry)
         if problem:
-            return f'{entry["workflow"]}: {problem}'
-    return ''
+            bad.append(problem)
+        else:
+            good.append(entry)
+    return good, bad
 
 
 def parse(piece: str, raw: bytes):
@@ -252,7 +266,7 @@ def parse(piece: str, raw: bytes):
         return {}, [f'{piece!r} is not a piece with project keys']
     try:
         data = json.loads(raw.decode('utf-8'))
-    except (ValueError, UnicodeDecodeError) as exc:
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
         return {}, [f'not valid JSON: {exc}']
     if not isinstance(data, dict):
         return {}, ['the file must hold a JSON object']
@@ -263,8 +277,11 @@ def parse(piece: str, raw: bytes):
         elif not _shape_ok(value, known[key][0]):
             kind = {bool: 'true or false', list: 'a list'}.get(known[key][0], 'an object')
             problems.append(f'{key!r} must be {kind}')
-        elif known[key][0] is list and _entries_ok(key, value):
-            problems.append(f'{key!r}: {_entries_ok(key, value)}')
+        elif known[key][0] is list:
+            good, bad = _entries(key, value)
+            problems.extend(f'{key!r}: {problem}' for problem in bad)
+            if good or not bad:
+                values[key] = good
         else:
             values[key] = value
     return values, problems

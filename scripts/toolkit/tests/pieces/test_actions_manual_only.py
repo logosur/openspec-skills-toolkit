@@ -268,7 +268,8 @@ class AllowListTest(WorkflowsBase):
         self.assertEqual((data['allowed'], len(data['auto'])), ([], 2))
 
     def test_a_filler_reason_stays_auto_and_the_detector_says_why(self):
-        for why in ('needed', 'x', 'TODO', '<reason>', 'for the CI'):
+        for why in ('needed', 'x', 'TODO', '<reason>', 'for the CI', 'todo todo todo todo todo',
+                    'x x x x x x x x x x x x'):
             with self.subTest(why=why):
                 self.declare({'actions_auto_allowed': [{'workflow': 'ios.yml', 'why': why}]})
                 r = self.workflows('--json')
@@ -276,11 +277,28 @@ class AllowListTest(WorkflowsBase):
                 self.assertEqual(r.returncode, 1)
                 self.assertIn(self.ios, [row['path'] for row in data['auto']])
                 self.assertEqual(data['allowed'], [])
-                self.assertTrue(any('actions_auto_allowed is not in force' in note and 'why' in note
-                                    for note in data['notes']), data['notes'])
+                self.assertEqual(len(data['notes']), 1, data['notes'])
+                self.assertIn('actions_auto_allowed is not in force', data['notes'][0])
+                self.assertIn('ios.yml: "why" is', data['notes'][0])
                 check = self.override_cli('check')
                 self.assertEqual(check.returncode, 1, check.stdout)
                 self.assertIn('actions_auto_allowed', check.stdout)
+
+    def test_a_bad_entry_voids_only_itself_and_the_detector_names_it(self):
+        self.declare({'actions_auto_allowed': [
+            {'workflow': 'ios.yml', 'why': 'the iOS build runs only on macOS'},
+            {'workflow': 'ci.yml', 'why': 'todo todo todo todo todo'}]})
+        r = self.workflows('--json')
+        data = json.loads(r.stdout)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual([row['path'] for row in data['allowed']], [self.ios], 'the good entry stays in force')
+        self.assertEqual([row['path'] for row in data['auto']], [self.ci], 'the bad one is still AUTO')
+        self.assertEqual(len(data['notes']), 1, data['notes'])
+        self.assertIn('ci.yml: "why" is too short to be a reason', data['notes'][0])
+        self.assertNotIn('ios.yml', data['notes'][0])
+        check = self.override_cli('check')
+        self.assertEqual(check.returncode, 1, check.stdout)
+        self.assertIn('ci.yml', check.stdout)
 
     def test_a_malformed_entry_is_a_problem_and_the_key_counts_as_absent(self):
         bad = ({'actions_auto_allowed': [{'workflow': 'ios.yml'}]},
