@@ -26,6 +26,17 @@ One implementer, in order; each task has its own check before the next starts. `
 - [x] 2.3 `supervisor/actions.py` `REMEDY`. Check: `AM` — the Stop reason has no `ask-queue`/approval and names the
       supervisor.
 
+## 2b. Review corrections (the findings of the independent review)
+
+- [x] 2b.1 Hook: the current file that is not JSON declares nothing; a result that is not JSON erases a declaration
+      (design D4). Check: `AM` `DeclarationGateTest`.
+- [x] 2b.2 Hook: normalised and real path; the file's project, not the session's `cwd`, decides. Check: `AM`.
+- [x] 2b.3 Hook fails open, written in design D4 and in the contract; contract probes for the declaration (child
+      denied, supervisor allowed, other cases); the contract runner gains `files` and `{dir}` `{repo}` `{now}`. Check:
+      `AM` `GateFailureTest`, `scripts.toolkit.tests.test_installer`.
+- [x] 2b.4 Approvals: digests that cannot fail, reads that never write, atomic writes, a bad reason entry voids only
+      itself, reasons with repeated words (design D2, D3). Check: `PO`, `AM`.
+
 ## 3. Texts
 
 - [x] 3.1 `reference/vigilancia.md` (row `ACTIONS` and the criterion section), `reference/anti-patrones.md` (57),

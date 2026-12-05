@@ -54,18 +54,41 @@ Details that keep this safe:
   read and is broken is refused as well, except by the owner's explicit `approve`, which keeps it aside as
   `approved.json.broken.<time>.<pid>` and starts a new file. `_upgrade` writes nothing when it has nothing to upgrade.
 
-## D4. Who may write the key: the hook, with the ask gate's role lookup
+## D4. Who may write the key: the hook, by the project of the file
 
 `supervisor.session_roles.session_role(session, cwd)` already says, for the ask gate and the Stop checks, whether a CLI
 session is the lock `owner`, the questions session (`mailbox`), a `supervised` child of a project with a live (or
 recently stale) lock, or `free`. It is what the existing gates rely on, so it is reliable enough to reuse.
 
 `actions-trigger-gate` (already on `Write|Edit|MultiEdit`, silent unless `actions_manual_only` is on) also looks at
-`<anything>/.claude/toolkit-override/supervision.json`. It computes the resulting content as for a workflow, parses the
-current and the resulting JSON, and if the value of `actions_auto_allowed` differs and the role is `supervised` or
-`mailbox`, it denies with a reason that says the supervisor decides and how to hand it over. `owner` and `free` pass.
-An unparseable resulting file passes (the declaration then counts as absent and `check` says so), any exception passes
-(the hook never breaks a session), and the role lookup is only made for that one file.
+`<anything>/.claude/toolkit-override/supervision.json`.
+
+**Which project.** The one the FILE belongs to, not the session's `cwd`: the hook takes the nearest existing folder of
+the file's real path and asks `supervisor.lock.lock_containing` for the lock that still supervises it (a linked worktree
+is its repository's checkout, through the git common dir). No such lock: nobody supervises, the write passes. A lock
+exists: `session_role(session, <that folder>)` decides, and only the owner of THAT lock passes (a supervisor of another
+project is denied, a stale owner is `free` and passes, as for every other gate). A child that starts in `/`, in `~` or
+in another project is judged by where the file lives.
+
+**What counts as a change.** The current text is read as the project reads it: absent, empty, not JSON, not an object or
+only a byte order mark all mean `{}` (they declare nothing), and a BOM in front of JSON is ignored. The hook compares the
+value of `actions_auto_allowed` before and after: any difference is a change. A resulting text that is not a JSON
+object is a change exactly when the current text declares the key (writing `{`, or an empty file, over a declaration
+would erase it); when the current file declares nothing it passes, because the project reads it as absent and
+`project-override check` reports it. This replaces the first version, in which an unparseable text on either side let the
+write through: a child could write `{` and then the JSON with the key, or write garbage over the supervisor's
+declaration.
+
+**The path.** The path is joined to the payload's `cwd`, normalised (`//`, `.`, `..`) and its real path (symbolic links)
+is looked at too; the override or workflow test accepts either spelling and the checks run on the real file.
+
+**It fails open, on purpose.** Unparseable input, a non-object payload, a missing library, a lock or a role that cannot
+be computed, or any exception lets the call through with no output; the traceback goes to `errors.log` and a role that
+could not be computed is also an `allow-unknown-role` line of `decisions.log`. A hook that denied on its own failure would
+stop every session of a machine whose supervision state is broken, which is worse than one unguarded edit that the
+supervisor sees in `workflows` anyway (every declaration is listed with its reason). The contract of the hook says so, and
+`GateFailureTest` covers a lock lookup that raises, a role lookup that raises, a missing library and an exception in
+`decide`.
 
 Known limit: a write through Bash (`cat >`, an inline script) is not gated, the same limit the workflow files already
 have. The detector still shows every declaration with its reason (`ALLOWED … — <why>`) to the supervisor, who owns it.

@@ -61,9 +61,17 @@ naming the bad entry, and `supervisor-lock workflows` SHALL print a note saying 
 ### Requirement: Only the supervisor, or an unsupervised session, writes the declaration
 
 `actions-trigger-gate` SHALL deny a Write, Edit or MultiEdit of `.claude/toolkit-override/supervision.json` that changes
-the value of `actions_auto_allowed` when the writing session is a supervised child or the questions session of a
-project with a live supervisor lock; the reason SHALL say that the project's supervisor decides. The lock owner and a
-session of a project nobody supervises SHALL pass, and so SHALL an edit that leaves the key's value unchanged.
+the value of `actions_auto_allowed` unless nobody supervises the project the FILE belongs to (no supervisor lock that
+still supervises it, a linked worktree counting as its repository) or the writing session owns that project's lock. The
+project is the file's, never the session's working directory. The reason SHALL say that the project's supervisor
+decides. The same file SHALL be recognised under any spelling of its path (`//`, `.`, `..`, symbolic links). An edit that
+leaves the key's value unchanged SHALL pass.
+
+The current file SHALL be read as the project reads it: absent, empty, not JSON or not an object declares nothing, and a
+byte order mark is ignored. A resulting text that is not a JSON object SHALL count as a change of the key when the
+current file declares it (it would erase it) and SHALL pass when the current file declares nothing. When the hook cannot
+tell (an exception, a missing library, a lock or a role that cannot be computed) it SHALL let the call through and
+record it in its error log and, for an unknown role, as `allow-unknown-role` in its decision log.
 
 #### Scenario: A supervised child cannot declare an automatic workflow
 
@@ -82,6 +90,39 @@ session of a project nobody supervises SHALL pass, and so SHALL an edit that lea
 - **GIVEN** the same lock and a `supervision.json` with an `actions_auto_allowed` entry
 - **WHEN** a supervised child edits only `subprojects`
 - **THEN** the hook allows it
+
+#### Scenario: A child cannot get round the gate with a file that is not JSON
+
+- **GIVEN** the same lock and a `supervision.json` that holds `{` (or is empty, or holds a JSON array, or starts with a BOM)
+- **WHEN** a child writes the JSON that adds `actions_auto_allowed`
+- **THEN** the hook denies
+
+#### Scenario: A child cannot erase a declaration with something that is not JSON
+
+- **GIVEN** the same lock and a `supervision.json` that declares `actions_auto_allowed`
+- **WHEN** a child writes `{`, an empty file, a JSON array or `{}` over it, or edits it into invalid JSON
+- **THEN** the hook denies, and it allows the supervisor to do the same
+
+#### Scenario: The spelling of the path does not matter
+
+- **GIVEN** the same lock
+- **WHEN** a child writes the declaration through `toolkit-override//supervision.json`, `toolkit-override/./supervision.json`,
+  `x/../toolkit-override/supervision.json`, a symbolic link to the file or to its folder
+- **THEN** the hook denies each, and allows the supervisor
+
+#### Scenario: The project of the file decides, not the working directory
+
+- **GIVEN** the same lock and a child whose working directory is outside every supervised project
+- **WHEN** it writes the declaration to the supervised project's `supervision.json` (absolute or relative path)
+- **THEN** the hook denies; and a supervisor of another project is denied as well, while a session of a project nobody
+  supervises passes
+
+#### Scenario: The hook fails open and says so
+
+- **GIVEN** the option on
+- **WHEN** the lock lookup or the role lookup raises, the supervision library is missing, or `decide` raises
+- **THEN** the call is let through with no output and the failure is recorded in the error log (and, for a role that
+  cannot be computed, as `allow-unknown-role` in the decision log)
 
 ### Requirement: No text of the control sends the decision to the developer
 
