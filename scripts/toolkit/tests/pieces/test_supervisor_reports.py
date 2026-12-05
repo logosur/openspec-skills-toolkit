@@ -586,7 +586,7 @@ class ReportCodesTest(ReportsBase):
         for text, expected in (('abrir local_9f3c2d1a-77aa ahora', ['local_9f3c2d1a-77aa']),
                                ('el cambio 3fa9c2e llegó', ['3fa9c2e']),
                                ('rama feature/pagos-nuevos lista', ['feature/pagos-nuevos']),
-                               ('ver /home/usuario/proyecto/notas', ['/home/usuario/proyecto/notas']),
+                               ('ver /srv/proyecto/notas', ['/srv/proyecto/notas']),
                                ('ver src/app/main.py hoy', ['src/app/main.py']),
                                ('la tarea T3 y la T4.2', ['T3', 'T4.2'])):
             with self.subTest(text=text):
