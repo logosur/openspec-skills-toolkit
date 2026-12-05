@@ -4,6 +4,7 @@ A real project (a git repository with a supervisor lock) whose sessions are CLI 
 pid are a synthetic /proc whose clock is the real one."""
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -15,9 +16,20 @@ ENTRY = str(REPO_ROOT / 'global/scripts/supervisor-lock')
 
 
 def stop(proc):
-    """End a process the test started itself (never anybody else's)."""
-    proc.kill()
+    """End a process the test started itself (never anybody else's), with every process of its own group: the tests
+    start each one in a new session, so the group is only theirs. Nothing they start inherits the runner's output, so
+    a leftover could not keep a `| tee` of the suite open either."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
     proc.wait()
+
+
+def spawn(argv):
+    """A process of the test, in its own session and without the runner's stdin, stdout or stderr."""
+    return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
 
 
 class SignalBase(WaitsBase):
@@ -40,7 +52,7 @@ class SignalBase(WaitsBase):
                                       '--mailbox', 'local_box').returncode, 0)
         self.key = json.loads(self.cli_run('project', '--dir', self.repo_dir, '--json').stdout)['key']
         # the "CLI process" of the child is a real process, so the census sees the session as live
-        self.child_proc = subprocess.Popen(['sleep', '600'])
+        self.child_proc = spawn(['sleep', '600'])
         self.addCleanup(stop, self.child_proc)
         self.cli_pid = self.child_proc.pid
         self.add_session(self.cli_pid, cwd=self.repo_dir)
@@ -210,7 +222,7 @@ class ClosableTest(SignalBase):
     def start(self, command, verdict=None):
         """A quiet child (idle for 3 h) whose CLI process has `command` running as a Bash-tool command."""
         text = f'source {self.snapshots}/s.sh && eval {command!r} < /dev/null'
-        launcher = subprocess.Popen([sys.executable, '-c', LAUNCHER, text])
+        launcher = spawn([sys.executable, '-c', LAUNCHER, text])
         self.addCleanup(stop, launcher)
         old = time.time() - 3 * 3600
         words = verdict or 'Terminé lo que me pediste.'
