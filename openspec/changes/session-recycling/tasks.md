@@ -101,7 +101,7 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
   the Stop gate, off with 0.
   Check: one test per scenario of that requirement (below, exactly at, above with a blocker, 0, invalid, one episode per
   crossing); mutating `>=` to `>` makes the «exactly at» test fail.
-- [ ] 2.2 Blockers B1–B13 (SR «runs only when no blocker holds»; D5). Reuse `providers.pause_of`,
+- [x] 2.2 Blockers B1–B13 (SR «runs only when no blocker holds»; D5). Reuse `providers.pause_of`,
   `ask_gate.developer_present`, `developer.developer_messages`, census and the ask queue; never re-implement presence.
   Check: one test per blocker scenario; each blocker alone holds a due recycle.
 - [ ] 2.3 `supervisor-lock recycle [--session] [--json] [--usage-pct] [--wait-timeout]` with exit codes 0, 1 and 10 (5 is

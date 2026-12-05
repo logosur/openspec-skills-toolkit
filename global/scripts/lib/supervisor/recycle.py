@@ -12,6 +12,7 @@ the episode a recycle already answered.
 """
 import contextlib
 import fcntl
+import glob
 import json
 import os
 import re
@@ -27,6 +28,7 @@ EXIT_RUNNABLE = 1
 EXIT_HELD = 10
 GIT_STATE = ('MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD')
 FLIGHT_TYPES = re.compile(r'deploy|despliegue|install|instal|merge|integra', re.I)
+WAITED_TYPES = re.compile(r'heavy|cloud|nube|suite|test|build|e2e|compil', re.I)
 FLIGHT_FINAL = re.compile(r'^\W*(hecho|ok|done|terminad|fallid|failed|error|cancelad|abortad|cerrad|completad|n/?a|-)', re.I)
 CHILD = titles.CHILD_ROLE
 
@@ -211,7 +213,9 @@ def flight_rows(lock):
     registry = lock.get('registry')
     if not registry:
         return []
-    path = registry if os.path.isfile(registry) else os.path.join(registry, 'registry.md')
+    folder = registry if os.path.isdir(registry) else os.path.dirname(registry)
+    files = sorted(glob.glob(os.path.join(glob.escape(folder), 'SUPERVISOR-*.md')), key=util.file_mtime)
+    path = files[-1] if files else registry   # the newest registry of the folder is the live one (as for the guard)
     try:
         with open(path, encoding='utf-8') as fh:
             text = fh.read()
@@ -332,7 +336,7 @@ def first_blocker(role, sid, lock, facts, record, now, caller, project_dir=None)
     pid = cli_pid(sid)
     keep = ('supervisor-lock wait',)
     if (pid and shell_children(pid, keep)) or open_subagent(path) \
-            or any(in_flight(r) and r['owner'] == sid and not FLIGHT_TYPES.search(r['type'] or '') for r in rows):
+            or any(in_flight(r) and r['owner'] == sid and WAITED_TYPES.search(r['type'] or '') for r in rows):
         return 'B6'
     if facts.get('status') == 'busy' and sid != caller:
         return 'B7'
