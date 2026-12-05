@@ -702,7 +702,7 @@ def cmd_revive(args):
         net = api_answers() if apierr_due_soon(api_cands, now) else None
         from . import recycle_hook  # lazily: it imports the hooks' modules
         recycled = {k: (o, m) for k, o, m in recycle_hook.recycled_supervisors(now)
-                    if not providers.pause_of(o.get('checkout'))}
+                    if not (providers.pause_of(o.get('checkout')) or providers.fallback_of())}
         with revive_locked():
             data = revive_load()
             dead = [(k, o) for k, o in dead_supervisors(args.dead_after) if k not in recycled]
