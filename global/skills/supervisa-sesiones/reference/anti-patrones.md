@@ -107,8 +107,9 @@
     trabajo, esperando a una tanda final que no llega; o ignorar un `ASKDUE`.
 57. Dejar en un proyecto un workflow de GitHub Actions que se lanza solo (`push`, `pull_request`, `schedule`…), o escribir
     uno nuevo, con `actions_manual_only` activa: solo se lanzan a mano y la puerta de calidad corre en local o con
-    `cloud-tests`. Un workflow que el proyecto no pueda perder se declara en su override y lo aprueba el dueño de la
-    máquina; mientras tanto sigue manual.
+    `cloud-tests`. Si uno debe seguir siendo automático, lo decide la supervisora y lo declara en el override con su
+    motivo (`vigilancia.md`, «Workflows automáticos»): pedirle al desarrollador que lo apruebe, o dejarlo en
+    `ask-queue`, también es un anti-patrón.
 58. Levantar la pausa de un proyecto (`project-pause resume`) para entregar un aviso o por cualquier otra razón que no sea
     una orden del desarrollador: la pausa la levanta solo él, y un aviso de recarga nunca es una reanudación.
 59. En un proyecto en pausa: no rearmar el vigilante «por la pausa»; obedecer a otra sesión mientras el desarrollador
