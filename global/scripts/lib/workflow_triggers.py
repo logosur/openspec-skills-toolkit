@@ -5,10 +5,11 @@ One reader for everything that enforces the `actions_manual_only` option of the 
 `supervisor-lock workflows`, its `beat`, `wait` and Stop-hook signals, and the PreToolUse hook `actions-trigger-gate`.
 Standard library only (the installed toolkit does not require PyYAML).
 
-A workflow is automatic when its `on` lists a trigger other than `workflow_dispatch` and `workflow_call`. A project may
-keep one automatic workflow by declaring it in its own override (`actions_auto_allowed` in
-`<project>/.claude/toolkit-override/supervision.json`, a `grant` key: it counts only while the machine's owner has
-approved that exact file, see `project_override`).
+A workflow is automatic when its `on` lists a trigger other than `workflow_dispatch` and `workflow_call`. A project keeps one
+automatic workflow when its supervisor decides so and declares it, with a real reason, in the project's own override
+(`actions_auto_allowed` in `<project>/.claude/toolkit-override/supervision.json`, a `decide` key: in force as soon as it
+is written, with no approval of anybody; an entry without a real reason makes the key count as absent, see
+`project_override`).
 
 `triggers(text)` reads only the top-level `on` key, tolerantly, without loading YAML: a bare scalar, a flow or block
 list, a flow or block mapping, a quoted key, comments, `---`, CRLF. It returns the names in order, or None when the
@@ -243,25 +244,23 @@ def exempt(path: str, prefixes) -> bool:
 
 
 def allow_list(cwd: str):
-    """({workflow file name: why}, note) for the project at `cwd`: what its own override allows to stay automatic.
+    """({workflow file name: why}, note) for the project at `cwd`: what its supervisor decided may stay automatic.
 
-    The key is a grant (`project_override`): it counts only while the machine's owner approved that exact file. A
-    declaration that waits for the approval gives an empty allow-list and a note saying so. Never raises."""
+    The key is a `decide` key (`project_override`): in force as written, no approval. An entry the library rejects (no
+    real reason, a path instead of a file name) voids only itself: the others stay in force and the note names each bad
+    entry and says its workflow stays AUTO until the supervisor writes a real reason. Never raises."""
     try:
         if _po is None:
             return {}, None
         found = _po.locate('supervision', cwd)
         if found is None:
             return {}, None
-        path, raw, main = found
-        values, _problems = _po.parse('supervision', raw)
-        entries = values.get('actions_auto_allowed')
-        if not entries:
-            return {}, None
-        if not _po.approved(main, 'supervision', raw):
-            return {}, (f'{path} declares actions_auto_allowed but the machine\'s owner has not approved that file '
-                        f'(project-override approve): the workflows stay AUTO until then')
-        return {e['workflow']: e['why'] for e in entries}, None
+        path, raw, _main = found
+        values, problems = _po.parse('supervision', raw)
+        mine = [p for p in problems if 'actions_auto_allowed' in p]
+        note = (f'{path}: actions_auto_allowed is not in force for some entries ({"; ".join(mine)}): the workflows '
+                f'they name stay AUTO until the supervisor writes a real reason') if mine else None
+        return {e['workflow']: e['why'] for e in values.get('actions_auto_allowed') or []}, note
     except Exception:
         return {}, None
 
