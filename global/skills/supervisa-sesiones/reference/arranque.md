@@ -181,4 +181,7 @@ y el desarrollador los vería en la tuya.
 | Exclusiones | La pieza de configuración `supervision`, si enumera proyectos excluidos, y las reglas del proyecto | F7, F8 |
 | Entorno compartido | Compose, puertos, emuladores, trabajos pesados | F3 |
 
+Si el proyecto tiene `.github/workflows/` y la pieza `supervision` tiene `actions_manual_only` activa, ejecuta `$L workflows`: cada
+línea `AUTO` es un workflow que se lanza solo, y se corrige como dice la fila `ACTIONS` de `vigilancia.md`.
+
 Lo que no esté documentado se escribe `desconocido`, y lo desconocido no está autorizado.
