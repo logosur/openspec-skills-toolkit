@@ -23,9 +23,9 @@ Labels: **FACT** read in the code or measured; **INFERENCE** follows from facts;
 | F14 | `heavy-job-gate` is the model for a fail-open PreToolUse gate on `Bash|Monitor|mcp__.*__run_in_terminal`, with a contract of probes | FACT | `global/hooks/heavy-job-gate`, `global/contracts/heavy-job-gate.yaml` |
 | F15 | New watcher signals stay quiet in a paused project and during a provider-fallback episode | FACT | `watch.hold_while_paused`, `hold_while_fallback`; commit «Leave the new signals quiet while the provider fallback mode is on» |
 | F16 | `cloud-tests` stops a local copy of a suite that runs (or ran green) in the cloud for the same code | FACT | `cloud-tests` docstring |
-| H1 | Reading `/proc/*/cmdline`, `/proc/*/stat` and `/proc/*/fd` for about 60 sessions takes well under one second | HYPOTHESIS | task 0.1 |
-| H2 | When a session's background Bash command ends (killed or not), the harness delivers its completion to the session, which wakes it | HYPOTHESIS (documented for normal exits; not observed for a kill) | task 0.2 |
-| H3 | The state of a cloud run can be read without network and without side effects | HYPOTHESIS | task 0.3 |
+| H1 | Reading `/proc/*/cmdline`, `/proc/*/stat` and `/proc/*/fd` for about 60 sessions takes well under one second | FACT (task 0.1, 2026-12-05): one pass over 511 processes of the uid with `cmdline`, `stat` and the `fd` links took a median of 79 ms (max 93 ms) in 10 runs, and 21 ms without `fd`; no need to read `fd` only for file targets, but the code still reads it lazily. Re-measured with the real `waits.snapshot` (cmdline and stat only, `fd` on demand): median 21 ms, max 33 ms over 482 processes; the lazy `fd` pass costs about 57 ms more | task 0.1 |
+| H2 | When a session's background Bash command ends (killed or not), the harness delivers its completion to the session, which wakes it | FACT (task 0.2, the supervisor's real test of 2026-12-05 14:18): a wait started in the background with Bash and killed by pid from another call of the same session makes the app deliver the end to that session within seconds (state «failed», exit code 144). So a session killing its own wait by pid is told; the D5 text keeps `kill <PID>`. Killing it from another session was not tried (the process-kill guard forbids it anyway) | task 0.2 |
+| H3 | The state of a cloud run can be read without network and without side effects | FACT (task 0.3): `cloud-tests result RUN --repo DIR` prints the ledger entry as JSON, `state` being `queued`, `sent`, `done`, `mismatch`, `expired`, `superseded` or `local`; it never calls `settle`, the network or a launch (it only takes the ledger lock and rewrites the same data). No `state` subcommand is added | task 0.3 |
 | U1 | Which long jobs of consuming projects can stop at a checkpoint and continue | UNKNOWN | answered per project, by its own declaration (`--resumable`) |
 
 ## Goals / Non-Goals
@@ -295,6 +295,23 @@ the command of its remedy; the `QUEUED`/`SLOTHELD` row loses «decir en cola, pu
 `reference/cambios.md`: one entry — run `supervisor-lock waits` once, send the texts it prints, and record any stalled
 queue or slot decision now. `SKILL.md` is not touched. `global/rules/trabajos-pesados.md`: one line — background waits
 carry a bound; `--resumable` and the yield exist, off unless the owner turns them on.
+
+### Decisions taken while implementing (2026-12-05)
+- **Grace before a dead verdict.** A dead class that needs a fact about the target (`JOB_DONE`, `TARGET_DEAD`,
+  `STALE_OUTPUT`) is reported only when the wait is at least 120 s old (an unknown age counts as old): a loop about to
+  end by itself is not signalled. Tests give explicit ages.
+- **A failed delivery is not attention.** A delivery record `error` does not stop the escalation or the supervisor's
+  turn-end gate; `delivered` and `queued` do.
+- **Read the run state with `cloud-tests result`.** `JOB_DONE` for a cloud run uses the ledger state (`done`,
+  `mismatch`, `expired`, `local`); `superseded` follows its successor and is not final.
+- **Direction of `until`/`while`.** The target is awaited as absent when the keyword is `while` and the test is not
+  negated, or `until` and it is negated.
+- **`timeout N` is a bound only when it starts a command before the first loop keyword;** inside the loop it bounds one
+  call, not the wait. `--timeout`, `--timeout-min` and `--max-wait` count only on the canonical commands.
+- **`STALE_OUTPUT` needs three facts:** a content-testing form (`grep`, `tail`, `cat`), a file older than
+  `wait_stale_output_min`, and no process outside the loop's own subtree holding the file open.
+- **Invalid new settings fall back with one stderr line** through `settings.watchdog_value`, because the generic loader
+  drops wrong shapes silently.
 
 ## Risks / Trade-offs
 

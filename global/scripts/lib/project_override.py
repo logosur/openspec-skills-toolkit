@@ -70,6 +70,8 @@ KEYS = {
                                               '[{"workflow": "<file name>", "why": "<reason>"}]'),
         'free_messages': (bool, GRANT, 'sessions of this project may write to any session without a dialog'),
         'subprojects': (dict, DECLARE, 'how this repository is divided among supervisors: {id: {...}}'),
+        'wait_max_bound_min': (int, GRANT, 'the longest bound, in minutes, a background wait of this project may have '
+                                           '(longer than the machine allows)'),
     },
     'test-account': {
         'forbidden': (bool, RESTRICT, 'no test-account file is ever written inside this project'),
