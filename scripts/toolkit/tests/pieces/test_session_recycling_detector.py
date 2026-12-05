@@ -329,6 +329,33 @@ class BlockerTest(Base):
         self.transcript('cli-box', use, idle_min=90)
         self.assertEqual(self.held('local_box'), 'B8')
 
+    def test_b8_a_questions_session_with_an_asked_item(self):
+        import subprocess
+        from scripts.toolkit.paths import REPO_ROOT
+        self.env['ASK_QUEUE_DIR'] = self.mkdir('askq')
+        queue = str(REPO_ROOT / 'global/scripts/ask-queue')
+        self.set_context(260000, who='box', idle_min=90)
+        self.assertIsNone(self.held('local_box'))
+        added = subprocess.run(['python3', queue, 'add', '--project', self.repo_dir, '--question', 'q?', '--default', 'No',
+                                '--why', 'w', '--blocks', 'nada', '--session', 'cli-box'], capture_output=True, text=True,
+                               env=self.env)
+        self.assertEqual(added.returncode, 0, added.stderr)
+        item = added.stdout.strip().split()[0]
+        self.assertIsNone(self.held('local_box'))                      # only queued: nothing was shown to the developer yet
+        shown = subprocess.run(['python3', queue, 'asked', item, '--to', 'local_box'], capture_output=True, text=True,
+                               env=self.env)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertEqual(self.held('local_box'), 'B8')
+
+    def test_b6_the_closing_sessions_own_wait_closer_does_not_hold_it(self):
+        import subprocess
+        self.set_context(260000, who='closer', idle_min=90)
+        self.cli_process(os.getpid(), session='local_closer', cli='cli-closer')
+        watcher = subprocess.Popen(['bash', '-c', 'sleep 30; true # supervisor-lock wait-closer --session local_closer'])
+        self.addCleanup(lambda: (watcher.kill(), watcher.wait()))
+        time.sleep(0.3)
+        self.assertIsNone(self.held('local_closer'))
+
     def test_b9_a_closing_session_with_an_unfinished_closure(self):
         self.set_context(260000, who='closer', idle_min=90)
         self.assertIsNone(self.held('local_closer'))

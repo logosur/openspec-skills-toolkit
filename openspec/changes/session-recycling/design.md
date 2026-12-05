@@ -455,6 +455,29 @@ Each item follows the branch its «Settles» clause names; none of them is a new
 10. **Owner not identified by its children**: B6 counts only descendants of the session's CLI process that are shell
     commands (`bash -c`, `sh -c`) other than its own watcher. MCP servers and the app's helpers are children of the CLI
     process too and would hold every session forever.
+11. **The skill proof after a clear uses `skill_seen_at`** (when the owner last read the skill), because `skill_seen` holds
+    the skill file's mtime; the clear counts as «not read» when `skill_seen_at` is older than `cleared_at`.
+12. **Markers and logs.** A marker keeps only the newest recycle of a session; the history of each lock is
+    `<home>/history/<lock key>.log` and the detector's own log `<home>/recycle.log`. `recycle --report` reads the markers
+    first and the history log for the older recycles, which then show only role, trigger and context before.
+13. **Registry rows are read as text** (section «Trabajo en vuelo (§W)», columns Unidad|Tipo|Dueño|Inicio|Plazo|Última
+    señal|Estado): B5 looks at the types deploy, install, merge and integration, B6 at heavy, cloud, suite, test, build,
+    e2e and compile rows owned by the session, and B9 at an unfinished «cierre» row of the closing session. A row whose
+    state starts with a final word (hecho, ok, failed, cancelled…) is finished.
+14. **Children and the registry check.** «The check of its last micro-task is recorded as passed» has no machine-readable
+    form in the registry, so it is not enforced by code: a child is applied only when the worktree is clean, the branch is
+    pushed (when the project has a remote; a branch never pushed counts as unpushed), the child is idle and B1–B13 hold.
+    The supervisor's skill text asks it to look at the registry before applying; the code does not.
+15. **Signals fire on runnable only.** `RECYCLE` is announced when a recycle is due and no blocker holds, once per session,
+    trigger and episode (`announce_once`, 24 h memory). A recycle held by a blocker is not announced, so one whose
+    context drops below the ceiling before the blocker lifts is never signalled; the next crossing is a new episode.
+16. **The Stop block** counts per session, trigger and episode in the detector's own state and is placed after the
+    developer, cut and titles blocks; a held recycle never blocks.
+17. **The helper pick-up text is delivered once**: `recycle --wake-text` marks the marker picked up, a second call exits 7.
+18. **The `recycled` revive entry** keys on `cleared_at`, takes precedence over `dead`, `stalled`, `paused-limit` and
+    `unattended` for that lock, stops at the pick-up or after three notices, and is never planned in a paused project.
+19. **The SessionStart pick-up text is an optimisation only**: no trace shows that hook firing after a clear, so the same
+    text always travels in the revive message.
 
 ## Risks / Trade-offs
 

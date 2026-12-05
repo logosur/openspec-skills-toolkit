@@ -240,7 +240,7 @@ def plan_recycled(data, now, recycled, lines, targets):
             entry['planned_at'] = now
             entry.pop('delivery', None)
             targets.append({'session_id': sid, 'project': subprojects.lock_project_name(owner, key), 'key': key,
-                            'reason': 'recycled', 'cleared_at': util.clock(marker.get('cleared_at')),
+                            'reason': 'recycled', 'cleared_at': time.strftime('%H:%M', time.localtime(util.num(marker.get('cleared_at')) or 0)),
                             'attempt': entry['attempts'], 'message': recycled_text(owner, marker)})
             util.hook_log('revive.log', f'PLAN-RECYCLED {key} {sid} attempt={entry["attempts"]}')
         data[key] = entry

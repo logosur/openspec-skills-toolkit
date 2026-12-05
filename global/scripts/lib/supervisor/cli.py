@@ -174,6 +174,8 @@ def build_parser():
     p.add_argument('--picked-up', action='store_true', help='confirm that --session picked up from its baton')
     p.add_argument('--wake-text', metavar='ID', help='print the role text of a recycled helper (starts the next message to it)')
     p.add_argument('--baton-path', action='store_true', help='print the absolute path of the baton of --session')
+    p.add_argument('--report', action='store_true', help='list the recycles of the last --days days with what they saved (read only)')
+    p.add_argument('--days', type=float, default=None, metavar='N', help='with --report: how many days back (default 7)')
     p = add('baton', baton.cmd_baton, json_out=True, scoped=True)
     p.add_argument('--lint', action='store_true', required=True, help='report every problem of the baton of --session')
     p.add_argument('--session', required=True)
