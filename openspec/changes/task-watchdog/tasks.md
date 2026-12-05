@@ -74,9 +74,9 @@ Rules for every task:
 
 ## 5. Vitals (QF: vitals from the tree; liveness checks read them)
 
-- [ ] 5.1 `heavy-job status` vitals with the stored sample in the state dir, 1 s fallback, text line. Check: tests
+- [x] 5.1 `heavy-job status` vitals with the stored sample in the state dir, 1 s fallback, text line. Check: tests
   «idle parent, busy child», «nothing moves», «unreadable tree».
-- [ ] 5.2 `machine_queue` copies the vitals into holder descriptions; the «(SU PROCESO NO EXISTE)» check stays as a
+- [x] 5.2 `machine_queue` copies the vitals into holder descriptions; the «(SU PROCESO NO EXISTE)» check stays as a
   separate fact. Check: test «SLOTHELD carries the tree figures».
 
 ## 6. Stalled queue and slot holder (QF: streaks; way out; holder answers; WE: ALLIDLE)
