@@ -21,6 +21,9 @@ def as_bash_tool(test, *args, stdin=None):
                           text=True, env=test.env, timeout=120, input=stdin)
 
 
+spawn, reap = det.spawn, det.reap
+
+
 class CliProcessMixin:
     def cli_process(self, pid, session='local_sup', cli='cli-sup', started=None):
         with open(os.path.join(self.env['SUPERVISOR_SESSIONS_DIR'], f'{session}.json'), 'w') as handle:
@@ -29,8 +32,8 @@ class CliProcessMixin:
                        'updatedAt': int(time.time() * 1000)}, handle)
 
     def background(self, text):
-        job = subprocess.Popen(['bash', '-c', f'sleep 30; true # {text}'])
-        self.addCleanup(lambda: (job.kill(), job.wait()))
+        job = spawn(['bash', '-c', f'sleep 30; true # {text}'])
+        self.addCleanup(reap, job)
         time.sleep(0.3)
         return job
 
@@ -41,8 +44,8 @@ class CliProcessMixin:
         with open(script, 'w') as handle:
             handle.write('#!/bin/sh\nsleep 30\n')
         os.chmod(script, 0o755)
-        job = subprocess.Popen(['/bin/sh', script, 'wait', '--owner', owner, '--timeout', '600'])
-        self.addCleanup(lambda: (job.kill(), job.wait()))
+        job = spawn(['/bin/sh', script, 'wait', '--owner', owner, '--timeout', '600'])
+        self.addCleanup(reap, job)
         time.sleep(0.2)
         return job
 
@@ -244,3 +247,40 @@ print(json.dumps(dict(out, spent=time.monotonic() - start, read=rchar() - before
         self.assertIn('--target local_closer', got['text'])
         self.assertNotIn('cli-closer.jsonl', got['opened'])
 
+
+
+class FreshPresenceTest(det.Base):
+    """Defect 5: B2 holds only while the developer's input here is fresher than `fresh_min` (the same short threshold as
+    «he is driving it»); an answered dialog with `dialog_presence_min: no-limit` does not hold it for ever. B3 still
+    holds an unanswered message of any age."""
+
+    @staticmethod
+    def iso(ago):
+        return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - ago))
+
+    def said(self, ago, text='hola'):
+        return {'type': 'user', 'timestamp': self.iso(ago), 'message': {'role': 'user', 'content': text}}
+
+    def held(self):
+        return self.rows()['local_sup']['held']
+
+    def test_a_message_two_minutes_old_holds_b2(self):
+        self.transcript('cli-sup', self.said(120), self.call(260000, self.iso(110)))
+        self.assertEqual(self.held(), 'B2')
+
+    def test_a_message_four_minutes_old_no_longer_holds(self):
+        self.transcript('cli-sup', self.said(240), self.call(260000, self.iso(230)))
+        self.assertIsNone(self.held())
+
+    def test_an_answered_dialog_with_no_limit_does_not_hold_for_ever(self):
+        self.env['ASK_GATE_DIALOG_PRESENCE_MIN'] = 'no-limit'
+        ask = {'type': 'assistant', 'timestamp': self.iso(3600), 'message': {'model': 'm', 'role': 'assistant', 'content': [
+            {'type': 'tool_use', 'id': 'q1', 'name': 'AskUserQuestion', 'input': {}}]}}
+        answer = {'type': 'user', 'timestamp': self.iso(3590), 'message': {'role': 'user', 'content': [
+            {'type': 'tool_result', 'tool_use_id': 'q1', 'content': 'Sí'}]}}
+        self.transcript('cli-sup', ask, answer, self.call(260000, self.iso(3500)))
+        self.assertIsNone(self.held())
+
+    def test_an_unanswered_message_still_holds_b3(self):
+        self.transcript('cli-sup', self.call(260000, self.iso(3 * 3600)), self.said(2 * 3600))
+        self.assertEqual(self.held(), 'B3')

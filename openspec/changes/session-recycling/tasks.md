@@ -235,6 +235,10 @@ Each item: first a test that reproduces the finding and fails, then the fix, the
   Check: `BoundedReadTest`: a cold read of a 300 MB transcript takes under 0.5 s and reads under 8 MB, the next process
   reads under 64 KB, the budget gives `budget`, an unreadable file a `no_data` row, and the Stop block with twelve
   300 MB sessions opens only its own transcript in under 1 s.
+- [x] 10.5 **B2 is a fresh developer input only (defect 5).** B2 holds while the newest genuine developer input in the
+  session is under `fresh_min` old; the presence window and dialog presence no longer hold it (D15.23). B3 is unchanged.
+  Check: `FreshPresenceTest`: a message 2 minutes old holds B2, one 4 minutes old does not, a dialog answered an hour ago
+  with `no-limit` does not, an unanswered message still gives B3.
 - [x] 10.6 **Background subagents are work in flight (defect 6).** B6 and the lint count every subagent of the session's
   live CLI process whose `meta.json` has no `finished` (D15.21), besides the foreground call without its result.
   Check: `BackgroundSubagentTest`: a running one holds B6, the lint and `--apply`; a finished one, one of an older
