@@ -183,7 +183,7 @@ end-of-turn block.
 
 Wakes SHALL go questions session first, then the closing session, then the other children. A wake of a closing
 session or a child SHALL NOT be granted while another supervision has a questions session waiting, noted less than
-three windows ago. With memory GO and the defaults, the questions sessions SHALL have Remote Control again in less
+three windows ago, nor while the supervision's own note of a pending wake is less than one window old. With memory GO and the defaults, the questions sessions SHALL have Remote Control again in less
 than 20 minutes from the moment their supervisors are back.
 
 #### Scenario: Another supervision's questions session goes first
@@ -192,6 +192,21 @@ than 20 minutes from the moment their supervisors are back.
   session and a child without a process, memory GO
 - **WHEN** this supervisor ends its turn
 - **THEN** its questions session is proposed and its child is `deferred=priority`, until that note is three windows old
+
+#### Scenario: The first pass of the machine
+
+- **GIVEN** 10 supervisions admitting at the same moment for the first time, each with a questions session and a
+  closing session without a process, a cap of 2 and memory GO
+- **WHEN** the 10 calls run at once
+- **THEN** exactly 2 wakes are granted, both questions sessions; no closing session is granted while the supervision's
+  own note of a pending wake is less than one window old (`deferred=settle`), and a supervision alone on the machine
+  wakes its auxiliaries from its second window on
+
+#### Scenario: A note from the future
+
+- **GIVEN** another supervision's note of a waiting questions session dated in the future
+- **WHEN** this supervision admits a child
+- **THEN** the note holds nobody back and is dropped
 
 #### Scenario: 10 questions sessions and 19 auxiliaries after an app restart
 

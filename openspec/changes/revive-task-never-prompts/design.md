@@ -81,7 +81,16 @@ A session without a process is proposed for a wake only through an admission:
    machine too: each admission notes, in `rc.json` (`pending`) and under the same lock, which roles of its supervision
    are still waiting, and a wake of a lower role (closing session, children) is deferred (`priority`) while another
    supervision has a questions session waiting, noted less than three windows ago. A note older than that is dropped,
-   so a supervisor that died cannot hold the others back; a supervision with nothing left to wake removes its note.
+   so a supervisor that died cannot hold the others back (a note dated in the future is not valid and is dropped too);
+   a supervision with nothing left to wake removes its note.
+   The first pass needs one more rule: the notes only exist after each supervision's first call, so with several of
+   them calling at the same moment one could take its questions session **and** its closing session before the others had
+   noted theirs. A supervision therefore does not grant itself a wake of a lower role while its own note is less than
+   one window old (`deferred=settle`): the first call only notes (and grants its questions session, which is never held
+   back); from the second window on it may grant them. The note keeps its first date while it is refreshed (`noted` in
+   `rc.json`), and is dropped with it. A supervision alone on the machine waits at most that one window for its
+   auxiliaries (the next poll of its watcher, 2 minutes later), never forever. When memory says WAIT or the cap is
+   spent the reason shown stays `memory` or `cap`: the hold only matters when a grant was possible.
 2. Cap: at most `rc_wakes_per_pass` (default 2) proposed wakes machine-wide in each `rc_wake_pass_min` (default 2: one
    poll of the watcher) minutes, kept in `rc.json` (`wakes`). A session already granted in the current pass keeps its grant. The cap is
    atomic across supervisors: `heavy-job` is asked outside the lock (it may take seconds, and the verdict cache has
@@ -127,7 +136,7 @@ A session that `RCOFF` names also blocks the end of its supervisor's turn, namin
 zero every time the set changed, and a memory verdict that alternates GO and WAIT changes the set on every pass; per
 session and per window the number of blocks stays bounded.
 
-## D5. Within 20 minutes of the app's return, with nothing from the developer
+## D5. Less than 12.5 minutes once the supervisors are back, with nothing from the developer
 
 After an app restart every session has lost its process. Two paths reach the supervisor:
 
@@ -139,16 +148,18 @@ The count, for 10 supervisions with 10 questions sessions and 19 auxiliaries (cl
 without a process, memory GO and the defaults (2 wakes per 2-minute window machine-wide, watchers polling every 2
 minutes, one turn of about a minute to wake a session and switch it on):
 
-- The cap gives one wake a minute. The 10 questions sessions go first machine-wide, so they take 5 windows: the last one
-  is granted about 11 minutes after the supervisors are back and is on about a minute later (simulated: 11.9 min).
-- The 19 auxiliaries follow at the same rate: about 20 minutes more (simulated: 31.8 min from the return). The
-  objective of 20 minutes is for the questions sessions only.
-- The bound counts from the moment the supervisors are back. Supervisors back when the app returns: 11.9 min. Two of
-  them woken by the revive task at minute 15: their questions sessions go before any auxiliary still waiting, 18.1 min.
-- Known limit: when the supervisors only come back with the task's first run, its delay adds up. Every supervisor woken
-  at minute 15 (the task's period): 26.9 min; four woken at minute 15: 20.2 min. With the task every 5 minutes the
-  same worst case is 16.9 min; 4 wakes per window instead of 2 would give 20.9 min. Neither is changed here: the task's
-  period is set in the app, and the cap was decided for memory.
+- The cap gives one wake a minute. The 10 questions sessions go first machine-wide, and no closing session takes a place
+  before them (the first-pass hold above), so they take exactly 5 windows: the last one is granted about 8 minutes after
+  the supervisors are back and is on about a minute later (simulated: 9.9 min).
+- The 19 auxiliaries follow at the same rate: about 20 minutes more (simulated: 31.7 min from the return).
+- The bound is **12.5 minutes from the moment the supervisors have a process again**, with memory GO. It does not
+  count the time until they have one: a supervisor that came back with the app polls `rc` at once, but one that stayed
+  dead is woken only by the task of the app, which runs every 15 minutes, so from the return of the app the questions
+  sessions are on between about 10 minutes (supervisors back at once, 9.9 simulated) and about 25 minutes (every
+  supervisor woken by the first run of the task at minute 15: 24.9 simulated; two woken then and the rest back: 18.1;
+  four: 20.3). The documents and tests say these two figures; none promises 20 minutes from the return of the app.
+- With the task every 5 minutes the worst case would be 14.9 minutes; 4 wakes per window instead of 2 would give 20.9.
+  Neither is changed here: the task's period is set in the app, and the cap was decided for memory.
 
 With memory WAIT nothing is woken. The test runs this count with the real admission function and a fake clock, and
 the other tests build the state, the processes and the memory verdict synthetically.
