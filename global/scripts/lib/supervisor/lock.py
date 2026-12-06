@@ -94,6 +94,18 @@ def lacks_mailbox(owner):
     return owner.get('state') == 'running' and not owner.get('mailbox')
 
 
+NO_REPORTS_FLAG = 'SIN SESIÓN DE INFORMES'
+
+
+def lacks_reports(owner):
+    """True for a running supervision of an active project that has no registered, live reports session (the detector
+    lives in `reports`; this wrapper keeps `lock` free of an import cycle)."""
+    if not settings.REPORTS_ON:
+        return False
+    from . import reports
+    return reports.lacks_reports(owner)
+
+
 SCOPE_LOST_FLAG = 'SCOPE-LOST'
 
 
@@ -140,7 +152,10 @@ def status_line(owner, with_checkout=False, asking=None):
         line += f' mode={mode}'
     if owner.get('scope_lost'):
         line += f' {SCOPE_LOST_FLAG}'
-    return line + (f' checkout={owner.get("checkout")}' if with_checkout else '')
+    if owner.get('reports'):
+        line += f' reports={owner["reports"]}'
+    line += f' checkout={owner.get("checkout")}' if with_checkout else ''
+    return line + (f' {NO_REPORTS_FLAG}' if lacks_reports(owner) else '')
 
 
 def report_held(owner, always_held=False):
@@ -328,6 +343,11 @@ def cmd_beat(args):
             owner['mailbox'] = args.mailbox
         if getattr(args, 'closer', None):
             owner['closer'] = args.closer
+        if getattr(args, 'reports', None):
+            register_reports(owner, args.reports)
+        if getattr(args, 'reports_declined', None):
+            # a claim, not a fact: only the app's own answer in the transcript (the Stop gate) records a refusal
+            owner['reports_declined_claim'] = ' '.join(args.reports_declined.split())[:300]
         if getattr(args, 'title', None):
             owner['title'] = args.title
         if args.skill_seen and proof is not None:
@@ -355,9 +375,11 @@ def cmd_beat(args):
                           f'se anota sin comprobar que la skill se cargó.', file=sys.stderr)
         store.write(project['key'], owner)
         print(f'BEAT {project["key"]}')
-    if 'subproject' in project and (args.mailbox or getattr(args, 'closer', None)):
+    generate_reports(owner)   # outside the flock; silent, and a failure changes nothing of this command
+    if 'subproject' in project and (args.mailbox or getattr(args, 'closer', None) or getattr(args, 'reports', None)):
         # registering a helper is the owner's deliberate act: the helper belongs to this lock's scope
-        subprojects.write_assignments(project, [args.mailbox, getattr(args, 'closer', None)],
+        subprojects.write_assignments(project, [args.mailbox, getattr(args, 'closer', None),
+                                                getattr(args, 'reports', None)],
                                       project['subproject'] or 'main')
     if refused_pause:
         util.hook_log('hook.log', f'{project["key"]} {args.session} paused beat refused: the account has usage')
@@ -366,10 +388,56 @@ def cmd_beat(args):
     hint = no_mailbox_hint(project, owner)
     if hint:
         print(hint, file=sys.stderr)  # supervisors call `beat … >/dev/null`: stdout never reaches them
+    hint = reports_hint(owner)
+    if hint:
+        print(hint, file=sys.stderr)
     askdue_hint(project)
     rename_hint(owner)
     actions_hint(owner)
     return 0
+
+
+def register_reports(owner, local_id):
+    """`beat --reports <id>`: the new id is the lock's reports session; the one it replaces (and a previous list entry
+    that is the new id) moves to `reports_previous`; a refusal on record is forgotten, the session exists now."""
+    old = owner.get('reports')
+    previous = [i for i in (owner.get('reports_previous') or []) if isinstance(i, str) and i != local_id]
+    if isinstance(old, str) and old and old != local_id:
+        previous.append(old)
+    owner['reports'] = local_id
+    if previous:
+        owner['reports_previous'] = previous
+    for field in ('reports_declined_at', 'reports_declined_text', 'reports_declined_claim'):
+        owner.pop(field, None)
+
+
+def reports_hint(owner):
+    """The SIN SESIÓN DE INFORMES line on stderr (every beat), naming the existing sessions with the exact title when
+    there are some, as the questions-session hint does. Empty when the lock has one, the option is off or the project
+    is paused. A failure prints nothing."""
+    try:
+        if not lacks_reports(owner):
+            return ''
+        from . import reports
+        adopted = reports.adopt_one(owner)   # a session with the reports title is registered, not asked for again
+        if adopted:
+            return '\n'.join(reports.adoption_lines(owner.get('key'), adopted))
+        return reports.hint_text(owner)
+    except Exception:
+        return ''
+
+
+def generate_reports(owner):
+    """Write the report slot that is due for this lock, if it is missing. Never raises: the lines of `report --ensure`
+    are for that command; a beat only makes sure the file exists, and repeats REPORTCMD while the section is missing."""
+    try:
+        from . import reports  # lazily: reports imports this module
+        reports.ensure_for(owner)
+        for hint in (reports.section_hint(owner), reports.full_hint(owner)):
+            if hint:   # the project's own section failed or was refused, or the reports session is full: told on every beat
+                print(hint, file=sys.stderr)
+    except Exception:
+        pass
 
 
 def askdue_hint(project):
@@ -475,7 +543,8 @@ def cmd_release(args):
             rows = []
         # the questions session is expected to be busy presenting the final batch when the supervisor lets go
         busy = [r for r in rows
-                if r['live'] and r['status'] == 'busy' and r['id'] != args.session and r['id'] != owner.get('mailbox')]
+                if r['live'] and r['status'] == 'busy' and r['id'] != args.session and r['id'] != owner.get('mailbox')
+                and r['id'] not in util.reports_ids(owner)]
         if busy and not args.force_close:
             for r in busy:
                 print(f'OPEN WORK {r["id"]} status=busy idle_s={"-" if r["idle_s"] is None else r["idle_s"]} '
