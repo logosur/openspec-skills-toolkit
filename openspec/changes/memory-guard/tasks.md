@@ -50,6 +50,6 @@ killed. Locally at most five test files per command and one test command at a ti
       README module row, contract probes for `sample`, `samples` and `oom-avoid status`.
       Check: `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py` pass;
       `supervisor-lock skill-lint` does not get worse.
-- [ ] 7.2 Merge `origin/develop`, privacy check of the range, `openspec validate memory-guard --strict`.
+- [x] 7.2 Merge `origin/develop`, privacy check of the range, `openspec validate memory-guard --strict`.
       Check: all pass; the branch is pushed and the PR is a draft against `develop`.
 - [ ] 7.3 Full suite in the cloud and independent review (the supervisor's part, not this branch's).
