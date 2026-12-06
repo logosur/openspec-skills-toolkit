@@ -186,7 +186,8 @@ Each point has a test that fails without its fix (checked once by undoing the fi
   `test_a_progressing_holder_with_nobody_queued_stays_quiet`, `test_an_unqueued_stalled_holder_owes_no_decision`). The first failed before the fix.
 - [x] S7 m1: `heavy-job run --detach` output and `global/rules/trabajos-pesados.md` stop suggesting an unbounded wait.
   Test: `test_wait_gate.AdviceTextTest` (failed before the fix).
-- [ ] S8 m4: `until pgrep -f X` (waiting for X to appear) is not denied as «it would never end».
+- [x] S8 m4: `until pgrep -f X` (waiting for X to appear) is not denied as «it would never end»: it is still denied (it
+  waits for nothing) but the reason says it ends at once. Test: `test_wait_gate.RefusedAtLaunchTest.test_waiting_for_a_process_to_appear_is_not_called_endless` (failed before the fix).
 - [ ] S9 m6: a corrupt `blocks.json` cannot make a block repeat without a limit.
 - [ ] S10 m7: `queue-exit --run` rejects a cloud run of another project.
 - [ ] S11 m5: `closable_report` classifies with a budget inside the closing session's turn end.
