@@ -137,4 +137,9 @@ One item, one commit, its test; the test fails without the change (checked by un
       the README gives only the order of magnitude. Check: `RC` `PriorityTest`
       (`test_the_12_5_minute_bound_holds_only_while_the_first_admission_comes_soon_enough`; it fails if a pass 4 minutes
       late still reads under 12.5).
+- [x] 9.5 Minors of the review: a stamp dated in the future is invalid in the three places that read one (a grant that
+      would fill a place of the cap is dropped when it is more than a window ahead; a `noted` date ahead is dropped; a
+      `signaled_at` ahead is no signal); `evidence/fixes-undone.txt` names the test as it is now; the test of the
+      changelog finds its entry by title, because there are two of the same date. Each future-stamp case fails with its
+      line undone (checked). Check: `RC` `FutureStampsTest` and `MinorFixesTest`.
 
