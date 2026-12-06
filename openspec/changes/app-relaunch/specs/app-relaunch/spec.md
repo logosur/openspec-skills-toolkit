@@ -67,6 +67,18 @@ user has an active local graphical session, and this host holds a supervisor loc
 - **WHEN** `check` scans the process table
 - **THEN** it opens the command line only of this user's live processes
 
+#### Scenario: A lock whose checkout is gone does not count
+
+- **GIVEN** a lock on this host whose `checkout` directory no longer exists, and no other lock
+- **WHEN** `check` would relaunch
+- **THEN** it prints `NO-SUPERVISION`; a live lock next to it makes it relaunch
+
+#### Scenario: A pause script that fails counts as not paused
+
+- **GIVEN** a `project-pause` that raises when asked
+- **WHEN** `check` would relaunch for a lock of that project
+- **THEN** it relaunches
+
 #### Scenario: A stale lock still counts
 
 - **GIVEN** a lock whose heartbeat is hours old
@@ -230,15 +242,44 @@ notification, then only print `BRAKE` until a slot frees.
 - **WHEN** `check` runs twice
 - **THEN** the fake `notify-send` is called once, both runs print `BRAKE` and the launcher is not run
 
+#### Scenario: A new brake episode notifies again
+
+- **GIVEN** a brake that notified, and then the app seen alive by `check`
+- **WHEN** the app dies again within the hour with the three relaunches still in the window
+- **THEN** `check` prints `BRAKE` and sends a second notification
+
 #### Scenario: A slot frees
 
 - **GIVEN** the oldest of the three relaunches is now older than 60 minutes
 - **WHEN** `check` runs with a relaunch due
 - **THEN** it relaunches, and a later brake notifies again
 
+### Requirement: Marks from the future are invalid
+
+`check` SHALL treat a timestamp in its state that is later than now (a clock that jumped back) as never written, and
+SHALL shorten a hold longer than `hold_max_min` from now to that cap.
+
+#### Scenario: A missing_since in the future
+
+- **GIVEN** `missing_since` and `session_since` two hours ahead of the clock
+- **WHEN** `check` runs, and again `after_min` minutes later
+- **THEN** the first run prints `WAIT` with `missing_since` set to now, and the second relaunches
+
+#### Scenario: Launches in the future
+
+- **GIVEN** four launches and a `last_launch` all later than now
+- **WHEN** `check` runs with a relaunch due
+- **THEN** it relaunches, and the state keeps only the new launch
+
+#### Scenario: A hold from the future
+
+- **GIVEN** a hold that ends ten hours from now and `hold_max_min` 120
+- **WHEN** `check` runs, and again 121 minutes later
+- **THEN** the first prints `HELD` with the end moved to 120 minutes from now, and the second relaunches
+
 ### Requirement: Every event leaves a trail
 
-`check` SHALL log `MISSING`, `RELAUNCHED`, `RETURNED`, `BRAKE`, `HOLD`, `RELEASE` and `FAILED` events, and
+`check` SHALL log `MISSING`, `RELAUNCHED`, `RETURNED`, `BRAKE`, `DEFER`, `UNKNOWN`, `HOLD`, `RELEASE` and `FAILED` events, and
 `app-relaunch status` SHALL say when the app was last seen alive, when it was first seen missing, when and how it came
 back, and how many relaunches happened.
 

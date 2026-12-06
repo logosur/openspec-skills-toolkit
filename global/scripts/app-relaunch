@@ -318,7 +318,7 @@ def paused(checkout) -> bool:
                 _PAUSE.append(module)
         return bool(_PAUSE[0] and _PAUSE[0].paused_marker(checkout))
     except Exception:
-        return False
+        return False        # project-pause failing counts as not paused: relaunching the app wakes nothing by itself
 
 
 def supervision_lock() -> str:
@@ -336,7 +336,10 @@ def supervision_lock() -> str:
             continue
         if owner.get('host') and owner.get('host') != host:
             continue
-        if paused(owner.get('checkout')):
+        checkout = owner.get('checkout')
+        if isinstance(checkout, str) and checkout and not os.path.isdir(os.path.expanduser(checkout)):
+            continue                    # the project's checkout is gone: nobody supervises anything there
+        if paused(checkout):
             continue
         return str(owner.get('key') or os.path.basename(path)[:-5])
     return ''
@@ -413,7 +416,31 @@ def returned(st: State, pids: list[int], t: float, write: bool) -> None:
                         f'(last seen alive {stamp(d.get("last_seen_alive"))})', t, write)
     d['missing_since'] = None
     d['defer_since'] = None
+    d['brake_notified_at'] = None         # the next episode's brake tells the developer again
     d['last_seen_alive'] = t
+
+
+def sanitize(d: dict, t: float, cfg: dict) -> None:
+    """Drop what the state says about the future. A clock that jumped back leaves marks later than `t`; read at face
+    value they hold the check in STARTING, WAIT or BRAKE until the real time catches up. A mark from the future is
+    invalid (as if it had never been written), and a hold is never longer than `hold_max_min` from now."""
+    def stamp_ok(x) -> bool:
+        return isinstance(x, (int, float)) and not isinstance(x, bool) and 0 < x <= t
+
+    d['launches'] = [x for x in d['launches'] if stamp_ok(x) and t - x < KEEP_S]
+    for key in ('missing_since', 'session_since', 'last_launch', 'last_seen_alive', 'brake_notified_at', 'defer_since',
+                'proc_unknown_since'):
+        if d.get(key) is not None and not stamp_ok(d[key]):
+            d[key] = None
+    hold = d.get('hold')
+    if isinstance(hold, dict):
+        until = hold.get('until')
+        if not isinstance(until, (int, float)) or isinstance(until, bool):
+            d['hold'] = None
+        elif until > t + float(cfg['hold_max_min']) * 60:
+            hold['until'] = t + float(cfg['hold_max_min']) * 60
+    elif hold:
+        d['hold'] = None
 
 
 def unknown_table(st: State, root: str, t: float, write: bool) -> int:
@@ -451,7 +478,7 @@ def run_check(args) -> int:
     root = proc_root(args)
     with State(write) as st:
         d = st.data
-        d['launches'] = [x for x in d['launches'] if isinstance(x, (int, float)) and t - x < KEEP_S]
+        sanitize(d, t, cfg)
         pids = app_pids(root, cfg['process_name'])
         if pids is None:
             return unknown_table(st, root, t, write)
