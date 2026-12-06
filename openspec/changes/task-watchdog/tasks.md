@@ -176,7 +176,10 @@ Each point has a test that fails without its fix (checked once by undoing the fi
 - [x] S4 C-d: `cmd & cmd & wait` and `cmd & PID=$!; wait $PID` are not denied; each child is judged by what it is; no
   proposal wraps a build in `timeout`. Tests: `test_wait_gate.ShellWaitTest`, `ProposalTest.test_a_command_that_builds_is_never_wrapped_in_timeout`,
   the three new `FORMS`, two probes of `global/contracts/wait-gate.yaml`. Failed before the fix.
-- [ ] S5 C-e: a heredoc body is data: never judged, never edited by a proposal; the command that runs it is judged.
+- [x] S5 C-e: a heredoc body is data: never judged, never edited by a proposal; the command that runs it is judged.
+  Tests: `test_wait_gate.HeredocTest` (`<<'EOS'`, `<<EOS`, `<<-EOS`, `<<"EOS"`, two heredocs, two on one line, a command after
+  it, a here-string, one inside a loop), `test_supervisor_waits.DiscoveryTest.test_the_body_of_a_heredoc_is_not_a_wait`.
+  Failed before the fix.
 - [ ] S6 C-f: a job that holds a slot and is stalled by its vitals is signalled to its project's supervisor without
   anyone waiting in the queue.
 - [ ] S7 m1: `heavy-job run --detach` output and `global/rules/trabajos-pesados.md` stop suggesting an unbounded wait.

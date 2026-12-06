@@ -188,6 +188,14 @@ class DiscoveryTest(WaitsBase):
         self.add_wait(101, 100, LOOP)
         self.assertEqual(self.waits_of([{'id': 'local_a', 'cli': 'cli-a', 'live': False}]), [])
 
+    def test_the_body_of_a_heredoc_is_not_a_wait(self):
+        # review C-e: a script being written is data; the command that runs it is judged as written
+        self.add_session(100)
+        self.add_wait(101, 100, "cat > x.sh <<'EOS'\n%s\nEOS\ntimeout 60 bash x.sh" % LOOP)
+        self.assertEqual(self.waits_of(), [])
+        self.add_wait(102, 100, "cat > x.sh <<EOS\n%s\nEOS\n%s" % (LOOP, LOOP.replace('some-result', 'other')))
+        self.assertEqual([w['pid'] for w in self.waits_of()], [102])
+
     def test_an_ordinary_command_is_not_a_wait(self):
         self.add_session(100)
         self.add_wait(101, 100, 'npm run build && echo done')

@@ -209,6 +209,12 @@ work (a build, a development server) is not a wait and is left alone. A proposal
 whole-command fallback is not offered when the command also does work, and a stage inside a `bash -c` script is not wrapped
 through its whole script when the script has other work next to it. The reason then says «No hay una orden lista».
 
+**A here-document's body is data (second review, C-e).** The tokenizer skips from the line after a `<<` / `<<-` to the
+line that is exactly its delimiter (leading tabs ignored for `<<-`; several on one line are read in order), so nothing in
+it is judged as a stage and no edit of a proposal lands in it; `<<<` is a here-string, not a here-document. The command that
+runs the script afterwards (`timeout 60 bash x.sh`) is judged as written. Known limit: `bash <<EOF … EOF` runs its body,
+which is not read.
+
 **The proposal is the same command with its limit in place (review B3).** The offending stage is edited: a canonical
 wait gets `--timeout N` (replacing the one it has, or `--timeout-min` or `--max-wait` where that is the option its
 subcommand reads), a loop or `tail -f` is prefixed `timeout N` or wrapped as `timeout N bash -c '…'`, a hand-made poll

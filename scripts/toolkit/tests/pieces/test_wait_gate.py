@@ -194,6 +194,49 @@ class ShellWaitTest(GateBase):
         self.assertIn('No hay una orden lista', reason)
 
 
+class HeredocTest(GateBase):
+    """Review C-e: the body of a here-document is data. It is never judged, never edited by a proposal; the command that
+    runs the script afterwards is judged as written."""
+    BODY = 'until [ -f x ]; do sleep 1; done'
+
+    def test_a_loop_in_a_heredoc_body_is_data(self):
+        for label, command in (
+                ('quoted', f"cat > x.sh <<'EOS'\n{self.BODY}\nEOS\ntimeout 60 bash x.sh"),
+                ('plain', f"cat > x.sh <<EOS\n{self.BODY}\nEOS\ntimeout 60 bash x.sh"),
+                ('tabs', f"cat > x.sh <<-EOS\n\t{self.BODY}\n\tEOS\ntimeout 60 bash x.sh"),
+                ('double quoted', f'cat > x.sh <<"EOS"\n{self.BODY}\nEOS\ntimeout 60 bash x.sh'),
+                ('two of them', f"cat > a.sh <<'A'\n{self.BODY}\nA\ncat > b.sh <<'B'\ntail -f y.log\nB\nbash a.sh && bash b.sh"),
+                ('two on one line', f"cat <<A <<B\n{self.BODY}\nA\ntail -f y\nB\nls"),
+                ('a body that names the delimiter inside', f"cat > x.sh <<'EOS'\n{self.BODY}\n  EOS\nEOS\nbash x.sh"),
+                ('a canonical wait in the body', f"cat > x.sh <<'EOS'\nheavy-job wait {JOB}\nEOS\nbash x.sh")):
+            with self.subTest(label=label):
+                self.assertEqual(self.check([command])[0], None)
+                self.assert_allowed(self.background(command))
+
+    def test_the_command_after_the_heredoc_is_judged_as_written(self):
+        command = f"cat > x.sh <<'EOS'\n{self.BODY}\nEOS\n{self.BODY.replace('-f x', '-f y')}"
+        got = self.check([command])[0]
+        self.assertEqual(got['rule'], 'unbounded')
+        # the proposal bounds the loop after the heredoc and leaves the body of the heredoc byte for byte
+        self.assertTrue(got['proposal'].startswith(f"cat > x.sh <<'EOS'\n{self.BODY}\nEOS\n"), got['proposal'])
+        self.assertIn('timeout 3600', got['proposal'].split('\nEOS\n', 1)[1])
+        self.assertIsNone(self.check([got['proposal']])[0])
+
+    def test_a_canonical_wait_after_the_heredoc_is_bounded_in_place(self):
+        command = f"cat > x.sh <<'EOS'\nheavy-job wait {JOB}\nEOS\nheavy-job wait {JOB}"
+        got = self.check([command])[0]
+        self.assertEqual(got['proposal'], f"cat > x.sh <<'EOS'\nheavy-job wait {JOB}\nEOS\nheavy-job wait --timeout 3600 {JOB}")
+
+    def test_a_here_string_is_not_a_heredoc(self):
+        self.assert_denied(self.background(f"cat <<< 'x'; {self.BODY}"))
+
+    def test_a_heredoc_inside_a_loop_body(self):
+        command = f"until [ -f x ]; do cat <<EOF >> log\nline\nEOF\nsleep 1; done"
+        got = self.check([command])[0]
+        self.assertEqual(got['rule'], 'unbounded')
+        self.assertIsNone(self.check([got['proposal']])[0])
+
+
 class CanonicalBoundTest(GateBase):
     """Review point 4: a canonical wait ends by itself at its bound, so it has a longer cap than a hand-made loop."""
 
