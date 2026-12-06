@@ -325,6 +325,13 @@ write no unit. `--dry-run` SHALL never launch, notify or write state.
 - **WHEN** the piece is turned off and `services` runs again
 - **THEN** the removed unit's predecessor is put back in its place, as `uninstall` does
 
+#### Scenario: A timer that was enabled by hand is enabled again when it comes back
+
+- **GIVEN** the unit moved aside was a timer the developer had enabled by hand
+- **WHEN** the piece is turned off and `services` runs again, or `uninstall` runs
+- **THEN** after the manager reloads, the restored timer is enabled again; a moved-aside timer that was not enabled
+  stays disabled
+
 #### Scenario: An edited timer keeps its service
 
 - **GIVEN** the timer was edited by hand and the service was not

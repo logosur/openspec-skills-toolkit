@@ -369,6 +369,44 @@ class AppRelaunchTurnedOffAgain(ServicesBase):
         self.assertEqual(list(self.units.glob('*.bak-*')), [])
         self.assertFalse((self.units / 'app-relaunch.service').exists())
 
+    def own_timer_enabled_by_hand(self) -> None:
+        """The developer's own unit under the name of ours, enabled by hand: services moves it aside when it first writes."""
+        self.units.mkdir(parents=True)
+        (self.units / 'app-relaunch.timer').write_text('[Timer]\nOnCalendar=hourly\n')
+        self.hand_enable()
+        code, out = self.svc(override=True)
+        self.assertIn('the old one is', out)
+
+    def test_an_own_timer_enabled_by_hand_is_enabled_again_when_it_comes_back(self):
+        self.own_timer_enabled_by_hand()
+        before = len(self.calls())
+        self.turn(False)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.units / 'app-relaunch.timer').read_text(), '[Timer]\nOnCalendar=hourly\n')
+        self.assertEqual(self.calls()[before:], ['systemctl --user disable --now app-relaunch.timer', 'systemctl --user daemon-reload',
+                                                 'systemctl --user enable --now app-relaunch.timer'])
+        self.assertIn('enabled  app-relaunch.timer (it was enabled before', out)
+
+    def test_uninstall_enables_that_timer_again_too(self):
+        self.own_timer_enabled_by_hand()
+        before = len(self.calls())
+        code, out = self.run_cli('uninstall')
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.units / 'app-relaunch.timer').read_text(), '[Timer]\nOnCalendar=hourly\n')
+        later = self.calls()[before:]
+        self.assertEqual(later[-1], 'systemctl --user enable --now app-relaunch.timer', later)
+
+    def test_a_moved_aside_timer_that_was_not_enabled_stays_disabled_when_it_comes_back(self):
+        self.units.mkdir(parents=True)
+        (self.units / 'app-relaunch.timer').write_text('[Timer]\nOnCalendar=hourly\n')
+        self.svc(override=True)
+        before = len(self.calls())
+        self.turn(False)
+        self.svc(override=True)
+        self.assertNotIn('systemctl --user enable --now app-relaunch.timer', self.calls()[before:])
+        self.assertEqual((self.units / 'app-relaunch.timer').read_text(), '[Timer]\nOnCalendar=hourly\n')
+
     def test_an_edited_timer_keeps_its_service_so_it_never_fires_a_unit_that_is_gone(self):
         self.svc(override=True)
         timer = self.units / 'app-relaunch.timer'
