@@ -92,8 +92,11 @@ code and end time, the missing pid, the file's size and age).
 ### Requirement: Bounds are read from the command
 The detector SHALL take a wait's bound from the command, reading each option as the CLI of its subcommand does, and
 SHALL judge a compound command stage by stage. A wait with no bound alive for `wait_unbounded_after_min` SHALL be
-`UNBOUNDED`; one with a bound above `wait_max_bound_min` (`wait_max_canonical_bound_min` for a canonical wait) SHALL be
-`OVERLONG` unless an earlier class holds.
+`UNBOUNDED`, unless every stage without a bound is a `heavy-job wait`, or a poll loop of a detached job or a cloud run,
+whose target is alive (queued or running): that wait ends by itself when its target does, so it is classified by its
+target (`QUEUED_TARGET` or `LIVE`) and never called dead, and no text SHALL say it cannot end well. (The launch gate
+still denies such a wait when it is new.) A wait with a bound above `wait_max_bound_min` (`wait_max_canonical_bound_min`
+for a canonical wait) SHALL be `OVERLONG` unless an earlier class holds.
 
 #### Scenario: An unbounded loop past the limit
 - **GIVEN** an `until` loop with no `timeout`, alive 25 min, target unresolved, `wait_unbounded_after_min` 20
@@ -131,8 +134,24 @@ SHALL judge a compound command stage by stage. A wait with no bound alive for `w
 - **WHEN** it is classified
 - **THEN** the class is `UNBOUNDED`
 
-#### Scenario: heavy-job wait without a timeout
+#### Scenario: heavy-job wait without a timeout on a job that no longer exists
+- **GIVEN** `heavy-job wait <id>` with no `--timeout`, alive 30 min, and no detached job with that id
+- **WHEN** it is classified
+- **THEN** the class is `UNBOUNDED`
+
+#### Scenario: heavy-job wait without a timeout on a live job
 - **GIVEN** `heavy-job wait <id>` with no `--timeout`, alive 30 min, on a job that is `running`
+- **WHEN** it is classified
+- **THEN** the class is `LIVE`, it is not a dead wait, and its proof names the job and says it is still running (the
+  command returns by itself when the job ends or dies)
+
+#### Scenario: heavy-job wait without a timeout on a job queued for two hours
+- **GIVEN** `heavy-job wait <id>` with no `--timeout`, alive 2 h, on a job that is `queued`
+- **WHEN** it is classified
+- **THEN** the class is `QUEUED_TARGET`, no `DEADWAIT` is emitted for it and it does not block a turn end
+
+#### Scenario: A live job does not excuse another wait of the same command
+- **GIVEN** `heavy-job wait <id>; tail -f out.log` alive 30 min, the job `running`
 - **WHEN** it is classified
 - **THEN** the class is `UNBOUNDED`
 

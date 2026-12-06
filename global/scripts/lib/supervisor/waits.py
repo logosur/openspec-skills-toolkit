@@ -676,8 +676,10 @@ def classify(wait, pid, env):
     cwd = snap.cwd(pid) or env.cwd or ''
     mature = age is None or age >= env.grace_s
     queued = None
+    states = {}
     for job in wait['jobs']:
         state, exit_info, tail = detached_state(job, snap)
+        states[job] = state
         if state in ('finished', 'dead') and mature:
             if state == 'finished':
                 code, ended = (exit_info or {}).get('code'), (exit_info or {}).get('ended') or ''
@@ -723,7 +725,10 @@ def classify(wait, pid, env):
     for path in wait['files'] + wait['content']:
         if under(resolve_path(path, cwd), env.dev_paths):
             return 'DEVELOPER', f'espera algo que solo el desarrollador puede dejar en {path}'
-    if wait['unbounded'] and age is not None and age >= env.unbounded_after_s:
+    # a wait with no limit of its own whose target is still alive ends when that target ends (`heavy-job wait` returns
+    # when the job finishes or dies): it is classified by its target, never called dead for lacking a bound
+    live = unbounded_live_target(wait, states, env, cwd)
+    if wait['unbounded'] and age is not None and age >= env.unbounded_after_s and not live:
         return 'UNBOUNDED', f'lleva {util.span(age)} sin ningún límite de tiempo'
     for part in wait['parts']:
         cap = part_cap_s(part, env)
@@ -731,6 +736,8 @@ def classify(wait, pid, env):
             return 'OVERLONG', f'su límite es de {util.span(part["bound_s"])}, por encima de {util.span(cap)}'
     if queued:
         return 'QUEUED_TARGET', f'el trabajo {queued} sigue en la cola de la máquina'
+    if live:
+        return 'LIVE', f'sin límite de tiempo, pero espera {live} y acaba cuando él acabe'
     resolved = bool(wait['jobs'] or wait['runs'] or wait['pids'] or wait['pgreps'] or wait['files'] or wait['content']
                     or wait['shape'] in ('sleep', 'follow'))
     if wait['bound_s'] is None:
@@ -738,6 +745,33 @@ def classify(wait, pid, env):
         return ('LIVE' if resolved else 'UNKNOWN_TARGET',
                 'sin límite de tiempo, pero hace su propio trabajo' + ('' if resolved else '; objetivo sin resolver'))
     return ('LIVE', 'acotada y con su objetivo vivo') if resolved else ('UNKNOWN_TARGET', 'acotada, objetivo sin resolver')
+
+
+def unbounded_live_target(wait, states, env, cwd):
+    """Words naming the live target («el trabajo X, en marcha») when every unbounded wait of the command ends with a
+    target that is still alive, else ''. Only a canonical `heavy-job wait` and a poll loop of a detached job or a cloud
+    run can: they end when that job or run does. A queued job counts (the queue rules judge it, `QUEUED_TARGET`); a
+    run whose state could not be read in time is given the benefit of the doubt."""
+    open_parts = [p for p in wait['parts'] if p['bound_s'] is None and not p['works']]
+    found = ''
+    for part in open_parts:
+        if part['canonical'] != 'heavy-job wait' and part['shape'] != 'poll loop':
+            return ''
+        here = ''
+        for job in part['jobs']:
+            if states.get(job) == 'running':
+                here = f'el trabajo {job}, que sigue en marcha'
+            elif states.get(job) == 'queued':
+                here = f'el trabajo {job}, que sigue en cola'
+        if not here and part['shape'] == 'poll loop':
+            for run in part['runs']:
+                state = 'sent' if env.spent() else env.run_state(run, cwd)
+                if state in ('queued', 'sent', 'superseded'):
+                    here = f'la ejecución en la nube {run}, que sigue en curso'
+        if not here:
+            return ''
+        found = found or here
+    return found
 
 
 def part_cap_s(part, env):

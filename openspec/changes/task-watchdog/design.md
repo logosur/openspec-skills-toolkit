@@ -84,7 +84,7 @@ Anything else is ignored.
 | `TARGET_DEAD` | yes | the target pid is gone; or the `pgrep -f` pattern matches no process outside the loop's own subtree and ancestors (self-match) while the loop waits for its presence to end, or a process exists for a loop waiting for it to appear |
 | `STALE_OUTPUT` | yes | the loop tests a file that has not grown for `wait_stale_output_min` and that no live process outside the loop's subtree holds open |
 | `DEVELOPER` | yes | the target is a path under a developer path (D6) |
-| `UNBOUNDED` | yes | no bound (D4) and alive for `wait_unbounded_after_min` |
+| `UNBOUNDED` | yes | no bound (D4), alive for `wait_unbounded_after_min`, and its target not alive: a `heavy-job wait`, or a poll loop of a detached job or a cloud run, whose job is queued or running or whose run is in progress ends when that target does and is classified by it (`QUEUED_TARGET` / `LIVE`), never `UNBOUNDED` (second review, C-a) |
 | `OVERLONG` | report only | bound above `wait_max_bound_min` |
 | `QUEUED_TARGET` | report only | the target heavy job is still queued: the queue rules decide (`QUEUESTALL`) |
 | `LIVE` | no | bounded, inside its bound, target alive |
