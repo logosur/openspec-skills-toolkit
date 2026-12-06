@@ -143,3 +143,14 @@ One item, one commit, its test; the test fails without the change (checked by un
       changelog finds its entry by title, because there are two of the same date. Each future-stamp case fails with its
       line undone (checked). Check: `RC` `FutureStampsTest` and `MinorFixesTest`.
 
+## 10. Follow-up after the fourth review (2026-12-06)
+
+One item, one commit, its test where there is code; the test fails without the change (checked by undoing it once).
+
+- [x] 10.1 The two time texts say what the simulation gives: the 9 minutes always hold from a supervisor's first admission
+      pass (`README.md` no longer makes them conditional); the 12.5-minute bound from its process is the conditional
+      one, and the first bullet of design D5 counts 9.0 minutes from the first pass and 9.9 from the return of the app.
+      No code. Check: reading `README.md` (the `supervision` row) and design D5 against
+      `RC` `PriorityTest` (`test_the_12_5_minute_bound_holds_only_while_the_first_admission_comes_soon_enough`).
+- [x] 10.2 A clock that steps back by more than a window frees the grants of the cap once: written as a known limit in
+      design D5, not fixed (it needs a monotonic clock shared by every process that takes a grant).
