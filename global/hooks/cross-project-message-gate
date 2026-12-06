@@ -334,6 +334,36 @@ REPORTS_MARKER = _REPORTS_CFG["marker"] if isinstance(_REPORTS_CFG.get("marker")
     else "[informe de supervisión]"
 
 
+def _report_held(entry: dict):
+    """Why a planned report must not be sent now, else None: its project was paused, or the provider-fallback mode began,
+    after the plan was made. A check that cannot be made lets the plan stand (the plan itself excluded both)."""
+    checkout = entry.get("checkout")
+    if isinstance(checkout, str) and checkout:
+        try:
+            import importlib.machinery, importlib.util
+            path = os.path.expanduser(os.environ.get("PROJECT_PAUSE_BIN", "~/.claude/scripts/project-pause"))
+            loader = importlib.machinery.SourceFileLoader("project_pause_for_report_gate", path)
+            spec = importlib.util.spec_from_loader(loader.name, loader)
+            module = importlib.util.module_from_spec(spec)
+            loader.exec_module(module)
+            if module.paused_marker(checkout):
+                return "el proyecto está en pausa: su informe espera a que lo reanude el desarrollador"
+        except Exception:
+            pass
+    try:
+        root = os.environ.get("FALLBACK_MODE_HOME") or os.path.expanduser("~/.claude/state/fallback-mode")
+        with open(os.path.join(root, "state.json")) as fh:
+            state = json.load(fh)
+        written = state.get("written_at") if isinstance(state, dict) else None
+        fresh_s = _load_config("fallback-mode", {"state_max_age_s": 600})["state_max_age_s"]
+        if isinstance(state, dict) and state.get("mode") == "fallback" and isinstance(written, (int, float)) \
+                and isinstance(fresh_s, (int, float)) and abs(time.time() - written) <= fresh_s:
+            return "el modo de reserva está activo: los avisos automáticos esperan a que vuelva el plan"
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def supervisor_revive(to: str, inp: dict, cwd: str, sid: str = ""):
     """Verdict on a «[reanimar supervisora]» message: None (no marker), ("allow", project) or ("ignore", reason).
 
@@ -375,11 +405,13 @@ def supervisor_revive(to: str, inp: dict, cwd: str, sid: str = ""):
         return None
 
     if is_report:
-        # the reports session, woken with its report: only the text `revive` planned for it, once per plan
+        # the reports session, woken with its report: only the text `revive` planned for it, once per plan, and only
+        # while its project is not paused and the machine is not in the reserve mode at the moment of sending (the plan
+        # excluded them when it was made, up to half an hour ago)
         for entry in data.values():
             if isinstance(entry, dict) and entry.get("kind") == "report" and to in (entry.get("session"), entry.get("cli")) \
                     and fresh(entry):
-                why = spent(entry)
+                why = spent(entry) or _report_held(entry)
                 return ("ignore", why, "report") if why else ("allow", str(entry.get("project") or to), "report")
         return "ignore", ("`supervisor-lock revive` no ha planificado un informe para esa sesión en la última media "
                           "hora"), "report"

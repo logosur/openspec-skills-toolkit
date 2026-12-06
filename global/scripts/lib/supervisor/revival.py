@@ -356,7 +356,8 @@ def plan_report(data, now, live, skip, lines, targets):
                 _, _, attempt, message = plan
                 entry = {'session': sid, 'cli': record.get('cliSessionId'), 'kind': 'report', 'slot': slot,
                          'attempts': attempt, 'planned_at': time.time(), 'message_sha': message_sha(message),
-                         'project': subprojects.lock_project_name(owner, owner['key'])}
+                         'project': subprojects.lock_project_name(owner, owner['key']),
+                         'checkout': owner.get('checkout')}   # the message gate looks at its pause again when it sends
                 data[key] = entry
                 targets.append({'session_id': sid, 'project': entry['project'], 'key': key, 'lock_key': owner['key'],
                                 'reason': 'report', 'slot': slot, 'attempt': attempt, 'message': message})
