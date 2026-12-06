@@ -451,6 +451,10 @@ carry a bound; `--resumable` and the yield exist, off unless the owner turns the
   by the follow commands of other tools (`docker compose logs -f`, `journalctl -f`, `kubectl logs -f`) is not discovered:
   neither the launch gate nor the detector judges it. Seeing them needs a list of follow commands per tool and a function
   table in the parser; neither is worth the false positives for now.
+- **`SLOTHELD waiting=0` can be a false alarm.** «Stalled» is CPU under 5 % and more than 600 s without output, which a
+  long download or a quiet network job also is. The line is informational (no decision is registered, nothing is stopped)
+  and repeats every `SLOTHELD_REANNOUNCE_S` without a cap; it has its own announcement key, so it never delays the line
+  that owes a decision once somebody queues.
 - **Hook start-up cost.** `wait-gate` starts Python on every Bash call (about 70 ms, about 210 ms when it judges a
   command). It is the price of one gate with the same parser as the detector; a shell pre-filter would split the rule in two.
 

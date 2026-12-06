@@ -214,6 +214,11 @@ Each point has a test that fails without its fix (checked once by undoing the fi
   does (strays are listed for a shell that leads its group). Tests: `test_supervisor_waits.StopAdviceTest`
   (`test_a_passing_sleep_outside_the_group_is_not_called_a_stray`, `test_the_group_claim_is_made_only_when_no_member_left_it`).
   Both failed before the fix.
+- [x] S16 second retouch, point 4: `SLOTHELD waiting=0` has its own announcement key, so the line that owes a decision
+  is not held back up to 120 min when somebody queues; its text and the `vigilancia.md` row say it is informational and
+  owes no decision; the false alarm of a long quiet job is a known limit in `design.md`. Test:
+  `test_supervisor_queue.VitalsInLinesTest.test_the_idle_line_does_not_hold_back_the_line_that_owes_a_decision` (failed
+  with the shared key); `test_supervisor_coverage_lint` (the repository's skill passes `skill-lint`) passes.
 - Known limits (m3, m8): waits inside `$(…)`, inside shell functions and the follow commands of other tools (`docker
   compose logs -f`, `journalctl -f`, `kubectl logs -f`) are not seen; the hook starts Python on every Bash call (about
   70 ms, 210 ms when it judges). Noted in `design.md`.

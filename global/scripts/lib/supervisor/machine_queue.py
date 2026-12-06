@@ -160,10 +160,12 @@ def heavy_events(project, state, now=None):
             # Nobody queues behind it, so no decision is owed and nothing is asked of the holder: a job that holds a
             # slot and is stalled by heavy-job's own constants is only reported to its project's supervisor.
             if stalled and not (providers.pause_of(j.get('cwd')) or providers.fallback_of()):
-                items.append((f'S{j.get("pid")}@{j.get("started")}#{fairness.generation(key, "decisions", entry["job"])}',
+                # its own announcement key: when somebody queues later, the line that owes a decision is not held back
+                # by the 120 min that this informative one was announced for
+                items.append((f'S{j.get("pid")}@{j.get("started")}#{fairness.generation(key, "decisions", entry["job"])}:idle',
                               f'SLOTHELD pid={j.get("pid")} {util.span(held)} con hueco «{(j.get("label") or "-")[:60]}»'
                               f'{vitals_fields(j)}{yield_note(j)} waiting=0 sin nadie en cola: parado, revisarlo '
-                              f'(no se para ni se reordena nada)'))
+                              f'(informativo: no se registra decisión; no se para ni se reordena nada)'))
             continue
         mine_repo = fairness.repo_of(j.get('cwd'), view['repos'])
         everything = pool['repo'] is not None and pool['repo'] == mine_repo
