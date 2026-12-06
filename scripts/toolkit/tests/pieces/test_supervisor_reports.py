@@ -38,6 +38,8 @@ print(json.dumps({'cfg': s.REPORTS, 'on': s.REPORTS_ON, 'marker': s.REPORTS_MARK
                          (60, 15, 45, 120))
         self.assertEqual((cfg['retry_min'], cfg['max_attempts'], cfg['full_tokens'], cfg['max_chars'], cfg['max_items'],
                           cfg['objective_max_chars']), (15, 3, 130000, 6000, 8, 240))
+        # nobody wakes a resting supervisor only to paste a report: that is opt-in
+        self.assertIs(cfg['wake_supervisor_without_session'], False)
         self.assertEqual(got['title'], 'Informes de la supervisión de p')
         self.assertEqual(got['scoped'], 'Informes de la supervisión de p · web')
         self.assertEqual(got['titles'], ['informes de la supervisión'])
@@ -439,13 +441,13 @@ reports._heavy_items = boom
         self.assertEqual(snap['integration']['last_commit']['subject'], 'i')   # the git source still answered
         self.assertTrue(os.path.isfile(os.path.join(self.home, '.claude', 'supervisor', 'report-errors.log')))
 
-    def test_a_failing_collector_never_breaks_its_caller(self):
-        self.write_lock()
     def test_an_earlier_slot_nobody_generated_leaves_no_missed_note(self):
         self.write_lock(started='2026-12-04T00:00:00+00:00')
         snap = self.collect(now='2026-12-05T10:05:00+00:00')
         self.assertEqual([n for n in snap['notes'] if n['kind'] == 'missed'], [])
 
+    def test_a_failing_collector_never_breaks_its_caller(self):
+        self.write_lock()
         out = self.call("""
 now = datetime.datetime.fromisoformat('2026-12-05T10:05:00+00:00').timestamp()
 owner = json.load(open(os.path.join(os.path.expanduser('~'), '.claude', 'supervisor', 'locks', 'demo.json')))
@@ -1097,13 +1099,6 @@ class ReportsHelperTest(ReportsRealLockBase):
         opened = json.loads(self.run_cli('open', '--dir', self.repo_dir, '--json').stdout)
         self.assertEqual([r['id'] for r in opened['open']], ['local_other'])
 
-    def test_with_the_option_off_a_session_with_the_title_is_ordinary_work(self):
-        self.config_reports(enabled=False)
-        self.app_record('local_r', cwd=self.repo_dir)
-        self.cli_record('local_r', 'idle', 'Informes de la supervisión de demo')
-        opened = json.loads(self.run_cli('open', '--dir', self.repo_dir, '--json').stdout)
-        self.assertEqual([r['id'] for r in opened['open']], ['local_r'])
-
     def reports_rows(self, titles, ids=()):
         """closing.is_reports_row for a row of each title (and for each registered id), against the real lock."""
         return self.call(f"""
@@ -1125,6 +1120,13 @@ print(json.dumps([bool(closing.is_reports_row(r, owner)) for r in rows]))
     def test_the_registered_ids_are_recognised_whatever_the_title(self):
         self.edit_lock(reports='local_r', reports_previous=['local_old'])
         self.assertEqual(self.reports_rows([], ids=['local_r', 'local_old', 'local_other']), [True, True, False])
+
+    def test_with_the_option_off_a_session_with_the_title_is_ordinary_work(self):
+        self.config_reports(enabled=False)
+        self.app_record('local_r', cwd=self.repo_dir)
+        self.cli_record('local_r', 'idle', 'Informes de la supervisión de demo')
+        opened = json.loads(self.run_cli('open', '--dir', self.repo_dir, '--json').stdout)
+        self.assertEqual([r['id'] for r in opened['open']], ['local_r'])
 
     def watch_while(self, local_id, flip):
         import subprocess
@@ -1808,13 +1810,25 @@ class ReportsLadderTest(ReportsDeliveryBase):
     def notices(self):
         try:
             with open(self.notified, encoding='utf-8') as fh:
-                return [line for line in fh.read().splitlines() if 'Informe sin entregar' in line]
+                return [line for line in fh.read().splitlines() if 'Informes de estado de las' in line]
         except OSError:
             return []
 
     # ---- rung 2
 
+    def test_by_default_a_supervision_without_a_reports_session_is_not_woken_for_its_report(self):
+        # no session, an archived one or a refused open: the report is still composed and kept in a file, and waits for
+        # the supervisor's next natural turn (its Stop gate asks for it then) or for the next slot, which replaces it;
+        # nothing wakes a resting supervisor
+        self.assertNotIn('REPORTDUE', self.wait('10:46'))
+        self.assertIn('Informe', self.stored(self.SLOT))
+        self.edit_lock(reports='local_r')
+        self.assertNotIn('REPORTDUE', self.wait('10:47'))
+        self.edit_lock(reports='', reports_declined_at='2026-12-05T10:10:00+00:00')
+        self.assertNotIn('REPORTDUE', self.wait('10:48'))
+
     def test_the_watcher_names_a_slot_nobody_can_deliver_once_also_on_guard(self):
+        self.config_reports(wake_supervisor_without_session=True)
         out = self.wait('10:46')
         self.assertIn(f'REPORTDUE {self.SLOT} no-session', out.splitlines())
         self.assertNotIn('REPORTDUE', self.wait('10:47'))
@@ -1829,6 +1843,7 @@ class ReportsLadderTest(ReportsDeliveryBase):
         self.assertNotIn('REPORTDUE', self.wait('10:30'))
 
     def test_the_reason_is_the_one_that_applies(self):
+        self.config_reports(wake_supervisor_without_session=True)
         self.app_record('local_r', archived=True, cwd=self.repo_dir)
         self.edit_lock(reports='local_r')
         self.assertIn(f'REPORTDUE {self.SLOT} archived', self.wait('10:46').splitlines())
@@ -1870,12 +1885,28 @@ class ReportsLadderTest(ReportsDeliveryBase):
         self.assertIn(f'REPORTUNSEEN {self.key} {self.SLOT}', second.splitlines())
         (notice,) = self.notices()
         self.assertIn('10:00', notice)
-        self.assertIn('demo', notice)
-        self.assertIn('la supervisión no tiene sesión de informes', notice)
-        self.assertIn('Informes de la supervisión de demo', notice)
+        self.assertIn('1 proyecto tiene un informe', notice)
+        self.assertIn('Sin sesión de informes: demo', notice)
         entry = self.state()[self.SLOT]
         self.assertEqual(entry['status'], 'generated')
         self.assertTrue(entry['notified_at'])
+
+    def test_one_notice_per_report_turn_for_the_whole_machine(self):
+        # a second supervision with its reports session, its report unseen too: one notice names both, and only the
+        # one without a session as such; a later run of the same turn sends nothing, the next turn sends one again
+        self.write_lock(key='other', project='other', reports='local_o', session_id='local_osup')
+        self.run_cli('report', '--ensure', '--all', '--now', self.at('10:03'))
+        self.watchdog('12:01', '--notify')
+        self.watchdog('12:16', '--notify')
+        (notice,) = self.notices()
+        self.assertIn('2 proyectos tienen un informe', notice)
+        self.assertIn('Sin sesión de informes: demo.', notice)
+        self.assertNotIn('Sin sesión de informes: demo, other', notice)
+        self.assertTrue(read_json(os.path.join(self.reports_home('other'), 'state.json'))['slots'][self.SLOT]['notified_at'])
+        self.run_cli('report', '--ensure', '--all', '--now', self.at('18:02'))
+        self.watchdog('20:01', '--notify')
+        self.assertEqual(len(self.notices()), 2)
+        self.assertIn('18:00', self.notices()[1])
 
     def test_without_notify_the_watchdog_only_prints(self):
         self.assertIn('REPORTUNSEEN', self.watchdog('12:01'))

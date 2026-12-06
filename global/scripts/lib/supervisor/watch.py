@@ -200,7 +200,7 @@ REPORTDUE_REANNOUNCE_S = 10 ** 9   # a slot is announced once: the Stop hook ask
 # of `reference/vigilancia.md` both ways, so a signal cannot be emitted without a documented remedy nor documented
 # without code that emits it.
 SIGNALS = GUARD_EVENTS + ('TURN', 'STATUS', 'ALLIDLE', 'USAGE', 'RESUMED', 'TIMEOUT', 'SKILL_CHANGED', 'RENAME', 'PENDING',
-                          'DETACH')
+                          'DETACH', 'REPORTLINT', 'REPORTCMD', 'REPORTFULL', 'REPORTUNSEEN', 'SIN')
 
 
 # A turn a transient API error cut (a network drop) ends with no process exit and no message the app lets through, but
@@ -556,6 +556,9 @@ def wait_events(args):
                         polled['reports_adopt'] = time.monotonic()
                         if reports.adopt_one(current):
                             due = reports.due_slots(current, reports.clock())
+                    # no usable reports session: nobody wakes a resting supervisor only to paste a report, its Stop
+                    # gate hands the report over in its next natural turn and the next slot replaces what is left
+                    due = reports.waking_slots(due)
                     out += cloud.announce_once(project['key'], 'reportdue',
                                                [(slot, f'REPORTDUE {slot} {why}') for slot, why in due], REPORTDUE_REANNOUNCE_S)
             except Exception:

@@ -115,18 +115,24 @@ def warn_no_mailbox(flagged, every):
 
 
 def warn_unseen_reports(unseen):
-    """The last rung of the reports ladder: one desktop notice per undelivered slot (`notified_at` in its state). A
-    notice is not a delivery: the slot stays unpublished. Never raises."""
-    for owner, slot, why in unseen:
-        try:
-            entry = reports.state_read(owner['key'])['slots'].get(slot) or {}
-            if entry.get('notified_at'):
-                continue
-            title, text = reports.unseen_notice(owner, slot, why)
-            if providers.notify(title, text):
-                reports.mark_notified(owner['key'], slot, reports.clock())
-        except Exception:
-            reports.log_error('warn_unseen_reports\n' + traceback.format_exc())
+    """The last rung of the reports ladder: one desktop notice per report turn for the whole machine (`report-notice.json`),
+    naming every project whose report of that turn he has not seen and those without a reports session. A notice is
+    not a delivery: the slots stay unpublished (`notified_at` in each). Never raises."""
+    try:
+        if not unseen:
+            return
+        turn = max(slot for _, slot, _ in unseen)
+        if reports.noticed_turn() == turn:
+            return
+        items = [(owner, slot, why) for owner, slot, why in unseen if slot == turn]
+        title, text = reports.turn_notice(turn, items)
+        if providers.notify(title, text):
+            now = reports.clock()
+            reports.record_noticed(turn, now)
+            for owner, slot, _ in items:
+                reports.mark_notified(owner['key'], slot, now)
+    except Exception:
+        reports.log_error('warn_unseen_reports\n' + traceback.format_exc())
 
 
 def cmd_watchdog(args, pushed=frozenset()):

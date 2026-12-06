@@ -108,6 +108,7 @@
     "no_reports_grace_min": 10,
     "declined_wait_min": 120,
     "auto_adopt": true,
+    "wake_supervisor_without_session": false,
     "full_tokens": 130000,
     "max_chars": 6000,
     "max_items": 8,

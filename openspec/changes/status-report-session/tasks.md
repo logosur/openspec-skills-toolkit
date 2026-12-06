@@ -114,16 +114,17 @@ session or send a message to a real session while implementing. `T=scripts.toolk
 - [x] 7.3 `global/hooks/cross-project-message-gate`: the marker exception for a planned `report` entry with the same sha,
   once per plan, within `supervisor_revive_valid_s`; decision log entries. Check: the gate's unit tests with a temp
   `revive.json` for each SR scenario of «message gate».
-- [x] 7.4 `global/scheduled-tasks/reanimar-supervisoras/SKILL.md`: add `report` to the list of reasons; the sending step
-  is unchanged. Check: `grep -n "report" global/scheduled-tasks/reanimar-supervisoras/SKILL.md` shows it, and the
+- [x] 7.4 `global/scheduled-tasks/reanimar-supervisoras/SKILL.md` is **not** changed by this change (superseded
+  2026-12-06): the task sends each planned target's text whatever its reason, and it never calls a tool that opens a
+  session. Check: `git diff origin/develop -- global/scheduled-tasks/reanimar-supervisoras/SKILL.md` is empty, and the
   existing revive tests pass.
 
 ## 8. Ladder rungs 2 and 3 (SR: when the reports session cannot deliver; D9)
 
 - [x] 8.1 `watch.py`: `REPORTDUE <slot> <reason>` once per slot through `announce_once`, also on guard; add it to
   `GUARD_EVENTS`. Check: unit test through `wait --guard` with a fake clock (once, not twice).
-- [x] 8.2 `watchdog.py`: `REPORTUNSEEN` and one notification per slot with the text of D9; never marks published.
-  Check: unit test with a stub notifier counting calls.
+- [x] 8.2 `watchdog.py`: `REPORTUNSEEN` and one notification per report turn for the whole machine with the text of
+  D9 (changed in 12.4); never marks published. Check: unit test with a stub notifier counting calls.
 
 ## 9. Full session (SR: a full reports session gets a fresh context; D11)
 
@@ -168,3 +169,28 @@ session or send a message to a real session while implementing. `T=scripts.toolk
 - [x] 11.3 `openspec validate status-report-session --strict`, `python3 -m unittest scripts/test_validate_toolkit.py &&
   python3 scripts/validate-toolkit.py`, `python3 scripts/privacy-check.py --range origin/develop..HEAD`. Check: all three
   exit 0.
+
+## 12. Review fixes (independent review of 2026-12-05)
+
+- [x] 12.1 The lint judges the composed report and blocks at most once per supervisor and report turn (review point 1). Evidence: commit 8cea254, tests in `test_supervisor_reports` (`ReportsStopTest`).
+- [x] 12.2 A session whose title is the configured one behind the child rename's prefix is adopted; one function decides
+  it for adoption, the rename and the census (review point 2). Evidence: commit 30a6e5a, `ReportsAdoptionTest` and `ReportsTitlesTest`.
+- [x] 12.3 The `final_text` call of the Stop hook is inside its `try` (review point 3). Evidence: commit 44a6e8a, `ReportsStopTest`.
+- [x] 12.4 Without a reports session nobody wakes the supervisor to paste a report (review point 4, redefined).
+  `REPORTDUE` for `no-session`, `archived` and `declined` is not printed unless
+  `reports.wake_supervisor_without_session` is on (default off); the report is still composed and kept; the Stop gate
+  hands it over in the supervisor's next turn; the watchdog sends one desktop notice per report turn for the whole
+  machine; the session is opened by the supervisor in its next developer turn (detector `lacks_reports`, signal
+  `SIN SESIÓN DE INFORMES`, Stop block with its cap); an existing session with the normalised title is adopted. No
+  scheduled task opens sessions. Evidence: `ReportsLadderTest` and `ReportsSettingsTest` pass (run:
+  `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_reports.ReportsLadderTest`).
+- [x] 12.5 The home-path privacy exception names one literal fixture path (review point 5). Evidence:
+  `python3 -m unittest scripts.test_privacy_check` (class `DeclaredExceptions`, fails against the old regex).
+- [x] 12.6 The message gate looks again at the project pause and the reserve mode when it sends a planned report
+  (review point 6). Evidence: `ReportMarkerExceptionTest` (two tests fail without `_report_held`, pass with it).
+- [x] 12.7 The census recognises the reports session by its registered ids or its exact title (also behind the child
+  rename's prefix), never by a phrase inside a longer title (review point 7). Evidence: `ReportsHelperTest` (the
+  mention test fails against the old phrase match, pass now).
+- [x] 12.8 A slot nobody generated is not announced in the next report; `report --status` still prints `MISSED`
+  (review point 8). Evidence: `ReportCollectTest.test_an_earlier_slot_nobody_generated_leaves_no_missed_note` (fails
+  with the old `_notes`), `ReportRenderTest` notes test.

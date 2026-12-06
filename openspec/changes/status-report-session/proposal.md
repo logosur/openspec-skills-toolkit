@@ -42,9 +42,11 @@ must reach the developer even when the reports session cannot be opened.
   answers with the report word for word and uses no tool; the Stop hook compares its answer with the stored file and
   only then records the slot as published. One turn of the reports session per slot, nothing in the background.
 - **e) A ladder when the reports session cannot deliver.** No registered session, a refused open outside a developer
-  turn, or three failed wakes: the supervisor's watcher gets `REPORTDUE` and its Stop gate makes it publish the same
-  stored text in its own session. If the supervisor cannot either, one desktop notification per slot tells the
-  developer where the report is and why it was not shown.
+  turn, or three failed wakes: the supervisor's Stop gate makes it publish the same stored text in its own session in
+  the next turn it takes anyway; nobody wakes a resting supervisor only for that (the watcher's `REPORTDUE` wakes it
+  only when a registered reports session failed, or with the option `wake_supervisor_without_session`). If the
+  supervisor does not take a turn either, one desktop notification per slot for the whole machine tells the developer
+  which projects have a report waiting and which have no reports session.
 - **f) Gates for the session itself.** In a turn the developer opened, the supervisor's Stop gate requires opening and
   registering a missing reports session (once per turn; a refusal is recorded and not retried for a while). An existing
   session with the exact title is adopted without any open.
@@ -55,7 +57,7 @@ must reach the developer even when the reports session cannot be opened.
   needed: each wake message carries the whole job). With it off, the supervisor rotates it in a developer turn: a new
   session with the same title, the old one renamed with a suffix and archived only with archive authorisation.
 - **i) Pauses, fallback and standby.** A paused project generates no report and wakes nobody; the provider-fallback mode
-  and a standby machine hold the delivery; slots missed meanwhile are not back-filled and the next report names them.
+  and a standby machine hold the delivery; slots missed meanwhile are not back-filled and are not announced either (`report --status` still lists them).
 - **j) Project sections.** A project may add sections with its own command, declared in its override
   (`.claude/toolkit-override/supervision.json`, key `reports_sections`, class *declare*), run without a shell, with a
   timeout, from a file tracked by its repository.
@@ -84,8 +86,8 @@ None. No published spec covers helper sessions as a set; the questions-session a
   `NOREPORTS`, notification, auto-adoption), `revival.py` (reason `report`), `hook.py` (reports-session Stop branch,
   supervisor Stop links), `titles.py` and `rc.py` (the new role), `settings.py`, `cli.py`, `selftest.py`;
   `global/hooks/cross-project-message-gate` (the report marker, planned text only); `global/config/supervision.json`;
-  `global/scripts/lib/project_override.py` (one declare key); `global/scheduled-tasks/reanimar-supervisoras/SKILL.md`
-  (the reason `report` in its list; the step that sends is unchanged).
+  `global/scripts/lib/project_override.py` (one declare key). The app task `reanimar-supervisoras` is not touched: it
+  sends the planned text like any other target and never opens a session.
 - Tests: `scripts/toolkit/tests/pieces/test_supervisor_lock.py` (new classes), the self-test floor.
 - Text: `global/skills/supervisa-sesiones/reference/informes.md` (new), `vigilancia.md`, `arranque.md`, `cambios.md`,
   `global/rules/modelo-por-rol.md` (the Messenger row names the reports session too), `global/modules/supervision.yaml`

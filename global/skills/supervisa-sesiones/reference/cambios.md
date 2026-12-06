@@ -49,8 +49,9 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
 ## 2026-12-05 (7): Informes de estado con su propia sesión
 
 1. Lee `informes.md` y, en `vigilancia.md`, las filas `REPORTDUE`, `REPORTLINT`, `REPORTCMD`, `REPORTUNSEEN`, `REPORTFULL`
-   y `SIN SESIÓN DE INFORMES`. La máquina genera tres informes al día; tu parte es abrir su sesión y, cuando salga
-   `REPORTDUE`, mostrarlos tú.
+   y `SIN SESIÓN DE INFORMES`. La máquina genera tres informes al día; tu parte es abrir su sesión en tu primer turno
+   con el desarrollador y, cuando el hook de fin de turno te lo pida, mostrar el informe tú. Sin sesión de informes
+   nadie te despierta para eso.
 2. Una vez ahora, si `reports.enabled` está activa y el proyecto no está en pausa: `$L report --status --session <tu id>`.
    Con `NOREPORTS`, abre la sesión de informes como dice «Abrirla y mantenerla»; si ya existe una con el título exacto,
    regístrala con `$L beat --session <tu id> --reports <id>`.
