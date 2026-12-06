@@ -50,8 +50,10 @@ except an item of a forbidden block. The check SHALL NOT depend on the wording a
 
 - **GIVEN** a scheduled task that writes a name with underscores stuck to it (`_set_remote_control_`,
   `__AskUserQuestion__`, `set_remote_control_`), in camel case (`setRemoteControl`), with hyphens (`ask-user-question`),
-  with another dash (U+2011 and the like), with a zero-width or soft-hyphen character inside, in full-width letters, or
-  split over two lines next to an underscore, outside a forbidden block
+  with another dash (U+2011 and the like), with a zero-width or soft-hyphen character inside, in full-width letters,
+  split over two lines next to an underscore, with a blank beside the underscore (`set_remote _control`), with an HTML
+  character reference for the underscore or a letter (`&#95;`, `&lowbar;`) or with a combining accent over a letter,
+  outside a forbidden block
 - **WHEN** the validator runs
 - **THEN** it reports `scheduled-task-approval` for each one; a name that is the head or the tail of a longer identifier
   (`my_set_remote_control_dir`, `start_session_x`) is not the name

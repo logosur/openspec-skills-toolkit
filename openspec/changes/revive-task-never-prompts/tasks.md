@@ -122,9 +122,11 @@ One item, one commit, its test; the test fails without the change (checked by un
       split over two lines next to an underscore (design D2). Check: `scripts/test_validate_toolkit.py`
       `ScheduledTaskApproval` (seven new tests, one per variant; `test_the_real_scheduled_tasks_pass` and
       `validate-toolkit.py` stay clean).
-- [ ] 9.2 DEFERRED: look-alike letters of another alphabet, and a name split over two lines with no separator at the
-      break. Reason: the first needs a table of confusables, the second would also flag ordinary prose that wraps
-      «set remote control»; neither has been seen, and the gate states its limit (design D2).
+- [ ] 9.2 DEFERRED: look-alike letters of another alphabet, a name split over two lines with no separator at the
+      break (`setRemote` / `Control`), words separated only by blanks (including no-break spaces), and a name cut by
+      markdown code spans. Reason: the first needs a table of confusables; the second and the third would also flag
+      ordinary prose that wraps or says «set remote control»; the fourth needs a markdown parser. None has been seen,
+      and the gate states its limit (design D2). The variants of the fourth review that are small are closed in 10.3.
 
 - [x] 9.3 The two fixes of the first review round that no test watched now have one: the report that finds a session on
       and with a process ends its episode at once (`record()` drops `signaled_at`), and a pass admits wakes only for the
@@ -154,3 +156,11 @@ One item, one commit, its test where there is code; the test fails without the c
       `RC` `PriorityTest` (`test_the_12_5_minute_bound_holds_only_while_the_first_admission_comes_soon_enough`).
 - [x] 10.2 A clock that steps back by more than a window frees the grants of the cap once: written as a known limit in
       design D5, not fixed (it needs a monotonic clock shared by every process that takes a grant).
+- [x] 10.3 The gate closes four more variants (design D2): a blank beside the underscore (`set_remote _control`, also a tab
+      or a no-break space next to it), HTML character references for the underscore, the hyphen or a letter
+      (`&#95;`, `&lowbar;`, `&#x5f;`, `&hyphen;`), and combining marks over a letter. Prose that only looks alike
+      (`_start_ _session_`, `start session`, unknown entities) is not flagged, and `validate-toolkit.py` stays clean.
+      Check: `scripts/test_validate_toolkit.py` `ScheduledTaskApproval`
+      (`test_a_space_next_to_the_underscore_does_not_hide_a_name`, `test_html_entities_for_the_underscore_and_the_hyphen_are_the_name`,
+      `test_combining_marks_inside_a_name_do_not_hide_it`, and the two prose guards). Checked by running the new tests
+      before the change: 15 cases fail, the two guards pass.
