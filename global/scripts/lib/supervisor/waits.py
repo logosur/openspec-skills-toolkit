@@ -1253,7 +1253,7 @@ def gate_check(command, background, terminal=False, cwd=None, max_bound_s=None, 
                 f'{parts[0]}: una espera no se lo pide. ' + REMEDY_DEVELOPER}
     if rule == 'self-match':
         return {'rule': rule, 'proposal': None, 'reason': (
-            f'El patrón «{parts[0]["pattern"]}» de pgrep -f aparece en este mismo comando, así que pgrep encontraría '
+            f'El patrón «{parts[0]["pattern"]}» de pgrep -f o pkill -f aparece en este mismo comando, así que encontraría '
             f'siempre el propio shell y la espera no acabaría nunca. Espera por el pid (`until ! kill -0 <pid> '
             f'2>/dev/null; do sleep 5; done`, dentro de `timeout <segundos>`) o por el trabajo (`heavy-job wait <id> '
             f'--timeout <segundos>`). ' + NO_PROPOSAL)}
