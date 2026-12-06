@@ -7,7 +7,9 @@
 # A scheduled task may name them only as items of a forbidden block: the exact line
 #   Prohibido en esta tarea (piden permiso al desarrollador en una sesión programada):
 # followed by one item per line (`- <tool>` or `- mcp__<server>__<tool>`, optionally in backticks), up to a blank line.
-# Any other mention is an error, whatever its wording (design D2 of the change revive-task-never-prompts).
+# Any other mention is an error, whatever its wording (design D2 of the change revive-task-never-prompts). A name is
+# searched without markdown backslashes, ignoring case and reading `-` as `_`; inside the block only the exact form of
+# this list counts. Limit of the method: it sees names, so an order that describes a tool without naming it gets through.
 #
 # Each entry: the tool's name (as the app exposes it, without the mcp__<server>__ prefix) and why it is here.
 
