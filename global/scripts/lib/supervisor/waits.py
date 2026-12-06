@@ -23,7 +23,7 @@ CLASSES = DEAD_CLASSES + ('OVERLONG', 'QUEUED_TARGET', 'LIVE', 'UNKNOWN_TARGET')
 DEAD_GRACE_S = 120            # a wait younger than this may be about to end by itself: never judged dead
 CACHE_FRESH_S = 1200
 DEFAULT_CLOUD_WAIT_S = 3600   # `cloud-tests wait` without --timeout
-DEFAULT_BUILD_WAIT_S = 3600   # `cloud-tests build-wait` without --timeout-min
+DEFAULT_BUILD_WAIT_S = 5400   # `cloud-tests build-wait` without --timeout-min: the target's 60 min plus its two overheads
 MAX_STEP = 3
 DETACHED_ID = r'\d{8}-\d{6}-[0-9a-f]{6}'
 RUN_ID = r'\d{8}-\d{6}-[0-9a-f]{4}'
@@ -240,7 +240,7 @@ def new_part(shape, text, a, b, ctx, bound, src, canonical=None):
     region = text[a:b]
     return {'shape': shape, 'canonical': canonical, 'bound_s': bound, 'bound_src': src, 'works': False,
             'jobs': DETACHED_RX.findall(region), 'runs': RUN_RX.findall(region), 'pids': [], 'pgreps': [],
-            'files': [], 'content': [], 'absence': None, 'span': (a, b) if ctx['direct'] else None,
+            'files': [], 'content': [], 'absence': None, 'span': (a, b) if ctx['direct'] else None, 'option_span': None,
             'top': ctx['top'], 'sole': ctx['sole'], 'text': region, 'insert_at': None, 'option': None, 'unit': 1,
             'local_refs': local_refs(region, ctx['variables'])}
 
@@ -304,7 +304,8 @@ def analyze_stage(text, a, b, ctx, scan):
             scan.work = True                # a job, not a wait: the queue rules cover it
         elif sub == 'wait':
             canonical_part(text, a, b, ctx, scan, 'heavy-job wait', args, bound, src)
-        elif sub == 'memory' and any(v == '--wait' for v in values):
+        elif sub == 'memory' and any(resolve_option(v, CANONICAL['heavy-job memory --wait']['options']) == '--wait'
+                                     for v in values if v.startswith('--')):
             canonical_part(text, a, b, ctx, scan, 'heavy-job memory --wait', args, bound, src)
         elif sub not in HEAVY_PROBES:
             scan.work = True
@@ -374,26 +375,75 @@ def analyze_stage(text, a, b, ctx, scan):
     scan.work = True
 
 
+# What each canonical wait command accepts, read from its own argparse definition (heavy-job and cloud-tests): the
+# option that bounds it, its unit in seconds, the value it takes without it, and every option of its parser (argparse
+# accepts any unique prefix of a long option, so `--timeout` also reads as `--time` and, for `build-wait`, as
+# `--timeout-min`). `zero_is_none`: a 0 means «without limit» (heavy-job), not «stop at once» (cloud-tests).
+CANONICAL = {
+    'heavy-job wait': {'option': '--timeout', 'unit': 1, 'default': None, 'zero_is_none': True,
+                       'options': ('--help', '--lines', '--timeout'), 'valued': ('--lines', '--timeout')},
+    'heavy-job memory --wait': {'option': '--max-wait', 'unit': 1, 'default': None, 'zero_is_none': True,
+                                'options': ('--help', '--need', '--wait', '--max-wait', '--interval', '--json',
+                                            '--brief'), 'valued': ('--need', '--max-wait', '--interval')},
+    'cloud-tests wait': {'option': '--timeout', 'unit': 1, 'default': DEFAULT_CLOUD_WAIT_S, 'zero_is_none': False,
+                         'options': ('--help', '--timeout', '--interval'), 'valued': ('--timeout', '--interval')},
+    'cloud-tests build-wait': {'option': '--timeout-min', 'unit': 60, 'default': DEFAULT_BUILD_WAIT_S,
+                               'zero_is_none': False, 'options': ('--help', '--timeout-min'),
+                               'valued': ('--timeout-min',)},
+}
+
+
+def resolve_option(token, options):
+    """The long option of `options` that `token` (`--timeout`, `--time=5`) names for argparse, or None."""
+    name = token.split('=', 1)[0]
+    if name in options:
+        return name
+    hits = [o for o in options if len(name) > 2 and o.startswith(name)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def read_option(args, spec):
+    """(value in the option's unit, span of the value in the text, or None) of the last use of the bounding option of
+    a canonical command among its words `args`; (None, None) when it is not given or not a number."""
+    found = (None, None)
+    i = 0
+    while i < len(args):
+        word = args[i]
+        token = word['v']
+        if token.startswith('--') and len(token) > 2:
+            option = resolve_option(token, spec['options'])
+            if option is not None and option in spec['valued']:
+                raw, value, span = word['w'], None, None
+                if '=' in token:
+                    value = token.split('=', 1)[1]
+                    span = (word['s'] + raw.index('=') + 1, word['e'])
+                elif i + 1 < len(args):
+                    value, span = args[i + 1]['v'], (args[i + 1]['s'], args[i + 1]['e'])
+                    i += 1
+                if option == spec['option']:
+                    m = re.fullmatch(r'\d+(?:\.\d+)?', value or '')
+                    found = (float(value), span) if m else (None, None)
+        i += 1
+    return found
+
+
 def canonical_part(text, a, b, ctx, scan, canonical, args, bound, src):
-    seg = text[a:b]
+    spec = CANONICAL[canonical]
     part = new_part('canonical', text, a, b, ctx, bound, src, canonical)
-    option, unit, default = {'heavy-job wait': ('--timeout', 1, None),
-                             'heavy-job memory --wait': ('--max-wait', 1, None),
-                             'cloud-tests wait': ('--timeout', 1, DEFAULT_CLOUD_WAIT_S),
-                             'cloud-tests build-wait': ('--timeout-min', 60, DEFAULT_BUILD_WAIT_S)}[canonical]
-    own = option_seconds(seg, option, unit)
-    own_src = None
-    if own:
-        m = re.search(r'(?<![\w-])' + re.escape(option) + r'(?:=|\s+)(\d+(?:\.\d+)?)', seg)
-        own_src = {'kind': 'option', 'span': (a + m.start(1), a + m.end(1))} if ctx['direct'] else None
-    else:
-        own = default
-        own_src = {'kind': 'default'} if ctx['direct'] else None
-    if own and (part['bound_s'] is None or own < part['bound_s']):
+    value, span = read_option(args, spec)
+    own, own_src = None, None
+    if value is None:
+        if spec['default'] is not None:
+            own, own_src = spec['default'], {'kind': 'default'} if ctx['direct'] else None
+    elif value > 0 or not spec['zero_is_none']:
+        own = value * spec['unit']
+        own_src = {'kind': 'option', 'span': span} if ctx['direct'] and span else None
+    if own is not None and (part['bound_s'] is None or own < part['bound_s']):
         part['bound_s'], part['bound_src'] = own, own_src
     sub = canonical.split()[1]
     word = next((w for w in args if w['v'] == sub), None)
-    part.update(option=option, unit=unit, insert_at=word['e'] if word and ctx['direct'] else None)
+    part.update(option=spec['option'], unit=spec['unit'], option_span=span if ctx['direct'] else None,
+                insert_at=word['e'] if word and ctx['direct'] else None)
     scan.parts.append(part)
 
 
@@ -589,7 +639,7 @@ class Env:
         self.cwd = cwd
         self.unbounded_after_s = cfg.get('unbounded_after_s', settings.WAIT_UNBOUNDED_AFTER_MIN * 60)
         self.max_bound_s = cfg.get('max_bound_s', settings.max_bound_min(cwd) * 60)
-        self.max_canonical_s = cfg.get('max_canonical_s', self.max_bound_s)
+        self.max_canonical_s = cfg.get('max_canonical_s', settings.max_canonical_bound_min(cwd) * 60)
         self.stale_s = cfg.get('stale_s', settings.WAIT_STALE_OUTPUT_MIN * 60)
         self.dev_paths = cfg.get('dev_paths') or developer_paths()
         self.grace_s = cfg.get('grace_s', float(os.environ.get('SUPERVISOR_WAITS_GRACE_S') or DEAD_GRACE_S))
@@ -955,63 +1005,219 @@ def stop_supervised(payload):
 
 # ---------------------------------------------------------------- the launch gate
 
-def suggested(wait, command, seconds):
-    seconds = int(seconds)
-    if wait['canonical'] and 'wait' in wait['canonical']:
-        base = re.sub(r'\s--timeout(?:-min)?(?:=|\s+)\d+', '', command)
-        return f'{base.rstrip()} --timeout{"-min" if "build" in wait["canonical"] else ""} ' \
-               f'{seconds // 60 if "build" in wait["canonical"] else seconds}'
-    return f"timeout {seconds} bash -c {shlex.quote(command)}"
+PROPOSAL_S = 3600           # the bound a proposal gives: one look an hour; the wait is armed again when it ends
+NO_PROPOSAL = ('No hay una orden lista que proponer para esta: acótala a mano, con `timeout <segundos>` delante de la '
+               'espera (o `--timeout <segundos>` si es `heavy-job wait` o `cloud-tests wait`), sin cambiar nada más.')
 
 
-def gate_decide(command, background, terminal=False, cwd=None, max_bound_s=None, dev_paths=None):
-    """What `wait-gate` denies a command for, as (rule, reason), or None. `background` is Bash's run_in_background;
-    `terminal` the app terminal tool: both can run without end, which a foreground Bash call or a Monitor cannot (their
-    tools bound them). Rules: `developer`, `self-match`, `hand-poll`, `unbounded`, `too-long`."""
-    if not (background or terminal):
-        return None
+def bash_accepts(command):
+    """False only when `bash -n` says the command is not valid shell (a missing bash is not a reason to refuse)."""
+    try:
+        return subprocess.run(['bash', '-n', '-c', command], capture_output=True, timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return True
+
+
+def command_word_offset(text, a, b):
+    """Where the command word of the simple command `text[a:b]` starts, after its assignments and the builtins that
+    `timeout` cannot run (`exec`, `command`, `builtin`, `time`)."""
+    ws, _redirs = waitparse.words(text, a, b)
+    i = 0
+    while i < len(ws) and (waitparse.ASSIGNMENT.match(ws[i]['v']) or ws[i]['v'] in ('exec', 'command', 'builtin', 'time', '!')):
+        i += 1
+    return ws[i]['s'] if i < len(ws) else None
+
+
+def judge(command, max_s, max_canonical_s, folders, cwd):
+    """The rule a background command breaks as (rule, wait, parts), or None. The parts are the stages that break it
+    (the open or too long waits, or the hand-made polls)."""
     wait = parse_wait(command)
     if wait is None:
         return None
-    max_s = settings.max_bound_min(cwd) * 60 if max_bound_s is None else max_bound_s
-    max_canonical_s = max_s
-    folders = developer_paths() if dev_paths is None else dev_paths
     for path in wait['files'] + wait['content']:
         if under(resolve_path(path, cwd), folders):
-            return ('developer', f'Esto espera algo que solo el desarrollador puede dejar en {path}: una espera no se lo '
-                    f'pide. ' + REMEDY_DEVELOPER)
+            return 'developer', wait, [path]
     for p in wait['pgreps']:
         try:
             self_match = p['full'] and re.search(p['pattern'], command)
         except re.error:
             self_match = False
         if self_match:
-            return ('self-match', f'El patrón «{p["pattern"]}» de pgrep -f aparece en este mismo comando, así que pgrep '
-                    f'encontraría siempre el propio shell y la espera no acabaría nunca. Espera por el pid (`until ! '
-                    f'kill -0 <pid> 2>/dev/null; do sleep 5; done`, dentro de `timeout <segundos>`) o por el trabajo '
-                    f'(`heavy-job wait <id> --timeout <segundos>`).')
-    if not wait['canonical']:
-        for job in wait['jobs']:
-            return ('hand-poll', f'Esto sondea a mano el trabajo {job}: para eso existe el comando canónico, que '
-                    f'devuelve su código de salida: `heavy-job wait {job} --timeout {min(int(max_s), 3600)}`.')
-        for run in wait['runs']:
-            return ('hand-poll', f'Esto sondea a mano la ejecución en la nube {run}: para eso existe el comando '
-                    f'canónico: `cloud-tests wait {run} --timeout {min(int(max_s), 3600)}`.')
-    open_parts = [part for part in wait['parts'] if part['bound_s'] is None]
-    long_parts = [part for part in wait['parts'] if part['bound_s'] is not None and part['bound_s'] > (
+            return 'self-match', wait, [p]
+    polls = hand_polls(wait)
+    if polls:
+        return 'hand-poll', wait, polls
+    offenders = [part for part in wait['parts'] if part['bound_s'] is None or part['bound_s'] > (
         max_canonical_s if part['canonical'] else max_s)]
-    if open_parts or long_parts:
-        # every stage that waits is judged by itself, whatever surrounds it (B1): a loop that also works is denied
-        # too, but the proposal bounds it and lets it work, and the detector never calls it a dead wait
-        bound = None if open_parts else max(part['bound_s'] for part in long_parts)
-        fix = suggested(wait, command, min(int(max_s), 3600))
-        why = 'no tiene ningún límite de tiempo' if bound is None else \
-            f'su límite ({util.span(bound)}) pasa de {util.span(max_s)}'
-        return ('unbounded' if bound is None else 'too-long',
-                f'Una espera en segundo plano {why}: si su objetivo muere o el patrón nunca coincide, la sesión se '
-                f'queda parada para siempre. Acótala con `timeout`/`--timeout`: `{fix}`. Al acabar el límite, '
-                f'mira el resultado y, si hace falta, vuelve a esperar.')
+    if offenders:
+        # every stage that waits is judged by itself, whatever surrounds it: a loop that also works is denied too, but
+        # the proposal bounds it and lets it work, and the detector never calls it a dead wait
+        open_ = [part for part in offenders if part['bound_s'] is None]
+        return ('unbounded' if open_ else 'too-long'), wait, offenders
     return None
+
+
+def bound_edit(part, command, seconds):
+    """The edit (start, end, text) that puts `seconds` on one offending stage, or None when it cannot be made in
+    place. Canonical waits get their own option; a wait already inside a `timeout` gets that number changed; any
+    other stage runs behind `timeout`, a loop through `bash -c`."""
+    src = part.get('bound_src') or {}
+    n = int(seconds)
+    if part['canonical']:
+        unit = part['unit']
+        value = max(1, n // unit)
+        if src.get('kind') == 'timeout' and part['bound_s'] is not None and src.get('span'):
+            return src['span'][0], src['span'][1], str(n)
+        if part.get('option_span'):
+            return part['option_span'][0], part['option_span'][1], str(value)
+        if part.get('insert_at') is not None:
+            return part['insert_at'], part['insert_at'], f' {part["option"]} {value}'
+        return None
+    if src.get('kind') == 'timeout' and part['bound_s'] is not None and src.get('span'):
+        return src['span'][0], src['span'][1], str(n)
+    span = part.get('span')
+    if span is None:
+        # inside a `bash -c` script: the whole stage of the command runs behind `timeout`, as it is
+        top = part.get('top')
+        if top is None:
+            return None
+        a, b = top
+        if waitparse.block(command, a, b):
+            return a, b, f'timeout {n} bash -c {shlex.quote(command[a:b])}'
+        at = command_word_offset(command, a, b)
+        return None if at is None else (at, at, f'timeout {n} ')
+    if part['shape'] == 'wait' or part.get('local_refs'):
+        return None
+    a, b = span
+    stage = command[a:b]
+    if waitparse.block(command, a, b):
+        return a, b, f'timeout {n} bash -c {shlex.quote(stage)}'
+    at = command_word_offset(command, a, b)
+    return None if at is None else (at, at, f'timeout {n} ')
+
+
+def apply_edits(command, edits):
+    for start, end, text in sorted(edits, reverse=True):
+        command = command[:start] + text + command[end:]
+    return command
+
+
+def outermost(parts):
+    """The parts that are not inside the span of another one (a bound on the outer stage bounds what is inside)."""
+    kept = []
+    for part in sorted(parts, key=lambda p: ((p.get('span') or (0, 0))[0], -(p.get('span') or (0, 0))[1])):
+        span = part.get('span')
+        if span and any(k.get('span') and k['span'][0] <= span[0] and span[1] <= k['span'][1] for k in kept):
+            continue
+        kept.append(part)
+    return kept
+
+
+def poll_edit(part, command, seconds):
+    """The edit that replaces a hand-made poll with the canonical wait on its target, or None."""
+    n = int(min(seconds, part['bound_s'] if part['bound_s'] else seconds))
+    if part['jobs']:
+        text = f'heavy-job wait {part["jobs"][0]} --timeout {n}'
+    elif part['runs']:
+        text = f'cloud-tests wait {part["runs"][0]} --timeout {n}'
+    else:
+        return None
+    span = part.get('span')
+    if span is None and part.get('sole'):
+        span = part.get('top')              # the poll is all of a `bash -c` script: replace the whole stage
+    return None if span is None else (span[0], span[1], text)
+
+
+def fix_once(command, rule, parts, seconds):
+    """One round of a proposal: the command with every stage that breaks `rule` repaired, or None."""
+    edits = []
+    for part in outermost(parts):
+        edit = (poll_edit if rule == 'hand-poll' else bound_edit)(part, command, seconds)
+        if edit is None:
+            return None
+        edits.append(edit)
+    return apply_edits(command, edits) if edits else None
+
+
+def propose(command, first, max_s, max_canonical_s, folders, cwd):
+    """The same command with its limit in its place, or None. Only a command that `judge` lets pass and `bash -n` accepts
+    is ever proposed; when repairing the stages one by one does not lead there, the whole command runs behind `timeout`."""
+    rule, _wait, parts = first
+    if rule in ('developer', 'self-match'):
+        return None
+    candidate, current = command, (rule, parts)
+    for _ in range(4):
+        repaired = fix_once(candidate, current[0], current[1], min(max_s if current[0] != 'hand-poll' else PROPOSAL_S, PROPOSAL_S))
+        if repaired is None or repaired == candidate:
+            break
+        candidate = repaired
+        verdict = judge(candidate, max_s, max_canonical_s, folders, cwd)
+        if verdict is None:
+            if bash_accepts(candidate):
+                return candidate
+            break
+        if verdict[0] in ('developer', 'self-match'):
+            break
+        current = (verdict[0], verdict[2])
+    whole = f'timeout {int(min(max_s, PROPOSAL_S))} bash -c {shlex.quote(command)}'
+    if judge(whole, max_s, max_canonical_s, folders, cwd) is None and bash_accepts(whole):
+        return whole
+    return None
+
+
+def gate_check(command, background, terminal=False, cwd=None, max_bound_s=None, dev_paths=None, max_canonical_s=None):
+    """What `wait-gate` denies a command for, as {rule, reason, proposal}, or None. `proposal` is the same command with
+    its limit in its place (it passes this gate and `bash -n`), or None when no safe one exists: the reason then
+    says so. `background` is Bash's run_in_background; `terminal` the app terminal tool: both can run without end,
+    which a foreground Bash call or a Monitor cannot (their tools bound them). Rules: `developer`, `self-match`,
+    `hand-poll`, `unbounded`, `too-long`."""
+    if not (background or terminal):
+        return None
+    max_s = settings.max_bound_min(cwd) * 60 if max_bound_s is None else max_bound_s
+    max_c = max(settings.max_canonical_bound_min(cwd) * 60, max_s) if max_canonical_s is None else max_canonical_s
+    folders = developer_paths() if dev_paths is None else dev_paths
+    verdict = judge(command, max_s, max_c, folders, cwd)
+    if verdict is None:
+        return None
+    rule, wait, parts = verdict
+    if rule == 'developer':
+        return {'rule': rule, 'proposal': None, 'reason': f'Esto espera algo que solo el desarrollador puede dejar en '
+                f'{parts[0]}: una espera no se lo pide. ' + REMEDY_DEVELOPER}
+    if rule == 'self-match':
+        return {'rule': rule, 'proposal': None, 'reason': (
+            f'El patrón «{parts[0]["pattern"]}» de pgrep -f aparece en este mismo comando, así que pgrep encontraría '
+            f'siempre el propio shell y la espera no acabaría nunca. Espera por el pid (`until ! kill -0 <pid> '
+            f'2>/dev/null; do sleep 5; done`, dentro de `timeout <segundos>`) o por el trabajo (`heavy-job wait <id> '
+            f'--timeout <segundos>`). ' + NO_PROPOSAL)}
+    proposal = propose(command, verdict, max_s, max_c, folders, cwd)
+    ending = (f'Orden propuesta, la misma con el límite en su sitio: `{proposal}`. Al acabar el límite, mira el '
+              f'resultado y, si hace falta, vuelve a esperar.') if proposal else NO_PROPOSAL
+    if rule == 'hand-poll':
+        part = parts[0]
+        if part['jobs']:
+            alt = (f'`heavy-job wait {part["jobs"][0]} --timeout {PROPOSAL_S}`', f'el trabajo {part["jobs"][0]}')
+        else:
+            alt = (f'`cloud-tests wait {part["runs"][0]} --timeout {PROPOSAL_S}`',
+                   f'la ejecución en la nube {part["runs"][0]}')
+        return {'rule': rule, 'proposal': proposal, 'reason': (
+            f'Esto sondea a mano {alt[1]}: para eso existe el comando canónico, que devuelve su código de salida: '
+            f'{alt[0]}. ' + ending)}
+    caps = [max_c if part['canonical'] else max_s for part in parts]
+    if rule == 'unbounded':
+        why = 'no tiene ningún límite de tiempo'
+    else:
+        long_ = next(part for part, cap in zip(parts, caps) if part['bound_s'] is not None and part['bound_s'] > cap)
+        why = (f'tiene un límite de {util.span(long_["bound_s"])}, por encima de las '
+               f'{util.span(max_c if long_["canonical"] else max_s)} que se permiten')
+    return {'rule': rule, 'proposal': proposal, 'reason': (
+        f'Una espera en segundo plano {why}: si su objetivo muere o el patrón nunca coincide, la sesión se queda '
+        f'parada para siempre. Acótala con `timeout`/`--timeout`. ' + ending)}
+
+
+def gate_decide(command, background, terminal=False, cwd=None, max_bound_s=None, dev_paths=None, max_canonical_s=None):
+    """`gate_check` as the (rule, reason) pair the hook prints, or None."""
+    verdict = gate_check(command, background, terminal, cwd, max_bound_s, dev_paths, max_canonical_s)
+    return None if verdict is None else (verdict['rule'], verdict['reason'])
 
 
 def cmd_waits(args):

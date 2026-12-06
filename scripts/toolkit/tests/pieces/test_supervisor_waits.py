@@ -217,8 +217,32 @@ class BoundTest(WaitsBase):
     def test_cloud_tests_defaults(self):
         self.assertEqual(self.parse('cloud-tests wait %s' % RUN_ID)['bound_s'], 3600)
         self.assertEqual(self.parse('cloud-tests wait %s --timeout 7200' % RUN_ID)['bound_s'], 7200)
-        self.assertEqual(self.parse('cloud-tests build-wait b1')['bound_s'], 3600)
+        self.assertEqual(self.parse('cloud-tests build-wait b1')['bound_s'], 5400)   # 60 min of the target + 2 × 15
         self.assertEqual(self.parse('cloud-tests build-wait b1 --timeout-min 30')['bound_s'], 1800)
+
+    def test_options_are_read_as_each_cli_reads_them(self):
+        # C4 of the review: argparse takes a unique prefix of a long option, `=` for the value, the last use of an
+        # option, and `build-wait` counts minutes where the other waits count seconds
+        bound = lambda cmd: self.parse(cmd)['bound_s']
+        self.assertEqual(bound('cloud-tests build-wait %s --timeout 10800' % RUN_ID), 10800 * 60)
+        self.assertEqual(bound('cloud-tests build-wait %s --timeout=5' % RUN_ID), 300)
+        self.assertEqual(bound('cloud-tests build-wait %s --time 5' % RUN_ID), 300)
+        self.assertEqual(bound('cloud-tests build-wait %s --timeout-min 30' % RUN_ID), 1800)
+        self.assertEqual(bound('cloud-tests wait %s --time 7200' % RUN_ID), 7200)
+        self.assertEqual(bound('cloud-tests wait %s --timeout=7200 --interval 30' % RUN_ID), 7200)
+        self.assertEqual(bound('cloud-tests wait %s --interval 30' % RUN_ID), 3600)
+        self.assertEqual(bound('cloud-tests --repo /x wait %s --timeout 600' % RUN_ID), 600)
+        self.assertEqual(bound('cloud-tests wait %s --timeout 600 --timeout 900' % RUN_ID), 900)
+        self.assertEqual(bound('heavy-job wait %s --timeout=90' % JOB_ID), 90)
+        self.assertEqual(bound('heavy-job wait --tim 90 %s' % JOB_ID), 90)
+        self.assertEqual(bound('heavy-job wait %s -n 5 --timeout 90' % JOB_ID), 90)
+        self.assertIsNone(bound('heavy-job wait %s -n 5' % JOB_ID))
+        self.assertIsNone(bound('heavy-job wait %s --timeout 0' % JOB_ID))      # 0 means without limit for heavy-job
+        self.assertEqual(bound('cloud-tests wait %s --timeout 0' % RUN_ID), 0)    # and «stop at once» for cloud-tests
+        self.assertEqual(bound('heavy-job memory --need 3 --wait --max-wait 600'), 600)
+        self.assertEqual(bound('heavy-job memory --wait --max 600'), 600)
+        self.assertEqual(self.parse('heavy-job memory --need 3 --wa')['shape'], 'canonical')
+        self.assertIsNone(self.parse('heavy-job memory --need 3'))
 
     def test_bare_sleep_and_follow(self):
         self.assertEqual(self.parse('sleep 90')['bound_s'], 90)
@@ -291,6 +315,32 @@ class BoundTest(WaitsBase):
         cls, proof = self.classify(cmd)
         self.assertEqual(cls, 'OVERLONG')
         self.assertIn('límite', proof)
+
+    def test_a_canonical_wait_has_its_own_longer_cap(self):
+        # review point 4: a cloud wait armed past an account's usage limit ends by itself, so it is not OVERLONG at 2 h
+        cmd = 'cloud-tests wait %s --timeout 21600' % RUN_ID
+        self.add_session(100)
+        self.add_wait(101, 100, cmd, age=600)
+        self.assertEqual(self.classify(cmd)[0], 'LIVE')
+        long_cmd = 'cloud-tests wait %s --timeout 36000' % RUN_ID
+        self.add_wait(102, 100, long_cmd, age=600)
+        cls, proof = self.classify(long_cmd, pid=102)
+        self.assertEqual(cls, 'OVERLONG')
+        self.assertIn('8 h', proof)
+
+    def test_the_hand_made_cap_stays_at_its_own_value(self):
+        cmd = "timeout 6h bash -c 'until [ -f /tmp/some-result ]; do sleep 5; done'"
+        self.add_session(100)
+        self.add_wait(101, 100, cmd, age=600)
+        self.assertEqual(self.classify(cmd)[0], 'OVERLONG')
+
+    def test_the_canonical_cap_is_a_setting(self):
+        cmd = 'heavy-job wait %s --timeout 7200' % JOB_ID
+        self.add_job(state='running')
+        self.add_session(100)
+        self.add_wait(101, 100, cmd, age=600)
+        self.assertEqual(self.classify(cmd, max_canonical_s=3600)[0], 'OVERLONG')
+        self.assertEqual(self.classify(cmd, max_canonical_s=7200)[0], 'LIVE')
 
     def test_heavy_job_wait_without_a_timeout_past_the_limit(self):
         cmd = 'heavy-job wait %s' % JOB_ID

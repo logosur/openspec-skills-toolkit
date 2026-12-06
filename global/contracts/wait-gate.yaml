@@ -31,6 +31,57 @@ probes:
     stdin: {tool_name: Bash, tool_input: {command: "~/.claude/scripts/supervisor-lock wait --owner local_x --timeout 21600", run_in_background: true}}
     exit: [0]
     stdout: empty
+  - name: a canonical wait behind a path is denied
+    stdin: {tool_name: Bash, tool_input: {command: "~/.claude/scripts/heavy-job wait 20990101-000000-abcdef", run_in_background: true}}
+    exit: [0]
+    stdout: json
+    contains: 'heavy-job wait --timeout 3600 20990101-000000-abcdef'
+  - name: a canonical wait piped into tail is denied and the proposal keeps the pipe
+    stdin: {tool_name: Bash, tool_input: {command: "heavy-job wait 20990101-000000-abcdef 2>&1 | tail -40", run_in_background: true}}
+    exit: [0]
+    stdout: json
+    contains: '--timeout 3600 20990101-000000-abcdef 2>&1 | tail -40'
+  - name: a canonical wait followed by a report is denied and the proposal keeps the report
+    stdin: {tool_name: Bash, tool_input: {command: "heavy-job wait 20990101-000000-abcdef; echo fin", run_in_background: true}}
+    exit: [0]
+    stdout: json
+    contains: '20990101-000000-abcdef; echo fin'
+  - name: a loop followed by a tail of a file is denied
+    stdin: {tool_name: Bash, tool_input: {command: "until grep -q Ready dev.log; do sleep 1; done; tail -5 dev.log", run_in_background: true}}
+    exit: [0]
+    stdout: json
+    contains: 'timeout 3600 bash -c'
+  - name: a follow piped into grep is denied
+    stdin: {tool_name: Bash, tool_input: {command: "tail -f x.log | grep ERR", run_in_background: true}}
+    exit: [0]
+    stdout: json
+    contains: 'timeout 3600 tail -f x.log | grep ERR'
+  - name: a hand-made poll followed by the canonical wait is denied
+    stdin: {tool_name: Bash, tool_input: {command: "until heavy-job jobs | grep 20990101-000000-abcdef | grep -qE \"finished|failed\"; do sleep 30; done; heavy-job wait 20990101-000000-abcdef | tail -3", run_in_background: true}}
+    exit: [0]
+    stdout: json
+    contains: 'heavy-job wait 20990101-000000-abcdef --timeout'
+  - name: a cloud wait of ten hours piped into tail is denied
+    stdin: {tool_name: Bash, tool_input: {command: "cloud-tests wait 20990101-000000-abcd --timeout 36000 | tail -5", run_in_background: true}}
+    exit: [0]
+    stdout: json
+    contains: 'cloud-tests wait 20990101-000000-abcd --timeout 3600 | tail -5'
+  - name: a cloud wait of six hours piped into tail passes
+    stdin: {tool_name: Bash, tool_input: {command: "cloud-tests wait 20990101-000000-abcd --timeout 21600 | tail -5", run_in_background: true}}
+    exit: [0]
+    stdout: empty
+  - name: a detached job followed by its bounded wait passes
+    stdin: {tool_name: Bash, tool_input: {command: "heavy-job run --detach --kind test -- make test; heavy-job wait 20990101-000000-abcdef --timeout 3600", run_in_background: true}}
+    exit: [0]
+    stdout: empty
+  - name: a development server in the background is not a wait
+    stdin: {tool_name: Bash, tool_input: {command: "npm run dev > dev.log 2>&1 &", run_in_background: true}}
+    exit: [0]
+    stdout: empty
+  - name: the closing watcher is exempt
+    stdin: {tool_name: Bash, tool_input: {command: "~/.claude/scripts/supervisor-lock wait-closer --owner local_x", run_in_background: true}}
+    exit: [0]
+    stdout: empty
   - name: a corrupt config keeps the gate working
     stdin: {tool_name: Bash, tool_input: {command: "until grep -q Ready dev.log; do sleep 1; done", run_in_background: true}}
     corrupt_config: true
