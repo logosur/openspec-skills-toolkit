@@ -2,6 +2,7 @@
 (reads only its own process subtree)."""
 import json
 import os
+import shutil
 import time
 
 from scripts.toolkit.tests.pieces.test_supervisor_waits import LOOP
@@ -79,6 +80,20 @@ class OwnerGateTest(GateBase):
         with open(cache_path, 'w') as fh:
             json.dump(cache, fh)
         self.assertEqual(self.stop('cli-sup'), '')
+
+    def test_a_wait_that_ended_after_the_cache_was_written_blocks_nothing(self):
+        # the watcher does not run during the supervisor's turn: the cache can name a process that is gone (review C2)
+        shutil.rmtree(os.path.join(self.proc, '101'))
+        self.assertEqual(self.stop('cli-sup'), '')
+        self.assertEqual([w for w in self.cache()['waits'] if w['pid'] == 101], [])
+
+    def test_a_reused_pid_is_not_the_wait_of_the_cache(self):
+        shutil.rmtree(os.path.join(self.proc, '101'))
+        self.add_wait(101, self.cli_pid, 'sleep 1', age=5, cwd=self.repo_dir)
+        self.assertEqual(self.stop('cli-sup'), '')
+
+    def test_a_wait_that_is_still_there_still_blocks(self):
+        self.assertIn('waits --text local_a', self.stop('cli-sup'))
 
     def test_a_stale_cache_blocks_nothing(self):
         cache_path = os.path.join(self.env['SUPERVISOR_LOCK_HOME'], 'waits', f'{self.key}.cache.json')
