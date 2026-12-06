@@ -632,9 +632,7 @@ def _notes(owner, key, slot_epoch, tz):
             continue
         entry = state['slots'].get(sid)
         if entry is None:
-            if skipped_by_pause(owner, epoch):
-                continue
-            notes.append({'time': sid[11:], 'kind': 'missed', 'reason': None})
+            continue   # never generated (a machine switched off, a pause): nothing to say; `report --status` still shows MISSED
         elif entry.get('status') in ('superseded', 'giveup'):
             notes.append({'time': sid[11:], 'kind': 'undelivered', 'reason': entry.get('reason') or 'held'})
     return notes
