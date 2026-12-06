@@ -311,11 +311,11 @@ def _section_supervision(snap, cap):
         out.append(f'Su última señal fue a las {sup["heartbeat"]}.')
     if not sup.get('reports_session'):
         out.append(NO_REPORTS_SESSION)
-    notes = snap.get('notes') or []
+    # a slot nobody generated (a machine switched off at night, a pause) is not announced as a failure: only a report
+    # that was generated and did not reach him is named
+    notes = [n for n in snap.get('notes') or [] if n.get('kind') != 'missed']
 
     def note(n):
-        if n.get('kind') == 'missed':
-            return f'El informe de las {n.get("time")} no se generó.'
         return (f'El informe de las {n.get("time")} no se pudo entregar: '
                 f'{REASON_WORDS.get(n.get("reason"), REASON_DEFAULT)}.')
     out += _folded(notes, cap, note) if notes else []

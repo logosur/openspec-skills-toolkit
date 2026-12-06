@@ -441,6 +441,11 @@ reports._heavy_items = boom
 
     def test_a_failing_collector_never_breaks_its_caller(self):
         self.write_lock()
+    def test_an_earlier_slot_nobody_generated_leaves_no_missed_note(self):
+        self.write_lock(started='2026-12-04T00:00:00+00:00')
+        snap = self.collect(now='2026-12-05T10:05:00+00:00')
+        self.assertEqual([n for n in snap['notes'] if n['kind'] == 'missed'], [])
+
         out = self.call("""
 now = datetime.datetime.fromisoformat('2026-12-05T10:05:00+00:00').timestamp()
 owner = json.load(open(os.path.join(os.path.expanduser('~'), '.claude', 'supervisor', 'locks', 'demo.json')))
@@ -558,7 +563,7 @@ print(json.dumps(render.render(snap)))
         notes = [{'time': '02:00', 'kind': 'missed', 'reason': None},
                  {'time': '18:00', 'kind': 'undelivered', 'reason': 'archived'}]
         text = self.render(sample_snapshot(notes=notes))
-        self.assertIn('El informe de las 02:00 no se generó.', text)
+        self.assertNotIn('no se generó', text)   # a missed slot is not announced (design D12)
         self.assertIn('El informe de las 18:00 no se pudo entregar: la sesión de informes estaba archivada.', text)
 
     def test_the_same_snapshot_gives_the_same_bytes_under_another_zone_and_locale(self):
