@@ -26,6 +26,25 @@ reference machine are not copied here: the toolkit names no machine.
   one line and exits 1 **without running the command**.
 - **HECHO (preference xattr):** a throwaway scope started with `--property=ManagedOOMPreference=avoid` carries the
   extended attribute `user.oomd_avoid="1"` on its cgroup: the user manager conveys the preference.
+- **HECHO (the property alone is not enough, follow-up of 2026-12-06; re-checked in the third follow-up):** probed on a
+  throwaway scope of systemd 255.4 (started with `systemd-run --user --scope --unit=<own name> sleep 300`, stopped by
+  that exact name): `systemctl --user set-property --runtime <unit> ManagedOOMPreference=avoid` on a live unit makes
+  `systemctl --user show -p ManagedOOMPreference` say `avoid` but leaves the cgroup WITHOUT `user.oomd_avoid`
+  (`getxattr` → `ENODATA`), before and after the call. So a runtime property change does not make the manager write the
+  attribute.
+- **OBSERVACIÓN (not re-run, not a fact of this design):** the first follow-up reported that `systemctl --user
+  daemon-reload` makes the manager write `user.oomd_avoid=1` for a unit whose property says `avoid`, and that
+  `set-property … =none` leaves an existing attribute in place until the next `daemon-reload` removes it. How it was
+  seen (which scope, which sequence) was not recorded, and neither the independent review nor the third follow-up
+  repeated it: `daemon-reload` re-realizes every unit of the user manager, including the app's and the desktop's, so it
+  is not run on a probe. Nothing here depends on it being true. Its only use is the reason for setting the runtime
+  property next to the attribute (so that, if a reload does re-realize the cgroup, the manager agrees with it rather
+  than dropping it); if it is false, that property is harmless and `status` still flags a disagreement.
+- **HECHO (the attribute can be written directly):** the cgroup directory of the user's own unit is owned by the user, and
+  `setxattr(cgroup, "user.oomd_avoid", "1")` and `removexattr` succeed and read back the same bytes the manager writes
+  (`1`). Writing it did not need `daemon-reload`, `sudo` or any other property.
+- **HECHO (owner condition):** the unit's cgroup and `user@<uid>.service` have the same owner (the user) on the reference
+  machine, which is the condition of the man page for respecting the attribute under that monitored ancestor.
 - **HECHO (man page, systemd.resource-control, 255):** for memory-pressure candidates, systemd-oomd respects those
   attributes "if the unit's cgroup is owned by root, or if the unit's cgroup owner, and the owner of the monitored
   ancestor cgroup are the same". The monitored `user@<uid>.service` cgroup and the app scope are both owned by the
@@ -99,10 +118,21 @@ hook also calls `prctl(PR_SET_PDEATHSIG, SIGTERM)`: when the wrapper dies, the c
     `guard.log`. Its stdio is /dev/null and its own session (`setsid`) so a hangup does not reach it; the slot locks are
     closed (`N>&-` in the shim for the descriptors below 10, then the rest) so it never pins a slot.
   - `sh` (dash) cannot redirect to a descriptor above 9: the start-byte pipe is moved to a single-digit number first.
+- **Follow-up (2026-12-06): the wait after the command ended is cheap.** When the command of a `hold` ends and leaves a
+  child (a server an emulator keeps), the guard used to scan `/proc` every 2 s until that child ended. Now it reads the
+  scope's `cgroup.procs` (one small file; **HECHO**, probed on a throwaway scope: it lists only the guard when alone and
+  the child while it lives) and scans only when the guard is alone; the look-ups come further apart (2 s doubling up to
+  30 s). Launcher death is still caught by the blocking descriptor, so everything still dies with its launcher at once.
+  Outside its own scope (a fake launcher) the file cannot be trusted and the answer is "unknown": it scans, with the same
+  backoff. A process that escaped the scope and keeps the mark is found by that scan once the scope is empty.
+- **Known limits kept (2026-12-06, review minors 5 and 6; tasks 9.7 and 9.8).** The start cap of `hold` covers only the
+  throwaway probe: the real `systemd-run` is exec'd, so a bus that dies in the milliseconds between probe and exec could
+  hold the slots, and only a watcher outliving the exec could cap it. A guard killed on purpose before its launcher
+  brings back the earlier behaviour (the job outlives its launcher; `status` and `scan` list it as an orphan).
 - `--detach` must survive the session: no flag and no guard. Product decision, 2026-12-06: with `pdeathsig` true a job
   dies with the session that launched it, and `--detach` is the way out; documented in the README, the rule and
   `heavy-job --help`.
-- Off switch: `pdeathsig: false` in the piece (the old behaviour: only the command gets the signal).
+- Off switch: `pdeathsig: false` in the piece (the old behaviour: no signal and no guard; when the launcher dies, the command and its children keep running).
 
 ## D3 — Admission by real pressure (cpu pool only)
 
@@ -177,6 +207,22 @@ Before admitting a compile-and-test job, after the slot and queue rules, `admiss
   has a new scope name, so the next job applies it again; nothing persists across a restart.
 - `oom-avoid status` prints, for each matching unit, its preference and whether the xattr is there, the owner check
   of the man page, and the policy. `--dry-run` prints the `systemctl` lines without running them.
+- **Follow-up (2026-12-06) — making it effective and telling the truth.** Decision: `apply` sets the runtime property
+  (so that a later `daemon-reload` is expected to keep the attribute instead of removing it: see the observation in the
+  facts, not re-run) AND writes the attribute on the cgroup itself,
+  then reads it back; a unit counts as applied only if the read-back matches. Not `daemon-reload`: it re-realizes every
+  user unit, a side effect far wider than one attribute. `reset` sets `none` and removes the attribute, and checks it.
+  A failure on a unit is named, the other units are still done, and the command exits 1. `status` reads the attribute
+  from the cgroup and says per unit `efectivo: sí/no` and why; "yes" needs the attribute present, readable and the
+  owner condition true, and it flags a property that disagrees with the attribute (a reload would drop it). An
+  attribute that cannot be read (no xattr support, an error) is "no se pudo leer", never "absent". The `sample` pass
+  re-checks, while a job runs and `oom_avoid` is on, each matching unit and applies where the attribute is missing:
+  the app takes a new scope name when it is relaunched, and a reload may have dropped it. `HEAVY_JOB_XATTR_FAKE_DIR`
+  keeps the attributes in plain files so the double tests do not depend on the filesystem; one real test uses a
+  throwaway scope of its own and the real syscalls, and skips where there is no user manager or no attribute support.
+  **HIPÓTESIS (still not proven):** that systemd-oomd, under real pressure, honours the directly written attribute
+  exactly as it does the one the manager writes. Fact in favour: oomd reads the extended attribute of the candidate
+  cgroup, and the bytes are the same; proving it needs real pressure, which is forbidden here.
 - **HIPÓTESIS (not proven here):** that systemd-oomd picks the job before the app in a real pressure episode. Proving it
   needs real pressure, which is forbidden; the operator turns it on after review and the D5 series shows the outcome.
 - Tests: a fake `systemctl` (`HEAVY_JOB_SYSTEMCTL`) and the fake cgroup tree; the real `set-property` is never called.
@@ -196,8 +242,13 @@ writes `memory-hold.json` (`since`; `last` on each held pass; deleted by a pass 
 a `last` older than 45 min is not current). Held for `revive_memory_hold_max_min` (30; 0 = no cap), a pass lets through
 one supervisor despite WAIT (`RELEASE-MEMORY`, the memory cap joins `revive_max_per_pass`: the lower wins), unless the
 verdict's `psi.some.avg10` is above `admission_psi_some_max_pct` of the `heavy-job` piece (then `HOLD-MEMORY … the cap does
-not apply`), or the verdict is UNKNOWN without a reading. The watchdog asks `memory_gate.held_for_min()` and, if it
-answers, its notice says "held for N min, it will wake by itself, nothing to do"; an exhausted revive keeps the old text.
+not apply`). Follow-up (2026-12-06): an UNKNOWN verdict without a reading no longer stays held for ever: past the cap it
+also lets one supervisor through per release window (a persistent failure of `heavy-job memory` would otherwise stop every
+supervisor). The release is per time window: `memory-release.json` (`at`) is read and written by `trim` inside the `revive.json` lock, so
+ten concurrent passes release one supervisor, not one each (`revive_memory_release_window_min`, 10; 0 = per pass; a GO
+deletes it). The watchdog asks `memory_gate.held_state()` and, if it answers, its notice says "held for N min, it will wake
+by itself, nothing to do"; when the verdict is UNKNOWN it says instead that the memory could not be read and since when
+(`unknown_since` in the hold file, kept while the readings keep failing). An exhausted revive keeps the old text.
 The system pressure of `memory --json` is what is compared (same source as the verdict), not the user cgroup's.
 
 ## D7 — Config, neutral by default

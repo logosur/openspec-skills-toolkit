@@ -77,3 +77,67 @@ killed. Locally at most five test files per command and one test command at a ti
 - [x] 8.7 The test files of this change protect themselves when started as scripts.
       Check: `LooseScriptProtectionTest` in `test_heavy_job_scope.py` passes (static order of the imports, the package
       defaults, and a loose run of `test_heavy_job_orphans.py` with a marked fake `systemd-run` that is never called).
+
+## 9. Follow-up after the second review (2026-12-06)
+
+One item, one commit, its test; the test fails without the change (checked by undoing it once).
+
+- [x] 9.1 `oom-avoid` is effective and honest: `apply` writes the cgroup attribute and reads it back, `reset` removes it
+      and checks it, `status` reports property, attribute and `efectivo: sí/no` per unit, the `sample` pass re-checks
+      while a job runs. Facts and the open hypothesis in design D6.
+      Check: `test_heavy_job_oom_avoid.py` (`OomEffectTest`, `OomReconcileTest`, and `RealScopeTest` on a throwaway scope).
+- [x] 9.2 An UNKNOWN memory reading no longer holds the revive for ever: past the cap one supervisor per pass goes
+      through, and the watchdog notice says the memory could not be read and since when (not "nothing to do").
+      Check: `HoldCapTest` and `HoldNoticeTest` in `test_supervisor_memory_gate.py`.
+- [x] 9.3 The memory cap releases one supervisor per time window (`revive_memory_release_window_min`), not per pass.
+      Check: `HoldCapTest` in `test_supervisor_memory_gate.py` (ten concurrent `revive --json` wake exactly one; window
+      0 keeps the old behaviour; a GO forgets the release).
+- [x] 9.4 The texts about `pdeathsig: false` say what happens: nothing is stopped when the launcher dies, the command and
+      its children keep running (the docstring, the rule, the spec and the design said the command still got SIGTERM).
+      Check: `DocumentedTest` in `test_heavy_job_scope.py`.
+- [x] 9.5 The guard of a `hold` waits cheaply once the command ended and left a child alive: one small file per look-up,
+      look-ups further apart each time, a scan only when the scope is empty. Everything still dies with its launcher.
+      Check: `GuardIdleTest` in `test_heavy_job_scope.py` (growing gaps, one scan only after the scope emptied) and
+      `GuardTest` (unchanged behaviour); real probe of `job_cgroup_busy` on a throwaway scope.
+- [x] 9.6 `QueueTest.test_waiters_start_in_arrival_order` no longer races: the waiters take weight 2 on a pool of 2, so
+      they run one at a time and the lines they append show the order they were let in (with weight 1, w1 and w2 start
+      together and their `echo`s raced; hypothesis from reading the test, the flake itself was not reproduced; the
+      assertion is unchanged). Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_heavy_job.QueueTest`.
+- [ ] 9.7 DEFERRED, minor 5 (a `hold`'s start cap covers only the probe scope): the real `systemd-run` is exec'd, so
+      nothing is left to time it out. A cap needs a watcher process that outlives the exec and kills the held process
+      when the shim's byte never arrives, with its own tests against a `systemd-run` that answers the probe and hangs the
+      second call. That is a new process in a delicate path for a window of milliseconds between probe and exec; it
+      deserves its own change.
+- [ ] 9.8 DEFERRED, minor 6 (the guard killed before its launcher brings back the old behaviour): protecting the guard
+      needs a guard of the guard, which only moves the same question one step. `heavy-job status` and `scan` already list
+      what a dead runner leaves as orphans with its `kill <PID>`. Left as a documented limit.
+
+## 10. Follow-up after the independent review of the follow-up (2026-12-06)
+
+One item, one commit, its test; the test fails without the change (checked by undoing it once).
+
+- [x] 10.1 The preference is never left on without jobs: the periodic pass leaves the mark (`oom-avoid.json`) when it
+      applies avoid itself, so the pass that follows takes it off once no job runs (case: `oom_avoid` switched on
+      while a `hold` already runs). Check: `OomReconcileTest.test_switching_on_while_a_job_runs_leaves_nothing_on_once_it_ends`
+      in `test_heavy_job_oom_avoid.py`.
+- [x] 10.2 `oom-avoid apply` exits 1 when no unit matches (it protected nothing); `reset` and `apply --dry-run` still
+      exit 0. Check: `OomCommandTest.test_apply_that_matches_no_unit_fails_and_reset_does_not`.
+- [x] 10.3 `oom-avoid status` says what `efectivo: sí` rests on (the attribute and its owner were read) and what it does
+      not (that oomd respects it under pressure). Check: `OomEffectTest.test_status_says_effective_only_after_reading_the_attribute`
+      and `test_status_does_not_describe_what_was_checked_when_nothing_is_effective`.
+- [x] 10.4 The texts that said "one per pass" say "one per `revive_memory_release_window_min` window" (watchdog notice,
+      `memory_gate.py` docstring, the spec scenarios and the design). Check: `HoldNoticeTest` in
+      `test_supervisor_memory_gate.py` (the notice says `cada 10 min`, and `por pasada` only with a window of 0).
+- [x] 10.5 When `memory-release.json` cannot be written the notes of `revive --json` say so (`NOWINDOW-MEMORY`): the cap
+      is back to one supervisor per pass. Check: `HoldCapTest.test_an_unwritable_release_record_is_said_in_the_notes`.
+- [x] 10.6 Two mutations of the review no longer survive: `oom_apply_unit` without the read-back, and `xattr_read` taking
+      any error for "absent". Check: `OomModuleTest` in `test_heavy_job_oom_avoid.py` (a write that leaves nothing is not
+      applied, a remove that leaves it is not reset, and the real `xattr_read` is run with `os.getxattr` failing with
+      each errno).
+- [x] 10.7 `oom-avoid --help` and the docstring say that with `oom_avoid` off the periodic pass undoes a hand `apply` once
+      no job runs. Check: `OomCommandTest.test_the_help_says_that_the_periodic_pass_undoes_a_hand_apply_when_the_policy_is_off`
+      and `test_with_the_policy_off_the_next_pass_without_jobs_undoes_a_hand_apply` (the behaviour the help describes).
+- [x] 10.8 The design no longer gives as fact that `daemon-reload` writes and removes the attribute: it is an observation
+      that was not re-run (a reload re-realizes every unit of the user manager). What was re-checked on a throwaway scope:
+      `set-property --runtime` alone leaves the cgroup without the attribute, and a direct `setxattr`/`removexattr`
+      works. Check: design D6 facts; `RealScopeTest` still exercises the direct write.

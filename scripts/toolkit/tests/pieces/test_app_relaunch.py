@@ -364,6 +364,44 @@ class UnknownTable(Relaunch):
         self.assertTrue(out.startswith('UNKNOWN'), out)
         self.assertEqual(self.launches(), [])
 
+    def test_a_table_that_lists_processes_and_lets_none_be_read_is_unknown_not_dead(self):
+        self.missing_long_enough()
+        for pid in (500, 501):
+            os.makedirs(os.path.join(self.proc, str(pid)))              # listed, but no `status` can be read
+        code, out = self.check()
+        self.assertTrue(out.startswith('UNKNOWN'), out)
+        self.assertEqual(self.launches(), [])
+        self.app_alive()                                                # one readable process makes the table readable
+        code, out = self.check()
+        self.assertTrue(out.startswith('RETURNED'), out)
+
+    def test_an_unreadable_table_for_a_quarter_of_an_hour_is_told_once(self):
+        self.missing_long_enough()
+        self.check(extra=self.gone())
+        self.clock += 14 * 60
+        self.check(extra=self.gone())
+        self.assertEqual([c for c in self.recorded() if c.startswith('notify-send')], [])
+        self.clock += 60
+        self.check(extra=self.gone())
+        self.clock += 60
+        self.check(extra=self.gone())
+        notices = [c for c in self.recorded() if c.startswith('notify-send')]
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn('no se relanza nada', notices[0])
+        self.assertEqual(self.launches(), [])
+        self.check()                                                    # readable again: the episode is over
+        self.assertNotIn('unknown_notified_at', self.read_state())
+        self.clock += 3600
+        self.check(extra=self.gone())
+        self.clock += 15 * 60
+        self.check(extra=self.gone())
+        self.assertEqual(len([c for c in self.recorded() if c.startswith('notify-send')]), 2)
+
+    def test_a_rehearsal_never_notifies_about_an_unreadable_table(self):
+        self.write_state({'proc_unknown_since': self.clock - 3600, 'launches': []})
+        self.check('--dry-run', extra=self.gone())
+        self.assertEqual([c for c in self.recorded() if c.startswith('notify-send')], [])
+
     def test_status_says_unknown(self):
         code, out = self.run_script('status', '--json', extra=self.gone())
         self.assertEqual(json.loads(out)['app_state'], 'unknown')
@@ -498,6 +536,164 @@ class StateTrouble(Relaunch):
         self.assertEqual(self.read_state()['launches'], [T0, T0 + 181, T0 + 362])
 
 
+class StateTroubleNotice(Relaunch):
+    """2026-12-06 (review): with a state that cannot be written the app stayed dead and nobody knew. Once per episode a
+    desktop notification, a mark in $XDG_RUNTIME_DIR, and `status` says it."""
+
+    def setUp(self):
+        super().setUp()
+        self.runtime = os.path.join(self.tmp, 'runtime')
+        os.makedirs(self.runtime)
+        self.extra = {'XDG_RUNTIME_DIR': self.runtime}
+        self.mark = os.path.join(self.runtime, 'app-relaunch-state.json')
+
+    def notices(self):
+        return [c for c in self.recorded() if c.startswith('notify-send ')]
+
+    @unittest.skipIf(os.getuid() == 0, 'a read-only directory does not stop root')
+    def test_one_notification_per_episode_a_mark_and_status_saying_it(self):
+        self.missing_long_enough()
+        open(os.path.join(self.state, '.lock'), 'w').close()
+        os.chmod(self.state, 0o555)
+        self.addCleanup(os.chmod, self.state, 0o755)
+        for _ in range(4):
+            code, out = self.check(extra=self.extra)
+            self.assertEqual(code, 1, out)
+            self.clock += 181
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(len(self.notices()), 1, 'once per episode, not once per tick')
+        self.assertIn('La reapertura automática de la app no puede funcionar', self.notices()[0])
+        with open(self.mark) as fh:
+            self.assertEqual(json.load(fh)['since'], T0)
+        code, out = self.run_script('status', extra=self.extra)
+        self.assertIn('state: CANNOT BE WRITTEN since', out)
+        report = json.loads(self.run_script('status', '--json', extra=self.extra)[1])
+        self.assertEqual(report['state_trouble']['since'], T0)
+
+    @unittest.skipIf(os.getuid() == 0, 'a read-only directory does not stop root')
+    def test_the_mark_goes_when_the_state_can_be_written_again_and_the_next_episode_notifies_again(self):
+        self.missing_long_enough()
+        os.chmod(self.state, 0o555)
+        self.check(extra=self.extra)
+        os.chmod(self.state, 0o755)
+        self.assertTrue(os.path.exists(self.mark))
+        self.clock += 181
+        code, out = self.check(extra=self.extra)
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(self.mark))
+        self.assertNotIn('CANNOT BE WRITTEN', self.run_script('status', extra=self.extra)[1])
+        os.chmod(self.state, 0o555)
+        self.clock += 2000
+        self.check(extra=self.extra)
+        os.chmod(self.state, 0o755)
+        self.assertEqual(len(self.notices()), 2)
+
+    @unittest.skipIf(os.getuid() == 0, 'a read-only directory does not stop root')
+    def test_a_quiet_tick_that_writes_nothing_does_not_end_the_episode(self):
+        """The mark goes only after a write that worked. With the app alive and nothing to change a tick writes
+        nothing; it must not take the mark off then, and must write (and only then clear it) once it can."""
+        self.app_alive()
+        self.assertEqual(self.check(extra=self.extra)[0], 0)
+        with open(self.mark, 'w') as fh:
+            json.dump({'since': T0, 'why': 'disk full'}, fh)
+        os.chmod(self.state, 0o555)
+        self.addCleanup(os.chmod, self.state, 0o755)
+        self.clock += 60
+        code, out = self.check(extra=self.extra)
+        self.assertEqual(code, 1, out)
+        self.assertTrue(os.path.exists(self.mark), 'nothing could be written: the episode is not over')
+        os.chmod(self.state, 0o755)
+        self.clock += 60
+        code, out = self.check(extra=self.extra)
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(self.mark), 'the state was written again')
+
+    def test_a_quiet_tick_without_a_mark_still_writes_nothing(self):
+        self.app_alive()
+        self.check(extra=self.extra)
+        before = os.stat(os.path.join(self.state, 'state.json')).st_mtime_ns
+        self.clock += 60
+        self.assertEqual(self.check(extra=self.extra), (0, ''))
+        self.assertEqual(os.stat(os.path.join(self.state, 'state.json')).st_mtime_ns, before)
+
+    @unittest.skipIf(os.getuid() == 0, 'a read-only directory does not stop root')
+    def test_without_a_runtime_dir_it_still_refuses_to_launch_and_does_not_fail_on_the_mark(self):
+        self.missing_long_enough()
+        os.chmod(self.state, 0o555)
+        self.addCleanup(os.chmod, self.state, 0o755)
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn('NO-STATE', out)
+        self.assertEqual(self.launches(), [])
+
+    @unittest.skipIf(os.getuid() == 0, 'a read-only directory does not stop root')
+    def test_a_dry_run_neither_notifies_nor_leaves_a_mark(self):
+        self.missing_long_enough()
+        os.chmod(self.state, 0o555)
+        self.addCleanup(os.chmod, self.state, 0o755)
+        self.check('--dry-run', extra=self.extra)
+        self.assertEqual(self.notices(), [])
+        self.assertFalse(os.path.exists(self.mark))
+
+
+class QuietTick(Relaunch):
+    """2026-12-06 (review): with the app alive and nothing to change, a tick wrote an ALIVE line to the journal and
+    rewrote state.json every minute (about 4,000 lines a day)."""
+
+    def state_stamp(self):
+        stat = os.stat(os.path.join(self.state, 'state.json'))
+        return stat.st_mtime_ns, stat.st_ino
+
+    def test_the_first_sighting_says_alive_and_the_next_ticks_say_and_write_nothing(self):
+        self.app_alive()
+        code, out = self.check()
+        self.assertTrue(out.startswith('ALIVE pid=4242'), out)
+        before = self.state_stamp()
+        for _ in range(4):
+            self.clock += 60
+            code, out = self.check()
+            self.assertEqual((code, out), (0, ''), out)
+        self.assertEqual(self.state_stamp(), before, 'state.json was not rewritten')
+        self.assertFalse(os.path.exists(os.path.join(self.state, 'log')))
+        self.clock += 60                               # five minutes on: the refresh is written, still no line
+        self.assertEqual(self.check(), (0, ''))
+        self.assertEqual(self.read_state()['last_seen_alive'], T0 + 300)
+
+    def test_last_seen_alive_is_refreshed_every_few_minutes_not_every_tick(self):
+        self.app_alive()
+        self.check()
+        self.clock += 120
+        self.check()
+        self.assertEqual(self.read_state()['last_seen_alive'], T0)
+        self.clock += 200
+        self.check()
+        self.assertEqual(self.read_state()['last_seen_alive'], T0 + 320)
+
+    def test_an_outage_still_records_when_it_was_last_seen_and_when_it_came_back(self):
+        self.app_alive()
+        self.check()
+        self.clock += 400
+        self.check()                                   # refreshed: T0 + 400
+        self.app_gone()
+        self.clock += 60
+        self.check()
+        self.app_alive()
+        self.clock += 60
+        code, out = self.check()
+        self.assertIn('RETURNED pid=4242 by=other', out)
+        last = self.read_state()['last_return']
+        self.assertEqual(last['last_seen_alive'], T0 + 400)
+        self.assertEqual(last['at'], T0 + 520)
+
+    def test_the_dry_run_still_says_alive_and_writes_nothing(self):
+        self.app_alive()
+        self.check()
+        before = self.state_stamp()
+        code, out = self.check('--dry-run')
+        self.assertTrue(out.startswith('ALIVE'), out)
+        self.assertEqual(self.state_stamp(), before)
+
+
 class Pressure(Relaunch):
     """Relaunching into a memory that is still under pressure only feeds the next kill."""
 
@@ -562,6 +758,57 @@ class Pressure(Relaunch):
         self.pressure(70.0)
         self.check()
         self.clock += 119
+        code, out = self.check()
+        self.assertTrue(out.startswith('DEFER'), out)
+        self.clock += 1
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+
+    def test_the_postponement_starts_again_after_a_stretch_that_was_not_waiting_for_memory(self):
+        self.pressure(90.0)
+        self.missing_long_enough()
+        code, out = self.check()
+        self.assertTrue(out.startswith('DEFER'), out)
+        lock = os.path.join(self.locks, 'locks', 'demo.json')
+        with open(lock) as fh:
+            saved = fh.read()
+        os.remove(lock)                                  # hours without a supervisor on this host
+        self.clock += 3 * 3600
+        code, out = self.check()
+        self.assertTrue(out.startswith('NO-SUPERVISION'), out)
+        self.assertIsNone(self.read_state()['defer_since'])
+        with open(lock, 'w') as fh:
+            fh.write(saved)
+        code, out = self.check()
+        self.assertTrue(out.startswith('DEFER'), out)    # a fresh postponement, not a cap already used up
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(len(self.defer_lines()), 2)
+
+    def test_the_postponement_starts_again_after_a_hold_too(self):
+        """A tick held by the developer's hold waits for him, not for memory: the minutes it lasts do not count against
+        the cap, so the first tick after the hold postpones afresh instead of relaunching at once."""
+        self.pressure(90.0)
+        self.missing_long_enough()
+        code, out = self.check()
+        self.assertTrue(out.startswith('DEFER'), out)
+        self.assertEqual(self.run_script('--hold', '100', '--reason', 'package upgrade')[0], 0)
+        self.clock += 60
+        code, out = self.check()
+        self.assertTrue(out.startswith('HELD'), out)
+        self.assertIsNone(self.read_state()['defer_since'])
+        self.clock += 100 * 60
+        code, out = self.check()
+        self.assertIn('DEFER', out)                      # a fresh postponement, not a cap already used up
+        self.assertNotIn('RELAUNCHED', out)
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(len(self.defer_lines()), 2)
+
+    def test_the_cap_has_a_ceiling_whatever_the_config_says(self):
+        self.configure(pressure_defer_max_min=100000)
+        self.pressure(90.0)
+        self.missing_long_enough()
+        self.check()
+        self.clock += 120 * 60 - 1
         code, out = self.check()
         self.assertTrue(out.startswith('DEFER'), out)
         self.clock += 1
