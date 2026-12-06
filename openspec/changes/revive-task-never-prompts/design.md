@@ -138,6 +138,15 @@ stopped by a hook cannot be tested without the real app.
 - The list lives in `scripts/` (a tool of this repository, not exported) because only the validator reads it.
 - `heavy-job` UNKNOWN is treated as WAIT (the rule of the memory admission: never as if it were GO).
 - The gate also caught the account-switch scheduled task (`suggest_connectors` and `set_remote_control`, evidence
-  `evidence/gate-fails-on-develop.txt`). It is fixed in the same change: it names the missing connectors in its summary
-  and leaves Remote Control to each project's supervisor. The text that `account-switch brief` prints for connectors is
-  read by interactive sessions too and is left as it is; the task says not to follow it.
+  `evidence/gate-fails-on-develop.txt`). It is fixed in the same change, and what that task no longer does is a
+  decision, not an omission:
+  - **Missing connectors go to the summary as «Necesita decisión: conectar <nombres> en esta cuenta».** That is the
+    documented way for a scheduled task to hand over something only the developer decides; authorising a connector is
+    his alone, from a session in front of him. The task runs `account-switch brief --scheduled`, which gives the
+    missing connectors as data and names no tool of the list; the interactive `brief` keeps its Connect step.
+  - **Remote Control of the sessions of a supervision is restored by their supervisor**, without grace: after an
+    account switch those sessions have no process, so they are lost (D3) and `RCOFF` names them at once, within the
+    admission (D4).
+  - **Remote Control of sessions outside any supervision is restored by nobody after an account switch.** It is a
+    known limit: the task could only do it with `set_remote_control`, which opens an approval dialog in a scheduled
+    session, so it never worked without his click. The developer switches it on from the app when he returns.
