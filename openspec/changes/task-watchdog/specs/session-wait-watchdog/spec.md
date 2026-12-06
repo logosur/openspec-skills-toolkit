@@ -90,14 +90,10 @@ code and end time, the missing pid, the file's size and age).
 - **THEN** the class is `QUEUED_TARGET` and it is not a dead wait
 
 ### Requirement: Bounds are read from the command
-The detector SHALL take a wait's bound from a leading `timeout N`, `--timeout`, `--timeout-min`, `--max-wait` or a counted
-`for` loop with `sleep`, and the documented defaults of `cloud-tests wait` (3600 s) and `cloud-tests build-wait` (90
-min). Each option SHALL be read as the CLI of its subcommand reads it: its unit (`heavy-job wait --timeout` and
-`cloud-tests wait --timeout` are seconds, `cloud-tests build-wait --timeout-min` and its abbreviation `--timeout` are
-minutes), unique prefixes, `--opt=value` and the last use. A compound command SHALL be judged stage by stage. A wait with
-no bound alive for `wait_unbounded_after_min` SHALL be `UNBOUNDED`; a wait with a bound above `wait_max_bound_min`
-(`wait_max_canonical_bound_min` for a canonical wait) SHALL be `OVERLONG` unless an earlier class holds. The proof of a
-loop without a bound SHALL NOT call it bounded.
+The detector SHALL take a wait's bound from the command, reading each option as the CLI of its subcommand does, and
+SHALL judge a compound command stage by stage. A wait with no bound alive for `wait_unbounded_after_min` SHALL be
+`UNBOUNDED`; one with a bound above `wait_max_bound_min` (`wait_max_canonical_bound_min` for a canonical wait) SHALL be
+`OVERLONG` unless an earlier class holds.
 
 #### Scenario: An unbounded loop past the limit
 - **GIVEN** an `until` loop with no `timeout`, alive 25 min, target unresolved, `wait_unbounded_after_min` 20
@@ -117,7 +113,18 @@ loop without a bound SHALL NOT call it bounded.
 #### Scenario: Minutes are minutes
 - **GIVEN** `cloud-tests build-wait <id> --timeout 10800`
 - **WHEN** its bound is read
-- **THEN** it is 10800 minutes, not seconds
+- **THEN** it is 10800 minutes, not seconds; `heavy-job wait --timeout` and `cloud-tests wait --timeout` are seconds, and
+  without an option the defaults are 3600 s for `cloud-tests wait` and 90 min for `cloud-tests build-wait`
+
+#### Scenario: Unique prefixes and the last use
+- **GIVEN** `cloud-tests wait <run> --time 600 --timeout=900`
+- **WHEN** its bound is read
+- **THEN** it is 900 seconds
+
+#### Scenario: A loop without a bound is not called bounded
+- **GIVEN** an `until` loop that does its own work, with no `timeout`
+- **WHEN** it is classified
+- **THEN** its proof does not say it is bounded
 
 #### Scenario: A wait followed by a report
 - **GIVEN** `heavy-job wait <id>; echo fin` alive 30 min with no `--timeout`
@@ -227,10 +234,21 @@ SHALL give the `waits --text` and `waits --sent` commands (or, for its own wait,
 ### Requirement: A supervised session cannot end its own turn over its own dead wait
 The Stop hook of a supervised session, of a questions session and of a closing session SHALL check the waits under its
 own CLI process and SHALL block once per `(pid, class)` when one is dead, with the same text as `waits --text`. It SHALL
-work without the supervisor's cache and SHALL fail open. It SHALL start no process and take no lock of another tool: a
-cloud run's state is read from the ledger file, and only for a wait old enough to be judged. It SHALL finish within a
-budget of 2 s and, when the budget is spent, let the turn end and write that to the hook log; the watcher SHALL have a
-budget per round.
+work without the supervisor's cache, SHALL fail open, SHALL start no process or take a lock of another tool, and SHALL
+finish within a time budget.
+
+#### Scenario: A cloud run's state is read from the ledger
+- **GIVEN** a wait for a cloud run old enough to be judged
+- **WHEN** the check classifies it
+- **THEN** the run's state is read from the ledger file, no `cloud-tests` process is started and a young wait is not
+  looked up at all
+
+#### Scenario: The budget is spent
+- **GIVEN** the check has used its 2 s budget
+- **WHEN** another wait remains to classify
+- **THEN** the turn ends without a block and the hook log says so; the watcher has a budget per round and judges the
+  rest in the next one
+
 
 #### Scenario: A child ends its turn with a dead loop
 - **GIVEN** a supervised child whose CLI process runs a `JOB_DONE` loop
@@ -269,12 +287,10 @@ SHALL be a candidate with reason `deadwait`, and `wait-closer` SHALL hand it to 
 - **THEN** it prints `WORKING` for that child, as today
 
 ### Requirement: New background waits are born bounded
-The PreToolUse hook `wait-gate` SHALL deny a `Bash` call with `run_in_background: true`, or a terminal-tool command, that
-contains a wait (design D2) with no bound or with a bound above `wait_max_bound_min` (above
-`wait_max_canonical_bound_min` for a canonical wait). Every stage of a compound command SHALL be judged as a wait of its
-own. The reason SHALL include the same command with the limit in place on the offending stage; that command SHALL pass
-the same check and `bash -n`, and when no such command exists the reason SHALL say so and how to bound it by hand. It SHALL NOT judge foreground `Bash` or `Monitor`, which the tools already bound, nor the
-supervisor's watcher commands.
+The PreToolUse hook `wait-gate` SHALL deny a `Bash` call with `run_in_background: true`, or a terminal-tool command, in
+which any stage of the command is a wait (design D2) with no bound or a bound above its cap. The reason SHALL include the
+same command with the limit in place on that stage, passing the same check and `bash -n`, or say how to bound it by hand.
+It SHALL NOT judge foreground `Bash`, `Monitor` or the supervisor's watcher commands.
 
 #### Scenario: The harness's usual until loop
 - **WHEN** a session calls Bash in the background with `until grep -q "Ready" dev.log; do sleep 1; done`
