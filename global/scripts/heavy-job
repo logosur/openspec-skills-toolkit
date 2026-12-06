@@ -96,7 +96,7 @@ oomd preference (`heavy-job oom-avoid status|apply|reset [--dry-run]`, config `o
 `ManagedOOMPreference=avoid|none` at runtime (`systemctl --user set-property --runtime`) on the live units matching
 `oom_avoid_globs` (the app scopes and the desktop shell). With `oom_avoid` true, a scoped `run`/`hold` applies avoid
 while its job runs and `run` puts `none` back when no other heavy-job unit is alive; after a `hold`, the next `sample`
-does it. avoid with no job running would only move oomd's pick to the shell or a project service, so it is never left
+does it (the supervision watchdog runs it; without that module, `oom-avoid reset` by hand). avoid with no job running would only move oomd's pick to the shell or a project service, so it is never left
 on. Nothing persists across a restart. $HEAVY_JOB_SYSTEMCTL names systemctl (tests: a fake).
 
 Queue (first come, first served): a job is admitted only if it is the oldest live waiter. Without it, a

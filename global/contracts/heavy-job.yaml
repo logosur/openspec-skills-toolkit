@@ -47,3 +47,8 @@ probes:
     args: [oom-avoid, apply, --dry-run]
     env: {HEAVY_JOB_SYSTEMCTL: "{dir}/no-systemctl"}
     exit: [0]
+  - name: the oomd preference status says the policy
+    args: [oom-avoid, status]
+    env: {HEAVY_JOB_SYSTEMCTL: "{dir}/no-systemctl", HEAVY_JOB_CGROUP_ROOT: "{dir}/no-cgroup"}
+    exit: [0]
+    contains: oom_avoid desactivado
