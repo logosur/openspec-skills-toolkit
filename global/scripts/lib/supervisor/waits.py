@@ -844,7 +844,9 @@ def sent_records(key):
 
 def attended(key, rec):
     sent = sent_records(key).get(rec['wid'])
-    return bool(sent and sent.get('delivery') in ATTENDING and (util.num(sent.get('step')) or 0) >= rec.get('step', 1))
+    if not isinstance(sent, dict):         # a corrupt record counts as no record: the wait is not attended
+        return False
+    return bool(sent.get('delivery') in ATTENDING and (util.num(sent.get('step')) or 0) >= (util.num(rec.get('step')) or 1))
 
 
 def current_step(key, wid, now=None):
@@ -943,9 +945,9 @@ def bump(path, key, limit, now=None, keep_s=48 * 3600):
         data = {k: v for k, v in (data if isinstance(data, dict) else {}).items()
                 if isinstance(v, dict) and now - (util.num(v.get('at')) or 0) < keep_s}
         entry = data.get(key) or {'n': 0}
-        if entry['n'] >= limit:
+        if (util.num(entry.get('n')) or 0) >= limit:
             return False
-        data[key] = {'n': entry['n'] + 1, 'at': now}
+        data[key] = {'n': (util.num(entry.get('n')) or 0) + 1, 'at': now}
         util.write_json_atomic(path, data)
     return True
 

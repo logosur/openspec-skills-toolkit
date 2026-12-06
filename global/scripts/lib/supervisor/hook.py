@@ -14,6 +14,20 @@ from . import (
 )
 
 
+def first_block(blocks):
+    """The first non-empty reason of `blocks` ((name, thunk) pairs, in order). A block that raises is logged and counts
+    as empty: it must not silence the ones after it."""
+    for name, check in blocks:
+        try:
+            reason = check()
+        except Exception:
+            util.hook_log('hook-errors.log', f'stop-block {name}\n' + traceback.format_exc().rstrip())
+            continue
+        if reason:
+            return reason
+    return ''
+
+
 def in_selftest_sandbox(pid, sandbox):
     """True when process `pid` runs inside the self-test sandbox `sandbox` (its environment names it)."""
     try:
@@ -209,23 +223,24 @@ def _hook_decide(raw):
     if wait_armed(payload, local):
         # only once the watcher check passed, so this block never uses up the one block of the turn
         if not payload.get('stop_hook_active'):
-            try:
-                # the developer's own messages first; a cut is resumed, never closed
-                reason = (developer.developer_block(owner, local, payload) or paused_limit_block(owner, local)
-                          or interrupted.cut_block(owner, local)
-                          or waits.stop_block(owner, local)
-                          or fairness.queue_block(owner, local) or fairness.slot_block(owner, local)
-                          or titles.stop_block(owner, local)
-                          or actions.stop_block(owner, local)
-                          or rc.stop_block(owner, local)
-                          or ('' if closing.closer_attending(owner) else closable.closable_block(owner, local))
-                          or cloud.cloud_block(owner, local)
-                          or backlog.guard_block(owner, local) or backlog.idle_block(owner, local, payload)
-                          or language.english_block(payload, session)
-                          or guard_report.report_block(owner, local, payload, session))
-            except Exception:
-                util.hook_log('hook-errors.log', traceback.format_exc().rstrip())
-                reason = ''
+            # the developer's own messages first; a cut is resumed, never closed. Every block stands alone: one that
+            # raises (a corrupt state file) is logged and skipped, never the end of the chain (review C3)
+            reason = first_block((
+                ('developer', lambda: developer.developer_block(owner, local, payload)),
+                ('paused-limit', lambda: paused_limit_block(owner, local)),
+                ('cut', lambda: interrupted.cut_block(owner, local)),
+                ('waits', lambda: waits.stop_block(owner, local)),
+                ('queue', lambda: fairness.queue_block(owner, local)),
+                ('slots', lambda: fairness.slot_block(owner, local)),
+                ('titles', lambda: titles.stop_block(owner, local)),
+                ('actions', lambda: actions.stop_block(owner, local)),
+                ('rc', lambda: rc.stop_block(owner, local)),
+                ('closable', lambda: '' if closing.closer_attending(owner) else closable.closable_block(owner, local)),
+                ('cloud', lambda: cloud.cloud_block(owner, local)),
+                ('backlog-guard', lambda: backlog.guard_block(owner, local)),
+                ('backlog-idle', lambda: backlog.idle_block(owner, local, payload)),
+                ('english', lambda: language.english_block(payload, session)),
+                ('report', lambda: guard_report.report_block(owner, local, payload, session))))
             if reason:
                 return json.dumps({'decision': 'block', 'reason': reason})
         return ''
