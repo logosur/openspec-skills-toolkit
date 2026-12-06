@@ -21,7 +21,8 @@ back. `check` relaunches it when ALL of these hold:
      until a slot frees.
   5. the memory is not under pressure: while `some avg10` of /proc/pressure/memory is above `max_memory_pressure_pct`
      (30; 0 turns the check off; a missing file means no pressure) the relaunch is postponed with a `DEFER` line and no
-     relaunch slot used, for at most `pressure_defer_max_min` minutes (15): after that it relaunches anyway.
+     relaunch slot used, for at most `pressure_defer_max_min` minutes (15, never more than 120): after that it relaunches anyway; a tick that stops at
+     NO-SESSION, NO-SUPERVISION or HELD restarts that count.
 
 How: `systemd-run --user --scope --slice=app.slice --unit=app-relaunch-<desktop id>-<epoch> -- gtk-launch <desktop
 id>` (`gio launch <entry>` without gtk-launch), with the user manager's environment (`systemctl --user
@@ -34,7 +35,8 @@ A quiet tick leaves no trace: with the app alive and nothing to change, a normal
 file (`last_seen_alive` is refreshed at most every `ALIVE_REFRESH_S`, so it is that precise); the first sighting and the
 dry run still print `ALIVE`. When the state cannot be written nothing is launched (`NO-STATE`, exit 1) and, once per
 episode, a desktop notification says so and a mark is left in $XDG_RUNTIME_DIR (`app-relaunch-state.json`); `status`
-shows it, and it goes away with the first tick that can write again.
+shows it, and it goes away with the first tick that can write again. A process table that stays unreadable for 15 minutes
+(UNKNOWN, or every process listed and none readable) is told once, the same way, to the developer.
 
 Outcome words (first word of the line): OFF, ALIVE, HELD, NO-SESSION, NO-SUPERVISION, WAIT, STARTING, BRAKE, DEFER, UNKNOWN,
 NO-STATE, NO-ENTRY, NO-ENV, NO-LAUNCHER, RELAUNCHED, FAILED; with --dry-run the launch becomes `would relaunch with: <command>`
@@ -42,7 +44,7 @@ and nothing is launched, notified or written. --missing-for (dry run only) prete
 
 Config piece `app-relaunch` (off in the toolkit): enabled, after_min, max_per_hour, max_memory_pressure_pct,
 pressure_defer_max_min, hold_max_min, desktop_id, process_name,
-notify_title, notify_text, notify_state_title, notify_state_text. State and log: $APP_RELAUNCH_HOME (default ~/.claude/state/app-relaunch).
+notify_title, notify_text, notify_state_title, notify_state_text, notify_unknown_title, notify_unknown_text. State and log: $APP_RELAUNCH_HOME (default ~/.claude/state/app-relaunch).
 Environment (tests): APP_RELAUNCH_HOME, APP_RELAUNCH_PROC_ROOT, APP_RELAUNCH_NOW (epoch), APP_RELAUNCH_HOST,
 SUPERVISOR_LOCK_HOME, PROJECT_PAUSE_BIN, CLAUDE_TOOLKIT_CONFIG_DIR, XDG_RUNTIME_DIR (the state-trouble mark).
 
@@ -82,6 +84,9 @@ DEFAULTS = {
     'desktop_id': 'com.anthropic.Claude',
     'process_name': 'claude-desktop',
     'notify_title': 'La app de Claude no se queda abierta',
+    'notify_unknown_title': 'La reapertura automática de la app no ve los procesos',
+    'notify_unknown_text': ('No se puede leer la tabla de procesos desde las {since}: no se sabe si la app está abierta y '
+                            'no se relanza nada hasta que se pueda leer.'),
     'notify_state_title': 'La reapertura automática de la app no puede funcionar',
     'notify_state_text': ('No se puede escribir su estado ({why}) desde las {since}, así que no relanza la app aunque se '
                           'cierre. Libera espacio o permisos en la carpeta de estado.'),
@@ -89,6 +94,8 @@ DEFAULTS = {
                     'las {until}. Ábrela a mano cuando puedas y revisa la memoria del equipo.'),
 }
 WINDOW_S = 3600
+UNKNOWN_NOTICE_S = 15 * 60          # a process table unreadable this long is told once to the developer
+PRESSURE_DEFER_CEILING_MIN = 120   # whatever `pressure_defer_max_min` says, a relaunch is never postponed longer
 ALIVE_REFRESH_S = 300            # `last_seen_alive` is written at most this often while the app just stays alive
 TROUBLE_MARK = 'app-relaunch-state.json'
 KEEP_S = 24 * 3600
@@ -228,23 +235,26 @@ def app_pids(root: str, name: str, uid: int | None = None) -> list[int] | None:
     """PIDs of the app's main process in the process table at `root`: this user's, not a zombie, executable or argv[0]
     named `name` (an upgrade's ` (deleted)` suffix removed), and no `--type=` argument (the helpers all have one). The
     real helpers' command line is ONE string with spaces inside and a single NUL at the end, so `--type=` is looked for
-    in the whole line, not in separate arguments. None when the process table itself cannot be read: unknown is not
-    «dead», and nothing may be relaunched on it."""
+    in the whole line, not in separate arguments. None when the process table itself cannot be read, or lists processes
+    and lets none be read: unknown is not «dead», and nothing may be relaunched on it."""
     uid = os.getuid() if uid is None else uid
     found = []
     try:
         entries = os.listdir(root)
     except OSError:
         return None
+    listed = readable = 0
     for entry in entries:
         if not entry.isdigit():
             continue
+        listed += 1
         base = os.path.join(root, entry)
         try:
             with open(os.path.join(base, 'status'), encoding='utf-8', errors='replace') as fh:
                 status = fh.read()
         except OSError:
             continue
+        readable += 1
         fields = dict(line.split(':', 1) for line in status.splitlines() if ':' in line)
         try:
             if int(fields.get('Uid', '').split()[0]) != uid:
@@ -270,6 +280,8 @@ def app_pids(root: str, name: str, uid: int | None = None) -> list[int] | None:
             exe = exe[:-len(' (deleted)')]
         if os.path.basename(exe) == name or os.path.basename(argv[0].split(' ')[0]) == name:
             found.append(int(entry))
+    if listed and not readable:
+        return None             # every process is listed and none can be read (a hidepid mount, a sandbox): unknown
     return sorted(found)
 
 
@@ -471,6 +483,18 @@ def unknown_table(st: State, root: str, t: float, write: bool) -> int:
                        f'nothing is launched', t, write)
     else:
         print(f'UNKNOWN the process table {root} still cannot be read; nothing is launched')
+    since = st.data['proc_unknown_since']
+    if write and t - since >= UNKNOWN_NOTICE_S and not st.data.get('unknown_notified_at'):
+        st.data['unknown_notified_at'] = t           # once per episode, like the trail line
+        cfg = config()
+        sender = shutil.which('notify-send')
+        if sender:
+            try:
+                text = cfg['notify_unknown_text'].format(since=time.strftime('%H:%M', time.localtime(since)))
+            except (KeyError, IndexError, ValueError):
+                text = cfg['notify_unknown_text']
+            _run([sender, '-a', 'app-relaunch', '-u', 'critical', cfg['notify_unknown_title'], text])
+        log('UNKNOWN', f'still unreadable since {stamp(since)}; the developer was told', t, write)
     st.save()
     return 0
 
@@ -552,6 +576,7 @@ def run_check(args) -> int:
         if pids is None:
             return unknown_table(st, root, t, write)
         d.pop('proc_unknown_since', None)
+        d.pop('unknown_notified_at', None)
         if pids:
             was_missing = bool(d.get('missing_since'))
             first_sight = d.get('last_seen_alive') is None
@@ -568,6 +593,7 @@ def run_check(args) -> int:
             log('MISSING', f'app not running (last seen alive {stamp(d.get("last_seen_alive"))})', t, write)
         hold = d.get('hold') or {}
         if hold and hold.get('until', 0) > t:
+            d['defer_since'] = None            # a postponement counts only the minutes spent actually waiting for memory
             st.save()
             print(f'HELD until {stamp(hold["until"])}: {hold.get("reason", "")}')
             return 0
@@ -577,6 +603,7 @@ def run_check(args) -> int:
         session = graphical_session()
         if not session:
             d['session_since'] = None
+            d['defer_since'] = None
             st.save()
             print('NO-SESSION no active local graphical session of this user')
             return 0
@@ -584,6 +611,7 @@ def run_check(args) -> int:
             d['session_since'] = t
         lock = supervision_lock()
         if not lock:
+            d['defer_since'] = None
             st.save()
             print('NO-SUPERVISION no supervisor lock of an unpaused project on this host')
             return 0
@@ -615,20 +643,21 @@ def run_check(args) -> int:
         # Relaunching while the memory is still under pressure only feeds the next kill, and the app task that revives
         # the supervisors wakes them all at once. So wait, for at most pressure_defer_max_min: nothing stays stopped.
         limit = float(cfg['max_memory_pressure_pct'])
-        cap_s = float(cfg['pressure_defer_max_min']) * 60
+        cap_min = min(float(cfg['pressure_defer_max_min']), PRESSURE_DEFER_CEILING_MIN)
+        cap_s = cap_min * 60
         pressure = memory_pressure(root) if limit > 0 else None
         deferred_for = (t - d['defer_since']) if d.get('defer_since') else 0.0
         if pressure is not None and pressure > limit and cap_s > 0:
             if not d.get('defer_since'):
                 d['defer_since'] = t
                 log('DEFER', f'memory pressure {pressure:.1f}% is above {limit:g}%: relaunch postponed for up to '
-                             f'{cfg["pressure_defer_max_min"]:g} min (no relaunch slot used)', t, write)
+                             f'{cap_min:g} min (no relaunch slot used)', t, write)
                 st.save()
                 return 0
             if deferred_for < cap_s:
                 st.save()
                 print(f'DEFER memory pressure {pressure:.1f}% is above {limit:g}%; postponed for {span(deferred_for)} of at '
-                      f'most {cfg["pressure_defer_max_min"]:g} min')
+                      f'most {cap_min:g} min')
                 return 0
         entry = desktop_entry(cfg['desktop_id'])
         if not entry:
