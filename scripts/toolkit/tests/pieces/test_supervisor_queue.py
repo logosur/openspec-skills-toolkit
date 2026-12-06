@@ -92,6 +92,27 @@ class VitalsInLinesTest(QueueBase):
         self.assertIn('waiting=0', held[0])
         self.assertNotIn('decision=needed', held[0])
 
+    def test_the_idle_line_does_not_hold_back_the_line_that_owes_a_decision(self):
+        # second review: both lines used to share an announcement key, so the decision waited up to 120 min
+        out = self.run_py('''
+            state = %r
+            queued = state['queue']
+            state['queue'] = []
+            first = mq.heavy_events(project, state, NOW)
+            state['queue'] = queued
+            state['queue'][0]['queued'] = iso(1800)
+            result = [first, mq.heavy_events(project, state, NOW + 30)]
+            ''' % (self.state({'verdict': 'stalled', 'tree_cpu_pct': 0.0, 'tree_rss_kib': 1, 'output_age_s': 7200}),))
+        first, second = out
+        idle = [l for l in first if l.startswith('SLOTHELD')]
+        self.assertEqual(len(idle), 1, first)
+        self.assertIn('waiting=0', idle[0])
+        self.assertIn('no se registra decisión', idle[0])
+        held = [l for l in second if l.startswith('SLOTHELD')]
+        self.assertEqual(len(held), 1, second)
+        self.assertIn('decision=needed', held[0])
+        self.assertNotIn('waiting=0', held[0])
+
     def test_a_progressing_holder_with_nobody_queued_stays_quiet(self):
         lines = self.alone({'verdict': 'progressing', 'tree_cpu_pct': 90.0, 'tree_rss_kib': 1, 'output_age_s': 3})
         self.assertEqual(lines, [])
