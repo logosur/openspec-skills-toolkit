@@ -3,9 +3,9 @@ import argparse
 import sys
 
 from . import (
-    actions, backlog, census, closable, closing, cloud, hook as hook_mod, integration,
+    actions, backlog, census, closable, closing, cloud, fairness, hook as hook_mod, integration,
     lint, lock as lock_mod, projects, rc, revival, settings, subprojects, titles, usage_role, watch,
-    watchdog, workmode,
+    waits, watchdog, workmode,
 )
 
 
@@ -60,6 +60,22 @@ def build_parser():
     p.add_argument('--session', help='the session that asks, as `status` takes it; the list is the same, because '
                    'the supervisor, its questions session and its closing session are always left out')
     add('closable', closable.cmd_closable, json_out=True, scoped=True)
+    p = add('waits', waits.cmd_waits, json_out=True, scoped=True)
+    p.add_argument('--session', help='only the waits of this session (its local id)')
+    p.add_argument('--text', metavar='ID', help='print the message to send to this session about its dead waits')
+    p.add_argument('--sent', metavar='ID', help='record that the message about a dead wait of this session was sent')
+    p.add_argument('--pid', type=int, help='with --sent: the pid of the wait the message named')
+    p.add_argument('--delivery', help='with --sent: delivered, queued or error (what the send returned)')
+    p = add('queue-exit', fairness.cmd_queue_exit, session=True, scoped=True)
+    p.add_argument('--job', required=True, metavar='PID_OR_ID', help='the queued job: its pid or detached id')
+    p.add_argument('--exit', required=True, metavar='WAY', help=f'one of {", ".join(fairness.QUEUE_EXITS)}')
+    p.add_argument('--run', help='with cloud: the cloud-tests run id the suite was requested under')
+    p.add_argument('--reason', help=f'what is done meanwhile, or why it is parked (at least {fairness.MIN_REASON} characters)')
+    p = add('slot-decision', fairness.cmd_slot_decision, session=True, scoped=True)
+    p.add_argument('--job', required=True, metavar='PID_OR_ID', help='the job of this project that holds the slot')
+    p.add_argument('--decision', required=True, metavar='WHAT', help=f'one of {", ".join(fairness.DECISIONS)}')
+    p.add_argument('--run', help='with cloud: the cloud-tests run id the suite was requested under')
+    p.add_argument('--reason', required=True, help=f'why (at least {fairness.MIN_REASON} characters)')
     p = add('hold', closable.cmd_hold, session=True, scoped=True)
     p.add_argument('--target', required=True, metavar='LOCAL_ID', help='the finished session to leave open for now')
     p.add_argument('--reason', help='the written rule or fact that forbids closing it now')

@@ -152,7 +152,7 @@ def cmd_revoke(args) -> int:
 
 
 def cmd_keys(args) -> int:
-    shapes = {bool: 'true/false', list: 'list', dict: 'object'}
+    shapes = {bool: 'true/false', int: 'whole number', list: 'list', dict: 'object'}
     table = {piece: {key: {'shape': shapes.get(spec[0], 'object'), 'class': spec[1], 'meaning': spec[2]}
                      for key, spec in keys.items()} for piece, keys in po.KEYS.items()}
     if args.json:
