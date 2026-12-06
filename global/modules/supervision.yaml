@@ -44,6 +44,14 @@ notes:
     task in the desktop app every 15 minutes with that prompt, in each account (account-switch arm copies it to the
     inactive accounts).
   - >-
+    app-relaunch brings the desktop app back by itself when it dies (the user-level OOM killer, a crash) while this
+    host holds a supervisor lock of a project that is not paused and the user has an active local graphical session:
+    after after_min minutes (3) it relaunches the app's desktop entry with gtk-launch inside a transient scope of its
+    own (systemd-run --user --scope), never a second instance, at most max_per_hour (3) times in any 60 minutes, then
+    one desktop notification. `app-relaunch --hold <min> --reason <text>` keeps it closed on purpose; `app-relaunch
+    status` says when it died and came back. Off in the toolkit (config piece app-relaunch, enabled false): until the
+    override turns it on, `services` writes no unit and the script does nothing.
+  - >-
     supervisor-lock works without its optional pieces (cloud-tests, routines notify): cloud actions say the provider
     is unavailable and alerts do nothing.
   - "Deploys are never pre-authorised by default: only deploy_preauthorised in the supervision config says so."
@@ -72,6 +80,7 @@ files:
   - {src: global/scripts/project-pause, dest: scripts/project-pause, mode: "0755"}
   - {src: global/scripts/session-nudge, dest: scripts/session-nudge, mode: "0755"}
   - {src: global/scripts/handoff-guard, dest: scripts/handoff-guard, mode: "0755"}
+  - {src: global/scripts/app-relaunch, dest: scripts/app-relaunch, mode: "0755"}
   - {src: global/rules/proyectos-en-pausa.md, dest: rules/proyectos-en-pausa.md}
   - {src: global/scheduled-tasks/reanimar-supervisoras/SKILL.md, dest: scheduled-tasks/reanimar-supervisoras/SKILL.md}
   - {src: global/rules/mensajes-entre-sesiones-solo-mismo-proyecto.md, dest: rules/mensajes-entre-sesiones-solo-mismo-proyecto.md}
@@ -105,4 +114,4 @@ hooks:
 # supervisa-sesiones/reference/piezas-opcionales.md. Only a default: a machine's own value, or its override's, wins.
 settings:
   - global/settings/base.supervision.json
-config: [supervision, session-nudge, handoff-guard]
+config: [supervision, session-nudge, handoff-guard, app-relaunch]

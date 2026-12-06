@@ -1,0 +1,11 @@
+[Unit]
+Description=Relaunch the Claude desktop app when it died while a supervision needs it
+
+[Service]
+Type=oneshot
+# A oneshot has no start timeout by default: a read that blocks (a /proc entry under memory pressure) would hang the
+# timer for good. The slowest honest run is a launcher that takes its 60 s timeout.
+TimeoutStartSec=2min
+# No PATH or other Environment= here: the app it relaunches gets the user manager's environment, like any app the
+# desktop starts. The app runs in a transient scope of its own, never in this unit's cgroup.
+ExecStart=@RELAUNCH_EXEC@
