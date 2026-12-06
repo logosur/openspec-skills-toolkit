@@ -94,7 +94,8 @@ when it cannot be read) is above `admission_psi_some_max_pct` (config, 25), or w
 of the cgroups matching `app_scope_globs` under that cgroup) use more of MemTotal than `admission_app_scope_max_pct`
 (config, 0 = off). 0 turns a rule off. Unlike the memory rule it applies with or without other jobs running: pressure
 from the sessions alone is the risk, and avg10 falls within seconds once stalls stop. `status` prints the reading;
-`status --json` has `pressure`. Tests: $HEAVY_JOB_USER_PRESSURE (a pressure file) and $HEAVY_JOB_CGROUP_ROOT (a fake
+`status --json` has `pressure`. The wait has no cap and no automatic skip, but `status` says for how many minutes the
+queue has waited on pressure (`admission.pressure_wait`, from $HEAVY_JOB_DIR/pressure-wait.json). Tests: $HEAVY_JOB_USER_PRESSURE (a pressure file) and $HEAVY_JOB_CGROUP_ROOT (a fake
 user service cgroup).
 
 Memory samples: `heavy-job sample` appends one JSON line (user PSI some/full avg10, RAM, swap, the app scopes' size,
@@ -1689,6 +1690,57 @@ def pressure_block(reading):
     return None
 
 
+PRESSURE_WAIT_FILE = 'pressure-wait.json'
+PRESSURE_WAIT_FRESH_S = 90      # `last` older than this: nobody is waiting on pressure any more
+
+
+def pressure_wait_path():
+    return os.path.join(state_dir(), PRESSURE_WAIT_FILE)
+
+
+def pressure_wait_mark(waiting):
+    """Called by the waiter that evaluated the pressure rule: remember since when the queue waits on pressure
+    (`since`, kept while the waits follow each other; `last` renewed at most every 10 s), or forget it when the rule
+    admitted the job. A wait is never capped or skipped: this is only to say how long it has lasted."""
+    path, now = pressure_wait_path(), time.time()
+    try:
+        with open(path) as handle:
+            data = json.load(handle)
+        data = data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        data = {}
+    try:
+        if not waiting:
+            if data:
+                os.unlink(path)
+            return
+        since, last = data.get('since'), data.get('last')
+        fresh = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (since, last)) \
+            and now - last <= PRESSURE_WAIT_FRESH_S
+        if fresh and now - last < 10:
+            return
+        write_json(path, {'since': since if fresh else now, 'last': now})
+    except OSError:
+        pass
+
+
+def pressure_wait_info(block):
+    """{'since': ISO time, 'minutes': float} when the queue has been waiting on pressure (`block`, what the pressure
+    rule says now, is a pressure block and a waiter renewed the record lately), else None."""
+    if not block or block.get('reason') != 'pressure':
+        return None
+    try:
+        with open(pressure_wait_path()) as handle:
+            data = json.load(handle)
+        since, last = float(data['since']), float(data['last'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if time.time() - last > PRESSURE_WAIT_FRESH_S:
+        return None
+    return {'since': datetime.fromtimestamp(since).astimezone().isoformat(timespec='seconds'),
+            'minutes': round(max(0.0, (time.time() - since) / 60), 1)}
+
+
 # --------------------------------------------------------------------------------------------------------
 # Memory samples (`sample`, `samples`): one line per watchdog pass, to see what the machine really holds
 # --------------------------------------------------------------------------------------------------------
@@ -2088,6 +2140,7 @@ def collect_status():
                                     now)
             if block is None and spec['name'] == CPU_POOL:
                 block = pressure_block(pressure)
+        pressure_now = pressure_block(pressure) if spec['name'] == CPU_POOL else None   # also behind a queue
         pools[spec['name']] = {
             'dir': spec['dir'],
             'slot_count': spec['n'],
@@ -2099,8 +2152,10 @@ def collect_status():
             'free_effective': free_effective,
             'min_avail_gib': spec['threshold'],
             'settle_s': spec['settle'],
-            'admission': {'weight': 1, 'admitted': block is None, 'reason': block['reason'] if block else None,
-                          'text': block['text'] if block else None},
+            'admission': dict({'weight': 1, 'admitted': block is None, 'reason': block['reason'] if block else None,
+                               'text': block['text'] if block else None},
+                              **({'pressure_wait': pressure_wait_info(pressure_now)}
+                                 if pressure_now and pressure_now['reason'] == 'pressure' else {})),
         }
     swap_used = mem['SwapTotal'] - mem['SwapFree'] if 'SwapTotal' in mem and 'SwapFree' in mem else None
     cpu = pools[CPU_POOL]
@@ -2276,6 +2331,10 @@ def print_status(status):
     admission = status['admission']
     print('  Un trabajo de peso 1 ahora: ' + ('se admitiría.' if admission['admitted']
                                               else f'NO se admitiría: {admission["text"]}.'))
+    waiting = admission.get('pressure_wait')
+    if waiting:
+        print(f'  La cola espera por presión desde hace {waiting["minutes"]:g} min (desde las '
+              f'{waiting["since"][11:16]}); no hay tope ni salto automático: se admite cuando la presión baja.')
     light = status.get('light')
     if light:
         light_rule = (f'{light["min_avail_gib"]:g} GiB disponibles por peso' if light['min_avail_gib'] > 0
@@ -2762,6 +2821,7 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                 block = admission_block(weight, holders, others, mem, threshold, settle, time.time())
                 if block is None and spec['name'] == CPU_POOL:
                     block = pressure_block(pressure_reading())   # light jobs never wait for pressure
+                    pressure_wait_mark(block is not None)
                 if block is None:
                     if not others and threshold > 0 and mem is not None \
                             and mem < threshold * weight * 1048576:

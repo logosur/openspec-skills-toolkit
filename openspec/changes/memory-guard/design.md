@@ -181,6 +181,13 @@ Before admitting a compile-and-test job, after the slot and queue rules, `admiss
   needs real pressure, which is forbidden; the operator turns it on after review and the D5 series shows the outcome.
 - Tests: a fake `systemctl` (`HEAVY_JOB_SYSTEMCTL`) and the fake cgroup tree; the real `set-property` is never called.
 
+### D3b — The wait on pressure says how long it has lasted (review of 2026-12-06)
+
+No cap and no automatic skip: skipping the rule would cancel the guard. The waiter that evaluates the pressure rule
+keeps `$HEAVY_JOB_DIR/pressure-wait.json` (`since`, kept while the waits follow each other; `last`, renewed at most
+every 10 s) and deletes it when the rule admits a job. `status` shows `admission.pressure_wait` (`since`, `minutes`)
+and one line when the rule blocks now and a waiter renewed the record in the last 90 s.
+
 ### D4b — The hold has a cap (review of 2026-12-06)
 
 A held pass spends no attempt, so a supervisor held by memory never reached GIVEUP, and the watchdog's alert after

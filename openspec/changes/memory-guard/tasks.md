@@ -69,3 +69,5 @@ killed. Locally at most five test files per command and one test command at a ti
       next `--no-wait` gets the slot.
 - [x] 8.4 A hold by memory has a cap (`revive_memory_hold_max_min`) and the watchdog's notice names the cause.
       Check: `HoldCapTest` and `HoldNoticeTest` in `test_supervisor_memory_gate.py` pass.
+- [x] 8.5 The wait on pressure says for how many minutes it has lasted (`status` and `--json`), with no cap.
+      Check: `PressureWaitTest` in `test_heavy_job_pressure.py` passes.
