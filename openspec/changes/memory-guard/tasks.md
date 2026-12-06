@@ -71,3 +71,6 @@ killed. Locally at most five test files per command and one test command at a ti
       Check: `HoldCapTest` and `HoldNoticeTest` in `test_supervisor_memory_gate.py` pass.
 - [x] 8.5 The wait on pressure says for how many minutes it has lasted (`status` and `--json`), with no cap.
       Check: `PressureWaitTest` in `test_heavy_job_pressure.py` passes.
+- [x] 8.6 Decided and documented: `some` stays; `pdeathsig` true stays as the default; a job dies with the session that
+      launched it and `--detach` survives (contract probe, rule, README, `heavy-job --help`).
+      Check: `DocumentedTest` in `test_heavy_job_scope.py` passes.

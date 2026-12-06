@@ -468,5 +468,23 @@ class GuardTest(ScopeCase):
         self.assertEqual(process.returncode, 0)
 
 
+class DocumentedTest(ScopeCase):
+    """2026-12-06 (review, point 6): `pdeathsig` true is the default, so a job dies with the session that launched it;
+    where a developer reads about heavy-job it says so, and says that `--detach` survives."""
+
+    def test_the_default_is_on(self):
+        with open(REPO_ROOT / 'global/config/heavy-job.json') as handle:
+            self.assertIs(json.load(handle)['pdeathsig'], True)
+
+    def test_help_the_rule_and_the_readme_say_that_detach_survives(self):
+        out = self.hj('--help')
+        self.assertIn('sobrevive', out.stdout)
+        rule = (REPO_ROOT / 'global/rules/trabajos-pesados.md').read_text(encoding='utf-8')
+        self.assertIn('`--detach` es la forma de que sobreviva', rule)
+        self.assertIn('muere con la sesión que lo lanzó', rule)
+        readme = (REPO_ROOT / 'README.md').read_text(encoding='utf-8')
+        self.assertIn('with the session that launched them, while `--detach` survives', readme)
+
+
 if __name__ == '__main__':
     unittest.main()
