@@ -65,3 +65,6 @@ worktree).
 - [x] 7.3 Priority across the machine and the 20-minute count (design D4.1, D5): `pending` notes per supervision and
       role under the admission lock, `deferred=priority`; default window 2 minutes. Check: `RC` `PriorityTest` (the
       count simulated with `rc.decide` and a fake clock; a child held back by another supervision's questions session).
+- [x] 7.4 Time budget of the hook (design D4.4): cached verdict or a 1 s query in the end-of-turn hook, its UNKNOWN not
+      cached; `rc --report` for several sessions in one read of the app's records; the task uses it. Check: `RC`
+      `HookBudgetTest` (a `heavy-job` that answers after 6 s: the hook call stays under 2.5 s, no block).
