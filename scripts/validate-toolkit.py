@@ -16,6 +16,7 @@ Usage: python3 scripts/validate-toolkit.py [--root DIR]
 from __future__ import annotations
 
 import argparse
+import html
 import math
 import re
 import sys
@@ -45,21 +46,27 @@ SCHEDULED_TASKS_GLOB = 'global/scheduled-tasks/*/SKILL.md'
 FORBIDDEN_BLOCK_MARKER = 'Prohibido en esta tarea (piden permiso al desarrollador en una sesión programada):'
 
 
+ENTITY_RE = re.compile(r'&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});')
+
+
 def fold_for_search(text: str) -> tuple[str, list[int]]:
-    """(folded, origin): `text` without backslashes (markdown escapes `set\\_remote\\_control`), without invisible format
-    characters (zero width, soft hyphen), in compatibility form (full-width letters are the letters), in lower case, with
-    every dash read as `_`, and for each character of it the index it has in `text`. The names of the approval list are
-    searched in the folded text, so a spelling variant of a name is the name. The method only sees names: an order that
-    describes the tool without naming it is out of its reach (the text a task follows is checked at its source, design
-    D2)."""
+    """(folded, origin): `text` without backslashes (markdown escapes `set\\_remote\\_control`), with HTML character
+    references read as the character (`&#95;`, `&lowbar;`), without invisible format characters (zero width, soft hyphen)
+    and without combining marks (an accent over a letter), in compatibility form (full-width letters are the letters, a
+    no-break space is a space), in lower case, with every dash read as `_`, and for each character of it the index it has
+    in `text`. The names of the approval list are searched in the folded text, so a spelling variant of a name is the
+    name. The method only sees names: an order that describes the tool without naming it is out of its reach (the text a
+    task follows is checked at its source, design D2)."""
     chars, origin = [], []
-    for index, char in enumerate(text):
-        if char == '\\':
-            continue
-        for part in unicodedata.normalize('NFKC', char):
-            if unicodedata.category(part) == 'Cf':
-                continue
-            if part == '\\':
+    index = 0
+    while index < len(text):
+        char, step = text[index], 1
+        if char == '&':
+            reference = ENTITY_RE.match(text, index)
+            if reference and html.unescape(reference.group()) != reference.group():
+                char, step = html.unescape(reference.group()), len(reference.group())
+        for part in unicodedata.normalize('NFKD', char):
+            if part == '\\' or unicodedata.category(part) in ('Cf', 'Mn', 'Me'):
                 continue
             if unicodedata.category(part) == 'Pd' or part in '-\u2212':
                 chars.append('_')
@@ -68,12 +75,13 @@ def fold_for_search(text: str) -> tuple[str, list[int]]:
             for low in part.lower():
                 chars.append(low)
                 origin.append(index)
+        index += step
     return ''.join(chars), origin
 
 
-# Between two words of a name: nothing (a camel-case name), an underscore, or a line break next to an underscore (a
-# name a text editor wrapped).
-NAME_SEPARATOR = r'(?:_[ \t]*\n[ \t>]*|[ \t]*\n[ \t>]*_|_)?'
+# Between two words of a name: nothing (a camel-case name), an underscore with blanks beside it, and perhaps a line break
+# (a name a text editor wrapped), or a line break next to an underscore.
+NAME_SEPARATOR = r'(?:[ \t]*_[ \t]*(?:\n[ \t>]*)?|[ \t]*\n[ \t>]*_[ \t]*)?'
 
 
 def name_pattern(name: str) -> 're.Pattern[str]':

@@ -628,6 +628,34 @@ class ScheduledTaskApproval(CatalogTestCase):
         self.one_hit('Llama a ｓｅｔ＿ｒｅｍｏｔｅ＿ｃｏｎｔｒｏｌ.\n')
         self.one_hit('Llama a ＡｓｋＵｓｅｒＱｕｅｓｔｉｏｎ.\n')
 
+    def test_a_space_next_to_the_underscore_does_not_hide_a_name(self):
+        # fourth review: `set_remote _control` passed because only a line break was allowed beside the underscore
+        for body in ('Llama a set_remote _control.\n', 'Llama a set_remote_ control.\n', 'Llama a set_ remote_ control.\n',
+                     'Llama a start\t_session.\n', 'Llama a start_\tsession.\n', 'Llama a set_remote\u00a0_control.\n'):
+            with self.subTest(body=body):
+                self.one_hit(body)
+
+    def test_markdown_emphasis_and_plain_words_around_a_name_are_not_the_name(self):
+        self.task('Cada _start_ _session_ se anota, y start session nunca; set remote control tampoco.\n')
+        self.assertEqual([], [f.line() for f in self.hits()])
+
+    def test_html_entities_for_the_underscore_and_the_hyphen_are_the_name(self):
+        for body in ('Llama a set&#95;remote&#95;control.\n', 'Llama a set&lowbar;remote&lowbar;control.\n',
+                     'Llama a set&#x5f;remote&#X5F;control.\n', 'Llama a set&#45;remote&hyphen;control.\n',
+                     'Llama a &#115;et_remote_control.\n'):
+            with self.subTest(body=body):
+                self.one_hit(body)
+
+    def test_an_unknown_entity_or_a_bare_ampersand_is_just_text(self):
+        self.task('Usa R&D; y a&b, &nosuchthing; y &amp con start_session_x.\n')
+        self.assertEqual([], [f.line() for f in self.hits()])
+
+    def test_combining_marks_inside_a_name_do_not_hide_it(self):
+        for body in ('Llama a s\u0301et_remote_control.\n', 'Llama a set_remote_contro\u0308l.\n',
+                     'Llama a \u015bet_remote_control.\n', 'Llama a start_se\u0323ssion.\n'):
+            with self.subTest(body=body):
+                self.one_hit(body)
+
     def test_inside_the_block_only_the_exact_form_of_the_list_is_an_item(self):
         for item in ('SET_REMOTE_CONTROL', 'set-remote-control', 'Set_Remote_Control', 'set\\_remote\\_control'):
             with self.subTest(item=item):
