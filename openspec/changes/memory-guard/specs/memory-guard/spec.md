@@ -200,7 +200,7 @@ and ask for no action. A held pass SHALL still spend no attempt.
 
 - **GIVEN** held by memory for 40 minutes, WAIT, pressure 2 % and two sessions to wake
 - **WHEN** the task runs `revive --json` twice
-- **THEN** each pass returns exactly one target, with a `RELEASE-MEMORY` note, and the other has 0 attempts and a `DEFER` note
+- **THEN** the first pass returns exactly one target, with a `RELEASE-MEMORY` note, and the other has 0 attempts and a `DEFER` note; a second pass inside the window returns none
 
 #### Scenario: the release is per window, not per pass
 
@@ -219,15 +219,15 @@ and ask for no action. A held pass SHALL still spend no attempt.
 
 - **GIVEN** held for 90 minutes and an UNKNOWN verdict without a pressure reading (also when the reading never answers)
 - **WHEN** the task runs `revive --json`
-- **THEN** exactly one target goes through per pass with a `RELEASE-MEMORY UNKNOWN` note, so a memory reading that fails
-  for good cannot keep every supervisor down for ever; before the cap, or with a pressure figure above the limit, it
+- **THEN** exactly one target goes through per release window (`revive_memory_release_window_min`, not per pass) with a
+  `RELEASE-MEMORY UNKNOWN` note, so a memory reading that fails for good cannot keep every supervisor down for ever; before the cap, or with a pressure figure above the limit, it
   stays held
 
 #### Scenario: the notice says the memory could not be read
 
 - **GIVEN** a dead supervisor whose revive is held because the memory reading is UNKNOWN
 - **WHEN** `watchdog --notify` runs
-- **THEN** the notice says the memory could not be read, since when, and that one session per pass wakes after the cap; it
+- **THEN** the notice says the memory could not be read, since when, and that one session per release window (`revive_memory_release_window_min`) wakes after the cap; it
   does not say that nothing has to be done
 
 #### Scenario: the notice says the real cause

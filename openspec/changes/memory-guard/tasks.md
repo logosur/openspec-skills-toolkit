@@ -125,3 +125,6 @@ One item, one commit, its test; the test fails without the change (checked by un
 - [x] 10.3 `oom-avoid status` says what `efectivo: sí` rests on (the attribute and its owner were read) and what it does
       not (that oomd respects it under pressure). Check: `OomEffectTest.test_status_says_effective_only_after_reading_the_attribute`
       and `test_status_does_not_describe_what_was_checked_when_nothing_is_effective`.
+- [x] 10.4 The texts that said "one per pass" say "one per `revive_memory_release_window_min` window" (watchdog notice,
+      `memory_gate.py` docstring, the spec scenarios and the design). Check: `HoldNoticeTest` in
+      `test_supervisor_memory_gate.py` (the notice says `cada 10 min`, and `por pasada` only with a window of 0).

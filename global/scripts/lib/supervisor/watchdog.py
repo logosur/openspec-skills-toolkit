@@ -7,6 +7,12 @@ from datetime import datetime
 from . import census, cloud, lock as lock_mod, memory_gate, providers, revival, settings, subprojects, titles, transcripts, util
 
 
+def release_every():
+    """How often the memory cap lets one supervisor through, in words for a notice: a time window, or each pass."""
+    window = memory_gate.release_window_min()
+    return f'cada {window:g} min' if window > 0 else 'por pasada'
+
+
 def stale_reason(rec, now, window):
     """Why an alive owner with an old heartbeat is quiet: (reason, event epoch or None, detail) or None when busy.
 
@@ -161,8 +167,8 @@ def cmd_watchdog(args, pushed=frozenset()):
                 since = datetime.fromtimestamp(held['unknown_since']).strftime('%H:%M') if held['unknown_since'] else stamp
                 text = (f'La sesión «{title}» no tiene proceso desde las {stamp}. No se pudo leer la memoria del equipo '
                         f'desde las {since} (`heavy-job memory` no contesta) y la reanimación lleva {int(held["minutes"])} '
-                        'min retenida; pasado el tope despierta una sesión por pasada aunque no se lea. Si la lectura '
-                        'sigue fallando, hay que mirar `heavy-job memory`.')
+                        f'min retenida; pasado el tope despierta una sesión {release_every()} aunque no se lea. Si la '
+                        'lectura sigue fallando, hay que mirar `heavy-job memory`.')
             elif held is not None:   # the reviver is waiting for memory, not failing: say so and ask for nothing
                 text = (f'La sesión «{title}» no tiene proceso desde las {stamp}. La reanimación lleva {int(held["minutes"])} min '
                         'retenida porque la memoria del equipo no está libre; se despertará sola en cuanto lo esté. '

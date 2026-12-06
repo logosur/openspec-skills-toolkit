@@ -183,8 +183,8 @@ class PerPassCapTest(MemoryGateTest):
 
 class HoldCapTest(MemoryGateTest):
     """2026-12-06 (review of memory-guard): a supervisor held by memory spends no attempts, so it never reached GIVEUP and
-    nothing ever let it through while memory stayed at WAIT. After `revive_memory_hold_max_min` held, one per pass goes
-    through, unless the pressure is above the heavy-job limit."""
+    nothing ever let it through while memory stayed at WAIT. After `revive_memory_hold_max_min` held, one per release
+    window goes through, unless the pressure is above the heavy-job limit."""
 
     def hold_file(self):
         return os.path.join(self.home, '.claude', 'supervisor', 'memory-hold.json')
@@ -262,9 +262,9 @@ class HoldCapTest(MemoryGateTest):
         self.set_verdict('WAIT', some=40)
         self.assertEqual(len(self.plan()['targets']), 1, 'below 50 %: one goes through')
 
-    def test_no_pressure_reading_lets_one_through_per_pass_on_a_wait_and_on_unknown(self):
+    def test_no_pressure_reading_lets_one_through_per_window_on_a_wait_and_on_unknown(self):
         """An unreadable memory must not keep every supervisor down for ever: after the cap, UNKNOWN also lets one go
-        per pass, as a WAIT without a pressure figure does."""
+        per release window, as a WAIT without a pressure figure does."""
         self.two_cut_sessions()
         self.held_for(90)
         self.set_verdict('WAIT')
@@ -442,6 +442,15 @@ class HoldNoticeTest(MemoryGateTest):
         self.assertIn('No se pudo leer la memoria del equipo desde las ' + time.strftime('%H:%M', time.localtime(since)), text)
         self.assertNotIn('No hace falta hacer nada', text)
         self.assertNotIn('porque la memoria del equipo no está libre', text)
+        self.assertIn('despierta una sesión cada 10 min', text)
+        self.assertNotIn('por pasada', text)
+
+    def test_the_unreadable_memory_notice_says_per_pass_only_with_a_window_of_zero(self):
+        self.supervision(revive_memory_release_window_min=0)
+        self.set_verdict('UNKNOWN')
+        self.plan()
+        self.assertEqual(self.run_cli('watchdog', '--notify').returncode, 0)
+        self.assertIn('despierta una sesión por pasada', self.notices())
 
     def test_not_held_by_memory_the_old_notice_stays(self):
         r = self.run_cli('watchdog', '--notify')
