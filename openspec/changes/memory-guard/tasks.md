@@ -89,3 +89,6 @@ One item, one commit, its test; the test fails without the change (checked by un
 - [x] 9.2 An UNKNOWN memory reading no longer holds the revive for ever: past the cap one supervisor per pass goes
       through, and the watchdog notice says the memory could not be read and since when (not "nothing to do").
       Check: `HoldCapTest` and `HoldNoticeTest` in `test_supervisor_memory_gate.py`.
+- [x] 9.3 The memory cap releases one supervisor per time window (`revive_memory_release_window_min`), not per pass.
+      Check: `HoldCapTest` in `test_supervisor_memory_gate.py` (ten concurrent `revive --json` wake exactly one; window
+      0 keeps the old behaviour; a GO forgets the release).

@@ -7,6 +7,7 @@
   "revive_max_per_pass": 0,
   "revive_memory_need_pct": 3,
   "revive_memory_hold_max_min": 30,
+  "revive_memory_release_window_min": 10,
   "account_switch_claim_window_s": 1800,
   "supervisor_revive_valid_s": 1800,
   "api_host": "api.anthropic.com",

@@ -19,9 +19,13 @@ that killed it. So:
   keep every supervisor down for ever. A held pass spends no attempts, so a supervisor held by memory never reaches
   GIVEUP.
 - `held_for_min()`: minutes the revive has been held by memory (None when it is not), read by the watchdog so that its
-  notice of a dead supervisor names that cause instead of asking the developer to open the app.
-  `held_state()` adds the last verdict and, while the verdict has been UNKNOWN without a break, since when
-  (`unknown_since` in the hold file): the notice then says the memory could not be read, and since when.
+  notice of a dead supervisor names that cause instead of asking the developer to open the app. `held_state()` adds
+  the last verdict and, while the verdict has been UNKNOWN without a break, since when (`unknown_since` in the hold
+  file): the notice then says the memory could not be read, and since when.
+- **The release is per time window, not per pass** (`revive_memory_release_window_min`, 10; 0 = per pass): the memory
+  cap lets one supervisor through, `memory-release.json` records when, and until the window passes the other passes
+  defer every target (`DEFER`, no attempt spent). Read and written inside the `revive.json` lock, so concurrent passes
+  cannot each release one. A GO deletes the record.
 - `snapshot(data)` right after revive.json is loaded, and `trim(targets, data, before, lines)` after planning: at most
   `revive_max_per_pass` targets (0: no cap, the default), in the plan's own order. The entry of each target held back is
   put back as it was before the pass (no attempt spent, no plan time, no message hash), so a deferral never counts
@@ -54,6 +58,8 @@ DEFAULT_NEED_PCT = 3
 DEFAULT_HOLD_MAX_MIN = 30
 DEFAULT_PSI_MAX_PCT = 25
 HOLD_FILE = 'memory-hold.json'
+RELEASE_FILE = 'memory-release.json'   # when the memory cap last let a supervisor through
+DEFAULT_RELEASE_WINDOW_MIN = 10
 HOLD_FRESH_S = 45 * 60      # `last` older than this: nobody revives any more, the hold is not current
 TIMEOUT_S = 60
 VERDICTS = ('GO', 'WAIT', 'UNKNOWN')
@@ -81,6 +87,12 @@ def hold_max_min():
     """Minutes held by memory after which one supervisor per pass goes through; 0 = no cap."""
     value = _load_raw('supervision', {}).get('revive_memory_hold_max_min', DEFAULT_HOLD_MAX_MIN)
     return float(value) if _number(value) and value >= 0 else float(DEFAULT_HOLD_MAX_MIN)
+
+
+def release_window_min():
+    """Minutes between two releases of the memory cap; 0 = one per pass, as before."""
+    value = _load_raw('supervision', {}).get('revive_memory_release_window_min', DEFAULT_RELEASE_WINDOW_MIN)
+    return float(value) if _number(value) and value >= 0 else float(DEFAULT_RELEASE_WINDOW_MIN)
 
 
 def psi_limit():
@@ -134,10 +146,11 @@ def _hold_note(found):
 
 
 def _hold_clear():
-    try:
-        os.unlink(hold_path())
-    except OSError:
-        pass
+    for path in (hold_path(), _release_path()):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
 
 
 def verdict(need):
@@ -213,21 +226,57 @@ def snapshot(data):
     return copy.deepcopy(data)
 
 
+def _release_path():
+    return os.path.join(util.home(), RELEASE_FILE)
+
+
+def _release_wait_min():
+    """Minutes until the memory cap may let another supervisor through (None: now). One release per window, however many
+    passes run in it: the record is read and written inside the caller's `revive.json` lock."""
+    window = release_window_min()
+    if window <= 0:
+        return None
+    data = util.read_json(_release_path(), {})
+    at = data.get('at') if isinstance(data, dict) else None
+    if not _number(at):
+        return None
+    age = (time.time() - at) / 60
+    return window - age if 0 <= age < window else None
+
+
+def _restore(target, data, before, lines, why):
+    key = target.get('key')
+    if key in before:
+        data[key] = copy.deepcopy(before[key])
+    else:
+        data.pop(key, None)
+    lines.append(f'DEFER {target.get("session_id")} {key} reason={target.get("reason")}: {why}; named again next '
+                 'pass, no attempt spent')
+    util.hook_log('revive.log', f'DEFER {key} {target.get("session_id")} {why}')
+
+
 def trim(targets, data, before, lines, extra_cap=None):
     """The first `revive_max_per_pass` targets (or `extra_cap`, the memory cap, when lower); the entries of the rest
-    restored to `before`."""
+    restored to `before`. The memory cap also lets through one release per `revive_memory_release_window_min` (a time
+    window, not a pass: ten concurrent passes release one supervisor, not ten); call it inside the `revive.json` lock."""
     cap = max_per_pass()
     if extra_cap and (not cap or extra_cap < cap):
         cap = extra_cap
-    if not cap or len(targets) <= cap:
-        return targets
-    for target in targets[cap:]:
-        key = target.get('key')
-        if key in before:
-            data[key] = copy.deepcopy(before[key])
-        else:
-            data.pop(key, None)
-        lines.append(f'DEFER {target.get("session_id")} {key} reason={target.get("reason")}: at most {cap} wake-ups '
-                     'per pass (revive_max_per_pass or the memory hold cap); named again next pass, no attempt spent')
-        util.hook_log('revive.log', f'DEFER {key} {target.get("session_id")} cap={cap}')
-    return targets[:cap]
+    if extra_cap and targets:
+        wait = _release_wait_min()
+        if wait is not None:
+            for target in targets:
+                _restore(target, data, before, lines, f'the memory cap released one supervisor less than '
+                         f'{release_window_min():g} min ago, the next goes through in {max(1, int(wait + 0.999))} min')
+            return []
+    if cap and len(targets) > cap:
+        for target in targets[cap:]:
+            _restore(target, data, before, lines,
+                     f'at most {cap} wake-ups per pass (revive_max_per_pass or the memory hold cap)')
+        targets = targets[:cap]
+    if extra_cap and targets:
+        try:
+            util.write_json_atomic(_release_path(), {'at': time.time()})
+        except OSError:
+            pass
+    return targets

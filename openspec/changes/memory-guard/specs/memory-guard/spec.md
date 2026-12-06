@@ -179,7 +179,7 @@ keep its attempts.
 ### Requirement: A hold by memory has a cap and a truthful notice
 
 After `revive_memory_hold_max_min` minutes (30; 0 = no cap) held by memory, `revive` SHALL let through at most one
-supervisor per pass despite WAIT, unless the memory pressure (PSI some avg10) is above `admission_psi_some_max_pct`,
+supervisor per time window (`revive_memory_release_window_min`, 10; 0 = per pass), not per pass, despite WAIT, unless the memory pressure (PSI some avg10) is above `admission_psi_some_max_pct`,
 in which case it stays held and says so. While held, the watchdog's notice of a dead supervisor SHALL name that cause
 and ask for no action. A held pass SHALL still spend no attempt.
 
@@ -194,6 +194,13 @@ and ask for no action. A held pass SHALL still spend no attempt.
 - **GIVEN** held by memory for 40 minutes, WAIT, pressure 2 % and two sessions to wake
 - **WHEN** the task runs `revive --json` twice
 - **THEN** each pass returns exactly one target, with a `RELEASE-MEMORY` note, and the other has 0 attempts and a `DEFER` note
+
+#### Scenario: the release is per window, not per pass
+
+- **GIVEN** held past the cap, WAIT, pressure 2 % and four sessions to wake
+- **WHEN** ten `revive --json` run at once (one short batch), and then another pass right after
+- **THEN** exactly one target goes through in all, with one attempt spent; the others get `DEFER` notes and no attempt; after
+  the window the next one goes through, and with a window of 0 each pass releases one as before
 
 #### Scenario: pressure above the limit
 
