@@ -62,7 +62,7 @@ worktree; each undone fix and its failing test in `evidence/fixes-undone.txt`).
 - [x] 7.2 Atomic machine cap (design D4.2): `rc.decide` under one lock, clock read inside it, future stamps counted,
       grants added and pruned in place, no more grants than the memory verdict covered. Check: `RC`
       `AtomicCapTest` (10 real processes at once, cap 3: 3 granted and 3 recorded).
-- [x] 7.3 Priority across the machine and the 20-minute count (design D4.1, D5): `pending` notes per supervision and
+- [x] 7.3 Priority across the machine and the questions-first count (design D4.1, D5): `pending` notes per supervision and
       role under the admission lock, `deferred=priority`; default window 2 minutes. Check: `RC` `PriorityTest` (the
       count simulated with `rc.decide` and a fake clock; a child held back by another supervision's questions session).
 - [x] 7.4 Time budget of the hook (design D4.4): cached verdict or a 1 s query in the end-of-turn hook, its UNKNOWN not
@@ -96,6 +96,10 @@ Each fix has its own test; `evidence/fixes-undone.txt` says which one fails when
       cleared when recovered; repeat every `rc_resignal_min` (30; 0 never); a grant only for a session named in the
       same pass (the watcher admits only the sessions due; the hook only those with a block left). Check: `RC`
       `EpisodeTest`.
+- [x] 8.2 The time objective, said as it is (design D5): less than 12.5 minutes from the moment the supervisors have a
+      process, and between about 10 and about 25 minutes from the return of the app (it depends on the 15-minute task
+      that wakes the dead supervisors); no text promises 20 minutes from the return of the app. No change of behaviour.
+      Check: `RC` `PriorityTest` (both figures asserted on the simulated count); `grep` of the change, README and skill.
 - [x] 8.3 Catalog gate on the folded text (design D2): names searched without backslashes, ignoring case, `-` as `_`;
       inside the block only the exact form; the limit of the method written down. Check: `scripts/test_validate_toolkit.py`
       `ScheduledTaskApproval` (the three variants of the review and more).
