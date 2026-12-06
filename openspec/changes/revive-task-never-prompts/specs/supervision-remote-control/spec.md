@@ -1,0 +1,84 @@
+## ADDED Requirements
+
+### Requirement: The revive task never asks the developer
+
+The scheduled task `reanimar-supervisoras` SHALL only read the Remote Control state (`list_sessions`) and record it
+(`rc --report <id> --state on|off`). It SHALL NOT call `set_remote_control`, SHALL NOT run `rc --declined`, and SHALL
+forbid any tool that asks the developer for approval.
+
+#### Scenario: A session of a supervision is off
+
+- **GIVEN** `remote_control_always` on and a questions session whose Remote Control is off
+- **WHEN** the task runs its step 4
+- **THEN** it records `rc --report <id> --state off` and calls no tool that opens an approval dialog
+
+### Requirement: Scheduled tasks are checked against the approval list
+
+`validate-toolkit.py` SHALL report an ERROR (rule `scheduled-task-approval`) when a `global/scheduled-tasks/*/SKILL.md`
+tells the model to call a tool listed in `scripts/approval-tools.yaml`. A mention inside a prohibition SHALL NOT be
+reported.
+
+#### Scenario: The task before this change
+
+- **GIVEN** a scheduled task whose step says «llama a mcp__ccd_session_mgmt__set_remote_control con su `session_id`»
+- **WHEN** the validator runs
+- **THEN** it reports `scheduled-task-approval` naming `set_remote_control`
+
+#### Scenario: A prohibition is not an order
+
+- **GIVEN** a scheduled task that says «No llames nunca a mcp__ccd_session_mgmt__set_remote_control»
+- **WHEN** the validator runs
+- **THEN** it reports nothing for that file
+
+### Requirement: The script decides whether a session needs a wake
+
+`supervisor-lock rc` SHALL compute `needs_wake` from whether the session has a live CLI process, whatever `--wake`
+said. A session last reported `on` that has no live process SHALL count as off at once, without `rc_off_grace_min`.
+
+#### Scenario: Remote Control lost with the process
+
+- **GIVEN** a questions session reported `on` whose process is gone, and `rc_off_grace_min` 30
+- **WHEN** its supervisor's watcher polls
+- **THEN** `RCOFF` names it at once and `rc` shows it `off` with `needs_wake`
+
+#### Scenario: A live session reported off
+
+- **GIVEN** a child reported `off --wake` 20 minutes ago that has a live process
+- **WHEN** `rc --json` runs
+- **THEN** its `needs_wake` is false
+
+### Requirement: Wakes pass the memory admission and are paced
+
+A session that needs a wake SHALL be proposed (`RCOFF`, end-of-turn block) only when `heavy-job memory --need` answers
+GO for the wakes granted, at most `rc_wakes_per_pass` per `rc_wake_pass_min` machine-wide, questions session first, then
+the closing session, then the other children. A session left out SHALL be shown as deferred in `rc`, `sessions` and
+`status`, and SHALL NOT be signalled or block the end of a turn.
+
+#### Scenario: Memory WAIT
+
+- **GIVEN** three sessions without a process past the grace and `heavy-job memory` answering WAIT
+- **WHEN** the watcher polls and the supervisor ends its turn
+- **THEN** no `RCOFF` is emitted, the turn is not blocked, and `rc` shows each one `deferred=memory`
+
+#### Scenario: Memory GO with a cap of one
+
+- **GIVEN** a questions session and a child without a process, `rc_wakes_per_pass` 1 and memory GO
+- **WHEN** the watcher polls
+- **THEN** `RCOFF 1` names the questions session and the child is `deferred=cap`
+
+#### Scenario: Sessions with a process need no admission
+
+- **GIVEN** a live child reported off past the grace and memory WAIT
+- **WHEN** the watcher polls
+- **THEN** `RCOFF` names it
+
+### Requirement: A revived supervisor checks Remote Control in the same turn
+
+The wake-up text of reason `dead` SHALL tell the supervisor, when `remote_control_always` is on, to run `rc` and switch
+Remote Control on for its sessions in that same turn.
+
+#### Scenario: Dead supervisor with the option on
+
+- **GIVEN** a dead supervisor and `remote_control_always` on
+- **WHEN** `revive --json` plans it
+- **THEN** its message names `supervisor-lock rc` and Remote Control

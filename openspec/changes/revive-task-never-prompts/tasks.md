@@ -1,0 +1,44 @@
+# Tasks — revive-task-never-prompts
+
+One implementer, in order; each task has its own check before the next starts. Tests run in a throwaway `HOME` with
+synthetic app records, CLI process files and a fake `heavy-job`; at most 5 test files per command, one command at a
+time, after `heavy-job memory --need 3` answers GO. `RC` means
+`python3 -m unittest scripts.toolkit.tests.pieces.test_remote_control_always`.
+
+## 1. The task only observes (requirement: the revive task never asks the developer)
+
+- [ ] 1.1 Step 4 of `global/scheduled-tasks/reanimar-supervisoras/SKILL.md` reads and reports only; no
+      `set_remote_control`, no `rc --declined`; the closing line forbids tools that ask for approval; the `description`
+      says the same. Check: `grep -c set_remote_control` only in prohibitions; task 2.2 passes on it.
+
+## 2. The gate (requirement: scheduled tasks are checked against the approval list)
+
+- [ ] 2.1 `scripts/approval-tools.yaml` (tools and reasons) and rule `scheduled-task-approval` in
+      `scripts/validate-toolkit.py` (design D2). Check: `python3 scripts/validate-toolkit.py` passes on the tree.
+- [ ] 2.2 Tests in `scripts/test_validate_toolkit.py`: the step of the task before this change fails, a prohibition
+      passes, a bare description fails, an unknown tool passes. Check: `python3 -m unittest scripts/test_validate_toolkit.py`.
+
+## 3. The script computes (requirement: the script decides whether a session needs a wake)
+
+- [ ] 3.1 `rc.py`: `needs_wake` from the live CLI process; `on` without a process is `lost` and skips the grace; docstring
+      and Stop text (the task observes, the supervisor switches on). Check: `RC`.
+
+## 4. Memory admission and pacing (requirement: wakes pass the memory admission and are paced)
+
+- [ ] 4.1 Config keys `rc_wake_need_pct`, `rc_wakes_per_pass`, `rc_wake_pass_min`; admission, order and cap in `rc.py`
+      (design D4); `deferred` in `rc`, the census and `status`. Check: `RC` with the WAIT, GO-with-cap and live-session
+      scenarios, and `test_toolkit_config`.
+
+## 5. Same-turn check and docs (requirement: a revived supervisor checks Remote Control in the same turn)
+
+- [ ] 5.1 `revival.revive_text`: with the option on, the `dead` text names `supervisor-lock rc`. Check: a test in `RC`.
+- [ ] 5.2 `reference/vigilancia.md` (`RCOFF`), `reference/arranque.md`, `reference/cambios.md` (2026-12-06), module
+      manifest, README. Check: `supervisor-lock skill-lint` on the worktree skill no worse than before; the core
+      `SKILL.md` unchanged.
+
+## 6. Checks
+
+- [ ] 6.1 Touched test files and the contract ones (`test_supervisor_lock`, `test_project_override`,
+      `test_validate_toolkit`), at most 5 per command. Check: green.
+- [ ] 6.2 `python3 scripts/validate-toolkit.py`, `python3 scripts/privacy-check.py --range origin/develop..HEAD`,
+      `openspec validate revive-task-never-prompts --strict`. Check: all pass.
