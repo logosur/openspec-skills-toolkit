@@ -4,7 +4,7 @@ import os
 import time
 from datetime import datetime
 
-from . import census, cloud, lock as lock_mod, providers, revival, settings, subprojects, titles, transcripts, util
+from . import census, cloud, lock as lock_mod, memory_gate, providers, revival, settings, subprojects, titles, transcripts, util
 
 
 def stale_reason(rec, now, window):
@@ -156,9 +156,15 @@ def cmd_watchdog(args, pushed=frozenset()):
                 and not revival.revive_exhausted(key, owner):
             continue  # the scheduled revive task wakes it; the developer hears of it only if that fails
         if alert_due(owner, kind, reason, args.realert_after):
-            text = (f'La sesión «{title}» no tiene proceso desde las {stamp} y la tarea programada de reanimación no la ha '
-                    f'podido despertar (¿está abierta la app?). Ábrela y escribe «reanuda».' if kind == 'DEAD'
-                    else stale_text(reason, title, stamp, detail, pushed=was_pushed))
+            held = memory_gate.held_for_min() if kind == 'DEAD' and not revival.revive_exhausted(key, owner) else None
+            if held is not None:   # the reviver is waiting for memory, not failing: say so and ask for nothing
+                text = (f'La sesión «{title}» no tiene proceso desde las {stamp}. La reanimación lleva {int(held)} min '
+                        'retenida porque la memoria del equipo no está libre; se despertará sola en cuanto lo esté. '
+                        'No hace falta hacer nada.')
+            else:
+                text = (f'La sesión «{title}» no tiene proceso desde las {stamp} y la tarea programada de reanimación no la '
+                        f'ha podido despertar (¿está abierta la app?). Ábrela y escribe «reanuda».' if kind == 'DEAD'
+                        else stale_text(reason, title, stamp, detail, pushed=was_pushed))
             delivered = providers.notify(f'Supervisión parada: {project}', text)
         if not delivered and not (kind is None and ('alerted_at' in owner or 'alert_kind' in owner)):
             continue

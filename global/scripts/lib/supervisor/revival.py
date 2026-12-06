@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from . import census, lint, lock as lock_mod, projects, providers, settings, subprojects, transcripts, unattended, util
+from . import census, lint, lock as lock_mod, memory_gate, projects, providers, settings, subprojects, transcripts, unattended, util
 
 
 # ---------------------------------------------------------------- revive
@@ -669,8 +669,11 @@ def cmd_revive(args):
             print('NONE nothing to revive')
         return 0
     has_usage = providers.account_has_usage()
+    memory_held = (False, None) if has_usage is False else memory_gate.hold_for_memory(lines)   # (held, cap)
     if has_usage is False:
         lines.append('HOLD the account is out of usage: nobody is woken until it has usage again')
+    elif memory_held[0]:
+        pass   # memory is not GO: nobody is planned and revive.json is left as it is (memory_gate)
     else:
         # the sessions an API error cut, and the network, are read before revive.json is locked: the probe takes up
         # to a few seconds, and the watcher and `revive --text` wait on that lock
@@ -678,6 +681,7 @@ def cmd_revive(args):
         net = api_answers() if apierr_due_soon(api_cands, now) else None
         with revive_locked():
             data = revive_load()
+            before = memory_gate.snapshot(data)
             dead = dead_supervisors(args.dead_after)
             dead_keys = {k for k, _ in dead}
             for key in [k for k in data if k not in dead_keys
@@ -829,6 +833,7 @@ def cmd_revive(args):
             skill_after = getattr(args, 'skill_after', None)
             plan_skill(data, now, skill_supervisors(None if skill_after is None else skill_after * 60, now),
                        dead_keys | stalled_keys | paused_keys | set(pending) | {t['key'] for t in targets}, lines, targets)
+            targets = memory_gate.trim(targets, data, before, lines, memory_held[1])   # at most revive_max_per_pass, the rest kept
             for t in targets:   # one plan, one text: the message gate lets through only this text, and only once
                 entry = data.get(t['key'])
                 if isinstance(entry, dict):

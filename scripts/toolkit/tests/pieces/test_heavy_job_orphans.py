@@ -20,6 +20,10 @@ import unittest
 import uuid
 from unittest import mock
 
+# The safety defaults of the suite (scripts/toolkit/tests/__init__.py: no real systemd scope or unit, no read of the
+# machine's pressure, no change to a real oomd preference) also apply when this file runs as a loose script.
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), *['..'] * 4)))
+import scripts.toolkit.tests  # noqa: E402,F401
 from scripts.toolkit.paths import REPO_ROOT
 
 SCRIPT = str(REPO_ROOT / 'global/scripts/heavy-job')
@@ -209,6 +213,15 @@ class SweepTest(OrphanTestCase):
 
 
 class OrphanScanTest(OrphanTestCase):
+    def setUp(self):
+        super().setUp()
+        # These tests need a wrapper that dies while its command lives on. By default `run` now stops the command with
+        # its wrapper (parent-death signal, tested in test_heavy_job_scope); the scan must still read that state
+        # right (`hold`, the command's own children, the setting turned off), so here the signal is off.
+        os.makedirs(self.env['CLAUDE_TOOLKIT_CONFIG_DIR'], exist_ok=True)
+        with open(os.path.join(self.env['CLAUDE_TOOLKIT_CONFIG_DIR'], 'heavy-job.json'), 'w') as handle:
+            json.dump({'pdeathsig': False}, handle)
+
     def kill_wrapper_keep_child(self, life, program='sleep 300'):
         """Start a job, SIGKILL its wrapper (so it cannot sweep), and let the child end by itself after `life` s."""
         wrapper = self.spawn('run', '--label', 'orphaned', '--', *self.server_cmd(program), str(life))
