@@ -147,3 +147,20 @@ rehearsal).
 - Tests: synthetic `/proc`, fake `loginctl`, `systemd-run`, `gtk-launch`, `gio` and `notify-send` first on `PATH`
   recording their argv, throwaway `HOME`, `SUPERVISOR_LOCK_HOME`, `PROJECT_PAUSE_BIN` and config directory. A test that
   reached the real `systemd-run` would fail: the fakes are checked to be the ones found.
+
+## D13. Memory pressure before relaunching
+
+- FACT: the kill that this change recovers from comes from sustained memory pressure (`some avg10` above 50 % for 20
+  s makes the user-level OOM killer act), and the app task that revives supervisors wakes every supervision again in
+  fewer than 15 minutes once the app is back.
+- INFERENCE: relaunching while the pressure is still high spends one of the `max_per_hour` slots on an app that the
+  next kill takes away, and the wake-up of all the supervisions makes it worse.
+- Decision: after the brake and before the launch, `check` reads `some avg10` of `<proc root>/pressure/memory` (the
+  kernel's file; `<proc root>` is `/proc` unless a test points it elsewhere), directly and without any other script. If
+  it is above `max_memory_pressure_pct` (default 30, well under the killer's 50) the relaunch is postponed: a `DEFER`
+  line on every tick, one trail line per episode, `defer_since` in the state, and no slot used. After
+  `pressure_defer_max_min` minutes (default 15) since `defer_since` it relaunches anyway: nothing stays stopped
+  forever. `max_memory_pressure_pct` 0 turns the check off; a missing, unreadable or garbled file (or `nan`) is no
+  data and never postpones. `defer_since` is cleared by a launch and by the app coming back.
+- Why 30 and 15: HYPOTHESIS, a margin under the 50 % kill threshold and a wait that still brings the app back within a
+  quarter of an hour; both are configuration.

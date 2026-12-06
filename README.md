@@ -125,6 +125,8 @@ starts a second instance, writes each attempt to its state before launching (a s
 | `enabled` | `false` | off in the toolkit: `services` writes no unit and `check` prints `OFF` and does nothing |
 | `after_min` | `3` | minutes the app must be missing (and the graphical session present) before a relaunch, and between attempts |
 | `max_per_hour` | `3` | relaunches in any sliding 60 minutes; the next due one notifies once and waits |
+| `max_memory_pressure_pct` | `30` | while `some avg10` of `/proc/pressure/memory` is above this, a due relaunch is postponed (a `DEFER` line, no slot used); `0` turns the check off, and no pressure file means no postponement |
+| `pressure_defer_max_min` | `15` | longest a relaunch is postponed for memory pressure; after that it relaunches anyway |
 | `hold_max_min` | `120` | cap of a hold, so a forgotten one never leaves the app closed for good |
 | `desktop_id` | `com.anthropic.Claude` | the desktop entry to launch (`<id>.desktop` in the XDG data dirs) |
 | `process_name` | `claude-desktop` | executable name of the app's main process |

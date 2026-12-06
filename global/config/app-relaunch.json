@@ -2,6 +2,8 @@
   "enabled": false,
   "after_min": 3,
   "max_per_hour": 3,
+  "max_memory_pressure_pct": 30,
+  "pressure_defer_max_min": 15,
   "hold_max_min": 120,
   "desktop_id": "com.anthropic.Claude",
   "process_name": "claude-desktop",

@@ -19,6 +19,9 @@ back. `check` relaunches it when ALL of these hold:
   4. no hold is active, no relaunch is starting (less than `after_min` ago), and the brake allows it: at most
      `max_per_hour` relaunches in any sliding 60 minutes; the next one sends ONE desktop notification and nothing more
      until a slot frees.
+  5. the memory is not under pressure: while `some avg10` of /proc/pressure/memory is above `max_memory_pressure_pct`
+     (30; 0 turns the check off; a missing file means no pressure) the relaunch is postponed with a `DEFER` line and no
+     relaunch slot used, for at most `pressure_defer_max_min` minutes (15): after that it relaunches anyway.
 
 How: `systemd-run --user --scope --slice=app.slice --unit=app-relaunch-<desktop id>-<epoch> -- gtk-launch <desktop
 id>` (`gio launch <entry>` without gtk-launch), with the user manager's environment (`systemctl --user
@@ -27,16 +30,18 @@ is not a child of the timer's oneshot service (which would kill it on exit), and
 scan is repeated under the state lock right before launching: never a second instance. The launcher's output goes to
 /dev/null (the app keeps its own log).
 
-Outcome words (first word of the line): OFF, ALIVE, HELD, NO-SESSION, NO-SUPERVISION, WAIT, STARTING, BRAKE, NO-STATE,
+Outcome words (first word of the line): OFF, ALIVE, HELD, NO-SESSION, NO-SUPERVISION, WAIT, STARTING, BRAKE, DEFER, NO-STATE,
 NO-ENTRY, NO-ENV, NO-LAUNCHER, RELAUNCHED, FAILED; with --dry-run the launch becomes `would relaunch with: <command>`
 and nothing is launched, notified or written. --missing-for (dry run only) pretends the app has been missing S seconds.
 
-Config piece `app-relaunch` (off in the toolkit): enabled, after_min, max_per_hour, hold_max_min, desktop_id,
-process_name, notify_title, notify_text. State and log: $APP_RELAUNCH_HOME (default ~/.claude/state/app-relaunch).
+Config piece `app-relaunch` (off in the toolkit): enabled, after_min, max_per_hour, max_memory_pressure_pct,
+pressure_defer_max_min, hold_max_min, desktop_id, process_name,
+notify_title, notify_text. State and log: $APP_RELAUNCH_HOME (default ~/.claude/state/app-relaunch).
 Environment (tests): APP_RELAUNCH_HOME, APP_RELAUNCH_PROC_ROOT, APP_RELAUNCH_NOW (epoch), APP_RELAUNCH_HOST,
 SUPERVISOR_LOCK_HOME, PROJECT_PAUSE_BIN, CLAUDE_TOOLKIT_CONFIG_DIR.
 
-Exit codes: 0 ok (whatever was decided) · 1 the launcher failed · 2 usage error or refused hold.
+Exit codes: 0 ok (whatever was decided) · 1 the launcher failed or the state cannot be written · 2 usage error or
+refused hold.
 """
 from __future__ import annotations
 
@@ -65,6 +70,8 @@ DEFAULTS = {
     'enabled': False,
     'after_min': 3,
     'max_per_hour': 3,
+    'max_memory_pressure_pct': 30,
+    'pressure_defer_max_min': 15,
     'hold_max_min': 120,
     'desktop_id': 'com.anthropic.Claude',
     'process_name': 'claude-desktop',
@@ -244,6 +251,21 @@ def app_pids(root: str, name: str, uid: int | None = None) -> list[int]:
     return sorted(found)
 
 
+def memory_pressure(root: str) -> float | None:
+    """`some avg10` (percent of the last 10 s some task waited for memory) read straight from <root>/pressure/memory
+    (the kernel's PSI file), or None when the file is missing or unreadable: no data never postpones a relaunch."""
+    try:
+        with open(os.path.join(root, 'pressure', 'memory'), encoding='utf-8') as fh:
+            for line in fh:
+                if line.startswith('some '):
+                    fields = dict(f.split('=', 1) for f in line.split()[1:] if '=' in f)
+                    value = float(fields['avg10'])
+                    return value if value == value and value >= 0 else None
+    except (OSError, ValueError, KeyError):
+        pass
+    return None
+
+
 def _run(argv, timeout=15, env=None):
     try:
         return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env, stdin=subprocess.DEVNULL)
@@ -384,6 +406,7 @@ def returned(st: State, pids: list[int], t: float, write: bool) -> None:
         log('RETURNED', f'pid={pids[0]} by={by} missing for {span(t - d["missing_since"])} '
                         f'(last seen alive {stamp(d.get("last_seen_alive"))})', t, write)
     d['missing_since'] = None
+    d['defer_since'] = None
     d['last_seen_alive'] = t
 
 
@@ -470,6 +493,24 @@ def run_check(args) -> int:
                 print(f'BRAKE {len(recent)} relaunches in the last hour; already notified; next possible at {stamp(until)}')
             st.save()
             return 0
+        # Relaunching while the memory is still under pressure only feeds the next kill, and the app task that revives
+        # the supervisors wakes them all at once. So wait, for at most pressure_defer_max_min: nothing stays stopped.
+        limit = float(cfg['max_memory_pressure_pct'])
+        cap_s = float(cfg['pressure_defer_max_min']) * 60
+        pressure = memory_pressure(root) if limit > 0 else None
+        deferred_for = (t - d['defer_since']) if d.get('defer_since') else 0.0
+        if pressure is not None and pressure > limit and cap_s > 0:
+            if not d.get('defer_since'):
+                d['defer_since'] = t
+                log('DEFER', f'memory pressure {pressure:.1f}% is above {limit:g}%: relaunch postponed for up to '
+                             f'{cfg["pressure_defer_max_min"]:g} min (no relaunch slot used)', t, write)
+                st.save()
+                return 0
+            if deferred_for < cap_s:
+                st.save()
+                print(f'DEFER memory pressure {pressure:.1f}% is above {limit:g}%; postponed for {span(deferred_for)} of at '
+                      f'most {cfg["pressure_defer_max_min"]:g} min')
+                return 0
         entry = desktop_entry(cfg['desktop_id'])
         if not entry:
             st.save()
@@ -500,6 +541,7 @@ def run_check(args) -> int:
         d['last_launch'] = t
         d['total_launches'] = int(d.get('total_launches') or 0) + 1
         d['brake_notified_at'] = None
+        d['defer_since'] = None
         st.save()
         try:
             code = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -511,7 +553,8 @@ def run_check(args) -> int:
         if code != 0:
             log('FAILED', f'launcher exit {code}: {shlex.join(argv)}', t)
             return 1
-        log('RELAUNCHED', f'missing for {span(t - d["missing_since"])}; lock {lock}; {shlex.join(argv)}', t)
+        postponed = f'; postponed {span(deferred_for)} for memory pressure' if deferred_for else ''
+        log('RELAUNCHED', f'missing for {span(t - d["missing_since"])}{postponed}; lock {lock}; {shlex.join(argv)}', t)
         return 0
 
 
