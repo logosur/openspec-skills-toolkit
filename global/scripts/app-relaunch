@@ -150,6 +150,8 @@ class StateError(Exception):
 class State:
     """state.json under an exclusive flock held for the whole run: two ticks never overlap."""
 
+    writes = 0                        # successful writes of the state in this process (a tick is one process)
+
     def __init__(self, write: bool):
         self.write = write
         self.dir = home()
@@ -157,6 +159,7 @@ class State:
         self.data: dict = {}
         self.fh = None
         self.loaded = None            # what the file held when read (None: no file yet), to write only what changed
+        self.force = False            # an unwritable-state mark is on record: write, even unchanged, to prove it works
 
     def __enter__(self):
         if self.write:
@@ -174,10 +177,11 @@ class State:
         except (OSError, ValueError):
             self.data = {}
         self.data.setdefault('launches', [])
+        self.force = self.write and read_trouble() is not None
         return self
 
     def changed(self) -> bool:
-        return self.loaded is None or json.dumps(self.data, sort_keys=True) != self.loaded
+        return self.force or self.loaded is None or json.dumps(self.data, sort_keys=True) != self.loaded
 
     def save(self):
         if not self.write or not self.changed():
@@ -188,6 +192,7 @@ class State:
                 json.dump(self.data, fh, indent=2, sort_keys=True)
                 fh.write('\n')
             os.replace(tmp, self.path)
+            State.writes += 1
         except OSError as exc:
             try:
                 os.remove(tmp)
@@ -552,8 +557,8 @@ def cmd_check(args) -> int:
         if not args.dry_run:
             state_trouble(exc, now())
         return 1
-    if not args.dry_run:
-        clear_trouble()          # the state could be read, locked and written again
+    if not args.dry_run and State.writes:
+        clear_trouble()          # the state was written again: only a write that worked proves the episode is over
     return code
 
 

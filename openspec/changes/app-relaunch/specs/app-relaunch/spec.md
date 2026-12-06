@@ -368,6 +368,13 @@ and `status` SHALL report it, because nothing is relaunched while the state cann
 - **WHEN** `check` runs and writes its state
 - **THEN** the mark is removed, and a later failure notifies again
 
+#### Scenario: A tick that writes nothing does not end the episode
+
+- **GIVEN** the mark exists, the app is alive and nothing in the state would change, and the state folder cannot be written
+- **WHEN** `check` runs
+- **THEN** it fails with `NO-STATE` and the mark stays; once the folder is writable the next `check` writes the state
+  (even unchanged) and only then removes the mark
+
 ### Requirement: A quiet tick leaves no trace
 
 With the app alive and nothing to change, `check` SHALL print nothing and SHALL NOT rewrite its state file; the time
