@@ -25,7 +25,7 @@ Labels: **FACT** read in the code or measured; **INFERENCE** follows from facts;
 | F16 | `cloud-tests` stops a local copy of a suite that runs (or ran green) in the cloud for the same code | FACT | `cloud-tests` docstring |
 | H1 | Reading `/proc/*/cmdline`, `/proc/*/stat` and `/proc/*/fd` for about 60 sessions takes well under one second | FACT (task 0.1, 2026-12-05): one pass over 511 processes of the uid with `cmdline`, `stat` and the `fd` links took a median of 79 ms (max 93 ms) in 10 runs, and 21 ms without `fd`; no need to read `fd` only for file targets, but the code still reads it lazily. Re-measured with the real `waits.snapshot` (cmdline and stat only, `fd` on demand): median 21 ms, max 33 ms over 482 processes; the lazy `fd` pass costs about 57 ms more | task 0.1 |
 | H2 | When a session's background Bash command ends (killed or not), the harness delivers its completion to the session, which wakes it | FACT (task 0.2, the supervisor's real test of 2026-12-05 14:18): a wait started in the background with Bash and killed by pid from another call of the same session makes the app deliver the end to that session within seconds (state «failed», exit code 144). So a session killing its own wait by pid is told; the D5 text keeps `kill <PID>`. Killing it from another session was not tried (the process-kill guard forbids it anyway) | task 0.2 |
-| H3 | The state of a cloud run can be read without network and without side effects | FACT (task 0.3): `cloud-tests result RUN --repo DIR` prints the ledger entry as JSON, `state` being `queued`, `sent`, `done`, `mismatch`, `expired`, `superseded` or `local`; it never calls `settle`, the network or a launch (it only takes the ledger lock and rewrites the same data). No `state` subcommand is added | task 0.3 |
+| H3 | The state of a cloud run can be read without network and without side effects | **CORRECTED (review C1).** The first reading, that `cloud-tests result RUN --repo DIR` was free of effects, was wrong: it takes the ledger lock exclusively and rewrites the ledger, and the pump and each turn of `cloud-tests wait` hold that lock while they run `git ls-remote` / `git fetch` without a timeout, so the call can block for its whole 20 s limit. The ledger is replaced atomically (`os.replace`), so the file `<CLOUD_TESTS_STATE>/<project>.json` can be read without the lock: `waits.cloud_run_state` reads it directly, reports `runs[RUN].state` (`queued`, `sent`, `done`, `mismatch`, `expired`, `superseded` or `local`) and starts nothing | task 0.3, review C1 |
 | U1 | Which long jobs of consuming projects can stop at a checkpoint and continue | UNKNOWN | answered per project, by its own declaration (`--resumable`) |
 
 ## Goals / Non-Goals
@@ -155,19 +155,55 @@ fallback episode (F15).
   with the same text as D5. It also fires in a session the supervisor has not reached yet, which is the point: the child
   learns at its own turn end.
 - Both fail open, like every gate of the chain.
+- **The supervisor's gate checks again (review C2).** The cache may be 20 minutes old and the watcher does not run during
+  the supervisor's turn, so before blocking on a cached record the gate looks the process up again (the pid exists and its
+  start second is the one in the record's `wid`); a wait that ended, or a pid that was reused, blocks nothing and its
+  record is dropped from the cache. `waits --text`, which recomputes, then agrees with the block.
+- **Each block of the chain stands alone (review C3).** `hook.first_block` evaluates the blocks in order and logs and
+  skips one that raises, so a corrupt state file (a delivery record that is not an object, a count that is not a number,
+  broken JSON) is read as empty and the blocks after it are still evaluated.
+- **The turn-end path has a time budget (review C1).** `own_stop_block` classifies with `END_OF_TURN_BUDGET_S` (2 s, half
+  of the 4 s of `supervisor-stop-gate`); when it runs out the turn is let through and the fact is written to `hook.log`.
+  `classify` looks at the wait's age before any query, reads the run state from the ledger without a process or a lock,
+  and skips the expensive questions (run state, process scans, open files) once the budget is spent. The watcher has
+  `WATCHER_BUDGET_S` (20 s) a round; what it did not reach is judged in the next one.
 
 ### D9 — Launch gate `wait-gate`
 A new PreToolUse hook on `Bash|mcp__.*__run_in_terminal` (supervision module; contract `wait-gate.yaml`). It looks only
 at `Bash` with `run_in_background: true` and at the terminal tool (F7: foreground Bash and `Monitor` are already
 bounded). For each wait (D2) of the command it denies, with the rewritten command in the reason:
 
-1. no bound, or a bound above `wait_max_bound_min` → «wrap it in `timeout <s>` or pass `--timeout`»;
+1. no bound, or a bound above `wait_max_bound_min` (above `wait_max_canonical_bound_min` for a canonical wait, which
+   ends by itself when its explicit limit does) → «wrap it in `timeout <s>` or pass `--timeout`»;
 2. a `pgrep -f`/`pkill -f` pattern that appears literally in the same command → «wait on the pid (`kill -0 <pid>`) or
    on the job (`heavy-job wait <id> --timeout <s>`)»;
 3. a poll loop whose target is a detached job id or a cloud run id → the canonical command;
 4. a target under a developer path → «this waits for the developer: `ask-queue add …` and go on».
 
 Exempt: the supervisor's watcher commands. Every deny is logged; any error lets the command go ahead.
+
+**Every stage is judged by itself (review B1, B2).** A compound command is split into stages (`;`, `&&`, `||`, pipes,
+newlines, loop bodies and `bash -c` strings); each stage that waits is judged as a wait, whatever surrounds it, with a
+path in front of the command name, `env VAR=…`, `nice`, `exec` or `command` ignored. A passive filter after a pipe
+(`tail`, `head`, `grep`, `tee`, `cat`, `sed`, `awk`, `cut`) and a report stage (`echo`, `date`, `tail FILE`) are not
+«other work». Another job counts as work only inside the body of a loop: such a loop that does real work on each turn is
+never called a dead wait, but without a bound it is still a background command that never ends and is denied with a
+proposal that passes. A hand-made poll of what has a canonical command is denied per stage even when the canonical wait
+follows.
+
+**The proposal is the same command with its limit in place (review B3).** The offending stage is edited: a canonical
+wait gets `--timeout N` (replacing the one it has, or `--timeout-min` or `--max-wait` where that is the option its
+subcommand reads), a loop or `tail -f` is prefixed `timeout N` or wrapped as `timeout N bash -c '…'`, a hand-made poll
+becomes the canonical wait keeping the smaller bound the author chose, and the whole command is wrapped only when no
+stage can be edited. `N` is `PROPOSAL_S` (3600 s: one look an hour; the wait is armed again when it ends), never above the
+cap of the stage. A proposal is returned only when it passes the same judge and `bash -n`; otherwise the reason says
+«No hay una orden lista» and how to bound it by hand.
+
+**Options are read as the CLI reads them (review C4).** Per subcommand: `heavy-job wait --timeout` is float seconds and 0
+means no limit; `heavy-job memory --max-wait` is seconds; `cloud-tests wait --timeout` is integer seconds (default 3600);
+`cloud-tests build-wait --timeout-min` is minutes and its abbreviation `--timeout` is also minutes (default: the build
+target's 60 min plus two overheads of 15, so 90). Unique prefixes of long options (`--time`), `--opt=value` and the last
+use are honoured, as argparse does.
 `wait_gate_enabled` (true) turns it off. It never stops a running process, so it is on by default.
 
 *Rejected: changing `heavy-job wait`'s default to a bound.* Callers outside sessions (scripts, timers) rely on «wait
@@ -269,7 +305,8 @@ Supervision piece (`global/config/supervision.json`); a wrong value falls back t
 |---|---|---|
 | `waits_poll_s` | 60 | the queue poll interval (F1); a minute's delay is nothing next to the hours measured |
 | `wait_unbounded_after_min` | 20 | the same as `nowake_min` and `--hung-after`: 20 min of silence is already suspicious |
-| `wait_max_bound_min` | 120 | the re-announce interval: no wait outlives the supervisor's next look; re-arming costs one turn; M4.7 waits ran 44–297 min |
+| `wait_max_bound_min` | 120 | the re-announce interval: no wait outlives the supervisor's next look; re-arming costs one turn; M4.7 waits ran 44–297 min. Applies to loops and hand-made waits |
+| `wait_max_canonical_bound_min` | 480 | a canonical wait with an explicit limit ends by itself and cannot hang; the test-in-the-cloud reference arms `cloud-tests wait --timeout` past the end of an account usage limit (hours). Never shorter than `wait_max_bound_min` |
 | `wait_stale_output_min` | 10 | the skill's own deadline for a background command without new output |
 | `deadwait_reannounce_min` | 30 | the ladder's push gives 10 min; 30 leaves room for the session to wake and act |
 | `waits_stop_blocks_max` | 2 | the bound already used by `actions` and `rc` |
@@ -281,7 +318,7 @@ Supervision piece (`global/config/supervision.json`); a wrong value falls back t
 | `slot_decision_renew_min` | 120 | the same cadence |
 | `streak_gap_s` | 120 | two queue polls: a hand-over between two jobs of one project is not a break |
 
-A project may declare a longer `wait_max_bound_min` in `.claude/toolkit-override/supervision.json`; it relaxes a control,
+A project may declare a longer `wait_max_bound_min` or `wait_max_canonical_bound_min` in `.claude/toolkit-override/supervision.json`; it relaxes a control,
 so it is a key of class *concede*, valid only with the file approved by the machine's owner.
 
 `heavy-job` piece (`global/config/heavy-job.json`): `vitals_min_cpu_pct` 5, `vitals_output_stale_s` 600,
@@ -302,8 +339,9 @@ carry a bound; `--resumable` and the yield exist, off unless the owner turns the
   end by itself is not signalled. Tests give explicit ages.
 - **A failed delivery is not attention.** A delivery record `error` does not stop the escalation or the supervisor's
   turn-end gate; `delivered` and `queued` do.
-- **Read the run state with `cloud-tests result`.** `JOB_DONE` for a cloud run uses the ledger state (`done`,
-  `mismatch`, `expired`, `local`); `superseded` follows its successor and is not final.
+- **Read the run state from the ledger file.** `JOB_DONE` for a cloud run uses the ledger state (`done`,
+  `mismatch`, `expired`, `local`), read without a lock or a process (H3, corrected); `superseded` follows its successor and
+  is not final.
 - **Direction of `until`/`while`.** The target is awaited as absent when the keyword is `while` and the test is not
   negated, or `until` and it is negated.
 - **`timeout N` is a bound only when it starts a command before the first loop keyword;** inside the loop it bounds one
@@ -316,6 +354,11 @@ carry a bound; `--resumable` and the yield exist, off unless the owner turns the
 - **A quiet child with only dead waits and no verdict is `STUCK`, not `CLOSABLE`.** The spec read both ways; only a
   close verdict plus dead waits gives `CLOSABLE <id> deadwait`, so a child that never reported is not closed on a
   leftover loop alone.
+- **Canonical waits have their own cap, never shorter than the hand-made one.** The canonical cap is the larger of
+  `wait_max_canonical_bound_min` and `wait_max_bound_min`, so a project that raises the general bound is not surprised by a
+  shorter cap on `heavy-job wait`.
+- **A proof never says «acotada» for a loop without a bound.** A loop or `wait` that has no limit but does its own work is
+  `LIVE` with «sin límite de tiempo, pero hace su propio trabajo».
 - **The grace is overridable for tests** with `SUPERVISOR_WAITS_GRACE_S`; the default is 120 s.
 - **Invalid new settings fall back with one stderr line** through `settings.watchdog_value`, because the generic loader
   drops wrong shapes silently.

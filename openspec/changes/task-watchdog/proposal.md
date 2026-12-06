@@ -38,7 +38,8 @@ gate**; this change does that for running waits, for the stalled queue and for t
   an unattended dead wait; a supervised session's Stop hook refuses to end its own turn with one. `closable` stops
   hiding such sessions as `WORKING`.
 - **Prevention at launch.** A new PreToolUse hook, `wait-gate`, denies a background wait without a bound (or with a
-  bound above `wait_max_bound_min`), a `pgrep -f` that would find its own loop, a hand-made poll of a heavy job or a
+  bound above `wait_max_bound_min`, or `wait_max_canonical_bound_min` for a canonical wait; every stage of a compound
+  command is judged), a `pgrep -f` that would find its own loop, a hand-made poll of a heavy job or a
   cloud run that has a canonical wait command, and a wait for something only the developer can do (it points to
   `ask-queue`). Foreground Bash and `Monitor` are exempt: the tool already bounds them.
 - **Stalled queue (`machine-queue-fairness`).** After `queued_exit_after_min`, a queued job of the project produces
