@@ -61,6 +61,7 @@ DEFAULTS = {
     'rc_wakes_per_pass': 2,
     'rc_wake_pass_min': 2,
     'rc_block_window_min': 60,
+    'rc_resignal_min': 30,
     'actions_manual_only': False,
     'actions_exempt_paths': [],
     'skill_file': '~/.claude/skills/supervisa-sesiones/SKILL.md',
@@ -184,6 +185,11 @@ RC_WAKES_NOTE = (
 RC_WAKE_PASS_MIN = _positive('rc_wake_pass_min')
 # The end-of-turn block names one session at most twice in each `rc_block_window_min` minutes.
 RC_BLOCK_WINDOW_MIN = _positive('rc_block_window_min')
+# `RCOFF` is announced once per episode of loss; while the episode stays open the watcher repeats it at most once per
+# `rc_resignal_min` minutes (0: never repeat it, a finite number >= 0; anything else is the default).
+_RESIGNAL = CONFIG['rc_resignal_min']
+RC_RESIGNAL_MIN = float(_RESIGNAL) if (isinstance(_RESIGNAL, (int, float)) and not isinstance(_RESIGNAL, bool)
+                                       and math.isfinite(_RESIGNAL) and _RESIGNAL >= 0) else float(DEFAULTS['rc_resignal_min'])
 # First words of the one-line message a supervisor sends to a session without a process so Remote Control can be turned
 # on. The transcript readers do not count a message that starts with it as the developer's input (`human_turns`), so the
 # turn it opens is never taken for an answer (`questions_wake`).

@@ -87,3 +87,15 @@ worktree; each undone fix and its failing test in `evidence/fixes-undone.txt`).
       an exit 2 logged; the 2026-12-06 entry of `cambios.md` says what the code does with a declined mark; a process
       is live only if its start time matches `procStart` when the record has it (`census.process_alive`). Check: `RC`
       `MinorFixesTest` (five tests, one per fix and the changelog).
+
+## 8. Fixes after the second independent review
+
+Each fix has its own test; `evidence/fixes-undone.txt` says which one fails when the fix is undone.
+
+- [x] 8.1 `RCOFF` per episode of loss, not per set (design D4, «one signal per episode»): `signaled_at` per session,
+      cleared when recovered; repeat every `rc_resignal_min` (30; 0 never); a grant only for a session named in the
+      same pass (the watcher admits only the sessions due; the hook only those with a block left). Check: `RC`
+      `EpisodeTest`.
+- [x] 8.3 Catalog gate on the folded text (design D2): names searched without backslashes, ignoring case, `-` as `_`;
+      inside the block only the exact form; the limit of the method written down. Check: `scripts/test_validate_toolkit.py`
+      `ScheduledTaskApproval` (the three variants of the review and more).

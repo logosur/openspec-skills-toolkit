@@ -36,6 +36,14 @@ an error, so a name in it never carries an order; a block in the frontmatter doe
 an error, whatever its wording, a prohibition in prose included. The marker reads as a prohibition to the model that
 runs the task, and the prose of the task points at «the list at the end» instead of naming the tools.
 
+Names are searched after folding the text: without markdown backslashes, ignoring case, `-` read as `_`, for the long
+and the short name, with the boundary rule of a word (a name that is the head or the tail of a longer word is not the
+name) judged on the original characters. So `set\_remote\_control`, `SET_REMOTE_CONTROL` and `set-remote-control` are
+the name, outside the block and inside it, where only the exact form of the list is an item (`- SET_REMOTE_CONTROL` is an
+error). The limit of the method: it sees names, so an order that describes the tool without naming it («activa el
+control remoto de esa sesión con la herramienta de la app») gets through; for what a task follows from a command, the
+source of that text is checked instead (next paragraph). The same limit is written in `README.md`.
+
 Orders can also arrive indirectly: a task that runs a command and does what it prints. `account-switch brief` told an
 interactive session to call the tool that offers the Connect buttons; with `--scheduled`, the form the scheduled task
 runs, it prints the missing connectors only as data for the summary and orders no listed tool (a test checks its output
@@ -101,6 +109,18 @@ census shows `rc=off(aplazada por memoria)`, and `status` adds `rc_deferred` (JS
 deferred session is not in `RCOFF` and does not block the end of a turn: it is neither a failure nor a refusal.
 The mark has no expiry: it is shown while the session still has no process and no `on` report, and a grant, an `on`
 report or a process again clears it from view. Sessions with a process are never deferred.
+
+`RCOFF` is one signal per **episode of loss**, not per set of sessions. The memory of «already told» is the session's
+own `signaled_at` in `rc.json`: it is stamped when the line names the session and cleared when the session is seen
+recovered (on and with a process: an `on` report of a live session, or the watcher finding it so), so a second loss of
+the same session, even within the 48 hours of the shared announcement memory it replaces, is signalled at once. While
+the episode stays open and signalled, the watcher repeats the line at most once every `rc_resignal_min` minutes (30; 0
+never), so a supervisor that lost it does not depend on ending a turn for another reason. A pass takes a grant of the
+cap only for a session that will be named in that same pass, in an `RCOFF` or in an end-of-turn block: the watcher
+admits only the sessions due for a signal (new, or past the repeat period), and the end-of-turn hook only those that
+still have a block left in their window; a session already told that waits for its wake takes no grant until its repeat
+is due, so quiet passes never use a place of the cap. A session already told that has a process is named again in a
+line another session caused, as context, and takes no grant.
 
 A session that `RCOFF` names also blocks the end of its supervisor's turn, naming each session at most twice in each
 `rc_block_window_min` minutes (default 60), whatever the set it comes in. Counting per set, as before, restarted from

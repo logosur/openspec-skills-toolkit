@@ -12,7 +12,9 @@ reachable from a script, so the work is shared out:
   tell a refusal from a dialog nobody answered;
 * the supervisor switches it on: a session that stays off longer than `rc_off_grace_min` is signalled to it (`RCOFF
   <n> <ids>` in `wait`) and blocks the end of its turn, naming each session at most twice per
-  `rc_block_window_min` minutes. From the supervisor the tool asks nothing.
+  `rc_block_window_min` minutes. From the supervisor the tool asks nothing. `RCOFF` is one signal per episode of
+  loss (`signaled_at` of the session, cleared when it is seen recovered: on and with a process), repeated while the
+  episode stays open at most once per `rc_resignal_min` minutes; a second loss signals again at once.
   `rc --declined <id>` records a real refusal the supervisor received (left alone for 24 h).
 
 What the script computes by itself, from the CLI process files (the census column `live`): whether a session has a
@@ -25,15 +27,16 @@ it still has no grace. The grace is only for a session that has a process and is
 Waking a session to give it Remote Control starts a local process, so a wake passes the machine's memory admission
 (`heavy-job memory --need <rc_wake_need_pct x wakes>`) and at most `rc_wakes_per_pass` wakes are proposed in each
 `rc_wake_pass_min` minutes, machine-wide: the questions session first, then the closing session, then the other
-children. A session left out is `deferred` (`memory` or `cap`): `rc`, the census and `status` show it, and it is neither
-signalled nor blocking. Sessions that have a process never wait for memory.
+children. A session left out is `deferred` (`memory`, `cap` or `priority`): `rc`, the census and `status`
+show it, and it is neither signalled nor blocking. Sessions that have a process never wait for memory. A pass takes a
+grant only for a session that will be named in that same pass, in an `RCOFF` or in an end-of-turn block: a silent pass
+never uses a place of the cap.
 
 A script never learns the Remote Control state by itself: it only knows what the app tool reported, and what the loss of
 a process implies. With the option off (the toolkit's default) nothing here lists, signals or blocks.
 """
 import contextlib
 import fcntl
-import hashlib
 import json
 import os
 import shlex
@@ -48,7 +51,6 @@ from . import census, lock as lock_mod, providers, settings, subprojects, titles
 STOP_BLOCKS_MAX = 2                   # Stop blocks naming one session within `rc_block_window_min` minutes
 RC_POLL_S = 120                       # how often `wait` re-reads the reported states
 DECLINED_WAIT_S = 24 * 3600           # after the app refused, nobody insists this long
-ANNOUNCE_ONCE_S = 10 ** 9             # a set is announced once (the 48 h memory of announce_once forgets it later)
 NO_RC_ENV = 'SUPERVISOR_SELFTEST_NO_RC'   # the self-test switches the Stop gate off, as with the titles gate
 
 ROLE_ORDER = {'supervisor': 0, 'questions': 1, 'closer': 2}   # wakes are granted in this order, children last
@@ -87,7 +89,7 @@ def state_locked():
 def state_load():
     data = util.read_json(state_path(), {})
     data = data if isinstance(data, dict) else {}
-    for field in ('sessions', 'blocks', 'wakes', 'pending'):
+    for field in ('sessions', 'blocks', 'wakes', 'pending', 'noted'):
         if not isinstance(data.get(field), dict):
             data[field] = {}
     return data
@@ -216,6 +218,8 @@ def record(data, sid, state, row, now, args):
         entry.update(state='on', off_since=None)
         for field in ('declined_at', 'needs_wake', 'wake_reported', 'deferred', 'deferred_at', 'lost_at'):
             entry.pop(field, None)
+        if row['live']:   # on and with a process: recovered, the episode of loss is over (a later loss signals again)
+            entry.pop('signaled_at', None)
     else:
         # whether it needs a wake is computed from its process (`wanted`); the task's --wake is only kept.
         # Off on a session without a process restarts nothing: it is lost (`lost_at`), with no grace.
@@ -290,13 +294,13 @@ def cmd_rc(args):
     return 0
 
 
-def off_rows(key, now=None):
+def off_rows(key, now=None, live=None):
     """The sessions of lock `key` that must get Remote Control back, before the admission of wakes: lost (no process,
     whatever was reported, or woken again since it lost it: `is_lost`, no grace), or live and reported off for longer
     than the grace (someone switched it off by hand); still wanted (a live app record) and not refused in the last 24 h.
     Each row says whether it needs a wake (no live process)."""
     now = time.time() if now is None else now
-    live = live_ids()
+    live = live_ids() if live is None else live
     entries = {}
     for sid, e in state_load()['sessions'].items():
         if not isinstance(e, dict) or e.get('lock') != key or declined(e, now):
@@ -476,13 +480,6 @@ def admit(rows, now=None, key=None, hook=False):
     return sorted(ready + granted, key=wake_order)
 
 
-def signal_rows(key, now=None, hook=False):
-    """off_rows of lock `key` after the admission of wakes: what RCOFF names and the end-of-turn block asks for (`hook`:
-    the short memory query of the end-of-turn hook)."""
-    rows = off_rows(key, now)
-    return admit(rows, now, key, hook)
-
-
 def deferred_rows(key, now=None):
     """[{session_id, role, deferred}] of the sessions of lock `key` whose wake the last admission deferred and that are
     still without a process (`deferred_of`)."""
@@ -494,38 +491,92 @@ def deferred_rows(key, now=None):
     return out
 
 
-def digest(rows):
-    return hashlib.sha256(','.join(r['session_id'] for r in rows).encode()).hexdigest()[:16]
+def signal_due(entry, now):
+    """Whether the session of this entry is to be named in an `RCOFF` now: its episode of loss was not signalled yet,
+    or the last signal is older than `rc_resignal_min` minutes (0 never repeats it). A stamp from the future is no
+    signal."""
+    stamp = util.num((entry or {}).get('signaled_at'))
+    if stamp is None or now < stamp:
+        return True
+    return settings.RC_RESIGNAL_MIN > 0 and now - stamp >= settings.RC_RESIGNAL_MIN * 60
+
+
+def close_episodes(key, live):
+    """A session of lock `key` seen recovered (on, with a process, no loss mark) ends its episode: its signal is
+    forgotten, so a second loss is signalled at once."""
+    sessions = state_load()['sessions']
+    todo = [sid for sid, e in sessions.items() if isinstance(e, dict) and e.get('lock') == key and sid in live
+            and e.get('signaled_at') is not None and e.get('state') == 'on' and util.num(e.get('lost_at')) is None]
+    if todo:
+        with state_locked() as data:
+            for sid in todo:
+                entry = data['sessions'].get(sid)
+                if isinstance(entry, dict) and entry.get('state') == 'on' and util.num(entry.get('lost_at')) is None:
+                    entry.pop('signaled_at', None)
 
 
 def events(project):
-    """[`RCOFF <n> <ids>`] once per distinct set of sessions that stay off; [] when there is none, the option is off or the
-    project is paused. Never raises."""
+    """[`RCOFF <n> <ids>`] when a session of the supervision stays without Remote Control and its episode of loss was not
+    signalled yet, or its last signal is older than `rc_resignal_min`; [] when there is nothing to say, the option is off
+    or the project is paused. Only the sessions to signal take part in the admission of wakes (a grant is taken only
+    for a session this line names); sessions already signalled that have a process are named again in the line, but
+    never one that still waits for its wake. Never raises."""
     try:
-        from . import cloud  # lazily: cloud imports this package's lock module
         if not settings.RC_ALWAYS or providers.pause_of(project.get('checkout')) or providers.fallback_of():
             return []
-        lock = lock_mod.Store().read(project['key'])
+        key = project['key']
+        lock = lock_mod.Store().read(key)
         if not lock or not eligible(lock):
             return []
-        rows = signal_rows(project['key'])
-        if not rows:
+        live = live_ids()
+        close_episodes(key, live)
+        now = time.time()
+        rows = off_rows(key, now, live)
+        sessions = state_load()['sessions']
+        due = [r for r in rows if signal_due(sessions.get(r['session_id']), now)]
+        if not due:
             return []
-        ids = ','.join(r['session_id'] for r in rows)
-        return cloud.announce_once(project['key'], 'rcoff', [(digest(rows), f'RCOFF {len(rows)} {ids}')], ANNOUNCE_ONCE_S)
+        granted = admit(due, key=key)
+        if not granted:
+            return []
+        quiet = [r for r in rows if r not in due and not r['needs_wake']]   # already signalled, with a process
+        with state_locked() as data:
+            stamp = time.time()
+            if not any(signal_due(data['sessions'].get(r['session_id']), stamp) for r in granted):
+                return []   # another call signalled them a moment ago
+            named = sorted(granted + quiet, key=lambda r: r['session_id'])
+            for row in named:
+                entry = data['sessions'].get(row['session_id'])
+                if isinstance(entry, dict):
+                    entry['signaled_at'] = stamp
+        return [f'RCOFF {len(named)} ' + ','.join(r['session_id'] for r in named)]
     except Exception:
         util.hook_log('wait-errors.log', 'rc.events failed: ' + repr(sys.exc_info()[1])[:300])
         return []
+
+
+def recent_blocks(kept, sid, now, window):
+    return [t for t in (kept.get(sid) or []) if util.num(t) is not None and 0 <= now - t < window]
+
+
+def block_kept(data, key):
+    kept = data['blocks'].get(key)
+    return kept if isinstance(kept, dict) and 'digest' not in kept else {}   # 'digest': the count per set, before
+
+
+def budget_left(data, key, rows, now, window):
+    """The rows that may still block the end of the turn (each session names at most STOP_BLOCKS_MAX blocks within
+    `window` seconds), without recording anything: the admission of wakes is asked only for these."""
+    kept = block_kept(data, key)
+    return [r for r in rows if len(recent_blocks(kept, r['session_id'], now, window)) < STOP_BLOCKS_MAX]
 
 
 def budget_rows(data, key, rows, now, window):
     """The rows that may still block the end of the turn, recorded as blocked now (in place, under the caller's lock):
     each session names at most STOP_BLOCKS_MAX blocks within `window` seconds, whatever the set it comes in, so a set
     that changes (memory that goes GO and WAIT, a pass that grants and defers) never restarts the count."""
-    kept = data['blocks'].get(key)
-    kept = kept if isinstance(kept, dict) and 'digest' not in kept else {}   # 'digest': the count per set, before
-    stamps = {sid: [t for t in ts if util.num(t) is not None and 0 <= now - t < window]
-              for sid, ts in kept.items() if isinstance(ts, list)}
+    kept = block_kept(data, key)
+    stamps = {sid: recent_blocks(kept, sid, now, window) for sid, ts in kept.items() if isinstance(ts, list)}
     named = [r for r in rows if len(stamps.get(r['session_id'], [])) < STOP_BLOCKS_MAX]
     for row in named:
         stamps.setdefault(row['session_id'], []).append(now)
@@ -540,11 +591,14 @@ def stop_block(owner, local):
     try:
         if not settings.RC_ALWAYS or os.environ.get(NO_RC_ENV) or not eligible(owner):
             return ''
-        rows = signal_rows(owner.get('key'), hook=True)
+        key, window, now = owner.get('key'), settings.RC_BLOCK_WINDOW_MIN * 60, time.time()
+        rows = off_rows(key, now)
+        rows = budget_left(state_load(), key, rows, now, window)   # a session that used its blocks takes no grant
+        rows = admit(rows, key=key, hook=True) if rows else []
         if not rows:
             return ''
         with state_locked() as data:
-            rows = budget_rows(data, owner.get('key'), rows, time.time(), settings.RC_BLOCK_WINDOW_MIN * 60)
+            rows = budget_rows(data, key, rows, time.time(), window)
         if not rows:
             return ''
         lines = '\n'.join(f'- {ROLE_WORDS.get(r["role"], r["role"])}, id {r["session_id"]}'

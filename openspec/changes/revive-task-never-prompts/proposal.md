@@ -52,5 +52,6 @@ session. A wake therefore has to pass the machine's memory admission and be spre
 - `global/scheduled-tasks/reanimar-supervisoras/SKILL.md`, `global/scripts/lib/supervisor/{rc,settings,census,lock,revival}.py`,
   `global/config/supervision.json`, `global/modules/supervision.yaml`, the supervision skill references, `README.md`,
   `scripts/validate-toolkit.py`, `scripts/approval-tools.yaml`, tests.
-- New config keys in the piece `supervision`: `rc_wake_need_pct`, `rc_wakes_per_pass`, `rc_wake_pass_min`. With
+- New config keys in the piece `supervision`: `rc_wake_need_pct`, `rc_wakes_per_pass`, `rc_wake_pass_min`,
+  `rc_resignal_min` (minutes before an open episode of loss is signalled again; 30, 0 never repeats it). With
   `remote_control_always` off (the toolkit default) nothing changes.

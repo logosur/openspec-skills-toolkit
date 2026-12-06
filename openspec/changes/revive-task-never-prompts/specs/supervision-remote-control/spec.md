@@ -38,6 +38,14 @@ except an item of a forbidden block. The check SHALL NOT depend on the wording a
 - **WHEN** the validator runs
 - **THEN** it reports `scheduled-task-approval` naming `set_remote_control`
 
+#### Scenario: Spelling variants of a name
+
+- **GIVEN** a scheduled task that says «Llama a set\_remote\_control», «SET_REMOTE_CONTROL» or «set-remote-control»,
+  outside a forbidden block, or `- SET_REMOTE_CONTROL` inside one
+- **WHEN** the validator runs
+- **THEN** it reports `scheduled-task-approval` for each: the text is compared without backslashes, ignoring case and
+  reading `-` as `_`, and inside the block only the exact form of the list is an item
+
 #### Scenario: Orders that read like prohibitions
 
 - **GIVEN** a scheduled task that says «No olvides llamar a set_remote_control», «Do not skip calling set_remote_control»
@@ -144,6 +152,32 @@ deferred in `rc`, `sessions` and `status` while it has no process and no `on` re
 - **GIVEN** a live child reported off past the grace and memory WAIT
 - **WHEN** the watcher polls
 - **THEN** `RCOFF` names it
+
+### Requirement: RCOFF is one signal per episode of loss
+
+`RCOFF` SHALL name a session once per episode of loss; seeing the session recovered (on, with a process) SHALL end the
+episode, so a second loss is signalled at once, within 48 hours too. An open episode SHALL be repeated at most once per
+`rc_resignal_min` minutes (30; 0 never). A pass SHALL take a wake grant only for a session named in its `RCOFF` or
+end-of-turn block.
+
+#### Scenario: A second loss
+
+- **GIVEN** a questions session lost with its process, signalled in `RCOFF`, woken, switched on and reported `on`, and
+  lost again an hour later
+- **WHEN** the watcher polls
+- **THEN** `RCOFF` names it again at once
+
+#### Scenario: An episode that stays open
+
+- **GIVEN** a lost session already signalled, still without Remote Control
+- **WHEN** the watcher polls again before `rc_resignal_min`, and again after it
+- **THEN** the first poll says nothing and the second repeats `RCOFF`; with `rc_resignal_min` 0 neither does
+
+#### Scenario: Quiet passes use no place of the cap
+
+- **GIVEN** a lost session already signalled, whose grant expired, and a cap of one wake per pass
+- **WHEN** the watcher polls several times without a signal due
+- **THEN** no wake is granted to it, and a session that used its blocks takes no grant in the end-of-turn hook
 
 ### Requirement: Questions sessions are woken first machine-wide
 
