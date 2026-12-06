@@ -38,28 +38,30 @@ class WaitsBase(unittest.TestCase):
         self.jobs = self.mkdir('jobs')
         self.cli = self.mkdir('cli')
         self.set_clock(BTIME, NOW)
+        # the cloud ledger the code reads (no process is ever started for it) and a `cloud-tests` that records its calls
+        self.cloud_state_dir = self.mkdir('cloud-ledger')
+        self.cloud_calls = os.path.join(self.tmp, 'cloud-calls.log')
         self.fake_cloud = os.path.join(self.tmp, 'cloud-tests')
-        self.cloud_states = os.path.join(self.tmp, 'cloud-states.json')
-        self.write(self.cloud_states, '{}')
-        self.write(self.fake_cloud, textwrap.dedent(f'''\
-            #!{sys.executable}
-            import json, sys
-            states = json.load(open({self.cloud_states!r}))
-            run = sys.argv[-1]
-            print(json.dumps({{'run': run, 'state': states.get(run, 'queued')}}))
-            '''))
+        self.write(self.fake_cloud, f'#!/bin/sh\necho "$@" >> {self.cloud_calls}\necho \'{{"state": "queued"}}\'\n')
         os.chmod(self.fake_cloud, 0o755)
+        self.set_cloud({})
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(('SUPERVISOR_', 'HEAVY_JOB_', 'CLOUD_TESTS_', 'CLAUDE_TOOLKIT_', 'XDG_'))}
         self.env.update(HOME=self.home, CLAUDE_TOOLKIT_CONFIG_DIR=self.mkdir('toolkit-config'),
                         SUPERVISOR_LOCK_HOME=self.mkdir('lock-home'), SUPERVISOR_PROC_ROOT=self.proc,
                         SUPERVISOR_SESSIONS_DIR=self.cli, HEAVY_JOB_DETACHED_DIR=self.jobs,
-                        CLOUD_TESTS_BIN=self.fake_cloud, XDG_DOWNLOAD_DIR=self.mkdir('home/Downloads'))
+                        CLOUD_TESTS_BIN=self.fake_cloud, CLOUD_TESTS_STATE=self.cloud_state_dir,
+                        XDG_DOWNLOAD_DIR=self.mkdir('home/Downloads'))
 
     def mkdir(self, name):
         path = os.path.join(self.tmp, name)
         os.makedirs(path, exist_ok=True)
         return path
+
+    def set_cloud(self, states):
+        """The ledger of one project, with the runs of `states` ({run: state}), as `cloud-tests` writes it."""
+        self.write(os.path.join(self.cloud_state_dir, 'proj-1234.json'),
+                   json.dumps({'project': 'proj-1234', 'runs': {r: {'run': r, 'state': st} for r, st in states.items()}}))
 
     def write(self, path, text):
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -410,10 +412,58 @@ class ClassTest(WaitsBase):
 
     def test_cloud_run_already_done(self):
         cmd = 'cloud-tests wait %s --timeout 900' % RUN_ID
-        self.write(self.cloud_states, json.dumps({RUN_ID: 'done'}))
+        self.set_cloud({RUN_ID: 'done'})
         self.add_session(100)
         self.add_wait(101, 100, cmd, age=1500)
         self.assertEqual(self.classify(cmd)[0], 'JOB_DONE')
+
+    def test_cloud_run_state_is_read_without_starting_cloud_tests(self):
+        # review C1: `cloud-tests result` takes the ledger lock exclusively and may wait for a pump that holds it
+        cmd = 'cloud-tests wait %s --timeout 900' % RUN_ID
+        self.set_cloud({RUN_ID: 'done'})
+        self.add_session(100)
+        self.add_wait(101, 100, cmd, age=1500)
+        self.assertEqual(self.classify(cmd)[0], 'JOB_DONE')
+        self.assertFalse(os.path.exists(self.cloud_calls), 'cloud-tests must not be started to read a run')
+
+    def test_the_run_state_is_not_asked_for_a_young_wait(self):
+        cmd = 'cloud-tests wait %s --timeout 900' % RUN_ID
+        self.add_session(100)
+        self.add_wait(101, 100, cmd, age=30)
+        asked = self.py("""
+            calls = []
+            snap = waits.snapshot()
+            env = waits.Env(snap, NOW, run_state=lambda run, cwd: calls.append(run) or 'done')
+            waits.classify(waits.parse_wait(%r), 101, env)
+            result = calls
+            """ % cmd)
+        self.assertEqual(asked, [])
+
+    def test_a_ledger_that_cannot_be_read_gives_no_state(self):
+        self.write(os.path.join(self.cloud_state_dir, 'broken.json'), '{"runs": ' + RUN_ID)
+        self.write(os.path.join(self.cloud_state_dir, 'odd.json'), json.dumps({'runs': [RUN_ID]}))
+        self.assertIsNone(self.py('result = waits.cloud_run_state(%r, None)' % RUN_ID))
+        self.set_cloud({RUN_ID: 'expired'})
+        self.assertEqual(self.py('result = waits.cloud_run_state(%r, None)' % RUN_ID), 'expired')
+
+    def test_a_spent_budget_lets_the_wait_through(self):
+        cmd = 'cloud-tests wait %s --timeout 900' % RUN_ID
+        self.set_cloud({RUN_ID: 'done'})
+        self.add_session(100)
+        self.add_wait(101, 100, cmd, age=1500)
+        self.assertNotEqual(self.classify(cmd, budget_s=0)[0], 'JOB_DONE')
+
+    def test_the_end_of_turn_check_gives_up_when_its_budget_is_spent(self):
+        cmd = 'cloud-tests wait %s --timeout 900' % RUN_ID
+        self.set_cloud({RUN_ID: 'done'})
+        self.add_session(100, session='cli-a')
+        self.add_wait(101, 100, cmd, age=1500)
+        code = """
+            waits.END_OF_TURN_BUDGET_S = %r
+            result = waits.own_stop_block({'session_id': 'cli-a', 'cwd': %r}, NOW)
+            """
+        self.assertIn('espera muerta', self.py(code % (60.0, self.tmp)))
+        self.assertEqual(self.py(code % (0.0, self.tmp)), '')
 
     def test_cloud_run_still_queued_is_live(self):
         cmd = 'cloud-tests wait %s --timeout 900' % RUN_ID

@@ -228,7 +228,7 @@ class QueueExitCommandTest(FakeHeavyMixin, SignalBase):
         self.assertEqual(self.records()['exits'], {})
 
     def test_cloud_with_a_run_and_the_other_ways(self):
-        self.write(self.cloud_states, json.dumps({'run-1': 'queued'}))
+        self.set_cloud({'run-1': 'queued'})
         for args in (('--exit', 'cloud', '--run', 'run-1'),
                      ('--exit', 'other-work', '--reason', 'launching the child that reviews the other branch'),
                      ('--exit', 'park', '--reason', 'parked until the holder ends; the same session retakes it')):
@@ -378,7 +378,7 @@ class SlotHolderTest(FakeHeavyMixin, GateBase):
         self.assertEqual(self.decide('--decision', 'wait', *why).returncode, 2)
         self.assertEqual(self.decide('--decision', 'continue', *why, session='local_other').returncode, 5)
         self.assertEqual(self.records()['decisions'], {})
-        self.write(self.cloud_states, json.dumps({'run-2': 'queued'}))
+        self.set_cloud({'run-2': 'queued'})
         self.assertEqual(self.decide('--decision', 'cloud', '--run', 'run-2', *why).returncode, 0)
         self.assertEqual(self.records()['decisions']['8']['decision'], 'cloud')
         self.assertEqual(self.decide('--decision', 'stop-own', *why).returncode, 0)
