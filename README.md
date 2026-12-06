@@ -207,6 +207,7 @@ Every key belongs to one of four classes:
 | `supervision.json` | `free_messages` | grant | its sessions may write to any session without a dialog |
 | `supervision.json` | `subprojects` | declare | how its repository is divided among supervisors: `{id: {...}}` (wins over the machine's entry for it) |
 | `supervision.json` | `wait_max_bound_min` | grant | the longest bound, in minutes, a background poll loop or hand-made wait of its sessions may have (a whole number, longer than the machine's) |
+| `supervision.json` | `wait_max_canonical_bound_min` | grant | the longest bound, in minutes, a background `heavy-job wait` or `cloud-tests wait` of its sessions may have (a whole number, longer than the machine's) |
 | `test-account.json` | `forbidden` | restrict | no test-account file is ever written inside it |
 | `worktree-location.json` | `no_worktrees` | restrict | no worktree is ever created for it |
 

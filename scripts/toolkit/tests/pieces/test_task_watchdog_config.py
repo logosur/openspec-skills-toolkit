@@ -17,7 +17,7 @@ from scripts.toolkit.paths import REPO_ROOT
 LIB = str(REPO_ROOT / 'global/scripts/lib')
 OVERRIDE = str(REPO_ROOT / 'global/scripts/project-override')
 SUPERVISION_DEFAULTS = {'waits_poll_s': 60, 'wait_unbounded_after_min': 20, 'wait_max_bound_min': 120,
-                        'wait_stale_output_min': 10, 'deadwait_reannounce_min': 30, 'waits_stop_blocks_max': 2,
+                        'wait_max_canonical_bound_min': 480, 'wait_stale_output_min': 10, 'deadwait_reannounce_min': 30, 'waits_stop_blocks_max': 2,
                         'developer_wait_paths': ['$XDG_DOWNLOAD_DIR', '$XDG_DESKTOP_DIR'], 'wait_gate_enabled': True,
                         'queued_exit_after_min': 60, 'queued_exit_renew_min': 120, 'slot_streak_decision_min': 120,
                         'slot_decision_renew_min': 120, 'streak_gap_s': 120}
@@ -115,6 +115,35 @@ class ProjectBoundTest(ConfigBase):
         self.assertEqual(out.returncode, 1)
         self.assertIn("'wait_max_bound_min' must be a whole number", out.stdout + out.stderr)
         self.assertEqual(self.bound(), 120)
+
+    def canonical(self):
+        return self.settings(f'print(json.dumps(settings.max_canonical_bound_min({self.repo!r})))')[0]
+
+    def declare_canonical(self, value):
+        self.declare(120)               # creates the override folder; the file is then rewritten with `value`
+        with open(self.override, 'w') as handle:
+            json.dump(value, handle)
+
+    def test_a_canonical_wait_has_its_own_longer_bound(self):
+        self.assertEqual(self.canonical(), 480)
+
+    def test_a_project_bound_never_shortens_the_canonical_one_and_can_lengthen_it(self):
+        self.declare(600)
+        self.approve()
+        self.assertEqual(self.bound(), 600)
+        self.assertEqual(self.canonical(), 600)
+
+    def test_an_unapproved_canonical_bound_does_not_count_and_an_approved_one_does(self):
+        self.declare_canonical({'wait_max_canonical_bound_min': 900})
+        self.assertEqual(self.canonical(), 480)
+        self.approve()
+        self.assertEqual(self.canonical(), 900)
+
+    def test_a_wrong_canonical_value_falls_back_with_one_stderr_line(self):
+        self.piece('supervision', {'wait_max_canonical_bound_min': 'long'})
+        out, err = self.settings('print(json.dumps(settings.WAIT_MAX_CANONICAL_BOUND_MIN))')
+        self.assertEqual(out, 480)
+        self.assertIn('wait_max_canonical_bound_min', err)
 
     def test_the_key_is_listed_as_a_grant(self):
         out = subprocess.run([sys.executable, OVERRIDE, 'keys'], env=self.env, capture_output=True, text=True, timeout=30)

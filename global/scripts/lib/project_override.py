@@ -76,6 +76,9 @@ KEYS = {
         'subprojects': (dict, DECLARE, 'how this repository is divided among supervisors: {id: {...}}'),
         'wait_max_bound_min': (int, GRANT, 'the longest bound, in minutes, a background wait of this project may have '
                                            '(longer than the machine allows)'),
+        'wait_max_canonical_bound_min': (int, GRANT, 'the longest bound, in minutes, a background wait of this project '
+                                                     'through `heavy-job wait` or `cloud-tests wait` may have '
+                                                     '(longer than the machine allows)'),
     },
     'test-account': {
         'forbidden': (bool, RESTRICT, 'no test-account file is ever written inside this project'),

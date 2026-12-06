@@ -84,6 +84,7 @@ WATCHDOG_DEFAULTS = {
     'waits_poll_s': 60,
     'wait_unbounded_after_min': 20,
     'wait_max_bound_min': 120,
+    'wait_max_canonical_bound_min': 480,
     'wait_stale_output_min': 10,
     'deadwait_reannounce_min': 30,
     'waits_stop_blocks_max': 2,
@@ -126,6 +127,7 @@ def watchdog_value(key, raw=None):
 WAITS_POLL_S = watchdog_value('waits_poll_s')
 WAIT_UNBOUNDED_AFTER_MIN = watchdog_value('wait_unbounded_after_min')
 WAIT_MAX_BOUND_MIN = watchdog_value('wait_max_bound_min')
+WAIT_MAX_CANONICAL_BOUND_MIN = watchdog_value('wait_max_canonical_bound_min')
 WAIT_STALE_OUTPUT_MIN = watchdog_value('wait_stale_output_min')
 DEADWAIT_REANNOUNCE_MIN = watchdog_value('deadwait_reannounce_min')
 WAITS_STOP_BLOCKS_MAX = watchdog_value('waits_stop_blocks_max')
@@ -146,6 +148,16 @@ def max_bound_min(cwd=None):
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
     return WAIT_MAX_BOUND_MIN
+
+
+def max_canonical_bound_min(cwd=None):
+    """The longest bound, in minutes, a wait through a canonical command (`heavy-job wait`, `cloud-tests wait`, …) may
+    have in the project of `cwd`. Such a wait ends by itself at its bound, so it may be longer than a hand-made loop (the
+    cloud-tests reference arms waits past the end of an account's usage limit); it is never shorter than the bound of a
+    hand-made wait of the same project."""
+    value = project_get('supervision', 'wait_max_canonical_bound_min', cwd, None)
+    own = value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else WAIT_MAX_CANONICAL_BOUND_MIN
+    return max(own, max_bound_min(cwd))
 
 # markers of automatic messages (the first one also tells an automatic turn from the developer's)
 ACCOUNT_SWITCH_MARKER = CONFIG['account_switch_marker']
