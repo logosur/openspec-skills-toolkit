@@ -1099,6 +1099,28 @@ class ReportsHelperTest(ReportsRealLockBase):
         opened = json.loads(self.run_cli('open', '--dir', self.repo_dir, '--json').stdout)
         self.assertEqual([r['id'] for r in opened['open']], ['local_r'])
 
+    def reports_rows(self, titles, ids=()):
+        """closing.is_reports_row for a row of each title (and for each registered id), against the real lock."""
+        return self.call(f"""
+closing = lock._module('closing')
+owner = json.load(open({self.lock_path!r}))
+rows = [{{'id': 'row%d' % i, 'title': t}} for i, t in enumerate({list(titles)!r})] + [{{'id': i, 'title': 'x'}} for i in {list(ids)!r}]
+print(json.dumps([bool(closing.is_reports_row(r, owner)) for r in rows]))
+""")
+
+    def test_a_child_that_only_mentions_the_reports_session_stays_in_the_census(self):
+        self.assertEqual(self.reports_rows(['demo · Revisar el informes de la supervisión de otro módulo',
+                                            'Arreglar informes de la supervisión de demo en el registro']),
+                         [False, False])
+
+    def test_the_reports_title_alone_or_as_the_child_rename_leaves_it_is_a_helper(self):
+        self.assertEqual(self.reports_rows(['Informes de la supervisión de demo',
+                                            'demo · Informes de la supervisión de demo']), [True, True])
+
+    def test_the_registered_ids_are_recognised_whatever_the_title(self):
+        self.edit_lock(reports='local_r', reports_previous=['local_old'])
+        self.assertEqual(self.reports_rows([], ids=['local_r', 'local_old', 'local_other']), [True, True, False])
+
     def watch_while(self, local_id, flip):
         import subprocess
         import sys

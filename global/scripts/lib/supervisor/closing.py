@@ -39,15 +39,15 @@ def is_closer_row(row, owner):
 
 
 def is_reports_row(row, owner):
-    """The lock's reports session (or a previous one): by the lock fields first, then by a title that holds one of the
-    configured recognition phrases inside the lock's scope."""
+    """The lock's reports session (or a previous one): by the ids the lock registered first, then by a title that is
+    the configured one or the one the child rename leaves (`titles.is_reports_title`, the recogniser adoption uses),
+    never by a phrase inside a longer title: a child that only mentions the reports session stays in the census."""
     if not settings.REPORTS_ON:
         return False
     if set(util.reports_ids(owner)) & {row['id'], row.get('cli')}:
         return True
-    title = util.fold_text(row.get('title') or '')
-    return (any(util.fold_text(m) in title for m in settings.REPORTS_TITLES)
-            and session_roles.title_in_lock_scope(row.get('title') or '', owner or {}))
+    from . import titles   # lazily: titles imports modules that import this one
+    return titles.is_reports_title(row.get('title') or '', owner or {})
 
 
 def is_helper_row(row, owner):
