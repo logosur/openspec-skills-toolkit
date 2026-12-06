@@ -6,7 +6,9 @@ keys, skill names, README coverage, the declared exceptions in
 scripts/catalog-exceptions.yaml and the routing contract for model-invocable
 skill descriptions, and the `catalog-agnostic` rule (no project-owned stack, path, port or
 command in the catalog, patterns in scripts/agnostic-patterns.yaml) and the `inline-code` rule (no `code` span left
-open in a line of the catalog). Prints one line per finding plus a summary line, and exits 1
+open in a line of the catalog) and the `scheduled-task-approval` rule (no scheduled task of global/ tells the model to
+call a tool that asks the developer for approval, list in scripts/approval-tools.yaml). Prints one line per finding
+plus a summary line, and exits 1
 when there is at least one ERROR (warnings never change the exit code).
 
 Usage: python3 scripts/validate-toolkit.py [--root DIR]
@@ -32,6 +34,32 @@ AGNOSTIC_ROOTS = ('.claude/commands', '.claude/skills', '.cursor/commands', '.cu
                   '.claude/scripts', '.cursor/scripts', 'docs/openspec')
 AGNOSTIC_SUFFIXES = {'.md', '.mdc', '.sh', '.py', '.yaml', '.yml'}
 UNSHIPPED = 'unshipped-reference'
+APPROVAL_FILE = 'scripts/approval-tools.yaml'
+SCHEDULED_TASKS_GLOB = 'global/scheduled-tasks/*/SKILL.md'
+# Rule scheduled-task-approval (OpenSpec change revive-task-never-prompts, design D2). The check is structural, not a
+# reading of the wording: in a scheduled task a listed tool (`name` or `mcp__<server>__name`) may appear only as an
+# item of a forbidden block. The block is a line that is exactly FORBIDDEN_BLOCK_MARKER, followed by one item per line,
+# `- name` or `- mcp__<server>__name` (optionally in backticks), and ends at the first blank line or the end of the
+# file. Any other line inside a block, a block in the frontmatter, or a mention anywhere else is an error.
+FORBIDDEN_BLOCK_MARKER = 'Prohibido en esta tarea (piden permiso al desarrollador en una sesión programada):'
+WORD_CHAR_RE = re.compile(r'[A-Za-z0-9_]')
+
+
+def fold_for_search(text: str) -> tuple[str, list[int]]:
+    """(folded, origin): `text` without backslashes (markdown escapes `set\\_remote\\_control`), in lower case and with `-`
+    read as `_`, and for each character of it the index it has in `text`. The names of the approval list are searched in
+    the folded text, so a spelling variant of a name is the name. The method only sees names: an order that describes
+    the tool without naming it is out of its reach (the text a task follows is checked at its source, design D2)."""
+    chars, origin = [], []
+    for index, char in enumerate(text):
+        if char == '\\':
+            continue
+        chars.append('_' if char == '-' else char.lower())
+        origin.append(index)
+    return ''.join(chars), origin
+
+
+FORBIDDEN_ITEM_RE = re.compile(r'- (`?)(?:mcp__[A-Za-z0-9_-]+?__)?[A-Za-z][A-Za-z0-9_]*\1')
 REF_RE = re.compile(r'`([\w./<>-]*(?:\.mdc|(?:\.claude|\.cursor)/(?:skills|scripts)/[\w./<>-]+))`')
 
 # Routing contract (design of the OpenSpec change toolkit-catalog-validation, D4 and D5).
@@ -202,6 +230,7 @@ class Validator:
         self.check_global_skills(skills['.claude'])
         self.check_agnostic(skills, commands, rules)
         self.check_inline_code()
+        self.check_scheduled_task_approval()
 
         severity_rank = {'ERROR': 0, 'WARN': 1}
         return sorted(set(self.findings), key=lambda f: (severity_rank[f.severity], f.path, f.rule, f.message))
@@ -471,6 +500,99 @@ class Validator:
                     self.error(f'{rel}:{number}', 'inline-code',
                                'odd number of backticks: a `code` span is opened and never closed (a cut-off '
                                'reference?); close it, or move a literal backtick into a fenced block')
+
+    # -- scheduled tasks ---------------------------------------------------------
+
+    def load_approval_tools(self) -> list[tuple[str, str]] | None:
+        """[(tool, why)] from scripts/approval-tools.yaml; None (and an ERROR) when it is missing or malformed."""
+        path = self.root / APPROVAL_FILE
+        if not path.is_file():
+            self.error(APPROVAL_FILE, 'scheduled-task-approval',
+                       'missing: the list of tools that ask for approval in a scheduled session')
+            return None
+        try:
+            data = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+        except yaml.YAMLError as exc:
+            self.error(APPROVAL_FILE, 'scheduled-task-approval', f'invalid YAML: {exc}')
+            return None
+        tools = data.get('tools') if isinstance(data, dict) else None
+        out = []
+        for entry in tools if isinstance(tools, list) else []:
+            name = entry.get('name') if isinstance(entry, dict) else None
+            why = entry.get('why') if isinstance(entry, dict) else None
+            if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', name) or not why:
+                self.error(APPROVAL_FILE, 'scheduled-task-approval', f'entry {entry!r} needs a tool name and its why')
+                continue
+            out.append((name, str(why)))
+        if not out:
+            self.error(APPROVAL_FILE, 'scheduled-task-approval', 'needs a non-empty list `tools`')
+            return None
+        return out
+
+    def forbidden_spans(self, rel: str, text: str) -> list[tuple[int, int]]:
+        """[(start, end)] of the items of the forbidden blocks of a scheduled task (FORBIDDEN_BLOCK_MARKER); an ERROR for
+        every other line inside a block and for a block in the frontmatter."""
+        spans, inside, offset, body_from = [], False, 0, 0
+        lines = text.splitlines(keepends=True)
+        if lines and lines[0].strip() == '---':
+            for number, line in enumerate(lines[1:], start=1):
+                if line.strip() == '---':
+                    body_from = number + 1
+                    break
+        for number, line in enumerate(lines):
+            stripped = line.rstrip('\n').rstrip()
+            if stripped == FORBIDDEN_BLOCK_MARKER:
+                if number < body_from or inside:
+                    self.error(f'{rel}:{number + 1}', 'scheduled-task-approval',
+                               'a forbidden block opens in the frontmatter or inside another block')
+                inside = number >= body_from
+            elif inside and not stripped:
+                inside = False
+            elif inside:
+                if FORBIDDEN_ITEM_RE.fullmatch(stripped):
+                    spans.append((offset, offset + len(line)))
+                else:
+                    self.error(f'{rel}:{number + 1}', 'scheduled-task-approval',
+                               'a forbidden block holds only items `- <tool>`, one per line, up to a blank line')
+            offset += len(line)
+        return spans
+
+    def check_scheduled_task_approval(self) -> None:
+        """Rule scheduled-task-approval: a scheduled task of global/ names a tool that asks the developer for approval in a
+        session started by a schedule (scripts/approval-tools.yaml) only as an item of a forbidden block."""
+        paths = sorted(self.root.glob(SCHEDULED_TASKS_GLOB))
+        if not paths:
+            return
+        tools = self.load_approval_tools()
+        if tools is None:
+            return
+        for path in paths:
+            rel = self.rel(path)
+            text = path.read_text(encoding='utf-8', errors='replace')
+            spans = self.forbidden_spans(rel, text)
+            folded, origin = fold_for_search(text)
+            for name, why in tools:
+                pattern = re.compile(r'(?:mcp__[a-z0-9_]+?__)?' + re.escape(name.lower().replace('-', '_')))
+                for match in pattern.finditer(folded):
+                    first, last = match.start(), match.end() - 1
+                    if first and WORD_CHAR_RE.fullmatch(text[origin[first - 1]]):
+                        continue   # the name is the tail of a longer word
+                    if match.end() < len(folded) and WORD_CHAR_RE.fullmatch(text[origin[match.end()]]):
+                        continue   # or the head of one
+                    start, end = origin[first], origin[last] + 1
+                    line = text.count('\n', 0, start) + 1
+                    if any(a <= start < b for a, b in spans):
+                        # inside the block only the exact form of the list is an item: not a folded variant
+                        if re.fullmatch(r'(?:mcp__[A-Za-z0-9_-]+?__)?' + re.escape(name), text[start:end]):
+                            continue
+                        self.error(f'{rel}:{line}', 'scheduled-task-approval',
+                                   f'{text[start:end]!r} in a forbidden block is not the exact name of the list: write '
+                                   f'`- {name}`')
+                        continue
+                    self.error(f'{rel}:{line}', 'scheduled-task-approval',
+                               f'names {name} outside a forbidden block: it asks the developer for approval in a '
+                               f'scheduled session ({why}); list it only under the line «{FORBIDDEN_BLOCK_MARKER}» as '
+                               f'`- {name}`')
 
     # -- cross-tree checks -----------------------------------------------------
 
