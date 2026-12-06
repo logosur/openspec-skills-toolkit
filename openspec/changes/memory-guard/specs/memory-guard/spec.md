@@ -333,6 +333,12 @@ it read.
 - **THEN** the unit is named as not effective on stderr, the output does not say the attribute is present, and the exit
   code is 1; a failing `reset` exits 1 and keeps the marker so the next pass tries again
 
+#### Scenario: apply that matches no unit is not a success
+
+- **GIVEN** `oom_avoid_globs` matching no live unit
+- **WHEN** `oom-avoid apply` runs, then `oom-avoid reset`, then `oom-avoid apply --dry-run`
+- **THEN** `apply` says on stderr that nothing was protected and exits 1; `reset` and the dry run exit 0
+
 #### Scenario: status does not claim what it has not read
 
 - **GIVEN** a unit whose property reads `avoid` and whose cgroup has no attribute

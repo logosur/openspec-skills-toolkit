@@ -110,7 +110,7 @@ oomd preference (`heavy-job oom-avoid status|apply|reset [--dry-run]`, config `o
 `oom_avoid_globs` (the app scopes and the desktop shell) AND writes or removes the cgroup attribute `user.oomd_avoid`
 that systemd-oomd actually reads (changing the property of a live unit does not make the user manager write it), then
 reads it back: it says "applied" only for a unit whose cgroup carries it, names each unit where it does not hold and
-exits 1. `status` shows, per unit, the property, the attribute read from the cgroup and "efectivo: sí/no" with the reason;
+exits 1 (`apply` also exits 1 when no unit matches: nothing was protected; `reset` exits 0 then). `status` shows, per unit, the property, the attribute read from the cgroup and "efectivo: sí/no" with the reason;
 it never claims oomd respects a preference it has not read. With `oom_avoid` true, a scoped `run`/`hold` applies avoid
 while its job runs and `run` puts `none` back when no other heavy-job job RUNS (it holds a slot; a detached unit that only waits for its turn
 does not count); after a `hold`, the next `sample` does it (the supervision watchdog runs it; without that module, `oom-avoid reset` by hand). The same `sample` pass
@@ -2086,7 +2086,8 @@ def oom_mark(units):
 def oom_set(preference, dry_run=False, quiet=False):
     """On every unit that matches `oom_avoid_globs`: the runtime property (`systemctl --user set-property --runtime`,
     gone with the unit or a reboot) and the cgroup attribute systemd-oomd reads, and it says `aplicado` only after
-    reading the attribute back. Returns the number of units where it does not hold."""
+    reading the attribute back. Returns the number of units where it does not hold; `avoid` with no matching unit counts
+    as one failure (nothing was protected)."""
     failed = 0
     units = oom_avoid_units()
     done = []
@@ -2111,8 +2112,16 @@ def oom_set(preference, dry_run=False, quiet=False):
                 os.remove(marker)
         except OSError:
             pass
-    if not units and not quiet:
-        print('heavy-job: oom-avoid: ninguna unidad coincide con oom_avoid_globs')
+    if not units:
+        if preference == 'avoid' and not dry_run:
+            # Nothing was protected: `apply` must not look like it worked (a `reset` with nothing to reset is fine,
+            # and a dry run claims nothing).
+            if not quiet:
+                print('heavy-job: oom-avoid: ninguna unidad coincide con oom_avoid_globs: no se ha protegido nada',
+                      file=sys.stderr)
+            failed += 1
+        elif not quiet:
+            print('heavy-job: oom-avoid: ninguna unidad coincide con oom_avoid_globs')
     return failed
 
 

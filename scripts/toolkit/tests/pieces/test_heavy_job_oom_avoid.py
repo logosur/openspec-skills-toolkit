@@ -221,6 +221,21 @@ class OomCommandTest(OomCase):
         self.assertEqual(self.hj('oom-avoid', 'reset').returncode, 0)
         self.assertEqual(self.calls(), self.sets('avoid') + self.sets('none'))
 
+    def test_apply_that_matches_no_unit_fails_and_reset_does_not(self):
+        """Nothing was protected: `apply` must not exit 0 as if it had. A `reset` with nothing to reset is fine."""
+        shutil.rmtree(os.path.join(self.root, 'app.slice', APP))
+        shutil.rmtree(os.path.join(self.root, 'session.slice', SHELL))
+        out = self.hj('oom-avoid', 'apply')
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('ninguna unidad coincide', out.stderr)
+        self.assertIn('no se ha protegido nada', out.stderr)
+        self.assertEqual(self.calls(), [])
+        reset = self.hj('oom-avoid', 'reset')
+        self.assertEqual(reset.returncode, 0, reset.stderr)
+        dry = self.hj('oom-avoid', 'apply', '--dry-run')
+        self.assertEqual(dry.returncode, 0, 'a dry run claims nothing, so it has nothing to fail')
+        self.assertIn('ninguna unidad coincide', dry.stdout)
+
     def test_a_failing_systemctl_is_reported(self):
         self.env['HEAVY_JOB_SYSTEMCTL'] = self.script('systemctl', '#!/bin/sh\necho "Failed: fake" >&2\nexit 1\n')
         out = self.hj('oom-avoid', 'apply')
