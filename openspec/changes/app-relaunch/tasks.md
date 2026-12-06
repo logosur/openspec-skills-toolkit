@@ -1,0 +1,71 @@
+# Tasks — app-relaunch
+
+One implementer, in order; each task has its own check before the next starts. `AR` means
+`python3 -m unittest scripts.toolkit.tests.pieces.test_app_relaunch -v`, `SV` means
+`python3 -m unittest scripts.toolkit.tests.test_services -v` (one file each). Before any test command:
+`heavy-job memory --need 3` must say GO. Never the real app: synthetic `/proc` and fake commands first on `PATH`.
+
+## 1. Spec
+
+- [x] 1.1 Proposal, design, spec and tasks. Check: `openspec validate app-relaunch --strict`.
+
+## 2. Detector
+
+- [x] 2.1 `global/scripts/app-relaunch` skeleton: config (`load_checked`), state and log under `APP_RELAUNCH_HOME`,
+      `flock`, `check` printing `OFF` while off. Check: `AR` off test (no fake called, no state written).
+- [x] 2.2 Process scan over `--proc-root` (D2), graphical session through `loginctl` (D3), locks and pauses (D4), the
+      `after_min` clock (D3). Check: `AR` detector scenarios (alive, helpers only, `(deleted)`, wait, no session,
+      locked screen, no or paused lock, stale lock).
+
+## 3. Action
+
+- [x] 3.1 Launcher (D5): desktop entry lookup, `systemd-run --user --scope … gtk-launch`, `gio launch` fallback, final
+      re-scan (D6), `STARTING` gap, `FAILED`. Check: `AR` launcher scenarios with fake commands.
+
+## 4. Hold
+
+- [x] 4.1 `--hold <min> --reason <text>`, `--release`, cap and refusal (D9). Check: `AR` hold scenarios.
+
+## 5. Brake
+
+- [x] 5.1 Sliding window and one notification (D8). Check: `AR` brake scenarios.
+
+## 6. Trail
+
+- [x] 6.1 Log lines and `status [--json]` (D10). Check: `AR` status scenario.
+
+## 7. Dry run
+
+- [x] 7.1 `--dry-run` and `--missing-for` (D12). Check: `AR` rehearsal scenario; on this machine
+      `app-relaunch check --dry-run` with the piece forced on prints `ALIVE`, and against an empty synthetic `/proc`
+      prints `would relaunch with:`.
+
+## 8. Install
+
+- [x] 8.1 Piece `global/config/app-relaunch.json`, `supervision.yaml` (`files`, `config`, a note), templates
+      `global/systemd/app-relaunch.{service,timer}.in`, `services.py` entry skipped while off. Check: `SV`.
+- [x] 8.2 README (module row, services row, the D7 limit). Check:
+      `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py`.
+
+## 9. Gates
+
+- [x] 9.1 `git merge origin/develop`, validator, `python3 scripts/privacy-check.py --range origin/develop..HEAD`,
+      `openspec validate app-relaunch --strict`, `supervisor-lock skill-lint` unchanged. Check: each passes.
+- [ ] 9.2 Full suite in the cloud: requested by the supervisor, not by this implementer.
+
+## 10. Fixes after the independent review
+
+Each item: its own commit, its own test, spec and README updated when the behaviour changes.
+
+- [x] 10.1 Helpers recognised in the shape the real app shows them (one string, one NUL). Check: `AR` real-shape tests.
+- [x] 10.2 The attempt is saved before launching; an unwritable state launches nothing; an unwritable log is a warning.
+      Check: `AR` `StateTrouble` tests.
+- [x] 10.3 Memory pressure postpones a relaunch (`max_memory_pressure_pct`, `pressure_defer_max_min`). Check: `AR`
+      `Pressure` tests.
+- [x] 10.4 `services` retires the units of a piece turned off after it was on. Check: `SV` `AppRelaunchTurnedOffAgain`.
+- [x] 10.5 An unreadable `/proc` is unknown, not dead. Check: `AR` `UnknownTable` tests.
+- [x] 10.6 The scan reads another user's command line never, and the service has a finite `TimeoutStartSec`. Check:
+      `AR` `Cost` test, `SV` units test.
+- [x] 10.7 Future marks are invalid, `returned()` clears the brake mark, a lock of a vanished checkout does not count, a
+      failing `project-pause` counts as not paused (design D4). Check: `AR` `Clock` and `Locks` tests.
+- [x] 10.8 Final gates after the fixes: validator, privacy check, `openspec validate --strict`, `origin/develop` merged.
