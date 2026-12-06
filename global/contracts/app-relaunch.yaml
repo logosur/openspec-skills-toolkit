@@ -1,0 +1,27 @@
+piece: app-relaunch
+dest: scripts/app-relaunch
+kind: cli
+config: app-relaunch
+probes:
+  - name: help names the hold and the check
+    args: [--help]
+    exit: [0]
+    stdout: any
+    contains: "--hold"
+  - name: with the shipped config check does nothing
+    args: [check]
+    exit: [0]
+    contains: "OFF"
+  - name: status works on a fresh home
+    args: [status]
+    exit: [0]
+    contains: "app-relaunch: off"
+  - name: a hold without a reason is refused
+    args: [--hold, "10"]
+    exit: [2]
+    stdout: empty
+  - name: a corrupt config does not crash
+    args: [check]
+    corrupt_config: true
+    exit: [0]
+    contains: "OFF"
