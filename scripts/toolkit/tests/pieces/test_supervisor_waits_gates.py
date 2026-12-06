@@ -64,6 +64,18 @@ class OwnerGateTest(GateBase):
         self.assertIn('waits --text local_a', second)
         self.assertEqual(third, '')
 
+    def test_every_dead_wait_is_in_one_block_and_the_limits_do_not_grow(self):
+        # review C-c: one block per turn end for all of them, not one per wait on consecutive turn ends
+        self.add_wait(102, self.cli_pid, 'until [ -f /tmp/second-result ]; do sleep 5; done', age=40 * 60, cwd=self.repo_dir)
+        self.add_wait(103, self.cli_pid, 'until [ -f /tmp/third-result ]; do sleep 5; done', age=50 * 60, cwd=self.repo_dir)
+        self.watch(timeout='2')
+        first = self.stop('cli-sup')
+        for pid in (101, 102, 103):
+            self.assertIn(f'--sent local_a --pid {pid}', first)
+        self.assertEqual(first.count('waits --text local_a'), 1)
+        self.assertIn('waits --text local_a', self.stop('cli-sup'))          # the second block of the limit of 2
+        self.assertEqual(self.stop('cli-sup'), '')                           # and no third, for any of the three
+
     def test_the_supervisors_own_dead_wait(self):
         self.cli_run('waits', '--dir', self.repo_dir, '--sent', 'local_a', '--pid', '101', '--delivery', 'delivered')
         self.add_wait(201, self.owner_pid, 'until [ -f /tmp/own-result ]; do sleep 5; done', age=30 * 60, cwd=self.repo_dir)
@@ -156,6 +168,17 @@ class OwnGateTest(GateBase):
         self.add_wait(102, self.cli_pid, 'until [ -f /tmp/other-result ]; do sleep 5; done', age=40 * 60,
                       cwd=self.repo_dir)
         self.assertIn('pid 102', self.stop('cli-a', tasks=False))
+
+    def test_several_dead_waits_give_one_block(self):
+        # review C-c: a session with six dead waits used to get six blocks on six consecutive turn ends
+        for n in range(6):
+            self.add_wait(101 + n, self.cli_pid, 'until [ -f /tmp/result-%d ]; do sleep 5; done' % n, age=30 * 60 + n,
+                          cwd=self.repo_dir)
+        first = self.stop('cli-a', tasks=False)
+        self.assertTrue(first.startswith('[espera muerta]'), first)
+        for n in range(6):
+            self.assertIn(f'pid {101 + n},', first)
+        self.assertEqual(self.stop('cli-a', tasks=False), '')
 
     def test_a_legitimate_wait_does_not_block(self):
         self.add_wait(101, self.cli_pid, 'timeout 900 ' + LOOP, age=30 * 60, cwd=self.repo_dir)

@@ -257,6 +257,12 @@ SHALL give the `waits --text` and `waits --sent` commands (or, for its own wait,
 - **WHEN** the owner's turn ends
 - **THEN** this check does not block and the record is dropped from the cache
 
+#### Scenario: Several dead waits, one block
+- **GIVEN** a cache with three dead waits of children that nobody attended
+- **WHEN** the owner's turn ends
+- **THEN** one block names all three (each with its `--sent` command) and counts each against its own limit; the second
+  turn end repeats it once more, as the limit of 2 says, and the third does not block
+
 #### Scenario: A corrupt state file
 - **GIVEN** `waits/<key>.sent.json` holds an entry that is not an object, or is not JSON
 - **WHEN** the owner's turn ends
@@ -291,6 +297,11 @@ finish within a time budget.
 - **GIVEN** the hook already blocked that child for that pid and class
 - **WHEN** the child's turn ends again
 - **THEN** this check does not block
+
+#### Scenario: Several dead waits, one block
+- **GIVEN** a supervised child with six dead waits
+- **WHEN** the child's turn ends
+- **THEN** one block names all six, and the next turn end does not block
 
 #### Scenario: A legitimate wait does not block
 - **GIVEN** the child's only wait is `LIVE`
