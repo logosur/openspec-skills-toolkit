@@ -222,8 +222,14 @@ the wait's current step. A session the developer wrote in within `presence_min` 
 #### Scenario: A shell that does not lead its group
 - **GIVEN** the same pipeline whose shell shares the group of the session's own process
 - **WHEN** the text is built
-- **THEN** it lists the pids of every member (`kill <shell> <a> <b>`) and never a group kill; a member that left the
-  group is named apart
+- **THEN** it lists the pids of every member (`kill <shell> <a> <b>`) and never a group kill; the members that left a
+  group are named apart only when the shell leads one (otherwise every member is already listed)
+
+#### Scenario: A pause of a loop outside the group
+- **GIVEN** a shell that leads its group, running a poll loop, whose `sleep` is in another group
+- **WHEN** the text is built
+- **THEN** it says `kill -- -<pid>`, does not list the `sleep` as having left the group, and says it stays out and ends by
+  itself; the claim that the other members are in the group is made only when none is outside it
 
 #### Scenario: Recording the delivery
 - **WHEN** `waits --sent <child> --pid <pid> --delivery delivered` runs for a wait at step 1

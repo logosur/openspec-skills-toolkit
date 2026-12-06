@@ -802,12 +802,15 @@ def group_of(snap, pid):
     """How to reach every process of the wait that runs as `pid` (review C-b): `members` are the shell and all that
     descends from it (the stages of a pipe, `heavy-job wait`, a `tail`), `leader` is true when the shell leads its own
     process group (its pgid is its pid, read from /proc, never assumed), and `strays` are the members that left that
-    group. `kill -- -<pid>` reaches the group of a leader; otherwise only the members' own pids reach them."""
+    group. `kill -- -<pid>` reaches the group of a leader; otherwise only the members' own pids reach them. A `sleep`
+    outside the group is a `passers`, not a stray: it is the pause of a poll loop and ends by itself when the loop does."""
     members = sorted(snap.subtree(pid), key=lambda p: (p != pid, p))
     pgid = (snap.procs.get(pid) or {}).get('pgid')
     leader = pgid == pid
-    strays = [m for m in members if leader and (snap.procs.get(m) or {}).get('pgid') != pgid]
-    return {'pgid': pgid, 'leader': leader, 'members': members, 'strays': strays}
+    outside = [m for m in members if leader and (snap.procs.get(m) or {}).get('pgid') != pgid]
+    passers = [m for m in outside if m != pid and os.path.basename(((snap.procs.get(m) or {}).get('argv') or [''])[0]) == 'sleep']
+    return {'pgid': pgid, 'leader': leader, 'members': members, 'strays': [m for m in outside if m not in passers],
+            'passers': passers}
 
 
 def wait_record(session, pid, wait, env):
@@ -997,7 +1000,13 @@ def stop_advice(rec):
     if rec.get('leader'):
         strays = rec.get('strays') or []
         extra = (' y, aparte, `kill ' + ' '.join(str(m) for m in strays) + '` (salieron de su grupo)') if strays else ''
-        return task + f'`kill -- -{pid}` (el shell es jefe de su grupo y alcanza a todos sus miembros){extra}'
+        if strays:
+            note = 'el shell es jefe de su grupo'
+        elif rec.get('passers'):
+            note = 'el shell es jefe de su grupo; un `sleep` pasajero queda fuera y acaba solo'
+        else:
+            note = 'el shell es jefe de su grupo y los demás miembros que se ven en /proc están en él'
+        return task + f'`kill -- -{pid}` ({note}){extra}'
     return task + (f'`kill {" ".join(str(m) for m in members)}` (el shell no es jefe de su grupo: un `kill` solo de su '
                    f'pid dejaría vivos a los demás miembros)' if len(members) > 1 else f'`kill {pid}`')
 
