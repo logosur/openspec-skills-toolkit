@@ -78,6 +78,15 @@ probes:
     stdin: {tool_name: Bash, tool_input: {command: "npm run dev > dev.log 2>&1 &", run_in_background: true}}
     exit: [0]
     stdout: empty
+  - name: parallel work and the shell's own wait pass
+    stdin: {tool_name: Bash, tool_input: {command: "npm run build & npm run lint & wait", run_in_background: true}}
+    exit: [0]
+    stdout: empty
+  - name: a child of the shell's own wait that never ends is denied for what it is
+    stdin: {tool_name: Bash, tool_input: {command: "tail -f x.log & wait", run_in_background: true}}
+    exit: [0]
+    stdout: json
+    contains: 'timeout 3600 tail -f x.log & wait'
   - name: the closing watcher is exempt
     stdin: {tool_name: Bash, tool_input: {command: "~/.claude/scripts/supervisor-lock wait-closer --owner local_x", run_in_background: true}}
     exit: [0]

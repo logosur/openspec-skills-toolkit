@@ -202,6 +202,13 @@ never called a dead wait, but without a bound it is still a background command t
 proposal that passes. A hand-made poll of what has a canonical command is denied per stage even when the canonical wait
 follows.
 
+**The shell's own `wait` is judged through its children (second review, C-d).** `wait` and `wait $PID` end when the
+children of that shell end: they are never an offender for lacking a bound. A child that is a wait without a limit
+(`tail -f x & wait`, `heavy-job wait <id> & wait`) is denied for what it is, with its own stage bounded; a child that is
+work (a build, a development server) is not a wait and is left alone. A proposal never wraps real work in `timeout`: the
+whole-command fallback is not offered when the command also does work, and a stage inside a `bash -c` script is not wrapped
+through its whole script when the script has other work next to it. The reason then says «No hay una orden lista».
+
 **The proposal is the same command with its limit in place (review B3).** The offending stage is edited: a canonical
 wait gets `--timeout N` (replacing the one it has, or `--timeout-min` or `--max-wait` where that is the option its
 subcommand reads), a loop or `tail -f` is prefixed `timeout N` or wrapped as `timeout N bash -c '…'`, a hand-made poll
