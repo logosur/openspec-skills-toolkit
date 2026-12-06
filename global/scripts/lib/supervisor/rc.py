@@ -27,7 +27,7 @@ it still has no grace. The grace is only for a session that has a process and is
 Waking a session to give it Remote Control starts a local process, so a wake passes the machine's memory admission
 (`heavy-job memory --need <rc_wake_need_pct x wakes>`) and at most `rc_wakes_per_pass` wakes are proposed in each
 `rc_wake_pass_min` minutes, machine-wide: the questions session first, then the closing session, then the other
-children. A session left out is `deferred` (`memory`, `cap` or `priority`): `rc`, the census and `status`
+children. A session left out is `deferred` (`memory`, `cap`, `priority` or `settle`): `rc`, the census and `status`
 show it, and it is neither signalled nor blocking. Sessions that have a process never wait for memory. A pass takes a
 grant only for a session that will be named in that same pass, in an `RCOFF` or in an end-of-turn block: a silent pass
 never uses a place of the cap.
@@ -58,7 +58,8 @@ MEMORY_CACHE_S = RC_POLL_S           # a verdict is reused this long (one watche
 MEMORY_TIMEOUT_S = 15                 # outside a hook, `heavy-job memory` slower than this is no verdict (UNKNOWN)
 HOOK_MEMORY_TIMEOUT_S = 1             # in the end-of-turn hook (cut at 4 s): no fresh cache and slower than this, UNKNOWN
 DEFERRED_KINDS = {'memory': 'aplazada por memoria', 'cap': 'aplazada: cupo de despertares de esta pasada',
-                  'priority': 'aplazada: antes va la sesión de preguntas de otra supervisión'}
+                  'priority': 'aplazada: antes va la sesión de preguntas de otra supervisión',
+                  'settle': 'aplazada: una pasada de espera a que las demás supervisiones apunten sus sesiones de preguntas'}
 TOP_ROLES = ('supervisor', 'questions')   # never held back for another supervision's questions session
 PENDING_WINDOWS = 3                   # a supervision's note of a pending questions session holds others back this many windows
 
@@ -391,31 +392,40 @@ def live_grants(data, now, window):
 
 def pending_notes(data, now, window):
     """{lock key: {role: stamp}} of what each supervision still waits to wake, pruned in place: a note older than
-    PENDING_WINDOWS windows is dropped, so a supervisor that died cannot hold the others back."""
-    pending = data['pending']
+    PENDING_WINDOWS windows, or dated in the future (a clock that stepped back, a bad write), is dropped, so a
+    supervisor that died or a wrong stamp cannot hold the others back. `noted` keeps, for each supervision that has a
+    note, when it first noted something to wake (kept while the notes are refreshed, dropped with them)."""
+    pending, noted = data['pending'], data.setdefault('noted', {})
     for key in list(pending):
         roles = pending[key] if isinstance(pending[key], dict) else {}
         roles = {role: t for role, t in roles.items()
-                 if util.num(t) is not None and now - util.num(t) < PENDING_WINDOWS * window}
+                 if util.num(t) is not None and 0 <= now - util.num(t) < PENDING_WINDOWS * window}
         if roles:
             pending[key] = roles
         else:
             del pending[key]
+    for key in list(noted):
+        if key not in pending or util.num(noted[key]) is None or util.num(noted[key]) > now:
+            del noted[key]
     return pending
 
 
 def decide(data, wake, now, verdict, covered, cap, window, key=None):
     """The admission itself, a pure function of the state `data` (changed in place; the caller holds the lock): {sid:
-    None (granted, now or earlier in the pass) | 'memory' | 'cap' | 'priority'} for the rows `wake` of the supervision
-    `key` (already in wake_order). At most `cap` grants live in a window machine-wide, and at most `covered` new ones,
-    the number the memory verdict was asked for.
+    None (granted, now or earlier in the pass) | 'memory' | 'cap' | 'priority' | 'settle'} for the rows `wake` of the
+    supervision `key` (already in wake_order). At most `cap` grants live in a window machine-wide, and at most `covered`
+    new ones, the number the memory verdict was asked for.
 
     Priority across the machine: each call notes, under the same lock, which roles of its supervision are still waiting
-    (`pending`). A wake of a lower role (closing session, children) is not granted while another supervision has a
-    questions session waiting, noted less than PENDING_WINDOWS windows ago."""
+    (`pending`, and in `noted` since when). A wake of a lower role (closing session, children) is not granted while
+    another supervision has a questions session waiting, noted less than PENDING_WINDOWS windows ago, nor while this
+    supervision's own note is less than a window old (`settle`): on the first pass of the machine the others have not
+    noted their questions sessions yet, and that wait gives them the time."""
     wakes = live_grants(data, now, window)
     pending = pending_notes(data, now, window)
+    noted = data['noted']
     questions_elsewhere = any(k != key and 'questions' in roles for k, roles in pending.items())
+    settling = key is not None and now - noted.get(key, now) < window
     room = max(0, cap - len(wakes))
     budget = min(room, covered) if verdict == 'GO' else 0
     decided = {}
@@ -423,8 +433,8 @@ def decide(data, wake, now, verdict, covered, cap, window, key=None):
         sid = row['session_id']
         if sid in wakes:
             decided[sid] = None
-        elif row['role'] not in TOP_ROLES and questions_elsewhere:
-            decided[sid] = 'priority'
+        elif budget and row['role'] not in TOP_ROLES and (questions_elsewhere or settling):
+            decided[sid] = 'priority' if questions_elsewhere else 'settle'
         elif budget:
             wakes[sid] = now
             budget -= 1
@@ -436,8 +446,10 @@ def decide(data, wake, now, verdict, covered, cap, window, key=None):
         waiting = {row['role']: now for row in wake if decided[row['session_id']] is not None}
         if waiting:
             pending[key] = waiting
+            noted.setdefault(key, now)
         else:
             pending.pop(key, None)
+            noted.pop(key, None)
     return decided
 
 
@@ -456,6 +468,7 @@ def admit(rows, now=None, key=None, hook=False):
         if key is not None and key in state_load()['pending']:
             with state_locked() as data:   # nothing left to wake: this supervision holds nobody back any more
                 data['pending'].pop(key, None)
+                data['noted'].pop(key, None)
         return rows
     window = settings.RC_WAKE_PASS_MIN * 60
     cap = int(settings.RC_WAKES_PER_PASS)

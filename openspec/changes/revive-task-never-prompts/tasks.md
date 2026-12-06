@@ -99,3 +99,7 @@ Each fix has its own test; `evidence/fixes-undone.txt` says which one fails when
 - [x] 8.3 Catalog gate on the folded text (design D2): names searched without backslashes, ignoring case, `-` as `_`;
       inside the block only the exact form; the limit of the method written down. Check: `scripts/test_validate_toolkit.py`
       `ScheduledTaskApproval` (the three variants of the review and more).
+- [x] 8.4 Priority on the first pass (design D4.1): a supervision does not grant itself a lower-role wake while its own
+      `pending` note is less than a window old (`deferred=settle`, `noted` keeps the first date); a note dated in the
+      future is invalid (also 8.5). Check: `RC` `FirstPassTest` (10 real processes at once, cap 2, GO: only questions
+      sessions granted; a lone supervision wakes its auxiliary on the second window; a future note holds nobody back).

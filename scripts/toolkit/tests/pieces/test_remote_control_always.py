@@ -92,6 +92,17 @@ class Base(sl.TitlesBase):
         with open(self.state_path(), 'w') as handle:
             json.dump(data, handle)
 
+    def settled(self, minutes=5):
+        """This supervision first noted a wake to do `minutes` minutes ago: its own first window of the admission is over
+        (design D4: a lower wake waits one window after the first note)."""
+        key = self.wanted()['local_sup']['lock']
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        data['pending'][key] = {'child': time.time()}
+        data['noted'][key] = time.time() - minutes * 60
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+
     def pause(self):
         with open(os.path.join(self.pause_home, 'demo.json'), 'w') as handle:
             json.dump({'key': 'demo', 'name': 'demo', 'checkout': os.path.realpath(self.repo_dir),
@@ -262,6 +273,7 @@ class SignalAndGateTest(Base):
     def test_the_stop_hook_blocks_twice_per_set_and_names_the_way_out(self):
         self.off('local_child', 20, '--wake')
         self.kill('local_child')
+        self.settled()
         first = self.stop()
         self.assertIn('responsabilidad tuya', first)
         self.assertIn('solo lo observa', first)
@@ -316,6 +328,7 @@ class LostAndAdmissionTest(SignalAndGateTest):
         self.fake_heavy_job(0)
         self.kill('local_closer')
         self.report('local_closer', 'off')   # never seen on: no process is enough
+        self.settled()
         self.assertIn('RCOFF 1 local_closer', self.wait())
 
     def test_a_lost_session_woken_again_stays_lost_until_reported_on(self):
@@ -388,6 +401,7 @@ class LostAndAdmissionTest(SignalAndGateTest):
             json.dump(data, handle)
         self.process('local_box')   # meanwhile the supervisor woke the questions session and switched it on
         self.report('local_box', 'on')
+        self.settled()
         block = self.stop()
         self.assertIn('local_closer', block)
         self.assertNotIn('local_box', block)
@@ -402,6 +416,7 @@ class LostAndAdmissionTest(SignalAndGateTest):
         self.env['SUPERVISOR_HEAVY_JOB'] = os.path.join(self.tmp, 'absent-heavy-job')
         self.off('local_child', 20)
         self.kill('local_child')
+        self.settled()
         self.assertIn('RCOFF 1 local_child', self.wait())
 
     def test_the_option_off_calls_no_heavy_job(self):
@@ -456,7 +471,7 @@ def simulate(backs, aux, verdict='GO', cap=2, window=120, poll=120, turn=60, hor
     clock. `backs`: second each supervisor is back (its revive turn calls the admission at once, then its watcher every
     `poll` s); every supervision has a questions session and `aux[key]` auxiliaries (closing session, children), all
     without a process. A granted session is woken and switched on one turn later.\"\"\"
-    data = {'sessions': {}, 'blocks': {}, 'wakes': {}, 'pending': {}}
+    data = {'sessions': {}, 'blocks': {}, 'wakes': {}, 'pending': {}, 'noted': {}}
     rows = {k: [{'session_id': f'{k}-q', 'role': 'questions', 'needs_wake': True}]
                + [{'session_id': f'{k}-a{i}', 'role': 'closer' if i == 0 else 'child', 'needs_wake': True}
                   for i in range(aux[k])] for k in backs}
@@ -522,6 +537,7 @@ class PriorityTest(Base):
         data['pending']['other-project']['questions'] = time.time() - 7 * 60   # three windows later the note is stale
         with open(self.state_path(), 'w') as handle:
             json.dump(data, handle)
+        self.settled()   # and this supervision's own first window is over too
         self.assertIn('local_child', self.stop())
 
     def off(self, sid, minutes):
@@ -530,6 +546,81 @@ class PriorityTest(Base):
 
     def stop(self):
         return SignalAndGateTest.stop(self)
+
+
+FIRST_PASS_DRIVER = sl.LOADER + """
+import json, time
+rc = load('sl_entry')._module('rc')
+time.sleep(max(0.0, float(sys.argv[2]) - time.time()))   # every supervision starts its first pass at the same moment
+key = sys.argv[3]
+rows = [{'session_id': key + '-q', 'role': 'questions', 'needs_wake': True},
+        {'session_id': key + '-c', 'role': 'closer', 'needs_wake': True}]
+print(json.dumps([r['session_id'] for r in rc.admit(rows, key=key)]))
+"""
+
+
+class FirstPassTest(Base):
+    """On the first pass of the machine no supervision takes a lower wake while the others may still have to note their
+    questions sessions (second review, defect 4; design D4)."""
+
+    def test_ten_supervisions_at_once_grant_only_questions_sessions(self):
+        self.write_config(remote_control_always=True, rc_wakes_per_pass=2)
+        self.fake_heavy_job(0)
+        start = time.time() + 2.0
+        procs = [subprocess.Popen([sys.executable, '-c', FIRST_PASS_DRIVER, sl.ENTRY, repr(start), f's{n}'],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env, cwd=self.tmp)
+                 for n in range(10)]
+        granted = []
+        for proc in procs:
+            out, err = proc.communicate(timeout=60)
+            self.assertEqual(proc.returncode, 0, err)
+            granted += json.loads(out)
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        self.assertEqual(len(granted), 2, granted)
+        self.assertTrue(all(sid.endswith('-q') for sid in granted), granted)   # no closing session while questions wait
+        self.assertEqual(sorted(data['wakes']), sorted(granted))
+        self.assertEqual(sorted(data['noted']), sorted(f's{n}' for n in range(10)))   # all ten noted their wait
+
+    def test_a_lone_supervision_still_wakes_its_auxiliaries_after_one_window(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10)
+        self.fake_heavy_job(0)
+        self.report('local_child', 'on')
+        self.kill('local_child')
+        self.assertNotIn('RCOFF', SignalAndGateTest.wait(self))        # first pass: it waits one window
+        self.assertEqual(self.wanted()['local_child']['deferred'], 'settle')
+        self.assertIn('aplazada: una pasada de espera', self.rc().stdout)
+        self.assertEqual(SignalAndGateTest.stop(self), '')
+        key = self.wanted()['local_sup']['lock']
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        data['noted'][key] = time.time() - 130                          # a window (120 s) has passed
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+        self.assertIn('RCOFF 1 local_child', SignalAndGateTest.wait(self))
+        self.assertIsNone(self.wanted()['local_child']['deferred'])
+
+    def test_a_questions_session_never_waits_the_window(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10)
+        self.fake_heavy_job(0)
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertIn('RCOFF 1 local_box', SignalAndGateTest.wait(self))
+
+    def test_a_pending_note_dated_in_the_future_holds_nobody_back(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10)
+        self.fake_heavy_job(0)
+        self.report('local_child', 'on')
+        self.kill('local_child')
+        self.settled()
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        data['pending']['other-project'] = {'questions': time.time() + 3600}   # a stamp from the future: invalid
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+        self.assertIn('RCOFF 1 local_child', SignalAndGateTest.wait(self))
+        with open(self.state_path()) as handle:
+            self.assertNotIn('other-project', json.load(handle)['pending'])    # and it is dropped
 
 
 class HookBudgetTest(Base):
@@ -719,6 +810,7 @@ class EpisodeTest(Base):
         self.assertIn('RCOFF 1 local_child', self.wait())
         self.kill('local_closer')
         self.report('local_closer', 'on')
+        self.settled()
         self.assertIn('RCOFF 2 local_child,local_closer', self.wait())
 
 
