@@ -10,6 +10,7 @@ The module imports only `settings` and `util` at load time (the launch gate load
 imported where it is used.
 """
 import json
+import math
 import os
 import re
 import shlex
@@ -1017,6 +1018,17 @@ def text_for(session, waits):
 
 # ---------------------------------------------------------------- Stop gates
 
+def sane_counter(entry):
+    """False for a counter entry that no count of ours can have written: a `n` that is not a whole, finite number of
+    zero or more (`NaN`, `Infinity`, a negative, a text, a float), or an `at` that is not a finite number. json reads
+    `NaN` and `Infinity`, and either would make a block repeat without end or never be given (second review)."""
+    if not isinstance(entry, dict):
+        return True                         # dropped below with the old ones
+    n, at = entry.get('n', 0), entry.get('at', 0)
+    return (isinstance(n, int) and not isinstance(n, bool) and n >= 0
+            and isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at))
+
+
 def bump(path, key, limit, now=None, keep_s=48 * 3600):
     """Count one block of `key` in `path`; False when it already reached `limit` (the block is not given). A counter
     file that exists but cannot be read as a table is never read as «nothing counted yet»: the file is reset and this
@@ -1025,7 +1037,7 @@ def bump(path, key, limit, now=None, keep_s=48 * 3600):
     now = time.time() if now is None else now
     with lock_mod.Store():
         data = util.read_json(path, {}) if not os.path.exists(path) else util.read_json(path, None)
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or not all(sane_counter(v) for v in data.values()):
             util.hook_log('wait-errors.log', f'{os.path.basename(path)}: unreadable block counters, reset')
             util.write_json_atomic(path, {})
             return False

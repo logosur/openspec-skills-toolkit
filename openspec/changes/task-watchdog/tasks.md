@@ -204,6 +204,11 @@ Each point has a test that fails without its fix (checked once by undoing the fi
   `test_wait_gate.ShellHeredocTest` (14 forms that feed a shell, 12 that do not, canonical waits, the bound of the shell
   reaching its body, no proposal even for a wait after it, a heredoc inside the body),
   `test_supervisor_waits.DiscoveryTest.test_the_body_of_a_heredoc_that_feeds_a_shell_is_a_wait`. Failed before the fix.
+- [x] S14 second retouch, point 2: a block counter that is not a whole, finite number of zero or more (`NaN`, `Infinity`,
+  a negative, a text, a float; or an `at` that is not finite) is a damaged file: it is reset and the turn goes through
+  (`waits.sane_counter`). Tests: `test_supervisor_waits_gates.OwnerGateTest.test_a_counter_that_is_not_a_whole_finite_number_resets_the_file`
+  and `test_a_corrupt_count_of_blocks_does_not_stop_the_blocks` (changed: a text count now passes one turn and resets).
+  Both failed before the fix.
 - Known limits (m3, m8): waits inside `$(…)`, inside shell functions and the follow commands of other tools (`docker
   compose logs -f`, `journalctl -f`, `kubectl logs -f`) are not seen; the hook starts Python on every Bash call (about
   70 ms, 210 ms when it judges). Noted in `design.md`.
