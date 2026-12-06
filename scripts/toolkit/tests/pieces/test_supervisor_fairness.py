@@ -227,8 +227,17 @@ class QueueExitCommandTest(FakeHeavyMixin, SignalBase):
         self.assertIn('--run', r.stderr)
         self.assertEqual(self.records()['exits'], {})
 
+    def test_a_cloud_run_of_another_project_is_rejected(self):
+        # review m7: the ledger of another project holds a run with that id; it is not this project's way out
+        self.set_cloud({'run-9': 'queued'}, key='another-project-0000')
+        r = self.exit_('--exit', 'cloud', '--run', 'run-9')
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertEqual(self.records()['exits'], {})
+        self.set_cloud({'run-9': 'queued'}, key=self.key)
+        self.assertEqual(self.exit_('--exit', 'cloud', '--run', 'run-9').returncode, 0)
+
     def test_cloud_with_a_run_and_the_other_ways(self):
-        self.set_cloud({'run-1': 'queued'})
+        self.set_cloud({'run-1': 'queued'}, key=self.key)
         for args in (('--exit', 'cloud', '--run', 'run-1'),
                      ('--exit', 'other-work', '--reason', 'launching the child that reviews the other branch'),
                      ('--exit', 'park', '--reason', 'parked until the holder ends; the same session retakes it')):
@@ -378,7 +387,7 @@ class SlotHolderTest(FakeHeavyMixin, GateBase):
         self.assertEqual(self.decide('--decision', 'wait', *why).returncode, 2)
         self.assertEqual(self.decide('--decision', 'continue', *why, session='local_other').returncode, 5)
         self.assertEqual(self.records()['decisions'], {})
-        self.set_cloud({'run-2': 'queued'})
+        self.set_cloud({'run-2': 'queued'}, key=self.key)
         self.assertEqual(self.decide('--decision', 'cloud', '--run', 'run-2', *why).returncode, 0)
         self.assertEqual(self.records()['decisions']['8']['decision'], 'cloud')
         self.assertEqual(self.decide('--decision', 'stop-own', *why).returncode, 0)

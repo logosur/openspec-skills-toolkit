@@ -58,10 +58,10 @@ class WaitsBase(unittest.TestCase):
         os.makedirs(path, exist_ok=True)
         return path
 
-    def set_cloud(self, states):
+    def set_cloud(self, states, key='proj-1234'):
         """The ledger of one project, with the runs of `states` ({run: state}), as `cloud-tests` writes it."""
-        self.write(os.path.join(self.cloud_state_dir, 'proj-1234.json'),
-                   json.dumps({'project': 'proj-1234', 'runs': {r: {'run': r, 'state': st} for r, st in states.items()}}))
+        self.write(os.path.join(self.cloud_state_dir, f'{key}.json'),
+                   json.dumps({'project': key, 'runs': {r: {'run': r, 'state': st} for r, st in states.items()}}))
 
     def write(self, path, text):
         os.makedirs(os.path.dirname(path), exist_ok=True)
