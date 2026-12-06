@@ -95,6 +95,37 @@ class OwnerGateTest(GateBase):
     def test_a_wait_that_is_still_there_still_blocks(self):
         self.assertIn('waits --text local_a', self.stop('cli-sup'))
 
+    def sent_path(self):
+        return os.path.join(self.env['SUPERVISOR_LOCK_HOME'], 'waits', f'{self.key}.sent.json')
+
+    def test_a_corrupt_record_of_deliveries_counts_as_none(self):
+        # review C3: an entry that is not an object used to raise and end the whole chain of blocks
+        wid = [w for w in self.cache()['waits'] if w['pid'] == 101][0]['wid']
+        for body in (json.dumps({wid: 'garbage'}), json.dumps({wid: ['delivered']}), '{broken', json.dumps([1, 2])):
+            with self.subTest(body=body):
+                with open(self.sent_path(), 'w') as fh:
+                    fh.write(body)
+                self.assertIn('waits --text local_a', self.stop('cli-sup'))
+                for name in os.listdir(os.path.join(self.env['SUPERVISOR_LOCK_HOME'], 'waits')):
+                    if name.endswith('.blocks.json'):
+                        os.unlink(os.path.join(self.env['SUPERVISOR_LOCK_HOME'], 'waits', name))
+
+    def test_a_corrupt_count_of_blocks_does_not_stop_the_blocks(self):
+        with open(os.path.join(self.env['SUPERVISOR_LOCK_HOME'], 'waits', f'{self.key}.blocks.json'), 'w') as fh:
+            wid = [w for w in self.cache()['waits'] if w['pid'] == 101][0]['wid']
+            json.dump({f'{wid}#1': {'n': 'many', 'at': time.time()}}, fh)
+        self.assertIn('waits --text local_a', self.stop('cli-sup'))
+
+    def test_a_block_that_raises_does_not_silence_the_next(self):
+        out = self.py("""
+            from supervisor import hook
+            def boom():
+                raise ValueError('corrupt state file')
+            result = [hook.first_block((('a', boom), ('b', lambda: ''), ('c', lambda: 'second'), ('d', lambda: 'third'))),
+                      hook.first_block((('a', boom),))]
+            """)
+        self.assertEqual(out, ['second', ''])
+
     def test_a_stale_cache_blocks_nothing(self):
         cache_path = os.path.join(self.env['SUPERVISOR_LOCK_HOME'], 'waits', f'{self.key}.cache.json')
         with open(cache_path) as fh:
