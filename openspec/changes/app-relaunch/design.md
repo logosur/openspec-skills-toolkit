@@ -19,11 +19,16 @@ rehearsal).
 
 - FACT: the app's processes are the binary of the desktop package (`claude-desktop`); the main process has no
   `--type=` argument, its helpers (zygotes, renderers, GPU, utility) all have one.
+- FACT (read on the real process table): the helpers' `/proc/<pid>/cmdline` is ONE string with the arguments separated
+  by spaces and a single NUL at the end (`<exe> --type=renderer --crashpad-handler-pid=…\0`), so splitting on NULs
+  leaves `argv[1:]` empty. Looking for `--type=` among separate arguments therefore never matches a real helper (the
+  first version of this change did that and counted 13 processes as the app instead of 1). The check is on the whole
+  line, as a word that starts with `--type=`, and the fixtures include the real shape.
 - FACT: the package's apt source is set for unattended upgrades; while an upgrade replaces the binary under a running
   app, the kernel reports `/proc/<pid>/exe` with a ` (deleted)` suffix.
 - Decision: a process is the app when it belongs to the calling user, is not a zombie, the base name of its `exe`
-  (without ` (deleted)`) or of its `argv[0]` equals `process_name` (default `claude-desktop`), and no argument starts
-  with `--type=`. The `/proc` root is a parameter (`--proc-root`, env `APP_RELAUNCH_PROC_ROOT`) so tests use a
+  (without ` (deleted)`) or of its `argv[0]` equals `process_name` (default `claude-desktop`), and no word of its
+  command line starts with `--type=`. The `/proc` root is a parameter (`--proc-root`, env `APP_RELAUNCH_PROC_ROOT`) so tests use a
   synthetic process table. The app's single-instance lock file is not used: it names the host, and `/proc` is enough.
 
 ## D3. "An active graphical session of the user"

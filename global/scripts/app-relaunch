@@ -78,6 +78,7 @@ LAUNCH_TIMEOUT_S = 60
 LOG_MAX_BYTES = 256 * 1024
 DESKTOP_ID = re.compile(r'^[A-Za-z0-9._-]+$')
 GRAPHICAL = ('x11', 'wayland')
+HELPER = re.compile(r'(?:^|\s)--type=')
 
 
 # ---------------------------------------------------------------- small helpers
@@ -184,7 +185,9 @@ def proc_root(args=None) -> str:
 
 def app_pids(root: str, name: str, uid: int | None = None) -> list[int]:
     """PIDs of the app's main process in the process table at `root`: this user's, not a zombie, executable or argv[0]
-    named `name` (an upgrade's ` (deleted)` suffix removed), and no `--type=` argument (the helpers all have one)."""
+    named `name` (an upgrade's ` (deleted)` suffix removed), and no `--type=` argument (the helpers all have one). The
+    real helpers' command line is ONE string with spaces inside and a single NUL at the end, so `--type=` is looked for
+    in the whole line, not in separate arguments."""
     uid = os.getuid() if uid is None else uid
     found = []
     try:
@@ -210,7 +213,7 @@ def app_pids(root: str, name: str, uid: int | None = None) -> list[int]:
             continue
         if fields.get('State', '').strip().startswith('Z') or not argv:
             continue
-        if any(a.startswith('--type=') for a in argv[1:]):
+        if HELPER.search(' '.join(argv)):      # one string or several arguments: Electron presents either
             continue
         try:
             exe = os.readlink(os.path.join(base, 'exe'))
@@ -218,7 +221,7 @@ def app_pids(root: str, name: str, uid: int | None = None) -> list[int]:
             exe = ''
         if exe.endswith(' (deleted)'):
             exe = exe[:-len(' (deleted)')]
-        if os.path.basename(exe) == name or os.path.basename(argv[0]) == name:
+        if os.path.basename(exe) == name or os.path.basename(argv[0].split(' ')[0]) == name:
             found.append(int(entry))
     return sorted(found)
 
