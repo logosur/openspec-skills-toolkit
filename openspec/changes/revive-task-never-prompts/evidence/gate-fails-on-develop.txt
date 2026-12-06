@@ -1,0 +1,7 @@
+# This branch's validator run on a copy of the tree whose two scheduled tasks are the ones of origin/develop (d8ede25)
+$ python3 scripts/validate-toolkit.py --root <copy>
+ERROR global/scheduled-tasks/account-switch-resume/SKILL.md:11: [scheduled-task-approval] tells the model to call suggest_connectors, which asks the developer for approval in a scheduled session (Connecting an account is authorised by the developer, never by an agent.); name it only to forbid it («no llames nunca a suggest_connectors»)
+ERROR global/scheduled-tasks/account-switch-resume/SKILL.md:12: [scheduled-task-approval] tells the model to call set_remote_control, which asks the developer for approval in a scheduled session (Switching Remote Control on or off always shows an approval card in a scheduled session.); name it only to forbid it («no llames nunca a set_remote_control»)
+ERROR global/scheduled-tasks/reanimar-supervisoras/SKILL.md:12: [scheduled-task-approval] tells the model to call set_remote_control, which asks the developer for approval in a scheduled session (Switching Remote Control on or off always shows an approval card in a scheduled session.); name it only to forbid it («no llames nunca a set_remote_control»)
+validate-toolkit: 3 error(s), 0 warning(s)
+exit=1

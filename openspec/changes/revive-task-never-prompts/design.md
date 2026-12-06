@@ -81,3 +81,7 @@ stopped by a hook cannot be tested without the real app.
 
 - The list lives in `scripts/` (a tool of this repository, not exported) because only the validator reads it.
 - `heavy-job` UNKNOWN is treated as WAIT (the rule of the memory admission: never as if it were GO).
+- The gate also caught the account-switch scheduled task (`suggest_connectors` and `set_remote_control`, evidence
+  `evidence/gate-fails-on-develop.txt`). It is fixed in the same change: it names the missing connectors in its summary
+  and leaves Remote Control to each project's supervisor. The text that `account-switch brief` prints for connectors is
+  read by interactive sessions too and is left as it is; the task says not to follow it.

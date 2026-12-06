@@ -6,7 +6,9 @@ keys, skill names, README coverage, the declared exceptions in
 scripts/catalog-exceptions.yaml and the routing contract for model-invocable
 skill descriptions, and the `catalog-agnostic` rule (no project-owned stack, path, port or
 command in the catalog, patterns in scripts/agnostic-patterns.yaml) and the `inline-code` rule (no `code` span left
-open in a line of the catalog). Prints one line per finding plus a summary line, and exits 1
+open in a line of the catalog) and the `scheduled-task-approval` rule (no scheduled task of global/ tells the model to
+call a tool that asks the developer for approval, list in scripts/approval-tools.yaml). Prints one line per finding
+plus a summary line, and exits 1
 when there is at least one ERROR (warnings never change the exit code).
 
 Usage: python3 scripts/validate-toolkit.py [--root DIR]
@@ -32,6 +34,20 @@ AGNOSTIC_ROOTS = ('.claude/commands', '.claude/skills', '.cursor/commands', '.cu
                   '.claude/scripts', '.cursor/scripts', 'docs/openspec')
 AGNOSTIC_SUFFIXES = {'.md', '.mdc', '.sh', '.py', '.yaml', '.yml'}
 UNSHIPPED = 'unshipped-reference'
+APPROVAL_FILE = 'scripts/approval-tools.yaml'
+SCHEDULED_TASKS_GLOB = 'global/scheduled-tasks/*/SKILL.md'
+# Rule scheduled-task-approval (OpenSpec change revive-task-never-prompts, design D2). A listed tool may be named in a
+# scheduled task only inside a prohibition: the nearest action verb before it, in its clause, is negated right before it
+# (up to two words), or a negation stands between that verb and the tool. A clause ends at . ; : ! ? , a blank line or
+# a list item. A mention without an action verb before it in its clause is an error too.
+ACTION_VERB_RE = re.compile(
+    r"\b(?:llam(?:a|ar|e|es|en|ad|ando)|us(?:a|ar|e|es|en|ad|ando)|ejecut(?:a|ar|e|es|en|ad|ando)|invoc(?:a|ar|ad|ando)"
+    r"|invoqu(?:e|es|en)|activ(?:a|ar|e|es|en|ad|ando)|abr(?:e|ir|a|as|an|id|iendo)|borr(?:a|ar|e|es|en|ad|ando)"
+    r"|lanz(?:a|ar|ad|ando)|lanc(?:e|es|en)|pid(?:e|a|as|an|iendo)|ped(?:ir|id)|pregunt(?:a|ar|e|es|en|ad|ando)"
+    r"|call(?:s|ed|ing)?|use[sd]?|using|invok(?:e|es|ed|ing)|run(?:s|ning)?|trigger(?:s|ed|ing)?|ask(?:s|ed|ing)?)\b",
+    re.IGNORECASE)
+NEGATION_RE = re.compile(r"\b(?:no|nunca|jamás|ni|tampoco|never|not|nor|don't|doesn't|mustn't)\b", re.IGNORECASE)
+CLAUSE_END_RE = re.compile(r'[.;:!?,](?:\s|$)|\n[ \t]*\n|\n[ \t]*(?:\d+\.|[-*])[ \t]')
 REF_RE = re.compile(r'`([\w./<>-]*(?:\.mdc|(?:\.claude|\.cursor)/(?:skills|scripts)/[\w./<>-]+))`')
 
 # Routing contract (design of the OpenSpec change toolkit-catalog-validation, D4 and D5).
@@ -202,6 +218,7 @@ class Validator:
         self.check_global_skills(skills['.claude'])
         self.check_agnostic(skills, commands, rules)
         self.check_inline_code()
+        self.check_scheduled_task_approval()
 
         severity_rank = {'ERROR': 0, 'WARN': 1}
         return sorted(set(self.findings), key=lambda f: (severity_rank[f.severity], f.path, f.rule, f.message))
@@ -471,6 +488,70 @@ class Validator:
                     self.error(f'{rel}:{number}', 'inline-code',
                                'odd number of backticks: a `code` span is opened and never closed (a cut-off '
                                'reference?); close it, or move a literal backtick into a fenced block')
+
+    # -- scheduled tasks ---------------------------------------------------------
+
+    def load_approval_tools(self) -> list[tuple[str, str]] | None:
+        """[(tool, why)] from scripts/approval-tools.yaml; None (and an ERROR) when it is missing or malformed."""
+        path = self.root / APPROVAL_FILE
+        if not path.is_file():
+            self.error(APPROVAL_FILE, 'scheduled-task-approval',
+                       'missing: the list of tools that ask for approval in a scheduled session')
+            return None
+        try:
+            data = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+        except yaml.YAMLError as exc:
+            self.error(APPROVAL_FILE, 'scheduled-task-approval', f'invalid YAML: {exc}')
+            return None
+        tools = data.get('tools') if isinstance(data, dict) else None
+        out = []
+        for entry in tools if isinstance(tools, list) else []:
+            name = entry.get('name') if isinstance(entry, dict) else None
+            why = entry.get('why') if isinstance(entry, dict) else None
+            if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', name) or not why:
+                self.error(APPROVAL_FILE, 'scheduled-task-approval', f'entry {entry!r} needs a tool name and its why')
+                continue
+            out.append((name, str(why)))
+        if not out:
+            self.error(APPROVAL_FILE, 'scheduled-task-approval', 'needs a non-empty list `tools`')
+            return None
+        return out
+
+    @staticmethod
+    def forbids(text: str, start: int) -> bool:
+        """True when the mention of a tool at `start` sits inside a prohibition (design D2 of revive-task-never-prompts)."""
+        ends = list(CLAUSE_END_RE.finditer(text, 0, start))
+        clause_start = ends[-1].end() if ends else 0
+        clause = text[clause_start:start]
+        verbs = list(ACTION_VERB_RE.finditer(clause))
+        if not verbs:
+            return False
+        verb = verbs[-1]
+        before = clause[:verb.start()].split()[-2:]
+        between = clause[verb.end():]
+        return any(NEGATION_RE.fullmatch(w.strip('«»"\'()*_`')) for w in before) or bool(NEGATION_RE.search(between))
+
+    def check_scheduled_task_approval(self) -> None:
+        """Rule scheduled-task-approval: a scheduled task of global/ never tells the model to call a tool that asks the
+        developer for approval in a session started by a schedule (scripts/approval-tools.yaml)."""
+        paths = sorted(self.root.glob(SCHEDULED_TASKS_GLOB))
+        if not paths:
+            return
+        tools = self.load_approval_tools()
+        if tools is None:
+            return
+        for path in paths:
+            rel = self.rel(path)
+            text = path.read_text(encoding='utf-8', errors='replace')
+            for name, why in tools:
+                pattern = re.compile(r'(?<![A-Za-z0-9_])(?:mcp__[A-Za-z0-9_-]+?__)?' + re.escape(name) + r'(?![A-Za-z0-9_])')
+                for match in pattern.finditer(text):
+                    if self.forbids(text, match.start()):
+                        continue
+                    line = text.count('\n', 0, match.start()) + 1
+                    self.error(f'{rel}:{line}', 'scheduled-task-approval',
+                               f'tells the model to call {name}, which asks the developer for approval in a scheduled '
+                               f'session ({why}); name it only to forbid it («no llames nunca a {name}»)')
 
     # -- cross-tree checks -----------------------------------------------------
 

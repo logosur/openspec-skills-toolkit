@@ -531,6 +531,71 @@ class GlobalTreeChecks(CatalogTestCase):
         found = [f.line() for f in vt.validate(repo) if f.rule.startswith('global-')]
         self.assertEqual([], found)
 
+class ScheduledTaskApproval(CatalogTestCase):
+    """Rule scheduled-task-approval: a scheduled task never tells the model to call a tool that asks for approval."""
+
+    TASK = 'global/scheduled-tasks/demo/SKILL.md'
+    # step 4 of the revive task before the change revive-task-never-prompts: it told the model to call the tool
+    OLD_STEP = ('4. Remote Control: ejecuta `~/.claude/scripts/supervisor-lock rc --json`. Si no, lee el estado real con '
+                'mcp__ccd_session_mgmt__list_sessions y, para cada elemento de `sessions` cuyo Remote Control esté '
+                'apagado y no tenga `declined`, llama a mcp__ccd_session_mgmt__set_remote_control con su `session_id` y '
+                '`enabled` en true.\n')
+
+    def setUp(self):
+        super().setUp()
+        self.write(vt.APPROVAL_FILE, (REPO_ROOT / vt.APPROVAL_FILE).read_text(encoding='utf-8'))
+
+    def task(self, body, description='Tarea de prueba.'):
+        self.write(self.TASK, f'---\nname: demo\ndescription: {description}\n---\n\n{body}')
+
+    def hits(self):
+        return self.matching('ERROR', rule='scheduled-task-approval')
+
+    def test_the_old_revive_step_fails(self):
+        self.task(self.OLD_STEP)
+        self.assertFinding('ERROR', f'{self.TASK}:6', 'scheduled-task-approval', 'set_remote_control')
+
+    def test_a_prohibition_is_not_an_order(self):
+        self.task('4. Solo observar. No llames nunca a mcp__ccd_session_mgmt__set_remote_control ni a '
+                  'mcp__ccd_session_mgmt__start_session: la app pide permiso.\n'
+                  '5. Never call `AskUserQuestion` here, and do not use set_setting.\n'
+                  '6. Llama a list_sessions y no a delete_session.\n')
+        self.assertEqual([], [f.line() for f in self.hits()])
+
+    def test_a_negation_before_the_comma_does_not_cover_the_order(self):
+        self.task('Para cada sesión que no tenga `declined`, llama a set_remote_control con enabled en true.\n')
+        self.assertEqual(1, len(self.hits()))
+
+    def test_every_listed_tool_is_caught_bare_or_prefixed(self):
+        tools = [name for name, _ in vt.Validator(self.root).load_approval_tools()]
+        self.assertTrue({'set_remote_control', 'start_session', 'set_session_permission_mode', 'delete_session',
+                         'set_setting', 'suggest_connectors', 'AskUserQuestion'} <= set(tools))
+        self.task(''.join(f'{i}. Usa mcp__srv__{name} cuando haga falta.\n{i}b. Call {name} too.\n'
+                          for i, name in enumerate(tools, 1)))
+        self.assertEqual(2 * len(tools), len(self.hits()))
+
+    def test_a_mention_without_a_verb_is_an_error(self):
+        self.task('Remote Control: set_remote_control, con enabled en true.\n')
+        self.assertEqual(1, len(self.hits()))
+
+    def test_the_frontmatter_counts(self):
+        self.task('Nada.\n', description='Cada 15 min activa el control remoto con set_remote_control.')
+        self.assertEqual(1, len(self.hits()))
+
+    def test_an_unlisted_tool_is_fine(self):
+        self.task('Llama a mcp__ccd_session_mgmt__set_session_title con su title y a send_message.\n')
+        self.assertEqual([], [f.line() for f in self.hits()])
+
+    def test_a_missing_list_is_an_error(self):
+        (self.root / vt.APPROVAL_FILE).unlink()
+        self.task('Nada.\n')
+        self.assertFinding('ERROR', vt.APPROVAL_FILE, 'scheduled-task-approval', 'missing')
+
+    def test_the_real_scheduled_tasks_pass(self):
+        found = [f.line() for f in vt.validate(REPO_ROOT) if f.rule == 'scheduled-task-approval']
+        self.assertEqual([], found)
+
+
 class CatalogAgnostic(CatalogTestCase):
     """Rule catalog-agnostic: no project-owned stack, path, port or command in the catalog."""
 
