@@ -111,3 +111,18 @@ Each fix has its own test; `evidence/fixes-undone.txt` says which one fails when
       check, one at a time, and says the episode rule; a pending note dated in the future is invalid (8.4). Check: `RC`
       `MinorFixesTest` `the_changelog_says_what_the_code_does_with_a_declined_mark` and `FirstPassTest`
       `a_pending_note_dated_in_the_future_holds_nobody_back`.
+
+## 9. Follow-up after the third review (2026-12-06)
+
+One item, one commit, its test; the test fails without the change (checked by undoing it once).
+
+- [x] 9.1 The catalog gate no longer misses a name with underscores stuck to it (`_set_remote_control_`,
+      `__AskUserQuestion__`, `set_remote_control_`, `_start_session_`), and closes the variants of the review's minors:
+      camel case, hyphens, U+2011 and other dashes, zero-width and soft-hyphen characters, full-width letters, a name
+      split over two lines next to an underscore (design D2). Check: `scripts/test_validate_toolkit.py`
+      `ScheduledTaskApproval` (seven new tests, one per variant; `test_the_real_scheduled_tasks_pass` and
+      `validate-toolkit.py` stay clean).
+- [ ] 9.2 DEFERRED: look-alike letters of another alphabet, and a name split over two lines with no separator at the
+      break. Reason: the first needs a table of confusables, the second would also flag ordinary prose that wraps
+      «set remote control»; neither has been seen, and the gate states its limit (design D2).
+

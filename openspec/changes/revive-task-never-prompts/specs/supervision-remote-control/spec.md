@@ -46,6 +46,16 @@ except an item of a forbidden block. The check SHALL NOT depend on the wording a
 - **THEN** it reports `scheduled-task-approval` for each: the text is compared without backslashes, ignoring case and
   reading `-` as `_`, and inside the block only the exact form of the list is an item
 
+#### Scenario: Further spellings of a name
+
+- **GIVEN** a scheduled task that writes a name with underscores stuck to it (`_set_remote_control_`,
+  `__AskUserQuestion__`, `set_remote_control_`), in camel case (`setRemoteControl`), with hyphens (`ask-user-question`),
+  with another dash (U+2011 and the like), with a zero-width or soft-hyphen character inside, in full-width letters, or
+  split over two lines next to an underscore, outside a forbidden block
+- **WHEN** the validator runs
+- **THEN** it reports `scheduled-task-approval` for each one; a name that is the head or the tail of a longer identifier
+  (`my_set_remote_control_dir`, `start_session_x`) is not the name
+
 #### Scenario: Orders that read like prohibitions
 
 - **GIVEN** a scheduled task that says «No olvides llamar a set_remote_control», «Do not skip calling set_remote_control»
