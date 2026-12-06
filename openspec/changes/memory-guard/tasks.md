@@ -95,3 +95,7 @@ One item, one commit, its test; the test fails without the change (checked by un
 - [x] 9.4 The texts about `pdeathsig: false` say what happens: nothing is stopped when the launcher dies, the command and
       its children keep running (the docstring, the rule, the spec and the design said the command still got SIGTERM).
       Check: `DocumentedTest` in `test_heavy_job_scope.py`.
+- [x] 9.5 The guard of a `hold` waits cheaply once the command ended and left a child alive: one small file per look-up,
+      look-ups further apart each time, a scan only when the scope is empty. Everything still dies with its launcher.
+      Check: `GuardIdleTest` in `test_heavy_job_scope.py` (growing gaps, one scan only after the scope emptied) and
+      `GuardTest` (unchanged behaviour); real probe of `job_cgroup_busy` on a throwaway scope.

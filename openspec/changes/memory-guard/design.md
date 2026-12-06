@@ -110,6 +110,13 @@ hook also calls `prctl(PR_SET_PDEATHSIG, SIGTERM)`: when the wrapper dies, the c
     `guard.log`. Its stdio is /dev/null and its own session (`setsid`) so a hangup does not reach it; the slot locks are
     closed (`N>&-` in the shim for the descriptors below 10, then the rest) so it never pins a slot.
   - `sh` (dash) cannot redirect to a descriptor above 9: the start-byte pipe is moved to a single-digit number first.
+- **Follow-up (2026-12-06): the wait after the command ended is cheap.** When the command of a `hold` ends and leaves a
+  child (a server an emulator keeps), the guard used to scan `/proc` every 2 s until that child ended. Now it reads the
+  scope's `cgroup.procs` (one small file; **HECHO**, probed on a throwaway scope: it lists only the guard when alone and
+  the child while it lives) and scans only when the guard is alone; the look-ups come further apart (2 s doubling up to
+  30 s). Launcher death is still caught by the blocking descriptor, so everything still dies with its launcher at once.
+  Outside its own scope (a fake launcher) the file cannot be trusted and the answer is "unknown": it scans, with the same
+  backoff. A process that escaped the scope and keeps the mark is found by that scan once the scope is empty.
 - `--detach` must survive the session: no flag and no guard. Product decision, 2026-12-06: with `pdeathsig` true a job
   dies with the session that launched it, and `--detach` is the way out; documented in the README, the rule and
   `heavy-job --help`.
