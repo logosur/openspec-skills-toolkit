@@ -156,7 +156,7 @@ class SkillExampleTest(CoverageBase):
 
     def test_the_reload_entry_and_the_rule_line_exist(self):
         changes = (SKILL_DIR / 'reference/cambios.md').read_text(encoding='utf-8')
-        entry = changes.split('## 2026-12-05 (6)', 1)[1].split('\n## ', 1)[0]
+        entry = changes.split('## 2026-12-06 (3)', 1)[1].split('\n## ', 1)[0]
         for needle in ('supervisor-lock waits', 'queue-exit', 'slot-decision'):
             self.assertIn(needle, entry)
         rule = (REPO_ROOT / 'global/rules/trabajos-pesados.md').read_text(encoding='utf-8')
