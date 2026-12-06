@@ -576,6 +576,39 @@ class TargetTest(WaitsBase):
         self.assertEqual(self.classify(cmd)[0], 'UNKNOWN_TARGET')
 
 
+class VariableTargetTest(WaitsBase):
+    """Second review: `heavy-job wait "$ID"` names its job through a shell value; the command text alone cannot say which."""
+    CMD = 'heavy-job wait "$ID"'
+
+    def test_an_id_that_cannot_be_read_is_not_called_dead(self):
+        self.add_session(100)
+        self.add_wait(101, 100, self.CMD, age=4000)
+        cls, proof = self.classify(self.CMD)
+        self.assertEqual(cls, 'UNKNOWN_TARGET', proof)
+        self.assertEqual(self.waits_of()[0]['dead'], False)
+
+    def test_the_id_is_read_from_the_process_that_waits(self):
+        self.add_job(state='running')
+        self.add_session(100)
+        self.add_wait(101, 100, self.CMD, age=4000)
+        self.add_proc(102, 101, ['python3', 'heavy-job', 'wait', JOB_ID], age=4000)
+        self.assertEqual(self.classify(self.CMD)[0], 'LIVE')
+
+    def test_the_job_it_resolves_to_can_be_done(self):
+        self.add_job(state='finished', code=0)
+        self.add_session(100)
+        self.add_wait(101, 100, self.CMD, age=4000)
+        self.add_proc(102, 101, ['python3', 'heavy-job', 'wait', JOB_ID], age=4000)
+        self.assertEqual(self.classify(self.CMD)[0], 'JOB_DONE')
+
+    def test_another_open_wait_in_the_command_is_still_judged(self):
+        command = 'until [ -f /tmp/x ]; do sleep 5; done; %s' % self.CMD
+        self.add_job(state='running')
+        self.add_session(100)
+        self.add_wait(101, 100, command, age=4000)
+        self.assertEqual(self.classify(command)[0], 'UNBOUNDED')
+
+
 class ClassTest(WaitsBase):
     def test_job_already_ended(self):
         cmd = 'until [ -f %s/%s/never ]; do sleep 5; done' % (self.jobs, JOB_ID)

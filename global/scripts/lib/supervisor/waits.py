@@ -687,9 +687,38 @@ def resolve_path(path, cwd, variables=None):
     return path if os.path.isabs(path) else os.path.join(cwd or '', path)
 
 
+VARIABLE_WAITS = {'heavy-job wait': ('jobs', DETACHED_RX), 'cloud-tests wait': ('runs', RUN_RX),
+                  'cloud-tests build-wait': ('runs', RUN_RX)}
+
+
+def resolve_variable_targets(wait, pid, snap):
+    """(wait, unresolved) for a canonical wait whose id is a shell value (`heavy-job wait "$ID"`): the real id is read from
+    the arguments of the processes under the shell, and the wait is judged by that job or run. When it cannot be read
+    the wait is `unresolved`: nothing is known about its target, so it is never called dead (second review)."""
+    unresolved, parts, found, opaque = False, [], {'jobs': [], 'runs': []}, []
+    for part in wait['parts']:
+        kind = VARIABLE_WAITS.get(part['canonical'])
+        if kind and not part[kind[0]] and '$' in part['text']:
+            args = ' '.join(' '.join((snap.procs.get(m) or {}).get('argv') or []) for m in snap.subtree(pid) if m != pid)
+            ids = kind[1].findall(args)
+            if ids:
+                part = dict(part, **{kind[0]: ids[:1]})
+                found[kind[0]] += ids[:1]
+            else:
+                unresolved = True
+                opaque.append(part)
+        parts.append(part)
+    # «unresolved» only when nothing else open is left to judge: another wait with no limit in the same command is still one
+    unresolved = unresolved and all(p in opaque for p in wait['parts'] if p['bound_s'] is None and not p['works'])
+    if not unresolved and not found['jobs'] and not found['runs']:
+        return wait, False
+    return dict(wait, parts=parts, jobs=wait['jobs'] + found['jobs'], runs=wait['runs'] + found['runs']), unresolved
+
+
 def classify(wait, pid, env):
     """(class, proof) of a wait that runs as process `pid`, by the precedence of design D3."""
     snap, now = env.snap, env.now
+    wait, unresolved = resolve_variable_targets(wait, pid, snap)
     start = (snap.procs.get(pid) or {}).get('start')
     age = None if start is None else max(0, now - start)
     cwd = snap.cwd(pid) or env.cwd or ''
@@ -747,12 +776,14 @@ def classify(wait, pid, env):
     # a wait with no limit of its own whose target is still alive ends when that target ends (`heavy-job wait` returns
     # when the job finishes or dies): it is classified by its target, never called dead for lacking a bound
     live = unbounded_live_target(wait, states, env, cwd)
-    if wait['unbounded'] and age is not None and age >= env.unbounded_after_s and not live:
+    if wait['unbounded'] and age is not None and age >= env.unbounded_after_s and not live and not unresolved:
         return 'UNBOUNDED', f'lleva {util.span(age)} sin ningún límite de tiempo'
     for part in wait['parts']:
         cap = part_cap_s(part, env)
         if part['bound_s'] is not None and part['bound_s'] > cap:
             return 'OVERLONG', f'su límite es de {util.span(part["bound_s"])}, por encima de {util.span(cap)}'
+    if unresolved:
+        return 'UNKNOWN_TARGET', 'espera un trabajo o una ejecución cuyo id está en una variable y no se pudo leer: no se sabe si acabó'
     if queued:
         return 'QUEUED_TARGET', f'el trabajo {queued} sigue en la cola de la máquina'
     if live:

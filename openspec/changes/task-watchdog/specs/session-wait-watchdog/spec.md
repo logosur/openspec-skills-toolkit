@@ -103,6 +103,13 @@ called dead. A bound above `wait_max_bound_min` (`wait_max_canonical_bound_min` 
 - **THEN** it ends by itself when its target does, so no text says it cannot end well; the launch gate still denies
   such a wait when it is new
 
+#### Scenario: A canonical wait whose id is a shell value
+- **GIVEN** `heavy-job wait "$ID"` (or `cloud-tests wait "$RUN"`) with no limit, alive past `wait_unbounded_after_min`
+- **WHEN** it is classified
+- **THEN** the id is read from the arguments of the processes under the shell and the wait is judged by that job or run;
+  when it cannot be read the class is `UNKNOWN_TARGET`, never `UNBOUNDED` and never a dead wait; the launch gate still
+  denies a new one
+
 #### Scenario: An unbounded loop past the limit
 - **GIVEN** an `until` loop with no `timeout`, alive 25 min, target unresolved, `wait_unbounded_after_min` 20
 - **WHEN** it is classified
