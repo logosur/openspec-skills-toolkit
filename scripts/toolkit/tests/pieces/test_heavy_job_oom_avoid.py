@@ -236,6 +236,19 @@ class OomCommandTest(OomCase):
         self.assertEqual(dry.returncode, 0, 'a dry run claims nothing, so it has nothing to fail')
         self.assertIn('ninguna unidad coincide', dry.stdout)
 
+    def test_the_help_says_that_the_periodic_pass_undoes_a_hand_apply_when_the_policy_is_off(self):
+        out = self.hj('oom-avoid', '--help')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        flat = ' '.join(out.stdout.split())
+        self.assertIn('Con `oom_avoid` apagado, la pasada periódica (`heavy-job sample`) deshace un `apply` hecho a mano', flat)
+
+    def test_with_the_policy_off_the_next_pass_without_jobs_undoes_a_hand_apply(self):
+        """What the help says is what happens."""
+        self.assertEqual(self.hj('oom-avoid', 'apply').returncode, 0)
+        self.assertTrue(self.has_attr(APP))
+        self.assertEqual(self.hj('sample').returncode, 0)
+        self.assertFalse(self.has_attr(APP) or self.has_attr(SHELL))
+
     def test_a_failing_systemctl_is_reported(self):
         self.env['HEAVY_JOB_SYSTEMCTL'] = self.script('systemctl', '#!/bin/sh\necho "Failed: fake" >&2\nexit 1\n')
         out = self.hj('oom-avoid', 'apply')
