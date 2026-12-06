@@ -1,0 +1,54 @@
+# Tasks — app-relaunch
+
+One implementer, in order; each task has its own check before the next starts. `AR` means
+`python3 -m unittest scripts.toolkit.tests.pieces.test_app_relaunch -v`, `SV` means
+`python3 -m unittest scripts.toolkit.tests.test_services -v` (one file each). Before any test command:
+`heavy-job memory --need 3` must say GO. Never the real app: synthetic `/proc` and fake commands first on `PATH`.
+
+## 1. Spec
+
+- [x] 1.1 Proposal, design, spec and tasks. Check: `openspec validate app-relaunch --strict`.
+
+## 2. Detector
+
+- [ ] 2.1 `global/scripts/app-relaunch` skeleton: config (`load_checked`), state and log under `APP_RELAUNCH_HOME`,
+      `flock`, `check` printing `OFF` while off. Check: `AR` off test (no fake called, no state written).
+- [ ] 2.2 Process scan over `--proc-root` (D2), graphical session through `loginctl` (D3), locks and pauses (D4), the
+      `after_min` clock (D3). Check: `AR` detector scenarios (alive, helpers only, `(deleted)`, wait, no session,
+      locked screen, no or paused lock, stale lock).
+
+## 3. Action
+
+- [ ] 3.1 Launcher (D5): desktop entry lookup, `systemd-run --user --scope … gtk-launch`, `gio launch` fallback, final
+      re-scan (D6), `STARTING` gap, `FAILED`. Check: `AR` launcher scenarios with fake commands.
+
+## 4. Hold
+
+- [ ] 4.1 `--hold <min> --reason <text>`, `--release`, cap and refusal (D9). Check: `AR` hold scenarios.
+
+## 5. Brake
+
+- [ ] 5.1 Sliding window and one notification (D8). Check: `AR` brake scenarios.
+
+## 6. Trail
+
+- [ ] 6.1 Log lines and `status [--json]` (D10). Check: `AR` status scenario.
+
+## 7. Dry run
+
+- [ ] 7.1 `--dry-run` and `--missing-for` (D12). Check: `AR` rehearsal scenario; on this machine
+      `app-relaunch check --dry-run` with the piece forced on prints `ALIVE`, and against an empty synthetic `/proc`
+      prints `would relaunch with:`.
+
+## 8. Install
+
+- [ ] 8.1 Piece `global/config/app-relaunch.json`, `supervision.yaml` (`files`, `config`, a note), templates
+      `global/systemd/app-relaunch.{service,timer}.in`, `services.py` entry skipped while off. Check: `SV`.
+- [ ] 8.2 README (module row, services row, the D7 limit). Check:
+      `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py`.
+
+## 9. Gates
+
+- [ ] 9.1 `git merge origin/develop`, validator, `python3 scripts/privacy-check.py --range origin/develop..HEAD`,
+      `openspec validate app-relaunch --strict`, `supervisor-lock skill-lint` unchanged. Check: each passes.
+- [ ] 9.2 Full suite in the cloud: requested by the supervisor, not by this implementer.
