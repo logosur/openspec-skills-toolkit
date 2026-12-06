@@ -42,7 +42,11 @@ time, after `heavy-job memory --need 3` answers GO. `RC` means
 
 ## 6. Checks
 
-- [ ] 6.1 Touched test files and the contract ones (`test_supervisor_lock`, `test_project_override`,
+- [x] 6.1 Touched test files and the contract ones (`test_supervisor_lock`, `test_project_override`,
       `test_validate_toolkit`), at most 5 per command. Check: green.
-- [ ] 6.2 `python3 scripts/validate-toolkit.py`, `python3 scripts/privacy-check.py --range origin/develop..HEAD`,
+      Evidence: `test_remote_control_always` 37 OK; `test_validate_toolkit` 93 OK; `test_supervisor_titles`,
+      `test_toolkit_config`, `test_project_override`, `test_supervisor_subprojects_s6`, `test_skill_reload_notice` 115 OK;
+      `test_supervisor_lock`, `test_cross_project_message_gate`, `test_account_switch` 512 OK.
+- [x] 6.2 `python3 scripts/validate-toolkit.py`, `python3 scripts/privacy-check.py --range origin/develop..HEAD`,
       `openspec validate revive-task-never-prompts --strict`. Check: all pass.
+      Evidence: 0 errors, 0 findings, valid.
