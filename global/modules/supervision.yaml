@@ -38,8 +38,9 @@ notes:
     app sessions to them (its own socket message is held by a session in bypass) and only nudges a session without
     an app record, which they cannot see. The same task also names every supervisor that has not reloaded the skill 15 minutes after a change (a paused
     project's too: the text only reloads, it never resumes) and, with remote_control_always on in the supervision piece
-    (off by default), turns Remote Control on for the sessions of a supervision and records the result with
-    `supervisor-lock rc --report`. The installer only writes its prompt: create the
+    (off by default), records which sessions of a supervision have Remote Control with `supervisor-lock rc --report`.
+    It never switches Remote Control on, and no scheduled task calls a tool that asks the developer for approval (rule
+    scheduled-task-approval of the catalog validator): the supervisor switches it on, told by RCOFF. The installer only writes its prompt: create the
     task in the desktop app every 15 minutes with that prompt, in each account (account-switch arm copies it to the
     inactive accounts).
   - >-
