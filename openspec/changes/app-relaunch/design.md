@@ -198,3 +198,19 @@ touches nothing, and `services` writes no unit.
   data and never postpones. `defer_since` is cleared by a launch and by the app coming back.
 - Why 30 and 15: HYPOTHESIS, a margin under the 50 % kill threshold and a wait that still brings the app back within a
   quarter of an hour; both are configuration.
+
+## D13. Follow-up after the second review: a dead state is told, a quiet tick is quiet
+
+- **Unwritable state (was: the app stays dead without a word).** D6 makes an unwritable state launch nothing; alone
+  that is silent for as long as the disk stays full. Now the first `NO-STATE` of an episode sends one desktop
+  notification (`notify_state_title`, `notify_state_text`, with `{why}` and `{since}`) and writes a mark
+  `app-relaunch-state.json` in `$XDG_RUNTIME_DIR`. The mark lives in the runtime directory because the state folder is
+  exactly what cannot be written, and it vanishes at logout or reboot, which ends an episode too. The mark is the
+  «already told» flag, so a minute-by-minute timer sends one notification, not one per tick; the first tick that can
+  write removes it. `status` reads the mark and says `CANNOT BE WRITTEN since …`. Without a runtime directory there is
+  no mark and no notification (stderr and the journal remain). Dry run never writes the mark.
+- **Quiet tick (was: about 4,000 `ALIVE` lines and as many state rewrites a day).** `State.save()` writes only when the
+  data differ from what was read, and `last_seen_alive` is refreshed at most every `ALIVE_REFRESH_S` (300 s) unless the
+  app was missing. `ALIVE` is printed on the first sighting (no `last_seen_alive` yet) and by the dry run, never by a
+  routine tick. Cost: `last_seen_alive` can be up to five minutes stale, which nothing depends on (decisions use
+  `missing_since`).

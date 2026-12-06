@@ -69,3 +69,10 @@ Each item: its own commit, its own test, spec and README updated when the behavi
 - [x] 10.7 Future marks are invalid, `returned()` clears the brake mark, a lock of a vanished checkout does not count, a
       failing `project-pause` counts as not paused (design D4). Check: `AR` `Clock` and `Locks` tests.
 - [x] 10.8 Final gates after the fixes: validator, privacy check, `openspec validate --strict`, `origin/develop` merged.
+
+## 11. Follow-up after the second review (2026-12-06)
+
+- [x] 11.1 An unwritable state is announced once per episode, marked in `$XDG_RUNTIME_DIR`, and `status` says it.
+      Check: `AR` `StateTroubleNotice` tests.
+- [x] 11.2 A quiet tick prints no `ALIVE` and rewrites no `state.json`; `last_seen_alive` refreshes every 5 minutes.
+      Check: `AR` `QuietTick` tests.

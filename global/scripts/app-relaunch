@@ -30,15 +30,21 @@ is not a child of the timer's oneshot service (which would kill it on exit), and
 scan is repeated under the state lock right before launching: never a second instance. The launcher's output goes to
 /dev/null (the app keeps its own log).
 
+A quiet tick leaves no trace: with the app alive and nothing to change, a normal tick prints nothing and rewrites no
+file (`last_seen_alive` is refreshed at most every `ALIVE_REFRESH_S`, so it is that precise); the first sighting and the
+dry run still print `ALIVE`. When the state cannot be written nothing is launched (`NO-STATE`, exit 1) and, once per
+episode, a desktop notification says so and a mark is left in $XDG_RUNTIME_DIR (`app-relaunch-state.json`); `status`
+shows it, and it goes away with the first tick that can write again.
+
 Outcome words (first word of the line): OFF, ALIVE, HELD, NO-SESSION, NO-SUPERVISION, WAIT, STARTING, BRAKE, DEFER, UNKNOWN,
 NO-STATE, NO-ENTRY, NO-ENV, NO-LAUNCHER, RELAUNCHED, FAILED; with --dry-run the launch becomes `would relaunch with: <command>`
 and nothing is launched, notified or written. --missing-for (dry run only) pretends the app has been missing S seconds.
 
 Config piece `app-relaunch` (off in the toolkit): enabled, after_min, max_per_hour, max_memory_pressure_pct,
 pressure_defer_max_min, hold_max_min, desktop_id, process_name,
-notify_title, notify_text. State and log: $APP_RELAUNCH_HOME (default ~/.claude/state/app-relaunch).
+notify_title, notify_text, notify_state_title, notify_state_text. State and log: $APP_RELAUNCH_HOME (default ~/.claude/state/app-relaunch).
 Environment (tests): APP_RELAUNCH_HOME, APP_RELAUNCH_PROC_ROOT, APP_RELAUNCH_NOW (epoch), APP_RELAUNCH_HOST,
-SUPERVISOR_LOCK_HOME, PROJECT_PAUSE_BIN, CLAUDE_TOOLKIT_CONFIG_DIR.
+SUPERVISOR_LOCK_HOME, PROJECT_PAUSE_BIN, CLAUDE_TOOLKIT_CONFIG_DIR, XDG_RUNTIME_DIR (the state-trouble mark).
 
 Exit codes: 0 ok (whatever was decided) · 1 the launcher failed or the state cannot be written · 2 usage error or
 refused hold.
@@ -76,10 +82,15 @@ DEFAULTS = {
     'desktop_id': 'com.anthropic.Claude',
     'process_name': 'claude-desktop',
     'notify_title': 'La app de Claude no se queda abierta',
+    'notify_state_title': 'La reapertura automática de la app no puede funcionar',
+    'notify_state_text': ('No se puede escribir su estado ({why}) desde las {since}, así que no relanza la app aunque se '
+                          'cierre. Libera espacio o permisos en la carpeta de estado.'),
     'notify_text': ('Se ha relanzado {count} veces en la última hora y ha vuelto a cerrarse. No se relanza más hasta '
                     'las {until}. Ábrela a mano cuando puedas y revisa la memoria del equipo.'),
 }
 WINDOW_S = 3600
+ALIVE_REFRESH_S = 300            # `last_seen_alive` is written at most this often while the app just stays alive
+TROUBLE_MARK = 'app-relaunch-state.json'
 KEEP_S = 24 * 3600
 LAUNCH_TIMEOUT_S = 60
 LOG_MAX_BYTES = 256 * 1024
@@ -138,6 +149,7 @@ class State:
         self.path = os.path.join(self.dir, 'state.json')
         self.data: dict = {}
         self.fh = None
+        self.loaded = None            # what the file held when read (None: no file yet), to write only what changed
 
     def __enter__(self):
         if self.write:
@@ -151,13 +163,17 @@ class State:
             with open(self.path, encoding='utf-8') as fh:
                 data = json.load(fh)
             self.data = data if isinstance(data, dict) else {}
+            self.loaded = json.dumps(self.data, sort_keys=True)
         except (OSError, ValueError):
             self.data = {}
         self.data.setdefault('launches', [])
         return self
 
+    def changed(self) -> bool:
+        return self.loaded is None or json.dumps(self.data, sort_keys=True) != self.loaded
+
     def save(self):
-        if not self.write:
+        if not self.write or not self.changed():
             return
         tmp = f'{self.path}.tmp-{os.getpid()}'
         try:
@@ -408,6 +424,7 @@ def notify(cfg: dict, count: int, until: float) -> bool:
 
 def returned(st: State, pids: list[int], t: float, write: bool) -> None:
     d = st.data
+    was_missing = bool(d.get('missing_since'))
     if d.get('missing_since'):
         by = 'relaunch' if d.get('last_launch') and d['last_launch'] >= d['missing_since'] else 'other'
         d['last_return'] = {'at': t, 'by': by, 'missing_since': d['missing_since'],
@@ -417,7 +434,9 @@ def returned(st: State, pids: list[int], t: float, write: bool) -> None:
     d['missing_since'] = None
     d['defer_since'] = None
     d['brake_notified_at'] = None         # the next episode's brake tells the developer again
-    d['last_seen_alive'] = t
+    seen = d.get('last_seen_alive')
+    if not isinstance(seen, (int, float)) or t - seen >= ALIVE_REFRESH_S or was_missing:
+        d['last_seen_alive'] = t          # not on every tick: a quiet tick must not rewrite the state file
 
 
 def sanitize(d: dict, t: float, cfg: dict) -> None:
@@ -456,12 +475,62 @@ def unknown_table(st: State, root: str, t: float, write: bool) -> int:
     return 0
 
 
+def trouble_path() -> str:
+    runtime = os.environ.get('XDG_RUNTIME_DIR')
+    return os.path.join(runtime, TROUBLE_MARK) if runtime and os.path.isdir(runtime) else ''
+
+
+def read_trouble() -> dict | None:
+    path = trouble_path()
+    try:
+        with open(path, encoding='utf-8') as fh:
+            data = json.load(fh) if path else None
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def state_trouble(exc: Exception, t: float) -> None:
+    """The state cannot be written: nothing is launched, so the app stays dead unless somebody is told. Once per episode
+    (the mark in $XDG_RUNTIME_DIR lives until a tick writes again): one desktop notification and the mark `status` reads."""
+    path = trouble_path()
+    if not path or read_trouble():
+        return
+    cfg = config()
+    try:
+        with open(path, 'w', encoding='utf-8') as fh:
+            json.dump({'since': t, 'why': str(exc)}, fh)
+    except OSError:
+        return
+    sender = shutil.which('notify-send')
+    if sender:
+        try:
+            text = cfg['notify_state_text'].format(why=str(exc)[:200], since=time.strftime('%H:%M', time.localtime(t)))
+        except (KeyError, IndexError, ValueError):
+            text = cfg['notify_state_text']
+        _run([sender, '-a', 'app-relaunch', '-u', 'critical', cfg['notify_state_title'], text])
+
+
+def clear_trouble() -> None:
+    path = trouble_path()
+    if path:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def cmd_check(args) -> int:
     try:
-        return run_check(args)
+        code = run_check(args)
     except StateError as exc:
         print(f'NO-STATE {exc}; nothing is launched until the state can be written', file=sys.stderr)
+        if not args.dry_run:
+            state_trouble(exc, now())
         return 1
+    if not args.dry_run:
+        clear_trouble()          # the state could be read, locked and written again
+    return code
 
 
 def run_check(args) -> int:
@@ -485,9 +554,10 @@ def run_check(args) -> int:
         d.pop('proc_unknown_since', None)
         if pids:
             was_missing = bool(d.get('missing_since'))
+            first_sight = d.get('last_seen_alive') is None
             returned(st, pids, t, write)
             st.save()
-            if not was_missing:
+            if not was_missing and (first_sight or not write):    # a quiet tick says nothing and writes nothing
                 print(f'ALIVE pid={pids[0]} nothing to do')
             return 0
         if args.missing_for is not None:
@@ -664,6 +734,7 @@ def cmd_status(args) -> int:
         'launches_last_24h': sum(1 for x in launches if t - x < KEEP_S),
         'launches_total': int(d.get('total_launches') or 0), 'max_per_hour': cfg['max_per_hour'],
         'after_min': cfg['after_min'], 'hold': hold, 'brake_notified_at': d.get('brake_notified_at'),
+        'state_trouble': read_trouble(),
     }
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
@@ -685,6 +756,10 @@ def cmd_status(args) -> int:
           f'{report["launches_total"]} in total; last {stamp(d.get("last_launch"))}')
     print(f'hold: until {stamp(hold["until"])}: {hold.get("reason", "")}' if hold else 'hold: none')
     print(f'brake: notified at {stamp(d["brake_notified_at"])}' if d.get('brake_notified_at') else 'brake: off')
+    if report['state_trouble']:
+        trouble = report['state_trouble']
+        print(f'state: CANNOT BE WRITTEN since {stamp(trouble.get("since"))} ({trouble.get("why", "?")}): nothing is '
+              'relaunched until it can')
     return 0
 
 
