@@ -2247,8 +2247,9 @@ def oom_unit_state(unit, path, root):
 
 
 # What "efectivo: sí" rests on: the attribute and the owner were read; oomd's behaviour under pressure was not.
-OOM_STATUS_SCOPE_NOTE = ('Comprobado: el atributo del cgroup y su dueño. No comprobado: que systemd-oomd lo respete '
-                         'bajo presión de memoria.')
+OOM_STATUS_CHECKED = 'el atributo del cgroup y su dueño'
+OOM_STATUS_NOT_CHECKED = 'que systemd-oomd lo respete bajo presión de memoria'
+OOM_STATUS_SCOPE_NOTE = f'Comprobado: {OOM_STATUS_CHECKED}. No comprobado: {OOM_STATUS_NOT_CHECKED}.'
 
 
 def cmd_oom_avoid(args):
@@ -2259,6 +2260,9 @@ def cmd_oom_avoid(args):
     data = {'enabled': oom_avoid_on(), 'cgroup_root': root, 'units': rows,
             'applied': os.path.exists(os.path.join(state_dir(), OOM_AVOID_MARKER)), 'job_scopes': job_scopes(),
             'jobs_running': running_jobs()}
+    # the same two sentences the text prints under «efectivo: sí»; `shown` says whether the text prints them now
+    data['scope'] = {'checked': OOM_STATUS_CHECKED, 'not_checked': OOM_STATUS_NOT_CHECKED,
+                     'shown': any(row['effective'] for row in rows)}
     if args.json:
         print(json.dumps(data, indent=2))
         return 0

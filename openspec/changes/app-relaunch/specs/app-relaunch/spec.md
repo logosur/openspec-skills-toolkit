@@ -332,6 +332,30 @@ write no unit. `--dry-run` SHALL never launch, notify or write state.
 - **THEN** after the manager reloads, the restored timer is enabled again; a moved-aside timer that was not enabled
   stays disabled
 
+#### Scenario: Our own timer, edited by the owner, is not enabled again without its service
+
+- **GIVEN** `services --enable` enabled our timer, and the owner then edited it, so the next `services` moved the edited
+  copy aside
+- **WHEN** the piece is turned off and `services` runs again, or `uninstall` runs
+- **THEN** the service is removed, the timer is disabled, and the restored edited copy is not enabled: the link in
+  `*.wants` was ours, not the owner's
+
+#### Scenario: Our timer enabled by hand and edited is not enabled again without its service
+
+- **GIVEN** `services` wrote our timer without `--enable`, the owner enabled it with `systemctl --user enable` and edited
+  it, and the next `services` moved the edited copy aside
+- **WHEN** the piece is turned off and `services` runs again, or `uninstall` runs
+- **THEN** the service is removed and the restored edited copy is not enabled: the record already had that path, so the
+  unit was ours
+
+#### Scenario: A second move aside keeps the owner's original
+
+- **GIVEN** the owner's own timer of the same name was moved aside by `services`, and our timer, edited since, is moved
+  aside by a later `services`
+- **WHEN** the piece is turned off and `services` runs again, or `uninstall` runs
+- **THEN** the owner's original is what comes back (and is enabled again if it was enabled by hand); the edited copy of
+  ours stays as a plain `.bak-…` file and is reported
+
 #### Scenario: An edited timer keeps its service
 
 - **GIVEN** the timer was edited by hand and the service was not
@@ -381,6 +405,13 @@ and `status` SHALL report it, because nothing is relaunched while the state cann
 - **WHEN** `check` runs
 - **THEN** it fails with `NO-STATE` and the mark stays; once the folder is writable the next `check` writes the state
   (even unchanged) and only then removes the mark
+
+#### Scenario: Turned off, the episode ends
+
+- **GIVEN** the mark exists and the piece is turned off
+- **WHEN** `check` runs (not a dry run)
+- **THEN** it prints `OFF`, removes the mark, and `status` no longer says the state cannot be written; a rejected
+  invocation (`--missing-for` outside a dry run) and a dry run leave the mark alone
 
 ### Requirement: A quiet tick leaves no trace
 

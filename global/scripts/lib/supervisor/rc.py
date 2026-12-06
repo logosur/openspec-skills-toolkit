@@ -383,9 +383,11 @@ def memory_verdict(need, now=None, hook=False):
 
 def live_grants(data, now, window):
     """The wakes granted in the current pass, pruned in place (never replaced by a copy): a grant counts while
-    `now - stamp < window`, so a stamp a little ahead of `now` (another process took it a moment later) counts too."""
+    `now - stamp < window`, so a stamp a little ahead of `now` (another process took it a moment later) counts too; one
+    more than a window ahead is invalid (a clock that stepped back, a bad write) and would fill a place of the cap."""
     wakes = data['wakes']
-    for sid in [s for s, t in wakes.items() if util.num(t) is None or now - util.num(t) >= window]:
+    for sid in [s for s, t in wakes.items()
+                if util.num(t) is None or now - util.num(t) >= window or util.num(t) - now >= window]:
         del wakes[sid]
     return wakes
 
