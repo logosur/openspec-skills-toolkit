@@ -76,3 +76,5 @@ Each item: its own commit, its own test, spec and README updated when the behavi
       Check: `AR` `StateTroubleNotice` tests.
 - [x] 11.2 A quiet tick prints no `ALIVE` and rewrites no `state.json`; `last_seen_alive` refreshes every 5 minutes.
       Check: `AR` `QuietTick` tests.
+- [x] 11.3 `services` retire/undo: a timer enabled by hand is disabled first, the unit moved aside is restored, an edited
+      timer keeps its service. Check: `SV` `AppRelaunchTurnedOffAgain` (four new tests).

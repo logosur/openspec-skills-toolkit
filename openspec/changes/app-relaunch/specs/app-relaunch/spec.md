@@ -313,6 +313,24 @@ write no unit. `--dry-run` SHALL never launch, notify or write state.
 - **THEN** it disables `app-relaunch.timer`, removes both units it wrote, runs a daemon-reload and drops them from its
   record; a unit edited since stays and is reported, and a second run has nothing left to remove
 
+#### Scenario: Turned off again after it was enabled by hand
+
+- **GIVEN** the units were written without `--enable` and the timer was enabled by hand (its link is in a `.wants` folder)
+- **WHEN** the piece is turned off and `./install.sh services` runs, or `uninstall` runs
+- **THEN** the timer is disabled before its file goes and the manager is reloaded, so no dangling link is left
+
+#### Scenario: The unit that was moved aside comes back
+
+- **GIVEN** a unit of the same name was there before `services` first wrote its own, and was kept as `.bak-…`
+- **WHEN** the piece is turned off and `services` runs again
+- **THEN** the removed unit's predecessor is put back in its place, as `uninstall` does
+
+#### Scenario: An edited timer keeps its service
+
+- **GIVEN** the timer was edited by hand and the service was not
+- **WHEN** the piece is turned off and `services` runs again
+- **THEN** both stay and are reported, because a timer must not fire a service that was deleted
+
 #### Scenario: On, the units
 
 - **GIVEN** the piece turned on in the override

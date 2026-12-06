@@ -214,3 +214,11 @@ touches nothing, and `services` writes no unit.
   app was missing. `ALIVE` is printed on the first sighting (no `last_seen_alive` yet) and by the dry run, never by a
   routine tick. Cost: `last_seen_alive` can be up to five minutes stale, which nothing depends on (decisions use
   `missing_since`).
+- **`services` retiring and undoing (second review, minors 6 to 8).** (6) Whether a timer is enabled is read from the
+  record and, as well, from the symlink `systemctl enable` leaves in a `*.wants` folder of the unit folder; a read of the
+  disk instead of a `systemctl is-enabled` call, so the «no systemctl call without `--enable`» rule of the other tests
+  still holds. A timer enabled by hand is disabled before its file is removed and the manager is reloaded for real.
+  (7) A unit moved aside to `.bak-…` is put back on retire, as `uninstall` already did. (8) The timer is retired first;
+  when it stays (edited by hand) the service stays with it and is reported, because the opposite leaves a timer firing
+  a unit that no longer exists. A service edited by hand while the timer is unedited still lets the timer go, which is
+  harmless.
