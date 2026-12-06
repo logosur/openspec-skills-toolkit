@@ -222,3 +222,21 @@ touches nothing, and `services` writes no unit.
   when it stays (edited by hand) the service stays with it and is reported, because the opposite leaves a timer firing
   a unit that no longer exists. A service edited by hand while the timer is unedited still lets the timer go, which is
   harmless.
+
+## D14. Minor points of the second review
+
+- **Postponement count (1).** `defer_since` is cleared by any tick that stops at `HELD`, `NO-SESSION` or `NO-SUPERVISION`:
+  the cap measures minutes spent waiting for memory, so hours without a supervisor no longer make the next `DEFER` look
+  63 minutes old and relaunch at once.
+- **Ceiling (2).** The effective cap is `min(pressure_defer_max_min, 120)`. A typo like 100000 would otherwise postpone a
+  relaunch for days, which D5's «nothing stays stopped» forbids.
+- **Unknown table (4, 5).** `app_pids` returns `None` also when it listed processes and could read none (hidepid, a
+  sandbox): the one process that is always readable is the script itself, so «none» is never a real empty table.
+  An empty directory (the rehearsal's synthetic table) still means «no app». A table unknown for 15 minutes
+  (`UNKNOWN_NOTICE_S`) sends one notification (`notify_unknown_title`, `notify_unknown_text`), flagged in the state
+  (`unknown_notified_at`) and cleared when the table is readable again; a dry run never notifies.
+- **Deferred (3): a clock that jumps back repeatedly, or a state deleted every few minutes, never relaunches.** Not
+  done. The proper fix is a second, monotonic clock stored beside every mark (`missing_since`, `session_since`,
+  `last_launch`) and compared only within one boot, which touches every decision of `check`; the cases need a clock that
+  jumps back more than every `after_min` minutes or a state wiped that often, neither seen. The single jump is already
+  handled (D4: a future mark is invalid). To revisit if either is observed.

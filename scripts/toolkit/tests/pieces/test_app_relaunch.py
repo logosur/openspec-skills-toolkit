@@ -364,6 +364,44 @@ class UnknownTable(Relaunch):
         self.assertTrue(out.startswith('UNKNOWN'), out)
         self.assertEqual(self.launches(), [])
 
+    def test_a_table_that_lists_processes_and_lets_none_be_read_is_unknown_not_dead(self):
+        self.missing_long_enough()
+        for pid in (500, 501):
+            os.makedirs(os.path.join(self.proc, str(pid)))              # listed, but no `status` can be read
+        code, out = self.check()
+        self.assertTrue(out.startswith('UNKNOWN'), out)
+        self.assertEqual(self.launches(), [])
+        self.app_alive()                                                # one readable process makes the table readable
+        code, out = self.check()
+        self.assertTrue(out.startswith('RETURNED'), out)
+
+    def test_an_unreadable_table_for_a_quarter_of_an_hour_is_told_once(self):
+        self.missing_long_enough()
+        self.check(extra=self.gone())
+        self.clock += 14 * 60
+        self.check(extra=self.gone())
+        self.assertEqual([c for c in self.recorded() if c.startswith('notify-send')], [])
+        self.clock += 60
+        self.check(extra=self.gone())
+        self.clock += 60
+        self.check(extra=self.gone())
+        notices = [c for c in self.recorded() if c.startswith('notify-send')]
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn('no se relanza nada', notices[0])
+        self.assertEqual(self.launches(), [])
+        self.check()                                                    # readable again: the episode is over
+        self.assertNotIn('unknown_notified_at', self.read_state())
+        self.clock += 3600
+        self.check(extra=self.gone())
+        self.clock += 15 * 60
+        self.check(extra=self.gone())
+        self.assertEqual(len([c for c in self.recorded() if c.startswith('notify-send')]), 2)
+
+    def test_a_rehearsal_never_notifies_about_an_unreadable_table(self):
+        self.write_state({'proc_unknown_since': self.clock - 3600, 'launches': []})
+        self.check('--dry-run', extra=self.gone())
+        self.assertEqual([c for c in self.recorded() if c.startswith('notify-send')], [])
+
     def test_status_says_unknown(self):
         code, out = self.run_script('status', '--json', extra=self.gone())
         self.assertEqual(json.loads(out)['app_state'], 'unknown')
@@ -692,6 +730,38 @@ class Pressure(Relaunch):
         self.pressure(70.0)
         self.check()
         self.clock += 119
+        code, out = self.check()
+        self.assertTrue(out.startswith('DEFER'), out)
+        self.clock += 1
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+
+    def test_the_postponement_starts_again_after_a_stretch_that_was_not_waiting_for_memory(self):
+        self.pressure(90.0)
+        self.missing_long_enough()
+        code, out = self.check()
+        self.assertTrue(out.startswith('DEFER'), out)
+        lock = os.path.join(self.locks, 'locks', 'demo.json')
+        with open(lock) as fh:
+            saved = fh.read()
+        os.remove(lock)                                  # hours without a supervisor on this host
+        self.clock += 3 * 3600
+        code, out = self.check()
+        self.assertTrue(out.startswith('NO-SUPERVISION'), out)
+        self.assertIsNone(self.read_state()['defer_since'])
+        with open(lock, 'w') as fh:
+            fh.write(saved)
+        code, out = self.check()
+        self.assertTrue(out.startswith('DEFER'), out)    # a fresh postponement, not a cap already used up
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(len(self.defer_lines()), 2)
+
+    def test_the_cap_has_a_ceiling_whatever_the_config_says(self):
+        self.configure(pressure_defer_max_min=100000)
+        self.pressure(90.0)
+        self.missing_long_enough()
+        self.check()
+        self.clock += 120 * 60 - 1
         code, out = self.check()
         self.assertTrue(out.startswith('DEFER'), out)
         self.clock += 1

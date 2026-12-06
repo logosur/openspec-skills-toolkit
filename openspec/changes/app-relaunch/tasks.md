@@ -78,3 +78,9 @@ Each item: its own commit, its own test, spec and README updated when the behavi
       Check: `AR` `QuietTick` tests.
 - [x] 11.3 `services` retire/undo: a timer enabled by hand is disabled first, the unit moved aside is restored, an edited
       timer keeps its service. Check: `SV` `AppRelaunchTurnedOffAgain` (four new tests).
+- [x] 11.4 The postponement count restarts after a tick that did not wait for memory (minor 1). Check: `AR` `Pressure`.
+- [x] 11.5 `pressure_defer_max_min` has a ceiling of 120 minutes (minor 2). Check: `AR` `Pressure`.
+- [x] 11.6 A table that lists processes and lets none be read is unknown (minor 4). Check: `AR` `UnknownTable`.
+- [x] 11.7 An unknown table for 15 minutes is told once per episode (minor 5). Check: `AR` `UnknownTable`.
+- [ ] 11.8 DEFERRED, minor 3 (a clock that jumps back repeatedly, a state deleted every few minutes): needs a monotonic
+      clock beside every mark; see design D14. Neither case has been seen.

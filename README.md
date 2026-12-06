@@ -120,7 +120,7 @@ starts a second instance, writes each attempt to its state before launching (a s
 `NO-STATE` on stderr, exit 1 and no launch, plus one desktop notification per episode and a mark that `status` shows), waits `after_min` for a launched app to come up, and after `max_per_hour` relaunches in any
 60 minutes it sends one desktop notification and waits until a slot frees. While the memory is under pressure (`some avg10`
 above `max_memory_pressure_pct`) it postpones a due relaunch, up to `pressure_defer_max_min`, without using a slot. A
-process table it cannot read counts as «unknown», never as a dead app; a timestamp in its state later than the clock
+process table it cannot read (or that lists processes and lets none be read) counts as «unknown», never as a dead app, and one unreadable for 15 minutes is told once; a timestamp in its state later than the clock
 (a clock that jumped back) is ignored; a lock whose checkout no longer exists does not count; a failing `project-pause`
 counts as not paused.
 
@@ -130,12 +130,13 @@ counts as not paused.
 | `after_min` | `3` | minutes the app must be missing (and the graphical session present) before a relaunch, and between attempts |
 | `max_per_hour` | `3` | relaunches in any sliding 60 minutes; the next due one notifies once and waits |
 | `max_memory_pressure_pct` | `30` | while `some avg10` of `/proc/pressure/memory` is above this, a due relaunch is postponed (a `DEFER` line, no slot used); `0` turns the check off, and no pressure file means no postponement |
-| `pressure_defer_max_min` | `15` | longest a relaunch is postponed for memory pressure; after that it relaunches anyway |
+| `pressure_defer_max_min` | `15` | longest a relaunch is postponed for memory pressure (never more than 120; time without a supervisor or a session does not count); after that it relaunches anyway |
 | `hold_max_min` | `120` | cap of a hold, so a forgotten one never leaves the app closed for good |
 | `desktop_id` | `com.anthropic.Claude` | the desktop entry to launch (`<id>.desktop` in the XDG data dirs) |
 | `process_name` | `claude-desktop` | executable name of the app's main process |
 | `notify_title`, `notify_text` | Spanish texts | the brake notification; `{count}` and `{until}` are filled in |
 | `notify_state_title`, `notify_state_text` | Spanish texts | the notification for a state that cannot be written; `{why}` and `{since}` are filled in |
+| `notify_unknown_title`, `notify_unknown_text` | Spanish texts | the notification for a process table unreadable for 15 minutes; `{since}` is filled in |
 
 A flow that closes the app on purpose runs `app-relaunch --hold <min> --reason <text>` first and `--release` after;
 the app closed by hand without a hold comes back after `after_min`. `app-relaunch status [--json]` says when it was last

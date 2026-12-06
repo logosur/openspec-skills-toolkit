@@ -384,3 +384,40 @@ it was last seen alive is refreshed at most every five minutes.
 - **GIVEN** the app is alive
 - **WHEN** more than five minutes have passed, or the app comes back after being missing
 - **THEN** `last_seen_alive` is updated, and a dry run still prints `ALIVE`
+
+### Requirement: A postponement counts only the time spent waiting for memory
+
+The postponement for memory pressure SHALL start again after any tick that stopped before the pressure check (no
+graphical session, no supervisor lock, a hold), and SHALL never last longer than 120 minutes whatever
+`pressure_defer_max_min` says.
+
+#### Scenario: Hours without a supervisor in between
+
+- **GIVEN** a relaunch postponed for pressure, then hours with no supervisor lock on the host, then a lock again with the
+  pressure still high
+- **WHEN** `check` runs
+- **THEN** it prints `DEFER` again and launches nothing, instead of relaunching because the old postponement counts
+  hours it did not spend waiting
+
+#### Scenario: A huge cap
+
+- **GIVEN** `pressure_defer_max_min` set to 100000 and the pressure high
+- **WHEN** 120 minutes have passed since the first `DEFER`
+- **THEN** the next `check` relaunches
+
+### Requirement: An unreadable process table is unknown, and a lasting one is told
+
+A process table that lists processes and lets none be read SHALL count as unknown, never as a dead app. A table
+unknown for 15 minutes SHALL be told once per episode with a desktop notification.
+
+#### Scenario: Listed but unreadable
+
+- **GIVEN** every process is listed in the table and none has a readable `status`
+- **WHEN** `check` runs
+- **THEN** it prints `UNKNOWN` and launches nothing
+
+#### Scenario: Unknown for a quarter of an hour
+
+- **GIVEN** the table has been unreadable for 15 minutes
+- **WHEN** `check` runs again and again
+- **THEN** exactly one notification is sent for the episode and a new one only after the table was readable and failed again
