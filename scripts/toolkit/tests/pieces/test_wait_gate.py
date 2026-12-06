@@ -169,6 +169,31 @@ class StagesTest(GateBase):
                 self.assert_allowed(self.background(cmd))
 
 
+class ShellWaitTest(GateBase):
+    """Review C-d: the shell's own `wait` ends when its children end; each child is judged for what it is."""
+
+    def test_parallel_work_and_wait_pass(self):
+        for command in ('npm run build & npm run lint & wait', 'make a & PID=$!; wait $PID', 'make a & make b & wait; echo done',
+                        '(make a &) ; wait', 'make a & P1=$!; make b & P2=$!; wait $P1 $P2'):
+            with self.subTest(command=command):
+                self.assert_allowed(self.background(command))
+
+    def test_a_child_that_is_an_unbounded_wait_is_denied_for_what_it_is(self):
+        reason = self.assert_denied(self.background('tail -f x.log & wait'))
+        self.assertIn('timeout 3600 tail -f x.log & wait', reason)
+        reason = self.assert_denied(self.background(f'heavy-job wait {JOB} & wait'))
+        self.assertIn(f'heavy-job wait --timeout 3600 {JOB} & wait', reason)
+        self.assertIn('--timeout', self.assert_denied(self.background(f'make a & heavy-job wait {JOB}; wait')))
+
+    def test_a_bounded_child_passes(self):
+        self.assert_allowed(self.background('timeout 600 tail -f x.log & wait'))
+
+    def test_no_proposal_wraps_the_build(self):
+        reason = self.assert_denied(self.background('make build & until ! kill -0 $! 2>/dev/null; do sleep 1; done'))
+        self.assertNotIn('timeout 3600 bash -c', reason)
+        self.assertIn('No hay una orden lista', reason)
+
+
 class CanonicalBoundTest(GateBase):
     """Review point 4: a canonical wait ends by itself at its bound, so it has a longer cap than a hand-made loop."""
 
@@ -229,7 +254,6 @@ FORMS = [
      ['./snap.sh >> log']),
     ('a loop next to a server', 'npm run dev & until curl -s localhost:1 >/dev/null; do sleep 1; done', 'unbounded',
      ['npm run dev &']),
-    ('a wait for the jobs of the shell', 'npm run dev & wait $!', 'unbounded', ['npm run dev & wait $!']),
     ('a loop inside bash -c', "bash -c 'until [ -f x ]; do sleep 1; done'", 'unbounded', ['until [ -f x ]']),
     ('a variable of the same command', 'X=/tmp/f; until [ -s $X ]; do sleep 1; done', 'unbounded', ['X=/tmp/f']),
     ('a memory wait', 'heavy-job memory --need 3 --wait', 'unbounded', ['--need 3 --wait']),
@@ -252,6 +276,9 @@ FORMS = [
     ('the supervisor watcher', '~/.claude/scripts/supervisor-lock wait --owner local_x --timeout 21600', None, None),
     ('the closing watcher', '~/.claude/scripts/supervisor-lock wait-closer --owner local_x', None, None),
     ('a short sleep and a report', 'make build; sleep 30; tail -5 dev.log', None, None),
+    ('the shell waits for its own jobs', 'npm run build & npm run lint & wait', None, None),
+    ('the shell waits for a pid it keeps', 'make a & PID=$!; wait $PID', None, None),
+    ('the shell waits for a server', 'npm run dev & wait $!', None, None),
 ]
 
 
@@ -300,8 +327,22 @@ class ProposalTest(GateBase):
         self.assertEqual(second['proposal'], f'cloud-tests wait {RUN} --timeout 3600 | tail -5')
 
     def test_a_stage_that_has_no_safe_wrapping_runs_the_whole_command_behind_timeout(self):
-        got = self.check(['npm run dev & wait $!'])[0]
-        self.assertEqual(got['proposal'], "timeout 3600 bash -c 'npm run dev & wait $!'")
+        got = self.check(['X=/tmp/f; until [ -s $X ]; do sleep 1; done'])[0]
+        self.assertEqual(got['proposal'], "timeout 3600 bash -c 'X=/tmp/f; until [ -s $X ]; do sleep 1; done'")
+
+    def test_a_command_that_builds_is_never_wrapped_in_timeout(self):
+        # review C-d: a `timeout` over a whole command that also builds would kill the build after an hour
+        for command in ('make build & until ! kill -0 $! 2>/dev/null; do sleep 1; done',
+                        "bash -c 'make build; until [ -f x ]; do sleep 1; done'"):
+            with self.subTest(command=command):
+                got = self.check([command])[0]
+                self.assertEqual(got['rule'], 'unbounded')
+                self.assertIsNone(got['proposal'])
+                self.assertIn('No hay una orden lista', got['reason'])
+                self.assertNotIn('timeout 3600 bash -c', got['reason'])
+        # the wait stage alone is bounded, the build stays as it was
+        got = self.check(['make a & wait; until [ -f x ]; do sleep 1; done'])[0]
+        self.assertTrue(got['proposal'].startswith('make a & wait; timeout 3600 '), got['proposal'])
 
     def test_the_hook_gives_the_proposal_to_the_session(self):
         reason = self.assert_denied(self.background(f'heavy-job wait {JOB} 2>&1 | tail -40'))

@@ -1200,8 +1200,10 @@ def judge(command, max_s, max_canonical_s, folders, cwd):
     polls = hand_polls(wait)
     if polls:
         return 'hand-poll', wait, polls
-    offenders = [part for part in wait['parts'] if part['bound_s'] is None or part['bound_s'] > (
-        max_canonical_s if part['canonical'] else max_s)]
+    # the shell's own `wait` ends when the children of that shell end: it is judged through them (a child that is itself
+    # a wait without a limit is denied for what it is), never for lacking a bound of its own (review C-d)
+    offenders = [part for part in wait['parts'] if part['shape'] != 'wait' and (
+        part['bound_s'] is None or part['bound_s'] > (max_canonical_s if part['canonical'] else max_s))]
     if offenders:
         # every stage that waits is judged by itself, whatever surrounds it: a loop that also works is denied too, but
         # the proposal bounds it and lets it work, and the detector never calls it a dead wait
@@ -1210,7 +1212,7 @@ def judge(command, max_s, max_canonical_s, folders, cwd):
     return None
 
 
-def bound_edit(part, command, seconds):
+def bound_edit(part, command, seconds, compound=False):
     """The edit (start, end, text) that puts `seconds` on one offending stage, or None when it cannot be made in
     place. Canonical waits get their own option; a wait already inside a `timeout` gets that number changed; any
     other stage runs behind `timeout`, a loop through `bash -c`."""
@@ -1230,9 +1232,10 @@ def bound_edit(part, command, seconds):
         return src['span'][0], src['span'][1], str(n)
     span = part.get('span')
     if span is None:
-        # inside a `bash -c` script: the whole stage of the command runs behind `timeout`, as it is
+        # inside a `bash -c` script: the whole stage of the command runs behind `timeout`, as it is; not when the script
+        # also does real work next to the wait (a build would be killed with it, review C-d)
         top = part.get('top')
-        if top is None:
+        if top is None or (compound and not part.get('sole')):
             return None
         a, b = top
         if waitparse.block(command, a, b):
@@ -1281,11 +1284,11 @@ def poll_edit(part, command, seconds):
     return None if span is None else (span[0], span[1], text)
 
 
-def fix_once(command, rule, parts, seconds):
+def fix_once(command, rule, parts, seconds, compound=False):
     """One round of a proposal: the command with every stage that breaks `rule` repaired, or None."""
     edits = []
     for part in outermost(parts):
-        edit = (poll_edit if rule == 'hand-poll' else bound_edit)(part, command, seconds)
+        edit = poll_edit(part, command, seconds) if rule == 'hand-poll' else bound_edit(part, command, seconds, compound)
         if edit is None:
             return None
         edits.append(edit)
@@ -1294,13 +1297,15 @@ def fix_once(command, rule, parts, seconds):
 
 def propose(command, first, max_s, max_canonical_s, folders, cwd):
     """The same command with its limit in its place, or None. Only a command that `judge` lets pass and `bash -n` accepts
-    is ever proposed; when repairing the stages one by one does not lead there, the whole command runs behind `timeout`."""
+    is ever proposed; when repairing the stages one by one does not lead there, the whole command runs behind `timeout`,
+    unless it also does real work (a build, a job): a `timeout` over all of it would kill that work (review C-d)."""
     rule, _wait, parts = first
     if rule in ('developer', 'self-match'):
         return None
     candidate, current = command, (rule, parts)
     for _ in range(4):
-        repaired = fix_once(candidate, current[0], current[1], min(max_s if current[0] != 'hand-poll' else PROPOSAL_S, PROPOSAL_S))
+        repaired = fix_once(candidate, current[0], current[1], min(max_s if current[0] != 'hand-poll' else PROPOSAL_S, PROPOSAL_S),
+                            bool(_wait.get('compound')))
         if repaired is None or repaired == candidate:
             break
         candidate = repaired
@@ -1312,6 +1317,8 @@ def propose(command, first, max_s, max_canonical_s, folders, cwd):
         if verdict[0] in ('developer', 'self-match'):
             break
         current = (verdict[0], verdict[2])
+    if _wait.get('compound'):
+        return None                         # the command also does real work: `timeout` over all of it would kill that work
     whole = f'timeout {int(min(max_s, PROPOSAL_S))} bash -c {shlex.quote(command)}'
     if judge(whole, max_s, max_canonical_s, folders, cwd) is None and bash_accepts(whole):
         return whole

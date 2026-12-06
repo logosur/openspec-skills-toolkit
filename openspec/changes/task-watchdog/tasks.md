@@ -173,7 +173,9 @@ Each point has a test that fails without its fix (checked once by undoing the fi
 - [x] S3 C-c: one turn-end block for all the dead waits of a session, with the same limits as before. Tests:
   `test_supervisor_waits_gates.OwnGateTest.test_several_dead_waits_give_one_block`, `OwnerGateTest.test_every_dead_wait_is_in_one_block_and_the_limits_do_not_grow`.
   Both failed before the fix.
-- [ ] S4 C-d: `cmd & cmd & wait` and `cmd & PID=$!; wait $PID` are not denied; each child is judged by what it is.
+- [x] S4 C-d: `cmd & cmd & wait` and `cmd & PID=$!; wait $PID` are not denied; each child is judged by what it is; no
+  proposal wraps a build in `timeout`. Tests: `test_wait_gate.ShellWaitTest`, `ProposalTest.test_a_command_that_builds_is_never_wrapped_in_timeout`,
+  the three new `FORMS`, two probes of `global/contracts/wait-gate.yaml`. Failed before the fix.
 - [ ] S5 C-e: a heredoc body is data: never judged, never edited by a proposal; the command that runs it is judged.
 - [ ] S6 C-f: a job that holds a slot and is stalled by its vitals is signalled to its project's supervisor without
   anyone waiting in the queue.

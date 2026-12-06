@@ -371,6 +371,20 @@ It SHALL NOT judge foreground `Bash`, `Monitor` or the supervisor's watcher comm
 - **WHEN** a background call starts a development server that is not a wait
 - **THEN** the hook prints nothing
 
+#### Scenario: Parallel work and the shell's own wait
+- **WHEN** a background Bash call is `npm run build & npm run lint & wait`, or `make a & PID=$!; wait $PID`
+- **THEN** the hook prints nothing: the shell's `wait` ends when the children of that shell end, and each child is judged
+  for what it is
+
+#### Scenario: A child of the shell's wait that never ends
+- **WHEN** a background Bash call is `tail -f x.log & wait`
+- **THEN** the hook denies it for the `tail -f`, and the proposal bounds that stage only (`timeout 3600 tail -f x.log & wait`)
+
+#### Scenario: No proposal wraps real work
+- **WHEN** a denied command also builds (`make build & until ! kill -0 $!; do sleep 1; done`) and its wait stage cannot be
+  bounded in place
+- **THEN** the reason gives no command, says how to bound it by hand, and never proposes `timeout` over the whole command
+
 #### Scenario: The watcher is exempt
 - **WHEN** a background Bash call is `supervisor-lock wait --owner X --timeout 21600`
 - **THEN** the hook prints nothing
