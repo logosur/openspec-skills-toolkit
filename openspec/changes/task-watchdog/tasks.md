@@ -157,6 +157,32 @@ Each point has a test that fails without its fix (checked once by undoing the fi
   `cloud-tests wait … | tail`, a development server, `supervisor-lock wait` and `wait-closer` exempt), and
   `test_wait_gate.FORMS` checks the decision and that every proposal passes. Commit `33afb0c`.
 
+## Second review fixes (independent review, fit to integrate with six changes first)
+
+Each point has a test that fails without its fix (checked once by undoing the fix) and its own commit.
+
+- [x] S1 C-a: a wait with no limit whose target is alive (a queued or running detached job, a cloud run in progress) is
+  classified by its target (`QUEUED_TARGET` / `LIVE`), never `UNBOUNDED`, so it gives no `DEADWAIT`, no turn-end block
+  and no text saying it cannot end well; the launch gate still denies new ones. Tests: `test_supervisor_waits.BoundTest`
+  (running job, job queued two hours, job gone, report after the wait, another unbounded stage, a follow of a job's log,
+  hand polls, turn-end check). Five failed before the fix.
+- [ ] S2 C-b: the advice to stop a dead wait leaves no orphans (the app's task tool first; else `kill -- -<pgid>` when the
+  shell leads its group, read from `/proc`; else the pids of every member).
+- [ ] S3 C-c: one turn-end block for all the dead waits of a session, with the same limits as before.
+- [ ] S4 C-d: `cmd & cmd & wait` and `cmd & PID=$!; wait $PID` are not denied; each child is judged by what it is.
+- [ ] S5 C-e: a heredoc body is data: never judged, never edited by a proposal; the command that runs it is judged.
+- [ ] S6 C-f: a job that holds a slot and is stalled by its vitals is signalled to its project's supervisor without
+  anyone waiting in the queue.
+- [ ] S7 m1: `heavy-job run --detach` output and `global/rules/trabajos-pesados.md` stop suggesting an unbounded wait.
+- [ ] S8 m4: `until pgrep -f X` (waiting for X to appear) is not denied as «it would never end».
+- [ ] S9 m6: a corrupt `blocks.json` cannot make a block repeat without a limit.
+- [ ] S10 m7: `queue-exit --run` rejects a cloud run of another project.
+- [ ] S11 m5: `closable_report` classifies with a budget inside the closing session's turn end.
+- [ ] S12 m2: the denial for waiting on a download says the wait fits only in the foreground.
+- Known limits (m3, m8): waits inside `$(…)`, inside shell functions and the follow commands of other tools (`docker
+  compose logs -f`, `journalctl -f`, `kubectl logs -f`) are not seen; the hook starts Python on every Bash call (about
+  70 ms, 210 ms when it judges). Noted in `design.md`.
+
 ## 10. Checks before integration
 
 - [ ] 10.1 `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py` and

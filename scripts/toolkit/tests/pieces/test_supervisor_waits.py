@@ -272,8 +272,7 @@ class BoundTest(WaitsBase):
 
     def test_every_stage_that_waits_is_judged_whatever_surrounds_it(self):
         self._subtest_pids = []
-        self.add_job(state='running')
-        self.add_session(100)
+        self.add_session(100)                  # the job named in the commands does not exist: nothing ends these waits
         for cmd in ('~/.claude/scripts/heavy-job wait %s' % JOB_ID, '/usr/local/bin/heavy-job wait %s' % JOB_ID,
                     'env FOO=1 heavy-job wait %s' % JOB_ID, 'nice -n 10 heavy-job wait %s' % JOB_ID,
                     'exec heavy-job wait %s' % JOB_ID, 'command heavy-job wait %s' % JOB_ID,
@@ -344,12 +343,85 @@ class BoundTest(WaitsBase):
         self.assertEqual(self.classify(cmd, max_canonical_s=3600)[0], 'OVERLONG')
         self.assertEqual(self.classify(cmd, max_canonical_s=7200)[0], 'LIVE')
 
-    def test_heavy_job_wait_without_a_timeout_past_the_limit(self):
+    def test_heavy_job_wait_without_a_timeout_on_a_job_that_no_longer_exists(self):
+        cmd = 'heavy-job wait %s' % JOB_ID
+        self.add_session(100)
+        self.add_wait(101, 100, cmd, age=40 * 60)
+        cls, proof = self.classify(cmd)
+        self.assertEqual(cls, 'UNBOUNDED')
+        self.assertTrue(self.waits_of()[0]['dead'])
+
+    def test_heavy_job_wait_without_a_timeout_on_a_running_job_is_not_dead(self):
+        # review C-a: `heavy-job wait` ends by itself when the job ends or dies; it is classified by its target
         cmd = 'heavy-job wait %s' % JOB_ID
         self.add_job(state='running')
         self.add_session(100)
         self.add_wait(101, 100, cmd, age=40 * 60)
+        cls, proof = self.classify(cmd)
+        self.assertEqual(cls, 'LIVE')
+        self.assertIn(JOB_ID, proof)
+        self.assertIn('en marcha', proof)
+        self.assertNotIn('acabar bien', proof)
+        self.assertFalse(self.waits_of()[0]['dead'])
+
+    def test_heavy_job_wait_without_a_timeout_on_a_job_queued_for_two_hours_is_not_dead(self):
+        cmd = 'heavy-job wait %s' % JOB_ID
+        self.add_job(state='queued')
+        self.add_session(100)
+        self.add_wait(101, 100, cmd, age=2 * 3600)
+        cls, proof = self.classify(cmd)
+        self.assertEqual(cls, 'QUEUED_TARGET')
+        self.assertFalse(self.waits_of()[0]['dead'])
+
+    def test_a_wait_on_a_live_job_followed_by_a_report_is_not_dead(self):
+        cmd = 'heavy-job wait %s 2>&1 | tail -5; echo fin' % JOB_ID
+        self.add_job(state='running')
+        self.add_session(100)
+        self.add_wait(101, 100, cmd, age=40 * 60)
+        self.assertEqual(self.classify(cmd)[0], 'LIVE')
+
+    def test_a_live_job_does_not_excuse_another_wait_of_the_command_without_a_limit(self):
+        cmd = 'heavy-job wait %s; tail -f /tmp/x.log' % JOB_ID
+        self.add_job(state='running')
+        self.add_session(100)
+        self.add_wait(101, 100, cmd, age=40 * 60)
         self.assertEqual(self.classify(cmd)[0], 'UNBOUNDED')
+
+    def test_a_follow_of_a_jobs_log_is_not_excused_by_the_job_being_alive(self):
+        cmd = 'tail -f %s/%s/log' % (self.jobs, JOB_ID)
+        self.add_job(state='running')
+        self.add_session(100)
+        self.add_wait(101, 100, cmd, age=40 * 60)
+        self.assertEqual(self.classify(cmd)[0], 'UNBOUNDED')
+
+    def test_a_hand_poll_of_a_running_job_or_a_run_in_progress_is_not_dead(self):
+        job_cmd = 'until [ -f %s/%s/exit.json ]; do sleep 30; done' % (self.jobs, JOB_ID)
+        run_cmd = 'until cloud-tests result %s | grep -q done; do sleep 30; done' % RUN_ID
+        self.add_job(state='running')
+        self.set_cloud({RUN_ID: 'sent'})
+        self.add_session(100)
+        self.add_wait(101, 100, job_cmd, age=40 * 60)
+        self.add_wait(102, 100, run_cmd, age=40 * 60)
+        self.assertEqual(self.classify(job_cmd)[0], 'LIVE')
+        cls, proof = self.classify(run_cmd, pid=102)
+        self.assertEqual(cls, 'LIVE')
+        self.assertIn(RUN_ID, proof)
+        self.set_cloud({})
+        self.assertEqual(self.classify(run_cmd, pid=102)[0], 'UNBOUNDED')
+
+    def test_a_job_that_ended_is_still_dead_whatever_the_wait_says(self):
+        cmd = 'heavy-job wait %s' % JOB_ID
+        self.add_job(state='finished', code=0)
+        self.add_session(100)
+        self.add_wait(101, 100, cmd, age=40 * 60)
+        self.assertEqual(self.classify(cmd)[0], 'JOB_DONE')
+
+    def test_the_turn_end_check_does_not_block_a_wait_on_a_live_job(self):
+        cmd = 'heavy-job wait %s' % JOB_ID
+        self.add_job(state='queued')
+        self.add_session(100, session='cli-a')
+        self.add_wait(101, 100, cmd, age=2 * 3600)
+        self.assertEqual(self.py("result = waits.own_stop_block({'session_id': 'cli-a', 'cwd': %r}, NOW)" % self.tmp), '')
 
 
 class TargetTest(WaitsBase):
