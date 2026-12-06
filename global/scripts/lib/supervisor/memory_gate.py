@@ -15,8 +15,8 @@ that killed it. So:
   entry planned as any other: it spends an attempt only if it is named), unless the pressure (PSI some avg10 of the
   verdict) is above `admission_psi_some_max_pct` of the `heavy-job` piece (25): then it stays held and the note says
   so (`HOLD-MEMORY … the cap does not apply`). A verdict without an answer (UNKNOWN: the reading itself stalled) has
-  no pressure to compare, so the cap lets one through per pass as well: a memory reading that fails for good must not
-  keep every supervisor down for ever. A held pass spends no attempts, so a supervisor held by memory never reaches
+  no pressure to compare, so the cap lets one through per release window as well (below): a memory reading that fails
+  for good must not keep every supervisor down for ever. A held pass spends no attempts, so a supervisor held by memory never reaches
   GIVEUP.
 - `held_for_min()`: minutes the revive has been held by memory (None when it is not), read by the watchdog so that its
   notice of a dead supervisor names that cause instead of asking the developer to open the app. `held_state()` adds
