@@ -1351,7 +1351,9 @@ def gate_check(command, background, terminal=False, cwd=None, max_bound_s=None, 
     rule, wait, parts = verdict
     if rule == 'developer':
         return {'rule': rule, 'proposal': None, 'reason': f'Esto espera algo que solo el desarrollador puede dejar en '
-                f'{parts[0]}: una espera no se lo pide. ' + REMEDY_DEVELOPER}
+                f'{parts[0]}: una espera no se lo pide. ' + REMEDY_DEVELOPER + ' Si el fichero lo está descargando esta misma '
+                'sesión (curl, wget), no hay forma de esperarlo en segundo plano, ni con `timeout`: solo cabe en primer '
+                'plano, donde la herramienta ya acota el tiempo.'}
     if rule == 'self-match' and wait.get('absence') is False:
         # waiting for the process to APPEAR: the pattern finds the shell itself at once, so the loop ends at once and
         # waits for nothing (it does not run forever)
