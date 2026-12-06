@@ -402,6 +402,12 @@ class RefusedAtLaunchTest(GateBase):
         reason = self.assert_denied(self.background("timeout 600 bash -c 'while pgrep -f \"make smoke\"; do sleep 5; done'"))
         self.assertIn('kill -0', reason)
 
+    def test_waiting_for_a_process_to_appear_is_not_called_endless(self):
+        # `until pgrep -f X` ends at once (it finds its own shell): the reason says so instead of «nunca»
+        reason = self.assert_denied(self.background("timeout 600 bash -c 'until pgrep -f \"make smoke\"; do sleep 5; done'"))
+        self.assertIn('al instante', reason)
+        self.assertNotIn('no acabaría nunca', reason)
+
     def test_self_matching_pkill(self):
         for command in ("timeout 600 bash -c 'while pkill -0 -f \"make smoke\"; do sleep 5; done'",
                         "timeout 600 bash -c 'until ! pkill -0 -f make; do sleep 5; done'"):

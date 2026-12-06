@@ -1343,6 +1343,14 @@ def gate_check(command, background, terminal=False, cwd=None, max_bound_s=None, 
     if rule == 'developer':
         return {'rule': rule, 'proposal': None, 'reason': f'Esto espera algo que solo el desarrollador puede dejar en '
                 f'{parts[0]}: una espera no se lo pide. ' + REMEDY_DEVELOPER}
+    if rule == 'self-match' and wait.get('absence') is False:
+        # waiting for the process to APPEAR: the pattern finds the shell itself at once, so the loop ends at once and
+        # waits for nothing (it does not run forever)
+        return {'rule': rule, 'proposal': None, 'reason': (
+            f'El patrón «{parts[0]["pattern"]}» de pgrep -f o pkill -f aparece en este mismo comando, así que encuentra '
+            f'al propio shell y la espera terminaría al instante sin esperar a nada. Para esperar a que algo aparezca, '
+            f'mira un fichero o un puerto que ese trabajo cree (`until [ -e <fichero> ]; do sleep 5; done`, dentro de '
+            f'`timeout <segundos>`) o escribe el patrón de forma que no coincida con esta orden (`[m]ake`). ' + NO_PROPOSAL)}
     if rule == 'self-match':
         return {'rule': rule, 'proposal': None, 'reason': (
             f'El patrón «{parts[0]["pattern"]}» de pgrep -f o pkill -f aparece en este mismo comando, así que encontraría '

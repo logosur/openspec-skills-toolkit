@@ -408,6 +408,11 @@ reason SHALL give the canonical alternative (`kill -0 <pid>`, `heavy-job wait <i
 - **WHEN** a background call is `timeout 600 bash -c 'while pgrep -f "make smoke"; do sleep 5; done'`
 - **THEN** the hook denies it and the reason names `kill -0`
 
+#### Scenario: Waiting for a process to appear
+- **WHEN** a background call is `timeout 600 bash -c 'until pgrep -f "make smoke"; do sleep 5; done'`
+- **THEN** the hook denies it, and the reason says the loop would end at once (it finds its own shell), not that it would
+  never end
+
 #### Scenario: Hand-made poll of a detached job
 - **WHEN** a background call is `timeout 600 bash -c 'until [ -f ~/.local/state/heavy-job/detached/20990101-000000-abcdef/exit.json ]; do sleep 30; done'`
 - **THEN** the hook denies it and the reason names `heavy-job wait 20990101-000000-abcdef --timeout`
