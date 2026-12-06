@@ -31,6 +31,14 @@ command SHALL keep its pid, terminal output, exit code, job mark, slot fds and p
 - **WHEN** a session runs `heavy-job run -- CMD`
 - **THEN** CMD runs once as a plain child, its own exit code is returned and stderr says the scope failed
 
+#### Scenario: a systemd-run that never answers does not hold the slot
+
+- **GIVEN** a `systemd-run` that hangs without creating the scope and `scope_start_timeout_s` 1
+- **WHEN** a session runs `heavy-job run -- CMD`
+- **THEN** within the limit the hung `systemd-run` is stopped by its pid, stderr says it did not answer, CMD runs
+  exactly once as a plain child with its own exit code, and the slot is free afterwards; `hold` does the same with its
+  probe
+
 #### Scenario: detached and nested jobs are not scoped
 
 - **GIVEN** a detached runner, or a `run` typed inside a held slot of the same pool
