@@ -390,6 +390,13 @@ and `status` SHALL report it, because nothing is relaunched while the state cann
 - **THEN** it fails with `NO-STATE` and the mark stays; once the folder is writable the next `check` writes the state
   (even unchanged) and only then removes the mark
 
+#### Scenario: Turned off, the episode ends
+
+- **GIVEN** the mark exists and the piece is turned off
+- **WHEN** `check` runs (not a dry run)
+- **THEN** it prints `OFF`, removes the mark, and `status` no longer says the state cannot be written; a rejected
+  invocation (`--missing-for` outside a dry run) and a dry run leave the mark alone
+
 ### Requirement: A quiet tick leaves no trace
 
 With the app alive and nothing to change, `check` SHALL print nothing and SHALL NOT rewrite its state file; the time

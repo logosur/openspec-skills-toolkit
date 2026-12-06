@@ -108,3 +108,11 @@ One item, one commit, its test; the test fails without the change (checked by un
       `uninstall` (design D15). Check: `SV` `AppRelaunchTurnedOffAgain`
       (`test_our_own_timer_edited_by_the_owner_is_not_enabled_again_after_the_piece_goes_off`,
       `test_uninstall_does_not_enable_our_own_edited_timer_either`).
+- [x] 13.2 With the piece off, the unwritable-state mark is taken off (no tick writes the state then, so the episode could
+      never end), and the condition that only a write that worked ends an episode now has a test: a rejected invocation
+      and a dry run leave the mark. Checked by undoing each: without the `OFF` clearing the first test fails; without the
+      `State.writes` condition the second fails; the dry-run test also passes without the explicit `dry_run` check, because
+      a dry run never writes either, and stays as a guard. Check: `AR` `StateTroubleNotice`
+      (`test_turning_the_piece_off_takes_the_mark_off`, `test_a_tick_that_wrote_nothing_and_did_not_fail_leaves_the_mark`,
+      `test_a_dry_run_leaves_the_mark_of_an_episode_alone`).
+
