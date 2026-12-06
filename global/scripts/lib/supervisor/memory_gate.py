@@ -5,8 +5,9 @@ back from a memory kill, the reviver used to name every dead supervisor in one p
 that killed it. So:
 
 - `hold_for_memory(lines)`: before planning, `heavy-job memory --need <revive_memory_need_pct> --json` must answer GO.
-  WAIT or UNKNOWN: the pass plans nothing (revive.json untouched) and says `HOLD-MEMORY`. No heavy-job (module not
-  installed), or no verdict: no gate, as before, and one `NOGATE-MEMORY` note. `revive_memory_need_pct` null or
+  WAIT or UNKNOWN, or no answer within $SUPERVISOR_MEMORY_GATE_TIMEOUT (60 s; a thrashing machine): the pass plans
+  nothing (revive.json untouched) and says `HOLD-MEMORY`. No heavy-job (module not installed), or an answer without a
+  verdict: no gate, as before, and one `NOGATE-MEMORY` note. `revive_memory_need_pct` null or
   negative turns the gate off; a value that is not a percentage keeps the default.
 - `snapshot(data)` right after revive.json is loaded, and `trim(targets, data, before, lines)` after planning: at most
   `revive_max_per_pass` targets (0: no cap, the default), in the plan's own order. The entry of each target held back is
@@ -36,6 +37,7 @@ except ImportError:  # a copy of the package without the toolkit library: the de
         return dict(defaults or {})
 
 DEFAULT_NEED_PCT = 3
+TIMEOUT_S = 60
 VERDICTS = ('GO', 'WAIT', 'UNKNOWN')
 
 
@@ -64,7 +66,14 @@ def verdict(need):
         return None, 'heavy-job is not configured'
     argv = [os.path.expanduser(part) for part in shlex.split(cmd)] + ['memory', '--need', f'{need:g}', '--json']
     try:
-        out = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+        timeout = float(os.environ.get('SUPERVISOR_MEMORY_GATE_TIMEOUT') or TIMEOUT_S)
+    except ValueError:
+        timeout = TIMEOUT_S
+    try:
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # a machine so short of memory that the reading itself stalls: the worst moment to wake anybody
+        return 'UNKNOWN', f'heavy-job memory gave no answer in {timeout:g} s'
     except (OSError, subprocess.SubprocessError) as err:
         return None, f'heavy-job did not run ({type(err).__name__})'
     try:

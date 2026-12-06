@@ -96,6 +96,18 @@ class MemoryVerdictTest(MemoryGateTest):
         self.assertIn('HOLD-MEMORY WAIT', r.stdout)
         self.assertIn('NONE nothing to revive', r.stdout)
 
+    def test_a_reading_that_never_answers_holds(self):
+        self.worker([self.error(300)])
+        slow = os.path.join(self.tmp, 'slow-heavy-job')
+        with open(slow, 'w') as fh:
+            fh.write('#!/bin/sh\nexec sleep 30\n')
+        os.chmod(slow, 0o755)
+        out = self.plan(SUPERVISOR_MEMORY_GATE=slow, SUPERVISOR_MEMORY_GATE_TIMEOUT='0.5')
+        self.assertEqual(out['targets'], [])
+        self.assertTrue(any(n.startswith('HOLD-MEMORY UNKNOWN') and 'no answer in 0.5 s' in n
+                            for n in out['notes']), out)
+        self.assertFalse(os.path.exists(self.state_path()))
+
     def test_without_heavy_job_there_is_no_gate_and_one_note(self):
         self.worker([self.error(300)])
         out = self.plan(SUPERVISOR_MEMORY_GATE=os.path.join(self.tmp, 'no-such-heavy-job'))

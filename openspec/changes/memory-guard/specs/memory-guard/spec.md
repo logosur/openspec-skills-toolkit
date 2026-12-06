@@ -93,7 +93,7 @@ of 0 SHALL turn its rule off. Light-pool jobs SHALL NOT be held by these rules.
 ### Requirement: Revival is staggered and admitted by memory
 
 `supervisor-lock revive` SHALL plan no target while `heavy-job memory --need <revive_memory_need_pct>` answers WAIT
-or UNKNOWN, and SHALL return at most `revive_max_per_pass` targets when that is above 0. A target held back SHALL
+or UNKNOWN or does not answer in time, and SHALL return at most `revive_max_per_pass` targets when that is above 0. A target held back SHALL
 keep its attempts.
 
 #### Scenario: memory WAIT
@@ -114,6 +114,12 @@ keep its attempts.
 - **GIVEN** `revive_max_per_pass` 0 and memory GO
 - **WHEN** the task runs `revive --json` with three dead supervisors
 - **THEN** it returns the three targets
+
+#### Scenario: no answer in time
+
+- **GIVEN** a `heavy-job` whose memory reading does not answer within the gate's timeout
+- **WHEN** the task runs `revive --json`
+- **THEN** `targets` is empty and a note starts with `HOLD-MEMORY UNKNOWN`
 
 #### Scenario: heavy-job missing
 
