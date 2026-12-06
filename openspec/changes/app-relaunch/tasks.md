@@ -42,9 +42,9 @@ One implementer, in order; each task has its own check before the next starts. `
 
 ## 8. Install
 
-- [ ] 8.1 Piece `global/config/app-relaunch.json`, `supervision.yaml` (`files`, `config`, a note), templates
+- [x] 8.1 Piece `global/config/app-relaunch.json`, `supervision.yaml` (`files`, `config`, a note), templates
       `global/systemd/app-relaunch.{service,timer}.in`, `services.py` entry skipped while off. Check: `SV`.
-- [ ] 8.2 README (module row, services row, the D7 limit). Check:
+- [x] 8.2 README (module row, services row, the D7 limit). Check:
       `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py`.
 
 ## 9. Gates

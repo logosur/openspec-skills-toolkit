@@ -246,6 +246,35 @@ class RemoteControl(ServicesBase):
         self.assertIn('machine.bin', out)
 
 
+class AppRelaunchIsGatedByItsConfig(ServicesBase):
+    modules = 'core,supervision'
+
+    def test_no_unit_while_off_and_both_units_once_its_config_turns_it_on(self):
+        self.install()
+        code, out = self.svc()
+        self.assertEqual(code, 0, out)
+        self.assertIn('skip     app-relaunch: its config piece has enabled false', out)
+        self.assertFalse((self.units / 'app-relaunch.service').exists())
+        self.assertFalse((self.units / 'app-relaunch.timer').exists())
+        self.write('config/app-relaunch.json', json.dumps({'enabled': True}), self.override)
+        self.install(override=True)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        service = (self.units / 'app-relaunch.service').read_text()
+        # a machine on standby relaunches nothing, and the app never inherits a PATH set by this unit
+        self.assertIn('ExecStart=/usr/bin/env python3 %h/.claude/scripts/machine-role exec-if-active -- '
+                      '/usr/bin/env python3 %h/.claude/scripts/app-relaunch check', service)
+        self.assertNotRegex(service, r'(?m)^Environment=')
+        self.assertNotIn(str(self.home), service)
+        timer = (self.units / 'app-relaunch.timer').read_text()
+        self.assertIn('OnUnitActiveSec=1min', timer)
+        self.assertIn('AccuracySec=5s', timer)
+        self.assertEqual(self.calls(), [])
+        code, out = self.svc('--enable', override=True)
+        self.assertEqual(code, 0, out)
+        self.assertIn('systemctl --user enable --now app-relaunch.timer', self.calls())
+
+
 class FallbackIsGatedByItsConfig(ServicesBase):
     modules = 'core,accounts,provider-fallback'
 
