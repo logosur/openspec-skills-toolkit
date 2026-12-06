@@ -58,3 +58,6 @@ killed. Locally at most five test files per command and one test command at a ti
 
 - [x] 8.1 The oomd preference counts only jobs that run (a slot held), not detached units waiting for their turn.
       Check: `test_heavy_job_oom_avoid.py` (queued units present: the preference is reset).
+- [x] 8.2 A limit on the scope start signal (`scope_start_timeout_s`): a hung `systemd-run` is stopped by its pid and the
+      command runs once without a scope; `hold` limits its probe the same way.
+      Check: `test_heavy_job_scope.py` (hung `systemd-run`, bad and zero values, hung probe).

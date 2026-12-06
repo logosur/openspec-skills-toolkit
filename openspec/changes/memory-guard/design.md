@@ -53,6 +53,10 @@ systemd-run --user --scope --quiet --collect --unit=heavy-job-run-<job id>.scope
   a byte means the command started in its scope; EOF without a byte means systemd-run failed before running anything,
   so the wrapper reaps that pid and starts the command as today, with one stderr line. This happens before
   `start_collector`, which assumes no other helper child is alive.
+- **Limit on the start signal (review fix 2):** the read of the byte has a limit, `scope_start_timeout_s` (30; 0 =
+  none). When it expires the wrapper stops its own `systemd-run` (SIGTERM, then SIGKILL after a short grace, by its pid and
+  by the job's mark, through `reap_job`), says so in one line and starts the command once as a plain child, the same path
+  as a scope that fails. A byte that arrives at the last instant is still honoured (one more non-blocking read).
 - **`hold`** execs in place, so there is no "after". It first runs a throwaway `systemd-run --user --scope --quiet
   --collect <same properties> -- true`; on exit 0 it execs systemd-run with the command (no shim), else it execs the
   command as today. A scope that fails between the probe and the exec exits 1 with systemd-run's line: documented.

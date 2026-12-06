@@ -23,6 +23,10 @@ FAKE_SYSTEMD_RUN = r'''#!/bin/sh
 # fake systemd-run: record the call, then behave like `systemd-run --scope` (exec the command after `--`)
 printf '%s\n' "$*" >> "$FAKE_SYSTEMD_RUN_LOG"
 while [ $# -gt 0 ]; do a=$1; shift; [ "$a" = "--" ] && break; done
+if [ -n "$FAKE_SYSTEMD_RUN_HANG" ] && { [ "$*" != "true" ] || [ -n "$FAKE_SYSTEMD_RUN_HANG_PROBE" ]; }; then
+  # a systemd-run that never answers (the user bus is stuck): record its pid, then wait for good
+  echo $$ >> "$FAKE_SYSTEMD_RUN_HANG"; exec sleep 300
+fi
 if [ -n "$FAKE_SYSTEMD_RUN_FAIL" ]; then
   echo "Failed to start transient scope unit: fake" >&2; exit 1
 fi
@@ -55,7 +59,7 @@ class ScopeCase(unittest.TestCase):
                         PROJECT_PAUSE_BIN=os.path.join(self.tmp, 'none'), CLOUD_TESTS_BIN=os.path.join(self.tmp, 'none'),
                         HEAVY_JOB_INTERVENTIONS_LOG=os.path.join(self.tmp, 'i.log'))
         for key in ('HEAVY_JOB_ID', 'HEAVY_JOB_SLOT', 'HEAVY_JOB_OWNER', 'HEAVY_JOB_STATE', 'FAKE_SYSTEMD_RUN_FAIL',
-                    'FAKE_SYSTEMD_RUN_FAIL_PROBE'):
+                    'FAKE_SYSTEMD_RUN_FAIL_PROBE', 'FAKE_SYSTEMD_RUN_HANG', 'FAKE_SYSTEMD_RUN_HANG_PROBE'):
             self.env.pop(key, None)
 
     def hj(self, *args, env=None, timeout=60):
@@ -75,6 +79,20 @@ class ScopeCase(unittest.TestCase):
 
     def py(self, code):
         return [sys.executable, '-c', code]
+
+    @staticmethod
+    def wait_dead(pid, seconds=10.0):
+        """True when the process is gone or a zombie (our own child that nobody collected yet)."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            try:
+                with open(f'/proc/{pid}/stat') as handle:
+                    if handle.read().split(')')[-1].split()[0] in ('Z', 'X'):
+                        return True
+            except OSError:
+                return True
+            time.sleep(0.05)
+        return False
 
 
 REPORT = ('import os, sys; print("ppid", os.getppid(), "owner", os.environ.get("HEAVY_JOB_OWNER", "").split(":")[0], '
@@ -106,6 +124,37 @@ class RunScopeTest(ScopeCase):
             self.assertEqual(handle.read(), 'x')
         self.assertIn('no se pudo crear el scope', out.stderr)
         self.assertEqual(len(self.calls()), 1)
+
+    def test_a_systemd_run_that_hangs_is_stopped_and_the_command_runs_once(self):
+        """The start signal has a limit: with a stuck user bus `run` neither waits for ever with the slot held nor runs
+        the command twice."""
+        counter = os.path.join(self.tmp, 'count')
+        hung = os.path.join(self.tmp, 'hung.pids')
+        self.write_config(scope_start_timeout_s=1)
+        code = f'open({counter!r}, "a").write("x"); raise SystemExit(5)'
+        began = time.monotonic()
+        out = self.hj('run', '--', *self.py(code), env=dict(self.env, FAKE_SYSTEMD_RUN_HANG=hung), timeout=40)
+        self.assertEqual(out.returncode, 5, out.stderr)
+        self.assertLess(time.monotonic() - began, 20, 'it did not wait for the stuck systemd-run')
+        with open(counter) as handle:
+            self.assertEqual(handle.read(), 'x', 'the command ran exactly once')
+        self.assertIn('no creó el scope propio', out.stderr)
+        self.assertIn('en 1 s', out.stderr)
+        with open(hung) as handle:
+            stuck = [int(word) for word in handle.read().split()]
+        self.assertEqual(len(stuck), 1, 'one systemd-run was started')
+        self.assertTrue(self.wait_dead(stuck[0]), 'the stuck systemd-run was stopped by its pid')
+        self.assertEqual(json.loads(self.hj('status', '--json').stdout)['free_effective'], 1, 'the slot was released')
+
+    def test_the_start_limit_can_be_turned_off_and_a_bad_value_keeps_the_default(self):
+        self.write_config(scope_start_timeout_s='soon')
+        out = self.hj('run', '--', *self.py('pass'))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(len(self.calls()), 1)
+        self.write_config(scope_start_timeout_s=0)
+        out = self.hj('run', '--', *self.py('pass'))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(len(self.calls()), 2)
 
     def test_switched_off_by_the_variable(self):
         out = self.hj('run', '--', *self.py('pass'), env=dict(self.env, HEAVY_JOB_SCOPE_LAUNCHER='none'))
@@ -158,6 +207,19 @@ class HoldScopeTest(ScopeCase):
         self.assertIn('--unit=heavy-job-run-', calls[1])
         words = out.stdout.split()
         self.assertTrue(words[5])
+
+    def test_hold_with_a_probe_that_hangs_falls_back_after_the_limit(self):
+        hung = os.path.join(self.tmp, 'hung.pids')
+        self.write_config(scope_start_timeout_s=1)
+        env = dict(self.env, FAKE_SYSTEMD_RUN_HANG=hung, FAKE_SYSTEMD_RUN_HANG_PROBE='1')
+        began = time.monotonic()
+        out = self.hj('hold', '--', *self.py(REPORT), env=env, timeout=40)
+        self.assertEqual(out.returncode, 3, out.stderr)
+        self.assertLess(time.monotonic() - began, 20)
+        self.assertIn('no contestó a tiempo', out.stderr)
+        with open(hung) as handle:
+            stuck = [int(word) for word in handle.read().split()]
+        self.assertTrue(all(self.wait_dead(pid) for pid in stuck), 'the stuck probe was killed')
 
     def test_hold_without_a_scope_when_the_probe_fails(self):
         out = self.hj('hold', '--', *self.py(REPORT), env=dict(self.env, FAKE_SYSTEMD_RUN_FAIL_PROBE='1'))

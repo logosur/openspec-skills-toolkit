@@ -13,6 +13,7 @@
   "nice_by_kind": {},
   "cgroup": {"cpu_weight": 20, "memory_high": "70%", "io_weight": 20},
   "scope": true,
+  "scope_start_timeout_s": 30,
   "pdeathsig": true,
   "admission_psi_some_max_pct": 25,
   "admission_app_scope_max_pct": 0,

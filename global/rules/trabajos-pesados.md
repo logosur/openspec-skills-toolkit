@@ -60,7 +60,8 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   `io_weight` 20; `null` desactiva cada uno). `MemoryHigh` frena el trabajo antes de que la máquina se quede sin memoria;
   nunca se usa `MemoryMax`, que lo mataría.
 - **Fuera del cgroup de la app y frenados por la presión:** `run` y `hold` sin `--detach` arrancan el trabajo en su
-  propio scope de usuario (`heavy-job-run-<id>.scope`, con los mismos topes); si no se puede crear, como antes. Un
+  propio scope de usuario (`heavy-job-run-<id>.scope`, con los mismos topes); si no se puede crear, o `systemd-run` no
+  contesta en `scope_start_timeout_s` (30 s; se para por su pid), el trabajo corre una vez como antes. Un
   `run` cuyo lanzador muere se lleva su trabajo. Compilar apps y tests esperan, aunque no corra nada más, mientras la
   presión de memoria del usuario pasa de `admission_psi_some_max_pct` (25 %) o la app de `admission_app_scope_max_pct`
   (0: apagado); `status` dice por qué. `heavy-job samples` resume la muestra que el watchdog anota en cada pasada, y

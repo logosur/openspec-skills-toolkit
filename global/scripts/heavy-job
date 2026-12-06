@@ -68,7 +68,10 @@ same `cgroup_settings()` as detached units. systemd-run moves itself into the sc
 pid, the terminal, the environment (HEAVY_JOB_ID and the rest), the slot fds and the exit code. When systemd-run cannot
 create the scope it exits 1 without running anything, so `run` sends the command through a `sh` shim that writes one
 byte to a pipe before exec'ing it: no byte means the command never ran, and `run` starts it as a plain child, saying so.
-`hold` execs, so it first creates a throwaway probe scope (`-- true`) and falls back the same way. Leftovers in the
+`hold` execs, so it first creates a throwaway probe scope (`-- true`) and falls back the same way. Waiting for that
+answer has a limit, config `scope_start_timeout_s` (30; 0 = none): when systemd-run does not answer in time (a stuck
+user bus) `run` stops it by its pid (and whatever carries the job's mark), says so in one line and runs the command once
+as a plain child, exactly as when systemd-run fails; `hold` kills its probe and does the same. Leftovers in the
 scope are swept with the job (`reap_job(unit=<scope>)`). Not scoped: the detached runner (already its own unit) and a
 nested `run`. When: config `scope` (default true), systemd-run on PATH and the user bus socket present;
 $HEAVY_JOB_SCOPE_LAUNCHER (`auto`, `systemd`, `none`) and $HEAVY_JOB_SYSTEMD_RUN (tests: a fake) override it.
@@ -223,6 +226,7 @@ import glob
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -254,7 +258,8 @@ OOM_AVOID_GLOBS = APP_SCOPE_GLOBS + ['session.slice/org.gnome.Shell@*.service']
 CONFIG = _load_config('heavy-job', {'default_slots': 4, 'reap_grace_s': 10, 'orphan_min_rss_mib': 256,
                                     'orphan_min_cpu_pct': 10, 'memory_reserve_pct': 15,
                                     'memory_psi_some_max_pct': 10, 'memory_top_holders': 10,
-                                    'scope': True, 'pdeathsig': True, 'admission_psi_some_max_pct': 25,
+                                    'scope': True, 'scope_start_timeout_s': 30, 'pdeathsig': True,
+                                    'admission_psi_some_max_pct': 25,
                                     'admission_app_scope_max_pct': 0, 'app_scope_globs': APP_SCOPE_GLOBS,
                                     'samples_max_lines': 5000, 'oom_avoid': False,
                                     'oom_avoid_globs': OOM_AVOID_GLOBS})
@@ -3041,6 +3046,13 @@ def scope_unit(job_id):
     return f'{SCOPE_UNIT_PREFIX}{job_id}.scope'
 
 
+def scope_start_timeout():
+    """Seconds `run` and `hold` wait for systemd-run to create the scope (config `scope_start_timeout_s`, default 30;
+    0 waits without limit). A value that is not a number >= 0 keeps the default."""
+    value = CONFIG.get('scope_start_timeout_s', 30)
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 else 30.0
+
+
 def scope_argv(binary, unit, label):
     """systemd-run options for an attached job's scope, ending in `--`: the cgroup limits of detached units."""
     return [binary, '--user', '--scope', '--quiet', '--collect', f'--unit={unit}', *cgroup_settings(),
@@ -3097,14 +3109,24 @@ def start_scoped(binary, cmd, env, fds, preexec, unit, label):
         os.close(write_end)
         return None
     os.close(write_end)
+    limit = scope_start_timeout()
     try:
-        started = os.read(read_end, 1)
+        ready = select.select([read_end], [], [], limit or None)[0] or select.select([read_end], [], [], 0)[0]
+        started = os.read(read_end, 1) if ready else None
     except OSError:
         started = b''
     finally:
         os.close(read_end)
     if started:
         return proc
+    if started is None:
+        # systemd-run hangs (the user bus does not answer): stop it, by its pid and whatever carries the job's mark,
+        # and run the command once as a plain child. Nothing waits for it for ever with the slots held.
+        print(f'heavy-job: systemd-run no creó el scope propio del trabajo ({unit}) en {limit:g} s; lo paro y arranco '
+              'el trabajo como hasta ahora, dentro de la sesión.', file=sys.stderr)
+        reap_job(env['HEAVY_JOB_ID'], env['HEAVY_JOB_STATE'], grace=2.0, root=os.getpid(), unit=unit)
+        proc.wait()
+        return None
     proc.wait()
     print(f'heavy-job: no se pudo crear el scope propio del trabajo ({unit}); lo arranco como hasta ahora, dentro '
           'de la sesión.', file=sys.stderr)
@@ -3128,12 +3150,12 @@ def hold_argv(cmd, job_id, label):
     unit = scope_unit(job_id)
     probe = scope_argv(binary, f'{SCOPE_UNIT_PREFIX}{job_id}-probe.scope', label) + ['true']
     try:
-        ok = subprocess.run(probe, capture_output=True, timeout=30).returncode == 0
-    except (OSError, subprocess.SubprocessError):
+        ok = subprocess.run(probe, capture_output=True, timeout=scope_start_timeout() or None).returncode == 0
+    except (OSError, subprocess.SubprocessError):   # also a probe that does not answer in time: it is killed
         ok = False
     if not ok:
-        print('heavy-job: no se pudo crear el scope propio del trabajo; lo arranco como hasta ahora, dentro de la '
-              'sesión.', file=sys.stderr)
+        print('heavy-job: no se pudo crear el scope propio del trabajo (o systemd-run no contestó a tiempo); lo '
+              'arranco como hasta ahora, dentro de la sesión.', file=sys.stderr)
         return list(cmd), None
     return scope_argv(binary, unit, label) + list(cmd), unit
 
