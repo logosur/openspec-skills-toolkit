@@ -25,6 +25,8 @@ CACHE_FRESH_S = 1200
 DEFAULT_CLOUD_WAIT_S = 3600   # `cloud-tests wait` without --timeout
 DEFAULT_BUILD_WAIT_S = 5400   # `cloud-tests build-wait` without --timeout-min: the target's 60 min plus its two overheads
 MAX_STEP = 3
+END_OF_TURN_BUDGET_S = 2.0    # the end-of-turn check runs under `timeout 4`: classifying may take at most half of it
+WATCHER_BUDGET_S = 20.0       # one watcher round: what it has not reached is judged on the next one
 DETACHED_ID = r'\d{8}-\d{6}-[0-9a-f]{6}'
 RUN_ID = r'\d{8}-\d{6}-[0-9a-f]{4}'
 SENT_DELIVERIES = ('delivered', 'queued', 'error')
@@ -610,24 +612,33 @@ def log_tail(path, lines=2):
     return util.clip(' / '.join(tail), 160)
 
 
-def cloud_tests_bin():
-    return os.path.expanduser(os.environ.get('CLOUD_TESTS_BIN') or os.environ.get('SUPERVISOR_CLOUD_TESTS')
-                              or '~/.claude/scripts/cloud-tests')
+def cloud_state_dir():
+    return os.path.expanduser(os.environ.get('CLOUD_TESTS_STATE') or '~/.claude/state/cloud-tests')
 
 
-def cloud_run_state(run, cwd):
-    """`state` of a cloud run from the ledger entry `cloud-tests result RUN` prints (it reads the ledger only: no
-    network, no launch), or None when it cannot be read."""
-    path = cloud_tests_bin()
-    if not os.path.isfile(path):
-        return None
+def cloud_run_state(run, cwd=None):
+    """`state` of a cloud run, read straight from the ledger files of `cloud-tests` (STATE_DIR/<project>.json), or None
+    when it cannot be read. It never starts a process and never takes the ledger lock: the ledger is replaced
+    atomically, so a plain read sees a whole file, and `cloud-tests result` would rewrite it under an exclusive lock
+    that another session may hold (review point 6)."""
+    base = cloud_state_dir()
     try:
-        out = subprocess.run([path, '--repo', cwd or os.getcwd(), 'result', run], capture_output=True, text=True,
-                             timeout=20)
-        data = json.loads(out.stdout)
-    except (OSError, subprocess.SubprocessError, ValueError):
+        names = sorted(n for n in os.listdir(base) if n.endswith('.json') and not n.endswith('.tmp'))
+    except OSError:
         return None
-    return data.get('state') if isinstance(data, dict) else None
+    for name in names:
+        try:
+            with open(os.path.join(base, name)) as fh:
+                text = fh.read()
+            if run not in text:
+                continue
+            data = json.loads(text)
+        except (OSError, ValueError):
+            continue
+        entry = ((data.get('runs') or {}).get(run)) if isinstance(data, dict) and isinstance(data.get('runs'), dict) else None
+        if isinstance(entry, dict) and isinstance(entry.get('state'), str):
+            return entry['state']
+    return None
 
 
 class Env:
@@ -644,6 +655,12 @@ class Env:
         self.dev_paths = cfg.get('dev_paths') or developer_paths()
         self.grace_s = cfg.get('grace_s', float(os.environ.get('SUPERVISOR_WAITS_GRACE_S') or DEAD_GRACE_S))
         self.run_state = cfg.get('run_state', cloud_run_state)
+        # time the whole classification may take: past it the expensive questions are skipped and the wait lets pass
+        self.budget_s = cfg.get('budget_s')
+        self.started = time.monotonic()
+
+    def spent(self):
+        return self.budget_s is not None and time.monotonic() - self.started >= self.budget_s
 
 
 def resolve_path(path, cwd, variables=None):
@@ -670,12 +687,13 @@ def classify(wait, pid, env):
             return 'JOB_DONE', f'el trabajo {job} murió sin dejar código de salida' + (f'; últimas líneas: {tail}' if tail else '')
         if state == 'queued':
             queued = job
-    if wait['canonical'] or wait['runs']:
+    if mature and not env.spent():
+        # the age comes first: a young wait is never judged dead, so nothing is read for it (review point 6)
         for run in wait['runs']:
             state = env.run_state(run, cwd)
-            if state in ('done', 'mismatch', 'expired', 'local') and mature:
+            if state in ('done', 'mismatch', 'expired', 'local'):
                 return 'JOB_DONE', f'la ejecución en la nube {run} ya terminó ({state})'
-    if mature:
+    if mature and not env.spent():
         for raw in wait['pids']:
             if raw.isdigit() and not snap.alive(int(raw)):
                 return 'TARGET_DEAD', f'el pid {raw} ya no existe'
@@ -762,7 +780,7 @@ def commands_under(snap, cli_pid):
 
 def session_waits(rows, snap, now=None, env=None):
     """The waits of every live row with a CLI process: wait records, each naming its session."""
-    env = env or Env(snap, now)
+    env = env or Env(snap, now, budget_s=WATCHER_BUDGET_S)
     pids = cli_pids(snap)
     out = []
     for row in rows:
@@ -771,8 +789,12 @@ def session_waits(rows, snap, now=None, env=None):
             continue
         for child, cmd in commands_under(snap, pid):
             wait = parse_wait(cmd)
-            if wait is not None:
-                out.append(wait_record(row['id'], child, wait, env))
+            if wait is None:
+                continue
+            if env.spent():
+                util.hook_log('hook.log', 'waits: the round budget ran out; the remaining waits are judged next round')
+                return out
+            out.append(wait_record(row['id'], child, wait, env))
     return out
 
 
@@ -963,12 +985,16 @@ def own_stop_block(payload, now=None):
         pid = cli_pids(snap).get(session)
         if pid is None:
             return ''
-        env = Env(snap, now, cwd=payload.get('cwd'))
+        env = Env(snap, now, cwd=payload.get('cwd'), budget_s=END_OF_TURN_BUDGET_S)
         records = []
         for child, cmd in commands_under(snap, pid):
             wait = parse_wait(cmd)
-            if wait is not None:
-                records.append(wait_record(session, child, wait, env))
+            if wait is None:
+                continue
+            if env.spent():
+                util.hook_log('hook.log', 'waits: end-of-turn budget exhausted; the turn is let through')
+                break
+            records.append(wait_record(session, child, wait, env))
         dead = [r for r in records if r['dead']]
         for rec in dead:
             if bump(path_of('own', 'blocks'), f'{session}:{rec["pid"]}:{rec["class"]}', 1, now):
