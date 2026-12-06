@@ -4,7 +4,9 @@ The installer proper writes nothing outside the Claude dir. This command is the 
 modules that are installed:
 
 - units this toolkit has no generator in the pieces for are rendered from `global/systemd/*.in` (always with `%h`,
-  never a home path): `claude-routines` (module routines), `supervisor-watchdog` (module supervision) and, only when
+  never a home path): `claude-routines` (module routines), `supervisor-watchdog` (module supervision), `app-relaunch`
+  (module supervision, only once its config piece turns it on; through `machine-role exec-if-active`; when the piece
+  is turned off again, the timer and service this command wrote earlier are disabled and removed) and, only when
   the override declares the script that keeps the remote-control sessions alive, `claude-rc` (its ExecStart runs
   through `machine-role exec-if-active`, so a machine on standby starts nothing);
 - the pieces that already know how to install themselves are asked to: `claude-sessions-sync install` (accounts),
@@ -75,6 +77,7 @@ class Entry:
     argv: list[str] = field(default_factory=list)           # delegated install command
     undo: list[str] = field(default_factory=list)           # delegated uninstall command
     skip: str = ''                                          # why nothing is done
+    retire: list[str] = field(default_factory=list)         # units this toolkit wrote earlier and removes while skipped
 
 
 def render(template: str, values: dict[str, str]) -> str:
@@ -125,6 +128,16 @@ def collect(target: Path, ov, installed: dict) -> list[Entry]:
             'supervisor-watchdog.service': render('supervisor-watchdog.service.in', {'CLAUDE_DIR': cdir, 'CLOUD_TESTS_SWEEP': sweep,
                                                                                     'MEMORY_SAMPLE': sample}),
             'supervisor-watchdog.timer': render('supervisor-watchdog.timer.in', {})}, ['supervisor-watchdog.timer']))
+        if _piece_config(target, 'app-relaunch').get('enabled') is True:
+            relaunch = f'/usr/bin/env python3 {cdir}/scripts/app-relaunch check'
+            if 'scripts/machine-role' in files:     # a standby machine relaunches nothing
+                relaunch = f'/usr/bin/env python3 {cdir}/scripts/machine-role exec-if-active -- {relaunch}'
+            out.append(Entry('app-relaunch', 'own', {
+                'app-relaunch.service': render('app-relaunch.service.in', {'RELAUNCH_EXEC': relaunch}),
+                'app-relaunch.timer': render('app-relaunch.timer.in', {})}, ['app-relaunch.timer']))
+        else:
+            out.append(Entry('app-relaunch', 'own', retire=['app-relaunch.timer', 'app-relaunch.service'],
+                             skip='its config piece has enabled false (off in the toolkit); turn it on in the override first'))
     if 'claude-rc' in (ov.machine.get('services') or []):
         script, why = _bin_script(target, ov, 'rc')
         if why:
@@ -188,6 +201,30 @@ def _short(path: Path) -> str:
     return '~' + text[len(home):] if home and text.startswith(home.rstrip('/') + '/') else text
 
 
+def _retire(e: Entry, ud: Path, units: dict) -> tuple[bool, bool]:
+    """The piece behind `e` is off: disable and remove the timer and service this command wrote earlier (a file edited
+    since, or one it never wrote, stays). Returns (something was removed, something enabled was disabled): the manager
+    needs a daemon-reload after the first, and a real one after the second."""
+    removed = was_enabled = False
+    for name in e.retire:
+        path = ud / name
+        record = units.get(str(path))
+        if not path.is_file():
+            units.pop(str(path), None)
+            continue
+        if record is None or sha(path.read_text(encoding='utf-8')) != record.get('sha256'):
+            print(f'kept     {_short(path)} (not written by services, or edited since; remove it by hand)')
+            continue
+        if path.suffix == '.timer' and record.get('enabled'):
+            _systemctl('disable', '--now', name)
+            was_enabled = True
+        path.unlink()
+        units.pop(str(path), None)
+        removed = True
+        print(f'removed  {_short(path)} ({e.name} is off)')
+    return removed, was_enabled
+
+
 def run(target: Path, ov, enable: bool, dry_run: bool) -> int:
     installed = read_manifest(target)
     if not installed:
@@ -200,6 +237,9 @@ def run(target: Path, ov, enable: bool, dry_run: bool) -> int:
     for e in entries:
         if e.skip:
             print(f'skip     {e.name}: {e.skip}')
+            for name in e.retire:
+                if (ud / name).is_file():
+                    print(f'retire   {_short(ud / name)}' + (' (dry run: nothing is removed)' if dry_run else ''))
         elif e.kind == 'own':
             for name in e.units:
                 print(f'unit     {_short(ud / name)}')
@@ -222,8 +262,11 @@ def run(target: Path, ov, enable: bool, dry_run: bool) -> int:
     ud.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='toolkit-services-') as tmp:
         quiet = None if enable else _noop_systemctl_env(Path(tmp))
+        retired = enabled_retired = False
         for e in entries:
             if e.skip:
+                gone, was = _retire(e, ud, units)
+                retired, enabled_retired = retired or gone, enabled_retired or was
                 continue
             if e.kind == 'own':
                 for name, text in e.units.items():
@@ -251,6 +294,8 @@ def run(target: Path, ov, enable: bool, dry_run: bool) -> int:
                     continue
                 print(f'ran      {e.name}: {tail}')
                 delegated[e.name] = {'name': e.name, 'undo': e.undo, 'enabled': bool(enable or delegated.get(e.name, {}).get('enabled'))}
+        if retired:
+            _systemctl('daemon-reload', env=None if enabled_retired else quiet)
         if enable:
             if _systemctl('daemon-reload') != 0:
                 print('ERROR `systemctl --user daemon-reload` failed: is a systemd user session running '
