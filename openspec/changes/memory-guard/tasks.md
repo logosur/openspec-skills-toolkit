@@ -86,3 +86,6 @@ One item, one commit, its test; the test fails without the change (checked by un
       and checks it, `status` reports property, attribute and `efectivo: sí/no` per unit, the `sample` pass re-checks
       while a job runs. Facts and the open hypothesis in design D6.
       Check: `test_heavy_job_oom_avoid.py` (`OomEffectTest`, `OomReconcileTest`, and `RealScopeTest` on a throwaway scope).
+- [x] 9.2 An UNKNOWN memory reading no longer holds the revive for ever: past the cap one supervisor per pass goes
+      through, and the watchdog notice says the memory could not be read and since when (not "nothing to do").
+      Check: `HoldCapTest` and `HoldNoticeTest` in `test_supervisor_memory_gate.py`.

@@ -14,11 +14,14 @@ that killed it. So:
   deletes it. Once held that long, a pass lets through at most ONE supervisor despite WAIT (`RELEASE-MEMORY`, the
   entry planned as any other: it spends an attempt only if it is named), unless the pressure (PSI some avg10 of the
   verdict) is above `admission_psi_some_max_pct` of the `heavy-job` piece (25): then it stays held and the note says
-  so (`HOLD-MEMORY … the cap does not apply`). A verdict without an answer (UNKNOWN: the reading itself stalled) also
-  stays held: it has no pressure reading to compare. A held pass spends no attempts, so a supervisor held by memory
-  never reaches GIVEUP.
+  so (`HOLD-MEMORY … the cap does not apply`). A verdict without an answer (UNKNOWN: the reading itself stalled) has
+  no pressure to compare, so the cap lets one through per pass as well: a memory reading that fails for good must not
+  keep every supervisor down for ever. A held pass spends no attempts, so a supervisor held by memory never reaches
+  GIVEUP.
 - `held_for_min()`: minutes the revive has been held by memory (None when it is not), read by the watchdog so that its
   notice of a dead supervisor names that cause instead of asking the developer to open the app.
+  `held_state()` adds the last verdict and, while the verdict has been UNKNOWN without a break, since when
+  (`unknown_since` in the hold file): the notice then says the memory could not be read, and since when.
 - `snapshot(data)` right after revive.json is loaded, and `trim(targets, data, before, lines)` after planning: at most
   `revive_max_per_pass` targets (0: no cap, the default), in the plan's own order. The entry of each target held back is
   put back as it was before the pass (no attempt spent, no plan time, no message hash), so a deferral never counts
@@ -99,16 +102,32 @@ def held_for_min():
     return max(0.0, (time.time() - since) / 60)
 
 
+def held_state():
+    """{'minutes', 'verdict', 'unknown_since'} of a current hold (`unknown_since`: epoch seconds, only while the last
+    passes could not read the memory), or None when the revive is not held by memory."""
+    minutes = held_for_min()
+    if minutes is None:
+        return None
+    data = util.read_json(hold_path(), {})
+    unknown = data.get('unknown_since') if data.get('verdict') == 'UNKNOWN' else None
+    return {'minutes': minutes, 'verdict': data.get('verdict'), 'unknown_since': unknown if _number(unknown) else None}
+
+
 def _hold_note(found):
     """Record that this pass is held by memory; returns the minutes held so far (0 on the first pass)."""
     now = time.time()
     data = util.read_json(hold_path(), {})
-    since = data.get('since') if isinstance(data, dict) else None
-    last = data.get('last') if isinstance(data, dict) else None
-    if not (_number(since) and _number(last)) or now - last > HOLD_FRESH_S:
+    data = data if isinstance(data, dict) else {}
+    since, last = data.get('since'), data.get('last')
+    current = _number(since) and _number(last) and now - last <= HOLD_FRESH_S
+    if not current:
         since = now
+    record = {'since': since, 'last': now, 'verdict': found}
+    if found == 'UNKNOWN':   # kept while the readings keep failing; a WAIT or a GO in between starts it again
+        before = data.get('unknown_since') if current and data.get('verdict') == 'UNKNOWN' else None
+        record['unknown_since'] = before if _number(before) else now
     try:
-        util.write_json_atomic(hold_path(), {'since': since, 'last': now, 'verdict': found})
+        util.write_json_atomic(hold_path(), record)
     except OSError:
         pass
     return (now - since) / 60
@@ -174,9 +193,7 @@ def hold_for_memory(lines):
     cap_min = hold_max_min()
     if cap_min > 0 and minutes >= cap_min:
         limit = psi_limit()
-        if found == 'UNKNOWN' and some is None:
-            why = 'no pressure reading to compare'
-        elif some is not None and limit > 0 and some > limit:
+        if some is not None and limit > 0 and some > limit:
             why = f'pressure {some:g} % > {limit:g} % (some avg10)'
         else:
             lines.append(f'RELEASE-MEMORY {found}: held by memory for {int(minutes)} min (revive_memory_hold_max_min '
