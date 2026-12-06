@@ -318,6 +318,16 @@ class RefusedAtLaunchTest(GateBase):
         reason = self.assert_denied(self.background("timeout 600 bash -c 'while pgrep -f \"make smoke\"; do sleep 5; done'"))
         self.assertIn('kill -0', reason)
 
+    def test_self_matching_pkill(self):
+        for command in ("timeout 600 bash -c 'while pkill -0 -f \"make smoke\"; do sleep 5; done'",
+                        "timeout 600 bash -c 'until ! pkill -0 -f make; do sleep 5; done'"):
+            with self.subTest(command=command):
+                reason = self.assert_denied(self.background(command))
+                self.assertIn('pkill -f', reason)
+
+    def test_a_pkill_without_f_matches_names_only_and_passes(self):
+        self.assert_allowed(self.background("timeout 600 bash -c 'while pkill -0 smoke; do sleep 5; done'"))
+
     def test_a_pgrep_that_cannot_match_itself_passes(self):
         self.assert_allowed(self.background("timeout 600 bash -c 'while pgrep -f \"[m]ake smoke\"; do sleep 5; done'"))
 
