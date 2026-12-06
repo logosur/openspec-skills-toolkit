@@ -130,3 +130,7 @@ One item, one commit, its test; the test fails without the change (checked by un
       `test_supervisor_memory_gate.py` (the notice says `cada 10 min`, and `por pasada` only with a window of 0).
 - [x] 10.5 When `memory-release.json` cannot be written the notes of `revive --json` say so (`NOWINDOW-MEMORY`): the cap
       is back to one supervisor per pass. Check: `HoldCapTest.test_an_unwritable_release_record_is_said_in_the_notes`.
+- [x] 10.6 Two mutations of the review no longer survive: `oom_apply_unit` without the read-back, and `xattr_read` taking
+      any error for "absent". Check: `OomModuleTest` in `test_heavy_job_oom_avoid.py` (a write that leaves nothing is not
+      applied, a remove that leaves it is not reset, and the real `xattr_read` is run with `os.getxattr` failing with
+      each errno).
