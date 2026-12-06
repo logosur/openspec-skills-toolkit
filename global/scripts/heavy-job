@@ -117,7 +117,8 @@ while its job runs and `run` puts `none` back when no other heavy-job job RUNS (
 does not count); after a `hold`, the next `sample` does it (the supervision watchdog runs it; without that module, `oom-avoid reset` by hand). The same `sample` pass
 re-checks, while a job runs, that every matching unit carries the attribute (the app starts a new scope each time it is
 relaunched) and applies it where it is missing. avoid with no job running would only move oomd's pick to the shell or a project service, so it is never left
-on. Nothing persists across a restart. $HEAVY_JOB_SYSTEMCTL names systemctl (tests: a fake); $HEAVY_JOB_XATTR_FAKE_DIR
+on: with `oom_avoid` off, the next `sample` with no job running also undoes an `apply` made by hand. Nothing persists
+across a restart. $HEAVY_JOB_SYSTEMCTL names systemctl (tests: a fake); $HEAVY_JOB_XATTR_FAKE_DIR
 keeps the attributes in plain files (tests, where the filesystem has no user xattrs).
 
 Queue (first come, first served): a job is admitted only if it is the oldest live waiter. Without it, a
@@ -4199,7 +4200,12 @@ def build_parser():
     p.add_argument('--brief', action='store_true',
                    help='imprimir el encargo fijo del agente que audita la espera (con --need) y salir')
     p = sub.add_parser('oom-avoid', help='preferencia de systemd-oomd de la app (avoid mientras corre un trabajo); '
-                       'desactivada por defecto')
+                       'desactivada por defecto',
+                       description='Preferencia de systemd-oomd de la app (`oom_avoid`, desactivada por defecto).\n\n'
+                                   'Con `oom_avoid` apagado, la pasada periódica (`heavy-job sample`) deshace un `apply` hecho '
+                                   'a mano en cuanto no corre ningún trabajo: avoid sin trabajos solo cambiaría a quién '
+                                   'elige oomd. Para probarlo, `apply` mientras hay un trabajo o con `oom_avoid` activado.',
+                       formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('action', choices=('status', 'apply', 'reset'), nargs='?', default='status')
     p.add_argument('--dry-run', action='store_true', help='imprimir las órdenes de systemctl sin ejecutarlas')
     p.add_argument('--json', action='store_true')
