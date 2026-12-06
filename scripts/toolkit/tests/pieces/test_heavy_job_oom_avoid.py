@@ -318,6 +318,52 @@ class OomEffectTest(OomCase):
         self.assertIn('no se pudo leer el atributo', row['why'])
 
 
+class OomModuleTest(OomCase):
+    """The functions of the script itself, where a doubled attribute store would hide what the real one does."""
+
+    def module(self):
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader('hj_oom_module', SCRIPT)
+        spec = importlib.util.spec_from_loader('hj_oom_module', loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        module.systemctl_bin = lambda: self.env['HEAVY_JOB_SYSTEMCTL']
+        return module
+
+    def test_apply_reads_the_attribute_back_instead_of_trusting_its_own_write(self):
+        """A write that returns without error but leaves nothing on the cgroup is not an applied preference."""
+        module = self.module()
+        module.xattr_write = lambda path, name, value: None
+        module.xattr_read = lambda path, name: None
+        why = module.oom_apply_unit(APP, self.attr_path(APP), 'avoid')
+        self.assertIn('no está en el cgroup', why)
+
+    def test_reset_checks_that_the_attribute_is_gone(self):
+        module = self.module()
+        module.xattr_remove = lambda path, name: None
+        module.xattr_read = lambda path, name: b'1'
+        why = module.oom_apply_unit(APP, self.attr_path(APP), 'none')
+        self.assertIn('sigue en el cgroup', why)
+
+    def test_only_a_missing_attribute_reads_as_absent(self):
+        """`xattr_read` itself (not a replacement of it): ENODATA and ENOENT are 'not there'; anything else (no xattr
+        support, no permission) must reach the caller, which reports the cgroup as unreadable."""
+        from unittest import mock
+        module = self.module()
+        env = {key: value for key, value in os.environ.items() if key != 'HEAVY_JOB_XATTR_FAKE_DIR'}
+        with mock.patch.dict(os.environ, env, clear=True):
+            for code in (errno.ENODATA, errno.ENOENT):
+                with mock.patch('os.getxattr', side_effect=OSError(code, 'x')):
+                    self.assertIsNone(module.xattr_read('/x', 'user.oomd_avoid'), errno.errorcode[code])
+            for code in (errno.EOPNOTSUPP, errno.EACCES, errno.EIO):
+                with mock.patch('os.getxattr', side_effect=OSError(code, 'x')):
+                    with self.assertRaises(OSError, msg=errno.errorcode[code]):
+                        module.xattr_read('/x', 'user.oomd_avoid')
+            with mock.patch('os.getxattr', return_value=b'1'):
+                self.assertEqual(module.xattr_read('/x', 'user.oomd_avoid'), b'1')
+
+
 class OomReconcileTest(OomCase):
     """The periodic pass (`sample`) re-checks the attribute while a job runs."""
 

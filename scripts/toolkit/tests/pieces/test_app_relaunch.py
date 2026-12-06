@@ -784,6 +784,25 @@ class Pressure(Relaunch):
         self.assertEqual(self.launches(), [])
         self.assertEqual(len(self.defer_lines()), 2)
 
+    def test_the_postponement_starts_again_after_a_hold_too(self):
+        """A tick held by the developer's hold waits for him, not for memory: the minutes it lasts do not count against
+        the cap, so the first tick after the hold postpones afresh instead of relaunching at once."""
+        self.pressure(90.0)
+        self.missing_long_enough()
+        code, out = self.check()
+        self.assertTrue(out.startswith('DEFER'), out)
+        self.assertEqual(self.run_script('--hold', '100', '--reason', 'package upgrade')[0], 0)
+        self.clock += 60
+        code, out = self.check()
+        self.assertTrue(out.startswith('HELD'), out)
+        self.assertIsNone(self.read_state()['defer_since'])
+        self.clock += 100 * 60
+        code, out = self.check()
+        self.assertIn('DEFER', out)                      # a fresh postponement, not a cap already used up
+        self.assertNotIn('RELAUNCHED', out)
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(len(self.defer_lines()), 2)
+
     def test_the_cap_has_a_ceiling_whatever_the_config_says(self):
         self.configure(pressure_defer_max_min=100000)
         self.pressure(90.0)

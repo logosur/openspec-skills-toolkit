@@ -92,3 +92,5 @@ One item, one commit, its test; the test fails without the change (checked by un
 - [x] 12.1 The unwritable-state mark is taken off only after a write that worked: while it exists every tick writes the
       state, and a tick that wrote nothing no longer wipes it. Check: `AR` `StateTroubleNotice`
       (`test_a_quiet_tick_that_writes_nothing_does_not_end_the_episode`, `test_a_quiet_tick_without_a_mark_still_writes_nothing`).
+- [x] 12.2 The third mutation of the review no longer survives: a tick held by a hold must restart the postponement
+      count. Check: `AR` `Pressure.test_the_postponement_starts_again_after_a_hold_too`.
