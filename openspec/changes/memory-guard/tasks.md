@@ -99,3 +99,15 @@ One item, one commit, its test; the test fails without the change (checked by un
       look-ups further apart each time, a scan only when the scope is empty. Everything still dies with its launcher.
       Check: `GuardIdleTest` in `test_heavy_job_scope.py` (growing gaps, one scan only after the scope emptied) and
       `GuardTest` (unchanged behaviour); real probe of `job_cgroup_busy` on a throwaway scope.
+- [x] 9.6 `QueueTest.test_waiters_start_in_arrival_order` no longer races: the waiters take weight 2 on a pool of 2, so
+      they run one at a time and the lines they append show the order they were let in (with weight 1, w1 and w2 start
+      together and their `echo`s raced; hypothesis from reading the test, the flake itself was not reproduced; the
+      assertion is unchanged). Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_heavy_job.QueueTest`.
+- [ ] 9.7 DEFERRED, minor 5 (a `hold`'s start cap covers only the probe scope): the real `systemd-run` is exec'd, so
+      nothing is left to time it out. A cap needs a watcher process that outlives the exec and kills the held process
+      when the shim's byte never arrives, with its own tests against a `systemd-run` that answers the probe and hangs the
+      second call. That is a new process in a delicate path for a window of milliseconds between probe and exec; it
+      deserves its own change.
+- [ ] 9.8 DEFERRED, minor 6 (the guard killed before its launcher brings back the old behaviour): protecting the guard
+      needs a guard of the guard, which only moves the same question one step. `heavy-job status` and `scan` already list
+      what a dead runner leaves as orphans with its `kill <PID>`. Left as a documented limit.

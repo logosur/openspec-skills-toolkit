@@ -117,6 +117,10 @@ hook also calls `prctl(PR_SET_PDEATHSIG, SIGTERM)`: when the wrapper dies, the c
   30 s). Launcher death is still caught by the blocking descriptor, so everything still dies with its launcher at once.
   Outside its own scope (a fake launcher) the file cannot be trusted and the answer is "unknown": it scans, with the same
   backoff. A process that escaped the scope and keeps the mark is found by that scan once the scope is empty.
+- **Known limits kept (2026-12-06, review minors 5 and 6; tasks 9.7 and 9.8).** The start cap of `hold` covers only the
+  throwaway probe: the real `systemd-run` is exec'd, so a bus that dies in the milliseconds between probe and exec could
+  hold the slots, and only a watcher outliving the exec could cap it. A guard killed on purpose before its launcher
+  brings back the earlier behaviour (the job outlives its launcher; `status` and `scan` list it as an orphan).
 - `--detach` must survive the session: no flag and no guard. Product decision, 2026-12-06: with `pdeathsig` true a job
   dies with the session that launched it, and `--detach` is the way out; documented in the README, the rule and
   `heavy-job --help`.
