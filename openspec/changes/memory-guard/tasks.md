@@ -52,7 +52,8 @@ killed. Locally at most five test files per command and one test command at a ti
       `supervisor-lock skill-lint` does not get worse.
 - [x] 7.2 Merge `origin/develop`, privacy check of the range, `openspec validate memory-guard --strict`.
       Check: all pass; the branch is pushed and the PR is a draft against `develop`.
-- [ ] 7.3 Full suite in the cloud and independent review (the supervisor's part, not this branch's).
+- [x] 7.3 Full suite in the cloud and independent review: green in the cloud for the integrated commit, and the
+      independent review found it fit.
 
 ## 8. Fixes from the independent review
 
@@ -141,3 +142,12 @@ One item, one commit, its test; the test fails without the change (checked by un
       that was not re-run (a reload re-realizes every unit of the user manager). What was re-checked on a throwaway scope:
       `set-property --runtime` alone leaves the cgroup without the attribute, and a direct `setxattr`/`removexattr`
       works. Check: design D6 facts; `RealScopeTest` still exercises the direct write.
+
+## 11. Follow-up after the independent review of the retouch (2026-12-06)
+
+One item, one commit, its test; the test fails without the change (checked by undoing it once).
+
+- [x] 11.1 `oom-avoid status --json` carries what the text says under `efectivo: sí` (`scope`: `checked`, `not_checked`,
+      `shown`). Check: `OomEffectTest` (`test_status_json_carries_what_was_and_was_not_checked`,
+      `test_status_json_says_the_note_is_not_shown_when_nothing_is_effective`).
+

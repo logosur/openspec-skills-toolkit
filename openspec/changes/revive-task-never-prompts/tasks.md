@@ -97,7 +97,7 @@ Each fix has its own test; `evidence/fixes-undone.txt` says which one fails when
       same pass (the watcher admits only the sessions due; the hook only those with a block left). Check: `RC`
       `EpisodeTest`.
 - [x] 8.2 The time objective, said as it is (design D5): less than 12.5 minutes from the moment the supervisors have a
-      process, and between about 10 and about 25 minutes from the return of the app (it depends on the 15-minute task
+      process (with a condition added in 9.4), and between about 10 and about 25 minutes from the return of the app (it depends on the 15-minute task
       that wakes the dead supervisors); no text promises 20 minutes from the return of the app. No change of behaviour.
       Check: `RC` `PriorityTest` (both figures asserted on the simulated count); `grep` of the change, README and skill.
 - [x] 8.3 Catalog gate on the folded text (design D2): names searched without backslashes, ignoring case, `-` as `_`;
@@ -111,3 +111,56 @@ Each fix has its own test; `evidence/fixes-undone.txt` says which one fails when
       check, one at a time, and says the episode rule; a pending note dated in the future is invalid (8.4). Check: `RC`
       `MinorFixesTest` `the_changelog_says_what_the_code_does_with_a_declined_mark` and `FirstPassTest`
       `a_pending_note_dated_in_the_future_holds_nobody_back`.
+
+## 9. Follow-up after the third review (2026-12-06)
+
+One item, one commit, its test; the test fails without the change (checked by undoing it once).
+
+- [x] 9.1 The catalog gate no longer misses a name with underscores stuck to it (`_set_remote_control_`,
+      `__AskUserQuestion__`, `set_remote_control_`, `_start_session_`), and closes the variants of the review's minors:
+      camel case, hyphens, U+2011 and other dashes, zero-width and soft-hyphen characters, full-width letters, a name
+      split over two lines next to an underscore (design D2). Check: `scripts/test_validate_toolkit.py`
+      `ScheduledTaskApproval` (seven new tests, one per variant; `test_the_real_scheduled_tasks_pass` and
+      `validate-toolkit.py` stay clean).
+- [ ] 9.2 DEFERRED: look-alike letters of another alphabet, a name split over two lines with no separator at the
+      break (`setRemote` / `Control`), words separated only by blanks (including no-break spaces), and a name cut by
+      markdown code spans. Reason: the first needs a table of confusables; the second and the third would also flag
+      ordinary prose that wraps or says «set remote control»; the fourth needs a markdown parser. None has been seen,
+      and the gate states its limit (design D2). The variants of the fourth review that are small are closed in 10.3.
+
+- [x] 9.3 The two fixes of the first review round that no test watched now have one: the report that finds a session on
+      and with a process ends its episode at once (`record()` drops `signaled_at`), and a pass admits wakes only for the
+      sessions it is due to signal. Both tests fail with their fix undone (checked once, by undoing each). Check: `RC`
+      `EpisodeTest` (`test_a_loss_right_after_an_on_report_with_a_process_signals_again`,
+      `test_a_pass_admits_only_the_sessions_it_is_due_to_signal`).
+- [x] 9.4 The time figures say their condition (design D5): the questions sessions are on about 9 minutes after a
+      supervisor's first admission pass, so less than 12.5 minutes from its process only when that pass comes within about
+      3.5 minutes of it, and with `revive_max_per_pass` 0; the spec, the design, the test and the `README.md` say so, and
+      the README gives only the order of magnitude. Check: `RC` `PriorityTest`
+      (`test_the_12_5_minute_bound_holds_only_while_the_first_admission_comes_soon_enough`; it fails if a pass 4 minutes
+      late still reads under 12.5).
+- [x] 9.5 Minors of the review: a stamp dated in the future is invalid in the three places that read one (a grant that
+      would fill a place of the cap is dropped when it is more than a window ahead; a `noted` date ahead is dropped; a
+      `signaled_at` ahead is no signal); `evidence/fixes-undone.txt` names the test as it is now; the test of the
+      changelog finds its entry by title, because there are two of the same date. Each future-stamp case fails with its
+      line undone (checked). Check: `RC` `FutureStampsTest` and `MinorFixesTest`.
+
+## 10. Follow-up after the fourth review (2026-12-06)
+
+One item, one commit, its test where there is code; the test fails without the change (checked by undoing it once).
+
+- [x] 10.1 The two time texts say what the simulation gives: the 9 minutes always hold from a supervisor's first admission
+      pass (`README.md` no longer makes them conditional); the 12.5-minute bound from its process is the conditional
+      one, and the first bullet of design D5 counts 9.0 minutes from the first pass and 9.9 from the return of the app.
+      No code. Check: reading `README.md` (the `supervision` row) and design D5 against
+      `RC` `PriorityTest` (`test_the_12_5_minute_bound_holds_only_while_the_first_admission_comes_soon_enough`).
+- [x] 10.2 A clock that steps back by more than a window frees the grants of the cap once: written as a known limit in
+      design D5, not fixed (it needs a monotonic clock shared by every process that takes a grant).
+- [x] 10.3 The gate closes four more variants (design D2): a blank beside the underscore (`set_remote _control`, also a tab
+      or a no-break space next to it), HTML character references for the underscore, the hyphen or a letter
+      (`&#95;`, `&lowbar;`, `&#x5f;`, `&hyphen;`), and combining marks over a letter. Prose that only looks alike
+      (`_start_ _session_`, `start session`, unknown entities) is not flagged, and `validate-toolkit.py` stays clean.
+      Check: `scripts/test_validate_toolkit.py` `ScheduledTaskApproval`
+      (`test_a_space_next_to_the_underscore_does_not_hide_a_name`, `test_html_entities_for_the_underscore_and_the_hyphen_are_the_name`,
+      `test_combining_marks_inside_a_name_do_not_hide_it`, and the two prose guards). Checked by running the new tests
+      before the change: 15 cases fail, the two guards pass.

@@ -51,7 +51,8 @@ One implementer, in order; each task has its own check before the next starts. `
 
 - [x] 9.1 `git merge origin/develop`, validator, `python3 scripts/privacy-check.py --range origin/develop..HEAD`,
       `openspec validate app-relaunch --strict`, `supervisor-lock skill-lint` unchanged. Check: each passes.
-- [ ] 9.2 Full suite in the cloud: requested by the supervisor, not by this implementer.
+- [x] 9.2 Full suite in the cloud: green in the cloud for the integrated commit, and the independent review found it fit
+      to integrate.
 
 ## 10. Fixes after the independent review
 
@@ -97,3 +98,38 @@ One item, one commit, its test; the test fails without the change (checked by un
 - [x] 12.3 A timer of the developer's, enabled by hand and moved aside by `services`, is enabled again when it comes back
       (`services` turning the piece off, and `uninstall`); one that was not enabled stays disabled (the record keeps
       `backup_enabled`). Check: `SV` `AppRelaunchTurnedOffAgain` (three new tests).
+
+## 13. Follow-up after the third review (2026-12-06)
+
+One item, one commit, its test; the test fails without the change (checked by undoing it once).
+
+- [x] 13.1 Our own timer, enabled by `services --enable` and then edited by the owner, is not marked as enabled by hand
+      when `services` moves it aside; it is not enabled again, without its service, when the piece is turned off or on
+      `uninstall` (design D15). Check: `SV` `AppRelaunchTurnedOffAgain`
+      (`test_our_own_timer_edited_by_the_owner_is_not_enabled_again_after_the_piece_goes_off`,
+      `test_uninstall_does_not_enable_our_own_edited_timer_either`).
+- [x] 13.2 With the piece off, the unwritable-state mark is taken off (no tick writes the state then, so the episode could
+      never end), and the condition that only a write that worked ends an episode now has a test: a rejected invocation
+      and a dry run leave the mark. Checked by undoing each: without the `OFF` clearing the first test fails; without the
+      `State.writes` condition the second fails; the dry-run test also passes without the explicit `dry_run` check, because
+      a dry run never writes either, and stays as a guard. Check: `AR` `StateTroubleNotice`
+      (`test_turning_the_piece_off_takes_the_mark_off`, `test_a_tick_that_wrote_nothing_and_did_not_fail_leaves_the_mark`,
+      `test_a_dry_run_leaves_the_mark_of_an_episode_alone`).
+- [x] 13.3 Decision, no code change: during an episode of unwritable state each tick still exits 1 (design D16).
+
+## 14. Follow-up after the fourth review (2026-12-06)
+
+One item, one commit, its test; the test fails without the change (checked by undoing it once).
+
+- [x] 14.1 A path the record already has holds our unit: the copy moved aside is never given back enabled, whoever made
+      the link (`services` without `--enable` and the owner's `systemctl --user enable`, then an edit), on retire and on
+      `uninstall` (design D15). A timer of the owner's own, enabled by hand, still comes back enabled, also after
+      `services --enable`. Check: `SV` `AppRelaunchTurnedOffAgain`
+      (`test_our_timer_enabled_by_hand_and_edited_is_not_enabled_again_without_its_service`,
+      `test_uninstall_does_not_enable_our_timer_the_owner_enabled_by_hand_and_edited`,
+      `test_an_own_timer_enabled_by_hand_still_comes_back_enabled_after_services_enable`). Checked by undoing the
+      `str(path) not in units` condition: the first two fail.
+- [x] 14.2 A second move aside keeps the owner's original saved by the first, and a backup name that exists is never
+      overwritten (design D17). Check: `SV` `AppRelaunchTurnedOffAgain`
+      (`test_a_second_move_aside_keeps_the_owner_own_timer_saved_by_the_first`). Checked by undoing each of the two
+      changes: the test fails both times.

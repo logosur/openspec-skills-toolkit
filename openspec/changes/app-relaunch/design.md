@@ -224,6 +224,37 @@ touches nothing, and `services` writes no unit.
   a unit that no longer exists. A service edited by hand while the timer is unedited still lets the timer go, which is
   harmless.
 
+## D15. A link that the record explains is not the owner's
+
+- When `services` moves an edited unit aside, it remembers whether the timer was enabled by the owner (`backup_enabled`)
+  so that the copy can be enabled again when it returns. The link in `*.wants` alone cannot tell the owner's enabling from
+  ours: `services --enable` leaves the same link. The record can: if it already says this command enabled the timer
+  (`enabled`), the link is ours and `backup_enabled` is false. Only a link the record does not explain counts as the
+  owner's. Without this, an edited copy of our own timer came back enabled after the piece was turned off, with its
+  service already removed.
+- **Follow-up (fourth review).** `enabled` alone was not enough: the owner may enable our timer with `systemctl --user
+  enable` after a plain `services` (no `--enable`), and then edit it. The rule is now about the record, not about who
+  enabled it: a path the record already has holds OUR unit, so the copy moved aside is ours, edited, and its link is
+  never given back. Only a path the record did not have held a unit of the owner's own, and only then is its link
+  remembered in `backup_enabled`. `uninstall` reads the same field, so both ends are covered.
+
+## D17. A second move aside keeps the owner's original (fourth review)
+
+- When `services` moves a unit aside and the record already holds a saved copy of the owner's original (`backup` exists
+  on disk), the original stays the record's `backup` and its `backup_enabled` is untouched: that is the copy that returns
+  when the piece goes off or on `uninstall`. The unit moved aside now is ours, edited by the owner; it stays where it was
+  put (`.bak-…`) as a plain file, reported in the output, and the command never deletes the owner's edits.
+- Backup names carry the second of the run (`.bak-<stamp>`). Two runs inside the same second would have renamed the second
+  copy over the first and lost the owner's original; a name that already exists now gets a `-2`, `-3`… suffix.
+
+## D16. An unwritable state keeps failing every tick (decision)
+
+During an episode with a state that cannot be written, each tick exits 1 with `NO-STATE`, while the desktop
+notification and the mark are once per episode. The exit code stays 1: the service of the timer shows as failed in the
+journal and in `systemctl --user --failed` for as long as nothing can be launched, which is the one signal that does not
+depend on the notification being seen, and it costs one line a minute. Exiting 0 after the first notice would turn a
+broken protection into a service that looks healthy. The spec already says `NO-STATE` exits 1; nothing changes.
+
 ## D14. Minor points of the second review
 
 - **Postponement count (1).** `defer_since` is cleared by any tick that stops at `HELD`, `NO-SESSION` or `NO-SUPERVISION`:

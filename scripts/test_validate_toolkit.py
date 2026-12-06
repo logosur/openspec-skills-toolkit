@@ -586,6 +586,76 @@ class ScheduledTaskApproval(CatalogTestCase):
                 self.task(body + '\n' + self.BLOCK)
                 self.assertEqual(1, len(self.hits()), body)
 
+    def one_hit(self, body):
+        self.task(body + '\n' + self.BLOCK)
+        self.assertEqual(1, len(self.hits()), body)
+
+    def test_underscores_stuck_to_a_name_do_not_hide_it(self):
+        # third review: the word boundary counted `_` as a letter, so `_name_` slipped through
+        for body in ('Llama a _set_remote_control_.\n', 'Llama a __AskUserQuestion__.\n', 'Llama a set_remote_control_.\n',
+                     'Llama a _start_session_.\n', 'Llama a `mcp__srv__set_remote_control__`.\n'):
+            with self.subTest(body=body):
+                self.one_hit(body)
+
+    def test_underscores_that_join_a_longer_identifier_are_not_the_name(self):
+        self.task('Usa my_set_remote_control_dir y start_session__x y __unset_remote_control.\n')
+        self.assertEqual([], [f.line() for f in self.hits()])
+
+    def test_a_name_split_over_two_lines_is_the_name(self):
+        for body in ('Llama a set_remote_\ncontrol con enabled.\n', 'Llama a set_remote\n_control con enabled.\n',
+                     'Llama a mcp__srv__start_\n  session.\n', '> Llama a Ask-User-\n> Question.\n'):
+            with self.subTest(body=body):
+                self.one_hit(body)
+
+    def test_camel_case_and_hyphenated_spellings_are_the_name(self):
+        for body in ('Llama a setRemoteControl.\n', 'Llama a SetRemoteControl.\n', 'Llama a ask-user-question.\n',
+                     'Llama a askUserQuestion.\n', 'Llama a start-session.\n'):
+            with self.subTest(body=body):
+                self.one_hit(body)
+
+    def test_look_alike_dashes_are_the_hyphen(self):
+        for dash in ('\u2011', '\u2010', '\u2013', '\u2014', '\u2212', '\ufe63', '\uff0d'):
+            with self.subTest(dash=hex(ord(dash))):
+                self.one_hit(f'Llama a set{dash}remote{dash}control.\n')
+
+    def test_invisible_characters_inside_a_name_do_not_hide_it(self):
+        for char in ('\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u00ad'):
+            with self.subTest(char=hex(ord(char))):
+                self.one_hit(f'Llama a set_remote{char}_control.\n')
+                self.one_hit(f'Llama a start{char}_session.\n')
+
+    def test_full_width_letters_are_the_letters(self):
+        self.one_hit('Llama a ｓｅｔ＿ｒｅｍｏｔｅ＿ｃｏｎｔｒｏｌ.\n')
+        self.one_hit('Llama a ＡｓｋＵｓｅｒＱｕｅｓｔｉｏｎ.\n')
+
+    def test_a_space_next_to_the_underscore_does_not_hide_a_name(self):
+        # fourth review: `set_remote _control` passed because only a line break was allowed beside the underscore
+        for body in ('Llama a set_remote _control.\n', 'Llama a set_remote_ control.\n', 'Llama a set_ remote_ control.\n',
+                     'Llama a start\t_session.\n', 'Llama a start_\tsession.\n', 'Llama a set_remote\u00a0_control.\n'):
+            with self.subTest(body=body):
+                self.one_hit(body)
+
+    def test_markdown_emphasis_and_plain_words_around_a_name_are_not_the_name(self):
+        self.task('Cada _start_ _session_ se anota, y start session nunca; set remote control tampoco.\n')
+        self.assertEqual([], [f.line() for f in self.hits()])
+
+    def test_html_entities_for_the_underscore_and_the_hyphen_are_the_name(self):
+        for body in ('Llama a set&#95;remote&#95;control.\n', 'Llama a set&lowbar;remote&lowbar;control.\n',
+                     'Llama a set&#x5f;remote&#X5F;control.\n', 'Llama a set&#45;remote&hyphen;control.\n',
+                     'Llama a &#115;et_remote_control.\n'):
+            with self.subTest(body=body):
+                self.one_hit(body)
+
+    def test_an_unknown_entity_or_a_bare_ampersand_is_just_text(self):
+        self.task('Usa R&D; y a&b, &nosuchthing; y &amp con start_session_x.\n')
+        self.assertEqual([], [f.line() for f in self.hits()])
+
+    def test_combining_marks_inside_a_name_do_not_hide_it(self):
+        for body in ('Llama a s\u0301et_remote_control.\n', 'Llama a set_remote_contro\u0308l.\n',
+                     'Llama a \u015bet_remote_control.\n', 'Llama a start_se\u0323ssion.\n'):
+            with self.subTest(body=body):
+                self.one_hit(body)
+
     def test_inside_the_block_only_the_exact_form_of_the_list_is_an_item(self):
         for item in ('SET_REMOTE_CONTROL', 'set-remote-control', 'Set_Remote_Control', 'set\\_remote\\_control'):
             with self.subTest(item=item):
