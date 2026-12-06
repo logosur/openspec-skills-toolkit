@@ -65,7 +65,8 @@ a process again, until an `on` report. The grace SHALL apply only to a session t
 
 A session that needs a wake SHALL be proposed (`RCOFF`, end-of-turn block) only when `heavy-job memory --need` answers
 GO for the wakes granted, at most `rc_wakes_per_pass` per `rc_wake_pass_min` machine-wide, questions session first, then
-the closing session, then the other children. A session left out SHALL be shown as deferred in `rc`, `sessions` and
+the closing session, then the other children. The cap SHALL hold when several supervisors admit at the same time:
+reading, deciding and writing the grants SHALL happen under one lock. A session left out SHALL be shown as deferred in `rc`, `sessions` and
 `status`, and SHALL NOT be signalled or block the end of a turn.
 
 #### Scenario: Memory WAIT
@@ -79,6 +80,12 @@ the closing session, then the other children. A session left out SHALL be shown 
 - **GIVEN** a questions session and a child without a process, `rc_wakes_per_pass` 1 and memory GO
 - **WHEN** the watcher polls
 - **THEN** `RCOFF 1` names the questions session and the child is `deferred=cap`
+
+#### Scenario: Many supervisors admit at once
+
+- **GIVEN** 10 processes admitting distinct sessions at the same moment, `rc_wakes_per_pass` 3 and memory GO
+- **WHEN** each runs the admission
+- **THEN** exactly 3 wakes are granted in all, and exactly those 3 are recorded
 
 #### Scenario: Sessions with a process need no admission
 

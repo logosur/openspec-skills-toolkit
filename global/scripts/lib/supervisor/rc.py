@@ -325,47 +325,65 @@ def memory_verdict(need, now=None):
     return verdict
 
 
+def live_grants(data, now, window):
+    """The wakes granted in the current pass, pruned in place (never replaced by a copy): a grant counts while
+    `now - stamp < window`, so a stamp a little ahead of `now` (another process took it a moment later) counts too."""
+    wakes = data['wakes']
+    for sid in [s for s, t in wakes.items() if util.num(t) is None or now - util.num(t) >= window]:
+        del wakes[sid]
+    return wakes
+
+
+def decide(data, wake, now, verdict, covered, cap, window):
+    """The admission itself, a pure function of the state `data` (changed in place; the caller holds the lock): {sid:
+    None (granted, now or earlier in the pass) | 'memory' | 'cap'} for the rows `wake` (already in wake_order). At most
+    `cap` grants live in a window machine-wide, and at most `covered` new ones, the number the memory verdict was asked
+    for."""
+    wakes = live_grants(data, now, window)
+    room = max(0, cap - len(wakes))
+    budget = min(room, covered) if verdict == 'GO' else 0
+    decided = {}
+    for row in wake:
+        sid = row['session_id']
+        if sid in wakes:
+            decided[sid] = None
+        elif budget:
+            wakes[sid] = now
+            budget -= 1
+            room -= 1
+            decided[sid] = None
+        else:
+            decided[sid] = 'memory' if room and verdict in ('WAIT', 'UNKNOWN') else 'cap'
+    return decided
+
+
 def admit(rows, now=None):
     """The rows to propose now. A row with a process always goes. A row that needs a wake goes only when it was granted
     in the current pass, or there is room under `rc_wakes_per_pass` machine-wide and `heavy-job memory` answers GO for
     the new grants, in the order supervisor, questions, closer, children. The others are marked deferred (`memory` or
-    `cap`) and left out: not a failure, not a refusal."""
-    now = time.time() if now is None else now
+    `cap`) and left out: not a failure, not a refusal.
+
+    `heavy-job` is asked outside the lock (it takes up to its timeout, and the verdict cache has a lock of its own), for
+    the room seen without the lock; reading, deciding and writing the grants happen under one lock, with the clock read
+    inside it, and never grant more than the verdict covered."""
     ready = [r for r in rows if not r['needs_wake']]
     wake = sorted((r for r in rows if r['needs_wake']), key=wake_order)
     if not wake:
         return rows
     window = settings.RC_WAKE_PASS_MIN * 60
     cap = int(settings.RC_WAKES_PER_PASS)
-
-    def grants_of(data):
-        return {sid: t for sid, t in data['wakes'].items() if util.num(t) is not None and 0 <= now - t < window}
-
-    grants = grants_of(state_load())
-    fresh = [r for r in wake if r['session_id'] not in grants]
-    room = max(0, cap - len(grants))
-    verdict = memory_verdict(settings.RC_WAKE_NEED_PCT * min(room, len(fresh)), now) if fresh and room else None
+    seen = live_grants(state_load(), time.time() if now is None else now, window)
+    covered = min(max(0, cap - len(seen)), len([r for r in wake if r['session_id'] not in seen]))
+    verdict = memory_verdict(settings.RC_WAKE_NEED_PCT * covered) if covered else None
     with state_locked() as data:
-        grants = grants_of(data)   # again under the lock: another supervisor may have taken the room meanwhile
-        data['wakes'] = grants
-        room = max(0, cap - len(grants))
-        decided = {}
-        for row in wake:
-            sid = row['session_id']
-            if sid in grants:
-                decided[sid] = None
-            elif room and verdict == 'GO':
-                grants[sid] = now
-                room -= 1
-                decided[sid] = None
-            else:
-                decided[sid] = 'memory' if room and verdict != 'GO' else 'cap'
+        stamp = time.time() if now is None else now   # read under the lock
+        decided = decide(data, wake, stamp, verdict, covered, cap, window)
         for sid, kind in decided.items():
             entry = data['sessions'].get(sid)
             if not isinstance(entry, dict):
                 continue
             if kind:
-                entry.update(deferred=kind, deferred_at=now)
+                entry.update(deferred=kind, deferred_at=stamp)
             else:
                 entry.pop('deferred', None)
                 entry.pop('deferred_at', None)

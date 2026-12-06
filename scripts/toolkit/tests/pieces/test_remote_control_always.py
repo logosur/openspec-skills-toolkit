@@ -414,6 +414,37 @@ class LostAndAdmissionTest(SignalAndGateTest):
         self.assertNotIn('RC-DEFERRED', self.run_cli('status', '--dir', self.repo_dir).stdout)
 
 
+ADMIT_DRIVER = sl.LOADER + """
+import json, time
+rc = load('sl_entry')._module('rc')
+time.sleep(max(0.0, float(sys.argv[2]) - time.time()))   # every process starts its admission at the same moment
+rows = [{'session_id': sid, 'role': 'child', 'needs_wake': True} for sid in sys.argv[3].split(',')]
+print(json.dumps([r['session_id'] for r in rc.admit(rows)]))
+"""
+
+
+class AtomicCapTest(Base):
+    """The machine-wide cap holds with many supervisors admitting at once (review defect 2)."""
+
+    def test_ten_processes_at_once_grant_and_record_exactly_the_cap(self):
+        cap = 3
+        self.write_config(remote_control_always=True, rc_wakes_per_pass=cap)
+        self.fake_heavy_job(0)
+        start = time.time() + 2.0
+        procs = [subprocess.Popen([sys.executable, '-c', ADMIT_DRIVER, sl.ENTRY, repr(start), f'p{n}_a,p{n}_b'],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env, cwd=self.tmp)
+                 for n in range(10)]
+        granted = []
+        for proc in procs:
+            out, err = proc.communicate(timeout=60)
+            self.assertEqual(proc.returncode, 0, err)
+            granted += json.loads(out)
+        with open(self.state_path()) as handle:
+            recorded = json.load(handle)['wakes']
+        self.assertEqual(len(granted), cap, granted)
+        self.assertEqual(sorted(recorded), sorted(granted))
+
+
 class DeadSupervisorTextTest(Base):
     """The wake-up text of a dead supervisor asks for the Remote Control check in the same turn (design D5)."""
 

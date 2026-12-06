@@ -54,7 +54,13 @@ A session without a process is proposed for a wake only through an admission:
 1. Order: supervisor, questions session, closing session, other children (by id). The questions session is first among
    the ones that can be woken, because it is where the developer answers from his phone.
 2. Cap: at most `rc_wakes_per_pass` (default 2) proposed wakes machine-wide in each `rc_wake_pass_min` (default 5)
-   minutes, kept in `rc.json` (`wakes`). A session already granted in the current pass keeps its grant.
+   minutes, kept in `rc.json` (`wakes`). A session already granted in the current pass keeps its grant. The cap is
+   atomic across supervisors: `heavy-job` is asked outside the lock (it may take seconds, and the verdict cache has
+   its own lock), for the room seen without it; then one file lock covers reading the grants, deciding and writing
+   them, with the clock read inside the lock. A grant counts while `now - stamp < window`, so a stamp taken a moment
+   later by another process counts too; expired grants are pruned in place and new ones are added, never written over
+   a copy; and no call grants more than the number its memory verdict covered. The decision is a pure function
+   (`rc.decide`) of the state, the rows, the clock and the verdict.
 3. Memory: before granting new wakes, `heavy-job memory --need <rc_wake_need_pct x new grants>` (default 3 % per
    session). GO grants; WAIT or UNKNOWN grants nothing; the verdict is cached 60 s. Without `heavy-job` installed (the
    module is optional) there is no admission to pass.
