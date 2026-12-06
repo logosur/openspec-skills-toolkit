@@ -97,7 +97,7 @@ Each fix has its own test; `evidence/fixes-undone.txt` says which one fails when
       same pass (the watcher admits only the sessions due; the hook only those with a block left). Check: `RC`
       `EpisodeTest`.
 - [x] 8.2 The time objective, said as it is (design D5): less than 12.5 minutes from the moment the supervisors have a
-      process, and between about 10 and about 25 minutes from the return of the app (it depends on the 15-minute task
+      process (with a condition added in 9.4), and between about 10 and about 25 minutes from the return of the app (it depends on the 15-minute task
       that wakes the dead supervisors); no text promises 20 minutes from the return of the app. No change of behaviour.
       Check: `RC` `PriorityTest` (both figures asserted on the simulated count); `grep` of the change, README and skill.
 - [x] 8.3 Catalog gate on the folded text (design D2): names searched without backslashes, ignoring case, `-` as `_`;
@@ -131,3 +131,10 @@ One item, one commit, its test; the test fails without the change (checked by un
       sessions it is due to signal. Both tests fail with their fix undone (checked once, by undoing each). Check: `RC`
       `EpisodeTest` (`test_a_loss_right_after_an_on_report_with_a_process_signals_again`,
       `test_a_pass_admits_only_the_sessions_it_is_due_to_signal`).
+- [x] 9.4 The time figures say their condition (design D5): the questions sessions are on about 9 minutes after a
+      supervisor's first admission pass, so less than 12.5 minutes from its process only when that pass comes within about
+      3.5 minutes of it, and with `revive_max_per_pass` 0; the spec, the design, the test and the `README.md` say so, and
+      the README gives only the order of magnitude. Check: `RC` `PriorityTest`
+      (`test_the_12_5_minute_bound_holds_only_while_the_first_admission_comes_soon_enough`; it fails if a pass 4 minutes
+      late still reads under 12.5).
+
