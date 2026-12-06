@@ -7,6 +7,7 @@ HOME, the config directory and the state directory are temporary. No real system
 """
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -57,7 +58,8 @@ class ScopeCase(unittest.TestCase):
                         HEAVY_JOB_SCOPE_LAUNCHER='systemd', HEAVY_JOB_SYSTEMD_RUN=self.fake,
                         FAKE_SYSTEMD_RUN_LOG=self.log, XDG_RUNTIME_DIR=self.runtime,
                         PROJECT_PAUSE_BIN=os.path.join(self.tmp, 'none'), CLOUD_TESTS_BIN=os.path.join(self.tmp, 'none'),
-                        HEAVY_JOB_INTERVENTIONS_LOG=os.path.join(self.tmp, 'i.log'))
+                        HEAVY_JOB_INTERVENTIONS_LOG=os.path.join(self.tmp, 'i.log'),
+                        HEAVY_JOB_SESSION_NAME='no-such-session-process')
         for key in ('HEAVY_JOB_ID', 'HEAVY_JOB_SLOT', 'HEAVY_JOB_OWNER', 'HEAVY_JOB_STATE', 'FAKE_SYSTEMD_RUN_FAIL',
                     'FAKE_SYSTEMD_RUN_FAIL_PROBE', 'FAKE_SYSTEMD_RUN_HANG', 'FAKE_SYSTEMD_RUN_HANG_PROBE'):
             self.env.pop(key, None)
@@ -272,6 +274,198 @@ class ParentDeathTest(ScopeCase):
         wrapper.wait()
         time.sleep(1.0)
         self.assertTrue(self.alive(child))
+
+
+def alive(pid):
+    try:
+        with open(f'/proc/{pid}/stat') as handle:
+            return handle.read().split(')')[-1].split()[0] not in ('Z', 'X')
+    except OSError:
+        return False
+
+
+def wait_until(check, seconds=15.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if check():
+            return True
+        time.sleep(0.05)
+    return check()
+
+
+def guards_of(job_id):
+    """Pids of the `_guard` helpers of a job, read from /proc."""
+    found = []
+    for name in os.listdir('/proc'):
+        if name.isdigit():
+            try:
+                with open(f'/proc/{name}/cmdline', 'rb') as handle:
+                    words = handle.read().split(b'\0')
+            except OSError:
+                continue
+            if b'_guard' in words and job_id.encode() in words:
+                found.append(int(name))
+    return found
+
+
+TREE = ('import os, subprocess, sys, time; d = sys.argv[1]; '
+        'sleeper = subprocess.Popen(["sleep", "60"]); '
+        'open(d + "/sleep.pid", "w").write(str(sleeper.pid)); open(d + "/main.pid", "w").write(str(os.getpid())); '
+        'open(d + "/job.id", "w").write(os.environ["HEAVY_JOB_ID"]); sleeper.wait()')
+
+
+class GuardTest(ScopeCase):
+    """The whole scope of a job dies with its launcher: PR_SET_PDEATHSIG only reaches the command itself, so a child of
+    the command (`sleep` under `sh`) used to stay in the scope with the slot. The guard (`_guard`) stops it."""
+
+    def tree_dir(self):
+        path = os.path.join(self.tmp, 'tree')
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def start_run(self, env, *extra):
+        directory = self.tree_dir()
+        wrapper = subprocess.Popen([sys.executable, SCRIPT, 'run', *extra, '--', *self.py(TREE), directory], env=env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd=self.tmp)
+        self.addCleanup(self.finish, wrapper)
+        pids = {}
+        for name in ('sleep.pid', 'main.pid', 'job.id'):
+            path = os.path.join(directory, name)
+            self.assertTrue(wait_until(lambda: os.path.exists(path) and os.path.getsize(path) > 0, 20),
+                            f'the command did not start ({name})')
+            with open(path) as handle:
+                pids[name] = handle.read()
+        self.addCleanup(self.kill_quietly, int(pids['sleep.pid']), int(pids['main.pid']))
+        return wrapper, int(pids['sleep.pid']), int(pids['main.pid']), pids['job.id']
+
+    @staticmethod
+    def finish(wrapper):
+        if wrapper.poll() is None:
+            wrapper.kill()      # our own subprocess
+        wrapper.wait()
+        if wrapper.stderr:
+            wrapper.stderr.close()
+
+    @staticmethod
+    def kill_quietly(*pids):
+        for pid in pids:       # grandchildren this test started itself, by pid
+            if alive(pid):
+                os.kill(pid, signal.SIGKILL)
+
+    def test_killing_the_wrapper_takes_the_children_and_frees_the_slot(self):
+        wrapper, sleeper, main, job = self.start_run(self.env)
+        guards = guards_of(job)
+        self.assertEqual(len(guards), 1, 'one guard watches the job')
+        def holds_slot():
+            try:
+                return any('slot-' in os.readlink(f'/proc/{guards[0]}/fd/{n}') for n in os.listdir(f'/proc/{guards[0]}/fd'))
+            except OSError:
+                return True
+        self.assertTrue(wait_until(lambda: not holds_slot(), 10), 'the guard must not hold the slot')
+        busy = self.hj('run', '--no-wait', '--', *self.py('pass'))
+        self.assertEqual(busy.returncode, 75, 'the slot is taken while the job runs')
+        began = time.monotonic()
+        wrapper.kill()
+        wrapper.wait()
+        self.assertTrue(wait_until(lambda: not alive(sleeper), 10), 'the child of the command was stopped')
+        stopped_after = time.monotonic() - began
+        self.assertFalse(alive(main))
+        self.assertTrue(wait_until(lambda: self.hj('run', '--no-wait', '--', *self.py('pass')).returncode == 0, 10),
+                        'the slot is free again')
+        self.assertTrue(wait_until(lambda: not guards_of(job), 10), 'the guard left')
+        self.assertLess(stopped_after, 8)
+        with open(os.path.join(self.tmp, 'state', 'guard.log')) as handle:
+            self.assertIn('el lanzador murió', handle.read())
+
+    def test_a_job_that_ends_on_its_own_leaves_no_guard_and_no_complaint(self):
+        directory = self.tree_dir()
+        code = ('import os, sys; open(sys.argv[1] + "/job.id", "w").write(os.environ["HEAVY_JOB_ID"])')
+        out = self.hj('run', '--', *self.py(code), directory)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn('dejó', out.stderr, 'the guard is not reported as a leftover')
+        with open(os.path.join(directory, 'job.id')) as handle:
+            job = handle.read()
+        self.assertTrue(wait_until(lambda: not guards_of(job), 10), 'the guard leaves when the job ends')
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'state', 'guard.log')), 'it stopped nothing')
+
+    def test_switched_off_there_is_no_guard_and_the_children_stay(self):
+        self.write_config(pdeathsig=False)
+        wrapper, sleeper, main, job = self.start_run(self.env)
+        self.assertEqual(guards_of(job), [])
+        wrapper.kill()
+        wrapper.wait()
+        time.sleep(1.5)
+        self.assertTrue(alive(sleeper), 'before this change: the child outlives the wrapper')
+        self.assertTrue(alive(main))
+
+    def test_a_detached_job_has_no_guard(self):
+        env = dict(self.env, HEAVY_JOB_DETACHED_DIR=os.path.join(self.tmp, 'detached'), HEAVY_JOB_DETACH_LAUNCHER='setsid')
+        directory = self.tree_dir()
+        code = ('import os, sys, time; open(sys.argv[1] + "/job.id", "w").write(os.environ["HEAVY_JOB_ID"]); time.sleep(1)')
+        out = self.hj('run', '--detach', '--', *self.py(code), directory, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        path = os.path.join(directory, 'job.id')
+        self.assertTrue(wait_until(lambda: os.path.exists(path) and os.path.getsize(path) > 0, 20))
+        with open(path) as handle:
+            self.assertEqual(guards_of(handle.read()), [])
+        self.assertEqual(self.hj('wait', '--timeout', '30', out.stdout.split()[0], env=env).returncode, 0)
+
+    def test_hold_dies_with_the_session_that_launched_it(self):
+        """`hold` has no wrapper: the watched launcher is the nearest ancestor named like the session process (here a
+        stand-in copy of sh). Everything the command left in its scope stops when that session dies."""
+        directory = self.tree_dir()
+        stand_in = os.path.join(self.tmp, 'fakesession')
+        shutil.copy('/bin/sh', stand_in)
+        env = dict(self.env, HEAVY_JOB_SESSION_NAME='fakesession')
+        line = ' '.join(shlex.quote(part) for part in
+                        [sys.executable, SCRIPT, 'hold', '--kind', 'emulator', '--', *self.py(TREE), directory])
+        session = subprocess.Popen([stand_in, '-c', f'{line}; echo ended'], env=env, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, cwd=self.tmp)
+        self.addCleanup(self.finish, session)
+        pids = {}
+        for name in ('sleep.pid', 'main.pid', 'job.id'):
+            path = os.path.join(directory, name)
+            self.assertTrue(wait_until(lambda: os.path.exists(path) and os.path.getsize(path) > 0, 20), name)
+            with open(path) as handle:
+                pids[name] = handle.read()
+        sleeper, main, job = int(pids['sleep.pid']), int(pids['main.pid']), pids['job.id']
+        self.addCleanup(self.kill_quietly, sleeper, main)
+        self.assertTrue(wait_until(lambda: len(guards_of(job)) == 1, 10), 'the hold has its guard')
+        time.sleep(1.0)
+        self.assertTrue(alive(sleeper) and alive(main), 'nothing is stopped while the session lives')
+        session.kill()
+        session.wait()
+        self.assertTrue(wait_until(lambda: not alive(sleeper) and not alive(main), 10),
+                        'the command and its child stopped with the session')
+        self.assertTrue(wait_until(lambda: self.hj('run', '--no-wait', '--', *self.py('pass')).returncode == 0, 10))
+        self.assertTrue(wait_until(lambda: not guards_of(job), 10))
+
+    def test_hold_whose_command_ends_leaves_no_guard_behind(self):
+        directory = self.tree_dir()
+        stand_in = os.path.join(self.tmp, 'fakesession')
+        shutil.copy('/bin/sh', stand_in)
+        env = dict(self.env, HEAVY_JOB_SESSION_NAME='fakesession')
+        code = 'import os, sys; open(sys.argv[1] + "/job.id", "w").write(os.environ["HEAVY_JOB_ID"])'
+        line = ' '.join(shlex.quote(part) for part in [sys.executable, SCRIPT, 'hold', '--', *self.py(code), directory])
+        done = subprocess.run([stand_in, '-c', f'{line}; echo ended'], env=env, capture_output=True, text=True,
+                              cwd=self.tmp, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(os.path.join(directory, 'job.id')) as handle:
+            job = handle.read()
+        self.assertTrue(wait_until(lambda: not guards_of(job), 10), 'the guard retires with the job')
+
+    def test_hold_outside_a_session_watches_nothing(self):
+        directory = self.tree_dir()
+        code = 'import os, sys, time; open(sys.argv[1] + "/job.id", "w").write(os.environ["HEAVY_JOB_ID"]); time.sleep(1.5)'
+        process = subprocess.Popen([sys.executable, SCRIPT, 'hold', '--', *self.py(code), directory], env=self.env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=self.tmp)
+        self.addCleanup(self.finish, process)
+        path = os.path.join(directory, 'job.id')
+        self.assertTrue(wait_until(lambda: os.path.exists(path) and os.path.getsize(path) > 0, 20))
+        with open(path) as handle:
+            self.assertEqual(guards_of(handle.read()), [])
+        process.wait(timeout=30)
+        self.assertEqual(process.returncode, 0)
 
 
 if __name__ == '__main__':

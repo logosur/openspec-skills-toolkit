@@ -45,22 +45,50 @@ command SHALL keep its pid, terminal output, exit code, job mark, slot fds and p
 - **WHEN** it starts the command
 - **THEN** no scope is created
 
-### Requirement: An attached job stops when its wrapper dies
+### Requirement: An attached job stops, whole, when its launcher dies
 
-`heavy-job run` SHALL ask the kernel to send SIGTERM to the command when the wrapper dies, unless `pdeathsig` is
-false. `hold` and `--detach` SHALL NOT set it.
+With `pdeathsig` true (default), `heavy-job run` and `heavy-job hold` SHALL stop EVERY process of the job's scope
+(SIGTERM, a short grace, SIGKILL) when their launcher dies, also by SIGKILL, and free the slot. `--detach` SHALL
+start no watcher. With `pdeathsig` false only the command receives SIGTERM. The README, the rule and `heavy-job --help`
+SHALL say that a job dies with the session that launched it and that `--detach` survives.
+
+#### Scenario: how the watcher behaves
+
+- **GIVEN** a job with a watcher
+- **WHEN** it waits
+- **THEN** it blocks on descriptors, stops only what carries the job's mark or runs in its exact unit (never the
+  cgroup of the app) and leaves quietly when the job ends; the launcher of `run` is its wrapper, the launcher of
+  `hold` is the nearest ancestor named `claude`, and with none nothing is watched
 
 #### Scenario: the wrapper is killed
 
-- **GIVEN** `heavy-job run -- CMD` with CMD sleeping
+- **GIVEN** `heavy-job run -- CMD` where CMD is a shell that starts a `sleep` and waits for it
 - **WHEN** the wrapper receives SIGKILL
-- **THEN** CMD ends within a few seconds
+- **THEN** CMD and its `sleep` end within a few seconds, the scope is inactive and the next `run --no-wait` gets the slot
+
+#### Scenario: the session of a hold dies
+
+- **GIVEN** a `hold` launched from a session process, whose command left a child
+- **WHEN** that session process dies
+- **THEN** the command and its child end and the slot is free
+
+#### Scenario: a job that ends on its own
+
+- **GIVEN** a `run` whose command ends
+- **WHEN** it returns
+- **THEN** no guard is left, nothing is reported as left over and no stop is logged
 
 #### Scenario: switched off
 
 - **GIVEN** `pdeathsig` false
 - **WHEN** the wrapper receives SIGKILL
-- **THEN** CMD keeps running
+- **THEN** no guard exists and the children of CMD keep running
+
+#### Scenario: detached
+
+- **GIVEN** `heavy-job run --detach -- CMD`
+- **WHEN** the job runs
+- **THEN** it has no guard and survives the session that launched it
 
 ### Requirement: Admission waits on user memory pressure and app size
 
