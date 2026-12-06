@@ -310,6 +310,21 @@ class OomEffectTest(OomCase):
         self.assertIn('Comprobado: el atributo del cgroup y su dueño. No comprobado: que systemd-oomd lo respete bajo '
                       'presión de memoria.', out)
 
+    def test_status_json_carries_what_was_and_was_not_checked(self):
+        """Third review: the text said what `efectivo: sí` rests on, the JSON that tools read did not."""
+        self.env['FAKE_PREF'] = 'avoid'
+        self.put_attr(APP)
+        scope = json.loads(self.hj('oom-avoid', 'status', '--json').stdout)['scope']
+        self.assertEqual(scope, {'checked': 'el atributo del cgroup y su dueño',
+                                 'not_checked': 'que systemd-oomd lo respete bajo presión de memoria', 'shown': True})
+        text = self.hj('oom-avoid', 'status').stdout
+        self.assertIn(f'Comprobado: {scope["checked"]}. No comprobado: {scope["not_checked"]}.', text)
+
+    def test_status_json_says_the_note_is_not_shown_when_nothing_is_effective(self):
+        scope = json.loads(self.hj('oom-avoid', 'status', '--json').stdout)['scope']
+        self.assertFalse(scope['shown'])
+        self.assertTrue(scope['checked'] and scope['not_checked'])
+
     def test_status_does_not_describe_what_was_checked_when_nothing_is_effective(self):
         self.assertNotIn('Comprobado:', self.hj('oom-avoid', 'status').stdout)
 

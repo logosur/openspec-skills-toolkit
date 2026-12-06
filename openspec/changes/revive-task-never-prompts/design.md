@@ -40,7 +40,14 @@ Names are searched after folding the text: without markdown backslashes, ignorin
 and the short name, with the boundary rule of a word (a name that is the head or the tail of a longer word is not the
 name) judged on the original characters. So `set\_remote\_control`, `SET_REMOTE_CONTROL` and `set-remote-control` are
 the name, outside the block and inside it, where only the exact form of the list is an item (`- SET_REMOTE_CONTROL` is an
-error). The limit of the method: it sees names, so an order that describes the tool without naming it («activa el
+error). The folding also reads every dash (U+2010 to U+2015, U+2011, U+2212, U+FF0D) as `_`, drops invisible format characters
+(zero width, soft hyphen), reads full-width letters as the letters (compatibility form), and compares the name with an
+optional separator between its words, so `setRemoteControl`, `ask-user-question` and a name wrapped over two lines next to
+an underscore are the name. Blanks beside the underscore (`set_remote _control`), HTML character references
+(`&#95;`, `&lowbar;`, `&#x5f;`) and combining marks over a letter are folded too. Underscores written around a name do not make a longer word of it (`_set_remote_control_`
+is the name); a letter or a digit behind them does (`start_session_x` is not). Not covered: look-alike letters from
+another alphabet, a name split over two lines with no separator at the break, words separated only by blanks (it is the
+sentence «set remote control», which prose says), and a name cut by markdown code spans (`set`_`remote`). The limit of the method: it sees names, so an order that describes the tool without naming it («activa el
 control remoto de esa sesión con la herramienta de la app») gets through; for what a task follows from a command, the
 source of that text is checked instead (next paragraph). The same limit is written in `README.md`.
 
@@ -149,15 +156,29 @@ without a process, memory GO and the defaults (2 wakes per 2-minute window machi
 minutes, one turn of about a minute to wake a session and switch it on):
 
 - The cap gives one wake a minute. The 10 questions sessions go first machine-wide, and no closing session takes a place
-  before them (the first-pass hold above), so they take exactly 5 windows: the last one is granted about 8 minutes after
-  the supervisors are back and is on about a minute later (simulated: 9.9 min).
+  before them (the first-pass hold above), so they take exactly 5 windows: the last one is granted 8 minutes after the
+  supervisors' first admission pass and is on about a minute later (simulated: 9.0 min from that pass; 9.9 min from the
+  return of the app when the supervisors come back at once, which adds their first poll).
 - The 19 auxiliaries follow at the same rate: about 20 minutes more (simulated: 31.7 min from the return).
-- The bound is **12.5 minutes from the moment the supervisors have a process again**, with memory GO. It does not
+- The count above is from a supervisor's **first admission pass**, which is the end of its revive turn: its last
+  questions session is granted 8 minutes after it (5 windows of 2 minutes, the first at minute 0) and is on 1 minute
+  later, so 9 minutes. From the moment the supervisor has a process the time is those 9 minutes plus the minutes until
+  that first pass, one for one (simulated: 0 minutes 9.0, 2 minutes 11.0, 3 minutes 12.0, 4 minutes 13.0, 5 minutes
+  14.0). So **less than 12.5 minutes holds only while the first pass comes within 12.5 - 9 = 3.5 minutes of the process**;
+  a revive turn that lasts 5 minutes gives about 14. The count also assumes `revive_max_per_pass` 0 (no cap on how
+  many supervisors the task revives in one pass); a cap spreads the supervisors over several passes of the task and the
+  time grows by the number of 15-minute passes it needs.
+- The bound is **12.5 minutes from the moment the supervisors have a process again, under that condition**, with memory GO. It does not
   count the time until they have one: a supervisor that came back with the app polls `rc` at once, but one that stayed
   dead is woken only by the task of the app, which runs every 15 minutes, so from the return of the app the questions
-  sessions are on between about 10 minutes (supervisors back at once, 9.9 simulated) and about 25 minutes (every
+  sessions are on between about 10 minutes (supervisors back at once, 9.9 simulated from the return of the app) and about 25 minutes (every
   supervisor woken by the first run of the task at minute 15: 24.9 simulated; two woken then and the rest back: 18.1;
   four: 20.3). The documents and tests say these two figures; none promises 20 minutes from the return of the app.
+- **Known limit: a clock that steps back.** A grant dated more than a window ahead of `now` is invalid and no longer
+  fills a place of the cap (D14, minors). When the clock steps back by more than a window (120 s) the grants taken just
+  before it are dropped all at once, so for one pass the cap can be exceeded by the number of wakes already granted. It
+  happens once per step and the next pass counts from the new clock; fixing it would need a monotonic clock shared by
+  every process that takes a grant, which the state file does not give. Not changed here.
 - With the task every 5 minutes the worst case would be 14.9 minutes; 4 wakes per window instead of 2 would give 20.9.
   Neither is changed here: the task's period is set in the app, and the cap was decided for memory.
 

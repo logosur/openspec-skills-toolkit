@@ -466,10 +466,10 @@ import json
 rc = load('sl_entry')._module('rc')
 
 
-def simulate(backs, aux, verdict='GO', cap=2, window=120, poll=120, turn=60, horizon=3 * 3600):
+def simulate(backs, aux, verdict='GO', cap=2, window=120, poll=120, turn=60, horizon=3 * 3600, since=None):
     \"\"\"Second at which each session has Remote Control on again, with the real admission (`rc.decide`) and a fake
-    clock. `backs`: second each supervisor is back (its revive turn calls the admission at once, then its watcher every
-    `poll` s); every supervision has a questions session and `aux[key]` auxiliaries (closing session, children), all
+    clock. `backs`: second each supervisor's first admission runs (then its watcher every `poll` s); `since`: second each
+    supervisor has a process (default: the same second, the revive turn calls the admission at once); every supervision has a questions session and `aux[key]` auxiliaries (closing session, children), all
     without a process. A granted session is woken and switched on one turn later.\"\"\"
     data = {'sessions': {}, 'blocks': {}, 'wakes': {}, 'pending': {}, 'noted': {}}
     rows = {k: [{'session_id': f'{k}-q', 'role': 'questions', 'needs_wake': True}]
@@ -488,7 +488,10 @@ def simulate(backs, aux, verdict='GO', cap=2, window=120, poll=120, turn=60, hor
     on = {sid: t + turn for sid, t in granted.items()}
     questions = [on.get(f'{k}-q') for k in backs]
     aux_on = [on.get(f'{k}-a{i}') for k in backs for i in range(aux[k])]
+    since = since or backs
+    own = [on.get(f'{k}-q') - since[k] if f'{k}-q' in on else None for k in backs]
     return {'questions_min': None if None in questions else max(questions) / 60,
+            'from_process_min': None if None in own else max(own) / 60,
             'aux_min': None if None in aux_on else max(aux_on) / 60, 'granted': len(granted)}
 
 
@@ -497,15 +500,18 @@ aux = {k: 1 if k == 's9' else 2 for k in keys}             # 10 questions sessio
 back_at_once = {k: 6 * i for i, k in enumerate(keys)}      # every supervisor back when the app returns
 two_late = dict(back_at_once, s8=900, s9=906)              # two of them woken by the revive task at minute 15
 all_late = {k: 900 + 6 * i for i, k in enumerate(keys)}    # every one woken by the task at minute 15 (known limit)
+late = lambda minutes: simulate({k: b + 60 * minutes for k, b in back_at_once.items()}, aux, since=back_at_once)
 print(json.dumps({'at_once': simulate(back_at_once, aux), 'two_late': simulate(two_late, aux),
-                  'all_late': simulate(all_late, aux), 'wait': simulate(back_at_once, aux, verdict='WAIT')}))
+                  'all_late': simulate(all_late, aux), 'wait': simulate(back_at_once, aux, verdict='WAIT'),
+                  'first_pass_after': {str(m): late(m) for m in (0, 2, 3, 4, 5)}}))
 """
 
 
 class PriorityTest(Base):
-    """Priority across the machine and the time objective (review defect 3, design D5): less than 12.5 minutes from the
-    moment the supervisors have a process again, and between about 10 and about 25 minutes from the return of the app,
-    because the supervisors that stayed dead are woken only by the task of the app, which runs every 15 minutes."""
+    """Priority across the machine and the time objective (review defect 3, design D5): about 9 minutes from the moment
+    a supervisor has a process plus the time until its first admission pass, so less than 12.5 only when that pass comes
+    within about 3.5 minutes; between about 10 and about 25 minutes from the return of the app, because the supervisors
+    that stayed dead are woken only by the task of the app, which runs every 15 minutes. Both with `revive_max_per_pass` 0."""
 
     def test_the_questions_sessions_are_back_within_12_5_minutes_of_their_supervisors(self):
         out = json.loads(self.python(SIMULATION))
@@ -521,6 +527,17 @@ class PriorityTest(Base):
         self.assertIsNotNone(out['at_once']['aux_min'])   # the auxiliaries come back too, after the questions sessions
         self.assertGreater(out['at_once']['aux_min'], out['at_once']['questions_min'])
         self.assertEqual(out['wait']['granted'], 0)       # memory WAIT: nobody is woken
+
+    def test_the_12_5_minute_bound_holds_only_while_the_first_admission_comes_soon_enough(self):
+        """Third review: the bound counts from the supervisor having a process, and the count is about 9 minutes plus the
+        minutes until its first admission pass (the end of its revive turn); past about 3.5 minutes it no longer holds."""
+        later = json.loads(self.python(SIMULATION))['first_pass_after']
+        self.assertAlmostEqual(later['0']['from_process_min'], 9.0, delta=0.5)
+        for minutes in (0, 2, 3):
+            self.assertLess(later[str(minutes)]['from_process_min'], 12.5, minutes)
+        for minutes in (4, 5):
+            self.assertGreater(later[str(minutes)]['from_process_min'], 12.5, minutes)
+        self.assertAlmostEqual(later['5']['from_process_min'] - later['0']['from_process_min'], 5.0, delta=0.5)
 
     def test_a_lower_wake_waits_for_another_supervisions_questions_session(self):
         self.write_config(remote_control_always=True, rc_off_grace_min=10)
@@ -628,6 +645,38 @@ class FirstPassTest(Base):
         self.assertIn('RCOFF 1 local_child', SignalAndGateTest.wait(self))
         with open(self.state_path()) as handle:
             self.assertNotIn('other-project', json.load(handle)['pending'])    # and it is dropped
+
+
+FUTURE_STAMPS = sl.LOADER + """
+import json, time
+rc = load('sl_entry')._module('rc')
+now = time.time()
+data = {'wakes': {'far': now + 3600, 'near': now + 5, 'old': now - 500, 'bad': 'x'},
+        'pending': {'k': {'questions': now - 10}, 'gone': {'questions': now - 10}},
+        'noted': {'k': now + 3600, 'gone': now - 10}}
+live = sorted(rc.live_grants(data, now, 120))
+rc.pending_notes(data, now, 120)
+print(json.dumps({'live': live, 'noted': sorted(data['noted']),
+                  'signal_future': rc.signal_due({'signaled_at': now + 3600}, now),
+                  'signal_recent': rc.signal_due({'signaled_at': now - 60}, now),
+                  'signal_never': rc.signal_due({}, now)}))
+"""
+
+
+class FutureStampsTest(Base):
+    """Third review, minors: a stamp dated in the future (a clock that stepped back, a bad write) is invalid and holds
+    nothing: not a grant that fills a place of the cap, not the date a supervision first noted its wakes, and not a
+    signal that silences the next one."""
+
+    def test_future_stamps_are_invalid(self):
+        out = json.loads(self.python(FUTURE_STAMPS))
+        # a grant a little ahead of now counts (another process took it a moment later); one far ahead is dropped
+        self.assertEqual(out['live'], ['near'])
+        # `noted` dated in the future is dropped even while the supervision has a note; a valid one stays
+        self.assertEqual(out['noted'], ['gone'])
+        self.assertTrue(out['signal_future'])
+        self.assertFalse(out['signal_recent'])
+        self.assertTrue(out['signal_never'])
 
 
 class HookBudgetTest(Base):
@@ -812,6 +861,33 @@ class EpisodeTest(Base):
         self.assertEqual(self.stop(), '')                        # its third block is not allowed in the window
         self.assertEqual(self.grants(), {})                      # so the pass took nothing for it
 
+    def test_a_loss_right_after_an_on_report_with_a_process_signals_again(self):
+        """Third review, `record()`: the report that finds the session on and with a process ends its episode at once,
+        so a loss before the watcher runs again is a new episode (the watcher's own close never ran in between)."""
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.process('local_box')                                # woken, switched on and reported on, in one go
+        self.report('local_box', 'on')
+        self.kill('local_box')                                   # lost again before the watcher is rearmed
+        self.edit_state(lambda data: data['wakes'].clear())
+        self.assertIn('RCOFF 1 local_box', self.wait())
+
+    def test_a_pass_admits_only_the_sessions_it_is_due_to_signal(self):
+        """Third review, `events()`: a session signalled and never woken (its episode is open, the window is over) takes no
+        grant of the cap in a pass where another one is newly lost; only the one that gets its signal does."""
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=2)
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.edit_state(lambda data: (data['wakes'].clear(),
+                                      data['noted'].update({k: t - 200 for k, t in data['noted'].items()})))
+        self.report('local_closer', 'on')
+        self.kill('local_closer')
+        self.settled()
+        self.assertIn('local_closer', self.wait())
+        self.assertEqual(sorted(self.grants()), ['local_closer'])
+
     def test_a_quiet_session_with_a_process_is_named_with_a_new_one(self):
         self.off('local_child', 20)
         self.assertIn('RCOFF 1 local_child', self.wait())
@@ -909,7 +985,8 @@ class MinorFixesTest(Base):
 
     def test_the_changelog_says_what_the_code_does_with_a_declined_mark(self):
         text = (sl.REPO_ROOT / 'global/skills/supervisa-sesiones/reference/cambios.md').read_text(encoding='utf-8')
-        entry = text.split('## 2026-12-06', 1)[1].split('\n## ', 1)[0]
+        # the entry of this change by its title: there is another one of the same date (about the memory wait)
+        entry = text.split('## 2026-12-06: la tarea de reanimación', 1)[1].split('\n## ', 1)[0]
         self.assertNotIn('inténtalo igual', entry)
         self.assertIn('no sale en `RCOFF`', entry)
         # a declined session without a process is woken through the same memory check, one at a time (second review)
