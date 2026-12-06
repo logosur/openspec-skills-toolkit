@@ -24,13 +24,18 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
    anotara `on` u `off`, sale en `RCOFF` sin esperar la gracia, y sigue saliendo después de despertarla hasta que anotes
    `on`. Una sesión sin proceso solo sale si pasa la admisión
    de memoria y el cupo de despertares de la pasada (2 cada 2 minutos en toda la máquina; las de preguntas de todas las
-   supervisiones primero); las demás quedan aplazadas (`deferred=memory`, `cap` o `priority`) y no son un fallo.
+   supervisiones primero); las demás quedan aplazadas (`deferred=memory`, `cap`, `priority` o `settle`) y no son un fallo.
+   `RCOFF` sale una vez por episodio de pérdida: si recuperas la sesión (encendida y con proceso) y la pierde otra vez, vuelve
+   a salir en el acto, y mientras el episodio siga abierto se repite como mucho cada `rc_resignal_min` minutos (30).
 2. Una vez ahora, si `remote_control_always` está activa y el proyecto no está en pausa: ejecuta `supervisor-lock rc` y
    activa el Remote Control de tus sesiones que no estén `on`, primero las que tienen proceso. Despierta solo las que
    `RCOFF` o el hook de fin de turno te propongan. Una sesión con la marca `declined` (la ponía la tarea antes de este
    cambio) no sale en `RCOFF` ni en el hook durante 24 horas; `rc` la muestra con `declined`. Esa marca no era una
-   negativa del desarrollador: actívale el Remote Control una vez a mano (si `rc` dice `wake`, despiértala antes) y
-   anota `rc --report <id>=on`, que borra la marca.
+   negativa del desarrollador: actívale el Remote Control una vez a mano y anota `rc --report <id>=on`, que borra la
+   marca. Si `rc` dice `wake` (no tiene proceso), despertarla también es abrir una sesión local y pasa por el mismo
+   control de memoria que las demás: antes `~/.claude/scripts/heavy-job memory --need 3`; con GO la despiertas y con WAIT
+   no (esperas a que haya memoria), y de una en una: hasta que la anterior no tiene proceso y Remote Control, no
+   despiertas la siguiente.
 
 ## 2026-12-05 (5): los workflows automáticos los decides tú, no el desarrollador
 

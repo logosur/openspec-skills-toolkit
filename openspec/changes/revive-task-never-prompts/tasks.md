@@ -103,3 +103,7 @@ Each fix has its own test; `evidence/fixes-undone.txt` says which one fails when
       `pending` note is less than a window old (`deferred=settle`, `noted` keeps the first date); a note dated in the
       future is invalid (also 8.5). Check: `RC` `FirstPassTest` (10 real processes at once, cap 2, GO: only questions
       sessions granted; a lone supervision wakes its auxiliary on the second window; a future note holds nobody back).
+- [x] 8.5 Minor fixes (design D4): the 2026-12-06 entry of `cambios.md` wakes a declined session through the same memory
+      check, one at a time, and says the episode rule; a pending note dated in the future is invalid (8.4). Check: `RC`
+      `MinorFixesTest` `the_changelog_says_what_the_code_does_with_a_declined_mark` and `FirstPassTest`
+      `a_pending_note_dated_in_the_future_holds_nobody_back`.

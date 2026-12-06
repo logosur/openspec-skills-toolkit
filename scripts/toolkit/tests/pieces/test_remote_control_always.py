@@ -905,6 +905,10 @@ class MinorFixesTest(Base):
         entry = text.split('## 2026-12-06', 1)[1].split('\n## ', 1)[0]
         self.assertNotIn('inténtalo igual', entry)
         self.assertIn('no sale en `RCOFF`', entry)
+        # a declined session without a process is woken through the same memory check, one at a time (second review)
+        self.assertIn('heavy-job memory --need', entry)
+        self.assertIn('de una en una', entry)
+        self.assertNotIn('despiértala antes', entry)
         self.off('local_child', 20)
         self.assertEqual(self.rc('--declined', 'local_child').returncode, 0)
         self.assertNotIn('RCOFF', self.wait())                         # not in RCOFF while declined
