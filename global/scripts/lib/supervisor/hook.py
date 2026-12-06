@@ -9,9 +9,23 @@ from datetime import datetime
 
 from . import (
     actions, ask_gate, backlog, census, closable, closing, cloud,
-    deny, developer, guard_report, interrupted, language, lint,
-    lock as lock_mod, providers, rc, reports_stop, session_roles, subprojects, supervised, titles, util,
+    deny, developer, fairness, guard_report, interrupted, language, lint,
+    lock as lock_mod, providers, rc, reports_stop, session_roles, subprojects, supervised, titles, util, waits,
 )
+
+
+def first_block(blocks):
+    """The first non-empty reason of `blocks` ((name, thunk) pairs, in order). A block that raises is logged and counts
+    as empty: it must not silence the ones after it."""
+    for name, check in blocks:
+        try:
+            reason = check()
+        except Exception:
+            util.hook_log('hook-errors.log', f'stop-block {name}\n' + traceback.format_exc().rstrip())
+            continue
+        if reason:
+            return reason
+    return ''
 
 
 def in_selftest_sandbox(pid, sandbox):
@@ -114,13 +128,15 @@ def _hook_decide(raw):
             closer, closer_lock = closing.closer_lock_of(session, locks)
             if closer:
                 try:
-                    reason = closing.closer_stop(closer, closer_lock, payload) or language.english_block(payload, session)
+                    reason = (closing.closer_stop(closer, closer_lock, payload) or language.english_block(payload, session)
+                              or waits.stop_own(payload, closer_lock))
                 except Exception:
                     util.hook_log('hook-errors.log', traceback.format_exc().rstrip())
                     reason = ''
                 return json.dumps({'decision': 'block', 'reason': reason}) if reason else ''
             # a supervised session may not end its turn on a question, nor in English
-            return supervised.stop_supervised_question(payload) or supervised.stop_supervised_english(payload)
+            return (supervised.stop_supervised_question(payload) or supervised.stop_supervised_english(payload)
+                    or waits.stop_supervised(payload))
         return ask_gate.ask_gate_decide(payload, locks) if event == 'PreToolUse' else ''
     owner = locks[local]
     if event == 'Stop':
@@ -220,25 +236,32 @@ def _hook_decide(raw):
     if wait_armed(payload, local):
         # only once the watcher check passed, so this block never uses up the one block of the turn
         if not payload.get('stop_hook_active'):
+            # the developer's own messages first; a cut is resumed, never closed. Every block stands alone: one that
+            # raises (a corrupt state file) is logged and skipped, never the end of the chain (review C3)
+            reason = first_block((
+                ('developer', lambda: developer.developer_block(owner, local, payload)),
+                ('paused-limit', lambda: paused_limit_block(owner, local)),
+                ('cut', lambda: interrupted.cut_block(owner, local)),
+                ('waits', lambda: waits.stop_block(owner, local)),
+                ('queue', lambda: fairness.queue_block(owner, local)),
+                ('slots', lambda: fairness.slot_block(owner, local)),
+                ('titles', lambda: titles.stop_block(owner, local)),
+                ('actions', lambda: actions.stop_block(owner, local)),
+                ('rc', lambda: rc.stop_block(owner, local)),
+                ('closable', lambda: '' if closing.closer_attending(owner) else closable.closable_block(owner, local)),
+                ('cloud', lambda: cloud.cloud_block(owner, local)),
+                ('backlog-guard', lambda: backlog.guard_block(owner, local)),
+                ('backlog-idle', lambda: backlog.idle_block(owner, local, payload)),
+                ('english', lambda: language.english_block(payload, session)),
+                ('report', lambda: guard_report.report_block(owner, local, payload, session))))
+            # the reports session's links ride on whatever block the turn gets, or stand alone: one block per turn
             try:
-                # the developer's own messages first; a cut is resumed, never closed
-                reason = (developer.developer_block(owner, local, payload) or paused_limit_block(owner, local)
-                          or interrupted.cut_block(owner, local)
-                          or titles.stop_block(owner, local)
-                          or actions.stop_block(owner, local)
-                          or rc.stop_block(owner, local)
-                          or ('' if closing.closer_attending(owner) else closable.closable_block(owner, local))
-                          or cloud.cloud_block(owner, local)
-                          or backlog.guard_block(owner, local) or backlog.idle_block(owner, local, payload)
-                          or language.english_block(payload, session)
-                          or guard_report.report_block(owner, local, payload, session))
-                # the reports session's links ride on whatever block the turn gets, or stand alone: one block per turn
                 extra = reports_stop.stop_reasons(owner, local, payload, session)
-                if extra:
-                    reason = f'{reason}\n\n{extra}' if reason else extra
             except Exception:
                 util.hook_log('hook-errors.log', traceback.format_exc().rstrip())
-                reason = ''
+                extra = ''
+            if extra:
+                reason = f'{reason}\n\n{extra}' if reason else extra
             if reason:
                 return json.dumps({'decision': 'block', 'reason': reason})
         return ''
