@@ -32,3 +32,28 @@ Each fix was undone in a fresh `git archive HEAD` copy outside the worktree and 
     -> MinorFixesTest: the_changelog_says_what_the_code_does_with_a_declined_mark
     process start time  procStart ignored
     -> MinorFixesTest: a_reused_pid_is_not_the_sessions_process
+
+Second review (points A to E), each fix undone in a copy of the commit outside the worktree
+(test files: scripts/toolkit/tests/pieces/test_remote_control_always.py, scripts/test_validate_toolkit.py)
+A1 episode end        the signal mark is never cleared when a session is seen recovered
+    -> EpisodeTest: a_second_loss_of_the_same_session_signals_again_at_once,
+       a_session_seen_recovered_by_the_watcher_ends_its_episode
+A2 resignal           an open episode is never repeated
+    -> EpisodeTest: an_open_episode_is_repeated_only_after_the_resignal_period
+A3 no silent grants   the watcher and the hook take grants for rows that no signal or block names
+    -> a_silent_pass_takes_no_place_of_the_cap,
+       a_session_that_used_its_blocks_takes_no_grant_in_the_hook
+C  name folding       names compared as written (no folding of backslashes, case, hyphens)
+    -> ScheduledTaskApproval: spelling_variants_of_a_name_are_the_name (5 cases),
+       inside_the_block_only_the_exact_form_of_the_list_is_an_item (2 cases)
+D  first pass         no hold on the first pass of a supervision
+    -> FirstPassTest: ten_supervisions_at_once_grant_only_questions_sessions,
+       a_lone_supervision_still_wakes_its_auxiliaries_after_one_window
+E1 future notes       a pending note dated in the future counts
+    -> FirstPassTest: a_pending_note_dated_in_the_future_holds_nobody_back
+E2 changelog          cambios.md as in the reviewed commit (wake declined sessions by hand)
+    -> MinorFixesTest: the_changelog_says_what_the_code_does_with_a_declined_mark
+B  time objective     the machine-wide grants drop to one per window
+    -> PriorityTest: the_questions_sessions_are_back_within_12_5_minutes_of_their_supervisors
+       (an earlier try, a budget of 1 per call, did not fail it: the cap counts grants machine-wide, so it was not
+       a valid undo and was replaced)
