@@ -77,3 +77,12 @@ killed. Locally at most five test files per command and one test command at a ti
 - [x] 8.7 The test files of this change protect themselves when started as scripts.
       Check: `LooseScriptProtectionTest` in `test_heavy_job_scope.py` passes (static order of the imports, the package
       defaults, and a loose run of `test_heavy_job_orphans.py` with a marked fake `systemd-run` that is never called).
+
+## 9. Follow-up after the second review (2026-12-06)
+
+One item, one commit, its test; the test fails without the change (checked by undoing it once).
+
+- [x] 9.1 `oom-avoid` is effective and honest: `apply` writes the cgroup attribute and reads it back, `reset` removes it
+      and checks it, `status` reports property, attribute and `efectivo: sí/no` per unit, the `sample` pass re-checks
+      while a job runs. Facts and the open hypothesis in design D6.
+      Check: `test_heavy_job_oom_avoid.py` (`OomEffectTest`, `OomReconcileTest`, and `RealScopeTest` on a throwaway scope).

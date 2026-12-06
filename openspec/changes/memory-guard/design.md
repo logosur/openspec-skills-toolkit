@@ -26,6 +26,17 @@ reference machine are not copied here: the toolkit names no machine.
   one line and exits 1 **without running the command**.
 - **HECHO (preference xattr):** a throwaway scope started with `--property=ManagedOOMPreference=avoid` carries the
   extended attribute `user.oomd_avoid="1"` on its cgroup: the user manager conveys the preference.
+- **HECHO (the property alone is not enough, follow-up of 2026-12-06):** probed on a throwaway scope of systemd 255.4:
+  `systemctl --user set-property --runtime <unit> ManagedOOMPreference=avoid` on a live unit makes
+  `systemctl --user show -p ManagedOOMPreference` say `avoid` but leaves the cgroup WITHOUT `user.oomd_avoid`
+  (`getxattr` → `ENODATA`). `systemctl --user daemon-reload` then makes the manager write `user.oomd_avoid=1`. In the
+  other direction, `set-property … =none` leaves an existing attribute in place until the next `daemon-reload` removes it.
+  So the manager syncs the attribute only when it realizes the cgroup (creation, reload), not on a runtime property change.
+- **HECHO (the attribute can be written directly):** the cgroup directory of the user's own unit is owned by the user, and
+  `setxattr(cgroup, "user.oomd_avoid", "1")` and `removexattr` succeed and read back the same bytes the manager writes
+  (`1`). Writing it did not need `daemon-reload`, `sudo` or any other property.
+- **HECHO (owner condition):** the unit's cgroup and `user@<uid>.service` have the same owner (the user) on the reference
+  machine, which is the condition of the man page for respecting the attribute under that monitored ancestor.
 - **HECHO (man page, systemd.resource-control, 255):** for memory-pressure candidates, systemd-oomd respects those
   attributes "if the unit's cgroup is owned by root, or if the unit's cgroup owner, and the owner of the monitored
   ancestor cgroup are the same". The monitored `user@<uid>.service` cgroup and the app scope are both owned by the
@@ -177,6 +188,21 @@ Before admitting a compile-and-test job, after the slot and queue rules, `admiss
   has a new scope name, so the next job applies it again; nothing persists across a restart.
 - `oom-avoid status` prints, for each matching unit, its preference and whether the xattr is there, the owner check
   of the man page, and the policy. `--dry-run` prints the `systemctl` lines without running them.
+- **Follow-up (2026-12-06) — making it effective and telling the truth.** Decision: `apply` sets the runtime property
+  (so a later `daemon-reload` keeps the attribute instead of removing it) AND writes the attribute on the cgroup itself,
+  then reads it back; a unit counts as applied only if the read-back matches. Not `daemon-reload`: it re-realizes every
+  user unit, a side effect far wider than one attribute. `reset` sets `none` and removes the attribute, and checks it.
+  A failure on a unit is named, the other units are still done, and the command exits 1. `status` reads the attribute
+  from the cgroup and says per unit `efectivo: sí/no` and why; "yes" needs the attribute present, readable and the
+  owner condition true, and it flags a property that disagrees with the attribute (a reload would drop it). An
+  attribute that cannot be read (no xattr support, an error) is "no se pudo leer", never "absent". The `sample` pass
+  re-checks, while a job runs and `oom_avoid` is on, each matching unit and applies where the attribute is missing:
+  the app takes a new scope name when it is relaunched, and a reload may have dropped it. `HEAVY_JOB_XATTR_FAKE_DIR`
+  keeps the attributes in plain files so the double tests do not depend on the filesystem; one real test uses a
+  throwaway scope of its own and the real syscalls, and skips where there is no user manager or no attribute support.
+  **HIPÓTESIS (still not proven):** that systemd-oomd, under real pressure, honours the directly written attribute
+  exactly as it does the one the manager writes. Fact in favour: oomd reads the extended attribute of the candidate
+  cgroup, and the bytes are the same; proving it needs real pressure, which is forbidden here.
 - **HIPÓTESIS (not proven here):** that systemd-oomd picks the job before the app in a real pressure episode. Proving it
   needs real pressure, which is forbidden; the operator turns it on after review and the D5 series shows the outcome.
 - Tests: a fake `systemctl` (`HEAVY_JOB_SYSTEMCTL`) and the fake cgroup tree; the real `set-property` is never called.

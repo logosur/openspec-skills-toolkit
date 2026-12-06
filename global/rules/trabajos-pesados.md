@@ -69,7 +69,9 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   presión de memoria del usuario pasa de `admission_psi_some_max_pct` (25 %) o la app de `admission_app_scope_max_pct`
   (0: apagado); `status` dice por qué y, si la cola lleva esperando, cuántos minutos (la espera no tiene tope ni salto). `heavy-job samples` resume la muestra que el watchdog anota en cada pasada, y
   `heavy-job oom-avoid` (apagado por defecto, `oom_avoid`) pide a systemd-oomd que respete la app mientras corre un
-  trabajo en su scope.
+  trabajo en su scope: pone la propiedad `ManagedOOMPreference` y escribe el atributo `user.oomd_avoid` del cgroup (la
+  propiedad sola no lo crea), lo lee de vuelta y solo dice «aplicado» si está; `oom-avoid status` dice por unidad si es
+  efectivo y por qué.
 - **Ningún proceso sobrevive a su trabajo:** todo proceso de un trabajo lleva su marca (`HEAVY_JOB_ID`) y, al terminar
   o al pararlo (`run`, también `--detach`), `heavy-job` para los que queden vivos. Cuentan también los que pierden la
   marca (un navegador de Playwright arranca con su propio entorno): los que cuelgan del trabajo y, con `--detach`, los
