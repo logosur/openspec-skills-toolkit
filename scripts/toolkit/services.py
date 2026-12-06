@@ -310,7 +310,10 @@ def run(target: Path, ov, enable: bool, dry_run: bool) -> int:
                     was_by_hand = False
                     if old is not None and sha(old) != units.get(str(path), {}).get('sha256'):
                         backup = f'{path}.bak-{stamp}'
-                        was_by_hand = path.suffix == '.timer' and _enabled_by_hand(ud, name)
+                        # the link in `*.wants` is ours when the record says this command enabled the timer: only a link
+                        # the record does not explain was the owner's, and only that one is given back when the copy returns
+                        was_by_hand = (path.suffix == '.timer' and not units.get(str(path), {}).get('enabled')
+                                       and _enabled_by_hand(ud, name))
                         path.rename(backup)
                     path.write_text(text, encoding='utf-8')
                     previous = units.get(str(path), {})

@@ -397,6 +397,38 @@ class AppRelaunchTurnedOffAgain(ServicesBase):
         later = self.calls()[before:]
         self.assertEqual(later[-1], 'systemctl --user enable --now app-relaunch.timer', later)
 
+    def test_our_own_timer_edited_by_the_owner_is_not_enabled_again_after_the_piece_goes_off(self):
+        """`services --enable` enabled our timer; the owner edits it; the next run moves the edited copy aside. The link
+        in `*.wants` is ours, not the owner's: the copy that comes back must not be enabled without its service."""
+        code, out = self.svc('--enable', override=True)
+        self.assertEqual(code, 0, out)
+        self.hand_enable()                                     # the link `enable` leaves (the fake systemctl makes none)
+        timer = self.units / 'app-relaunch.timer'
+        timer.write_text(timer.read_text() + '# edited by the owner\n')
+        code, out = self.svc(override=True)
+        self.assertIn('the old one is', out)
+        record = json.loads((self.target / 'toolkit/services.json').read_text())
+        ours = [u for u in record['units'] if u['path'].endswith('app-relaunch.timer')][0]
+        self.assertFalse(ours['backup_enabled'])
+        before = len(self.calls())
+        self.turn(False)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        self.assertFalse((self.units / 'app-relaunch.service').exists())
+        self.assertNotIn('systemctl --user enable --now app-relaunch.timer', self.calls()[before:])
+        self.assertIn('systemctl --user disable --now app-relaunch.timer', self.calls()[before:])
+
+    def test_uninstall_does_not_enable_our_own_edited_timer_either(self):
+        self.svc('--enable', override=True)
+        self.hand_enable()
+        timer = self.units / 'app-relaunch.timer'
+        timer.write_text(timer.read_text() + '# edited by the owner\n')
+        self.svc(override=True)
+        before = len(self.calls())
+        code, out = self.run_cli('uninstall')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('systemctl --user enable --now app-relaunch.timer', self.calls()[before:])
+
     def test_a_moved_aside_timer_that_was_not_enabled_stays_disabled_when_it_comes_back(self):
         self.units.mkdir(parents=True)
         (self.units / 'app-relaunch.timer').write_text('[Timer]\nOnCalendar=hourly\n')

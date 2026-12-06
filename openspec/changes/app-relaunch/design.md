@@ -224,6 +224,15 @@ touches nothing, and `services` writes no unit.
   a unit that no longer exists. A service edited by hand while the timer is unedited still lets the timer go, which is
   harmless.
 
+## D15. A link that the record explains is not the owner's
+
+- When `services` moves an edited unit aside, it remembers whether the timer was enabled by the owner (`backup_enabled`)
+  so that the copy can be enabled again when it returns. The link in `*.wants` alone cannot tell the owner's enabling from
+  ours: `services --enable` leaves the same link. The record can: if it already says this command enabled the timer
+  (`enabled`), the link is ours and `backup_enabled` is false. Only a link the record does not explain counts as the
+  owner's. Without this, an edited copy of our own timer came back enabled after the piece was turned off, with its
+  service already removed.
+
 ## D14. Minor points of the second review
 
 - **Postponement count (1).** `defer_since` is cleared by any tick that stops at `HELD`, `NO-SESSION` or `NO-SUPERVISION`:

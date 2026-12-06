@@ -332,6 +332,14 @@ write no unit. `--dry-run` SHALL never launch, notify or write state.
 - **THEN** after the manager reloads, the restored timer is enabled again; a moved-aside timer that was not enabled
   stays disabled
 
+#### Scenario: Our own timer, edited by the owner, is not enabled again without its service
+
+- **GIVEN** `services --enable` enabled our timer, and the owner then edited it, so the next `services` moved the edited
+  copy aside
+- **WHEN** the piece is turned off and `services` runs again, or `uninstall` runs
+- **THEN** the service is removed, the timer is disabled, and the restored edited copy is not enabled: the link in
+  `*.wants` was ours, not the owner's
+
 #### Scenario: An edited timer keeps its service
 
 - **GIVEN** the timer was edited by hand and the service was not
