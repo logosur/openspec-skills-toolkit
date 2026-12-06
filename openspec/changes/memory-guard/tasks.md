@@ -1,0 +1,55 @@
+# Tasks — memory-guard
+
+Rules: one task, one goal, its check before the next. Tests are synthetic (fake `systemd-run`, `systemctl`, cgroup tree
+and pressure files in a temporary HOME); no real unit is created, no memory pressure is generated, nothing real is
+killed. Locally at most five test files per command and one test command at a time, each preceded by
+`heavy-job memory --need 3` (WAIT: no tests). The full suite runs in the cloud, not here.
+
+## 1. Spec
+
+- [x] 1.1 Write proposal, design (HECHO / INFERENCIA / HIPÓTESIS), spec and tasks.
+      Check: `openspec validate memory-guard --strict` passes.
+
+## 2. Jobs out of the app's scope (D1, D2)
+
+- [ ] 2.1 `scope_launcher()`, the `sh` shim with its pipe, the fallback, `reap_job(unit=<scope>)`; `hold` probe and
+      exec; config `scope`; `HEAVY_JOB_SCOPE_LAUNCHER`, `HEAVY_JOB_SYSTEMD_RUN`; `none` in every heavy-job test sandbox.
+      Check: `test_heavy_job_scope.py` (scoped run, exit code, output, mark, fallback, hold, detached and nested not
+      scoped, switched off) passes, and `test_heavy_job.py` still passes.
+- [ ] 2.2 `PR_SET_PDEATHSIG` in `run`'s pre-exec hook; config `pdeathsig`.
+      Check: the wrapper-killed and switched-off tests pass.
+
+## 3. Admission by pressure (D3)
+
+- [ ] 3.1 Read the user service cgroup pressure and the app scopes' size (`HEAVY_JOB_USER_PRESSURE`,
+      `HEAVY_JOB_CGROUP_ROOT`); `pressure` rule in the cpu pool's admission; `status` and `--json`; config keys.
+      Check: `test_heavy_job_pressure.py` passes, and `test_heavy_job.py` and `test_heavy_job_memory.py` still pass.
+
+## 4. Staggered revival (D4)
+
+- [ ] 4.1 `lib/supervisor/memory_gate.py` (verdict, trim with restore), three lines in `revival.py`, keys in
+      `supervision.json`.
+      Check: `test_supervisor_memory_gate.py` passes, and the revive tests of `test_supervisor_lock` still pass.
+
+## 5. Memory samples (D5)
+
+- [ ] 5.1 `heavy-job sample` and `heavy-job samples`; rotation; config `samples_max_lines`.
+      Check: `test_heavy_job_samples.py` passes.
+- [ ] 5.2 Optional `ExecStart=-` line in the watchdog service through `services.py`.
+      Check: the services test for the watchdog render passes.
+
+## 6. oomd preference (D6)
+
+- [ ] 6.1 `heavy-job oom-avoid status|apply|reset [--dry-run]`, the hooks in `run`/`hold`, config `oom_avoid`,
+      `oom_avoid_globs`; `HEAVY_JOB_SYSTEMCTL`.
+      Check: `test_heavy_job_oom_avoid.py` passes.
+
+## 7. Docs, contract and gates
+
+- [ ] 7.1 Docstring of heavy-job, `global/rules/trabajos-pesados.md`, `piezas-opcionales.md`, a `cambios.md` entry,
+      README module row, contract probes for `sample`, `samples` and `oom-avoid status`.
+      Check: `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py` pass;
+      `supervisor-lock skill-lint` does not get worse.
+- [ ] 7.2 Merge `origin/develop`, privacy check of the range, `openspec validate memory-guard --strict`.
+      Check: all pass; the branch is pushed and the PR is a draft against `develop`.
+- [ ] 7.3 Full suite in the cloud and independent review (the supervisor's part, not this branch's).
