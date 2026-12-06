@@ -154,8 +154,9 @@ without a process, memory GO and the defaults (2 wakes per 2-minute window machi
 minutes, one turn of about a minute to wake a session and switch it on):
 
 - The cap gives one wake a minute. The 10 questions sessions go first machine-wide, and no closing session takes a place
-  before them (the first-pass hold above), so they take exactly 5 windows: the last one is granted about 8 minutes after
-  the supervisors are back and is on about a minute later (simulated: 9.9 min).
+  before them (the first-pass hold above), so they take exactly 5 windows: the last one is granted 8 minutes after the
+  supervisors' first admission pass and is on about a minute later (simulated: 9.0 min from that pass; 9.9 min from the
+  return of the app when the supervisors come back at once, which adds their first poll).
 - The 19 auxiliaries follow at the same rate: about 20 minutes more (simulated: 31.7 min from the return).
 - The count above is from a supervisor's **first admission pass**, which is the end of its revive turn: its last
   questions session is granted 8 minutes after it (5 windows of 2 minutes, the first at minute 0) and is on 1 minute
@@ -168,9 +169,14 @@ minutes, one turn of about a minute to wake a session and switch it on):
 - The bound is **12.5 minutes from the moment the supervisors have a process again, under that condition**, with memory GO. It does not
   count the time until they have one: a supervisor that came back with the app polls `rc` at once, but one that stayed
   dead is woken only by the task of the app, which runs every 15 minutes, so from the return of the app the questions
-  sessions are on between about 10 minutes (supervisors back at once, 9.9 simulated) and about 25 minutes (every
+  sessions are on between about 10 minutes (supervisors back at once, 9.9 simulated from the return of the app) and about 25 minutes (every
   supervisor woken by the first run of the task at minute 15: 24.9 simulated; two woken then and the rest back: 18.1;
   four: 20.3). The documents and tests say these two figures; none promises 20 minutes from the return of the app.
+- **Known limit: a clock that steps back.** A grant dated more than a window ahead of `now` is invalid and no longer
+  fills a place of the cap (D14, minors). When the clock steps back by more than a window (120 s) the grants taken just
+  before it are dropped all at once, so for one pass the cap can be exceeded by the number of wakes already granted. It
+  happens once per step and the next pass counts from the new clock; fixing it would need a monotonic clock shared by
+  every process that takes a grant, which the state file does not give. Not changed here.
 - With the task every 5 minutes the worst case would be 14.9 minutes; 4 wakes per window instead of 2 would give 20.9.
   Neither is changed here: the task's period is set in the app, and the cap was decided for memory.
 
