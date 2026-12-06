@@ -24,6 +24,7 @@
   "waits_poll_s": 60,
   "wait_unbounded_after_min": 20,
   "wait_max_bound_min": 120,
+  "wait_max_canonical_bound_min": 480,
   "wait_stale_output_min": 10,
   "deadwait_reannounce_min": 30,
   "waits_stop_blocks_max": 2,
