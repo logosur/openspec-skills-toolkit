@@ -57,6 +57,9 @@ DEFAULTS = {
     'titles_sync': True,
     'remote_control_always': False,
     'rc_off_grace_min': 30,
+    'rc_wake_need_pct': 3,
+    'rc_wakes_per_pass': 2,
+    'rc_wake_pass_min': 5,
     'actions_manual_only': False,
     'actions_exempt_paths': [],
     'skill_file': '~/.claude/skills/supervisa-sesiones/SKILL.md',
@@ -158,6 +161,12 @@ TITLES_SYNC = CONFIG['titles_sync']
 # its supervisor is told.
 RC_ALWAYS = CONFIG['remote_control_always']
 RC_OFF_GRACE_MIN = _positive('rc_off_grace_min')
+# A session without a process must be woken before Remote Control can be switched on, and a wake starts a local process:
+# `rc_wake_need_pct` is the % of the RAM one woken session is counted at in `heavy-job memory --need`, and at most
+# `rc_wakes_per_pass` wakes are proposed machine-wide in each `rc_wake_pass_min` minutes.
+RC_WAKE_NEED_PCT = _positive('rc_wake_need_pct')
+RC_WAKES_PER_PASS = max(1, int(_positive('rc_wakes_per_pass')))
+RC_WAKE_PASS_MIN = _positive('rc_wake_pass_min')
 # First words of the one-line message a supervisor sends to a session without a process so Remote Control can be turned
 # on. The transcript readers do not count a message that starts with it as the developer's input (`human_turns`), so the
 # turn it opens is never taken for an answer (`questions_wake`).

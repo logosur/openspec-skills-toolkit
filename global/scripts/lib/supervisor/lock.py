@@ -523,14 +523,32 @@ def cmd_status(args):
     if owner is not None and 'subproject' in project:
         owner = dict(owner)
         owner.setdefault('subproject', project['subproject'])
+    deferred = rc_deferred(owner)
     if args.json:
         free = {'key': project['key'], 'status': 'FREE'}
         if 'subproject' in project:
             free['subproject'] = project['subproject']
-        print(json.dumps(free if owner is None else with_age(owner), indent=2, sort_keys=True))
+        shown = free if owner is None else with_age(owner)
+        if deferred:
+            shown = dict(shown, rc_deferred=deferred)
+        print(json.dumps(shown, indent=2, sort_keys=True))
     else:
         print(f'FREE {project["key"]}' if owner is None else status_line(owner, asking=args.session))
+        for row in deferred:
+            print(f'RC-DEFERRED {row["session_id"]} {row["role"]} {row["deferred"]}: {row["text"]}')
     return 0
+
+
+def rc_deferred(owner):
+    """The sessions of this supervision whose wake for Remote Control was deferred (memory, or the cap of a pass):
+    shown by `status`, never a failure. [] with the option off or no lock."""
+    if owner is None or not settings.RC_ALWAYS:
+        return []
+    try:
+        from . import rc   # lazily: rc imports this module
+        return [dict(row, text=rc.DEFERRED_KINDS[row['deferred']]) for row in rc.deferred_rows(owner.get('key'))]
+    except Exception:
+        return []
 
 
 def _display_scope(owner):

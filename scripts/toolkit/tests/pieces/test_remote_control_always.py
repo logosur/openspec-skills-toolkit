@@ -2,8 +2,10 @@
 
 `supervisor-lock rc` lists the sessions that must have it and keeps what the app's scheduled task reported; `wait` ends
 with `RCOFF <n> <ids>` for the sessions that stay off past `rc_off_grace_min`, and the Stop hook blocks the end of the
-supervisor's turn at most twice per set. Everything runs in a throwaway HOME with synthetic app records; nothing reads
-the machine's own state, and no script can switch Remote Control on (only the app can).
+supervisor's turn at most twice per set. A session reported on that lost its process counts as off at once, and a wake
+(a session without a process) passes the memory admission and the cap of a pass. Everything runs in a throwaway HOME
+with synthetic app records, CLI process files and a fake `heavy-job`; nothing reads the machine's own state, and no
+script can switch Remote Control on (only the app can).
 """
 import json
 import os
@@ -27,8 +29,40 @@ class Base(sl.TitlesBase):
         self.record('local_closer', 'Cierre de sesiones de demo', titleSource='tool', cliSessionId='cli-closer')
         self.record('local_child', 'demo · tarea', titleSource='tool', cliSessionId='cli-child',
                     spawnedFrom={'sessionId': 'local_sup'})
+        self.cli_dir = self.env['SUPERVISOR_SESSIONS_DIR']
+        for sid in ('local_sup', 'local_box', 'local_closer', 'local_child'):
+            self.process(sid)
         self.write_config(remote_control_always=True)
         self.take_lock()
+
+    def process(self, sid):
+        """The session has a live CLI process (the census column `live`)."""
+        with open(os.path.join(self.cli_dir, sid + '.json'), 'w') as handle:
+            json.dump({'pid': os.getpid(), 'hostSessionId': sid, 'sessionId': 'cli-' + sid, 'cwd': self.repo_dir,
+                       'status': 'idle'}, handle)
+
+    def kill(self, *sids):
+        """The sessions lost their process (an app restart): their CLI files are gone."""
+        for sid in sids:
+            os.remove(os.path.join(self.cli_dir, sid + '.json'))
+
+    def fake_heavy_job(self, code):
+        """`heavy-job memory` answers with exit `code` (0 GO, 75 WAIT) and logs its arguments."""
+        self.hj_log = os.path.join(self.tmp, 'heavy-job.log')
+        path = os.path.join(self.tmp, 'fake-heavy-job')
+        with open(path, 'w') as handle:
+            handle.write('#!/usr/bin/env python3\nimport sys\n'
+                         'if sys.argv[1:2] != ["memory"]:\n    print("{}")\n    sys.exit(0)\n'   # status, queue: idle
+                         f'open({self.hj_log!r}, "a").write(" ".join(sys.argv[1:]) + "\\n")\n'
+                         f'sys.exit({code})\n')
+        os.chmod(path, 0o755)
+        self.env['SUPERVISOR_HEAVY_JOB'] = path
+
+    def hj_calls(self):
+        if not os.path.exists(self.hj_log):
+            return []
+        with open(self.hj_log) as handle:
+            return handle.read().splitlines()
 
     def write_config(self, **values):
         with open(os.path.join(self.config, 'supervision.json'), 'w') as handle:
@@ -115,10 +149,14 @@ class ReportTest(Base):
         self.assertIsNotNone(first)
         self.report('local_child', 'off', '--wake')
         row = self.wanted()['local_child']
-        self.assertEqual((row['off_since'], row['needs_wake']), (first, True))   # still off since the first time
+        # still off since the first time; --wake is accepted, but the script decides from the process, which is alive
+        self.assertEqual((row['off_since'], row['needs_wake'], row['live']), (first, False, True))
+        self.kill('local_child')
+        self.assertTrue(self.wanted()['local_child']['needs_wake'])
+        self.process('local_child')
         self.report('local_child', 'on')
         row = self.wanted()['local_child']
-        self.assertEqual((row['state'], row['off_since'], row['needs_wake']), ('on', None, False))
+        self.assertEqual((row['state'], row['off_since'], row['needs_wake'], row['lost']), ('on', None, False, False))
 
     def test_an_unknown_session_is_refused(self):
         r = self.report('local_nobody', 'off')
@@ -222,15 +260,18 @@ class SignalAndGateTest(Base):
 
     def test_the_stop_hook_blocks_twice_per_set_and_names_the_way_out(self):
         self.off('local_child', 20, '--wake')
+        self.kill('local_child')
         first = self.stop()
         self.assertIn('responsabilidad tuya', first)
+        self.assertIn('solo lo observa', first)
+        self.assertNotIn('lo vuelve a intentar', first)
         self.assertIn('local_child', first)
         self.assertIn('set_remote_control', first)
         self.assertIn('sin proceso', first)
         self.assertIn('supervisor-lock rc --report <id> --state on', first)
         self.assertIn('supervisor-lock rc --declined <id>', first)
         self.assertIn('local_child', self.stop())
-        self.assertEqual(self.stop(), '')   # the third time it lets the turn end: the task keeps trying
+        self.assertEqual(self.stop(), '')   # the third time it lets the turn end: RCOFF and the next set remain
         self.off('local_closer', 20)
         self.assertIn('local_closer', self.stop())   # another set blocks again
 
@@ -238,3 +279,130 @@ class SignalAndGateTest(Base):
         self.off('local_child', 20)
         self.report('local_child', 'on')
         self.assertEqual(self.stop(), '')
+
+
+class LostAndAdmissionTest(SignalAndGateTest):
+    """Remote Control lost with the process, and the memory admission and cap of the wakes (design D3 and D4)."""
+
+    def rc_rows(self):
+        return self.wanted()
+
+    def test_a_session_reported_on_that_lost_its_process_is_signalled_without_the_grace(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=30)
+        self.report('local_box', 'on')
+        self.kill('local_box')   # the app restarted: Remote Control went with the process
+        row = self.rc_rows()['local_box']
+        self.assertEqual((row['state'], row['lost'], row['needs_wake']), ('off', True, True))
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.assertIn('la sesión de preguntas, id local_box (sin proceso', self.stop())
+        rows = {r['id']: r for r in json.loads(self.run_cli('sessions', '--dir', self.repo_dir, '--json').stdout)}
+        self.assertEqual(rows['local_box']['rc'], 'off')
+
+    def test_a_live_session_reported_on_is_not_signalled(self):
+        self.report('local_box', 'on')
+        self.assertNotIn('RCOFF', self.wait())
+
+    def test_memory_wait_wakes_nobody_and_shows_them_deferred(self):
+        self.fake_heavy_job(75)
+        for sid in ('local_box', 'local_closer', 'local_child'):
+            self.off(sid, 20)
+        self.kill('local_box', 'local_closer', 'local_child')
+        self.assertNotIn('RCOFF', self.wait())
+        self.assertEqual(self.stop(), '')
+        self.assertTrue(self.hj_calls() and all(c.startswith('memory --need ') for c in self.hj_calls()))
+        rows = self.rc_rows()
+        self.assertEqual({sid: rows[sid]['deferred'] for sid in ('local_box', 'local_closer', 'local_child')},
+                         {'local_box': 'memory', 'local_closer': 'memory', 'local_child': 'memory'})
+        self.assertIn('deferred=memory (aplazada por memoria)', self.rc().stdout)
+        status = self.run_cli('status', '--dir', self.repo_dir)
+        self.assertIn('RC-DEFERRED local_box questions memory: aplazada por memoria', status.stdout)
+        shown = json.loads(self.run_cli('status', '--dir', self.repo_dir, '--json').stdout)
+        self.assertEqual(sorted(r['session_id'] for r in shown['rc_deferred']), ['local_box', 'local_child', 'local_closer'])
+        self.assertIn('rc=off(aplazada por memoria)', self.run_cli('sessions', '--dir', self.repo_dir).stdout)
+        with open(self.state_path()) as handle:
+            self.assertEqual(json.load(handle)['wakes'], {})   # nothing granted
+
+    def test_memory_go_grants_the_questions_session_first_within_the_cap(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=1)
+        self.fake_heavy_job(0)
+        self.off('local_child', 20)
+        self.off('local_box', 20)
+        self.kill('local_box', 'local_child')
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.assertEqual(self.hj_calls()[0], 'memory --need 3')
+        rows = self.rc_rows()
+        self.assertEqual((rows['local_box']['deferred'], rows['local_child']['deferred']), (None, 'cap'))
+        block = self.stop()
+        self.assertIn('local_box', block)
+        self.assertNotIn('local_child', block)
+
+    def test_the_cap_is_kept_across_calls_in_the_same_pass(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=1)
+        self.fake_heavy_job(0)
+        self.off('local_box', 20)
+        self.kill('local_box')
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.off('local_closer', 20)
+        self.kill('local_closer')
+        self.assertNotIn('local_closer', self.wait())   # the pass already granted its one wake
+        self.assertEqual(self.rc_rows()['local_closer']['deferred'], 'cap')
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        data['wakes'] = {sid: stamp - 6 * 60 for sid, stamp in data['wakes'].items()}   # the pass is over
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+        self.process('local_box')   # meanwhile the supervisor woke the questions session and switched it on
+        self.report('local_box', 'on')
+        block = self.stop()
+        self.assertIn('local_closer', block)
+        self.assertNotIn('local_box', block)
+
+    def test_a_session_with_a_process_needs_no_memory(self):
+        self.fake_heavy_job(75)
+        self.off('local_child', 20)
+        self.assertIn('RCOFF 1 local_child', self.wait())
+        self.assertEqual(self.hj_calls(), [])
+
+    def test_without_heavy_job_there_is_no_admission(self):
+        self.env['SUPERVISOR_HEAVY_JOB'] = os.path.join(self.tmp, 'absent-heavy-job')
+        self.off('local_child', 20)
+        self.kill('local_child')
+        self.assertIn('RCOFF 1 local_child', self.wait())
+
+    def test_the_option_off_calls_no_heavy_job(self):
+        self.fake_heavy_job(75)
+        self.off('local_child', 20)
+        self.kill('local_child')
+        self.write_config(remote_control_always=False)
+        self.assertNotIn('RCOFF', self.wait())
+        self.assertEqual(self.stop(), '')
+        self.assertEqual(self.hj_calls(), [])
+        self.assertNotIn('RC-DEFERRED', self.run_cli('status', '--dir', self.repo_dir).stdout)
+
+
+class DeadSupervisorTextTest(Base):
+    """The wake-up text of a dead supervisor asks for the Remote Control check in the same turn (design D5)."""
+
+    def dead_message(self):
+        self.kill('local_sup')
+        folder = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        (name,) = os.listdir(folder)
+        path = os.path.join(folder, name)
+        with open(path) as handle:
+            lock = json.load(handle)
+        lock['heartbeat'] = time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(time.time() - 7200))
+        with open(path, 'w') as handle:
+            json.dump(lock, handle)
+        r = self.run_cli('revive', '--json')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        (target,) = [t for t in json.loads(r.stdout)['targets'] if t['reason'] == 'dead']
+        return target['message']
+
+    def test_the_option_on_names_the_check(self):
+        message = self.dead_message()
+        self.assertIn('En este mismo turno', message)
+        self.assertIn('supervisor-lock rc', message)
+
+    def test_the_option_off_keeps_the_old_text(self):
+        self.write_config()
+        self.assertNotIn('supervisor-lock rc', self.dead_message())
