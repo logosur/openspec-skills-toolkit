@@ -232,6 +232,20 @@ touches nothing, and `services` writes no unit.
   (`enabled`), the link is ours and `backup_enabled` is false. Only a link the record does not explain counts as the
   owner's. Without this, an edited copy of our own timer came back enabled after the piece was turned off, with its
   service already removed.
+- **Follow-up (fourth review).** `enabled` alone was not enough: the owner may enable our timer with `systemctl --user
+  enable` after a plain `services` (no `--enable`), and then edit it. The rule is now about the record, not about who
+  enabled it: a path the record already has holds OUR unit, so the copy moved aside is ours, edited, and its link is
+  never given back. Only a path the record did not have held a unit of the owner's own, and only then is its link
+  remembered in `backup_enabled`. `uninstall` reads the same field, so both ends are covered.
+
+## D17. A second move aside keeps the owner's original (fourth review)
+
+- When `services` moves a unit aside and the record already holds a saved copy of the owner's original (`backup` exists
+  on disk), the original stays the record's `backup` and its `backup_enabled` is untouched: that is the copy that returns
+  when the piece goes off or on `uninstall`. The unit moved aside now is ours, edited by the owner; it stays where it was
+  put (`.bak-…`) as a plain file, reported in the output, and the command never deletes the owner's edits.
+- Backup names carry the second of the run (`.bak-<stamp>`). Two runs inside the same second would have renamed the second
+  copy over the first and lost the owner's original; a name that already exists now gets a `-2`, `-3`… suffix.
 
 ## D16. An unwritable state keeps failing every tick (decision)
 

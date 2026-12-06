@@ -340,6 +340,22 @@ write no unit. `--dry-run` SHALL never launch, notify or write state.
 - **THEN** the service is removed, the timer is disabled, and the restored edited copy is not enabled: the link in
   `*.wants` was ours, not the owner's
 
+#### Scenario: Our timer enabled by hand and edited is not enabled again without its service
+
+- **GIVEN** `services` wrote our timer without `--enable`, the owner enabled it with `systemctl --user enable` and edited
+  it, and the next `services` moved the edited copy aside
+- **WHEN** the piece is turned off and `services` runs again, or `uninstall` runs
+- **THEN** the service is removed and the restored edited copy is not enabled: the record already had that path, so the
+  unit was ours
+
+#### Scenario: A second move aside keeps the owner's original
+
+- **GIVEN** the owner's own timer of the same name was moved aside by `services`, and our timer, edited since, is moved
+  aside by a later `services`
+- **WHEN** the piece is turned off and `services` runs again, or `uninstall` runs
+- **THEN** the owner's original is what comes back (and is enabled again if it was enabled by hand); the edited copy of
+  ours stays as a plain `.bak-…` file and is reported
+
 #### Scenario: An edited timer keeps its service
 
 - **GIVEN** the timer was edited by hand and the service was not
