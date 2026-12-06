@@ -94,3 +94,6 @@ One item, one commit, its test; the test fails without the change (checked by un
       (`test_a_quiet_tick_that_writes_nothing_does_not_end_the_episode`, `test_a_quiet_tick_without_a_mark_still_writes_nothing`).
 - [x] 12.2 The third mutation of the review no longer survives: a tick held by a hold must restart the postponement
       count. Check: `AR` `Pressure.test_the_postponement_starts_again_after_a_hold_too`.
+- [x] 12.3 A timer of the developer's, enabled by hand and moved aside by `services`, is enabled again when it comes back
+      (`services` turning the piece off, and `uninstall`); one that was not enabled stays disabled (the record keeps
+      `backup_enabled`). Check: `SV` `AppRelaunchTurnedOffAgain` (three new tests).
