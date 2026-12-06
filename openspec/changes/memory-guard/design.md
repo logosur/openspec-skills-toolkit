@@ -26,12 +26,20 @@ reference machine are not copied here: the toolkit names no machine.
   one line and exits 1 **without running the command**.
 - **HECHO (preference xattr):** a throwaway scope started with `--property=ManagedOOMPreference=avoid` carries the
   extended attribute `user.oomd_avoid="1"` on its cgroup: the user manager conveys the preference.
-- **HECHO (the property alone is not enough, follow-up of 2026-12-06):** probed on a throwaway scope of systemd 255.4:
-  `systemctl --user set-property --runtime <unit> ManagedOOMPreference=avoid` on a live unit makes
+- **HECHO (the property alone is not enough, follow-up of 2026-12-06; re-checked in the third follow-up):** probed on a
+  throwaway scope of systemd 255.4 (started with `systemd-run --user --scope --unit=<own name> sleep 300`, stopped by
+  that exact name): `systemctl --user set-property --runtime <unit> ManagedOOMPreference=avoid` on a live unit makes
   `systemctl --user show -p ManagedOOMPreference` say `avoid` but leaves the cgroup WITHOUT `user.oomd_avoid`
-  (`getxattr` → `ENODATA`). `systemctl --user daemon-reload` then makes the manager write `user.oomd_avoid=1`. In the
-  other direction, `set-property … =none` leaves an existing attribute in place until the next `daemon-reload` removes it.
-  So the manager syncs the attribute only when it realizes the cgroup (creation, reload), not on a runtime property change.
+  (`getxattr` → `ENODATA`), before and after the call. So a runtime property change does not make the manager write the
+  attribute.
+- **OBSERVACIÓN (not re-run, not a fact of this design):** the first follow-up reported that `systemctl --user
+  daemon-reload` makes the manager write `user.oomd_avoid=1` for a unit whose property says `avoid`, and that
+  `set-property … =none` leaves an existing attribute in place until the next `daemon-reload` removes it. How it was
+  seen (which scope, which sequence) was not recorded, and neither the independent review nor the third follow-up
+  repeated it: `daemon-reload` re-realizes every unit of the user manager, including the app's and the desktop's, so it
+  is not run on a probe. Nothing here depends on it being true. Its only use is the reason for setting the runtime
+  property next to the attribute (so that, if a reload does re-realize the cgroup, the manager agrees with it rather
+  than dropping it); if it is false, that property is harmless and `status` still flags a disagreement.
 - **HECHO (the attribute can be written directly):** the cgroup directory of the user's own unit is owned by the user, and
   `setxattr(cgroup, "user.oomd_avoid", "1")` and `removexattr` succeed and read back the same bytes the manager writes
   (`1`). Writing it did not need `daemon-reload`, `sudo` or any other property.
@@ -200,7 +208,8 @@ Before admitting a compile-and-test job, after the slot and queue rules, `admiss
 - `oom-avoid status` prints, for each matching unit, its preference and whether the xattr is there, the owner check
   of the man page, and the policy. `--dry-run` prints the `systemctl` lines without running them.
 - **Follow-up (2026-12-06) — making it effective and telling the truth.** Decision: `apply` sets the runtime property
-  (so a later `daemon-reload` keeps the attribute instead of removing it) AND writes the attribute on the cgroup itself,
+  (so that a later `daemon-reload` is expected to keep the attribute instead of removing it: see the observation in the
+  facts, not re-run) AND writes the attribute on the cgroup itself,
   then reads it back; a unit counts as applied only if the read-back matches. Not `daemon-reload`: it re-realizes every
   user unit, a side effect far wider than one attribute. `reset` sets `none` and removes the attribute, and checks it.
   A failure on a unit is named, the other units are still done, and the command exits 1. `status` reads the attribute

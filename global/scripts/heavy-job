@@ -1982,11 +1982,12 @@ def oom_avoid_units(root=None):
     return sorted(found.items())
 
 
-# The extended attribute systemd-oomd reads. Probed on a throwaway scope (systemd 255): the user manager writes it on
-# the cgroup when the unit is created with the property and when it re-realizes the cgroup (`daemon-reload`), NOT when
-# `set-property --runtime` changes the property of a live unit, and it does not remove it on `none` either. The cgroup
-# belongs to the user, so we write the attribute ourselves and read it back: the property keeps the manager consistent
-# with it on later reloads. $HEAVY_JOB_XATTR_FAKE_DIR (tests) keeps the attributes in plain files instead.
+# The extended attribute systemd-oomd reads. Probed on a throwaway scope (systemd 255): the user manager does NOT write it
+# when `set-property --runtime` changes the property of a live unit. The cgroup belongs to the user, so we write the
+# attribute ourselves and read it back; the property is set too so that the manager agrees with the attribute if it
+# ever re-realizes the cgroup (reported for `daemon-reload`, not re-run: see the design, D6 facts). Unverified: that
+# oomd honours the hand-written attribute as the one the manager writes, under real pressure. $HEAVY_JOB_XATTR_FAKE_DIR
+# (tests) keeps the attributes in plain files instead.
 
 def _fake_xattr(path, name):
     return os.path.join(os.environ['HEAVY_JOB_XATTR_FAKE_DIR'], hashlib.sha1(f'{path}\0{name}'.encode()).hexdigest())

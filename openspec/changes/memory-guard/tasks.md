@@ -137,3 +137,7 @@ One item, one commit, its test; the test fails without the change (checked by un
 - [x] 10.7 `oom-avoid --help` and the docstring say that with `oom_avoid` off the periodic pass undoes a hand `apply` once
       no job runs. Check: `OomCommandTest.test_the_help_says_that_the_periodic_pass_undoes_a_hand_apply_when_the_policy_is_off`
       and `test_with_the_policy_off_the_next_pass_without_jobs_undoes_a_hand_apply` (the behaviour the help describes).
+- [x] 10.8 The design no longer gives as fact that `daemon-reload` writes and removes the attribute: it is an observation
+      that was not re-run (a reload re-realizes every unit of the user manager). What was re-checked on a throwaway scope:
+      `set-property --runtime` alone leaves the cgroup without the attribute, and a direct `setxattr`/`removexattr`
+      works. Check: design D6 facts; `RealScopeTest` still exercises the direct write.
