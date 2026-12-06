@@ -52,3 +52,9 @@ One implementer, in order; each task has its own check before the next starts. `
 - [x] 9.1 `git merge origin/develop`, validator, `python3 scripts/privacy-check.py --range origin/develop..HEAD`,
       `openspec validate app-relaunch --strict`, `supervisor-lock skill-lint` unchanged. Check: each passes.
 - [ ] 9.2 Full suite in the cloud: requested by the supervisor, not by this implementer.
+
+## 10. Fixes after the independent review
+
+Each item: its own commit, its own test, spec and README updated when the behaviour changes.
+
+- [x] 10.1 Helpers recognised in the shape the real app shows them (one string, one NUL). Check: `AR` real-shape tests.

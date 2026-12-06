@@ -25,9 +25,16 @@ user has an active local graphical session, and this host holds a supervisor loc
 
 #### Scenario: Helpers alone do not count as the app
 
-- **GIVEN** only processes of the app's binary whose arguments include `--type=`
+- **GIVEN** only processes of the app's binary whose command line includes `--type=`, whether the process table shows
+  it as separate NUL-terminated arguments or, as the real app does, as one string with spaces and a single trailing NUL
 - **WHEN** `check` runs
-- **THEN** the app counts as missing
+- **THEN** the app counts as missing, and a relaunch follows once it has been missing for `after_min` minutes
+
+#### Scenario: The main process among its helpers is the app
+
+- **GIVEN** helpers in the real shape and one process of the binary with no `--type=`
+- **WHEN** `check` runs
+- **THEN** it prints `ALIVE` with the PID of the main process
 
 #### Scenario: A binary replaced by an upgrade still counts
 

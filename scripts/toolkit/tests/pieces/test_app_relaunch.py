@@ -104,6 +104,26 @@ printf "DISPLAY=:9\\nXDG_SESSION_TYPE=x11\\nMANAGER_ONLY=yes\\n"
         if exe:
             os.symlink(exe, os.path.join(base, 'exe'))
 
+    def process_raw(self, pid, cmdline: bytes, exe):
+        """A process whose /proc/<pid>/cmdline is exactly these bytes (Electron's helpers write ONE string with spaces
+        inside and a single trailing NUL, not one NUL-separated argument each)."""
+        base = os.path.join(self.proc, str(pid))
+        os.makedirs(base, exist_ok=True)
+        with open(os.path.join(base, 'status'), 'w') as fh:
+            fh.write(f'Name:\tclaude-desktop\nState:\tS (sleeping)\nUid:\t{os.getuid()}\t0\t0\t0\n')
+        with open(os.path.join(base, 'cmdline'), 'wb') as fh:
+            fh.write(cmdline)
+        os.symlink(exe, os.path.join(base, 'exe'))
+
+    def real_helpers(self):
+        """The helpers of the real app, as its process table shows them."""
+        exe = '/opt/app/claude-desktop'
+        for pid, args in ((10, '--type=zygote --no-zygote-sandbox'), (11, '--type=zygote'),
+                          (12, '--type=gpu-process --gpu-recent-crash-count=0 --ozone-platform=x11'),
+                          (13, '--type=utility --utility-sub-type=network.mojom.NetworkService --lang=en-US'),
+                          (14, '--type=renderer --crashpad-handler-pid=99 --enable-crash-reporter=x')):
+            self.process_raw(pid, f'{exe} {args}'.encode() + b'\0', exe)
+
     def app_alive(self, pid=4242, exe='/opt/app/claude-desktop'):
         self.process(pid, [exe], exe=exe)
 
@@ -201,6 +221,26 @@ class Detector(Relaunch):
             self.process(pid, ['/opt/app/claude-desktop', f'--type={kind}'], exe='/opt/app/claude-desktop')
         code, out = self.check()
         self.assertIn('WAIT', out)
+
+    def test_helpers_in_the_shape_the_real_app_shows_them_do_not_count(self):
+        # the real helpers: ONE string with spaces and one trailing NUL, so argv[1:] is empty when split on NULs
+        self.real_helpers()
+        code, out = self.check()
+        self.assertIn('WAIT', out)
+        self.assertNotIn('ALIVE', out)
+        self.assertEqual(self.launches(), [])
+
+    def test_only_helpers_left_means_dead_and_relaunches(self):
+        self.real_helpers()
+        self.missing_long_enough()
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+
+    def test_the_main_process_among_real_helpers_is_the_app(self):
+        self.real_helpers()
+        self.process_raw(9, b'/opt/app/claude-desktop\0', '/opt/app/claude-desktop')
+        code, out = self.check()
+        self.assertTrue(out.startswith('ALIVE pid=9'), out)
 
     def test_other_users_and_zombies_do_not_count(self):
         self.process(20, ['/opt/app/claude-desktop'], exe='/opt/app/claude-desktop', uid=os.getuid() + 1)
