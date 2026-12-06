@@ -193,15 +193,28 @@ that interval. No `DEADWAIT` SHALL be emitted in a paused project or during a fa
 
 ### Requirement: The supervisor gets the exact text and records what it did
 `supervisor-lock waits --text <session>` SHALL print one message, starting with `[espera muerta]`, naming each dead wait
-of that session (pid, class, age, proof) and telling the session to stop it by its own pid, act on the result and wait
-from then on with a bounded canonical command. `waits --sent` SHALL record the delivery for the wait's current step. A
+of that session (pid, class, age, proof) and telling the session how to stop it without leaving a member of it alive
+(the app's task tool when the session launched it as a background task; else `kill -- -<pgid>` when the shell leads its
+own process group, read from `/proc`; else the pids of every member of its tree; never `pkill` or `killall`), act on
+the result and wait from then on with a bounded canonical command. `waits --sent` SHALL record the delivery for the wait's current step. A
 session the developer wrote in within `presence_min` SHALL be listed `driven` and SHALL NOT be escalated.
 
 #### Scenario: Text for a child
 - **GIVEN** a child with one `JOB_DONE` wait
 - **WHEN** `waits --text <child>` runs
 - **THEN** the output starts with `[espera muerta]`, names the pid, the class, the exit code and the instruction to stop
-  it by its own pid
+  it
+
+#### Scenario: Stopping a pipeline leaves nothing alive
+- **GIVEN** a dead wait `a | b` whose shell leads its process group, with both stages in it
+- **WHEN** the text, or the turn-end reason, is built
+- **THEN** it says `kill -- -<pid of the shell>`, which reaches both stages, and not a `kill` of the shell's pid alone
+
+#### Scenario: A shell that does not lead its group
+- **GIVEN** the same pipeline whose shell shares the group of the session's own process
+- **WHEN** the text is built
+- **THEN** it lists the pids of every member (`kill <shell> <a> <b>`) and never a group kill; a member that left the
+  group is named apart
 
 #### Scenario: Recording the delivery
 - **WHEN** `waits --sent <child> --pid <pid> --delivery delivered` runs for a wait at step 1

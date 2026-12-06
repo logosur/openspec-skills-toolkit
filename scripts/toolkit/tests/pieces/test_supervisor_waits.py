@@ -76,14 +76,14 @@ class WaitsBase(unittest.TestCase):
         with open(os.path.join(self.proc, 'stat'), 'w') as fh:
             fh.write(f'cpu 1 2 3\nbtime {btime}\n')
 
-    def add_proc(self, pid, ppid, argv, age=0, cwd=None, fds=()):
-        """A process `age` seconds old at NOW; `fds` are paths it has open."""
+    def add_proc(self, pid, ppid, argv, age=0, cwd=None, fds=(), pgid=0):
+        """A process `age` seconds old at NOW; `fds` are paths it has open; `pgid` its process group."""
         base = os.path.join(self.proc, str(pid))
         os.makedirs(os.path.join(base, 'fd'), exist_ok=True)
         with open(os.path.join(base, 'cmdline'), 'wb') as fh:
             fh.write(b'\0'.join(a.encode() for a in argv) + b'\0')
         start_ticks = int((self.now - age - self.btime) * os.sysconf('SC_CLK_TCK'))
-        fields = ['S', str(ppid)] + ['0'] * 17 + [str(start_ticks)] + ['0'] * 5
+        fields = ['S', str(ppid), str(pgid)] + ['0'] * 16 + [str(start_ticks)] + ['0'] * 5
         with open(os.path.join(base, 'stat'), 'w') as fh:
             fh.write(f'{pid} (proc) ' + ' '.join(fields) + '\n')
         if cwd:
@@ -96,8 +96,8 @@ class WaitsBase(unittest.TestCase):
         self.write(os.path.join(self.cli, f'{cli_pid}.json'),
                    json.dumps({'pid': cli_pid, 'sessionId': session, 'hostSessionId': host, 'cwd': cwd or self.tmp}))
 
-    def add_wait(self, pid, parent, command, age=3000, cwd=None, fds=()):
-        self.add_proc(pid, parent, bash_argv(command), age=age, cwd=cwd or self.tmp, fds=fds)
+    def add_wait(self, pid, parent, command, age=3000, cwd=None, fds=(), pgid=0):
+        self.add_proc(pid, parent, bash_argv(command), age=age, cwd=cwd or self.tmp, fds=fds, pgid=pgid)
 
     def add_job(self, job_id=JOB_ID, state='finished', code=0):
         base = os.path.join(self.jobs, job_id)
@@ -422,6 +422,87 @@ class BoundTest(WaitsBase):
         self.add_session(100, session='cli-a')
         self.add_wait(101, 100, cmd, age=2 * 3600)
         self.assertEqual(self.py("result = waits.own_stop_block({'session_id': 'cli-a', 'cwd': %r}, NOW)" % self.tmp), '')
+
+
+class StopAdviceTest(WaitsBase):
+    """Review C-b: the advice to stop a dead wait must reach every member of its pipeline, not only the shell."""
+    PIPE = 'tail -f /tmp/some.log | grep ERR'
+
+    def text(self, **kw):
+        records = self.waits_of()
+        return self.py('result = waits.text_for("local_a", %r)' % records), records
+
+    def pipeline(self, shell_pgid, others_pgid, cli_pgid=100):
+        self.add_session(100)
+        self.add_wait(101, 100, self.PIPE, age=40 * 60, pgid=shell_pgid)
+        self.add_proc(102, 101, ['tail', '-f', '/tmp/some.log'], pgid=others_pgid)
+        self.add_proc(103, 101, ['grep', 'ERR'], pgid=others_pgid)
+
+    def test_a_shell_that_leads_its_group_is_stopped_by_the_group(self):
+        self.pipeline(shell_pgid=101, others_pgid=101)
+        text, records = self.text()
+        self.assertEqual((records[0]['leader'], records[0]['pgid'], records[0]['members']), (True, 101, [101, 102, 103]))
+        self.assertIn('`kill -- -101`', text)
+        self.assertNotIn('`kill 101`', text)
+        self.assertIn('TaskStop', text)
+
+    def test_a_shell_that_does_not_lead_its_group_is_stopped_by_every_member(self):
+        self.pipeline(shell_pgid=100, others_pgid=100)         # the group of the session's own process: never signalled
+        text, records = self.text()
+        self.assertFalse(records[0]['leader'])
+        self.assertIn('`kill 101 102 103`', text)
+        self.assertNotIn('kill -- -', text)
+
+    def test_a_member_that_left_the_group_is_named_apart(self):
+        self.pipeline(shell_pgid=101, others_pgid=101)
+        self.add_proc(104, 102, ['setsid-child'], pgid=104)
+        text, records = self.text()
+        self.assertEqual(records[0]['strays'], [104])
+        self.assertIn('`kill -- -101`', text)
+        self.assertIn('`kill 104`', text)
+
+    def test_the_advice_never_uses_a_pattern_kill(self):
+        self.pipeline(shell_pgid=100, others_pgid=100)
+        text, _ = self.text()
+        self.assertNotRegex(text, r'pkill|killall')
+
+    def test_the_turn_end_reason_gives_the_same_advice(self):
+        self.pipeline(shell_pgid=101, others_pgid=101)
+        reason = self.py("result = waits.own_stop_block({'session_id': 'cli-a', 'cwd': %r}, NOW)" % self.tmp)
+        self.assertIn('`kill -- -101`', reason)
+
+    def test_the_group_is_read_from_a_real_pipeline(self):
+        # a real process tree under a real /proc: `kill -- -<pgid>` of the leader reaches both stages of the pipe
+        import signal
+        import time
+        proc = subprocess.Popen(['bash', '-c', 'sleep 600 | sleep 601'], start_new_session=True)
+        self.addCleanup(lambda: proc.poll() is None and os.killpg(proc.pid, signal.SIGKILL))
+        children = '/proc/%d/task/%d/children' % (proc.pid, proc.pid)
+        for _ in range(100):
+            with open(children) as fh:
+                if len(fh.read().split()) >= 2:
+                    break
+            time.sleep(0.05)
+        info = self.py('snap = waits.snapshot("/proc")\nresult = waits.group_of(snap, %d)' % proc.pid,
+                       env={'SUPERVISOR_PROC_ROOT': '/proc'})
+        self.assertTrue(info['leader'])
+        self.assertEqual(info['pgid'], proc.pid)
+        self.assertEqual(len(info['members']), 3)
+        self.assertEqual(info['strays'], [])
+        os.killpg(info['pgid'], signal.SIGTERM)
+        proc.wait(timeout=10)
+        for member in info['members'][1:]:
+            for _ in range(100):
+                try:
+                    with open('/proc/%d/stat' % member) as fh:
+                        state = fh.read().rsplit(')', 1)[1].split()[0]
+                except OSError:
+                    break
+                if state == 'Z':
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail('member %d survived the group kill' % member)
 
 
 class TargetTest(WaitsBase):

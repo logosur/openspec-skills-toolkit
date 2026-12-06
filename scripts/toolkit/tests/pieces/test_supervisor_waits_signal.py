@@ -168,7 +168,7 @@ class CommandTest(SignalBase):
         r = self.cli_run('waits', '--dir', self.repo_dir, '--text', 'local_a')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(r.stdout.startswith('[espera muerta]'), r.stdout)
-        for needle in ('pid 101', 'UNBOUNDED', 'kill <pid>', 'TaskStop', 'heavy-job wait <id> --timeout', 'ask-queue add'):
+        for needle in ('pid 101', 'UNBOUNDED', 'kill 101', 'TaskStop', 'heavy-job wait <id> --timeout', 'ask-queue add'):
             self.assertIn(needle, r.stdout)
         self.assertNotIn('pid 102', r.stdout)            # the live wait is not mentioned
         none = self.cli_run('waits', '--dir', self.repo_dir, '--text', 'local_nobody')
