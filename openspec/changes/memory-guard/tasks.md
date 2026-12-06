@@ -111,3 +111,12 @@ One item, one commit, its test; the test fails without the change (checked by un
 - [ ] 9.8 DEFERRED, minor 6 (the guard killed before its launcher brings back the old behaviour): protecting the guard
       needs a guard of the guard, which only moves the same question one step. `heavy-job status` and `scan` already list
       what a dead runner leaves as orphans with its `kill <PID>`. Left as a documented limit.
+
+## 10. Follow-up after the independent review of the follow-up (2026-12-06)
+
+One item, one commit, its test; the test fails without the change (checked by undoing it once).
+
+- [x] 10.1 The preference is never left on without jobs: the periodic pass leaves the mark (`oom-avoid.json`) when it
+      applies avoid itself, so the pass that follows takes it off once no job runs (case: `oom_avoid` switched on
+      while a `hold` already runs). Check: `OomReconcileTest.test_switching_on_while_a_job_runs_leaves_nothing_on_once_it_ends`
+      in `test_heavy_job_oom_avoid.py`.
