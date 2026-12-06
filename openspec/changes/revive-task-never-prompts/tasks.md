@@ -62,3 +62,6 @@ worktree).
 - [x] 7.2 Atomic machine cap (design D4.2): `rc.decide` under one lock, clock read inside it, future stamps counted,
       grants added and pruned in place, no more grants than the memory verdict covered. Check: `RC`
       `AtomicCapTest` (10 real processes at once, cap 3: 3 granted and 3 recorded).
+- [x] 7.3 Priority across the machine and the 20-minute count (design D4.1, D5): `pending` notes per supervision and
+      role under the admission lock, `deferred=priority`; default window 2 minutes. Check: `RC` `PriorityTest` (the
+      count simulated with `rc.decide` and a fake clock; a child held back by another supervision's questions session).

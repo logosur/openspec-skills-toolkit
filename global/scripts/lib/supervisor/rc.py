@@ -53,7 +53,10 @@ NO_RC_ENV = 'SUPERVISOR_SELFTEST_NO_RC'   # the self-test switches the Stop gate
 ROLE_ORDER = {'supervisor': 0, 'questions': 1, 'closer': 2}   # wakes are granted in this order, children last
 MEMORY_CACHE_S = 60                   # a memory verdict is reused this long for the same need
 MEMORY_TIMEOUT_S = 15                 # `heavy-job memory` slower than this is no verdict (treated as WAIT)
-DEFERRED_KINDS = {'memory': 'aplazada por memoria', 'cap': 'aplazada: cupo de despertares de esta pasada'}
+DEFERRED_KINDS = {'memory': 'aplazada por memoria', 'cap': 'aplazada: cupo de despertares de esta pasada',
+                  'priority': 'aplazada: antes va la sesión de preguntas de otra supervisión'}
+TOP_ROLES = ('supervisor', 'questions')   # never held back for another supervision's questions session
+PENDING_WINDOWS = 3                   # a supervision's note of a pending questions session holds others back this many windows
 
 ROLE_WORDS = {'supervisor': 'tu propia sesión (session_id "self")', 'questions': 'la sesión de preguntas',
               'closer': 'la sesión de cierre', titles.CHILD_ROLE: 'una sesión hija'}
@@ -82,7 +85,7 @@ def state_locked():
 def state_load():
     data = util.read_json(state_path(), {})
     data = data if isinstance(data, dict) else {}
-    for field in ('sessions', 'blocks', 'wakes'):
+    for field in ('sessions', 'blocks', 'wakes', 'pending'):
         if not isinstance(data.get(field), dict):
             data[field] = {}
     return data
@@ -334,12 +337,33 @@ def live_grants(data, now, window):
     return wakes
 
 
-def decide(data, wake, now, verdict, covered, cap, window):
+def pending_notes(data, now, window):
+    """{lock key: {role: stamp}} of what each supervision still waits to wake, pruned in place: a note older than
+    PENDING_WINDOWS windows is dropped, so a supervisor that died cannot hold the others back."""
+    pending = data['pending']
+    for key in list(pending):
+        roles = pending[key] if isinstance(pending[key], dict) else {}
+        roles = {role: t for role, t in roles.items()
+                 if util.num(t) is not None and now - util.num(t) < PENDING_WINDOWS * window}
+        if roles:
+            pending[key] = roles
+        else:
+            del pending[key]
+    return pending
+
+
+def decide(data, wake, now, verdict, covered, cap, window, key=None):
     """The admission itself, a pure function of the state `data` (changed in place; the caller holds the lock): {sid:
-    None (granted, now or earlier in the pass) | 'memory' | 'cap'} for the rows `wake` (already in wake_order). At most
-    `cap` grants live in a window machine-wide, and at most `covered` new ones, the number the memory verdict was asked
-    for."""
+    None (granted, now or earlier in the pass) | 'memory' | 'cap' | 'priority'} for the rows `wake` of the supervision
+    `key` (already in wake_order). At most `cap` grants live in a window machine-wide, and at most `covered` new ones,
+    the number the memory verdict was asked for.
+
+    Priority across the machine: each call notes, under the same lock, which roles of its supervision are still waiting
+    (`pending`). A wake of a lower role (closing session, children) is not granted while another supervision has a
+    questions session waiting, noted less than PENDING_WINDOWS windows ago."""
     wakes = live_grants(data, now, window)
+    pending = pending_notes(data, now, window)
+    questions_elsewhere = any(k != key and 'questions' in roles for k, roles in pending.items())
     room = max(0, cap - len(wakes))
     budget = min(room, covered) if verdict == 'GO' else 0
     decided = {}
@@ -347,6 +371,8 @@ def decide(data, wake, now, verdict, covered, cap, window):
         sid = row['session_id']
         if sid in wakes:
             decided[sid] = None
+        elif row['role'] not in TOP_ROLES and questions_elsewhere:
+            decided[sid] = 'priority'
         elif budget:
             wakes[sid] = now
             budget -= 1
@@ -354,10 +380,16 @@ def decide(data, wake, now, verdict, covered, cap, window):
             decided[sid] = None
         else:
             decided[sid] = 'memory' if room and verdict in ('WAIT', 'UNKNOWN') else 'cap'
+    if key is not None:
+        waiting = {row['role']: now for row in wake if decided[row['session_id']] is not None}
+        if waiting:
+            pending[key] = waiting
+        else:
+            pending.pop(key, None)
     return decided
 
 
-def admit(rows, now=None):
+def admit(rows, now=None, key=None):
     """The rows to propose now. A row with a process always goes. A row that needs a wake goes only when it was granted
     in the current pass, or there is room under `rc_wakes_per_pass` machine-wide and `heavy-job memory` answers GO for
     the new grants, in the order supervisor, questions, closer, children. The others are marked deferred (`memory` or
@@ -369,6 +401,9 @@ def admit(rows, now=None):
     ready = [r for r in rows if not r['needs_wake']]
     wake = sorted((r for r in rows if r['needs_wake']), key=wake_order)
     if not wake:
+        if key is not None and key in state_load()['pending']:
+            with state_locked() as data:   # nothing left to wake: this supervision holds nobody back any more
+                data['pending'].pop(key, None)
         return rows
     window = settings.RC_WAKE_PASS_MIN * 60
     cap = int(settings.RC_WAKES_PER_PASS)
@@ -377,7 +412,7 @@ def admit(rows, now=None):
     verdict = memory_verdict(settings.RC_WAKE_NEED_PCT * covered) if covered else None
     with state_locked() as data:
         stamp = time.time() if now is None else now   # read under the lock
-        decided = decide(data, wake, stamp, verdict, covered, cap, window)
+        decided = decide(data, wake, stamp, verdict, covered, cap, window, key)
         for sid, kind in decided.items():
             entry = data['sessions'].get(sid)
             if not isinstance(entry, dict):
@@ -396,7 +431,7 @@ def admit(rows, now=None):
 def signal_rows(key, now=None):
     """off_rows of lock `key` after the admission of wakes: what RCOFF names and the end-of-turn block asks for."""
     rows = off_rows(key, now)
-    return admit(rows, now) if rows else []
+    return admit(rows, now, key)
 
 
 def deferred_rows(key, now=None):

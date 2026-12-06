@@ -59,7 +59,7 @@ DEFAULTS = {
     'rc_off_grace_min': 30,
     'rc_wake_need_pct': 3,
     'rc_wakes_per_pass': 2,
-    'rc_wake_pass_min': 5,
+    'rc_wake_pass_min': 2,
     'actions_manual_only': False,
     'actions_exempt_paths': [],
     'skill_file': '~/.claude/skills/supervisa-sesiones/SKILL.md',

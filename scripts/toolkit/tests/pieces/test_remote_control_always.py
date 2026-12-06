@@ -445,6 +445,92 @@ class AtomicCapTest(Base):
         self.assertEqual(sorted(recorded), sorted(granted))
 
 
+SIMULATION = sl.LOADER + """
+import json
+rc = load('sl_entry')._module('rc')
+
+
+def simulate(backs, aux, verdict='GO', cap=2, window=120, poll=120, turn=60, horizon=3 * 3600):
+    \"\"\"Second at which each session has Remote Control on again, with the real admission (`rc.decide`) and a fake
+    clock. `backs`: second each supervisor is back (its revive turn calls the admission at once, then its watcher every
+    `poll` s); every supervision has a questions session and `aux[key]` auxiliaries (closing session, children), all
+    without a process. A granted session is woken and switched on one turn later.\"\"\"
+    data = {'sessions': {}, 'blocks': {}, 'wakes': {}, 'pending': {}}
+    rows = {k: [{'session_id': f'{k}-q', 'role': 'questions', 'needs_wake': True}]
+               + [{'session_id': f'{k}-a{i}', 'role': 'closer' if i == 0 else 'child', 'needs_wake': True}
+                  for i in range(aux[k])] for k in backs}
+    granted = {}
+    for t, k in sorted((t, k) for k, b in backs.items() for t in range(b, horizon, poll)):
+        left = sorted((r for r in rows[k] if r['session_id'] not in granted), key=rc.wake_order)
+        if not left:
+            data['pending'].pop(k, None)
+            continue
+        seen = rc.live_grants(data, t, window)
+        covered = min(max(0, cap - len(seen)), len([r for r in left if r['session_id'] not in seen]))
+        decided = rc.decide(data, left, t, verdict if covered else None, covered, cap, window, k)
+        granted.update({r['session_id']: t for r in left if decided[r['session_id']] is None and r['session_id'] not in granted})
+    on = {sid: t + turn for sid, t in granted.items()}
+    questions = [on.get(f'{k}-q') for k in backs]
+    aux_on = [on.get(f'{k}-a{i}') for k in backs for i in range(aux[k])]
+    return {'questions_min': None if None in questions else max(questions) / 60,
+            'aux_min': None if None in aux_on else max(aux_on) / 60, 'granted': len(granted)}
+
+
+keys = [f's{i}' for i in range(10)]
+aux = {k: 1 if k == 's9' else 2 for k in keys}             # 10 questions sessions and 19 auxiliaries
+back_at_once = {k: 6 * i for i, k in enumerate(keys)}      # every supervisor back when the app returns
+two_late = dict(back_at_once, s8=900, s9=906)              # two of them woken by the revive task at minute 15
+all_late = {k: 900 + 6 * i for i, k in enumerate(keys)}    # every one woken by the task at minute 15 (known limit)
+print(json.dumps({'at_once': simulate(back_at_once, aux), 'two_late': simulate(two_late, aux),
+                  'all_late': simulate(all_late, aux), 'wait': simulate(back_at_once, aux, verdict='WAIT')}))
+"""
+
+
+class PriorityTest(Base):
+    """Priority across the machine and the 20-minute objective (review defect 3, design D5)."""
+
+    def test_the_questions_sessions_are_back_within_20_minutes(self):
+        out = json.loads(self.python(SIMULATION))
+        self.assertLess(out['at_once']['questions_min'], 20)
+        self.assertLess(out['two_late']['questions_min'], 20)
+        # the bound counts from the supervisors' return: a supervisor woken late by the task adds its delay
+        self.assertLess(out['all_late']['questions_min'] - 15, 12.5)
+        self.assertIsNotNone(out['at_once']['aux_min'])   # the auxiliaries come back too, after the questions sessions
+        self.assertGreater(out['at_once']['aux_min'], out['at_once']['questions_min'])
+        self.assertEqual(out['wait']['granted'], 0)       # memory WAIT: nobody is woken
+
+    def test_a_lower_wake_waits_for_another_supervisions_questions_session(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10)
+        self.fake_heavy_job(0)
+        self.off('local_child', 20)
+        self.off('local_box', 20)
+        self.kill('local_child', 'local_box')
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        data['pending'] = {'other-project': {'questions': time.time()}}   # another supervision waits for its questions
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+        block = self.stop()
+        self.assertIn('local_box', block)          # a questions session is never held back
+        self.assertNotIn('local_child', block)
+        rows = self.wanted()
+        self.assertEqual(rows['local_child']['deferred'], 'priority')
+        self.assertIn('antes va la sesión de preguntas de otra supervisión', self.rc().stdout)
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        data['pending']['other-project']['questions'] = time.time() - 7 * 60   # three windows later the note is stale
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+        self.assertIn('local_child', self.stop())
+
+    def off(self, sid, minutes):
+        self.assertEqual(self.report(sid, 'off').returncode, 0)
+        self.backdate(sid, minutes)
+
+    def stop(self):
+        return SignalAndGateTest.stop(self)
+
+
 class DeadSupervisorTextTest(Base):
     """The wake-up text of a dead supervisor asks for the Remote Control check in the same turn (design D5)."""
 
