@@ -77,3 +77,7 @@ worktree).
       no listed tool; `account-switch-resume` uses it. Check: `scripts/test_validate_toolkit.py`
       `ScheduledTaskApproval` (the reviewer's four orders, the short name and an English order fail) and
       `test_account_switch.py` `test_the_scheduled_brief_names_no_tool_that_asks_for_approval`.
+- [x] 7.7 What `account-switch-resume` no longer does, written as a decision (design «Decisions taken while
+      implementing», task steps 4 and 5): connectors as «Necesita decisión» in the summary; Remote Control of a
+      supervision's sessions by its supervisor, without grace (7.1); sessions outside any supervision: known limit.
+      Check: `test_account_switch.py` `test_the_scheduled_task_says_what_it_no_longer_does`.

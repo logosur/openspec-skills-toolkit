@@ -12,6 +12,20 @@ forbid any tool that asks the developer for approval.
 - **WHEN** the task runs its step 4
 - **THEN** it records it with `rc --report <id>=off` and calls no tool that opens an approval dialog
 
+### Requirement: The account-switch task hands over what it no longer does
+
+The scheduled task `account-switch-resume` SHALL put missing connectors in its summary as «Necesita decisión» and
+SHALL NOT offer them. It SHALL leave Remote Control of the sessions of a supervision to their supervisor, and its text
+and the design SHALL state that sessions outside any supervision do not get Remote Control back after an account
+switch, as a known limit.
+
+#### Scenario: A switch with a missing connector and a session outside any supervision
+
+- **GIVEN** an account switch with Gmail missing, a stopped session of a supervision and a session of no supervision
+- **WHEN** the task runs
+- **THEN** its summary says «Necesita decisión: conectar Gmail en esta cuenta», the supervision's session is named
+  by its supervisor's `RCOFF`, and the other session keeps Remote Control off until the developer switches it on
+
 ### Requirement: Scheduled tasks are checked against the approval list
 
 `validate-toolkit.py` SHALL report an ERROR (rule `scheduled-task-approval`) for every mention, bare or as
