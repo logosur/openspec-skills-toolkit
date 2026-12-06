@@ -198,3 +198,46 @@ touches nothing, and `services` writes no unit.
   data and never postpones. `defer_since` is cleared by a launch and by the app coming back.
 - Why 30 and 15: HYPOTHESIS, a margin under the 50 % kill threshold and a wait that still brings the app back within a
   quarter of an hour; both are configuration.
+
+## D13. Follow-up after the second review: a dead state is told, a quiet tick is quiet
+
+- **Unwritable state (was: the app stays dead without a word).** D6 makes an unwritable state launch nothing; alone
+  that is silent for as long as the disk stays full. Now the first `NO-STATE` of an episode sends one desktop
+  notification (`notify_state_title`, `notify_state_text`, with `{why}` and `{since}`) and writes a mark
+  `app-relaunch-state.json` in `$XDG_RUNTIME_DIR`. The mark lives in the runtime directory because the state folder is
+  exactly what cannot be written, and it vanishes at logout or reboot, which ends an episode too. The mark is the
+  «already told» flag, so a minute-by-minute timer sends one notification, not one per tick; the first tick that writes
+  successfully removes it (while the mark exists every tick writes, even if nothing changed, so a quiet tick can neither
+  prove recovery nor wipe the mark without having written). `status` reads the mark and says `CANNOT BE WRITTEN since …`. Without a runtime directory there is
+  no mark and no notification (stderr and the journal remain). Dry run never writes the mark.
+- **Quiet tick (was: about 4,000 `ALIVE` lines and as many state rewrites a day).** `State.save()` writes only when the
+  data differ from what was read, and `last_seen_alive` is refreshed at most every `ALIVE_REFRESH_S` (300 s) unless the
+  app was missing. `ALIVE` is printed on the first sighting (no `last_seen_alive` yet) and by the dry run, never by a
+  routine tick. Cost: `last_seen_alive` can be up to five minutes stale, which nothing depends on (decisions use
+  `missing_since`).
+- **`services` retiring and undoing (second review, minors 6 to 8).** (6) Whether a timer is enabled is read from the
+  record and, as well, from the symlink `systemctl enable` leaves in a `*.wants` folder of the unit folder; a read of the
+  disk instead of a `systemctl is-enabled` call, so the «no systemctl call without `--enable`» rule of the other tests
+  still holds. A timer enabled by hand is disabled before its file is removed and the manager is reloaded for real.
+  (7) A unit moved aside to `.bak-…` is put back on retire, as `uninstall` already did. (8) The timer is retired first;
+  when it stays (edited by hand) the service stays with it and is reported, because the opposite leaves a timer firing
+  a unit that no longer exists. A service edited by hand while the timer is unedited still lets the timer go, which is
+  harmless.
+
+## D14. Minor points of the second review
+
+- **Postponement count (1).** `defer_since` is cleared by any tick that stops at `HELD`, `NO-SESSION` or `NO-SUPERVISION`:
+  the cap measures minutes spent waiting for memory, so hours without a supervisor no longer make the next `DEFER` look
+  63 minutes old and relaunch at once.
+- **Ceiling (2).** The effective cap is `min(pressure_defer_max_min, 120)`. A typo like 100000 would otherwise postpone a
+  relaunch for days, which D5's «nothing stays stopped» forbids.
+- **Unknown table (4, 5).** `app_pids` returns `None` also when it listed processes and could read none (hidepid, a
+  sandbox): the one process that is always readable is the script itself, so «none» is never a real empty table.
+  An empty directory (the rehearsal's synthetic table) still means «no app». A table unknown for 15 minutes
+  (`UNKNOWN_NOTICE_S`) sends one notification (`notify_unknown_title`, `notify_unknown_text`), flagged in the state
+  (`unknown_notified_at`) and cleared when the table is readable again; a dry run never notifies.
+- **Deferred (3): a clock that jumps back repeatedly, or a state deleted every few minutes, never relaunches.** Not
+  done. The proper fix is a second, monotonic clock stored beside every mark (`missing_since`, `session_since`,
+  `last_launch`) and compared only within one boot, which touches every decision of `check`; the cases need a clock that
+  jumps back more than every `after_min` minutes or a state wiped that often, neither seen. The single jump is already
+  handled (D4: a future mark is invalid). To revisit if either is observed.

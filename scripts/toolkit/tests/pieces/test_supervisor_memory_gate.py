@@ -7,6 +7,7 @@ never read.
 """
 import json
 import os
+import subprocess
 import sys
 import time
 import unittest
@@ -182,8 +183,8 @@ class PerPassCapTest(MemoryGateTest):
 
 class HoldCapTest(MemoryGateTest):
     """2026-12-06 (review of memory-guard): a supervisor held by memory spends no attempts, so it never reached GIVEUP and
-    nothing ever let it through while memory stayed at WAIT. After `revive_memory_hold_max_min` held, one per pass goes
-    through, unless the pressure is above the heavy-job limit."""
+    nothing ever let it through while memory stayed at WAIT. After `revive_memory_hold_max_min` held, one per release
+    window goes through, unless the pressure is above the heavy-job limit."""
 
     def hold_file(self):
         return os.path.join(self.home, '.claude', 'supervisor', 'memory-hold.json')
@@ -193,6 +194,16 @@ class HoldCapTest(MemoryGateTest):
         os.makedirs(os.path.dirname(self.hold_file()), exist_ok=True)
         with open(self.hold_file(), 'w') as fh:
             json.dump({'since': now - minutes * 60, 'last': now - (0 if fresh else 3 * 3600)}, fh)
+
+    def release_file(self):
+        return os.path.join(self.home, '.claude', 'supervisor', 'memory-release.json')
+
+    def age_release(self, seconds):
+        with open(self.release_file()) as fh:
+            data = json.load(fh)
+        data['at'] -= seconds
+        with open(self.release_file(), 'w') as fh:
+            json.dump(data, fh)
 
     def test_the_first_held_pass_starts_the_clock_and_a_go_ends_it(self):
         self.two_cut_sessions()
@@ -225,8 +236,32 @@ class HoldCapTest(MemoryGateTest):
         other = ({'local_worker', 'local_second'} - {named}).pop()
         self.assertEqual(self.revive_state().get(f'apierr:{other}', {}).get('attempts', 0), 0)
         self.assertTrue(any(n.startswith(f'DEFER {other} ') for n in first['notes']), first['notes'])
+        immediately = self.plan()
+        self.assertEqual(immediately['targets'], [], 'one release per time window, not per pass')
+        self.assertTrue(any(n.startswith(f'DEFER {other} ') and 'less than 10 min ago' in n
+                            for n in immediately['notes']), immediately['notes'])
+        self.assertEqual(self.revive_state().get(f'apierr:{other}', {}).get('attempts', 0), 0)
+        self.age_release(11 * 60)
         second = self.plan()
-        self.assertEqual([t['session_id'] for t in second['targets']], [other], 'the next pass names the other one')
+        self.assertEqual([t['session_id'] for t in second['targets']], [other], 'the next window names the other one')
+
+    def test_an_unwritable_release_record_is_said_in_the_notes(self):
+        """Without `memory-release.json` the window cannot be kept and the cap is one per pass again; the pass must say
+        so instead of looking as if the window had failed."""
+        self.two_cut_sessions()
+        self.held_for(40)
+        self.set_verdict('WAIT', some=2)
+        os.makedirs(self.release_file())   # a directory where the record should go: the write fails
+        out = self.plan()
+        self.assertEqual(len(out['targets']), 1, out)
+        self.assertTrue(any(n.startswith('NOWINDOW-MEMORY') and 'memory-release.json' in n and 'one supervisor per pass' in n
+                            for n in out['notes']), out['notes'])
+
+    def test_a_written_release_record_adds_no_such_note(self):
+        self.two_cut_sessions()
+        self.held_for(40)
+        self.set_verdict('WAIT', some=2)
+        self.assertFalse(any(n.startswith('NOWINDOW-MEMORY') for n in self.plan()['notes']))
 
     def test_pressure_above_the_heavy_job_limit_keeps_it_held_and_says_so(self):
         self.two_cut_sessions()
@@ -245,16 +280,101 @@ class HoldCapTest(MemoryGateTest):
         self.set_verdict('WAIT', some=40)
         self.assertEqual(len(self.plan()['targets']), 1, 'below 50 %: one goes through')
 
-    def test_no_pressure_reading_on_a_wait_lets_one_through_but_on_unknown_stays_held(self):
+    def test_no_pressure_reading_lets_one_through_per_window_on_a_wait_and_on_unknown(self):
+        """An unreadable memory must not keep every supervisor down for ever: after the cap, UNKNOWN also lets one go
+        per release window, as a WAIT without a pressure figure does."""
         self.two_cut_sessions()
         self.held_for(90)
         self.set_verdict('WAIT')
         self.assertEqual(len(self.plan()['targets']), 1)
         self.age_plans(3600)
+        self.age_release(11 * 60)
+        self.set_verdict('UNKNOWN')
+        out = self.plan()
+        self.assertEqual(len(out['targets']), 1, out)
+        self.assertTrue(any(n.startswith('RELEASE-MEMORY UNKNOWN') for n in out['notes']), out['notes'])
+
+    def test_unknown_before_the_cap_still_holds_and_with_a_high_pressure_figure_stays_held(self):
+        self.two_cut_sessions()
+        self.held_for(10)
         self.set_verdict('UNKNOWN')
         out = self.plan()
         self.assertEqual(out['targets'], [])
-        self.assertTrue(any('no pressure reading to compare' in n for n in out['notes']), out['notes'])
+        self.assertTrue(any(n.startswith('HOLD-MEMORY UNKNOWN') for n in out['notes']), out['notes'])
+        self.held_for(90)
+        self.set_verdict('UNKNOWN', some=60)
+        out = self.plan()
+        self.assertEqual(out['targets'], [])
+        self.assertTrue(any('cap does not apply' in n for n in out['notes']), out['notes'])
+
+    def test_an_unreadable_memory_that_never_answers_lets_one_through_after_the_cap(self):
+        self.two_cut_sessions()
+        with open(self.fake, 'w') as fh:
+            fh.write('#!/bin/sh\nsleep 5\n')
+        self.env['SUPERVISOR_MEMORY_GATE_TIMEOUT'] = '0.5'
+        self.held_for(90)
+        out = self.plan()
+        self.assertEqual(len(out['targets']), 1, out)
+        self.assertTrue(any(n.startswith('RELEASE-MEMORY UNKNOWN') for n in out['notes']), out['notes'])
+
+    def test_unknown_since_is_kept_while_it_lasts_and_a_wait_starts_it_again(self):
+        self.two_cut_sessions()
+        self.held_for(5)
+        self.set_verdict('UNKNOWN')
+        self.plan()
+        with open(self.hold_file()) as fh:
+            first = json.load(fh)['unknown_since']
+        self.assertAlmostEqual(first, time.time(), delta=60)
+        with open(self.hold_file()) as fh:
+            data = json.load(fh)
+        data['unknown_since'] = first - 600
+        with open(self.hold_file(), 'w') as fh:
+            json.dump(data, fh)
+        self.plan()
+        with open(self.hold_file()) as fh:
+            self.assertEqual(json.load(fh)['unknown_since'], first - 600)
+        self.set_verdict('WAIT', some=2)
+        self.plan()
+        with open(self.hold_file()) as fh:
+            self.assertNotIn('unknown_since', json.load(fh))
+
+    def test_a_window_of_zero_releases_one_per_pass_as_before(self):
+        self.two_cut_sessions()
+        self.supervision(revive_memory_release_window_min=0)
+        self.held_for(40)
+        self.set_verdict('WAIT', some=2)
+        self.assertEqual(len(self.plan()['targets']), 1)
+        self.assertEqual(len(self.plan()['targets']), 1, 'no window: the next pass releases the other one')
+
+    def test_ten_concurrent_passes_release_one_supervisor_in_the_window(self):
+        """One batch of ten short processes (each one call that ends): the release is per time window, so four dead
+        sessions and ten passes at once wake exactly one."""
+        self.two_cut_sessions()
+        self.session('local_third', 'cli-third', self.repo('proj-third'), 'proj-third · tarea', [self.error(200)])
+        self.session('local_fourth', 'cli-fourth', self.repo('proj-fourth'), 'proj-fourth · tarea', [self.error(100)])
+        self.held_for(40)
+        self.set_verdict('WAIT', some=2)
+        from scripts.toolkit.tests.pieces.test_supervisor_lock import ENTRY
+        procs = [subprocess.Popen([sys.executable, ENTRY, 'revive', '--json'], stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True, env=self.env, cwd=self.tmp) for _ in range(10)]
+        woken = []
+        for proc in procs:
+            out, err = proc.communicate(timeout=120)
+            self.assertEqual(proc.returncode, 0, err)
+            woken += [t['session_id'] for t in json.loads(out)['targets']]
+        self.assertEqual(len(woken), 1, woken)
+        spent = [key for key, entry in self.revive_state().items() if entry.get('attempts', 0) > 0]
+        self.assertEqual(len(spent), 1, spent)
+
+    def test_a_go_forgets_the_release_so_the_next_hold_starts_clean(self):
+        self.two_cut_sessions()
+        self.held_for(40)
+        self.set_verdict('WAIT', some=2)
+        self.plan()
+        self.assertTrue(os.path.exists(self.release_file()))
+        self.set_verdict('GO')
+        self.plan()
+        self.assertFalse(os.path.exists(self.release_file()))
 
     def test_zero_means_no_cap(self):
         self.two_cut_sessions()
@@ -328,6 +448,27 @@ class HoldNoticeTest(MemoryGateTest):
         self.assertNotIn('Ábrela', text)
         self.assertNotIn('reanuda', text)
         self.assertFalse(os.path.exists(self.state_path()) and self.revive_state(), 'no attempt was spent')
+
+    def test_held_because_the_memory_cannot_be_read_the_notice_says_so_and_since_when(self):
+        self.set_verdict('UNKNOWN')
+        self.plan()
+        with open(os.path.join(self.home, '.claude', 'supervisor', 'memory-hold.json')) as fh:
+            since = json.load(fh)['unknown_since']
+        r = self.run_cli('watchdog', '--notify')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = self.notices()
+        self.assertIn('No se pudo leer la memoria del equipo desde las ' + time.strftime('%H:%M', time.localtime(since)), text)
+        self.assertNotIn('No hace falta hacer nada', text)
+        self.assertNotIn('porque la memoria del equipo no está libre', text)
+        self.assertIn('despierta una sesión cada 10 min', text)
+        self.assertNotIn('por pasada', text)
+
+    def test_the_unreadable_memory_notice_says_per_pass_only_with_a_window_of_zero(self):
+        self.supervision(revive_memory_release_window_min=0)
+        self.set_verdict('UNKNOWN')
+        self.plan()
+        self.assertEqual(self.run_cli('watchdog', '--notify').returncode, 0)
+        self.assertIn('despierta una sesión por pasada', self.notices())
 
     def test_not_held_by_memory_the_old_notice_stays(self):
         r = self.run_cli('watchdog', '--notify')
