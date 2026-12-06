@@ -1,0 +1,184 @@
+## ADDED Requirements
+
+### Requirement: Relaunch only when the app is missing and a supervision needs it
+
+`app-relaunch check` SHALL relaunch the app only when its main process has been missing for `after_min` minutes, the
+user has an active local graphical session, and this host holds a supervisor lock of a project that is not paused.
+
+#### Scenario: The app runs
+
+- **GIVEN** the piece on and a synthetic process table with the app's main process
+- **WHEN** `app-relaunch check` runs
+- **THEN** it prints `ALIVE`, launches nothing and records the time it was last seen alive
+
+#### Scenario: Missing for less than after_min
+
+- **GIVEN** the piece on, no app process, a graphical session and an unpaused lock
+- **WHEN** `check` runs for the first time
+- **THEN** it records `missing_since`, prints `WAIT` and launches nothing
+
+#### Scenario: Missing long enough with every condition met
+
+- **GIVEN** the app missing since more than `after_min` minutes, a graphical session and an unpaused lock
+- **WHEN** `check` runs
+- **THEN** it runs the launcher once, prints `RELAUNCHED` and logs one line
+
+#### Scenario: Helpers alone do not count as the app
+
+- **GIVEN** only processes of the app's binary whose arguments include `--type=`
+- **WHEN** `check` runs
+- **THEN** the app counts as missing
+
+#### Scenario: A binary replaced by an upgrade still counts
+
+- **GIVEN** the main process whose executable reads `<path>/claude-desktop (deleted)`
+- **WHEN** `check` runs
+- **THEN** it prints `ALIVE`
+
+#### Scenario: No graphical session
+
+- **GIVEN** the app missing long enough and an unpaused lock, but no active local x11 or wayland session
+- **WHEN** `check` runs
+- **THEN** it prints `NO-SESSION` and launches nothing
+
+#### Scenario: A locked screen does not stop the relaunch
+
+- **GIVEN** every condition met and the session's `LockedHint=yes`
+- **WHEN** `check` runs
+- **THEN** it relaunches
+
+#### Scenario: Only paused projects or no lock
+
+- **GIVEN** the app missing long enough and a graphical session, and either no lock on this host or only locks of
+  paused projects
+- **WHEN** `check` runs
+- **THEN** it prints `NO-SUPERVISION` and launches nothing
+
+#### Scenario: A stale lock still counts
+
+- **GIVEN** a lock whose heartbeat is hours old
+- **WHEN** `check` runs with every other condition met
+- **THEN** it relaunches
+
+### Requirement: The relaunch is the desktop's launch, outside the timer's service
+
+The launcher SHALL run the desktop entry through `gtk-launch` (or `gio launch`) inside a new transient scope of
+`app.slice` created with `systemd-run --user --scope`, and never a second instance.
+
+#### Scenario: The exact launcher
+
+- **GIVEN** every condition met and the desktop entry present
+- **WHEN** `check` relaunches
+- **THEN** the fake `systemd-run` receives `--user --scope --quiet --collect --slice=app.slice --unit=app-relaunch-…`
+  followed by `gtk-launch <desktop id>`
+
+#### Scenario: Without gtk-launch
+
+- **GIVEN** no `gtk-launch` on `PATH`
+- **WHEN** `check` relaunches
+- **THEN** the scope runs `gio launch <path of the desktop entry>`
+
+#### Scenario: The app appears right before launching
+
+- **GIVEN** every condition met, and the app's main process appears between the first scan and the launch
+- **WHEN** `check` reaches the launch
+- **THEN** it records `RETURNED`, prints `ALIVE` and does not run the launcher
+
+#### Scenario: Waiting for a launched app to start
+
+- **GIVEN** a relaunch less than `after_min` minutes ago and the app still missing
+- **WHEN** `check` runs
+- **THEN** it prints `STARTING` and does not launch again
+
+#### Scenario: No desktop entry
+
+- **GIVEN** no `<desktop id>.desktop` in the XDG data directories
+- **WHEN** `check` would relaunch
+- **THEN** it prints `NO-ENTRY` and launches nothing
+
+### Requirement: A deliberate hold keeps the app closed for a bounded time
+
+`app-relaunch --hold <min> --reason <text>` SHALL stop relaunches until it expires or `--release` runs, capped by
+`hold_max_min`; a hold without a reason SHALL be refused.
+
+#### Scenario: Held
+
+- **GIVEN** a hold of 30 minutes with a reason
+- **WHEN** `check` runs with every condition met
+- **THEN** it prints `HELD` with the reason and launches nothing
+
+#### Scenario: Expired or released
+
+- **GIVEN** a hold that expired, or one cleared with `--release`
+- **WHEN** `check` runs with every condition met
+- **THEN** it relaunches
+
+#### Scenario: Capped and refused
+
+- **GIVEN** `hold_max_min` 120
+- **WHEN** `--hold 600 --reason x` runs, and then `--hold 10` without a reason
+- **THEN** the first hold ends after 120 minutes and says so, and the second exits 2 and changes nothing
+
+#### Scenario: Closed by hand without a hold
+
+- **GIVEN** no hold and the app closed by the user
+- **WHEN** `after_min` minutes pass with every other condition met
+- **THEN** `check` relaunches it
+
+### Requirement: At most max_per_hour relaunches in any 60 minutes
+
+When `max_per_hour` relaunches happened in the last 60 minutes and another is due, `check` SHALL send one desktop
+notification, then only print `BRAKE` until a slot frees.
+
+#### Scenario: The fourth one is braked
+
+- **GIVEN** three relaunches in the last hour and another due
+- **WHEN** `check` runs twice
+- **THEN** the fake `notify-send` is called once, both runs print `BRAKE` and the launcher is not run
+
+#### Scenario: A slot frees
+
+- **GIVEN** the oldest of the three relaunches is now older than 60 minutes
+- **WHEN** `check` runs with a relaunch due
+- **THEN** it relaunches, and a later brake notifies again
+
+### Requirement: Every event leaves a trail
+
+`check` SHALL log `MISSING`, `RELAUNCHED`, `RETURNED`, `BRAKE`, `HOLD`, `RELEASE` and `FAILED` events, and
+`app-relaunch status` SHALL say when the app was last seen alive, when it was first seen missing, when and how it came
+back, and how many relaunches happened.
+
+#### Scenario: Status after a relaunch and a return
+
+- **GIVEN** a relaunch and then a `check` that sees the app again
+- **WHEN** `app-relaunch status --json` runs
+- **THEN** it reports `last_return.by` `relaunch`, one relaunch in the last hour and the missing and return times
+
+#### Scenario: A failed launcher
+
+- **GIVEN** a fake `systemd-run` that exits 1
+- **WHEN** `check` relaunches
+- **THEN** it logs `FAILED` with the exit code, exits 1 and counts the attempt for the brake
+
+### Requirement: Off by default and a dry run that changes nothing
+
+The toolkit SHALL ship the piece with `enabled` false; while off, `check` SHALL change nothing and `services` SHALL
+write no unit. `--dry-run` SHALL never launch, notify or write state.
+
+#### Scenario: Off
+
+- **GIVEN** the shipped piece and every condition for a relaunch met
+- **WHEN** `check` runs and `./install.sh services` runs
+- **THEN** `check` prints `OFF`, no fake is called, no state is written, and no `app-relaunch` unit is written
+
+#### Scenario: On, the units
+
+- **GIVEN** the piece turned on in the override
+- **WHEN** `./install.sh services` runs
+- **THEN** it writes `app-relaunch.service` and `app-relaunch.timer`, the service running `app-relaunch check`
+
+#### Scenario: Rehearsal
+
+- **GIVEN** an empty synthetic process table, every other condition met
+- **WHEN** `check --dry-run --missing-for 600` runs
+- **THEN** it prints `would relaunch with: ` and the exact command, and no fake is called and no state is written
