@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from . import census, lint, lock as lock_mod, projects, providers, settings, subprojects, transcripts, unattended, util
+from . import census, lint, lock as lock_mod, memory_gate, projects, providers, settings, subprojects, transcripts, unattended, util
 
 
 # ---------------------------------------------------------------- revive
@@ -105,7 +105,23 @@ def revive_text(owner):
             f'despertó.{scope_note(owner)} Te despierta la tarea programada de reanimación, no el desarrollador.\n\n'
             'Antes de seguir: haz el censo de F1 (pudiste morir a mitad de un merge, un deploy o un test), mira '
             'get_usage antes de dar por vigente un límite de uso que anotaste (la cuenta pudo cambiar), vuelve a '
-            f'armar tu vigilante ({rearm(owner)}) y sigue tu ciclo desde donde lo dejaste, sin repetir lo hecho.')
+            f'armar tu vigilante ({rearm(owner)}) y sigue tu ciclo desde donde lo dejaste, sin repetir lo hecho.'
+            + rc_check_note(owner))
+
+
+def rc_check_note(owner):
+    """With Remote Control always on: the woken supervisor checks it for its sessions in this same turn (they lost it
+    with their processes, and the scheduled task only observes it). Empty with the option off."""
+    try:
+        from . import rc   # lazily: rc imports titles, which imports census
+        if not rc.eligible(owner):
+            return ''
+    except Exception:
+        return ''
+    return ('\n\nEn este mismo turno, antes de quedarte esperando: tus sesiones perdieron el Remote Control con su '
+            'proceso y la tarea de reanimación no lo activa (solo lo observa). Ejecuta `supervisor-lock rc` y actívalo '
+            'como dice la fila `RCOFF` de vigilancia.md: primero en las que tienen proceso; despierta solo las que te '
+            'proponga el aviso (pasaron la admisión de memoria), la sesión de preguntas la primera.')
 
 
 def stalled_supervisors(stalled_after, now=None):
@@ -653,8 +669,11 @@ def cmd_revive(args):
             print('NONE nothing to revive')
         return 0
     has_usage = providers.account_has_usage()
+    memory_held = (False, None) if has_usage is False else memory_gate.hold_for_memory(lines)   # (held, cap)
     if has_usage is False:
         lines.append('HOLD the account is out of usage: nobody is woken until it has usage again')
+    elif memory_held[0]:
+        pass   # memory is not GO: nobody is planned and revive.json is left as it is (memory_gate)
     else:
         # the sessions an API error cut, and the network, are read before revive.json is locked: the probe takes up
         # to a few seconds, and the watcher and `revive --text` wait on that lock
@@ -662,6 +681,7 @@ def cmd_revive(args):
         net = api_answers() if apierr_due_soon(api_cands, now) else None
         with revive_locked():
             data = revive_load()
+            before = memory_gate.snapshot(data)
             dead = dead_supervisors(args.dead_after)
             dead_keys = {k for k, _ in dead}
             for key in [k for k in data if k not in dead_keys
@@ -813,6 +833,7 @@ def cmd_revive(args):
             skill_after = getattr(args, 'skill_after', None)
             plan_skill(data, now, skill_supervisors(None if skill_after is None else skill_after * 60, now),
                        dead_keys | stalled_keys | paused_keys | set(pending) | {t['key'] for t in targets}, lines, targets)
+            targets = memory_gate.trim(targets, data, before, lines, memory_held[1])   # at most revive_max_per_pass, the rest kept
             for t in targets:   # one plan, one text: the message gate lets through only this text, and only once
                 entry = data.get(t['key'])
                 if isinstance(entry, dict):

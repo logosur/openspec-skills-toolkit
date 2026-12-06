@@ -170,9 +170,10 @@ def build_parser():
                    'leaves it out for 24 h (the Stop gate of its supervisor still applies)')
     add('workflows', actions.cmd_workflows, json_out=True)
     p = add('rc', rc.cmd_rc, json_out=True, directory=False)
-    p.add_argument('--report', metavar='LOCAL_ID', help='record what the app reported about the Remote Control of this '
-                   'session (with --state)')
-    p.add_argument('--state', choices=('on', 'off'), help='with --report: the state the app showed')
+    p.add_argument('--report', metavar='LOCAL_ID[=on|off]', nargs='+',
+                   help='record what the app reported about the Remote Control of these sessions, in one call: '
+                        'ID=on|off each, or bare ids with --state')
+    p.add_argument('--state', choices=('on', 'off'), help='with --report: the state the app showed for the bare ids')
     p.add_argument('--wake', action='store_true', help='with --report --state off: the app answered that the session '
                    'needs an active process first')
     p.add_argument('--declined', metavar='LOCAL_ID', help='record that the app refused to turn it on: nobody insists for 24 h')
