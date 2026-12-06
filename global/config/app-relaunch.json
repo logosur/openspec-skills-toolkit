@@ -1,0 +1,12 @@
+{
+  "enabled": false,
+  "after_min": 3,
+  "max_per_hour": 3,
+  "max_memory_pressure_pct": 30,
+  "pressure_defer_max_min": 15,
+  "hold_max_min": 120,
+  "desktop_id": "com.anthropic.Claude",
+  "process_name": "claude-desktop",
+  "notify_title": "La app de Claude no se queda abierta",
+  "notify_text": "Se ha relanzado {count} veces en la última hora y ha vuelto a cerrarse. No se relanza más hasta las {until}. Ábrela a mano cuando puedas y revisa la memoria del equipo."
+}
