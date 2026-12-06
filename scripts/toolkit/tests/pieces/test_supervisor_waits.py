@@ -477,6 +477,28 @@ class StopAdviceTest(WaitsBase):
         self.assertIn('`kill -- -101`', text)
         self.assertIn('`kill 104`', text)
 
+    def test_a_passing_sleep_outside_the_group_is_not_called_a_stray(self):
+        # second review: the `sleep 10` of a poll loop is gone before the advice is read; it did not «leave the group»
+        self.add_session(100)
+        self.add_wait(101, 100, 'until [ -f /tmp/some-result ]; do sleep 10; done', age=40 * 60, pgid=101)
+        self.add_proc(105, 101, ['sleep', '10'], pgid=105)
+        text, records = self.text()
+        self.assertEqual((records[0]['strays'], records[0]['passers']), ([], [105]))
+        self.assertIn('`kill -- -101`', text)
+        self.assertNotIn('salieron de su grupo', text)
+        self.assertNotIn('`kill 105`', text)
+        self.assertIn('un `sleep` pasajero queda fuera', text)
+
+    def test_the_group_claim_is_made_only_when_no_member_left_it(self):
+        self.pipeline(shell_pgid=101, others_pgid=101)
+        self.assertNotIn('alcanza a todos', self.text()[0])
+        self.assertIn('los demás miembros que se ven en /proc están en él', self.text()[0])
+        self.add_proc(104, 102, ['setsid-child'], pgid=104)
+        text = self.text()[0]
+        self.assertNotIn('están en él', text)
+        self.assertIn('salieron de su grupo', text)
+        self.assertIn('`kill 104`', text)
+
     def test_the_advice_never_uses_a_pattern_kill(self):
         self.pipeline(shell_pgid=100, others_pgid=100)
         text, _ = self.text()
