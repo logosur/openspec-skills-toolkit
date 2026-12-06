@@ -1,0 +1,167 @@
+"""Tests for `heavy-job sample` (one memory sample per watchdog pass, rotated) and `heavy-job samples` (the summary).
+
+Everything is synthetic: meminfo, the user's pressure file, a fake user service cgroup tree with an app scope and a
+heavy-job scope, and a fake /proc with session processes. HOME, config and state are temporary.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+# The safety defaults of the suite (scripts/toolkit/tests/__init__.py: no real systemd scope or unit, no read of the
+# machine's pressure, no change to a real oomd preference) also apply when this file runs as a loose script.
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), *['..'] * 4)))
+import scripts.toolkit.tests  # noqa: E402,F401
+from scripts.toolkit.paths import REPO_ROOT
+
+SCRIPT = str(REPO_ROOT / 'global/scripts/heavy-job')
+GIB = 1024 ** 3
+APP = 'app.slice/app-com.anthropic.Claude-4242.scope'
+
+
+class SamplesCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='hjsamples-')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = os.path.join(self.tmp, 'user-service')
+        self.proc = os.path.join(self.tmp, 'proc')
+        self.config = os.path.join(self.tmp, 'config')
+        os.makedirs(self.config)
+        self.write(f'user-service/{APP}/memory.current', f'{3 * GIB}\n')
+        self.write(f'user-service/{APP}/memory.stat', f'anon {2 * GIB}\nfile 0\n')
+        self.write(f'user-service/{APP}/memory.swap.current', f'{GIB}\n')
+        os.makedirs(os.path.join(self.root, 'app.slice', 'heavy-job-run-abc.scope'))
+        self.write('user-service/memory.pressure', 'some avg10=12.50 avg60=0 avg300=0 total=1\n'
+                                                   'full avg10=4.00 avg60=0 avg300=0 total=1\n')
+        self.write('meminfo', f'MemTotal: {10 * GIB // 1024} kB\nMemAvailable: {4 * GIB // 1024} kB\n'
+                              f'SwapTotal: {8 * GIB // 1024} kB\nSwapFree: {6 * GIB // 1024} kB\n')
+        uid = os.getuid()
+        for pid, name, owner, rss in ((101, 'claude', uid, 400000), (102, 'claude', uid, 600000),
+                                      (103, 'bash', uid, 1000), (104, 'claude', uid + 1, 999999)):
+            self.write(f'proc/{pid}/status', f'Name:\t{name}\nUid:\t{owner}\t{owner}\t{owner}\t{owner}\n'
+                                             f'VmRSS:\t{rss} kB\n')
+        self.samples = os.path.join(self.tmp, 'state', 'memory-samples.jsonl')
+        self.env = dict(os.environ, HOME=os.path.join(self.tmp, 'home'), CLAUDE_TOOLKIT_CONFIG_DIR=self.config,
+                        HEAVY_JOB_DIR=os.path.join(self.tmp, 'slots'), HEAVY_JOB_SLOTS='2', HEAVY_JOB_LIGHT_SLOTS='1',
+                        HEAVY_JOB_SCAN='0', HEAVY_JOB_CGROUP_ROOT=self.root,
+                        HEAVY_JOB_USER_PRESSURE=os.path.join(self.root, 'memory.pressure'),
+                        HEAVY_JOB_MEMINFO=os.path.join(self.tmp, 'meminfo'), HEAVY_JOB_PROC_ROOT=self.proc,
+                        HEAVY_JOB_SAMPLES=self.samples)
+
+    def write(self, name, text):
+        path = os.path.join(self.tmp, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as handle:
+            handle.write(text)
+        return path
+
+    def hj(self, *args, env=None):
+        return subprocess.run([sys.executable, SCRIPT, *args], env=env or self.env, capture_output=True, text=True,
+                              timeout=60, cwd=self.tmp)
+
+    def lines(self, path=None):
+        with open(path or self.samples) as handle:
+            return [json.loads(line) for line in handle]
+
+
+class SampleTest(SamplesCase):
+    def test_one_line_per_pass_with_every_reading(self):
+        for _ in range(2):
+            out = self.hj('sample')
+            self.assertEqual(out.returncode, 0, out.stderr)
+        rows = self.lines()
+        self.assertEqual(len(rows), 2)
+        row = rows[0]
+        self.assertEqual(row['psi_some'], 12.5)
+        self.assertEqual(row['psi_full'], 4.0)
+        self.assertEqual(row['psi_source'], 'user')
+        self.assertEqual(row['app_scope_kib'], 3 * GIB // 1024)
+        self.assertEqual(row['app_scope_anon_kib'], 2 * GIB // 1024)
+        self.assertEqual(row['app_scope_swap_kib'], GIB // 1024)
+        self.assertEqual(row['session_procs'], 2, 'only this uid\'s processes named claude')
+        self.assertEqual(row['session_rss_kib'], 1000000)
+        self.assertEqual(row['swap_used_kib'], 2 * GIB // 1024)
+        self.assertEqual(row['mem_available_kib'], 4 * GIB // 1024)
+        self.assertEqual(row['jobs'], 0)
+        self.assertEqual(row['job_scopes'], ['heavy-job-run-abc.scope'])
+
+    def test_rotation_keeps_one_generation(self):
+        with open(os.path.join(self.config, 'heavy-job.json'), 'w') as handle:
+            json.dump({'samples_max_lines': 3}, handle)
+        for _ in range(3):
+            self.hj('sample')
+        self.assertEqual(len(self.lines()), 3)
+        self.assertEqual(self.hj('sample').returncode, 0)
+        self.assertEqual(len(self.lines()), 1)
+        self.assertEqual(len(self.lines(self.samples + '.1')), 3)
+
+    def test_unreadable_sources_still_exit_zero_with_nulls(self):
+        env = dict(self.env, HEAVY_JOB_CGROUP_ROOT=os.path.join(self.tmp, 'missing'),
+                   HEAVY_JOB_USER_PRESSURE=os.path.join(self.tmp, 'missing', 'p'),
+                   HEAVY_JOB_PRESSURE=os.path.join(self.tmp, 'missing', 'sp'),
+                   HEAVY_JOB_MEMINFO=os.path.join(self.tmp, 'missing', 'm'),
+                   HEAVY_JOB_PROC_ROOT=os.path.join(self.tmp, 'missing', 'proc'))
+        out = self.hj('sample', env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        row = self.lines()[0]
+        for key in ('psi_some', 'app_scope_kib', 'session_procs', 'mem_total_kib'):
+            self.assertIsNone(row[key], key)
+
+    def test_an_unwritable_file_still_exits_zero(self):
+        blocker = self.write('blocker', 'x')
+        out = self.hj('sample', env=dict(self.env, HEAVY_JOB_SAMPLES=os.path.join(blocker, 'samples.jsonl')))
+        self.assertEqual(out.returncode, 0)
+        self.assertIn('no se pudo escribir la muestra', out.stderr)
+
+    def test_no_command_allowed(self):
+        self.assertEqual(self.hj('sample', '--', 'true').returncode, 2)
+
+
+class SummaryTest(SamplesCase):
+    def put(self, rows):
+        os.makedirs(os.path.dirname(self.samples), exist_ok=True)
+        with open(self.samples, 'w') as handle:
+            for row in rows:
+                handle.write(json.dumps(row) + '\n')
+
+    def test_buckets_by_sessions_and_what_fits(self):
+        now = time.time()
+        rows = [{'ts': now - 600 * i, 'session_procs': 4, 'psi_some': 5.0, 'app_scope_kib': 3000000} for i in range(3)]
+        rows += [{'ts': now - 60 * i, 'session_procs': 9, 'psi_some': 40.0, 'app_scope_kib': 7000000} for i in range(2)]
+        self.put(sorted(rows, key=lambda r: r['ts']))
+        data = json.loads(self.hj('samples', '--json').stdout)
+        self.assertEqual(data['samples'], 5)
+        self.assertEqual([(b['sessions'], b['samples'], b['psi_some_max']) for b in data['buckets']],
+                         [(4, 3, 5.0), (9, 2, 40.0)])
+        self.assertEqual(data['psi_limit_pct'], 25.0)
+        self.assertEqual(data['fits'], 4)
+        self.assertEqual(data['psi_some_max'], 40.0)
+        self.assertEqual(data['app_scope_max_kib'], 7000000)
+        text = self.hj('samples').stdout
+        self.assertIn('5 muestras', text)
+        self.assertIn('Caben: 4 sesiones', text)
+
+    def test_the_window_drops_old_samples_and_reads_the_rotated_file(self):
+        now = time.time()
+        os.makedirs(os.path.dirname(self.samples), exist_ok=True)
+        with open(self.samples + '.1', 'w') as handle:
+            handle.write(json.dumps({'ts': now - 7200, 'session_procs': 2, 'psi_some': 1.0}) + '\n')
+            handle.write(json.dumps({'ts': now - 30 * 86400, 'session_procs': 2, 'psi_some': 1.0}) + '\n')
+        self.put([{'ts': now - 60, 'session_procs': 3, 'psi_some': 2.0}, 'not a row'])
+        self.assertEqual(json.loads(self.hj('samples', '--json').stdout)['samples'], 2)
+        self.assertEqual(json.loads(self.hj('samples', '--json', '--hours', '1').stdout)['samples'], 1)
+        self.assertEqual(json.loads(self.hj('samples', '--json', '--hours', '0').stdout)['samples'], 3)
+
+    def test_empty(self):
+        out = self.hj('samples')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('no hay muestras', out.stdout)
+        self.assertIsNone(json.loads(self.hj('samples', '--json').stdout)['fits'])
+
+
+if __name__ == '__main__':
+    unittest.main()
