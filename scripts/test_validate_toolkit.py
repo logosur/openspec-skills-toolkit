@@ -532,7 +532,7 @@ class GlobalTreeChecks(CatalogTestCase):
         self.assertEqual([], found)
 
 class ScheduledTaskApproval(CatalogTestCase):
-    """Rule scheduled-task-approval: a scheduled task never tells the model to call a tool that asks for approval."""
+    """Rule scheduled-task-approval: a scheduled task names a tool that asks for approval only in a forbidden block."""
 
     TASK = 'global/scheduled-tasks/demo/SKILL.md'
     # step 4 of the revive task before the change revive-task-never-prompts: it told the model to call the tool
@@ -555,31 +555,52 @@ class ScheduledTaskApproval(CatalogTestCase):
         self.task(self.OLD_STEP)
         self.assertFinding('ERROR', f'{self.TASK}:6', 'scheduled-task-approval', 'set_remote_control')
 
-    def test_a_prohibition_is_not_an_order(self):
-        self.task('4. Solo observar. No llames nunca a mcp__ccd_session_mgmt__set_remote_control ni a '
-                  'mcp__ccd_session_mgmt__start_session: la app pide permiso.\n'
-                  '5. Never call `AskUserQuestion` here, and do not use set_setting.\n'
-                  '6. Llama a list_sessions y no a delete_session.\n')
+    BLOCK = (vt.FORBIDDEN_BLOCK_MARKER + '\n- `mcp__ccd_session_mgmt__set_remote_control`\n- start_session\n'
+             '- `AskUserQuestion`\n')
+
+    def test_a_forbidden_block_is_the_only_allowed_place(self):
+        self.task('4. Solo observar: no cambies el Remote Control (ver la lista del final).\n\n' + self.BLOCK)
         self.assertEqual([], [f.line() for f in self.hits()])
 
-    def test_a_negation_before_the_comma_does_not_cover_the_order(self):
-        self.task('Para cada sesión que no tenga `declined`, llama a set_remote_control con enabled en true.\n')
+    def test_any_mention_outside_the_block_fails_whatever_its_wording(self):
+        # the review's four sentences, a bare short name and an English sentence: each one is an error, whether it reads
+        # as an order or as a prohibition, because the check is structural
+        for body in ('No olvides llamar a set_remote_control.\n',
+                     'Si la sesión no responde llama a mcp__ccd_session_mgmt__set_remote_control.\n',
+                     'Do not skip calling set_remote_control.\n',
+                     'If it is not on call set_remote_control.\n',
+                     'set_remote_control\n',
+                     'Please trigger AskUserQuestion when unsure.\n',
+                     'No llames nunca a mcp__ccd_session_mgmt__set_remote_control.\n'):
+            with self.subTest(body=body):
+                self.task(body + '\n' + self.BLOCK)
+                self.assertEqual(1, len(self.hits()), body)
+
+    def test_a_block_holds_only_tool_items(self):
+        self.task(vt.FORBIDDEN_BLOCK_MARKER + '\n- set_remote_control\n- llama a set_remote_control con enabled\n')
+        lines = [f.line() for f in self.hits()]
+        self.assertEqual(2, len(lines), lines)   # the line that is not an item, and the name it carries
+        self.assertTrue(any('holds only items' in line for line in lines))
+
+    def test_the_block_ends_at_a_blank_line(self):
+        self.task(vt.FORBIDDEN_BLOCK_MARKER + '\n- set_remote_control\n\n- set_remote_control\n')
         self.assertEqual(1, len(self.hits()))
+
+    def test_a_block_in_the_frontmatter_does_not_count(self):
+        self.write(self.TASK, '---\nname: demo\ndescription: x\n' + vt.FORBIDDEN_BLOCK_MARKER
+                   + '\n- set_remote_control\n---\n\nNada.\n')
+        self.assertEqual(2, len(self.hits()))   # the block where it may not be, and the name outside any block
 
     def test_every_listed_tool_is_caught_bare_or_prefixed(self):
         tools = [name for name, _ in vt.Validator(self.root).load_approval_tools()]
         self.assertTrue({'set_remote_control', 'start_session', 'set_session_permission_mode', 'delete_session',
                          'set_setting', 'suggest_connectors', 'AskUserQuestion'} <= set(tools))
-        self.task(''.join(f'{i}. Usa mcp__srv__{name} cuando haga falta.\n{i}b. Call {name} too.\n'
+        self.task(''.join(f'{i}. Usa mcp__srv__{name} cuando haga falta.\n{i}b. Never call {name}.\n'
                           for i, name in enumerate(tools, 1)))
         self.assertEqual(2 * len(tools), len(self.hits()))
 
-    def test_a_mention_without_a_verb_is_an_error(self):
-        self.task('Remote Control: set_remote_control, con enabled en true.\n')
-        self.assertEqual(1, len(self.hits()))
-
     def test_the_frontmatter_counts(self):
-        self.task('Nada.\n', description='Cada 15 min activa el control remoto con set_remote_control.')
+        self.task('Nada.\n', description='Cada 15 min nunca activa el control remoto con set_remote_control.')
         self.assertEqual(1, len(self.hits()))
 
     def test_an_unlisted_tool_is_fine(self):

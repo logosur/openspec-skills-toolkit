@@ -24,8 +24,8 @@ session. A wake therefore has to pass the machine's memory admission and be spre
   forbids any tool that asks the developer for approval. The frontmatter `description` says the same.
 - **A catalog gate.** `scripts/validate-toolkit.py` gets the rule `scheduled-task-approval`: it fails when any
   `global/scheduled-tasks/*/SKILL.md` tells the model to call a tool of the list in `scripts/approval-tools.yaml`
-  (tools that ask for approval in a scheduled session, each with its reason). Naming a tool to forbid it («no llames
-  nunca a…», "never call…") is not an order to call it.
+  (tools that ask for approval in a scheduled session, each with its reason). A task may name such a tool only as an item of a
+  forbidden block with a fixed marker; any other mention fails, whatever its wording.
 - **`supervisor-lock rc` computes what it can.** Whether a session needs a wake comes from the script (a live CLI
   process for that session, as the census column `live`), not from the task's `--wake` (still accepted). A reported session
   without a process has lost Remote Control: it is signalled at once, without the grace, whatever the task writes on it

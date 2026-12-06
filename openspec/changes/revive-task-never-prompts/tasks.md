@@ -71,3 +71,9 @@ worktree).
 - [x] 7.5 Block budget per session and window (design D4): at most 2 blocks naming one session within
       `rc_block_window_min` (60) minutes, whatever the set. Check: `RC` `BlockBudgetTest` (six passes with memory
       alternating GO and WAIT: each session named twice; named again once the window passed).
+- [x] 7.6 Structural catalog gate (design D2): a listed tool, long or short name, only as an item of the forbidden
+      block (fixed marker line, items up to a blank line); any other mention or line in a block is an ERROR. The
+      scheduled form `account-switch brief --scheduled` gives missing connectors as data for the summary and names
+      no listed tool; `account-switch-resume` uses it. Check: `scripts/test_validate_toolkit.py`
+      `ScheduledTaskApproval` (the reviewer's four orders, the short name and an English order fail) and
+      `test_account_switch.py` `test_the_scheduled_brief_names_no_tool_that_asks_for_approval`.

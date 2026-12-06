@@ -14,9 +14,9 @@ forbid any tool that asks the developer for approval.
 
 ### Requirement: Scheduled tasks are checked against the approval list
 
-`validate-toolkit.py` SHALL report an ERROR (rule `scheduled-task-approval`) when a `global/scheduled-tasks/*/SKILL.md`
-tells the model to call a tool listed in `scripts/approval-tools.yaml`. A mention inside a prohibition SHALL NOT be
-reported.
+`validate-toolkit.py` SHALL report an ERROR (rule `scheduled-task-approval`) for every mention, bare or as
+`mcp__<server>__<tool>`, of a tool listed in `scripts/approval-tools.yaml` in a `global/scheduled-tasks/*/SKILL.md`,
+except an item of a forbidden block. The check SHALL NOT depend on the wording around a mention.
 
 #### Scenario: The task before this change
 
@@ -24,11 +24,30 @@ reported.
 - **WHEN** the validator runs
 - **THEN** it reports `scheduled-task-approval` naming `set_remote_control`
 
-#### Scenario: A prohibition is not an order
+#### Scenario: Orders that read like prohibitions
 
-- **GIVEN** a scheduled task that says «No llames nunca a mcp__ccd_session_mgmt__set_remote_control»
+- **GIVEN** a scheduled task that says «No olvides llamar a set_remote_control», «Do not skip calling set_remote_control»
+  or even «No llames nunca a set_remote_control», outside a forbidden block
+- **WHEN** the validator runs
+- **THEN** it reports `scheduled-task-approval` for each one
+
+### Requirement: A scheduled task forbids tools only in a marked block
+
+A forbidden block SHALL be the exact line `Prohibido en esta tarea (piden permiso al desarrollador en una sesión
+programada):` followed by one `- <tool>` item per line up to a blank line; any other line inside it SHALL be an ERROR.
+A command whose output a scheduled task follows SHALL offer a form for that task that names no listed tool.
+
+#### Scenario: The forbidden block
+
+- **GIVEN** a scheduled task that lists the item `- mcp__ccd_session_mgmt__set_remote_control` under the marker line
 - **WHEN** the validator runs
 - **THEN** it reports nothing for that file
+
+#### Scenario: The scheduled brief of account-switch
+
+- **GIVEN** a pending account switch with a missing connector and a stopped session
+- **WHEN** the scheduled task runs `account-switch brief --scheduled` and then `mine`
+- **THEN** their output names the missing connector as «Necesita decisión» and no tool of the approval list
 
 ### Requirement: The script decides whether a session needs a wake
 
@@ -64,14 +83,9 @@ a process again, until an `on` report. The grace SHALL apply only to a session t
 ### Requirement: Wakes pass the memory admission and are paced
 
 A session that needs a wake SHALL be proposed (`RCOFF`, end-of-turn block) only when `heavy-job memory --need` answers
-GO for the wakes granted, at most `rc_wakes_per_pass` per `rc_wake_pass_min` machine-wide, questions session first, then
-the closing session, then the other children. The cap SHALL hold when several supervisors admit at the same time:
-reading, deciding and writing the grants SHALL happen under one lock. A wake of a closing session or a child SHALL
-NOT be granted while another supervision has a questions session waiting, noted less than three windows ago. With
-memory GO and the defaults, the questions sessions SHALL have Remote Control again in less than 20 minutes from the
-moment their supervisors are back. The end-of-turn block SHALL name each session at most twice within `rc_block_window_min` minutes, whatever the set it
-comes in. A session left out SHALL be shown as deferred in `rc`, `sessions` and
-`status`, and SHALL NOT be signalled or block the end of a turn.
+GO for the wakes granted, at most `rc_wakes_per_pass` per `rc_wake_pass_min` machine-wide, even when several
+supervisors admit at once: reading, deciding and writing the grants SHALL happen under one lock. A session left out
+SHALL be shown as deferred in `rc`, `sessions` and `status`, and SHALL NOT be signalled or block the end of a turn.
 
 #### Scenario: Memory WAIT
 
@@ -91,6 +105,19 @@ comes in. A session left out SHALL be shown as deferred in `rc`, `sessions` and
 - **WHEN** each runs the admission
 - **THEN** exactly 3 wakes are granted in all, and exactly those 3 are recorded
 
+#### Scenario: Sessions with a process need no admission
+
+- **GIVEN** a live child reported off past the grace and memory WAIT
+- **WHEN** the watcher polls
+- **THEN** `RCOFF` names it
+
+### Requirement: Questions sessions are woken first machine-wide
+
+Wakes SHALL go questions session first, then the closing session, then the other children. A wake of a closing
+session or a child SHALL NOT be granted while another supervision has a questions session waiting, noted less than
+three windows ago. With memory GO and the defaults, the questions sessions SHALL have Remote Control again in less
+than 20 minutes from the moment their supervisors are back.
+
 #### Scenario: Another supervision's questions session goes first
 
 - **GIVEN** another supervision noted a questions session waiting a moment ago, and this supervision has a questions
@@ -104,6 +131,12 @@ comes in. A session left out SHALL be shown as deferred in `rc`, `sessions` and
   with a process, memory GO and the defaults
 - **WHEN** their watchers poll every 2 minutes
 - **THEN** every questions session is on in less than 20 minutes, before the auxiliaries; with memory WAIT none is woken
+
+### Requirement: The end-of-turn block is bounded and fast
+
+The end-of-turn block SHALL name each session at most twice within `rc_block_window_min` minutes, whatever the set it
+comes in. In the hook, `sessions` and `status`, the memory query SHALL use a fresh cached verdict or wait at most 1 s,
+and no answer SHALL count as UNKNOWN: no block and no proposal. `rc --report` SHALL record several sessions in one call.
 
 #### Scenario: Memory that alternates GO and WAIT
 
@@ -124,12 +157,6 @@ comes in. A session left out SHALL be shown as deferred in `rc`, `sessions` and
 - **GIVEN** three sessions of a supervision seen in `list_sessions`
 - **WHEN** the task runs `rc --report <id>=on <id>=off <id>=off`
 - **THEN** the three states are recorded by that one call
-
-#### Scenario: Sessions with a process need no admission
-
-- **GIVEN** a live child reported off past the grace and memory WAIT
-- **WHEN** the watcher polls
-- **THEN** `RCOFF` names it
 
 ### Requirement: A revived supervisor checks Remote Control in the same turn
 
