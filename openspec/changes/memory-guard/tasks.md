@@ -61,3 +61,9 @@ killed. Locally at most five test files per command and one test command at a ti
 - [x] 8.2 A limit on the scope start signal (`scope_start_timeout_s`): a hung `systemd-run` is stopped by its pid and the
       command runs once without a scope; `hold` limits its probe the same way.
       Check: `test_heavy_job_scope.py` (hung `systemd-run`, bad and zero values, hung probe).
+- [x] 8.3 The job dies whole with its launcher (`_guard`, `run` pipe, `hold` pidfd of the session), slot freed;
+      `--detach` has no guard; `pdeathsig: false` keeps the old behaviour; documented.
+      Check: `GuardTest` in `test_heavy_job_scope.py` passes (wrapper killed with a child, normal end leaves no guard
+      nor complaint, switched off, detached, `hold` and its session, `hold` outside a session). Real probe outside the
+      suite: `sh -c 'sleep 25 & wait'`, `kill -9` of the launcher started by hand: `sleep` dead in 0.1 s, scope inactive,
+      next `--no-wait` gets the slot.

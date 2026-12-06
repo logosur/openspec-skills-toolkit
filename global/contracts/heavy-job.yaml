@@ -52,3 +52,7 @@ probes:
     env: {HEAVY_JOB_SYSTEMCTL: "{dir}/no-systemctl", HEAVY_JOB_CGROUP_ROOT: "{dir}/no-cgroup"}
     exit: [0]
     contains: oom_avoid desactivado
+  - name: help says an attached job dies with its launcher and detach survives
+    args: [--help]
+    exit: [0]
+    contains: sobrevive

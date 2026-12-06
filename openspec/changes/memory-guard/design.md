@@ -85,11 +85,24 @@ hook also calls `prctl(PR_SET_PDEATHSIG, SIGTERM)`: when the wrapper dies, the c
 - **HECHO (kernel ABI):** the flag survives `execve` of a non-setuid program; `systemd-run`, `sh` and the command
   exec in the same pid, so it holds until the command runs. It is set on the child, tied to the wrapper's thread that
   forked it (the main thread).
-- **What escapes:** the command's own children do not get the signal. If the wrapper is gone, nobody sweeps them;
-  they stay in the job's scope (an empty scope is collected by systemd once its last process exits). `heavy-job scan`
-  lists them as orphans by their mark, as today. Documented, not solved.
-- `hold` keeps no parent to watch (it is the process itself): no flag. `--detach` must survive the session: no flag.
-- Off switch: `pdeathsig: false` in the piece.
+- **What escapes the flag:** the command's own children do not get the signal (review finding: `sh -c 'sleep 25 &
+  wait'`, `kill -9` of the wrapper: `sh` died, `sleep` stayed in the scope with the slot). Solved with a guard.
+- **The guard (`_guard`).** The shim starts it inside the scope, as a grandchild nobody waits for (`( eval "exec $1" & )`),
+  before `exec`ing the command. It blocks on descriptors with `select`, no loop:
+  - `run`: the read end of a pipe whose write end only the wrapper holds. A byte (written after the command ended and
+    before the sweep) means leave; end of file means the wrapper died, even by SIGKILL.
+  - `hold`: it has no wrapper (it execs), so a pidfd of the nearest ancestor named `claude` (the session), and of the
+    command itself to leave once nothing of the job remains (2 s retirement checks only then). Without such an
+    ancestor, no guard. Behaviour change worth knowing: a `hold` launched by a script with `nohup setsid` keeps surviving.
+  - When the launcher dies it calls `reap_job(job id, state, unit)`: SIGTERM, `reap_grace` seconds, SIGKILL, by mark and
+    by the exact unit name, never by the app's cgroup. It then frees the oomd preference if nothing else runs, and writes
+    `guard.log`. Its stdio is /dev/null and its own session (`setsid`) so a hangup does not reach it; the slot locks are
+    closed (`N>&-` in the shim for the descriptors below 10, then the rest) so it never pins a slot.
+  - `sh` (dash) cannot redirect to a descriptor above 9: the start-byte pipe is moved to a single-digit number first.
+- `--detach` must survive the session: no flag and no guard. Product decision, 2026-12-06: with `pdeathsig` true a job
+  dies with the session that launched it, and `--detach` is the way out; documented in the README, the rule and
+  `heavy-job --help`.
+- Off switch: `pdeathsig: false` in the piece (the old behaviour: only the command gets the signal).
 
 ## D3 — Admission by real pressure (cpu pool only)
 

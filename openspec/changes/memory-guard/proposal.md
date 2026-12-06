@@ -28,7 +28,7 @@ stopped waiting for a human after a restart of the app.
   `systemd-run --user --scope`, with the same cgroup limits the detached units get (`CPUWeight`, `MemoryHigh`,
   `IOWeight`). The terminal output, exit code, pid, `HEAVY_JOB_ID` mark, slot fds, sweep, `nice` and I/O priority stay
   as they are. Without a user systemd (or when the scope cannot be created) the job runs as today. `run` also asks
-  the kernel to stop the job when its wrapper dies (`PR_SET_PDEATHSIG`), so a job whose session died with the app does
+  the kernel to stop the job when its wrapper dies (`PR_SET_PDEATHSIG` plus a guard that stops all of its processes), so a job whose session died with the app does
   not keep its slot and memory.
 - **Admission by real pressure.** A new compile-and-test job is not admitted while the memory pressure of the user's
   service cgroup (PSI `some avg10`) or the size of the app's scopes (a percentage of the RAM) is above a configurable
