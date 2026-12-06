@@ -75,6 +75,38 @@ class VitalsInLinesTest(QueueBase):
         self.assertIn('vitals=stalled cpu=0% rss=1.0GiB', queued[0])
         self.assertNotIn('output=', queued[0])
 
+    def alone(self, vitals, extra=''):
+        state = self.state(vitals)
+        state['queue'] = []
+        return self.run_py('''
+            state = %r
+            %s
+            result = mq.heavy_events(project, state, NOW)
+            ''' % (state, extra))
+
+    def test_a_stalled_holder_is_signalled_with_nobody_in_the_queue(self):
+        lines = self.alone({'verdict': 'stalled', 'tree_cpu_pct': 0.0, 'tree_rss_kib': 1048576, 'output_age_s': 7200})
+        held = [l for l in lines if l.startswith('SLOTHELD')]
+        self.assertEqual(len(held), 1, lines)
+        self.assertIn('vitals=stalled', held[0])
+        self.assertIn('waiting=0', held[0])
+        self.assertNotIn('decision=needed', held[0])
+
+    def test_a_progressing_holder_with_nobody_queued_stays_quiet(self):
+        lines = self.alone({'verdict': 'progressing', 'tree_cpu_pct': 90.0, 'tree_rss_kib': 1, 'output_age_s': 3})
+        self.assertEqual(lines, [])
+
+    def test_an_unqueued_stalled_holder_owes_no_decision(self):
+        state = self.state({'verdict': 'stalled', 'tree_cpu_pct': 0.0, 'tree_rss_kib': 1, 'output_age_s': None})
+        state['queue'] = []
+        out = self.run_py('''
+            from supervisor import fairness
+            state = %r
+            mq.heavy_events(project, state, NOW)
+            result = fairness.read_cache(project['key'], NOW)
+            ''' % (state,))
+        self.assertEqual(out['slots'], [])
+
     def test_without_vitals_nothing_is_claimed(self):
         lines = self.lines(None)
         self.assertTrue(all('vitals=unknown' in l for l in lines), lines)

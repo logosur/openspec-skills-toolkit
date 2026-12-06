@@ -180,8 +180,10 @@ Each point has a test that fails without its fix (checked once by undoing the fi
   Tests: `test_wait_gate.HeredocTest` (`<<'EOS'`, `<<EOS`, `<<-EOS`, `<<"EOS"`, two heredocs, two on one line, a command after
   it, a here-string, one inside a loop), `test_supervisor_waits.DiscoveryTest.test_the_body_of_a_heredoc_is_not_a_wait`.
   Failed before the fix.
-- [ ] S6 C-f: a job that holds a slot and is stalled by its vitals is signalled to its project's supervisor without
-  anyone waiting in the queue.
+- [x] S6 C-f: a job that holds a slot and is stalled by its vitals is signalled to its project's supervisor without
+  anyone waiting in the queue (`SLOTHELD ... waiting=0`; no decision owed, nothing stopped or reordered). Tests:
+  `test_supervisor_queue.VitalsInLinesTest` (`test_a_stalled_holder_is_signalled_with_nobody_in_the_queue`,
+  `test_a_progressing_holder_with_nobody_queued_stays_quiet`, `test_an_unqueued_stalled_holder_owes_no_decision`). The first failed before the fix.
 - [ ] S7 m1: `heavy-job run --detach` output and `global/rules/trabajos-pesados.md` stop suggesting an unbounded wait.
 - [ ] S8 m4: `until pgrep -f X` (waiting for X to appear) is not denied as «it would never end».
 - [ ] S9 m6: a corrupt `blocks.json` cannot make a block repeat without a limit.

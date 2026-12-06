@@ -131,6 +131,12 @@ at most 2 times per `(job, renewal)`, while there is none. A paused holder owes 
 - **WHEN** `SLOTHELD` is emitted
 - **THEN** a decision is required whatever the streak
 
+#### Scenario: Stalled holder with nobody in the queue
+- **GIVEN** a holder whose vitals say `stalled` and an empty queue in its pool
+- **WHEN** the project's watcher polls the queue
+- **THEN** `SLOTHELD` is emitted with `waiting=0` and no decision is owed: the Stop hook does not block and nothing is
+  stopped or reordered. A holder with any other verdict and nobody waiting emits nothing.
+
 #### Scenario: Yield refused for a non-resumable job
 - **WHEN** `slot-decision --decision yield` names a job launched without `--resumable`
 - **THEN** it exits 2 and records nothing

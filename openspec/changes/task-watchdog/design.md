@@ -396,6 +396,10 @@ carry a bound; `--resumable` and the yield exist, off unless the owner turns the
 - **A decision owed also raises `SLOTHELD`.** A holder that owes a decision (every slot held by its repository for the
   streak, or stalled, with waiters) is announced even before its own job has held a slot 60 min: the gate and the
   signal must not disagree. `decision=needed|<kind>` closes the line.
+- **A stalled holder is signalled even with nobody queued.** A holder whose vitals say `stalled` (heavy-job's own
+  constants) raises `SLOTHELD ... waiting=0` for its project's supervisor although the queue is empty, unless its project is
+  paused or in a fallback episode. It owes no decision and enters no cache the Stop hook reads: nothing is stopped,
+  yielded or reordered, it is only reported so a hung suite does not hold a slot unnoticed.
 - **Job names in the records.** A job is recorded under its detached id when it has one (it survives a yield), else its
   pid. Both are accepted by the commands. The record of a slot-decision or a queue-exit renews by time
   (`generation` = the time of the newest record), so an expired record produces a new announcement id.

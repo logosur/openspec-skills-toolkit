@@ -155,12 +155,19 @@ def heavy_events(project, state, now=None):
         j, held = entry['item'], entry['held']
         pool = view['pools'][entry['pool']]
         waiting = pool['waiting']
+        stalled = (j.get('vitals') or {}).get('verdict') == 'stalled'
         if not waiting:
+            # Nobody queues behind it, so no decision is owed and nothing is asked of the holder: a job that holds a
+            # slot and is stalled by heavy-job's own constants is only reported to its project's supervisor.
+            if stalled and not (providers.pause_of(j.get('cwd')) or providers.fallback_of()):
+                items.append((f'S{j.get("pid")}@{j.get("started")}#{fairness.generation(key, "decisions", entry["job"])}',
+                              f'SLOTHELD pid={j.get("pid")} {util.span(held)} con hueco «{(j.get("label") or "-")[:60]}»'
+                              f'{vitals_fields(j)}{yield_note(j)} waiting=0 sin nadie en cola: parado, revisarlo '
+                              f'(no se para ni se reordena nada)'))
             continue
         mine_repo = fairness.repo_of(j.get('cwd'), view['repos'])
         everything = pool['repo'] is not None and pool['repo'] == mine_repo
         streak = pool['streak_s'] if everything else 0
-        stalled = (j.get('vitals') or {}).get('verdict') == 'stalled'
         paused = bool(providers.pause_of(j.get('cwd')) or providers.fallback_of())
         needs = not paused and ((everything and streak >= SLOT_DECISION_AFTER_S) or stalled)
         if held < SLOTHELD_AFTER_S and not needs:
