@@ -54,7 +54,7 @@ time, after `heavy-job memory --need 3` answers GO. `RC` means
 ## 7. Fixes after the independent review
 
 Each fix has its own test; the note says which test fails when the fix is undone (checked in a copy outside the
-worktree).
+worktree; each undone fix and its failing test in `evidence/fixes-undone.txt`).
 
 - [x] 7.1 Lost means no process, whatever was reported (design D3): `is_lost`, sticky `lost_at` until an `on` report;
       the grace only for a live session that is off. Check: `RC` scenarios `off written on a session without a process`,
