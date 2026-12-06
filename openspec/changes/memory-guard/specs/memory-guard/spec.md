@@ -49,7 +49,7 @@ command SHALL keep its pid, terminal output, exit code, job mark, slot fds and p
 
 With `pdeathsig` true (default), `heavy-job run` and `heavy-job hold` SHALL stop EVERY process of the job's scope
 (SIGTERM, a short grace, SIGKILL) when their launcher dies, also by SIGKILL, and free the slot. `--detach` SHALL
-start no watcher. With `pdeathsig` false only the command receives SIGTERM. The README, the rule and `heavy-job --help`
+start no watcher. With `pdeathsig` false nothing is stopped when the launcher dies: the command and its children keep running. The README, the rule and `heavy-job --help`
 SHALL say that a job dies with the session that launched it and that `--detach` survives.
 
 #### Scenario: how the watcher behaves
@@ -71,6 +71,13 @@ SHALL say that a job dies with the session that launched it and that `--detach` 
 - **GIVEN** a `hold` launched from a session process, whose command left a child
 - **WHEN** that session process dies
 - **THEN** the command and its child end and the slot is free
+
+#### Scenario: the guard waits cheaply for what a hold leaves behind
+
+- **GIVEN** a `hold` whose command ended and left a child alive
+- **WHEN** the guard keeps watching that child
+- **THEN** it looks at the scope's process list with a gap that grows to 30 seconds, scans the process table only when
+  the scope is empty, and still ends everything when the launcher or the session dies
 
 #### Scenario: a job that ends on its own
 
@@ -179,7 +186,7 @@ keep its attempts.
 ### Requirement: A hold by memory has a cap and a truthful notice
 
 After `revive_memory_hold_max_min` minutes (30; 0 = no cap) held by memory, `revive` SHALL let through at most one
-supervisor per pass despite WAIT, unless the memory pressure (PSI some avg10) is above `admission_psi_some_max_pct`,
+supervisor per time window (`revive_memory_release_window_min`, 10; 0 = per pass), not per pass, despite WAIT, unless the memory pressure (PSI some avg10) is above `admission_psi_some_max_pct`,
 in which case it stays held and says so. While held, the watchdog's notice of a dead supervisor SHALL name that cause
 and ask for no action. A held pass SHALL still spend no attempt.
 
@@ -193,7 +200,21 @@ and ask for no action. A held pass SHALL still spend no attempt.
 
 - **GIVEN** held by memory for 40 minutes, WAIT, pressure 2 % and two sessions to wake
 - **WHEN** the task runs `revive --json` twice
-- **THEN** each pass returns exactly one target, with a `RELEASE-MEMORY` note, and the other has 0 attempts and a `DEFER` note
+- **THEN** the first pass returns exactly one target, with a `RELEASE-MEMORY` note, and the other has 0 attempts and a `DEFER` note; a second pass inside the window returns none
+
+#### Scenario: the release is per window, not per pass
+
+- **GIVEN** held past the cap, WAIT, pressure 2 % and four sessions to wake
+- **WHEN** ten `revive --json` run at once (one short batch), and then another pass right after
+- **THEN** exactly one target goes through in all, with one attempt spent; the others get `DEFER` notes and no attempt; after
+  the window the next one goes through, and with a window of 0 each pass releases one as before
+
+#### Scenario: an unwritable release record is said
+
+- **GIVEN** held past the cap and a `memory-release.json` that cannot be written
+- **WHEN** the task runs `revive --json`
+- **THEN** one target goes through and the notes carry `NOWINDOW-MEMORY`, saying that the cap falls back to one supervisor
+  per pass; with a record that can be written there is no such note
 
 #### Scenario: pressure above the limit
 
@@ -203,9 +224,18 @@ and ask for no action. A held pass SHALL still spend no attempt.
 
 #### Scenario: no reading on UNKNOWN
 
-- **GIVEN** held for 90 minutes and an UNKNOWN verdict without a pressure reading
+- **GIVEN** held for 90 minutes and an UNKNOWN verdict without a pressure reading (also when the reading never answers)
 - **WHEN** the task runs `revive --json`
-- **THEN** `targets` is empty (a reading that stalls is the worst moment to wake anybody)
+- **THEN** exactly one target goes through per release window (`revive_memory_release_window_min`, not per pass) with a
+  `RELEASE-MEMORY UNKNOWN` note, so a memory reading that fails for good cannot keep every supervisor down for ever; before the cap, or with a pressure figure above the limit, it
+  stays held
+
+#### Scenario: the notice says the memory could not be read
+
+- **GIVEN** a dead supervisor whose revive is held because the memory reading is UNKNOWN
+- **WHEN** `watchdog --notify` runs
+- **THEN** the notice says the memory could not be read, since when, and that one session per release window (`revive_memory_release_window_min`) wakes after the cap; it
+  does not say that nothing has to be done
 
 #### Scenario: the notice says the real cause
 
@@ -286,8 +316,56 @@ SHALL NOT count. It SHALL be off by default.
 
 - **GIVEN** the fake tree
 - **WHEN** a session runs `heavy-job oom-avoid status` and `heavy-job oom-avoid apply --dry-run`
-- **THEN** status lists each matching unit with its preference and the owner check; the dry run prints the lines and
-  calls nothing
+- **THEN** status lists each matching unit with its property, the attribute read from its cgroup and `efectivo: sí/no`
+  with the reason; the dry run prints the lines and calls nothing
+
+### Requirement: The oomd preference is effective and honest
+
+`oom-avoid apply` SHALL leave each matching cgroup carrying `user.oomd_avoid`, the attribute systemd-oomd reads, and say
+a unit is applied only after reading it back; otherwise it SHALL name the unit and exit non-zero. `status` SHALL
+report per unit the property, the attribute read from the cgroup and whether it is effective, never claiming more than
+it read.
+
+#### Scenario: apply leaves the attribute and reset removes it
+
+- **GIVEN** the fake tree and a fake `systemctl`
+- **WHEN** `oom-avoid apply` runs, and then `oom-avoid reset`
+- **THEN** after apply each matching cgroup carries `user.oomd_avoid` and the output says so from the read-back; after
+  reset none carries it and the output says so
+
+#### Scenario: an attribute that cannot be written is not reported as applied
+
+- **GIVEN** a cgroup whose attribute cannot be written
+- **WHEN** `oom-avoid apply` runs
+- **THEN** the unit is named as not effective on stderr, the output does not say the attribute is present, and the exit
+  code is 1; a failing `reset` exits 1 and keeps the marker so the next pass tries again
+
+#### Scenario: apply that matches no unit is not a success
+
+- **GIVEN** `oom_avoid_globs` matching no live unit
+- **WHEN** `oom-avoid apply` runs, then `oom-avoid reset`, then `oom-avoid apply --dry-run`
+- **THEN** `apply` says on stderr that nothing was protected and exits 1; `reset` and the dry run exit 0
+
+#### Scenario: status does not claim what it has not read
+
+- **GIVEN** a unit whose property reads `avoid` and whose cgroup has no attribute
+- **WHEN** a session runs `oom-avoid status`
+- **THEN** it says `efectivo: no` and that oomd ignores it; an attribute that cannot be read is reported as unreadable,
+  not as absent; when some unit is `efectivo: sí`, a short line says what was checked (the attribute and its owner)
+  and what was not (that oomd respects it under pressure)
+
+#### Scenario: the periodic pass re-checks the attribute
+
+- **GIVEN** `oom_avoid` true, a job that runs and a matching unit without the attribute (a scope the app started later)
+- **WHEN** `heavy-job sample` runs
+- **THEN** only that unit is set; with every unit carrying the attribute, or with no job running, `systemctl` is not called
+
+#### Scenario: the attribute is real on a throwaway scope
+
+- **GIVEN** a user manager and a throwaway scope started by the test, the globs matching only it
+- **WHEN** `oom-avoid apply` runs, and then `reset`
+- **THEN** `getxattr(<its cgroup>, "user.oomd_avoid")` is `1` after apply and absent after reset; the test skips itself
+  where there is no user manager or no attribute support
 
 ### Requirement: Test files of this change are safe however they are started
 

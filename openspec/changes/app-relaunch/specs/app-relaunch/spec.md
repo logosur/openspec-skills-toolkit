@@ -8,7 +8,7 @@ user has an active local graphical session, and this host holds a supervisor loc
 #### Scenario: The app runs
 
 - **GIVEN** the piece on and a synthetic process table with the app's main process
-- **WHEN** `app-relaunch check` runs
+- **WHEN** `app-relaunch check` runs for the first time
 - **THEN** it prints `ALIVE`, launches nothing and records the time it was last seen alive
 
 #### Scenario: Missing for less than after_min
@@ -313,6 +313,31 @@ write no unit. `--dry-run` SHALL never launch, notify or write state.
 - **THEN** it disables `app-relaunch.timer`, removes both units it wrote, runs a daemon-reload and drops them from its
   record; a unit edited since stays and is reported, and a second run has nothing left to remove
 
+#### Scenario: Turned off again after it was enabled by hand
+
+- **GIVEN** the units were written without `--enable` and the timer was enabled by hand (its link is in a `.wants` folder)
+- **WHEN** the piece is turned off and `./install.sh services` runs, or `uninstall` runs
+- **THEN** the timer is disabled before its file goes and the manager is reloaded, so no dangling link is left
+
+#### Scenario: The unit that was moved aside comes back
+
+- **GIVEN** a unit of the same name was there before `services` first wrote its own, and was kept as `.bak-…`
+- **WHEN** the piece is turned off and `services` runs again
+- **THEN** the removed unit's predecessor is put back in its place, as `uninstall` does
+
+#### Scenario: A timer that was enabled by hand is enabled again when it comes back
+
+- **GIVEN** the unit moved aside was a timer the developer had enabled by hand
+- **WHEN** the piece is turned off and `services` runs again, or `uninstall` runs
+- **THEN** after the manager reloads, the restored timer is enabled again; a moved-aside timer that was not enabled
+  stays disabled
+
+#### Scenario: An edited timer keeps its service
+
+- **GIVEN** the timer was edited by hand and the service was not
+- **WHEN** the piece is turned off and `services` runs again
+- **THEN** both stay and are reported, because a timer must not fire a service that was deleted
+
 #### Scenario: On, the units
 
 - **GIVEN** the piece turned on in the override
@@ -325,3 +350,88 @@ write no unit. `--dry-run` SHALL never launch, notify or write state.
 - **GIVEN** an empty synthetic process table, every other condition met
 - **WHEN** `check --dry-run --missing-for 600` runs
 - **THEN** it prints `would relaunch with: ` and the exact command, and no fake is called and no state is written
+
+### Requirement: An unwritable state is announced
+
+When `check` cannot write its state it SHALL tell the developer once per episode, leave a mark in `$XDG_RUNTIME_DIR`,
+and `status` SHALL report it, because nothing is relaunched while the state cannot be written.
+
+#### Scenario: The first failing run notifies
+
+- **GIVEN** every condition met and a state folder that cannot be written
+- **WHEN** `check` runs three times in a row
+- **THEN** exactly one desktop notification is sent, the mark `app-relaunch-state.json` exists in `$XDG_RUNTIME_DIR`
+  with the time and the reason, and the launcher is never run
+
+#### Scenario: status says it
+
+- **GIVEN** the mark exists
+- **WHEN** `app-relaunch status` runs, plain or with `--json`
+- **THEN** it reports that the state cannot be written, since when and why, instead of an apparently healthy line
+
+#### Scenario: The episode ends
+
+- **GIVEN** the mark exists and the state folder is writable again
+- **WHEN** `check` runs and writes its state
+- **THEN** the mark is removed, and a later failure notifies again
+
+#### Scenario: A tick that writes nothing does not end the episode
+
+- **GIVEN** the mark exists, the app is alive and nothing in the state would change, and the state folder cannot be written
+- **WHEN** `check` runs
+- **THEN** it fails with `NO-STATE` and the mark stays; once the folder is writable the next `check` writes the state
+  (even unchanged) and only then removes the mark
+
+### Requirement: A quiet tick leaves no trace
+
+With the app alive and nothing to change, `check` SHALL print nothing and SHALL NOT rewrite its state file; the time
+it was last seen alive is refreshed at most every five minutes.
+
+#### Scenario: Ticks while the app stays alive
+
+- **GIVEN** the app is alive and the first tick has already printed `ALIVE`
+- **WHEN** `check` runs again within five minutes
+- **THEN** it prints nothing and `state.json` keeps the same bytes and modification time
+
+#### Scenario: The refresh and the return
+
+- **GIVEN** the app is alive
+- **WHEN** more than five minutes have passed, or the app comes back after being missing
+- **THEN** `last_seen_alive` is updated, and a dry run still prints `ALIVE`
+
+### Requirement: A postponement counts only the time spent waiting for memory
+
+The postponement for memory pressure SHALL start again after any tick that stopped before the pressure check (no
+graphical session, no supervisor lock, a hold), and SHALL never last longer than 120 minutes whatever
+`pressure_defer_max_min` says.
+
+#### Scenario: Hours without a supervisor in between
+
+- **GIVEN** a relaunch postponed for pressure, then hours with no supervisor lock on the host, then a lock again with the
+  pressure still high
+- **WHEN** `check` runs
+- **THEN** it prints `DEFER` again and launches nothing, instead of relaunching because the old postponement counts
+  hours it did not spend waiting
+
+#### Scenario: A huge cap
+
+- **GIVEN** `pressure_defer_max_min` set to 100000 and the pressure high
+- **WHEN** 120 minutes have passed since the first `DEFER`
+- **THEN** the next `check` relaunches
+
+### Requirement: An unreadable process table is unknown, and a lasting one is told
+
+A process table that lists processes and lets none be read SHALL count as unknown, never as a dead app. A table
+unknown for 15 minutes SHALL be told once per episode with a desktop notification.
+
+#### Scenario: Listed but unreadable
+
+- **GIVEN** every process is listed in the table and none has a readable `status`
+- **WHEN** `check` runs
+- **THEN** it prints `UNKNOWN` and launches nothing
+
+#### Scenario: Unknown for a quarter of an hour
+
+- **GIVEN** the table has been unreadable for 15 minutes
+- **WHEN** `check` runs again and again
+- **THEN** exactly one notification is sent for the episode and a new one only after the table was readable and failed again

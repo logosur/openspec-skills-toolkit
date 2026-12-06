@@ -69,3 +69,31 @@ Each item: its own commit, its own test, spec and README updated when the behavi
 - [x] 10.7 Future marks are invalid, `returned()` clears the brake mark, a lock of a vanished checkout does not count, a
       failing `project-pause` counts as not paused (design D4). Check: `AR` `Clock` and `Locks` tests.
 - [x] 10.8 Final gates after the fixes: validator, privacy check, `openspec validate --strict`, `origin/develop` merged.
+
+## 11. Follow-up after the second review (2026-12-06)
+
+- [x] 11.1 An unwritable state is announced once per episode, marked in `$XDG_RUNTIME_DIR`, and `status` says it.
+      Check: `AR` `StateTroubleNotice` tests.
+- [x] 11.2 A quiet tick prints no `ALIVE` and rewrites no `state.json`; `last_seen_alive` refreshes every 5 minutes.
+      Check: `AR` `QuietTick` tests.
+- [x] 11.3 `services` retire/undo: a timer enabled by hand is disabled first, the unit moved aside is restored, an edited
+      timer keeps its service. Check: `SV` `AppRelaunchTurnedOffAgain` (four new tests).
+- [x] 11.4 The postponement count restarts after a tick that did not wait for memory (minor 1). Check: `AR` `Pressure`.
+- [x] 11.5 `pressure_defer_max_min` has a ceiling of 120 minutes (minor 2). Check: `AR` `Pressure`.
+- [x] 11.6 A table that lists processes and lets none be read is unknown (minor 4). Check: `AR` `UnknownTable`.
+- [x] 11.7 An unknown table for 15 minutes is told once per episode (minor 5). Check: `AR` `UnknownTable`.
+- [ ] 11.8 DEFERRED, minor 3 (a clock that jumps back repeatedly, a state deleted every few minutes): needs a monotonic
+      clock beside every mark; see design D14. Neither case has been seen.
+
+## 12. Follow-up after the independent review of the follow-up (2026-12-06)
+
+One item, one commit, its test; the test fails without the change (checked by undoing it once).
+
+- [x] 12.1 The unwritable-state mark is taken off only after a write that worked: while it exists every tick writes the
+      state, and a tick that wrote nothing no longer wipes it. Check: `AR` `StateTroubleNotice`
+      (`test_a_quiet_tick_that_writes_nothing_does_not_end_the_episode`, `test_a_quiet_tick_without_a_mark_still_writes_nothing`).
+- [x] 12.2 The third mutation of the review no longer survives: a tick held by a hold must restart the postponement
+      count. Check: `AR` `Pressure.test_the_postponement_starts_again_after_a_hold_too`.
+- [x] 12.3 A timer of the developer's, enabled by hand and moved aside by `services`, is enabled again when it comes back
+      (`services` turning the piece off, and `uninstall`); one that was not enabled stays disabled (the record keeps
+      `backup_enabled`). Check: `SV` `AppRelaunchTurnedOffAgain` (three new tests).
