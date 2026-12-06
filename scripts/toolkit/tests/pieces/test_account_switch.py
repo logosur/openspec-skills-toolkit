@@ -276,6 +276,44 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertIn('2701e52f-uuid', text)
         self.assertIn('No conectes nada tú', text)
 
+    def approval_tools(self):
+        import yaml
+        data = yaml.safe_load((REPO_ROOT / 'scripts/approval-tools.yaml').read_text(encoding='utf-8'))
+        return [entry['name'] for entry in data['tools']]
+
+    def test_the_scheduled_brief_names_no_tool_that_asks_for_approval(self):
+        """`brief --scheduled` (the scheduled task's way in) gives the missing connectors as data for the summary and
+        orders no tool of scripts/approval-tools.yaml, with a session to resume or without one."""
+        gmail = {"name": "Gmail", "url": "https://gmailmcp.googleapis.com/mcp/v1", "directory": "2701e52f-uuid"}
+        self.event([], connectors_missing=[gmail])
+        alone = self.run_cmd('brief', '--wait', '0', '--scheduled')
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.event([('hard1', 'hard')], connectors_missing=[gmail])
+        steps = self.with_list(self.run_cmd('brief', '--wait', '0', '--scheduled'), '?')
+        for text in (alone, steps):
+            self.assertIn('Necesita decisión: conectar Gmail', text)
+            self.assertNotIn('2701e52f-uuid', text)
+            for tool in self.approval_tools():
+                self.assertNotIn(tool, text)
+        self.assertIn('local_hard1', steps)
+
+    def test_the_scheduled_task_runs_the_scheduled_brief(self):
+        task = (REPO_ROOT / 'global/scheduled-tasks/account-switch-resume/SKILL.md').read_text(encoding='utf-8')
+        self.assertIn('account-switch brief --scheduled', task)
+
+    def test_the_scheduled_task_says_what_it_no_longer_does(self):
+        task = (REPO_ROOT / 'global/scheduled-tasks/account-switch-resume/SKILL.md').read_text(encoding='utf-8')
+        design = (REPO_ROOT / 'openspec/changes/revive-task-never-prompts/design.md').read_text(encoding='utf-8')
+        # Connectors: handed over in the summary, never offered from the task.
+        self.assertIn('«Necesita decisión: conectar', task)
+        self.assertIn('Necesita decisión: conectar', design)
+        # Remote Control of a supervision's sessions: its supervisor, through RCOFF.
+        self.assertRegex(task, r'Las sesiones de una supervisión lo recuperan con su supervisora[^.]*RCOFF')
+        self.assertIn('restored by their supervisor', design)
+        # Sessions outside any supervision: nobody, written down as a known limit.
+        self.assertRegex(task, r'no son de ninguna supervisión no lo recuperan[^.]*límite conocido')
+        self.assertIn('restored by nobody after an account switch', design)
+
     def test_resume_steps_carry_the_connectors_step(self):
         self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
         gmail = {"name": "Gmail", "url": "https://gmailmcp.googleapis.com/mcp/v1", "directory": "2701e52f-uuid"}

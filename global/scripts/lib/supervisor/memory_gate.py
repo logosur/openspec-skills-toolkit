@@ -84,7 +84,7 @@ def max_per_pass():
 
 
 def hold_max_min():
-    """Minutes held by memory after which one supervisor per pass goes through; 0 = no cap."""
+    """Minutes held by memory after which one supervisor per release window goes through; 0 = no cap."""
     value = _load_raw('supervision', {}).get('revive_memory_hold_max_min', DEFAULT_HOLD_MAX_MIN)
     return float(value) if _number(value) and value >= 0 else float(DEFAULT_HOLD_MAX_MIN)
 

@@ -2,8 +2,10 @@
 
 `supervisor-lock rc` lists the sessions that must have it and keeps what the app's scheduled task reported; `wait` ends
 with `RCOFF <n> <ids>` for the sessions that stay off past `rc_off_grace_min`, and the Stop hook blocks the end of the
-supervisor's turn at most twice per set. Everything runs in a throwaway HOME with synthetic app records; nothing reads
-the machine's own state, and no script can switch Remote Control on (only the app can).
+supervisor's turn at most twice per set. A session reported on that lost its process counts as off at once, and a wake
+(a session without a process) passes the memory admission and the cap of a pass. Everything runs in a throwaway HOME
+with synthetic app records, CLI process files and a fake `heavy-job`; nothing reads the machine's own state, and no
+script can switch Remote Control on (only the app can).
 """
 import json
 import os
@@ -27,8 +29,41 @@ class Base(sl.TitlesBase):
         self.record('local_closer', 'Cierre de sesiones de demo', titleSource='tool', cliSessionId='cli-closer')
         self.record('local_child', 'demo · tarea', titleSource='tool', cliSessionId='cli-child',
                     spawnedFrom={'sessionId': 'local_sup'})
+        self.cli_dir = self.env['SUPERVISOR_SESSIONS_DIR']
+        for sid in ('local_sup', 'local_box', 'local_closer', 'local_child'):
+            self.process(sid)
         self.write_config(remote_control_always=True)
         self.take_lock()
+
+    def process(self, sid):
+        """The session has a live CLI process (the census column `live`)."""
+        with open(os.path.join(self.cli_dir, sid + '.json'), 'w') as handle:
+            json.dump({'pid': os.getpid(), 'hostSessionId': sid, 'sessionId': 'cli-' + sid, 'cwd': self.repo_dir,
+                       'status': 'idle'}, handle)
+
+    def kill(self, *sids):
+        """The sessions lost their process (an app restart): their CLI files are gone."""
+        for sid in sids:
+            os.remove(os.path.join(self.cli_dir, sid + '.json'))
+
+    def fake_heavy_job(self, code, sleep=0):
+        """`heavy-job memory` answers with exit `code` (0 GO, 75 WAIT) after `sleep` s and logs its arguments."""
+        self.hj_log = os.path.join(self.tmp, 'heavy-job.log')
+        path = os.path.join(self.tmp, 'fake-heavy-job')
+        with open(path, 'w') as handle:
+            handle.write('#!/usr/bin/env python3\nimport sys, time\n'
+                         'if sys.argv[1:2] != ["memory"]:\n    print("{}")\n    sys.exit(0)\n'   # status, queue: idle
+                         f'open({self.hj_log!r}, "a").write(" ".join(sys.argv[1:]) + "\\n")\n'
+                         f'time.sleep({sleep})\n'
+                         f'sys.exit({code})\n')
+        os.chmod(path, 0o755)
+        self.env['SUPERVISOR_HEAVY_JOB'] = path
+
+    def hj_calls(self):
+        if not os.path.exists(self.hj_log):
+            return []
+        with open(self.hj_log) as handle:
+            return handle.read().splitlines()
 
     def write_config(self, **values):
         with open(os.path.join(self.config, 'supervision.json'), 'w') as handle:
@@ -54,6 +89,17 @@ class Base(sl.TitlesBase):
         with open(self.state_path()) as handle:
             data = json.load(handle)
         data['sessions'][sid]['off_since'] = time.time() - minutes * 60
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+
+    def settled(self, minutes=5):
+        """This supervision first noted a wake to do `minutes` minutes ago: its own first window of the admission is over
+        (design D4: a lower wake waits one window after the first note)."""
+        key = self.wanted()['local_sup']['lock']
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        data['pending'][key] = {'child': time.time()}
+        data['noted'][key] = time.time() - minutes * 60
         with open(self.state_path(), 'w') as handle:
             json.dump(data, handle)
 
@@ -115,10 +161,14 @@ class ReportTest(Base):
         self.assertIsNotNone(first)
         self.report('local_child', 'off', '--wake')
         row = self.wanted()['local_child']
-        self.assertEqual((row['off_since'], row['needs_wake']), (first, True))   # still off since the first time
+        # still off since the first time; --wake is accepted, but the script decides from the process, which is alive
+        self.assertEqual((row['off_since'], row['needs_wake'], row['live']), (first, False, True))
+        self.kill('local_child')
+        self.assertTrue(self.wanted()['local_child']['needs_wake'])
+        self.process('local_child')
         self.report('local_child', 'on')
         row = self.wanted()['local_child']
-        self.assertEqual((row['state'], row['off_since'], row['needs_wake']), ('on', None, False))
+        self.assertEqual((row['state'], row['off_since'], row['needs_wake'], row['lost']), ('on', None, False, False))
 
     def test_an_unknown_session_is_refused(self):
         r = self.report('local_nobody', 'off')
@@ -222,15 +272,19 @@ class SignalAndGateTest(Base):
 
     def test_the_stop_hook_blocks_twice_per_set_and_names_the_way_out(self):
         self.off('local_child', 20, '--wake')
+        self.kill('local_child')
+        self.settled()
         first = self.stop()
         self.assertIn('responsabilidad tuya', first)
+        self.assertIn('solo lo observa', first)
+        self.assertNotIn('lo vuelve a intentar', first)
         self.assertIn('local_child', first)
         self.assertIn('set_remote_control', first)
         self.assertIn('sin proceso', first)
         self.assertIn('supervisor-lock rc --report <id> --state on', first)
         self.assertIn('supervisor-lock rc --declined <id>', first)
         self.assertIn('local_child', self.stop())
-        self.assertEqual(self.stop(), '')   # the third time it lets the turn end: the task keeps trying
+        self.assertEqual(self.stop(), '')   # the third time it lets the turn end: RCOFF and the next set remain
         self.off('local_closer', 20)
         self.assertIn('local_closer', self.stop())   # another set blocks again
 
@@ -238,3 +292,651 @@ class SignalAndGateTest(Base):
         self.off('local_child', 20)
         self.report('local_child', 'on')
         self.assertEqual(self.stop(), '')
+
+
+class LostAndAdmissionTest(SignalAndGateTest):
+    """Remote Control lost with the process, and the memory admission and cap of the wakes (design D3 and D4)."""
+
+    def rc_rows(self):
+        return self.wanted()
+
+    def test_a_session_reported_on_that_lost_its_process_is_signalled_without_the_grace(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=30)
+        self.report('local_box', 'on')
+        self.kill('local_box')   # the app restarted: Remote Control went with the process
+        row = self.rc_rows()['local_box']
+        self.assertEqual((row['state'], row['lost'], row['needs_wake']), ('off', True, True))
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.assertIn('la sesión de preguntas, id local_box (sin proceso', self.stop())
+        rows = {r['id']: r for r in json.loads(self.run_cli('sessions', '--dir', self.repo_dir, '--json').stdout)}
+        self.assertEqual(rows['local_box']['rc'], 'off')
+
+    def test_off_written_on_a_session_without_a_process_keeps_it_lost(self):
+        """The app restarts and the task writes off on every session: that restarts no grace (review defect 1)."""
+        self.write_config(remote_control_always=True, rc_off_grace_min=30)
+        self.fake_heavy_job(0)
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertEqual(self.report('local_box', 'off').returncode, 0)   # what the task sees in list_sessions
+        row = self.rc_rows()['local_box']
+        self.assertEqual((row['state'], row['lost'], row['needs_wake']), ('off', True, True))
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.assertIn('local_box', self.stop())
+
+    def test_a_session_reported_off_without_a_process_is_lost_too(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=30)
+        self.fake_heavy_job(0)
+        self.kill('local_closer')
+        self.report('local_closer', 'off')   # never seen on: no process is enough
+        self.settled()
+        self.assertIn('RCOFF 1 local_closer', self.wait())
+
+    def test_a_lost_session_woken_again_stays_lost_until_reported_on(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=30)
+        self.fake_heavy_job(0)
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.report('local_box', 'off')
+        self.process('local_box')   # its supervisor woke it; Remote Control is not on yet
+        row = self.rc_rows()['local_box']
+        self.assertEqual((row['state'], row['lost'], row['needs_wake']), ('off', True, False))
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.assertIn('local_box', self.stop())
+        self.report('local_box', 'on')
+        self.assertFalse(self.rc_rows()['local_box']['lost'])
+        self.assertEqual(self.stop(), '')
+
+    def test_a_live_session_reported_on_is_not_signalled(self):
+        self.report('local_box', 'on')
+        self.assertNotIn('RCOFF', self.wait())
+
+    def test_memory_wait_wakes_nobody_and_shows_them_deferred(self):
+        self.fake_heavy_job(75)
+        for sid in ('local_box', 'local_closer', 'local_child'):
+            self.off(sid, 20)
+        self.kill('local_box', 'local_closer', 'local_child')
+        self.assertNotIn('RCOFF', self.wait())
+        self.assertEqual(self.stop(), '')
+        self.assertTrue(self.hj_calls() and all(c.startswith('memory --need ') for c in self.hj_calls()))
+        rows = self.rc_rows()
+        self.assertEqual({sid: rows[sid]['deferred'] for sid in ('local_box', 'local_closer', 'local_child')},
+                         {'local_box': 'memory', 'local_closer': 'memory', 'local_child': 'memory'})
+        self.assertIn('deferred=memory (aplazada por memoria)', self.rc().stdout)
+        status = self.run_cli('status', '--dir', self.repo_dir)
+        self.assertIn('RC-DEFERRED local_box questions memory: aplazada por memoria', status.stdout)
+        shown = json.loads(self.run_cli('status', '--dir', self.repo_dir, '--json').stdout)
+        self.assertEqual(sorted(r['session_id'] for r in shown['rc_deferred']), ['local_box', 'local_child', 'local_closer'])
+        self.assertIn('rc=off(aplazada por memoria)', self.run_cli('sessions', '--dir', self.repo_dir).stdout)
+        with open(self.state_path()) as handle:
+            self.assertEqual(json.load(handle)['wakes'], {})   # nothing granted
+
+    def test_memory_go_grants_the_questions_session_first_within_the_cap(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=1)
+        self.fake_heavy_job(0)
+        self.off('local_child', 20)
+        self.off('local_box', 20)
+        self.kill('local_box', 'local_child')
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.assertEqual(self.hj_calls()[0], 'memory --need 3')
+        rows = self.rc_rows()
+        self.assertEqual((rows['local_box']['deferred'], rows['local_child']['deferred']), (None, 'cap'))
+        block = self.stop()
+        self.assertIn('local_box', block)
+        self.assertNotIn('local_child', block)
+
+    def test_the_cap_is_kept_across_calls_in_the_same_pass(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=1)
+        self.fake_heavy_job(0)
+        self.off('local_box', 20)
+        self.kill('local_box')
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.off('local_closer', 20)
+        self.kill('local_closer')
+        self.assertNotIn('local_closer', self.wait())   # the pass already granted its one wake
+        self.assertEqual(self.rc_rows()['local_closer']['deferred'], 'cap')
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        data['wakes'] = {sid: stamp - 6 * 60 for sid, stamp in data['wakes'].items()}   # the pass is over
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+        self.process('local_box')   # meanwhile the supervisor woke the questions session and switched it on
+        self.report('local_box', 'on')
+        self.settled()
+        block = self.stop()
+        self.assertIn('local_closer', block)
+        self.assertNotIn('local_box', block)
+
+    def test_a_session_with_a_process_needs_no_memory(self):
+        self.fake_heavy_job(75)
+        self.off('local_child', 20)
+        self.assertIn('RCOFF 1 local_child', self.wait())
+        self.assertEqual(self.hj_calls(), [])
+
+    def test_without_heavy_job_there_is_no_admission(self):
+        self.env['SUPERVISOR_HEAVY_JOB'] = os.path.join(self.tmp, 'absent-heavy-job')
+        self.off('local_child', 20)
+        self.kill('local_child')
+        self.settled()
+        self.assertIn('RCOFF 1 local_child', self.wait())
+
+    def test_the_option_off_calls_no_heavy_job(self):
+        self.fake_heavy_job(75)
+        self.off('local_child', 20)
+        self.kill('local_child')
+        self.write_config(remote_control_always=False)
+        self.assertNotIn('RCOFF', self.wait())
+        self.assertEqual(self.stop(), '')
+        self.assertEqual(self.hj_calls(), [])
+        self.assertNotIn('RC-DEFERRED', self.run_cli('status', '--dir', self.repo_dir).stdout)
+
+
+ADMIT_DRIVER = sl.LOADER + """
+import json, time
+rc = load('sl_entry')._module('rc')
+time.sleep(max(0.0, float(sys.argv[2]) - time.time()))   # every process starts its admission at the same moment
+rows = [{'session_id': sid, 'role': 'child', 'needs_wake': True} for sid in sys.argv[3].split(',')]
+print(json.dumps([r['session_id'] for r in rc.admit(rows)]))
+"""
+
+
+class AtomicCapTest(Base):
+    """The machine-wide cap holds with many supervisors admitting at once (review defect 2)."""
+
+    def test_ten_processes_at_once_grant_and_record_exactly_the_cap(self):
+        cap = 3
+        self.write_config(remote_control_always=True, rc_wakes_per_pass=cap)
+        self.fake_heavy_job(0)
+        start = time.time() + 2.0
+        procs = [subprocess.Popen([sys.executable, '-c', ADMIT_DRIVER, sl.ENTRY, repr(start), f'p{n}_a,p{n}_b'],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env, cwd=self.tmp)
+                 for n in range(10)]
+        granted = []
+        for proc in procs:
+            out, err = proc.communicate(timeout=60)
+            self.assertEqual(proc.returncode, 0, err)
+            granted += json.loads(out)
+        with open(self.state_path()) as handle:
+            recorded = json.load(handle)['wakes']
+        self.assertEqual(len(granted), cap, granted)
+        self.assertEqual(sorted(recorded), sorted(granted))
+
+
+SIMULATION = sl.LOADER + """
+import json
+rc = load('sl_entry')._module('rc')
+
+
+def simulate(backs, aux, verdict='GO', cap=2, window=120, poll=120, turn=60, horizon=3 * 3600):
+    \"\"\"Second at which each session has Remote Control on again, with the real admission (`rc.decide`) and a fake
+    clock. `backs`: second each supervisor is back (its revive turn calls the admission at once, then its watcher every
+    `poll` s); every supervision has a questions session and `aux[key]` auxiliaries (closing session, children), all
+    without a process. A granted session is woken and switched on one turn later.\"\"\"
+    data = {'sessions': {}, 'blocks': {}, 'wakes': {}, 'pending': {}, 'noted': {}}
+    rows = {k: [{'session_id': f'{k}-q', 'role': 'questions', 'needs_wake': True}]
+               + [{'session_id': f'{k}-a{i}', 'role': 'closer' if i == 0 else 'child', 'needs_wake': True}
+                  for i in range(aux[k])] for k in backs}
+    granted = {}
+    for t, k in sorted((t, k) for k, b in backs.items() for t in range(b, horizon, poll)):
+        left = sorted((r for r in rows[k] if r['session_id'] not in granted), key=rc.wake_order)
+        if not left:
+            data['pending'].pop(k, None)
+            continue
+        seen = rc.live_grants(data, t, window)
+        covered = min(max(0, cap - len(seen)), len([r for r in left if r['session_id'] not in seen]))
+        decided = rc.decide(data, left, t, verdict if covered else None, covered, cap, window, k)
+        granted.update({r['session_id']: t for r in left if decided[r['session_id']] is None and r['session_id'] not in granted})
+    on = {sid: t + turn for sid, t in granted.items()}
+    questions = [on.get(f'{k}-q') for k in backs]
+    aux_on = [on.get(f'{k}-a{i}') for k in backs for i in range(aux[k])]
+    return {'questions_min': None if None in questions else max(questions) / 60,
+            'aux_min': None if None in aux_on else max(aux_on) / 60, 'granted': len(granted)}
+
+
+keys = [f's{i}' for i in range(10)]
+aux = {k: 1 if k == 's9' else 2 for k in keys}             # 10 questions sessions and 19 auxiliaries
+back_at_once = {k: 6 * i for i, k in enumerate(keys)}      # every supervisor back when the app returns
+two_late = dict(back_at_once, s8=900, s9=906)              # two of them woken by the revive task at minute 15
+all_late = {k: 900 + 6 * i for i, k in enumerate(keys)}    # every one woken by the task at minute 15 (known limit)
+print(json.dumps({'at_once': simulate(back_at_once, aux), 'two_late': simulate(two_late, aux),
+                  'all_late': simulate(all_late, aux), 'wait': simulate(back_at_once, aux, verdict='WAIT')}))
+"""
+
+
+class PriorityTest(Base):
+    """Priority across the machine and the time objective (review defect 3, design D5): less than 12.5 minutes from the
+    moment the supervisors have a process again, and between about 10 and about 25 minutes from the return of the app,
+    because the supervisors that stayed dead are woken only by the task of the app, which runs every 15 minutes."""
+
+    def test_the_questions_sessions_are_back_within_12_5_minutes_of_their_supervisors(self):
+        out = json.loads(self.python(SIMULATION))
+        # from the moment the supervisors have a process: every supervisor back at once, two woken by the task at minute
+        # 15, and all of them woken by it
+        self.assertLess(out['at_once']['questions_min'], 12.5)
+        self.assertLess(out['two_late']['questions_min'] - 15, 12.5)
+        self.assertLess(out['all_late']['questions_min'] - 15, 12.5)
+        # from the return of the app: about 10 minutes at best, about 25 at worst (the task of the app runs every 15)
+        self.assertLess(out['at_once']['questions_min'], 11)
+        self.assertGreater(out['all_late']['questions_min'], 15 + 5)
+        self.assertLess(out['all_late']['questions_min'], 26)
+        self.assertIsNotNone(out['at_once']['aux_min'])   # the auxiliaries come back too, after the questions sessions
+        self.assertGreater(out['at_once']['aux_min'], out['at_once']['questions_min'])
+        self.assertEqual(out['wait']['granted'], 0)       # memory WAIT: nobody is woken
+
+    def test_a_lower_wake_waits_for_another_supervisions_questions_session(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10)
+        self.fake_heavy_job(0)
+        self.off('local_child', 20)
+        self.off('local_box', 20)
+        self.kill('local_child', 'local_box')
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        data['pending'] = {'other-project': {'questions': time.time()}}   # another supervision waits for its questions
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+        block = self.stop()
+        self.assertIn('local_box', block)          # a questions session is never held back
+        self.assertNotIn('local_child', block)
+        rows = self.wanted()
+        self.assertEqual(rows['local_child']['deferred'], 'priority')
+        self.assertIn('antes va la sesión de preguntas de otra supervisión', self.rc().stdout)
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        data['pending']['other-project']['questions'] = time.time() - 7 * 60   # three windows later the note is stale
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+        self.settled()   # and this supervision's own first window is over too
+        self.assertIn('local_child', self.stop())
+
+    def off(self, sid, minutes):
+        self.assertEqual(self.report(sid, 'off').returncode, 0)
+        self.backdate(sid, minutes)
+
+    def stop(self):
+        return SignalAndGateTest.stop(self)
+
+
+FIRST_PASS_DRIVER = sl.LOADER + """
+import json, time
+rc = load('sl_entry')._module('rc')
+time.sleep(max(0.0, float(sys.argv[2]) - time.time()))   # every supervision starts its first pass at the same moment
+key = sys.argv[3]
+rows = [{'session_id': key + '-q', 'role': 'questions', 'needs_wake': True},
+        {'session_id': key + '-c', 'role': 'closer', 'needs_wake': True}]
+print(json.dumps([r['session_id'] for r in rc.admit(rows, key=key)]))
+"""
+
+
+class FirstPassTest(Base):
+    """On the first pass of the machine no supervision takes a lower wake while the others may still have to note their
+    questions sessions (second review, defect 4; design D4)."""
+
+    def test_ten_supervisions_at_once_grant_only_questions_sessions(self):
+        self.write_config(remote_control_always=True, rc_wakes_per_pass=2)
+        self.fake_heavy_job(0)
+        start = time.time() + 2.0
+        procs = [subprocess.Popen([sys.executable, '-c', FIRST_PASS_DRIVER, sl.ENTRY, repr(start), f's{n}'],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env, cwd=self.tmp)
+                 for n in range(10)]
+        granted = []
+        for proc in procs:
+            out, err = proc.communicate(timeout=60)
+            self.assertEqual(proc.returncode, 0, err)
+            granted += json.loads(out)
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        self.assertEqual(len(granted), 2, granted)
+        self.assertTrue(all(sid.endswith('-q') for sid in granted), granted)   # no closing session while questions wait
+        self.assertEqual(sorted(data['wakes']), sorted(granted))
+        self.assertEqual(sorted(data['noted']), sorted(f's{n}' for n in range(10)))   # all ten noted their wait
+
+    def test_a_lone_supervision_still_wakes_its_auxiliaries_after_one_window(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10)
+        self.fake_heavy_job(0)
+        self.report('local_child', 'on')
+        self.kill('local_child')
+        self.assertNotIn('RCOFF', SignalAndGateTest.wait(self))        # first pass: it waits one window
+        self.assertEqual(self.wanted()['local_child']['deferred'], 'settle')
+        self.assertIn('aplazada: una pasada de espera', self.rc().stdout)
+        self.assertEqual(SignalAndGateTest.stop(self), '')
+        key = self.wanted()['local_sup']['lock']
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        data['noted'][key] = time.time() - 130                          # a window (120 s) has passed
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+        self.assertIn('RCOFF 1 local_child', SignalAndGateTest.wait(self))
+        self.assertIsNone(self.wanted()['local_child']['deferred'])
+
+    def test_a_questions_session_never_waits_the_window(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10)
+        self.fake_heavy_job(0)
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertIn('RCOFF 1 local_box', SignalAndGateTest.wait(self))
+
+    def test_a_pending_note_dated_in_the_future_holds_nobody_back(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10)
+        self.fake_heavy_job(0)
+        self.report('local_child', 'on')
+        self.kill('local_child')
+        self.settled()
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        data['pending']['other-project'] = {'questions': time.time() + 3600}   # a stamp from the future: invalid
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+        self.assertIn('RCOFF 1 local_child', SignalAndGateTest.wait(self))
+        with open(self.state_path()) as handle:
+            self.assertNotIn('other-project', json.load(handle)['pending'])    # and it is dropped
+
+
+class HookBudgetTest(Base):
+    """The end-of-turn hook stays far under its 4 s cut with a slow `heavy-job` (review defect 4)."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_config(remote_control_always=True, rc_off_grace_min=10)
+
+    off = PriorityTest.off
+    stop = SignalAndGateTest.stop
+
+    def test_a_slow_heavy_job_costs_the_hook_one_second_at_most(self):
+        self.fake_heavy_job(0, sleep=6)
+        self.off('local_box', 20)
+        self.kill('local_box')
+        started = time.monotonic()
+        block = self.stop()
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 2.5)
+        self.assertEqual(block, '')                       # no answer: UNKNOWN, neither a block nor a proposal
+        self.assertEqual(self.wanted()['local_box']['deferred'], 'memory')
+        with open(self.state_path()) as handle:
+            self.assertNotIn('memory', json.load(handle))   # the short query's UNKNOWN is not cached for the watcher
+        asked = len(self.hj_calls())
+        for command in ('status', 'sessions'):   # they only read what the last admission stored
+            started = time.monotonic()
+            r = self.run_cli(command, '--dir', self.repo_dir)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertLess(time.monotonic() - started, 2.5, command)
+        self.assertEqual(len(self.hj_calls()), asked)
+
+    def test_the_hook_uses_the_watchers_fresh_verdict(self):
+        self.fake_heavy_job(0, sleep=6)
+        self.off('local_box', 20)
+        self.kill('local_box')
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        data['memory'] = {'at': time.time(), 'need': 6, 'verdict': 'GO'}   # the watcher asked for two wakes a moment ago
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+        started = time.monotonic()
+        self.assertIn('local_box', self.stop())
+        self.assertLess(time.monotonic() - started, 2.5)
+        self.assertEqual(self.hj_calls(), [])
+
+    def test_one_report_call_records_several_sessions(self):
+        r = self.rc('--report', 'local_box=on', 'local_child=off', 'local_closer=off')
+        self.assertEqual(r.stdout.split(), ['recorded', 'local_box', 'recorded', 'local_child', 'recorded', 'local_closer'])
+        rows = self.wanted()
+        self.assertEqual([rows[s]['state'] for s in ('local_box', 'local_child', 'local_closer')], ['on', 'off', 'off'])
+        r = self.rc('--report', 'local_box', 'local_nobody', '--state', 'off', check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('NOT-WANTED local_nobody', r.stderr)
+        self.assertEqual(self.wanted()['local_box']['state'], 'off')   # the known one is still recorded
+        self.assertEqual(self.rc('--report', 'local_box', check=False).returncode, 2)
+
+    def test_the_task_reports_every_session_in_one_call(self):
+        task = (sl.REPO_ROOT / 'global/scheduled-tasks/reanimar-supervisoras/SKILL.md').read_text(encoding='utf-8')
+        self.assertIn('rc --report <session_id>=on <session_id>=off', task)
+
+
+class BlockBudgetTest(Base):
+    """The end-of-turn block names each session at most twice per window, whatever the set (review defect 5)."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_config(remote_control_always=True, rc_off_grace_min=10)
+
+    off = PriorityTest.off
+    stop = SignalAndGateTest.stop
+
+    def edit_state(self, change):
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        change(data)
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+
+    def test_memory_that_goes_go_and_wait_does_not_restart_the_count(self):
+        self.off('local_child', 20)               # live and off past the grace: always in the set
+        self.off('local_box', 20)
+        self.kill('local_box')                    # needs a wake: in the set only when memory says GO
+        named = {'local_child': 0, 'local_box': 0}
+        blocks = 0
+        for phase in range(6):
+            self.fake_heavy_job(0 if phase % 2 == 0 else 75)
+            self.edit_state(lambda data: (data.pop('memory', None), data['wakes'].clear()))   # a new pass, a new verdict
+            block = self.stop()
+            blocks += bool(block)
+            for sid in named:
+                named[sid] += sid in block
+        self.assertEqual(named, {'local_child': 2, 'local_box': 2})
+        self.assertLessEqual(blocks, 4)
+
+    def test_the_count_starts_again_after_the_window(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_block_window_min=30)
+        self.off('local_child', 20)
+        self.assertIn('local_child', self.stop())
+        self.assertIn('local_child', self.stop())
+        self.assertEqual(self.stop(), '')
+        self.edit_state(lambda data: data['blocks'].update(
+            {key: {sid: [t - 31 * 60 for t in ts] for sid, ts in kept.items()} for key, kept in data['blocks'].items()}))
+        self.assertIn('2 veces cada 30 minutos', self.stop())
+
+
+class EpisodeTest(Base):
+    """`RCOFF` is one signal per episode of loss, not per set of sessions for 48 hours (second review, defect 1), and a
+    pass takes no grant of the cap that no signal or block uses."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=1)
+        self.fake_heavy_job(0)
+
+    off = PriorityTest.off
+    stop = SignalAndGateTest.stop
+    wait = SignalAndGateTest.wait
+    edit_state = BlockBudgetTest.edit_state
+
+    def grants(self):
+        with open(self.state_path()) as handle:
+            return json.load(handle)['wakes']
+
+    def test_a_second_loss_of_the_same_session_signals_again_at_once(self):
+        self.report('local_box', 'on')
+        self.kill('local_box')                                   # the app died
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.assertNotIn('RCOFF', self.wait())                   # the same episode: said once
+        self.process('local_box')                                # woken and switched on by its supervisor
+        self.report('local_box', 'on')
+        self.assertNotIn('RCOFF', self.wait())
+        self.kill('local_box')                                   # the app died again, within the 48 hours
+        self.edit_state(lambda data: data['wakes'].clear())      # (the pass of the first signal is over)
+        self.assertIn('RCOFF 1 local_box', self.wait())
+
+    def test_a_session_seen_recovered_by_the_watcher_ends_its_episode(self):
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.report('local_box', 'on')                           # reported on while it still has no process: not recovered
+        self.process('local_box')                                # now it has one: the watcher sees it recovered
+        self.assertNotIn('RCOFF', self.wait())
+        self.kill('local_box')
+        self.edit_state(lambda data: data['wakes'].clear())
+        self.assertIn('RCOFF 1 local_box', self.wait())
+
+    def test_an_open_episode_is_repeated_only_after_the_resignal_period(self):
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.edit_state(lambda data: data['sessions']['local_box'].update(signaled_at=time.time() - 29 * 60))
+        self.assertNotIn('RCOFF', self.wait())                   # under rc_resignal_min (30): quiet
+        self.edit_state(lambda data: data['sessions']['local_box'].update(signaled_at=time.time() - 31 * 60))
+        self.assertIn('RCOFF 1 local_box', self.wait())          # the episode is still open: said again
+        self.assertNotIn('RCOFF', self.wait())
+
+    def test_a_resignal_of_zero_never_repeats_it(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=1, rc_resignal_min=0)
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.edit_state(lambda data: data['sessions']['local_box'].update(signaled_at=time.time() - 5 * 3600))
+        self.assertNotIn('RCOFF', self.wait())
+
+    def test_a_silent_pass_takes_no_place_of_the_cap(self):
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.assertEqual(sorted(self.grants()), ['local_box'])
+        self.edit_state(lambda data: data['wakes'].clear())      # the pass is over; the session still has no process
+        for _ in range(3):
+            self.assertNotIn('RCOFF', self.wait())
+            self.assertEqual(self.grants(), {})                  # nothing was granted for a signal that never came out
+
+    def test_a_session_that_used_its_blocks_takes_no_grant_in_the_hook(self):
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertIn('local_box', self.stop())
+        self.assertIn('local_box', self.stop())
+        self.edit_state(lambda data: data['wakes'].clear())
+        self.assertEqual(self.stop(), '')                        # its third block is not allowed in the window
+        self.assertEqual(self.grants(), {})                      # so the pass took nothing for it
+
+    def test_a_quiet_session_with_a_process_is_named_with_a_new_one(self):
+        self.off('local_child', 20)
+        self.assertIn('RCOFF 1 local_child', self.wait())
+        self.kill('local_closer')
+        self.report('local_closer', 'on')
+        self.settled()
+        self.assertIn('RCOFF 2 local_child,local_closer', self.wait())
+
+
+class DeadSupervisorTextTest(Base):
+    """The wake-up text of a dead supervisor asks for the Remote Control check in the same turn (design D5)."""
+
+    def dead_message(self):
+        self.kill('local_sup')
+        folder = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        (name,) = os.listdir(folder)
+        path = os.path.join(folder, name)
+        with open(path) as handle:
+            lock = json.load(handle)
+        lock['heartbeat'] = time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(time.time() - 7200))
+        with open(path, 'w') as handle:
+            json.dump(lock, handle)
+        r = self.run_cli('revive', '--json')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        (target,) = [t for t in json.loads(r.stdout)['targets'] if t['reason'] == 'dead']
+        return target['message']
+
+    def test_the_option_on_names_the_check(self):
+        message = self.dead_message()
+        self.assertIn('En este mismo turno', message)
+        self.assertIn('supervisor-lock rc', message)
+
+    def test_the_option_off_keeps_the_old_text(self):
+        self.write_config()
+        self.assertNotIn('supervisor-lock rc', self.dead_message())
+
+
+class MinorFixesTest(Base):
+    """The minor defects of the review: a deferred wake stays visible, an impossible memory ask is clamped and said, the
+    declined mark as the changelog describes it, and a reused pid is not the session's process."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_config(remote_control_always=True, rc_off_grace_min=10)
+
+    off = PriorityTest.off
+    stop = SignalAndGateTest.stop
+    wait = SignalAndGateTest.wait
+
+    def rc_log(self):
+        path = os.path.join(self.env.get('SUPERVISOR_LOCK_HOME') or os.path.join(self.home, '.claude', 'supervisor'),
+                            'rc.log')
+        if not os.path.exists(path):
+            return ''
+        with open(path) as handle:
+            return handle.read()
+
+    def test_a_deferred_wake_stays_visible_while_the_session_has_no_remote_control(self):
+        self.fake_heavy_job(75)
+        self.off('local_box', 20)
+        self.kill('local_box')
+        self.assertEqual(self.stop(), '')
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        data['sessions']['local_box']['deferred_at'] = time.time() - 3 * 3600   # no admission since, hours ago
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+        self.assertEqual(self.wanted()['local_box']['deferred'], 'memory')
+        self.assertIn('RC-DEFERRED local_box questions memory', self.run_cli('status', '--dir', self.repo_dir).stdout)
+        self.assertIn('rc=off(aplazada por memoria)', self.run_cli('sessions', '--dir', self.repo_dir).stdout)
+        self.process('local_box')   # its supervisor woke it: no wake is deferred any more
+        self.assertIsNone(self.wanted()['local_box']['deferred'])
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertIsNone(self.wanted()['local_box']['deferred'])   # the on report cleared the mark
+
+    def test_a_cap_that_would_ask_for_more_than_the_ram_is_clamped_and_said(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=40)
+        shown = json.loads(self.rc('--json').stdout)
+        self.assertEqual(shown['wakes_per_pass'], 28)   # (100 - reserve 15) // 3
+        self.assertTrue(any('clamped to 28' in note for note in shown['notes']), shown['notes'])
+        self.assertIn('NOTE rc_wakes_per_pass 40', self.rc().stdout)
+        with open(os.path.join(self.config, 'heavy-job.json'), 'w') as handle:
+            json.dump({'memory_reserve_pct': 40}, handle)   # the reserve comes from heavy-job's own piece
+        self.assertEqual(json.loads(self.rc('--json').stdout)['wakes_per_pass'], 20)
+
+    def test_a_need_heavy_job_can_never_answer_is_said_not_silent(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wake_need_pct=90)
+        self.assertIn('can never answer GO', self.rc().stdout)
+        self.fake_heavy_job(2)
+        self.off('local_box', 20)
+        self.kill('local_box')
+        self.assertNotIn('RCOFF', self.wait())
+        self.assertIn('usage error (exit 2)', self.rc_log())
+
+    def test_the_changelog_says_what_the_code_does_with_a_declined_mark(self):
+        text = (sl.REPO_ROOT / 'global/skills/supervisa-sesiones/reference/cambios.md').read_text(encoding='utf-8')
+        entry = text.split('## 2026-12-06', 1)[1].split('\n## ', 1)[0]
+        self.assertNotIn('inténtalo igual', entry)
+        self.assertIn('no sale en `RCOFF`', entry)
+        # a declined session without a process is woken through the same memory check, one at a time (second review)
+        self.assertIn('heavy-job memory --need', entry)
+        self.assertIn('de una en una', entry)
+        self.assertNotIn('despiértala antes', entry)
+        self.off('local_child', 20)
+        self.assertEqual(self.rc('--declined', 'local_child').returncode, 0)
+        self.assertNotIn('RCOFF', self.wait())                         # not in RCOFF while declined
+        self.assertIn('declined', self.rc().stdout)                     # rc shows it
+        self.report('local_child', 'on')
+        self.assertFalse(self.wanted()['local_child']['declined'])      # an on report clears the mark
+
+    def test_a_reused_pid_is_not_the_sessions_process(self):
+        with open('/proc/self/stat') as handle:
+            stat = handle.read()
+        mine = stat[stat.rindex(')') + 2:].split()[19]
+        path = os.path.join(self.cli_dir, 'local_box.json')
+        with open(path) as handle:
+            rec = json.load(handle)
+        rec['procStart'] = mine
+        with open(path, 'w') as handle:
+            json.dump(rec, handle)
+        self.assertTrue(self.wanted()['local_box']['live'])
+        rec['procStart'] = str(int(mine) + 12345)   # the pid now belongs to another process
+        with open(path, 'w') as handle:
+            json.dump(rec, handle)
+        self.assertFalse(self.wanted()['local_box']['live'])
+        rows = {r['id']: r for r in json.loads(self.run_cli('sessions', '--dir', self.repo_dir, '--json').stdout)}
+        self.assertFalse(rows['local_box']['live'])
