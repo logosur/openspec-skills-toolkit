@@ -67,3 +67,5 @@ killed. Locally at most five test files per command and one test command at a ti
       nor complaint, switched off, detached, `hold` and its session, `hold` outside a session). Real probe outside the
       suite: `sh -c 'sleep 25 & wait'`, `kill -9` of the launcher started by hand: `sleep` dead in 0.1 s, scope inactive,
       next `--no-wait` gets the slot.
+- [x] 8.4 A hold by memory has a cap (`revive_memory_hold_max_min`) and the watchdog's notice names the cause.
+      Check: `HoldCapTest` and `HoldNoticeTest` in `test_supervisor_memory_gate.py` pass.

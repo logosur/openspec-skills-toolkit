@@ -163,6 +163,50 @@ keep its attempts.
 - **WHEN** the task runs `revive --json`
 - **THEN** targets are planned as today and a note starts with `NOGATE-MEMORY`
 
+### Requirement: A hold by memory has a cap and a truthful notice
+
+After `revive_memory_hold_max_min` minutes (30; 0 = no cap) held by memory, `revive` SHALL let through at most one
+supervisor per pass despite WAIT, unless the memory pressure (PSI some avg10) is above `admission_psi_some_max_pct`,
+in which case it stays held and says so. While held, the watchdog's notice of a dead supervisor SHALL name that cause
+and ask for no action. A held pass SHALL still spend no attempt.
+
+#### Scenario: held for less than the cap
+
+- **GIVEN** held by memory for 10 minutes and a cap of 30
+- **WHEN** the task runs `revive --json` with two dead supervisors
+- **THEN** `targets` is empty and the note is `HOLD-MEMORY`
+
+#### Scenario: held past the cap
+
+- **GIVEN** held by memory for 40 minutes, WAIT, pressure 2 % and two sessions to wake
+- **WHEN** the task runs `revive --json` twice
+- **THEN** each pass returns exactly one target, with a `RELEASE-MEMORY` note, and the other has 0 attempts and a `DEFER` note
+
+#### Scenario: pressure above the limit
+
+- **GIVEN** held for 90 minutes and pressure 40 % against a limit of 25 %
+- **WHEN** the task runs `revive --json`
+- **THEN** `targets` is empty and the note says the cap does not apply, with both numbers
+
+#### Scenario: no reading on UNKNOWN
+
+- **GIVEN** held for 90 minutes and an UNKNOWN verdict without a pressure reading
+- **WHEN** the task runs `revive --json`
+- **THEN** `targets` is empty (a reading that stalls is the worst moment to wake anybody)
+
+#### Scenario: the notice says the real cause
+
+- **GIVEN** a dead supervisor whose revive is held by memory, past the watchdog's alert grace
+- **WHEN** `watchdog --notify` runs
+- **THEN** the notice says the revive has been held by memory for N minutes, that it will wake by itself and that nothing
+  has to be done, and does not tell anyone to open the app; with no hold the old notice stays
+
+#### Scenario: memory back
+
+- **GIVEN** a hold on record and memory GO
+- **WHEN** the task runs `revive --json`
+- **THEN** the record of the hold is deleted and only `revive_max_per_pass` applies
+
 ### Requirement: Memory samples are recorded and summarised
 
 `heavy-job sample` SHALL append one JSON line with user pressure, RAM, swap, app scope size, session processes and
