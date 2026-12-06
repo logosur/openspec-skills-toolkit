@@ -24,7 +24,8 @@ from scripts.toolkit.paths import REPO_ROOT
 
 ENTRY = str(REPO_ROOT / 'global/scripts/supervisor-lock')
 SKILL = REPO_ROOT / 'global/skills/supervisa-sesiones/SKILL.md'
-SUBCOMMANDS = ('project', 'registry-dir', 'acquire', 'reclaim', 'beat', 'release', 'assign', 'open', 'closable', 'hold', 'cloud',
+SUBCOMMANDS = ('project', 'registry-dir', 'acquire', 'reclaim', 'beat', 'release', 'assign', 'open', 'closable', 'waits', 'queue-exit',
+               'slot-decision', 'hold', 'cloud',
                'cloud-archive', 'cloud-send', 'status', 'backlog', 'integrate', 'skill-lint', 'wait-closer', 'mode', 'list',
                'usage-role', 'sessions', 'wait', 'watchdog', 'titles', 'workflows', 'rc', 'revive', 'hook', 'self-test')
 EXPORTS = ('cli_dir', 'collect_sessions', 'pid_alive', 'read_json_files', 'read_locks', 'resolve', 'resolve_supervision',
@@ -1783,7 +1784,8 @@ class QueuedJobSuppressesAllIdleTest(FakeHeavyJob):
 
     def queue_of(self, pid, extra_jobs=()):
         return {'queue': [{'pid': pid, 'position': 1, 'label': 'suite', 'project': 'p',
-                           'queued': '2026-11-26T10:00:00'}], 'jobs': list(extra_jobs), 'light': {'queue': [], 'jobs': []}}
+                           'queued': time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(time.time() - 300))}],
+                'jobs': list(extra_jobs), 'light': {'queue': [], 'jobs': []}}
 
     def test_a_job_of_the_project_waiting_in_the_machine_queue_holds_ALLIDLE_back(self):
         repo = self.repo('proj')
@@ -1818,7 +1820,9 @@ lock = load('supervisor_lock')
 mq, projects = lock._module('machine_queue'), lock._module('projects')
 project = projects.resolve({repo!r})
 mq.proc_cwd = lambda pid: {repo!r} if pid == 1 else '/nowhere'
-q = lambda pid: {{'queue': [{{'pid': pid, 'queued': '2026-11-26T10:00:00'}}], 'jobs': [], 'light': {{'queue': [], 'jobs': []}}}}
+import time
+recent = time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(time.time() - 300))
+q = lambda pid: {{'queue': [{{'pid': pid, 'queued': recent}}], 'jobs': [], 'light': {{'queue': [], 'jobs': []}}}}
 light = {{'queue': [], 'jobs': [], 'light': {{'queue': [{{'pid': 1}}], 'jobs': []}}}}
 print(json.dumps([mq.project_job_queued(project, q(1)), mq.project_job_queued(project, q(2)),
                   mq.project_job_queued(project, light), mq.project_job_queued(project, {{}}),
@@ -1832,9 +1836,9 @@ class ReannounceIntervalTest(Base):
 
     def announce(self, offsets_min, config=None):
         repo = self.repo('proj')
-        if config is not None:
-            with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
-                json.dump(config, fh)
+        # QUEUESTALL (a wait past queued_exit_after_min) has its own tests: here it is pushed out of reach
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            json.dump(dict(config or {}, queued_exit_after_min=100000), fh)
         out = self.python(LOADER + f'''
 import json
 lock = load('supervisor_lock')
@@ -3585,7 +3589,7 @@ class SubprojectWatchTest(SubprojectSessionsBase):
         sleepers = [subprocess.Popen(['sleep', '60'], cwd=os.path.join(self.repo_path, d))
                     for d in ('app', 'marketing')]
         self.addCleanup(lambda: [(p.kill(), p.wait()) for p in sleepers])
-        queued = (datetime.now().timestamp() - 7200)
+        queued = (datetime.now().timestamp() - 1800)   # past the first announcement, short of queued_exit_after_min
         stamp = datetime.fromtimestamp(queued).astimezone().isoformat(timespec='seconds')
         state = {'queue': [{'pid': p.pid, 'queued': stamp, 'label': f'job {i}', 'position': i + 1}
                            for i, p in enumerate(sleepers)], 'jobs': []}

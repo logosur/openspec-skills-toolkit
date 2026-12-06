@@ -46,6 +46,19 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
    salvo que la presión supere `admission_psi_some_max_pct`; y el aviso del watchdog dice «retenida porque la memoria no
    está libre, se despertará sola»: no hay que abrir la app. Este cambio no pide ningún paso al recargar.
 
+## 2026-12-05 (6): esperas muertas, colas paradas y huecos acaparados
+
+1. Lee en `vigilancia.md` las filas `DEADWAIT`, `QUEUESTALL` y `SLOTHELD` y la columna Detector de «Plazos por defecto».
+   Hasta ahora nada miraba si una espera en segundo plano de una sesión (también hija) seguía teniendo sentido, ni si
+   un repositorio llevaba horas con todos los huecos mientras otros esperaban.
+2. Una vez ahora: `supervisor-lock waits`. Para cada sesión con una espera muerta, `supervisor-lock waits --text <id>`,
+   envía el texto con SendMessage y regístralo con `supervisor-lock waits --sent <id> --pid <pid> --delivery <resultado>`.
+3. Una vez ahora, con la cola de la máquina: `heavy-job status`. Para cada trabajo tuyo en cola desde hace más de
+   `queued_exit_after_min`, `supervisor-lock queue-exit --session <id> --job <pid o id> --exit <cloud|other-work|park>
+   --reason «…»`; para cada trabajo tuyo que tenga todos los huecos desde hace `slot_streak_decision_min`,
+   `supervisor-lock slot-decision --session <id> --job <pid o id> --decision <continue|yield|cloud|stop-own> --reason «…»`.
+   Sin esos registros, `QUEUESTALL` y `SLOTHELD` repiten y el fin de turno de la sesión se bloquea.
+
 ## 2026-12-05 (5): los workflows automáticos los decides tú, no el desarrollador
 
 1. Lee en `vigilancia.md` la sección «Workflows automáticos: decide la supervisora» y la fila `ACTIONS`. La clave
