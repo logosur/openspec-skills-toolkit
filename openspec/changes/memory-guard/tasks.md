@@ -27,7 +27,7 @@ killed. Locally at most five test files per command and one test command at a ti
 
 ## 4. Staggered revival (D4)
 
-- [ ] 4.1 `lib/supervisor/memory_gate.py` (verdict, trim with restore), three lines in `revival.py`, keys in
+- [x] 4.1 `lib/supervisor/memory_gate.py` (verdict, trim with restore), three lines in `revival.py`, keys in
       `supervision.json`.
       Check: `test_supervisor_memory_gate.py` passes, and the revive tests of `test_supervisor_lock` still pass.
 
