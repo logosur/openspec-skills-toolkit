@@ -719,6 +719,77 @@ class Brake(Relaunch):
         self.assertEqual(len([c for c in self.recorded() if c.startswith('notify-send')]), 2)
 
 
+class Clock(Relaunch):
+    """A clock that jumped back leaves marks in the future: they are invalid, not a reason to stay stopped."""
+
+    def test_a_missing_since_in_the_future_is_forgotten_and_the_wait_restarts(self):
+        self.write_state({'missing_since': self.clock + 7200, 'session_since': self.clock + 7200, 'launches': []})
+        code, out = self.check()
+        self.assertIn('WAIT', out)
+        self.assertEqual(self.read_state()['missing_since'], T0)
+        self.clock += 181
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+
+    def test_future_launches_do_not_brake_or_make_it_wait_for_a_start(self):
+        self.write_state({'missing_since': T0 - 600, 'session_since': T0 - 600, 'last_launch': T0 + 500,
+                          'launches': [T0 + 100, T0 + 200, T0 + 300, T0 + 500]})
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+        self.assertEqual(self.read_state()['launches'], [T0])
+
+    def test_a_hold_from_the_future_is_capped_by_hold_max_min(self):
+        self.write_state({'missing_since': T0 - 600, 'session_since': T0 - 600, 'launches': [],
+                          'hold': {'until': T0 + 36000, 'reason': 'x', 'since': T0 - 5}})
+        code, out = self.check()
+        self.assertTrue(out.startswith('HELD'), out)
+        self.assertEqual(self.read_state()['hold']['until'], T0 + 120 * 60)
+        self.clock += 121 * 60
+        code, out = self.check()
+        self.assertIn('RELAUNCHED', out)                    # after the line that says the hold expired
+
+    def test_a_second_brake_episode_notifies_again_once_the_app_has_been_back(self):
+        full = {'missing_since': T0 - 600, 'session_since': T0 - 600, 'last_launch': T0 - 1000,
+                'launches': [T0 - 3000, T0 - 2000, T0 - 1000]}
+        self.write_state(full)
+        self.check()
+        self.assertEqual(len([c for c in self.recorded() if c.startswith('notify-send')]), 1)
+        self.app_alive()
+        self.clock += 60
+        self.check()                                        # the app is back: the episode is over
+        self.assertIsNone(self.read_state()['brake_notified_at'])
+        self.app_gone()
+        self.clock += 60
+        state = self.read_state()
+        state.update(missing_since=self.clock - 600, session_since=self.clock - 600)
+        self.write_state(state)                             # still three launches inside the hour
+        code, out = self.check()
+        self.assertTrue(out.startswith('BRAKE'), out)
+        self.assertEqual(len([c for c in self.recorded() if c.startswith('notify-send')]), 2)
+
+
+class Locks(Relaunch):
+    def test_a_lock_whose_checkout_no_longer_exists_does_not_count(self):
+        self.missing_long_enough()
+        self.lock('gone', checkout=os.path.join(self.tmp, 'deleted-checkout'))
+        os.remove(os.path.join(self.locks, 'locks', 'demo.json'))
+        code, out = self.check()
+        self.assertIn('NO-SUPERVISION', out)
+        self.assertEqual(self.launches(), [])
+        self.lock('demo')                                   # a live one next to it brings the relaunch back
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+
+    def test_a_pause_script_that_fails_counts_as_not_paused(self):
+        # relaunching the app wakes no paused project by itself, so a project-pause that cannot answer must not stop it
+        broken = os.path.join(self.tmp, 'broken-project-pause')
+        with open(broken, 'w') as fh:
+            fh.write('raise RuntimeError("boom")\n')
+        self.missing_long_enough()
+        code, out = self.check(extra={'PROJECT_PAUSE_BIN': broken})
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+
+
 class Trail(Relaunch):
     def test_status_after_a_relaunch_and_a_return(self):
         self.missing_long_enough()

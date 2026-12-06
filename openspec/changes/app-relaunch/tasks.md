@@ -66,3 +66,6 @@ Each item: its own commit, its own test, spec and README updated when the behavi
 - [x] 10.5 An unreadable `/proc` is unknown, not dead. Check: `AR` `UnknownTable` tests.
 - [x] 10.6 The scan reads another user's command line never, and the service has a finite `TimeoutStartSec`. Check:
       `AR` `Cost` test, `SV` units test.
+- [x] 10.7 Future marks are invalid, `returned()` clears the brake mark, a lock of a vanished checkout does not count, a
+      failing `project-pause` counts as not paused (design D4). Check: `AR` `Clock` and `Locks` tests.
+- [ ] 10.8 Final gates after the fixes: validator, privacy check, `openspec validate --strict`, `origin/develop` merged.

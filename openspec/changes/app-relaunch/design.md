@@ -41,8 +41,7 @@ rehearsal).
 
 - FACT: a oneshot service has no start timeout by default (`TimeoutStartSec=infinity`). The scan therefore reads the
   `status` file first and the command line only of this user's live processes, and the unit sets `TimeoutStartSec=2min`
-  (a launcher that hangs is cut at its own 60 s timeout; the rest of a run takes a fraction of a second, measured
-  0.12 to 0.19 s per pass by the independent review). A blocked read under memory pressure can no longer stop the
+  (a launcher that hangs is cut at its own 60 s timeout; the rest of a run takes a fraction of a second). A blocked read under memory pressure can no longer stop the
   timer from ticking.
 
 ## D3. "An active graphical session of the user"
@@ -62,7 +61,12 @@ rehearsal).
 - Decision: the lock file existing on this host counts, not a fresh heartbeat (after half an hour of outage every lock
   is stale, and those are the supervisions that need the app). A lock without `host` counts. A lock whose `checkout`
   is paused (`project-pause` `paused_marker`, loaded from `PROJECT_PAUSE_BIN` or the installed script; absent means
-  nothing is paused) does not count.
+  nothing is paused) does not count. A lock whose `checkout` no longer exists on disk does not count either: nobody
+  supervises a directory that is gone, and its lock would keep the relaunch armed forever.
+- Decision, deliberate: when `project-pause` cannot answer (its script fails or raises), the project counts as NOT
+  paused. Relaunching the app wakes no paused project by itself (the pause stops each session's own turns, and the
+  revive task skips paused projects), while an app left closed because a helper script broke stops every other
+  supervision. Covered by a test.
 
 ## D5. How the app is relaunched
 
@@ -140,18 +144,28 @@ rehearsal).
 
 - State `<APP_RELAUNCH_HOME>/state.json` (default `~/.claude/state/app-relaunch/`): `last_seen_alive`,
   `missing_since`, `session_since`, `last_launch`, `launches` (epochs, pruned to 24 hours), `total_launches`,
-  `last_return` (`at`, `by` `relaunch|other`, `after_s`), `hold`, `brake_notified_at`.
-- Log `<APP_RELAUNCH_HOME>/log`: one line per event (`MISSING`, `RELAUNCHED`, `RETURNED`, `BRAKE`, `HOLD`, `RELEASE`,
-  `FAILED`), also printed to stdout, which the journal keeps.
+  `last_return` (`at`, `by` `relaunch|other`, `after_s`), `hold`, `brake_notified_at`, `defer_since`,
+  `proc_unknown_since`.
+- Log `<APP_RELAUNCH_HOME>/log`: one line per event (`MISSING`, `RELAUNCHED`, `RETURNED`, `BRAKE`, `DEFER`, `UNKNOWN`,
+  `HOLD`, `RELEASE`, `FAILED`), also printed to stdout, which the journal keeps.
 - `app-relaunch status [--json]`: the app now, when it died (last seen alive / first seen missing), when it came back
   and how, relaunches in the last hour, 24 hours and in total, hold and brake. Its own command: `supervisor-lock status`
   is being changed by other branches.
+- FACT: the state keeps timestamps, and a clock that jumps back (a manual change, a bad sync, a resume) leaves some of
+  them in the future. Read at face value they hold the check in `WAIT` or `STARTING`, or the brake, until the real time
+  catches up. Decision: on every run, before anything else, a timestamp later than now is invalid and is dropped (as if
+  it had never been written): `missing_since`, `session_since`, `last_launch`, `last_seen_alive`, `brake_notified_at`,
+  `defer_since`, `proc_unknown_since` and each entry of `launches`; a `hold.until` further away than `hold_max_min` from
+  now is shortened to that cap. `returned()` also clears `brake_notified_at`, so the next brake episode in the same hour
+  notifies again.
 
 ## D11. Configuration (piece `app-relaunch`)
 
-`enabled` false, `after_min` 3, `max_per_hour` 3, `hold_max_min` 120, `desktop_id` `com.anthropic.Claude`,
-`process_name` `claude-desktop`, `notify_title`, `notify_text`. A value of the wrong shape keeps the code's default
-(`load_checked`). Off: `check` prints `OFF` and touches nothing, and `services` writes no unit.
+`enabled` false, `after_min` 3, `max_per_hour` 3, `max_memory_pressure_pct` 30, `pressure_defer_max_min` 15,
+`hold_max_min` 120, `desktop_id` `com.anthropic.Claude`, `process_name` `claude-desktop`, `notify_title`,
+`notify_text`. A value of the wrong shape keeps the code's default (`load_checked`). Off: `check` prints `OFF` and
+touches nothing, and `services` writes no unit.
+
 - Turning it off after it was on: `services` retires what it wrote (the same rule `uninstall` applies): the timer is
   disabled with `systemctl --user disable --now` only if the record says it was enabled, both unit files are removed
   when their hash still matches what was written (an edited or foreign file is kept and reported), a daemon-reload
