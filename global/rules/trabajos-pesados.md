@@ -45,7 +45,11 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   (sale con 75) y `--weight N`; `--weight 1` no sirve para colarse.
 - **Desacoplado:** `heavy-job run --detach …` devuelve un id al momento y el trabajo espera y corre fuera de la sesión
   (una unidad de `systemd --user`, o una sesión propia), así que un corte de la sesión no lo mata ni le quita el turno.
-  Después: `heavy-job wait <id>` (código y final de la salida), `logs <id>`, `stop <id>` y `jobs`.
+  Después: `heavy-job wait <id> --timeout <s>` (código y final de la salida; en segundo plano, siempre con límite), `logs <id>`, `stop <id>` y `jobs`.
+- **Esperas acotadas:** toda espera en segundo plano lleva su límite (`heavy-job wait <id> --timeout <s>`, `cloud-tests
+  wait <run> --timeout <s>` o `timeout <s> …` delante de un bucle), y la supervisión avisa de las que ya no pueden acabar.
+  `run --detach --resumable` y la cesión del hueco en un punto de control existen, apagadas salvo que su dueño encienda
+  `yield` en la pieza `heavy-job`.
 - **Prioridad, solo por orden del desarrollador:** `heavy-job priority <pid> --order '<sus palabras>'` pone primero un
   trabajo que espera, y `run|hold --priority-order '<sus palabras>'` lo lanza ya primero. Exige que el desarrollador
   haya escrito en esa misma sesión en los últimos `presence_min` minutos (necesita el módulo `supervision`; sin él no

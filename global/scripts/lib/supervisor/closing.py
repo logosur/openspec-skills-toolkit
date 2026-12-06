@@ -92,9 +92,9 @@ def closer_lock_of(session, locks):
     return None, None
 
 
-def closer_pending(project, owner):
+def closer_pending(project, owner, budget_s=None):
     """Finished sessions the closing session must deal with now: [(pair, line)] from `closable_report`."""
-    candidates, _, _, _ = closable.closable_report(project, owner)
+    candidates, _, _, _ = closable.closable_report(project, owner, budget_s=budget_s)
     return [(f'{e["id"]}:{e["reason"]}', f'CLOSABLE {e["id"]} {e["reason"]} {util.hours(e["idle_s"])} | {e["title"]}')
             for e in candidates]
 
@@ -145,7 +145,8 @@ def closer_stop(closer, owner, payload):
     stamp = os.path.join(util.home(), 'closable', (owner.get('key') or 'lock') + '.closer-blocked')
     if time.time() - util.file_mtime(stamp) < CLOSER_BLOCK_EVERY_S:
         return ''
-    pending = closer_pending(projects.project_of_lock(owner), owner)
+    from . import waits   # the turn end of the closing session classifies under the same budget as any other
+    pending = closer_pending(projects.project_of_lock(owner), owner, waits.END_OF_TURN_BUDGET_S)
     if not pending:
         return ''
     os.makedirs(os.path.dirname(stamp), exist_ok=True)
