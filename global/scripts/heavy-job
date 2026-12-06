@@ -4344,7 +4344,7 @@ def run_detached(args):
     how = start_runner(job_id, base, args.label)
     print(job_id)
     print(f'heavy-job: desacoplado ({how}); espera turno y corre aunque se corte esta sesión. '
-          f'Resultado: heavy-job wait {job_id} · salida: heavy-job logs {job_id} · parar: heavy-job stop {job_id}',
+          f'Resultado: heavy-job wait {job_id} --timeout <s> · salida: heavy-job logs {job_id} · parar: heavy-job stop {job_id}',
           file=sys.stderr)
     return 0
 

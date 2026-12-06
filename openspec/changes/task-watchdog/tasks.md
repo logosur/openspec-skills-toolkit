@@ -184,7 +184,8 @@ Each point has a test that fails without its fix (checked once by undoing the fi
   anyone waiting in the queue (`SLOTHELD ... waiting=0`; no decision owed, nothing stopped or reordered). Tests:
   `test_supervisor_queue.VitalsInLinesTest` (`test_a_stalled_holder_is_signalled_with_nobody_in_the_queue`,
   `test_a_progressing_holder_with_nobody_queued_stays_quiet`, `test_an_unqueued_stalled_holder_owes_no_decision`). The first failed before the fix.
-- [ ] S7 m1: `heavy-job run --detach` output and `global/rules/trabajos-pesados.md` stop suggesting an unbounded wait.
+- [x] S7 m1: `heavy-job run --detach` output and `global/rules/trabajos-pesados.md` stop suggesting an unbounded wait.
+  Test: `test_wait_gate.AdviceTextTest` (failed before the fix).
 - [ ] S8 m4: `until pgrep -f X` (waiting for X to appear) is not denied as «it would never end».
 - [ ] S9 m6: a corrupt `blocks.json` cannot make a block repeat without a limit.
 - [ ] S10 m7: `queue-exit --run` rejects a cloud run of another project.
