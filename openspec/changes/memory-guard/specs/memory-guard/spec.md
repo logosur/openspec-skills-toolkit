@@ -353,6 +353,8 @@ it read.
 - **THEN** it says `efectivo: no` and that oomd ignores it; an attribute that cannot be read is reported as unreadable,
   not as absent; when some unit is `efectivo: sí`, a short line says what was checked (the attribute and its owner)
   and what was not (that oomd respects it under pressure)
+- **AND** `oom-avoid status --json` carries `scope` with the same two sentences (`checked`, `not_checked`) and `shown`,
+  true when the text prints them
 
 #### Scenario: the periodic pass re-checks the attribute
 
