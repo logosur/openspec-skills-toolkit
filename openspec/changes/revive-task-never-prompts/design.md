@@ -40,7 +40,12 @@ Names are searched after folding the text: without markdown backslashes, ignorin
 and the short name, with the boundary rule of a word (a name that is the head or the tail of a longer word is not the
 name) judged on the original characters. So `set\_remote\_control`, `SET_REMOTE_CONTROL` and `set-remote-control` are
 the name, outside the block and inside it, where only the exact form of the list is an item (`- SET_REMOTE_CONTROL` is an
-error). The limit of the method: it sees names, so an order that describes the tool without naming it («activa el
+error). The folding also reads every dash (U+2010 to U+2015, U+2011, U+2212, U+FF0D) as `_`, drops invisible format characters
+(zero width, soft hyphen), reads full-width letters as the letters (compatibility form), and compares the name with an
+optional separator between its words, so `setRemoteControl`, `ask-user-question` and a name wrapped over two lines next to
+an underscore are the name. Underscores written around a name do not make a longer word of it (`_set_remote_control_`
+is the name); a letter or a digit behind them does (`start_session_x` is not). Not covered: look-alike letters from
+another alphabet, and a name split over two lines with no separator at the break. The limit of the method: it sees names, so an order that describes the tool without naming it («activa el
 control remoto de esa sesión con la herramienta de la app») gets through; for what a task follows from a command, the
 source of that text is checked instead (next paragraph). The same limit is written in `README.md`.
 

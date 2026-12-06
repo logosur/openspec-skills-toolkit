@@ -19,6 +19,7 @@ import argparse
 import math
 import re
 import sys
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,21 +43,58 @@ SCHEDULED_TASKS_GLOB = 'global/scheduled-tasks/*/SKILL.md'
 # `- name` or `- mcp__<server>__name` (optionally in backticks), and ends at the first blank line or the end of the
 # file. Any other line inside a block, a block in the frontmatter, or a mention anywhere else is an error.
 FORBIDDEN_BLOCK_MARKER = 'Prohibido en esta tarea (piden permiso al desarrollador en una sesión programada):'
-WORD_CHAR_RE = re.compile(r'[A-Za-z0-9_]')
 
 
 def fold_for_search(text: str) -> tuple[str, list[int]]:
-    """(folded, origin): `text` without backslashes (markdown escapes `set\\_remote\\_control`), in lower case and with `-`
-    read as `_`, and for each character of it the index it has in `text`. The names of the approval list are searched in
-    the folded text, so a spelling variant of a name is the name. The method only sees names: an order that describes
-    the tool without naming it is out of its reach (the text a task follows is checked at its source, design D2)."""
+    """(folded, origin): `text` without backslashes (markdown escapes `set\\_remote\\_control`), without invisible format
+    characters (zero width, soft hyphen), in compatibility form (full-width letters are the letters), in lower case, with
+    every dash read as `_`, and for each character of it the index it has in `text`. The names of the approval list are
+    searched in the folded text, so a spelling variant of a name is the name. The method only sees names: an order that
+    describes the tool without naming it is out of its reach (the text a task follows is checked at its source, design
+    D2)."""
     chars, origin = [], []
     for index, char in enumerate(text):
         if char == '\\':
             continue
-        chars.append('_' if char == '-' else char.lower())
-        origin.append(index)
+        for part in unicodedata.normalize('NFKC', char):
+            if unicodedata.category(part) == 'Cf':
+                continue
+            if part == '\\':
+                continue
+            if unicodedata.category(part) == 'Pd' or part in '-\u2212':
+                chars.append('_')
+                origin.append(index)
+                continue
+            for low in part.lower():
+                chars.append(low)
+                origin.append(index)
     return ''.join(chars), origin
+
+
+# Between two words of a name: nothing (a camel-case name), an underscore, or a line break next to an underscore (a
+# name a text editor wrapped).
+NAME_SEPARATOR = r'(?:_[ \t]*\n[ \t>]*|[ \t]*\n[ \t>]*_|_)?'
+
+
+def name_pattern(name: str) -> 're.Pattern[str]':
+    """The folded spelling of a tool name: its words in any separator style (`set_remote_control`, `set-remote-control`,
+    `setRemoteControl`, `SetRemoteControl`), optionally behind `mcp__<server>__`."""
+    words = re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '_', name).lower().replace('-', '_').split('_')
+    return re.compile(r'(?:mcp__[a-z0-9_]+?__)?' + NAME_SEPARATOR.join(re.escape(w) for w in words))
+
+
+def joins_a_longer_word(text: str, folded: str, origin: list[int], start: int, end: int) -> bool:
+    """True when the match `folded[start:end]` is the tail or the head of a longer word. Underscores written in the text
+    around it do not make a word of it (`_set_remote_control_` is the name); a letter or a digit behind them does."""
+    before = start - 1
+    while before >= 0 and folded[before] == '_' and text[origin[before]] == '_':
+        before -= 1
+    if before >= 0 and folded[before].isalnum():
+        return True
+    after = end
+    while after < len(folded) and folded[after] == '_' and text[origin[after]] == '_':
+        after += 1
+    return after < len(folded) and folded[after].isalnum()
 
 
 FORBIDDEN_ITEM_RE = re.compile(r'- (`?)(?:mcp__[A-Za-z0-9_-]+?__)?[A-Za-z][A-Za-z0-9_]*\1')
@@ -572,13 +610,10 @@ class Validator:
             spans = self.forbidden_spans(rel, text)
             folded, origin = fold_for_search(text)
             for name, why in tools:
-                pattern = re.compile(r'(?:mcp__[a-z0-9_]+?__)?' + re.escape(name.lower().replace('-', '_')))
-                for match in pattern.finditer(folded):
+                for match in name_pattern(name).finditer(folded):
                     first, last = match.start(), match.end() - 1
-                    if first and WORD_CHAR_RE.fullmatch(text[origin[first - 1]]):
-                        continue   # the name is the tail of a longer word
-                    if match.end() < len(folded) and WORD_CHAR_RE.fullmatch(text[origin[match.end()]]):
-                        continue   # or the head of one
+                    if joins_a_longer_word(text, folded, origin, match.start(), match.end()):
+                        continue   # the name is the tail or the head of a longer word
                     start, end = origin[first], origin[last] + 1
                     line = text.count('\n', 0, start) + 1
                     if any(a <= start < b for a, b in spans):
