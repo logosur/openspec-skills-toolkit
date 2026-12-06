@@ -647,6 +647,38 @@ class FirstPassTest(Base):
             self.assertNotIn('other-project', json.load(handle)['pending'])    # and it is dropped
 
 
+FUTURE_STAMPS = sl.LOADER + """
+import json, time
+rc = load('sl_entry')._module('rc')
+now = time.time()
+data = {'wakes': {'far': now + 3600, 'near': now + 5, 'old': now - 500, 'bad': 'x'},
+        'pending': {'k': {'questions': now - 10}, 'gone': {'questions': now - 10}},
+        'noted': {'k': now + 3600, 'gone': now - 10}}
+live = sorted(rc.live_grants(data, now, 120))
+rc.pending_notes(data, now, 120)
+print(json.dumps({'live': live, 'noted': sorted(data['noted']),
+                  'signal_future': rc.signal_due({'signaled_at': now + 3600}, now),
+                  'signal_recent': rc.signal_due({'signaled_at': now - 60}, now),
+                  'signal_never': rc.signal_due({}, now)}))
+"""
+
+
+class FutureStampsTest(Base):
+    """Third review, minors: a stamp dated in the future (a clock that stepped back, a bad write) is invalid and holds
+    nothing: not a grant that fills a place of the cap, not the date a supervision first noted its wakes, and not a
+    signal that silences the next one."""
+
+    def test_future_stamps_are_invalid(self):
+        out = json.loads(self.python(FUTURE_STAMPS))
+        # a grant a little ahead of now counts (another process took it a moment later); one far ahead is dropped
+        self.assertEqual(out['live'], ['near'])
+        # `noted` dated in the future is dropped even while the supervision has a note; a valid one stays
+        self.assertEqual(out['noted'], ['gone'])
+        self.assertTrue(out['signal_future'])
+        self.assertFalse(out['signal_recent'])
+        self.assertTrue(out['signal_never'])
+
+
 class HookBudgetTest(Base):
     """The end-of-turn hook stays far under its 4 s cut with a slow `heavy-job` (review defect 4)."""
 
@@ -953,7 +985,8 @@ class MinorFixesTest(Base):
 
     def test_the_changelog_says_what_the_code_does_with_a_declined_mark(self):
         text = (sl.REPO_ROOT / 'global/skills/supervisa-sesiones/reference/cambios.md').read_text(encoding='utf-8')
-        entry = text.split('## 2026-12-06', 1)[1].split('\n## ', 1)[0]
+        # the entry of this change by its title: there is another one of the same date (about the memory wait)
+        entry = text.split('## 2026-12-06: la tarea de reanimación', 1)[1].split('\n## ', 1)[0]
         self.assertNotIn('inténtalo igual', entry)
         self.assertIn('no sale en `RCOFF`', entry)
         # a declined session without a process is woken through the same memory check, one at a time (second review)

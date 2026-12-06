@@ -115,4 +115,5 @@ One item, one commit, its test; the test fails without the change (checked by un
       a dry run never writes either, and stays as a guard. Check: `AR` `StateTroubleNotice`
       (`test_turning_the_piece_off_takes_the_mark_off`, `test_a_tick_that_wrote_nothing_and_did_not_fail_leaves_the_mark`,
       `test_a_dry_run_leaves_the_mark_of_an_episode_alone`).
+- [x] 13.3 Decision, no code change: during an episode of unwritable state each tick still exits 1 (design D16).
 

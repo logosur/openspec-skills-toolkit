@@ -233,6 +233,14 @@ touches nothing, and `services` writes no unit.
   owner's. Without this, an edited copy of our own timer came back enabled after the piece was turned off, with its
   service already removed.
 
+## D16. An unwritable state keeps failing every tick (decision)
+
+During an episode with a state that cannot be written, each tick exits 1 with `NO-STATE`, while the desktop
+notification and the mark are once per episode. The exit code stays 1: the service of the timer shows as failed in the
+journal and in `systemctl --user --failed` for as long as nothing can be launched, which is the one signal that does not
+depend on the notification being seen, and it costs one line a minute. Exiting 0 after the first notice would turn a
+broken protection into a service that looks healthy. The spec already says `NO-STATE` exits 1; nothing changes.
+
 ## D14. Minor points of the second review
 
 - **Postponement count (1).** `defer_since` is cleared by any tick that stops at `HELD`, `NO-SESSION` or `NO-SUPERVISION`:
