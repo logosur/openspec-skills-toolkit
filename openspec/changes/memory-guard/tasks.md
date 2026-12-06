@@ -122,3 +122,6 @@ One item, one commit, its test; the test fails without the change (checked by un
       in `test_heavy_job_oom_avoid.py`.
 - [x] 10.2 `oom-avoid apply` exits 1 when no unit matches (it protected nothing); `reset` and `apply --dry-run` still
       exit 0. Check: `OomCommandTest.test_apply_that_matches_no_unit_fails_and_reset_does_not`.
+- [x] 10.3 `oom-avoid status` says what `efectivo: sí` rests on (the attribute and its owner were read) and what it does
+      not (that oomd respects it under pressure). Check: `OomEffectTest.test_status_says_effective_only_after_reading_the_attribute`
+      and `test_status_does_not_describe_what_was_checked_when_nothing_is_effective`.

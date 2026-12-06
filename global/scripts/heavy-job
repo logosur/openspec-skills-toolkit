@@ -111,7 +111,8 @@ oomd preference (`heavy-job oom-avoid status|apply|reset [--dry-run]`, config `o
 that systemd-oomd actually reads (changing the property of a live unit does not make the user manager write it), then
 reads it back: it says "applied" only for a unit whose cgroup carries it, names each unit where it does not hold and
 exits 1 (`apply` also exits 1 when no unit matches: nothing was protected; `reset` exits 0 then). `status` shows, per unit, the property, the attribute read from the cgroup and "efectivo: sí/no" with the reason;
-it never claims oomd respects a preference it has not read. With `oom_avoid` true, a scoped `run`/`hold` applies avoid
+it never claims oomd respects a preference it has not read, and says that what it checked is the attribute and its
+owner, not oomd's behaviour under pressure. With `oom_avoid` true, a scoped `run`/`hold` applies avoid
 while its job runs and `run` puts `none` back when no other heavy-job job RUNS (it holds a slot; a detached unit that only waits for its turn
 does not count); after a `hold`, the next `sample` does it (the supervision watchdog runs it; without that module, `oom-avoid reset` by hand). The same `sample` pass
 re-checks, while a job runs, that every matching unit carries the attribute (the app starts a new scope each time it is
@@ -2201,6 +2202,11 @@ def oom_unit_state(unit, path, root):
             'same_owner': same_owner, 'effective': effective, 'why': why}
 
 
+# What "efectivo: sí" rests on: the attribute and the owner were read; oomd's behaviour under pressure was not.
+OOM_STATUS_SCOPE_NOTE = ('Comprobado: el atributo del cgroup y su dueño. No comprobado: que systemd-oomd lo respete '
+                         'bajo presión de memoria.')
+
+
 def cmd_oom_avoid(args):
     if args.action in ('apply', 'reset'):
         return 1 if oom_set('avoid' if args.action == 'apply' else 'none', dry_run=args.dry_run) else 0
@@ -2223,6 +2229,8 @@ def cmd_oom_avoid(args):
               f'{", ".join(row["xattrs"]) or "ninguno"}; efectivo: {"sí" if row["effective"] else "no"}, {row["why"]}')
     if not rows:
         print('  ninguna unidad coincide con oom_avoid_globs')
+    if any(row['effective'] for row in rows):
+        print(OOM_STATUS_SCOPE_NOTE)
     waiting = len(data['job_scopes']) - len(data['jobs_running'])
     print(f'Trabajos en marcha en su scope ahora: {len(data["jobs_running"])}'
           + (f' (y {waiting} unidad(es) esperando turno, que no cuentan)' if waiting > 0 else '') + '.')
