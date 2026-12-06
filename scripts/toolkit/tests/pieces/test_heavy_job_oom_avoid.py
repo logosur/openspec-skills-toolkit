@@ -292,8 +292,13 @@ class OomEffectTest(OomCase):
         self.assertTrue(data[APP]['effective'])
         self.assertEqual(data[APP]['xattrs'], ['user.oomd_avoid'])
         self.assertFalse(data[SHELL]['effective'])
-        self.assertIn(f'{APP}: propiedad ManagedOOMPreference=avoid; atributo del cgroup user.oomd_avoid; efectivo: sí',
-                      self.hj('oom-avoid', 'status').stdout)
+        out = self.hj('oom-avoid', 'status').stdout
+        self.assertIn(f'{APP}: propiedad ManagedOOMPreference=avoid; atributo del cgroup user.oomd_avoid; efectivo: sí', out)
+        self.assertIn('Comprobado: el atributo del cgroup y su dueño. No comprobado: que systemd-oomd lo respete bajo '
+                      'presión de memoria.', out)
+
+    def test_status_does_not_describe_what_was_checked_when_nothing_is_effective(self):
+        self.assertNotIn('Comprobado:', self.hj('oom-avoid', 'status').stdout)
 
     def test_status_does_not_take_an_unreadable_attribute_for_absent(self):
         """A cgroup whose attribute cannot be read says so; it is not reported as 'no preference'."""
