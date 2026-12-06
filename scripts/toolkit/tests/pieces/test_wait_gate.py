@@ -237,6 +237,87 @@ class HeredocTest(GateBase):
         self.assertIsNone(self.check([got['proposal']])[0])
 
 
+class ShellHeredocTest(GateBase):
+    """Second-review regression: the body of a here-document that a shell reads as its program is code, so a wait in it is
+    judged and never repaired by a proposal; a body that goes to a file or to another program stays data (C-e)."""
+    BODY = HeredocTest.BODY
+
+    FEEDS_A_SHELL = [
+        ('bash', 'bash <<EOF\n{B}\nEOF'),
+        ('bash quoted', "bash <<'EOF'\n{B}\nEOF"),
+        ('bash -s', 'bash -s <<EOF\n{B}\nEOF'),
+        ('sh', 'sh <<EOF\n{B}\nEOF'),
+        ('sh -s with arguments', 'sh -s -- a b <<EOF\n{B}\nEOF'),
+        ('zsh', 'zsh <<EOF\n{B}\nEOF'),
+        ('dash', 'dash <<EOF\n{B}\nEOF'),
+        ('tabs', 'bash <<-EOF\n\t{B}\n\tEOF'),
+        ('cat into bash', 'cat <<EOF | bash\n{B}\nEOF'),
+        ('cat quoted into sh -s', "cat <<'EOF' | sh -s\n{B}\nEOF"),
+        ('cat into zsh', 'cat <<EOF | zsh\n{B}\nEOF'),
+        ('source of stdin', 'source /dev/stdin <<EOF\n{B}\nEOF'),
+        ('a command after it', 'bash <<EOF\n{B}\nEOF\necho done'),
+        ('in a loop body', 'for i in 1 2; do bash <<EOF\n{B}\nEOF\ndone'),
+    ]
+    PLAIN_DATA = [
+        ('a file', 'cat > x.sh <<EOF\n{B}\nEOF'),
+        ('tee', 'tee x.sh <<EOF\n{B}\nEOF'),
+        ('python', 'python3 - <<EOF\n{B}\nEOF'),
+        ('git commit', 'git commit -F- <<EOF\n{B}\nEOF'),
+        ('gh body file', 'gh pr create --body-file - <<EOF\n{B}\nEOF'),
+        ('a shell that runs a string', "bash -c 'read x' <<EOF\n{B}\nEOF"),
+        ('a shell that runs a file', 'bash run.sh <<EOF\n{B}\nEOF'),
+        ('a shell that runs a file, with -s of the script', 'sh run.sh -s <<EOF\n{B}\nEOF'),
+        ('cat into python', 'cat <<EOF | python3 -\n{B}\nEOF'),
+        ('cat into a file', 'cat <<EOF | tee x.sh >/dev/null\n{B}\nEOF'),
+        ('another descriptor', 'bash 3<<EOF\n{B}\nEOF'),
+        ('two to one cat', 'cat <<A <<B\n{B}\nA\n{B}\nB'),
+    ]
+
+    def test_a_wait_in_a_heredoc_that_feeds_a_shell_is_denied_with_no_proposal(self):
+        for label, template in self.FEEDS_A_SHELL:
+            command = template.format(B=self.BODY)
+            with self.subTest(label=label):
+                got = self.check([command])[0]
+                self.assertEqual(got['rule'], 'unbounded')
+                self.assertIsNone(got['proposal'])
+                self.assertIn('heredoc', got['reason'])
+                self.assertNotIn('Orden propuesta', got['reason'])
+                self.assertIn('heredoc', self.assert_denied(self.background(command)))
+
+    def test_a_heredoc_that_goes_to_a_file_or_another_program_is_data(self):
+        for label, template in self.PLAIN_DATA:
+            command = template.format(B=self.BODY)
+            with self.subTest(label=label):
+                self.assertIsNone(self.check([command])[0])
+                self.assert_allowed(self.background(command))
+
+    def test_a_canonical_wait_in_the_body_is_judged_and_a_bounded_one_passes(self):
+        got = self.check([f'bash <<EOF\nheavy-job wait {JOB}\nEOF'])[0]
+        self.assertEqual(got['rule'], 'unbounded')
+        self.assertIsNone(got['proposal'])
+        self.assertIsNone(self.check([f'bash <<EOF\nheavy-job wait {JOB} --timeout 600\nEOF'])[0])
+
+    def test_the_bound_of_the_shell_reaches_its_body(self):
+        self.assertIsNone(self.check([f'timeout 600 bash <<EOF\n{self.BODY}\nEOF'])[0])
+        self.assertIsNone(self.check([f'timeout 600 cat <<EOF | timeout 600 bash\n{self.BODY}\nEOF'])[0])
+        self.assertEqual(self.check([f'timeout 99999 bash <<EOF\n{self.BODY}\nEOF'])[0]['rule'], 'too-long')
+
+    def test_a_wait_after_such_a_heredoc_gets_no_proposal_either(self):
+        # the body is code, so the whole command gets no automatic proposal: it would have to edit the heredoc
+        command = f'bash <<EOF\n{self.BODY}\nEOF\n{self.BODY.replace("-f x", "-f y")}'
+        got = self.check([command])[0]
+        self.assertIsNone(got['proposal'])
+        # the same loop after a heredoc that is data keeps its proposal (C-e)
+        data = f"cat > x.sh <<'EOS'\n{self.BODY}\nEOS\n{self.BODY.replace('-f x', '-f y')}"
+        self.assertIsNotNone(self.check([data])[0]['proposal'])
+
+    def test_a_heredoc_inside_the_body_follows_the_same_rule(self):
+        inner_data = f"bash <<EOF\ncat > y.sh <<IN\n{self.BODY}\nIN\ntrue\nEOF"
+        self.assertIsNone(self.check([inner_data])[0])
+        inner_code = f"bash <<EOF\nbash <<IN\n{self.BODY}\nIN\nEOF"
+        self.assertEqual(self.check([inner_code])[0]['rule'], 'unbounded')
+
+
 class CanonicalBoundTest(GateBase):
     """Review point 4: a canonical wait ends by itself at its bound, so it has a longer cap than a hand-made loop."""
 

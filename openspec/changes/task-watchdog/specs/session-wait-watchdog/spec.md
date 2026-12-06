@@ -389,6 +389,18 @@ It SHALL NOT judge foreground `Bash`, `Monitor` or the supervisor's watcher comm
 - **WHEN** an unbounded loop follows the here-document in the same command
 - **THEN** the hook denies the loop, and the proposal leaves the body of the here-document byte for byte
 
+#### Scenario: A here-document that a shell runs
+- **WHEN** a background call is `bash <<EOF`, `sh -s -- a <<EOF`, `zsh <<EOF` or `cat <<EOF | bash` and its body holds an
+  unbounded loop or an unbounded canonical wait
+- **THEN** the hook denies it as the unbounded wait it is, and gives no proposal: the reason says the wait is in a
+  here-document that feeds a shell and to bound it inside the script or run a file with `timeout`
+- **AND** `timeout 600 bash <<EOF` with the same body passes, because the bound of the shell reaches its body
+
+#### Scenario: A here-document that goes to a file or to another program
+- **WHEN** the body goes to `tee`, a file, `python3 -`, `git commit -F-`, `gh … --body-file -`, `bash -c '…'` or
+  `bash script.sh`
+- **THEN** the hook prints nothing, whatever the body holds
+
 #### Scenario: Parallel work and the shell's own wait
 - **WHEN** a background Bash call is `npm run build & npm run lint & wait`, or `make a & PID=$!; wait $PID`
 - **THEN** the hook prints nothing: the shell's `wait` ends when the children of that shell end, and each child is judged

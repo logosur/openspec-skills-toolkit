@@ -199,6 +199,11 @@ Each point has a test that fails without its fix (checked once by undoing the fi
   Not run: the turn-end hook of the closing session itself (it only passes the budget).
 - [x] S12 m2: the denial for waiting on a download says the wait fits only in the foreground. Test:
   `test_wait_gate.RefusedAtLaunchTest.test_waiting_for_a_download` (extended; failed before the fix).
+- [x] S13 second retouch, point 1: a here-document body that a shell reads as its program is judged as code (the wait
+  detector too) and never gets a proposal; a body that goes to a file or another program stays data. Tests:
+  `test_wait_gate.ShellHeredocTest` (14 forms that feed a shell, 12 that do not, canonical waits, the bound of the shell
+  reaching its body, no proposal even for a wait after it, a heredoc inside the body),
+  `test_supervisor_waits.DiscoveryTest.test_the_body_of_a_heredoc_that_feeds_a_shell_is_a_wait`. Failed before the fix.
 - Known limits (m3, m8): waits inside `$(…)`, inside shell functions and the follow commands of other tools (`docker
   compose logs -f`, `journalctl -f`, `kubectl logs -f`) are not seen; the hook starts Python on every Bash call (about
   70 ms, 210 ms when it judges). Noted in `design.md`.

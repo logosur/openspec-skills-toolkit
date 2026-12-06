@@ -212,8 +212,21 @@ through its whole script when the script has other work next to it. The reason t
 **A here-document's body is data (second review, C-e).** The tokenizer skips from the line after a `<<` / `<<-` to the
 line that is exactly its delimiter (leading tabs ignored for `<<-`; several on one line are read in order), so nothing in
 it is judged as a stage and no edit of a proposal lands in it; `<<<` is a here-string, not a here-document. The command that
-runs the script afterwards (`timeout 60 bash x.sh`) is judged as written. Known limit: `bash <<EOF … EOF` runs its body,
-which is not read.
+runs the script afterwards (`timeout 60 bash x.sh`) is judged as written.
+
+**…unless a shell reads it as its program (second retouch, point 1).** A body is code, not data, when the stage that holds
+the `<<` is a shell with no `-c` and no script file (`bash`, `sh -s -- a b`, `bash -`, `zsh`, `dash`, also behind `timeout`,
+`env`, `nohup`…), is `source /dev/stdin`, or is `cat`/`tee`/`envsubst` and a later stage of the same pipeline is such a shell
+(`cat <<'EOF' | sh -s`). A shell that runs `-c` or a file (`bash run.sh <<EOF`), a body to `python3 -`, `tee`, a file,
+`git commit -F-` or `gh … --body-file -`, and a descriptor other than 0 (`3<<EOF`) keep it as data. The tokenizer still
+gives no tokens for any body; `waitparse.shell_bodies` lists the code ones with the stage that consumes them, and
+`waits.analyze_bodies` judges each one when it reaches that stage, inside the stage's own bound (`timeout 600 bash <<EOF`
+bounds the loop in it). A body inside such a body is found the same way. A part found there carries `heredoc: true`, and
+`gate_check` then gives no proposal at all, whatever the rule: the reason says the wait is in a here-document that feeds a
+shell and to put the limit inside the script, or to keep the script in a file run with `timeout`. The live-wait detector goes
+through the same `parse_wait`, so a `bash <<EOF` with a loop in it that has run for a long time is classified like any wait.
+Known limit: a shell run through another program (`ssh host bash <<EOF`, `docker exec -i c sh <<EOF`) is not recognised, and
+its body stays data.
 
 **The proposal is the same command with its limit in place (review B3).** The offending stage is edited: a canonical
 wait gets `--timeout N` (replacing the one it has, or `--timeout-min` or `--max-wait` where that is the option its
