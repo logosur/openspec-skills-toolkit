@@ -105,7 +105,23 @@ def revive_text(owner):
             f'despertó.{scope_note(owner)} Te despierta la tarea programada de reanimación, no el desarrollador.\n\n'
             'Antes de seguir: haz el censo de F1 (pudiste morir a mitad de un merge, un deploy o un test), mira '
             'get_usage antes de dar por vigente un límite de uso que anotaste (la cuenta pudo cambiar), vuelve a '
-            f'armar tu vigilante ({rearm(owner)}) y sigue tu ciclo desde donde lo dejaste, sin repetir lo hecho.')
+            f'armar tu vigilante ({rearm(owner)}) y sigue tu ciclo desde donde lo dejaste, sin repetir lo hecho.'
+            + rc_check_note(owner))
+
+
+def rc_check_note(owner):
+    """With Remote Control always on: the woken supervisor checks it for its sessions in this same turn (they lost it
+    with their processes, and the scheduled task only observes it). Empty with the option off."""
+    try:
+        from . import rc   # lazily: rc imports titles, which imports census
+        if not rc.eligible(owner):
+            return ''
+    except Exception:
+        return ''
+    return ('\n\nEn este mismo turno, antes de quedarte esperando: tus sesiones perdieron el Remote Control con su '
+            'proceso y la tarea de reanimación no lo activa (solo lo observa). Ejecuta `supervisor-lock rc` y actívalo '
+            'como dice la fila `RCOFF` de vigilancia.md: primero en las que tienen proceso; despierta solo las que te '
+            'proponga el aviso (pasaron la admisión de memoria), la sesión de preguntas la primera.')
 
 
 def stalled_supervisors(stalled_after, now=None):

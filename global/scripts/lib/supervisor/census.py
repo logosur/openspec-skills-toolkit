@@ -227,9 +227,18 @@ def collect_sessions(project, include_all, cache, all_scopes=False, activity=Fal
         from . import rc   # lazily: rc imports titles, which imports this module
         reported = rc.state_load()['sessions']
         for entry in rows:
-            state = (reported.get(entry['id']) or {}).get('state')
+            known = reported.get(entry['id']) if isinstance(reported.get(entry['id']), dict) else {}
+            state, _ = rc.effective(known, entry['live'])   # Remote Control lives only while the session has a process
             entry['rc'] = state if state in ('on', 'off') else '?'
+            deferred = rc.deferred_of(known) if state != 'on' else None
+            if deferred:
+                entry['rc_deferred'] = deferred
     return sorted(rows, key=lambda r: (not r['live'], r['id']))
+
+
+def rc_deferred_word(kind):
+    from . import rc   # lazily: rc imports titles, which imports this module
+    return rc.DEFERRED_KINDS.get(kind, kind)
 
 
 def session_line(r, with_scope=False):
@@ -238,7 +247,8 @@ def session_line(r, with_scope=False):
         f'model={r.get("model") or "-"}', f'effort={r.get("effort") or "-"}', f'mode={r.get("mode") or "-"}',
         f'idle_s={"-" if r["idle_s"] is None else r["idle_s"]}', f'awaiting={"yes" if r["awaiting"] else "no"}',
         f'crashes={r["crashes"]}', f'turns={"-" if r["turns"] is None else r["turns"]}']
-        + ([f'rc={r["rc"]}'] if r.get('rc') else []) + [r['cwd'], r['title'] or '-'])
+        + ([f'rc={r["rc"]}' + (f'({rc_deferred_word(r["rc_deferred"])})' if r.get('rc_deferred') else '')]
+           if r.get('rc') else []) + [r['cwd'], r['title'] or '-'])
 
 
 def cmd_sessions(args):

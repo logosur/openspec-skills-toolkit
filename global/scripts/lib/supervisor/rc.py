@@ -3,28 +3,43 @@
 The sessions of a supervision (its supervisor, questions session, closing session and the children the supervisor
 opened) of an active project keep Remote Control switched on, so the developer can reach any of them from his phone.
 Only the app can switch it on (`set_remote_control`) and only the app lists its state (`list_sessions`), and neither is
-reachable from a script, so the work is shared out like the session titles:
+reachable from a script, so the work is shared out:
 
 * `supervisor-lock rc --json` lists the sessions that must have it (never those of a paused project);
-* the scheduled task of the app reads the state of each, calls `set_remote_control` on the ones that are off and reports
-  what it found with `rc --report <id> --state on|off` (`--wake` when the app answered that the session needs a process
-  first) and `rc --declined <id>` when the app refused (left alone for 24 h);
-* a session that stays off longer than `rc_off_grace_min` is signalled to its supervisor (`RCOFF <n> <ids>` in `wait`)
-  and blocks the end of its turn at most twice per set, because watching the sessions of the project is the supervisor's
-  responsibility and the task may not be running.
+* the scheduled task of the app only observes: it reads the state of each with `list_sessions` and records it with
+  `rc --report <id> --state on|off`. It never switches Remote Control on and never records a refusal, because in a
+  session started by a schedule the app asks the developer before `set_remote_control`, and a scheduled task cannot
+  tell a refusal from a dialog nobody answered;
+* the supervisor switches it on: a session that stays off longer than `rc_off_grace_min` is signalled to it (`RCOFF
+  <n> <ids>` in `wait`) and blocks the end of its turn at most twice per set. From the supervisor the tool asks nothing.
+  `rc --declined <id>` records a real refusal the supervisor received (left alone for 24 h).
 
-A script never learns the state by itself: it only knows what the app tool reported. With the option off (the toolkit's
-default) nothing here lists, signals or blocks.
+What the script computes by itself, from the CLI process files (the census column `live`): whether a session has a
+process, so whether it needs a wake first (`needs_wake`; the task's `--wake` is still accepted and changes nothing).
+Remote Control lives only while the session has a process, so a session last reported `on` that has lost its process
+counts as off at once (`lost`), without the grace: after an app restart the supervisor hears of it in its next poll.
+
+Waking a session to give it Remote Control starts a local process, so a wake passes the machine's memory admission
+(`heavy-job memory --need <rc_wake_need_pct x wakes>`) and at most `rc_wakes_per_pass` wakes are proposed in each
+`rc_wake_pass_min` minutes, machine-wide: the questions session first, then the closing session, then the other
+children. A session left out is `deferred` (`memory` or `cap`): `rc`, the census and `status` show it, and it is neither
+signalled nor blocking. Sessions that have a process never wait for memory.
+
+A script never learns the Remote Control state by itself: it only knows what the app tool reported, and what the loss of
+a process implies. With the option off (the toolkit's default) nothing here lists, signals or blocks.
 """
 import contextlib
 import fcntl
 import hashlib
 import json
 import os
+import shlex
+import shutil
+import subprocess
 import sys
 import time
 
-from . import lock as lock_mod, providers, settings, subprojects, titles, util
+from . import census, lock as lock_mod, providers, settings, subprojects, titles, util
 
 
 STOP_BLOCKS_MAX = 2                   # Stop blocks per distinct set of sessions that stay off
@@ -32,6 +47,11 @@ RC_POLL_S = 120                       # how often `wait` re-reads the reported s
 DECLINED_WAIT_S = 24 * 3600           # after the app refused, nobody insists this long
 ANNOUNCE_ONCE_S = 10 ** 9             # a set is announced once (the 48 h memory of announce_once forgets it later)
 NO_RC_ENV = 'SUPERVISOR_SELFTEST_NO_RC'   # the self-test switches the Stop gate off, as with the titles gate
+
+ROLE_ORDER = {'supervisor': 0, 'questions': 1, 'closer': 2}   # wakes are granted in this order, children last
+MEMORY_CACHE_S = 60                   # a memory verdict is reused this long for the same need
+MEMORY_TIMEOUT_S = 15                 # `heavy-job memory` slower than this is no verdict (treated as WAIT)
+DEFERRED_KINDS = {'memory': 'aplazada por memoria', 'cap': 'aplazada: cupo de despertares de esta pasada'}
 
 ROLE_WORDS = {'supervisor': 'tu propia sesión (session_id "self")', 'questions': 'la sesión de preguntas',
               'closer': 'la sesión de cierre', titles.CHILD_ROLE: 'una sesión hija'}
@@ -60,7 +80,7 @@ def state_locked():
 def state_load():
     data = util.read_json(state_path(), {})
     data = data if isinstance(data, dict) else {}
-    for field in ('sessions', 'blocks'):
+    for field in ('sessions', 'blocks', 'wakes'):
         if not isinstance(data.get(field), dict):
             data[field] = {}
     return data
@@ -96,27 +116,61 @@ def declined(entry, now):
     return stamp is not None and 0 <= now - stamp < DECLINED_WAIT_S
 
 
+def live_ids():
+    """Local ids of the sessions that have a live CLI process: the same source and key as the census column `live`."""
+    out = set()
+    for rec in census.read_json_files(os.path.join(census.cli_dir(), '*.json')):
+        sid = rec.get('hostSessionId') or rec.get('sessionId')
+        if sid and census.pid_alive(rec.get('pid')):
+            out.add(sid)
+    return out
+
+
+def deferred_of(entry, now=None):
+    """`memory` or `cap` while the last admission left this session out (and that was recent), else None."""
+    now = time.time() if now is None else now
+    entry = entry if isinstance(entry, dict) else {}
+    stamp = util.num(entry.get('deferred_at'))
+    if entry.get('deferred') not in DEFERRED_KINDS or stamp is None:
+        return None
+    return entry['deferred'] if 0 <= now - stamp < max(2 * RC_POLL_S, settings.RC_WAKE_PASS_MIN * 60) else None
+
+
+def effective(entry, has_process):
+    """(state, lost) of a session from what was reported and whether it has a process: Remote Control lives only while
+    the session has one, so a session reported `on` without a process has lost it."""
+    state = entry.get('state') if entry.get('state') in ('on', 'off') else 'unknown'
+    if state == 'on' and not has_process:
+        return 'off', True
+    return state, False
+
+
 def wanted(now=None):
-    """[row] for every session that must have Remote Control, with what the app last reported about it."""
+    """[row] for every session that must have Remote Control, with what the app last reported about it and what the
+    script knows by itself (a live process, Remote Control lost with it, a deferred wake)."""
     now = time.time() if now is None else now
     records = titles.app_records()
     known = state_load()['sessions']
+    live = live_ids()
     rows = []
     for lock in lock_mod.all_lock_files():
         if not eligible(lock):
             continue
         for role, sid in sessions_of(lock, records):
             entry = known.get(sid) or {}
+            state, lost = effective(entry, sid in live)
             rows.append({'session_id': sid, 'role': role, 'lock': lock.get('key'),
                          'project': settings.scoped_project(lock.get('project'), subprojects.lock_label(lock)),
-                         'state': entry.get('state') if entry.get('state') in ('on', 'off') else 'unknown',
-                         'needs_wake': bool(entry.get('needs_wake')), 'off_since': entry.get('off_since'),
-                         'declined': declined(entry, now)})
+                         'state': state, 'live': sid in live, 'needs_wake': sid not in live, 'lost': lost,
+                         'off_since': None if lost else entry.get('off_since'), 'declined': declined(entry, now),
+                         'deferred': deferred_of(entry, now) if state != 'on' else None})
     return rows
 
 
 def row_line(row):
-    extra = (' wake' if row['needs_wake'] else '') + (' declined' if row['declined'] else '')
+    extra = ((' wake' if row['needs_wake'] else '') + (' lost' if row.get('lost') else '')
+             + (' declined' if row['declined'] else '')
+             + (f' deferred={row["deferred"]} ({DEFERRED_KINDS[row["deferred"]]})' if row.get('deferred') else ''))
     return f'RC {row["session_id"]} {row["role"]} {row["lock"]} state={row["state"]}{extra}'
 
 
@@ -140,10 +194,13 @@ def cmd_rc(args):
             if args.declined:
                 entry['declined_at'] = now
             elif args.state == 'on':
-                entry.update(state='on', off_since=None, needs_wake=False)
-                entry.pop('declined_at', None)
+                entry.update(state='on', off_since=None)
+                for field in ('declined_at', 'needs_wake', 'wake_reported', 'deferred', 'deferred_at'):
+                    entry.pop(field, None)
             else:
-                entry.update(state='off', needs_wake=bool(args.wake))
+                # whether it needs a wake is computed from its process (`wanted`); the task's --wake is only kept
+                entry.pop('needs_wake', None)
+                entry.update(state='off', wake_reported=bool(args.wake))
                 if not util.num(entry.get('off_since')):
                     entry['off_since'] = now
             data['sessions'][sid] = entry
@@ -154,10 +211,13 @@ def cmd_rc(args):
         live = {r['session_id'] for r in rows}
         for sid in [s for s in data['sessions'] if s not in live]:
             del data['sessions'][sid]
+            data['wakes'].pop(sid, None)
     notes = [] if settings.RC_ALWAYS else ['remote_control_always is off (config piece supervision): nothing is wanted']
     if args.json:
-        print(json.dumps({'enabled': settings.RC_ALWAYS, 'off_grace_min': settings.RC_OFF_GRACE_MIN, 'sessions': rows,
-                          'notes': notes}, ensure_ascii=False, indent=1))
+        print(json.dumps({'enabled': settings.RC_ALWAYS, 'off_grace_min': settings.RC_OFF_GRACE_MIN,
+                          'wakes_per_pass': settings.RC_WAKES_PER_PASS, 'wake_pass_min': settings.RC_WAKE_PASS_MIN,
+                          'wake_need_pct': settings.RC_WAKE_NEED_PCT, 'sessions': rows, 'notes': notes},
+                         ensure_ascii=False, indent=1))
         return 0
     for row in rows:
         print(row_line(row))
@@ -169,18 +229,130 @@ def cmd_rc(args):
 
 
 def off_rows(key, now=None):
-    """The reported-off sessions of lock `key` that stayed off longer than the grace, are still wanted (a live app record)
-    and were not refused by the app in the last 24 h."""
+    """The sessions of lock `key` that must get Remote Control back, before the admission of wakes: reported off for
+    longer than the grace, or reported on and now without a process (lost with it: no grace), still wanted (a live app
+    record) and not refused in the last 24 h. Each row says whether it needs a wake (no live process)."""
     now = time.time() if now is None else now
-    entries = {sid: e for sid, e in state_load()['sessions'].items()
-               if isinstance(e, dict) and e.get('lock') == key and e.get('state') == 'off'
-               and (util.num(e.get('off_since')) is not None and now - util.num(e['off_since']) > settings.RC_OFF_GRACE_MIN * 60)
-               and not declined(e, now)}
+    live = live_ids()
+    entries = {}
+    for sid, e in state_load()['sessions'].items():
+        if not isinstance(e, dict) or e.get('lock') != key or declined(e, now):
+            continue
+        since = util.num(e.get('off_since'))
+        if e.get('state') == 'off' and since is not None and now - since > settings.RC_OFF_GRACE_MIN * 60:
+            entries[sid] = e
+        elif e.get('state') == 'on' and sid not in live:
+            entries[sid] = e
     if not entries:
         return []
-    live = titles.app_records(sorted(entries))
-    return [{'session_id': sid, 'role': e.get('role') or titles.CHILD_ROLE, 'needs_wake': bool(e.get('needs_wake'))}
-            for sid, e in sorted(entries.items()) if sid in live and not live[sid].get('isArchived')]
+    records = titles.app_records(sorted(entries))
+    return [{'session_id': sid, 'role': e.get('role') or titles.CHILD_ROLE, 'needs_wake': sid not in live,
+             'lost': e.get('state') == 'on'}
+            for sid, e in sorted(entries.items()) if sid in records and not records[sid].get('isArchived')]
+
+
+def wake_order(row):
+    return (ROLE_ORDER.get(row['role'], len(ROLE_ORDER)), row['session_id'])
+
+
+def heavy_job_argv():
+    """The argv of `heavy-job`, or None when the memory admission is not installed ($SUPERVISOR_HEAVY_JOB empty, or no
+    such program): the module `heavy-jobs` is optional, and without it there is no admission to pass."""
+    cmd = os.environ.get('SUPERVISOR_HEAVY_JOB', '~/.claude/scripts/heavy-job')
+    if not cmd.strip():
+        return None
+    argv = [os.path.expanduser(part) for part in shlex.split(cmd)]
+    if not (os.path.isfile(argv[0]) or shutil.which(argv[0])):
+        return None
+    return argv
+
+
+def memory_verdict(need, now=None):
+    """GO, WAIT or UNKNOWN for `need` % of the RAM, from `heavy-job memory --need`; GO without heavy-job (nothing to
+    pass). A verdict is reused for MEMORY_CACHE_S for the same need. Never raises."""
+    now = time.time() if now is None else now
+    argv = heavy_job_argv()
+    if argv is None:
+        return 'GO'
+    cached = state_load().get('memory')
+    if (isinstance(cached, dict) and cached.get('need') == need and util.num(cached.get('at')) is not None
+            and 0 <= now - cached['at'] < MEMORY_CACHE_S and cached.get('verdict') in ('GO', 'WAIT', 'UNKNOWN')):
+        return cached['verdict']
+    try:
+        code = subprocess.run(argv + ['memory', '--need', f'{need:g}'], capture_output=True, text=True,
+                              timeout=MEMORY_TIMEOUT_S).returncode
+        verdict = {0: 'GO', 75: 'WAIT'}.get(code, 'UNKNOWN')
+    except (OSError, subprocess.SubprocessError):
+        verdict = 'UNKNOWN'
+    with state_locked() as data:
+        data['memory'] = {'at': now, 'need': need, 'verdict': verdict}
+    return verdict
+
+
+def admit(rows, now=None):
+    """The rows to propose now. A row with a process always goes. A row that needs a wake goes only when it was granted
+    in the current pass, or there is room under `rc_wakes_per_pass` machine-wide and `heavy-job memory` answers GO for
+    the new grants, in the order supervisor, questions, closer, children. The others are marked deferred (`memory` or
+    `cap`) and left out: not a failure, not a refusal."""
+    now = time.time() if now is None else now
+    ready = [r for r in rows if not r['needs_wake']]
+    wake = sorted((r for r in rows if r['needs_wake']), key=wake_order)
+    if not wake:
+        return rows
+    window = settings.RC_WAKE_PASS_MIN * 60
+    cap = int(settings.RC_WAKES_PER_PASS)
+
+    def grants_of(data):
+        return {sid: t for sid, t in data['wakes'].items() if util.num(t) is not None and 0 <= now - t < window}
+
+    grants = grants_of(state_load())
+    fresh = [r for r in wake if r['session_id'] not in grants]
+    room = max(0, cap - len(grants))
+    verdict = memory_verdict(settings.RC_WAKE_NEED_PCT * min(room, len(fresh)), now) if fresh and room else None
+    with state_locked() as data:
+        grants = grants_of(data)   # again under the lock: another supervisor may have taken the room meanwhile
+        data['wakes'] = grants
+        room = max(0, cap - len(grants))
+        decided = {}
+        for row in wake:
+            sid = row['session_id']
+            if sid in grants:
+                decided[sid] = None
+            elif room and verdict == 'GO':
+                grants[sid] = now
+                room -= 1
+                decided[sid] = None
+            else:
+                decided[sid] = 'memory' if room and verdict != 'GO' else 'cap'
+        for sid, kind in decided.items():
+            entry = data['sessions'].get(sid)
+            if not isinstance(entry, dict):
+                continue
+            if kind:
+                entry.update(deferred=kind, deferred_at=now)
+            else:
+                entry.pop('deferred', None)
+                entry.pop('deferred_at', None)
+    granted = [r for r in wake if decided.get(r['session_id']) is None]
+    if wake and not granted:
+        util.hook_log('rc.log', 'deferred ' + ','.join(f'{r["session_id"]}={decided[r["session_id"]]}' for r in wake))
+    return sorted(ready + granted, key=wake_order)
+
+
+def signal_rows(key, now=None):
+    """off_rows of lock `key` after the admission of wakes: what RCOFF names and the end-of-turn block asks for."""
+    rows = off_rows(key, now)
+    return admit(rows, now) if rows else []
+
+
+def deferred_rows(key, now=None):
+    """[{session_id, role, deferred}] of the sessions of lock `key` whose wake the last admission deferred."""
+    now = time.time() if now is None else now
+    out = []
+    for sid, e in sorted(state_load()['sessions'].items()):
+        if isinstance(e, dict) and e.get('lock') == key and deferred_of(e, now):
+            out.append({'session_id': sid, 'role': e.get('role') or titles.CHILD_ROLE, 'deferred': e['deferred']})
+    return out
 
 
 def digest(rows):
@@ -197,7 +369,7 @@ def events(project):
         lock = lock_mod.Store().read(project['key'])
         if not lock or not eligible(lock):
             return []
-        rows = off_rows(project['key'])
+        rows = signal_rows(project['key'])
         if not rows:
             return []
         ids = ','.join(r['session_id'] for r in rows)
@@ -214,7 +386,7 @@ def stop_block(owner, local):
     try:
         if not settings.RC_ALWAYS or os.environ.get(NO_RC_ENV) or not eligible(owner):
             return ''
-        rows = off_rows(owner.get('key'))
+        rows = signal_rows(owner.get('key'))
         if not rows:
             return ''
         key, sig = owner.get('key'), digest(rows)
@@ -225,18 +397,21 @@ def stop_block(owner, local):
                 return ''
             data['blocks'][key] = {'digest': sig, 'count': count + 1}
         lines = '\n'.join(f'- {ROLE_WORDS.get(r["role"], r["role"])}, id {r["session_id"]}'
-                          + (' (sin proceso: antes hay que despertarla)' if r['needs_wake'] else '') for r in rows)
+                          + (' (sin proceso: antes hay que despertarla; ya pasó la admisión de memoria)' if r['needs_wake']
+                             else '') for r in rows)
         return (f'Vigilar a las sesiones de tu proyecto es responsabilidad tuya, y estas sesiones de la supervisión de '
-                f'{owner.get("project")} siguen sin Remote Control más de {settings.RC_OFF_GRACE_MIN:g} minutos:\n{lines}\n'
-                'Actívalo con la herramienta de la app set_remote_control (mcp__ccd_session_mgmt__set_remote_control) con '
-                'enabled en true. Si la app contesta que necesita una sesión activa, escríbele esta línea exacta (la sesión es de tu '
+                f'{owner.get("project")} siguen sin Remote Control (más de {settings.RC_OFF_GRACE_MIN:g} minutos, o lo '
+                f'perdieron con su proceso):\n{lines}\n'
+                'Actívalo tú con la herramienta de la app set_remote_control (mcp__ccd_session_mgmt__set_remote_control) con '
+                'enabled en true: desde tu sesión no pide permiso. La tarea programada de reanimación solo lo observa y '
+                'nunca lo activa. Si la app contesta que necesita una sesión activa, escríbele esta línea exacta (la sesión es de tu '
                 f'proyecto, no hace falta diálogo): «{settings.RC_WAKE_MARKER} Espera sin hacer nada; solo hace falta un '
                 'proceso activo.», y repite la llamada: con proceso ya lo acepta. La marca del principio hace que su '
-                'turno no se tome por una respuesta del desarrollador. '
+                'turno no se tome por una respuesta del desarrollador. Despierta solo las que salen aquí: las demás '
+                'esperan a que haya memoria o a la siguiente pasada (`supervisor-lock rc` las muestra como aplazadas). '
                 'Cuando lo consigas, `~/.claude/scripts/supervisor-lock rc --report <id> --state on`; si la '
-                'app se niega, `~/.claude/scripts/supervisor-lock rc --declined <id>` y sigue con tu trabajo '
-                f'(la tarea programada lo vuelve a intentar). Este aviso sale como mucho {STOP_BLOCKS_MAX} veces por '
-                'conjunto de sesiones.')
+                'app te lo niega a ti, `~/.claude/scripts/supervisor-lock rc --declined <id>` y sigue con tu trabajo. '
+                f'Este aviso sale como mucho {STOP_BLOCKS_MAX} veces por conjunto de sesiones.')
     except Exception:
         util.hook_log('hook-errors.log', 'rc.stop_block failed: ' + repr(sys.exc_info()[1])[:300])
         return ''
