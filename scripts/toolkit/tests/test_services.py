@@ -84,18 +84,20 @@ class Write(ServicesBase):
         watchdog = (self.units / 'supervisor-watchdog.service').read_text()
         self.assertIn('ExecStart=/usr/bin/env python3 %h/.claude/scripts/supervisor-lock watchdog --notify --nudge', watchdog)
         self.assertIn('ExecStart=-/usr/bin/env python3 %h/.claude/scripts/cloud-tests sweep', watchdog)   # heavy-jobs is in
+        self.assertIn('ExecStart=-/usr/bin/env python3 %h/.claude/scripts/heavy-job sample', watchdog)   # so is heavy-job
         for name in ('claude-routines.service', 'claude-routines.timer', 'supervisor-watchdog.service', 'supervisor-watchdog.timer'):
             text = (self.units / name).read_text()
             self.assertNotIn(str(self.home), text, name)
             self.assertNotIn('/home/', text, name)
             self.assertNotIn('@', text, name)
 
-    def test_the_cloud_tests_sweep_line_only_exists_with_the_heavy_jobs_module(self):
+    def test_the_cloud_tests_sweep_and_memory_sample_lines_only_exist_with_the_heavy_jobs_module(self):
         self.modules = 'core,supervision'
         self.install()
         self.svc()
         watchdog = (self.units / 'supervisor-watchdog.service').read_text()
         self.assertNotIn('cloud-tests', watchdog)
+        self.assertNotIn('heavy-job', watchdog)
         self.assertFalse((self.units / 'claude-routines.timer').exists())      # routines is not installed
 
     def test_a_second_run_changes_nothing(self):

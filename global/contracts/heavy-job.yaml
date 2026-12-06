@@ -30,3 +30,20 @@ probes:
   - name: a need above 100 per cent is a usage error
     args: [memory, --need, "150"]
     exit: [2]
+  - name: help lists the memory samples and the oomd preference
+    args: [--help]
+    exit: [0]
+    contains: oom-avoid
+  - name: a sample always exits 0
+    args: [sample]
+    env: {HEAVY_JOB_SAMPLES: "{dir}/samples.jsonl"}
+    exit: [0]
+  - name: the samples summary answers in JSON
+    args: [samples, --json]
+    env: {HEAVY_JOB_SAMPLES: "{dir}/samples.jsonl"}
+    exit: [0]
+    contains: '"fits"'
+  - name: the oomd preference is off by default and its dry run calls nothing
+    args: [oom-avoid, apply, --dry-run]
+    env: {HEAVY_JOB_SYSTEMCTL: "{dir}/no-systemctl"}
+    exit: [0]
