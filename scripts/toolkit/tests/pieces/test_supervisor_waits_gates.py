@@ -76,6 +76,23 @@ class OwnerGateTest(GateBase):
                 with open(blocks) as fh:
                     self.assertIsInstance(json.load(fh), dict)
 
+    def test_a_counter_that_is_not_a_whole_finite_number_resets_the_file(self):
+        # second review: json reads NaN and Infinity; a count like that must never block for ever or never block
+        blocks = os.path.join(self.env['SUPERVISOR_LOCK_HOME'], 'waits', f'{self.key}.blocks.json')
+        self.assertIn('waits --text local_a', self.stop('cli-sup'))
+        with open(blocks) as fh:
+            written = json.load(fh)
+        name = next(iter(written))
+        for label, entry in (('NaN', '{"n": NaN, "at": 1e12}'), ('Infinity', '{"n": Infinity, "at": 1e12}'),
+                             ('negative', '{"n": -5, "at": 1e12}'), ('text', '{"n": "two", "at": 1e12}'),
+                             ('a float', '{"n": 0.5, "at": 1e12}'), ('an endless time', '{"n": 0, "at": Infinity}')):
+            with self.subTest(label=label):
+                with open(blocks, 'w') as fh:
+                    fh.write('{%s: %s}' % (json.dumps(name), entry))
+                self.assertEqual(self.stop('cli-sup'), '')
+                with open(blocks) as fh:
+                    self.assertEqual(json.load(fh), {})
+
     def test_every_dead_wait_is_in_one_block_and_the_limits_do_not_grow(self):
         # review C-c: one block per turn end for all of them, not one per wait on consecutive turn ends
         self.add_wait(102, self.cli_pid, 'until [ -f /tmp/second-result ]; do sleep 5; done', age=40 * 60, cwd=self.repo_dir)
@@ -135,9 +152,12 @@ class OwnerGateTest(GateBase):
                         os.unlink(os.path.join(self.env['SUPERVISOR_LOCK_HOME'], 'waits', name))
 
     def test_a_corrupt_count_of_blocks_does_not_stop_the_blocks(self):
+        # second review: a count that is not a whole number is a damaged file: this turn goes through, the file is reset
+        # and the blocks go on from nothing, so the damage neither repeats the block nor silences it
         with open(os.path.join(self.env['SUPERVISOR_LOCK_HOME'], 'waits', f'{self.key}.blocks.json'), 'w') as fh:
             wid = [w for w in self.cache()['waits'] if w['pid'] == 101][0]['wid']
             json.dump({f'{wid}#1': {'n': 'many', 'at': time.time()}}, fh)
+        self.assertEqual(self.stop('cli-sup'), '')
         self.assertIn('waits --text local_a', self.stop('cli-sup'))
 
     def test_a_block_that_raises_does_not_silence_the_next(self):
