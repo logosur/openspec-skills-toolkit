@@ -1056,7 +1056,10 @@ def stop_block(owner, local):
 
 
 def _stop_block(owner, local, key, cache, gone):
+    """One block for every dead wait that is due (review C-c): each one is counted against its own limit, but they are
+    all named in the same reason, so a supervisor with six of them is stopped once, not six turns in a row."""
     snap = None
+    due = []
     for rec in cache.get('waits') or []:
         if not isinstance(rec, dict) or not rec.get('dead') or rec.get('driven'):
             continue
@@ -1069,17 +1072,34 @@ def _stop_block(owner, local, key, cache, gone):
             continue
         if not bump(path_of(key, 'blocks'), f'{rec["wid"]}#{rec.get("step", 1)}', settings.WAITS_STOP_BLOCKS_MAX):
             continue
-        if own:
+        due.append((own, rec))
+    if not due:
+        return ''
+    parts = []
+    mine = [rec for own, rec in due if own]
+    if mine:
+        for rec in mine:
             rec.update(group_of(snap, int(rec['pid'])))
-            return (f'Antes de terminar el turno: tienes una espera propia muerta ({rec["class"]}, pid {rec["pid"]}, '
-                    f'«{rec["head"]}»): {rec["proof"]}. Páralo tú {stop_advice(rec)}, lee el resultado y espera desde '
-                    f'ahora con un comando acotado: {CANONICAL_HOWTO}.')
-        return (f'Antes de terminar el turno: la sesión {rec["session"]} de {owner.get("project")} tiene una espera '
-                f'muerta ({rec["class"]}, pid {rec["pid"]}, «{rec["head"]}», paso {rec.get("step", 1)}): {rec["proof"]}. '
-                f'Solo ella puede pararla. Imprime el mensaje con `~/.claude/scripts/supervisor-lock waits --text '
-                f'{rec["session"]}`, envíaselo con SendMessage y regístralo: `~/.claude/scripts/supervisor-lock waits '
-                f'--sent {rec["session"]} --pid {rec["pid"]} --delivery delivered|queued|error`.')
-    return ''
+        lines = [f'({rec["class"]}, pid {rec["pid"]}, «{rec["head"]}»): {rec["proof"]}. Páralo tú {stop_advice(rec)}'
+                 for rec in mine]
+        count = 'una espera propia muerta' if len(mine) == 1 else f'{len(mine)} esperas propias muertas'
+        parts.append(f'tienes {count} ' + '; '.join(lines)
+                     + f'; lee el resultado y espera desde ahora con un comando acotado: {CANONICAL_HOWTO}.')
+    sessions = []
+    for own, rec in due:
+        if not own and rec['session'] not in sessions:
+            sessions.append(rec['session'])
+    for session in sessions:
+        recs = [rec for own, rec in due if not own and rec['session'] == session]
+        what = '; '.join(f'({rec["class"]}, pid {rec["pid"]}, «{rec["head"]}», paso {rec.get("step", 1)}): {rec["proof"]}'
+                         for rec in recs)
+        sent = ' '.join(f'`~/.claude/scripts/supervisor-lock waits --sent {session} --pid {rec["pid"]} --delivery '
+                        f'delivered|queued|error`' for rec in recs)
+        count = 'una espera muerta' if len(recs) == 1 else f'{len(recs)} esperas muertas'
+        parts.append(f'la sesión {session} de {owner.get("project")} tiene {count} '
+                     f'{what}. Solo ella puede pararlas. Imprime el mensaje con `~/.claude/scripts/supervisor-lock waits '
+                     f'--text {session}`, envíaselo con SendMessage y regístralo: {sent}.')
+    return 'Antes de terminar el turno: ' + ' Además, '.join(parts)
 
 
 def own_stop_block(payload, now=None):
@@ -1102,9 +1122,10 @@ def own_stop_block(payload, now=None):
                 break
             records.append(wait_record(session, child, wait, env))
         dead = [r for r in records if r['dead']]
-        for rec in dead:
-            if bump(path_of('own', 'blocks'), f'{session}:{rec["pid"]}:{rec["class"]}', 1, now):
-                return text_for(session, [rec])
+        # one block for all of them (review C-c): each wait is counted once, the text names every dead wait of the session
+        new = [rec for rec in dead if bump(path_of('own', 'blocks'), f'{session}:{rec["pid"]}:{rec["class"]}', 1, now)]
+        if new:
+            return text_for(session, dead)
     except Exception:
         util.hook_log('hook-errors.log', 'own-stop-block\n' + __import__('traceback').format_exc().rstrip())
     return ''

@@ -162,6 +162,9 @@ fallback episode (F15).
   F4): scans only its own CLI process's subtree (H1) and blocks once per `(pid, class)` when one of its own waits is dead,
   with the same text as D5. It also fires in a session the supervisor has not reached yet, which is the point: the child
   learns at its own turn end.
+- **One block for all of them (second review, C-c).** Both checks gather every dead wait that is due (each is still
+  counted against its own limit, so the limits do not grow) and name them in a single reason: a session with six dead
+  waits is stopped once, not on six consecutive turn ends.
 - Both fail open, like every gate of the chain.
 - **The supervisor's gate checks again (review C2).** The cache may be 20 minutes old and the watcher does not run during
   the supervisor's turn, so before blocking on a cached record the gate looks the process up again (the pid exists and its
