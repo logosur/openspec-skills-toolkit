@@ -236,12 +236,47 @@ class BoundTest(WaitsBase):
         self.add_wait(101, 100, LOOP, age=10 * 60)
         self.assertEqual(self.classify(LOOP)[0], 'LIVE')
 
-    def test_a_command_that_does_other_work_is_not_judged_by_its_age(self):
+    def test_a_wait_next_to_other_work_is_still_judged(self):
+        # B1 of the review: «other work» counts only inside a loop body, never around a wait
         cmd = 'make build; ' + LOOP
         self.add_session(100)
         self.add_wait(101, 100, cmd, age=30 * 60)
         self.assertTrue(self.parse(cmd)['compound'])
-        self.assertEqual(self.classify(cmd)[0], 'LIVE')
+        self.assertEqual(self.classify(cmd)[0], 'UNBOUNDED')
+
+    def test_every_stage_that_waits_is_judged_whatever_surrounds_it(self):
+        self._subtest_pids = []
+        self.add_job(state='running')
+        self.add_session(100)
+        for cmd in ('~/.claude/scripts/heavy-job wait %s' % JOB_ID, '/usr/local/bin/heavy-job wait %s' % JOB_ID,
+                    'env FOO=1 heavy-job wait %s' % JOB_ID, 'nice -n 10 heavy-job wait %s' % JOB_ID,
+                    'exec heavy-job wait %s' % JOB_ID, 'command heavy-job wait %s' % JOB_ID,
+                    'heavy-job wait %s 2>&1 | tail -40' % JOB_ID,
+                    'until grep -q Ready dev.log; do sleep 1; done; tail -5 dev.log',
+                    'tail -f /tmp/x.log | grep ERR', 'cd /w && ' + LOOP + ' && date'):
+            pid = 101 + len(self._subtest_pids)
+            self._subtest_pids.append(pid)
+            with self.subTest(cmd=cmd):
+                self.add_wait(pid, 100, cmd, age=40 * 60)
+                self.assertTrue(self.parse(cmd)['unbounded'])
+                self.assertEqual(self.classify(cmd, pid=pid)[0], 'UNBOUNDED')
+
+    def test_a_loop_that_does_its_own_work_is_never_a_dead_wait(self):
+        cmd = 'while true; do ./snap.sh >> log; sleep 300; done'
+        self.add_session(100)
+        self.add_wait(101, 100, cmd, age=3 * 3600)
+        w = self.parse(cmd)
+        self.assertEqual((w['bound_s'], w['unbounded'], w['works']), (None, False, True))
+        cls, proof = self.classify(cmd)
+        self.assertNotIn(cls, ('UNBOUNDED', 'JOB_DONE', 'TARGET_DEAD', 'STALE_OUTPUT', 'DEVELOPER'))
+        self.assertNotIn('acotada', proof)
+
+    def test_an_unbounded_loop_is_never_called_bounded(self):
+        self.add_session(100)
+        self.add_wait(101, 100, LOOP, age=10 * 60)
+        cls, proof = self.classify(LOOP)
+        self.assertEqual(cls, 'LIVE')
+        self.assertNotIn('acotada', proof)
 
     def test_scaffolding_around_a_wait_is_not_other_work(self):
         for cmd in ('cd /tmp && ' + LOOP + ' && echo finished', "timeout 90 bash -c '" + LOOP + "'",
