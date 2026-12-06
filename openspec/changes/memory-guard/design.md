@@ -224,7 +224,9 @@ one supervisor despite WAIT (`RELEASE-MEMORY`, the memory cap joins `revive_max_
 verdict's `psi.some.avg10` is above `admission_psi_some_max_pct` of the `heavy-job` piece (then `HOLD-MEMORY … the cap does
 not apply`). Follow-up (2026-12-06): an UNKNOWN verdict without a reading no longer stays held for ever: past the cap it
 also lets one supervisor through per pass (a persistent failure of `heavy-job memory` would otherwise stop every
-supervisor). The watchdog asks `memory_gate.held_state()` and, if it answers, its notice says "held for N min, it will wake
+supervisor). The release is per time window: `memory-release.json` (`at`) is read and written by `trim` inside the `revive.json` lock, so
+ten concurrent passes release one supervisor, not one each (`revive_memory_release_window_min`, 10; 0 = per pass; a GO
+deletes it). The watchdog asks `memory_gate.held_state()` and, if it answers, its notice says "held for N min, it will wake
 by itself, nothing to do"; when the verdict is UNKNOWN it says instead that the memory could not be read and since when
 (`unknown_since` in the hold file, kept while the readings keep failing). An exhausted revive keeps the old text.
 The system pressure of `memory --json` is what is compared (same source as the verdict), not the user cgroup's.

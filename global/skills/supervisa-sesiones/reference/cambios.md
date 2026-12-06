@@ -21,7 +21,7 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
 1. La tarea de reanimación (`$L revive`) ya no despierta a nadie mientras `heavy-job memory` no da GO: verás
    `HOLD-MEMORY` en su salida, y `DEFER` si la pieza `supervision` pone `revive_max_per_pass`. No es un fallo ni pide
    nada tuyo: la siguiente pasada lo intenta otra vez sin gastar intentos. Pasados `revive_memory_hold_max_min` minutos
-   (30; 0 = sin tope) retenida por memoria, cada pasada deja pasar como mucho a una supervisora (`RELEASE-MEMORY`),
+   (30; 0 = sin tope) retenida por memoria, se deja pasar como mucho a una supervisora cada `revive_memory_release_window_min` minutos (10; `RELEASE-MEMORY`, y `DEFER` para el resto),
    salvo que la presión supere `admission_psi_some_max_pct`; y el aviso del watchdog dice «retenida porque la memoria no
    está libre, se despertará sola»: no hay que abrir la app. Este cambio no pide ningún paso al recargar.
 

@@ -7,6 +7,7 @@ never read.
 """
 import json
 import os
+import subprocess
 import sys
 import time
 import unittest
@@ -194,6 +195,16 @@ class HoldCapTest(MemoryGateTest):
         with open(self.hold_file(), 'w') as fh:
             json.dump({'since': now - minutes * 60, 'last': now - (0 if fresh else 3 * 3600)}, fh)
 
+    def release_file(self):
+        return os.path.join(self.home, '.claude', 'supervisor', 'memory-release.json')
+
+    def age_release(self, seconds):
+        with open(self.release_file()) as fh:
+            data = json.load(fh)
+        data['at'] -= seconds
+        with open(self.release_file(), 'w') as fh:
+            json.dump(data, fh)
+
     def test_the_first_held_pass_starts_the_clock_and_a_go_ends_it(self):
         self.two_cut_sessions()
         self.set_verdict('WAIT', some=2)
@@ -225,8 +236,14 @@ class HoldCapTest(MemoryGateTest):
         other = ({'local_worker', 'local_second'} - {named}).pop()
         self.assertEqual(self.revive_state().get(f'apierr:{other}', {}).get('attempts', 0), 0)
         self.assertTrue(any(n.startswith(f'DEFER {other} ') for n in first['notes']), first['notes'])
+        immediately = self.plan()
+        self.assertEqual(immediately['targets'], [], 'one release per time window, not per pass')
+        self.assertTrue(any(n.startswith(f'DEFER {other} ') and 'less than 10 min ago' in n
+                            for n in immediately['notes']), immediately['notes'])
+        self.assertEqual(self.revive_state().get(f'apierr:{other}', {}).get('attempts', 0), 0)
+        self.age_release(11 * 60)
         second = self.plan()
-        self.assertEqual([t['session_id'] for t in second['targets']], [other], 'the next pass names the other one')
+        self.assertEqual([t['session_id'] for t in second['targets']], [other], 'the next window names the other one')
 
     def test_pressure_above_the_heavy_job_limit_keeps_it_held_and_says_so(self):
         self.two_cut_sessions()
@@ -253,6 +270,7 @@ class HoldCapTest(MemoryGateTest):
         self.set_verdict('WAIT')
         self.assertEqual(len(self.plan()['targets']), 1)
         self.age_plans(3600)
+        self.age_release(11 * 60)
         self.set_verdict('UNKNOWN')
         out = self.plan()
         self.assertEqual(len(out['targets']), 1, out)
@@ -301,6 +319,44 @@ class HoldCapTest(MemoryGateTest):
         self.plan()
         with open(self.hold_file()) as fh:
             self.assertNotIn('unknown_since', json.load(fh))
+
+    def test_a_window_of_zero_releases_one_per_pass_as_before(self):
+        self.two_cut_sessions()
+        self.supervision(revive_memory_release_window_min=0)
+        self.held_for(40)
+        self.set_verdict('WAIT', some=2)
+        self.assertEqual(len(self.plan()['targets']), 1)
+        self.assertEqual(len(self.plan()['targets']), 1, 'no window: the next pass releases the other one')
+
+    def test_ten_concurrent_passes_release_one_supervisor_in_the_window(self):
+        """One batch of ten short processes (each one call that ends): the release is per time window, so four dead
+        sessions and ten passes at once wake exactly one."""
+        self.two_cut_sessions()
+        self.session('local_third', 'cli-third', self.repo('proj-third'), 'proj-third · tarea', [self.error(200)])
+        self.session('local_fourth', 'cli-fourth', self.repo('proj-fourth'), 'proj-fourth · tarea', [self.error(100)])
+        self.held_for(40)
+        self.set_verdict('WAIT', some=2)
+        from scripts.toolkit.tests.pieces.test_supervisor_lock import ENTRY
+        procs = [subprocess.Popen([sys.executable, ENTRY, 'revive', '--json'], stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True, env=self.env, cwd=self.tmp) for _ in range(10)]
+        woken = []
+        for proc in procs:
+            out, err = proc.communicate(timeout=120)
+            self.assertEqual(proc.returncode, 0, err)
+            woken += [t['session_id'] for t in json.loads(out)['targets']]
+        self.assertEqual(len(woken), 1, woken)
+        spent = [key for key, entry in self.revive_state().items() if entry.get('attempts', 0) > 0]
+        self.assertEqual(len(spent), 1, spent)
+
+    def test_a_go_forgets_the_release_so_the_next_hold_starts_clean(self):
+        self.two_cut_sessions()
+        self.held_for(40)
+        self.set_verdict('WAIT', some=2)
+        self.plan()
+        self.assertTrue(os.path.exists(self.release_file()))
+        self.set_verdict('GO')
+        self.plan()
+        self.assertFalse(os.path.exists(self.release_file()))
 
     def test_zero_means_no_cap(self):
         self.two_cut_sessions()
