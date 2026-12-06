@@ -11,5 +11,20 @@
   "nice": 10,
   "io_priority": 7,
   "nice_by_kind": {},
-  "cgroup": {"cpu_weight": 20, "memory_high": "70%", "io_weight": 20}
+  "cgroup": {"cpu_weight": 20, "memory_high": "70%", "io_weight": 20},
+  "scope": true,
+  "pdeathsig": true,
+  "admission_psi_some_max_pct": 25,
+  "admission_app_scope_max_pct": 0,
+  "app_scope_globs": [
+    "app.slice/app-com.anthropic.Claude-*.scope",
+    "app.slice/app-gnome-com.anthropic.Claude-*.scope"
+  ],
+  "samples_max_lines": 5000,
+  "oom_avoid": false,
+  "oom_avoid_globs": [
+    "app.slice/app-com.anthropic.Claude-*.scope",
+    "app.slice/app-gnome-com.anthropic.Claude-*.scope",
+    "session.slice/org.gnome.Shell@*.service"
+  ]
 }

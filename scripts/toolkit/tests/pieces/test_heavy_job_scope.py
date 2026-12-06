@@ -1,0 +1,216 @@
+"""Tests for the own scope of attached jobs (`heavy-job run|hold` through `systemd-run --user --scope`) and for the
+parent-death signal of `run`.
+
+Everything is synthetic: `systemd-run` is a fake shell script that records its arguments and, like the real one, execs
+the command after `--` in the same pid (or exits 1 without running it, to stand for a scope that cannot be created).
+HOME, the config directory and the state directory are temporary. No real systemd unit is created.
+"""
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+from scripts.toolkit.paths import REPO_ROOT
+
+SCRIPT = str(REPO_ROOT / 'global/scripts/heavy-job')
+
+FAKE_SYSTEMD_RUN = r'''#!/bin/sh
+# fake systemd-run: record the call, then behave like `systemd-run --scope` (exec the command after `--`)
+printf '%s\n' "$*" >> "$FAKE_SYSTEMD_RUN_LOG"
+while [ $# -gt 0 ]; do a=$1; shift; [ "$a" = "--" ] && break; done
+if [ -n "$FAKE_SYSTEMD_RUN_FAIL" ]; then
+  echo "Failed to start transient scope unit: fake" >&2; exit 1
+fi
+if [ -n "$FAKE_SYSTEMD_RUN_FAIL_PROBE" ] && [ "$*" = "true" ]; then
+  echo "Failed to start transient scope unit: fake probe" >&2; exit 1
+fi
+exec "$@"
+'''
+
+
+class ScopeCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='hjscope-')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.home = os.path.join(self.tmp, 'home')
+        self.config = os.path.join(self.tmp, 'config')
+        self.runtime = os.path.join(self.tmp, 'runtime')
+        for path in (self.home, self.config, self.runtime):
+            os.makedirs(path)
+        self.fake = os.path.join(self.tmp, 'systemd-run')
+        with open(self.fake, 'w') as handle:
+            handle.write(FAKE_SYSTEMD_RUN)
+        os.chmod(self.fake, 0o755)
+        self.log = os.path.join(self.tmp, 'systemd-run.log')
+        self.env = dict(os.environ, HOME=self.home, CLAUDE_TOOLKIT_CONFIG_DIR=self.config,
+                        HEAVY_JOB_DIR=os.path.join(self.tmp, 'state'), HEAVY_JOB_SLOTS='1', HEAVY_JOB_LIGHT_SLOTS='0',
+                        HEAVY_JOB_SCAN='0', HEAVY_JOB_POLL='0.1', HEAVY_JOB_REAP_GRACE='1',
+                        HEAVY_JOB_SCOPE_LAUNCHER='systemd', HEAVY_JOB_SYSTEMD_RUN=self.fake,
+                        FAKE_SYSTEMD_RUN_LOG=self.log, XDG_RUNTIME_DIR=self.runtime,
+                        PROJECT_PAUSE_BIN=os.path.join(self.tmp, 'none'), CLOUD_TESTS_BIN=os.path.join(self.tmp, 'none'),
+                        HEAVY_JOB_INTERVENTIONS_LOG=os.path.join(self.tmp, 'i.log'))
+        for key in ('HEAVY_JOB_ID', 'HEAVY_JOB_SLOT', 'HEAVY_JOB_OWNER', 'HEAVY_JOB_STATE', 'FAKE_SYSTEMD_RUN_FAIL',
+                    'FAKE_SYSTEMD_RUN_FAIL_PROBE'):
+            self.env.pop(key, None)
+
+    def hj(self, *args, env=None, timeout=60):
+        return subprocess.run([sys.executable, SCRIPT, *args], env=env or self.env, capture_output=True, text=True,
+                              timeout=timeout, cwd=self.tmp)
+
+    def calls(self):
+        try:
+            with open(self.log) as handle:
+                return [line.rstrip('\n') for line in handle]
+        except OSError:
+            return []
+
+    def write_config(self, **values):
+        with open(os.path.join(self.config, 'heavy-job.json'), 'w') as handle:
+            json.dump(values, handle)
+
+    def py(self, code):
+        return [sys.executable, '-c', code]
+
+
+REPORT = ('import os, sys; print("ppid", os.getppid(), "owner", os.environ.get("HEAVY_JOB_OWNER", "").split(":")[0], '
+          '"id", os.environ.get("HEAVY_JOB_ID", "")); sys.exit(3)')
+
+
+class RunScopeTest(ScopeCase):
+    def test_run_goes_through_a_scope_and_keeps_output_code_mark_and_pid(self):
+        out = self.hj('run', '--kind', 'tests', '--label', 'unit', '--', *self.py(REPORT))
+        self.assertEqual(out.returncode, 3, out.stderr)
+        words = out.stdout.split()
+        self.assertEqual(words[0], 'ppid')
+        self.assertEqual(words[1], words[3], 'the command is the wrapper\'s own child: same pid through the exec chain')
+        self.assertTrue(words[5], 'the job mark reaches the command')
+        calls = self.calls()
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn('--user --scope --quiet --collect', calls[0])
+        self.assertIn(f'--unit=heavy-job-run-{words[5]}.scope', calls[0])
+        for prop in ('CPUWeight=20', 'MemoryHigh=70%', 'IOWeight=20'):
+            self.assertIn(f'--property={prop}', calls[0])
+        self.assertIn('--description=heavy-job unit', calls[0])
+
+    def test_a_scope_that_cannot_be_created_falls_back_and_runs_the_command_once(self):
+        counter = os.path.join(self.tmp, 'count')
+        code = f'open({counter!r}, "a").write("x"); raise SystemExit(5)'
+        out = self.hj('run', '--', *self.py(code), env=dict(self.env, FAKE_SYSTEMD_RUN_FAIL='1'))
+        self.assertEqual(out.returncode, 5, out.stderr)
+        with open(counter) as handle:
+            self.assertEqual(handle.read(), 'x')
+        self.assertIn('no se pudo crear el scope', out.stderr)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_switched_off_by_the_variable(self):
+        out = self.hj('run', '--', *self.py('pass'), env=dict(self.env, HEAVY_JOB_SCOPE_LAUNCHER='none'))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_auto_needs_the_config_and_the_user_bus(self):
+        env = dict(self.env, HEAVY_JOB_SCOPE_LAUNCHER='auto')
+        self.assertEqual(self.hj('run', '--', *self.py('pass'), env=env).returncode, 0)
+        self.assertEqual(self.calls(), [], 'no user bus socket: no scope')
+        open(os.path.join(self.runtime, 'bus'), 'w').close()
+        self.assertEqual(self.hj('run', '--', *self.py('pass'), env=env).returncode, 0)
+        self.assertEqual(len(self.calls()), 1, 'bus present and scope on by default')
+        self.write_config(scope=False)
+        self.assertEqual(self.hj('run', '--', *self.py('pass'), env=env).returncode, 0)
+        self.assertEqual(len(self.calls()), 1, 'scope false in the config piece: no scope')
+
+    def test_an_unknown_command_keeps_the_usual_error(self):
+        out = self.hj('run', '--', 'no-such-command-for-heavy-job-tests')
+        self.assertEqual(out.returncode, 127, out.stderr)
+        self.assertIn('no encuentro el comando', out.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_nested_run_is_not_scoped_again(self):
+        inner = f'{sys.executable} {SCRIPT} run -- {sys.executable} -c pass'
+        out = self.hj('run', '--', 'sh', '-c', inner)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('dentro del hueco', out.stderr)
+        self.assertEqual(len(self.calls()), 1, self.calls())
+
+    def test_a_detached_job_is_not_scoped(self):
+        env = dict(self.env, HEAVY_JOB_DETACHED_DIR=os.path.join(self.tmp, 'detached'), HEAVY_JOB_DETACH_LAUNCHER='setsid')
+        out = self.hj('run', '--detach', '--', *self.py('print("hecho")'), env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        job_id = out.stdout.split()[0]
+        waited = self.hj('wait', '--timeout', '30', job_id, env=env)
+        self.assertEqual(waited.returncode, 0, waited.stderr)
+        self.assertIn('hecho', waited.stdout)
+        self.assertEqual(self.calls(), [])
+
+
+class HoldScopeTest(ScopeCase):
+    def test_hold_probes_then_execs_through_a_scope(self):
+        out = self.hj('hold', '--kind', 'emulator', '--', *self.py(REPORT))
+        self.assertEqual(out.returncode, 3, out.stderr)
+        calls = self.calls()
+        self.assertEqual(len(calls), 2, calls)
+        self.assertTrue(calls[0].endswith('-- true') and '-probe.scope' in calls[0], calls[0])
+        self.assertIn('--user --scope', calls[1])
+        self.assertIn('--unit=heavy-job-run-', calls[1])
+        words = out.stdout.split()
+        self.assertTrue(words[5])
+
+    def test_hold_without_a_scope_when_the_probe_fails(self):
+        out = self.hj('hold', '--', *self.py(REPORT), env=dict(self.env, FAKE_SYSTEMD_RUN_FAIL_PROBE='1'))
+        self.assertEqual(out.returncode, 3, out.stderr)
+        self.assertEqual(len(self.calls()), 1, 'only the probe')
+        self.assertIn('no se pudo crear el scope', out.stderr)
+
+
+class ParentDeathTest(ScopeCase):
+    def start(self, env):
+        pidfile = os.path.join(self.tmp, 'child.pid')
+        code = f'import os, time; open({pidfile!r}, "w").write(str(os.getpid())); time.sleep(60)'
+        wrapper = subprocess.Popen([sys.executable, SCRIPT, 'run', '--', *self.py(code)], env=env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=self.tmp)
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            try:
+                with open(pidfile) as handle:
+                    text = handle.read()
+                if text:
+                    return wrapper, int(text)
+            except OSError:
+                pass
+            time.sleep(0.05)
+        wrapper.kill()
+        self.fail('the command did not start')
+
+    @staticmethod
+    def alive(pid):
+        try:
+            with open(f'/proc/{pid}/stat') as handle:
+                return handle.read().split(')')[-1].split()[0] not in ('Z', 'X')
+        except OSError:
+            return False
+
+    def test_the_command_stops_when_the_wrapper_dies(self):
+        wrapper, child = self.start(dict(self.env, HEAVY_JOB_SCOPE_LAUNCHER='none'))
+        wrapper.kill()          # our own subprocess, by its pid
+        wrapper.wait()
+        deadline = time.monotonic() + 5
+        while self.alive(child) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(self.alive(child))
+
+    def test_switched_off_the_command_survives(self):
+        self.write_config(pdeathsig=False)
+        wrapper, child = self.start(dict(self.env, HEAVY_JOB_SCOPE_LAUNCHER='none'))
+        self.addCleanup(lambda: self.alive(child) and os.kill(child, signal.SIGKILL))   # the test's own grandchild
+        wrapper.kill()
+        wrapper.wait()
+        time.sleep(1.0)
+        self.assertTrue(self.alive(child))
+
+
+if __name__ == '__main__':
+    unittest.main()
