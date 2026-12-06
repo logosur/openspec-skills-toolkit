@@ -655,3 +655,92 @@ class DeadSupervisorTextTest(Base):
     def test_the_option_off_keeps_the_old_text(self):
         self.write_config()
         self.assertNotIn('supervisor-lock rc', self.dead_message())
+
+
+class MinorFixesTest(Base):
+    """The minor defects of the review: a deferred wake stays visible, an impossible memory ask is clamped and said, the
+    declined mark as the changelog describes it, and a reused pid is not the session's process."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_config(remote_control_always=True, rc_off_grace_min=10)
+
+    off = PriorityTest.off
+    stop = SignalAndGateTest.stop
+    wait = SignalAndGateTest.wait
+
+    def rc_log(self):
+        path = os.path.join(self.env.get('SUPERVISOR_LOCK_HOME') or os.path.join(self.home, '.claude', 'supervisor'),
+                            'rc.log')
+        if not os.path.exists(path):
+            return ''
+        with open(path) as handle:
+            return handle.read()
+
+    def test_a_deferred_wake_stays_visible_while_the_session_has_no_remote_control(self):
+        self.fake_heavy_job(75)
+        self.off('local_box', 20)
+        self.kill('local_box')
+        self.assertEqual(self.stop(), '')
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        data['sessions']['local_box']['deferred_at'] = time.time() - 3 * 3600   # no admission since, hours ago
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+        self.assertEqual(self.wanted()['local_box']['deferred'], 'memory')
+        self.assertIn('RC-DEFERRED local_box questions memory', self.run_cli('status', '--dir', self.repo_dir).stdout)
+        self.assertIn('rc=off(aplazada por memoria)', self.run_cli('sessions', '--dir', self.repo_dir).stdout)
+        self.process('local_box')   # its supervisor woke it: no wake is deferred any more
+        self.assertIsNone(self.wanted()['local_box']['deferred'])
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertIsNone(self.wanted()['local_box']['deferred'])   # the on report cleared the mark
+
+    def test_a_cap_that_would_ask_for_more_than_the_ram_is_clamped_and_said(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=40)
+        shown = json.loads(self.rc('--json').stdout)
+        self.assertEqual(shown['wakes_per_pass'], 28)   # (100 - reserve 15) // 3
+        self.assertTrue(any('clamped to 28' in note for note in shown['notes']), shown['notes'])
+        self.assertIn('NOTE rc_wakes_per_pass 40', self.rc().stdout)
+        with open(os.path.join(self.config, 'heavy-job.json'), 'w') as handle:
+            json.dump({'memory_reserve_pct': 40}, handle)   # the reserve comes from heavy-job's own piece
+        self.assertEqual(json.loads(self.rc('--json').stdout)['wakes_per_pass'], 20)
+
+    def test_a_need_heavy_job_can_never_answer_is_said_not_silent(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wake_need_pct=90)
+        self.assertIn('can never answer GO', self.rc().stdout)
+        self.fake_heavy_job(2)
+        self.off('local_box', 20)
+        self.kill('local_box')
+        self.assertNotIn('RCOFF', self.wait())
+        self.assertIn('usage error (exit 2)', self.rc_log())
+
+    def test_the_changelog_says_what_the_code_does_with_a_declined_mark(self):
+        text = (sl.REPO_ROOT / 'global/skills/supervisa-sesiones/reference/cambios.md').read_text(encoding='utf-8')
+        entry = text.split('## 2026-12-06', 1)[1].split('\n## ', 1)[0]
+        self.assertNotIn('inténtalo igual', entry)
+        self.assertIn('no sale en `RCOFF`', entry)
+        self.off('local_child', 20)
+        self.assertEqual(self.rc('--declined', 'local_child').returncode, 0)
+        self.assertNotIn('RCOFF', self.wait())                         # not in RCOFF while declined
+        self.assertIn('declined', self.rc().stdout)                     # rc shows it
+        self.report('local_child', 'on')
+        self.assertFalse(self.wanted()['local_child']['declined'])      # an on report clears the mark
+
+    def test_a_reused_pid_is_not_the_sessions_process(self):
+        with open('/proc/self/stat') as handle:
+            stat = handle.read()
+        mine = stat[stat.rindex(')') + 2:].split()[19]
+        path = os.path.join(self.cli_dir, 'local_box.json')
+        with open(path) as handle:
+            rec = json.load(handle)
+        rec['procStart'] = mine
+        with open(path, 'w') as handle:
+            json.dump(rec, handle)
+        self.assertTrue(self.wanted()['local_box']['live'])
+        rec['procStart'] = str(int(mine) + 12345)   # the pid now belongs to another process
+        with open(path, 'w') as handle:
+            json.dump(rec, handle)
+        self.assertFalse(self.wanted()['local_box']['live'])
+        rows = {r['id']: r for r in json.loads(self.run_cli('sessions', '--dir', self.repo_dir, '--json').stdout)}
+        self.assertFalse(rows['local_box']['live'])

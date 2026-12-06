@@ -81,3 +81,8 @@ worktree).
       implementing», task steps 4 and 5): connectors as «Necesita decisión» in the summary; Remote Control of a
       supervision's sessions by its supervisor, without grace (7.1); sessions outside any supervision: known limit.
       Check: `test_account_switch.py` `test_the_scheduled_task_says_what_it_no_longer_does`.
+- [x] 7.8 Minor fixes (design D3, D4): a deferred wake shown while the session has no process and no `on` report (no
+      expiry); `rc_wakes_per_pass` clamped to what `heavy-job` can grant with its reserve, said in a `rc` `NOTE`, and
+      an exit 2 logged; the 2026-12-06 entry of `cambios.md` says what the code does with a declined mark; a process
+      is live only if its start time matches `procStart` when the record has it (`census.process_alive`). Check: `RC`
+      `MinorFixesTest` (five tests, one per fix and the changelog).
