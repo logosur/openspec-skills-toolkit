@@ -245,6 +245,24 @@ class HoldCapTest(MemoryGateTest):
         second = self.plan()
         self.assertEqual([t['session_id'] for t in second['targets']], [other], 'the next window names the other one')
 
+    def test_an_unwritable_release_record_is_said_in_the_notes(self):
+        """Without `memory-release.json` the window cannot be kept and the cap is one per pass again; the pass must say
+        so instead of looking as if the window had failed."""
+        self.two_cut_sessions()
+        self.held_for(40)
+        self.set_verdict('WAIT', some=2)
+        os.makedirs(self.release_file())   # a directory where the record should go: the write fails
+        out = self.plan()
+        self.assertEqual(len(out['targets']), 1, out)
+        self.assertTrue(any(n.startswith('NOWINDOW-MEMORY') and 'memory-release.json' in n and 'one supervisor per pass' in n
+                            for n in out['notes']), out['notes'])
+
+    def test_a_written_release_record_adds_no_such_note(self):
+        self.two_cut_sessions()
+        self.held_for(40)
+        self.set_verdict('WAIT', some=2)
+        self.assertFalse(any(n.startswith('NOWINDOW-MEMORY') for n in self.plan()['notes']))
+
     def test_pressure_above_the_heavy_job_limit_keeps_it_held_and_says_so(self):
         self.two_cut_sessions()
         self.held_for(90)

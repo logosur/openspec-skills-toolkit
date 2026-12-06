@@ -128,3 +128,5 @@ One item, one commit, its test; the test fails without the change (checked by un
 - [x] 10.4 The texts that said "one per pass" say "one per `revive_memory_release_window_min` window" (watchdog notice,
       `memory_gate.py` docstring, the spec scenarios and the design). Check: `HoldNoticeTest` in
       `test_supervisor_memory_gate.py` (the notice says `cada 10 min`, and `por pasada` only with a window of 0).
+- [x] 10.5 When `memory-release.json` cannot be written the notes of `revive --json` say so (`NOWINDOW-MEMORY`): the cap
+      is back to one supervisor per pass. Check: `HoldCapTest.test_an_unwritable_release_record_is_said_in_the_notes`.
