@@ -27,8 +27,10 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
    supervisiones primero); las demás quedan aplazadas (`deferred=memory`, `cap` o `priority`) y no son un fallo.
 2. Una vez ahora, si `remote_control_always` está activa y el proyecto no está en pausa: ejecuta `supervisor-lock rc` y
    activa el Remote Control de tus sesiones que no estén `on`, primero las que tienen proceso. Despierta solo las que
-   `RCOFF` o el hook de fin de turno te propongan. Si una sesión tiene la marca `declined` puesta por la tarea antes de
-   este cambio, inténtalo igual: esa marca no era una negativa del desarrollador.
+   `RCOFF` o el hook de fin de turno te propongan. Una sesión con la marca `declined` (la ponía la tarea antes de este
+   cambio) no sale en `RCOFF` ni en el hook durante 24 horas; `rc` la muestra con `declined`. Esa marca no era una
+   negativa del desarrollador: actívale el Remote Control una vez a mano (si `rc` dice `wake`, despiértala antes) y
+   anota `rc --report <id>=on`, que borra la marca.
 
 ## 2026-12-05 (5): los workflows automáticos los decides tú, no el desarrollador
 

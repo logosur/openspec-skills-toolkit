@@ -128,19 +128,19 @@ def live_ids():
     out = set()
     for rec in census.read_json_files(os.path.join(census.cli_dir(), '*.json')):
         sid = rec.get('hostSessionId') or rec.get('sessionId')
-        if sid and census.pid_alive(rec.get('pid')):
+        if sid and census.process_alive(rec):
             out.add(sid)
     return out
 
 
-def deferred_of(entry, now=None):
-    """`memory` or `cap` while the last admission left this session out (and that was recent), else None."""
-    now = time.time() if now is None else now
+def deferred_of(entry, has_process):
+    """`memory`, `cap` or `priority` when the last admission left this session out and it is still without Remote
+    Control: no process (a wake still to come) and no `on` report since. The mark has no expiry; a grant or an `on`
+    report clears it (`admit`, `record`), and a session that has a process again is not deferred."""
     entry = entry if isinstance(entry, dict) else {}
-    stamp = util.num(entry.get('deferred_at'))
-    if entry.get('deferred') not in DEFERRED_KINDS or stamp is None:
+    if has_process or entry.get('deferred') not in DEFERRED_KINDS or util.num(entry.get('deferred_at')) is None:
         return None
-    return entry['deferred'] if 0 <= now - stamp < max(2 * RC_POLL_S, settings.RC_WAKE_PASS_MIN * 60) else None
+    return entry['deferred']
 
 
 def is_lost(entry, has_process):
@@ -195,7 +195,7 @@ def wanted(now=None, ids=None):
                          'project': settings.scoped_project(lock.get('project'), subprojects.lock_label(lock)),
                          'state': state, 'live': sid in live, 'needs_wake': sid not in live, 'lost': lost,
                          'off_since': None if lost else entry.get('off_since'), 'declined': declined(entry, now),
-                         'deferred': deferred_of(entry, now) if state != 'on' else None})
+                         'deferred': deferred_of(entry, sid in live)})
     return rows
 
 
@@ -273,6 +273,8 @@ def cmd_rc(args):
             if row['lost'] and not row['live'] and isinstance(entry, dict) and util.num(entry.get('lost_at')) is None:
                 entry['lost_at'] = now
     notes = [] if settings.RC_ALWAYS else ['remote_control_always is off (config piece supervision): nothing is wanted']
+    if settings.RC_WAKES_NOTE:
+        notes.append(settings.RC_WAKES_NOTE)
     if args.json:
         print(json.dumps({'enabled': settings.RC_ALWAYS, 'off_grace_min': settings.RC_OFF_GRACE_MIN,
                           'wakes_per_pass': settings.RC_WAKES_PER_PASS, 'wake_pass_min': settings.RC_WAKE_PASS_MIN,
@@ -362,6 +364,9 @@ def memory_verdict(need, now=None, hook=False):
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               timeout=HOOK_MEMORY_TIMEOUT_S if hook else MEMORY_TIMEOUT_S).returncode
         verdict = {0: 'GO', 75: 'WAIT'}.get(code, 'UNKNOWN')
+        if code == 2:   # a usage error is a setting to fix, never a silent UNKNOWN
+            util.hook_log('rc.log', f'heavy-job memory --need {need:g}: usage error (exit 2); '
+                          + (settings.RC_WAKES_NOTE or 'check rc_wake_need_pct and the heavy-job reserve'))
     except (OSError, subprocess.SubprocessError):
         verdict = 'UNKNOWN'
     if hook and verdict == 'UNKNOWN':
@@ -479,11 +484,12 @@ def signal_rows(key, now=None, hook=False):
 
 
 def deferred_rows(key, now=None):
-    """[{session_id, role, deferred}] of the sessions of lock `key` whose wake the last admission deferred."""
-    now = time.time() if now is None else now
+    """[{session_id, role, deferred}] of the sessions of lock `key` whose wake the last admission deferred and that are
+    still without a process (`deferred_of`)."""
+    live = live_ids()
     out = []
     for sid, e in sorted(state_load()['sessions'].items()):
-        if isinstance(e, dict) and e.get('lock') == key and deferred_of(e, now):
+        if isinstance(e, dict) and e.get('lock') == key and deferred_of(e, sid in live):
             out.append({'session_id': sid, 'role': e.get('role') or titles.CHILD_ROLE, 'deferred': e['deferred']})
     return out
 

@@ -70,6 +70,13 @@ said. A reported session (`on` or `off`) that has no live process SHALL count as
 `rc_off_grace_min`, and a later `off` report SHALL NOT restart any grace. A lost session SHALL stay lost after it gets
 a process again, until an `on` report. The grace SHALL apply only to a session that has a process and is off.
 
+#### Scenario: A reused pid
+
+- **GIVEN** a session whose CLI record carries a pid that exists and a `procStart` that is not that process's start
+  time
+- **WHEN** `rc --json` or `sessions` runs
+- **THEN** the session has no live process
+
 #### Scenario: Remote Control lost with the process
 
 - **GIVEN** a questions session reported `on` whose process is gone, and `rc_off_grace_min` 30
@@ -97,9 +104,9 @@ a process again, until an `on` report. The grace SHALL apply only to a session t
 ### Requirement: Wakes pass the memory admission and are paced
 
 A session that needs a wake SHALL be proposed (`RCOFF`, end-of-turn block) only when `heavy-job memory --need` answers
-GO for the wakes granted, at most `rc_wakes_per_pass` per `rc_wake_pass_min` machine-wide, even when several
-supervisors admit at once: reading, deciding and writing the grants SHALL happen under one lock. A session left out
-SHALL be shown as deferred in `rc`, `sessions` and `status`, and SHALL NOT be signalled or block the end of a turn.
+GO, at most `rc_wakes_per_pass` per `rc_wake_pass_min` machine-wide, under one lock for reading, deciding and writing
+the grants. A cap above what `heavy-job` can grant SHALL be clamped and said in `rc`. A session left out SHALL be shown
+deferred in `rc`, `sessions` and `status` while it has no process and no `on` report, and SHALL NOT be signalled nor block a turn.
 
 #### Scenario: Memory WAIT
 
@@ -118,6 +125,19 @@ SHALL be shown as deferred in `rc`, `sessions` and `status`, and SHALL NOT be si
 - **GIVEN** 10 processes admitting distinct sessions at the same moment, `rc_wakes_per_pass` 3 and memory GO
 - **WHEN** each runs the admission
 - **THEN** exactly 3 wakes are granted in all, and exactly those 3 are recorded
+
+#### Scenario: A deferred wake hours later
+
+- **GIVEN** a questions session deferred by memory three hours ago, still without a process
+- **WHEN** `rc`, `sessions` or `status` runs
+- **THEN** it is still shown deferred; once it has a process, or after an `on` report, it is not
+
+#### Scenario: A cap above what heavy-job can grant
+
+- **GIVEN** `rc_wakes_per_pass` 40, `rc_wake_need_pct` 3 and the heavy-job reserve 15
+- **WHEN** `rc` runs
+- **THEN** the cap used is 28 and a `NOTE` says it was clamped; with a need no wake fits, the `NOTE` says so and an
+  exit 2 of `heavy-job` is logged
 
 #### Scenario: Sessions with a process need no admission
 

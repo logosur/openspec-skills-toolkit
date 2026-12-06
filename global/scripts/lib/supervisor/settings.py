@@ -166,7 +166,21 @@ RC_OFF_GRACE_MIN = _positive('rc_off_grace_min')
 # `rc_wake_need_pct` is the % of the RAM one woken session is counted at in `heavy-job memory --need`, and at most
 # `rc_wakes_per_pass` wakes are proposed machine-wide in each `rc_wake_pass_min` minutes.
 RC_WAKE_NEED_PCT = _positive('rc_wake_need_pct')
-RC_WAKES_PER_PASS = max(1, int(_positive('rc_wakes_per_pass')))
+# heavy-job answers a usage error (never GO) when `--need` plus its reserve (`memory_reserve_pct` of its piece) passes
+# 100, so the wakes of one pass are clamped to what it can still answer, and `rc` says so (RC_WAKES_NOTE).
+_HEAVY_JOB_RESERVE = _load_config('heavy-job', {'memory_reserve_pct': 15})['memory_reserve_pct']
+HEAVY_JOB_RESERVE_PCT = (float(_HEAVY_JOB_RESERVE) if isinstance(_HEAVY_JOB_RESERVE, (int, float))
+                         and 0 <= _HEAVY_JOB_RESERVE < 100 else 15.0)
+RC_WAKES_SET = max(1, int(_positive('rc_wakes_per_pass')))
+RC_WAKES_PER_PASS = max(1, min(RC_WAKES_SET, int((100 - HEAVY_JOB_RESERVE_PCT) // RC_WAKE_NEED_PCT)
+                               if RC_WAKE_NEED_PCT > 0 else RC_WAKES_SET))
+RC_WAKES_NOTE = (
+    f'rc_wake_need_pct {RC_WAKE_NEED_PCT:g} x 1 wake plus the heavy-job reserve {HEAVY_JOB_RESERVE_PCT:g} % passes 100: '
+    'heavy-job can never answer GO, so no wake is admitted until one of them is lowered'
+    if RC_WAKE_NEED_PCT + HEAVY_JOB_RESERVE_PCT > 100 else
+    f'rc_wakes_per_pass {RC_WAKES_SET} x rc_wake_need_pct {RC_WAKE_NEED_PCT:g} plus the heavy-job reserve '
+    f'{HEAVY_JOB_RESERVE_PCT:g} % passes 100: clamped to {RC_WAKES_PER_PASS} wakes per pass'
+    if RC_WAKES_PER_PASS < RC_WAKES_SET else None)
 RC_WAKE_PASS_MIN = _positive('rc_wake_pass_min')
 # The end-of-turn block names one session at most twice in each `rc_block_window_min` minutes.
 RC_BLOCK_WINDOW_MIN = _positive('rc_block_window_min')

@@ -134,6 +134,29 @@ def pid_alive(pid):
     return isinstance(pid, int) and os.path.exists(f'/proc/{pid}')
 
 
+def proc_start(pid):
+    """Start time of `pid` in clock ticks since boot (field 22 of /proc/<pid>/stat, read after the last `)` because the
+    command name may hold spaces or parentheses), as a string; None when it cannot be read."""
+    try:
+        with open(f'/proc/{pid}/stat', encoding='utf-8', errors='replace') as fh:
+            stat = fh.read()
+        return stat[stat.rindex(')') + 2:].split()[19]
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def process_alive(rec):
+    """Whether the CLI record `rec` names a live process: its pid exists and, when the record carries `procStart`, the
+    process with that pid started at that time (a reused pid is not the session's process)."""
+    pid = rec.get('pid')
+    if not pid_alive(pid):
+        return False
+    want = rec.get('procStart')
+    if want is None or str(want).strip() == '':
+        return True
+    return proc_start(pid) == str(want).strip()
+
+
 def collect_sessions(project, include_all, cache, all_scopes=False, activity=False):
     """Rows for the Claude sessions of a project. `cache` maps cwd -> git common dir across calls.
 
@@ -169,7 +192,7 @@ def collect_sessions(project, include_all, cache, all_scopes=False, activity=Fal
             continue
         pid = rec.get('pid')
         sid = rec.get('hostSessionId') or rec.get('sessionId') or f'pid-{pid}'
-        live = pid_alive(pid)
+        live = process_alive(rec)
         stamp = max([util.num(rec.get(k)) or 0 for k in ('updatedAt', 'statusUpdatedAt')])
         groups.setdefault(sid, []).append((live, stamp, rec))
     found = {}
@@ -230,7 +253,7 @@ def collect_sessions(project, include_all, cache, all_scopes=False, activity=Fal
             known = reported.get(entry['id']) if isinstance(reported.get(entry['id']), dict) else {}
             state, _ = rc.effective(known, entry['live'])   # Remote Control lives only while the session has a process
             entry['rc'] = state if state in ('on', 'off') else '?'
-            deferred = rc.deferred_of(known) if state != 'on' else None
+            deferred = rc.deferred_of(known, entry['live'])
             if deferred:
                 entry['rc_deferred'] = deferred
     return sorted(rows, key=lambda r: (not r['live'], r['id']))

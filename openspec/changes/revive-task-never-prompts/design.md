@@ -50,6 +50,9 @@ shows it failing on the tasks of `origin/develop` and on the prose prohibitions 
 column `live`). From that:
 
 - `needs_wake` is `true` when the session has no live process. The task's `--wake` is accepted and ignored for this.
+  A process is live when its pid exists and, if the record carries `procStart`, the process with that pid started at
+  that time (field 22 of `/proc/<pid>/stat`, read after the last `)`): a reused pid is not the session's process. The
+  census column `live` uses the same check (`census.process_alive`).
 - Remote Control lives only while the session has a process. A reported session (`on` or `off`) that has no process
   has lost it: it counts as off at once, with no grace (`lost`), so the supervisor hears of it in its next poll instead
   of after the task's next run plus the grace. After an app restart the task writes `off` on every session it sees;
@@ -80,7 +83,10 @@ A session without a process is proposed for a wake only through an admission:
    a copy; and no call grants more than the number its memory verdict covered. The decision is a pure function
    (`rc.decide`) of the state, the rows, the clock and the verdict.
 3. Memory: before granting new wakes, `heavy-job memory --need <rc_wake_need_pct x new grants>` (default 3 % per
-   session). GO grants; WAIT or UNKNOWN grants nothing. A verdict is cached for one watcher poll (120 s) and answers a
+   session). GO grants; WAIT or UNKNOWN grants nothing. `heavy-job` answers a usage error when the need plus its
+   reserve (`memory_reserve_pct` of its own piece, 15 by default) passes 100, so `rc_wakes_per_pass` is clamped to
+   `(100 - reserve) // rc_wake_need_pct` and `rc` prints a `NOTE` saying so; a need that not even one wake fits is said
+   in the same `NOTE`, and an exit 2 is logged in `rc.log` instead of passing as a silent UNKNOWN. A verdict is cached for one watcher poll (120 s) and answers a
    later question it covers (a GO for at least that need, a WAIT for at most that need). Without `heavy-job` installed
    (the module is optional) there is no admission to pass.
 4. Time budget. The end-of-turn hook is cut at 4 s and other checks run after this one, so in the hook the memory
@@ -93,7 +99,8 @@ A session without a process is proposed for a wake only through an admission:
 A session left out is `deferred`: `memory`, `cap` or `priority`. `rc` shows it (`deferred=memory`, «aplazada por memoria»), the
 census shows `rc=off(aplazada por memoria)`, and `status` adds `rc_deferred` (JSON) and one `RC-DEFERRED` line. A
 deferred session is not in `RCOFF` and does not block the end of a turn: it is neither a failure nor a refusal.
-Sessions with a process are never deferred.
+The mark has no expiry: it is shown while the session still has no process and no `on` report, and a grant, an `on`
+report or a process again clears it from view. Sessions with a process are never deferred.
 
 A session that `RCOFF` names also blocks the end of its supervisor's turn, naming each session at most twice in each
 `rc_block_window_min` minutes (default 60), whatever the set it comes in. Counting per set, as before, restarted from
