@@ -950,14 +950,54 @@ def bump(path, key, limit, now=None, keep_s=48 * 3600):
     return True
 
 
+def same_process(rec, snap):
+    """True when the process a cached record names is still running: the pid exists and started when the record says
+    (its `wid` ends with the start second), so a recycled pid is not taken for the wait that ended."""
+    try:
+        started = int(str(rec['wid']).rsplit(':', 1)[-1])
+        return int(snap.procs[int(rec['pid'])]['start']) == started
+    except (KeyError, ValueError, TypeError):
+        return False
+
+
+def drop_from_cache(key, wids):
+    """Take the records of `wids` out of the watcher's cache, so no later block repeats them before its next round."""
+    from . import lock as lock_mod
+    with lock_mod.Store():
+        cache = util.read_json(path_of(key, 'cache'), None)
+        if not isinstance(cache, dict) or not isinstance(cache.get('waits'), list):
+            return
+        cache['waits'] = [r for r in cache['waits'] if not (isinstance(r, dict) and r.get('wid') in wids)]
+        util.write_json_atomic(path_of(key, 'cache'), cache)
+
+
 def stop_block(owner, local):
-    """Stop-hook reason for a dead wait of a session of the project that nobody attended (or the owner's own), or ''."""
+    """Stop-hook reason for a dead wait of a session of the project that nobody attended (or the owner's own), or ''.
+    The cache may be 20 minutes old and the watcher does not run during the supervisor's turn: the process a record
+    names is looked up again, and a wait that has ended since is neither a block nor kept in the cache (review C2)."""
     key = owner.get('key')
     cache = read_cache(key, local)
     if cache is None:
         return ''
+    gone = set()
+    try:
+        return _stop_block(owner, local, key, cache, gone)
+    finally:
+        if gone:
+            try:
+                drop_from_cache(key, gone)
+            except OSError:
+                pass
+
+
+def _stop_block(owner, local, key, cache, gone):
+    snap = None
     for rec in cache.get('waits') or []:
         if not isinstance(rec, dict) or not rec.get('dead') or rec.get('driven'):
+            continue
+        snap = snap or snapshot()
+        if not same_process(rec, snap):
+            gone.add(rec.get('wid'))
             continue
         own = rec.get('session') == local
         if not own and attended(key, rec):
