@@ -4,7 +4,8 @@ The installer proper writes nothing outside the Claude dir. This command is the 
 modules that are installed:
 
 - units this toolkit has no generator in the pieces for are rendered from `global/systemd/*.in` (always with `%h`,
-  never a home path): `claude-routines` (module routines), `supervisor-watchdog` (module supervision) and, only when
+  never a home path): `claude-routines` (module routines), `supervisor-watchdog` (module supervision), `app-relaunch`
+  (module supervision, only once its config piece turns it on; through `machine-role exec-if-active`) and, only when
   the override declares the script that keeps the remote-control sessions alive, `claude-rc` (its ExecStart runs
   through `machine-role exec-if-active`, so a machine on standby starts nothing);
 - the pieces that already know how to install themselves are asked to: `claude-sessions-sync install` (accounts),
@@ -122,6 +123,16 @@ def collect(target: Path, ov, installed: dict) -> list[Entry]:
         out.append(Entry('supervisor-watchdog', 'own', {
             'supervisor-watchdog.service': render('supervisor-watchdog.service.in', {'CLAUDE_DIR': cdir, 'CLOUD_TESTS_SWEEP': sweep}),
             'supervisor-watchdog.timer': render('supervisor-watchdog.timer.in', {})}, ['supervisor-watchdog.timer']))
+        if _piece_config(target, 'app-relaunch').get('enabled') is True:
+            relaunch = f'/usr/bin/env python3 {cdir}/scripts/app-relaunch check'
+            if 'scripts/machine-role' in files:     # a standby machine relaunches nothing
+                relaunch = f'/usr/bin/env python3 {cdir}/scripts/machine-role exec-if-active -- {relaunch}'
+            out.append(Entry('app-relaunch', 'own', {
+                'app-relaunch.service': render('app-relaunch.service.in', {'RELAUNCH_EXEC': relaunch}),
+                'app-relaunch.timer': render('app-relaunch.timer.in', {})}, ['app-relaunch.timer']))
+        else:
+            out.append(Entry('app-relaunch', 'own',
+                             skip='its config piece has enabled false (off in the toolkit); turn it on in the override first'))
     if 'claude-rc' in (ov.machine.get('services') or []):
         script, why = _bin_script(target, ov, 'rc')
         if why:
