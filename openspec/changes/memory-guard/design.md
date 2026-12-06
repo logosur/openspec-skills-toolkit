@@ -113,7 +113,7 @@ hook also calls `prctl(PR_SET_PDEATHSIG, SIGTERM)`: when the wrapper dies, the c
 - `--detach` must survive the session: no flag and no guard. Product decision, 2026-12-06: with `pdeathsig` true a job
   dies with the session that launched it, and `--detach` is the way out; documented in the README, the rule and
   `heavy-job --help`.
-- Off switch: `pdeathsig: false` in the piece (the old behaviour: only the command gets the signal).
+- Off switch: `pdeathsig: false` in the piece (the old behaviour: no signal and no guard; when the launcher dies, the command and its children keep running).
 
 ## D3 — Admission by real pressure (cpu pool only)
 

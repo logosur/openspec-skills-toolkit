@@ -489,6 +489,19 @@ class DocumentedTest(ScopeCase):
         readme = (REPO_ROOT / 'README.md').read_text(encoding='utf-8')
         self.assertIn('with the session that launched them, while `--detach` survives', readme)
 
+    def test_no_text_says_that_the_command_still_gets_a_signal_with_pdeathsig_off(self):
+        """With `pdeathsig: false` there is no PR_SET_PDEATHSIG and no guard: nobody receives a signal."""
+        files = ('global/scripts/heavy-job', 'global/rules/trabajos-pesados.md',
+                 'openspec/changes/memory-guard/specs/memory-guard/spec.md', 'openspec/changes/memory-guard/design.md')
+        for name in files:
+            text = (REPO_ROOT / name).read_text(encoding='utf-8')
+            for false_claim in ('only the command gets the signal', 'only the command receives SIGTERM',
+                                'solo el comando recibe la señal'):
+                self.assertNotIn(false_claim, text, f'{name} says something false about pdeathsig: false')
+        rule = (REPO_ROOT / 'global/rules/trabajos-pesados.md').read_text(encoding='utf-8')
+        self.assertIn('al morir el lanzador no se para nada', rule)
+        self.assertIn('nothing is stopped when the launcher dies', (REPO_ROOT / 'global/scripts/heavy-job').read_text(encoding='utf-8'))
+
 
 class LooseScriptProtectionTest(unittest.TestCase):
     """2026-12-06 (review, point 7): the safety defaults live in scripts/toolkit/tests/__init__.py, which only runs when a
