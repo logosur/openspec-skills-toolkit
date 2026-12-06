@@ -298,6 +298,40 @@ class LostAndAdmissionTest(SignalAndGateTest):
         rows = {r['id']: r for r in json.loads(self.run_cli('sessions', '--dir', self.repo_dir, '--json').stdout)}
         self.assertEqual(rows['local_box']['rc'], 'off')
 
+    def test_off_written_on_a_session_without_a_process_keeps_it_lost(self):
+        """The app restarts and the task writes off on every session: that restarts no grace (review defect 1)."""
+        self.write_config(remote_control_always=True, rc_off_grace_min=30)
+        self.fake_heavy_job(0)
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertEqual(self.report('local_box', 'off').returncode, 0)   # what the task sees in list_sessions
+        row = self.rc_rows()['local_box']
+        self.assertEqual((row['state'], row['lost'], row['needs_wake']), ('off', True, True))
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.assertIn('local_box', self.stop())
+
+    def test_a_session_reported_off_without_a_process_is_lost_too(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=30)
+        self.fake_heavy_job(0)
+        self.kill('local_closer')
+        self.report('local_closer', 'off')   # never seen on: no process is enough
+        self.assertIn('RCOFF 1 local_closer', self.wait())
+
+    def test_a_lost_session_woken_again_stays_lost_until_reported_on(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=30)
+        self.fake_heavy_job(0)
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.report('local_box', 'off')
+        self.process('local_box')   # its supervisor woke it; Remote Control is not on yet
+        row = self.rc_rows()['local_box']
+        self.assertEqual((row['state'], row['lost'], row['needs_wake']), ('off', True, False))
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.assertIn('local_box', self.stop())
+        self.report('local_box', 'on')
+        self.assertFalse(self.rc_rows()['local_box']['lost'])
+        self.assertEqual(self.stop(), '')
+
     def test_a_live_session_reported_on_is_not_signalled(self):
         self.report('local_box', 'on')
         self.assertNotIn('RCOFF', self.wait())

@@ -16,8 +16,10 @@ reachable from a script, so the work is shared out:
 
 What the script computes by itself, from the CLI process files (the census column `live`): whether a session has a
 process, so whether it needs a wake first (`needs_wake`; the task's `--wake` is still accepted and changes nothing).
-Remote Control lives only while the session has a process, so a session last reported `on` that has lost its process
-counts as off at once (`lost`), without the grace: after an app restart the supervisor hears of it in its next poll.
+Remote Control lives only while the session has a process, so a reported session (`on` or `off`) without a process is
+`lost`: off at once, without the grace, whatever the task writes on it afterwards (after an app restart the task writes
+`off` on every session, and that restarts nothing). A lost session keeps `lost_at` until an `on` report, so once woken
+it still has no grace. The grace is only for a session that has a process and is off (switched off by hand).
 
 Waking a session to give it Remote Control starts a local process, so a wake passes the machine's memory admission
 (`heavy-job memory --need <rc_wake_need_pct x wakes>`) and at most `rc_wakes_per_pass` wakes are proposed in each
@@ -136,13 +138,37 @@ def deferred_of(entry, now=None):
     return entry['deferred'] if 0 <= now - stamp < max(2 * RC_POLL_S, settings.RC_WAKE_PASS_MIN * 60) else None
 
 
+def is_lost(entry, has_process):
+    """A reported session (on or off) without a process, or one that lost its process since its last `on` report
+    (`lost_at`, kept until the next `on`): Remote Control lives only while the session has a process, so it is off
+    whatever was reported, and the grace never applies. Writing `off` on it changes nothing."""
+    entry = entry if isinstance(entry, dict) else {}
+    if entry.get('state') not in ('on', 'off'):
+        return False
+    return not has_process or util.num(entry.get('lost_at')) is not None
+
+
 def effective(entry, has_process):
-    """(state, lost) of a session from what was reported and whether it has a process: Remote Control lives only while
-    the session has one, so a session reported `on` without a process has lost it."""
+    """(state, lost) of a session from what was reported and whether it has a process (`is_lost`)."""
     state = entry.get('state') if entry.get('state') in ('on', 'off') else 'unknown'
-    if state == 'on' and not has_process:
+    if is_lost(entry, has_process):
         return 'off', True
     return state, False
+
+
+def mark_lost(sids, now):
+    """Persist `lost_at` on the reported sessions in `sids` that have no process yet, so a session woken again keeps
+    counting as lost (no grace) until an `on` report clears the mark."""
+    known = state_load()['sessions']
+    todo = [s for s in sids if isinstance(known.get(s), dict) and known[s].get('state') in ('on', 'off')
+            and util.num(known[s].get('lost_at')) is None]
+    if not todo:
+        return
+    with state_locked() as data:
+        for sid in todo:
+            entry = data['sessions'].get(sid)
+            if isinstance(entry, dict) and util.num(entry.get('lost_at')) is None:
+                entry['lost_at'] = now
 
 
 def wanted(now=None):
@@ -195,14 +221,17 @@ def cmd_rc(args):
                 entry['declined_at'] = now
             elif args.state == 'on':
                 entry.update(state='on', off_since=None)
-                for field in ('declined_at', 'needs_wake', 'wake_reported', 'deferred', 'deferred_at'):
+                for field in ('declined_at', 'needs_wake', 'wake_reported', 'deferred', 'deferred_at', 'lost_at'):
                     entry.pop(field, None)
             else:
-                # whether it needs a wake is computed from its process (`wanted`); the task's --wake is only kept
+                # whether it needs a wake is computed from its process (`wanted`); the task's --wake is only kept.
+                # Off on a session without a process restarts nothing: it is lost (`lost_at`), with no grace.
                 entry.pop('needs_wake', None)
                 entry.update(state='off', wake_reported=bool(args.wake))
                 if not util.num(entry.get('off_since')):
                     entry['off_since'] = now
+                if not rows[sid]['live'] and util.num(entry.get('lost_at')) is None:
+                    entry['lost_at'] = now
             data['sessions'][sid] = entry
         print(f'recorded {sid}')
         return 0
@@ -212,6 +241,10 @@ def cmd_rc(args):
         for sid in [s for s in data['sessions'] if s not in live]:
             del data['sessions'][sid]
             data['wakes'].pop(sid, None)
+        for row in rows:   # lost without a process: keep counting it lost after a wake, until an `on` report
+            entry = data['sessions'].get(row['session_id'])
+            if row['lost'] and not row['live'] and isinstance(entry, dict) and util.num(entry.get('lost_at')) is None:
+                entry['lost_at'] = now
     notes = [] if settings.RC_ALWAYS else ['remote_control_always is off (config piece supervision): nothing is wanted']
     if args.json:
         print(json.dumps({'enabled': settings.RC_ALWAYS, 'off_grace_min': settings.RC_OFF_GRACE_MIN,
@@ -229,9 +262,10 @@ def cmd_rc(args):
 
 
 def off_rows(key, now=None):
-    """The sessions of lock `key` that must get Remote Control back, before the admission of wakes: reported off for
-    longer than the grace, or reported on and now without a process (lost with it: no grace), still wanted (a live app
-    record) and not refused in the last 24 h. Each row says whether it needs a wake (no live process)."""
+    """The sessions of lock `key` that must get Remote Control back, before the admission of wakes: lost (no process,
+    whatever was reported, or woken again since it lost it: `is_lost`, no grace), or live and reported off for longer
+    than the grace (someone switched it off by hand); still wanted (a live app record) and not refused in the last 24 h.
+    Each row says whether it needs a wake (no live process)."""
     now = time.time() if now is None else now
     live = live_ids()
     entries = {}
@@ -239,16 +273,18 @@ def off_rows(key, now=None):
         if not isinstance(e, dict) or e.get('lock') != key or declined(e, now):
             continue
         since = util.num(e.get('off_since'))
-        if e.get('state') == 'off' and since is not None and now - since > settings.RC_OFF_GRACE_MIN * 60:
+        if is_lost(e, sid in live):
             entries[sid] = e
-        elif e.get('state') == 'on' and sid not in live:
+        elif e.get('state') == 'off' and since is not None and now - since > settings.RC_OFF_GRACE_MIN * 60:
             entries[sid] = e
     if not entries:
         return []
     records = titles.app_records(sorted(entries))
-    return [{'session_id': sid, 'role': e.get('role') or titles.CHILD_ROLE, 'needs_wake': sid not in live,
-             'lost': e.get('state') == 'on'}
+    rows = [{'session_id': sid, 'role': e.get('role') or titles.CHILD_ROLE, 'needs_wake': sid not in live,
+             'lost': is_lost(e, sid in live)}
             for sid, e in sorted(entries.items()) if sid in records and not records[sid].get('isArchived')]
+    mark_lost([r['session_id'] for r in rows if r['needs_wake']], now)
+    return rows
 
 
 def wake_order(row):

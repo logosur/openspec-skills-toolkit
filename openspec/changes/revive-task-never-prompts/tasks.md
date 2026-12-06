@@ -50,3 +50,12 @@ time, after `heavy-job memory --need 3` answers GO. `RC` means
 - [x] 6.2 `python3 scripts/validate-toolkit.py`, `python3 scripts/privacy-check.py --range origin/develop..HEAD`,
       `openspec validate revive-task-never-prompts --strict`. Check: all pass.
       Evidence: 0 errors, 0 findings, valid.
+
+## 7. Fixes after the independent review
+
+Each fix has its own test; the note says which test fails when the fix is undone (checked in a copy outside the
+worktree).
+
+- [x] 7.1 Lost means no process, whatever was reported (design D3): `is_lost`, sticky `lost_at` until an `on` report;
+      the grace only for a live session that is off. Check: `RC` scenarios `off written on a session without a process`,
+      `reported off without a process`, `lost session woken again`.
