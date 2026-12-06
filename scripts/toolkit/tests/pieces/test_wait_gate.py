@@ -492,5 +492,19 @@ class FailOpenTest(GateBase):
         self.assertEqual(self.log('errors.log'), '')
 
 
+class AdviceTextTest(unittest.TestCase):
+    """What the toolkit tells a session to type must not be something its own gate denies."""
+
+    def test_the_detach_output_and_the_rule_suggest_a_bounded_wait(self):
+        source = (REPO_ROOT / 'global/scripts/heavy-job').read_text()
+        line = next(l for l in source.splitlines() if 'Resultado: heavy-job wait' in l)
+        self.assertIn('--timeout', line)
+        rule = (REPO_ROOT / 'global/rules/trabajos-pesados.md').read_text()
+        mentions = [l for l in rule.splitlines() if 'heavy-job wait <id>' in l]
+        self.assertTrue(mentions)
+        for l in mentions:
+            self.assertIn('--timeout', l)
+
+
 if __name__ == '__main__':
     unittest.main()
