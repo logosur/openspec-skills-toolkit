@@ -246,6 +246,103 @@ class RemoteControl(ServicesBase):
         self.assertIn('machine.bin', out)
 
 
+class AppRelaunchIsGatedByItsConfig(ServicesBase):
+    modules = 'core,supervision'
+
+    def test_no_unit_while_off_and_both_units_once_its_config_turns_it_on(self):
+        self.install()
+        code, out = self.svc()
+        self.assertEqual(code, 0, out)
+        self.assertIn('skip     app-relaunch: its config piece has enabled false', out)
+        self.assertFalse((self.units / 'app-relaunch.service').exists())
+        self.assertFalse((self.units / 'app-relaunch.timer').exists())
+        self.write('config/app-relaunch.json', json.dumps({'enabled': True}), self.override)
+        self.install(override=True)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        service = (self.units / 'app-relaunch.service').read_text()
+        # a machine on standby relaunches nothing, and the app never inherits a PATH set by this unit
+        self.assertIn('ExecStart=/usr/bin/env python3 %h/.claude/scripts/machine-role exec-if-active -- '
+                      '/usr/bin/env python3 %h/.claude/scripts/app-relaunch check', service)
+        self.assertNotRegex(service, r'(?m)^Environment=')
+        self.assertNotIn(str(self.home), service)
+        self.assertRegex(service, r'(?m)^TimeoutStartSec=\d+(s|min)$')       # a oneshot has no start timeout by default
+        timer = (self.units / 'app-relaunch.timer').read_text()
+        self.assertIn('OnUnitActiveSec=1min', timer)
+        self.assertIn('AccuracySec=5s', timer)
+        self.assertEqual(self.calls(), [])
+        code, out = self.svc('--enable', override=True)
+        self.assertEqual(code, 0, out)
+        self.assertIn('systemctl --user enable --now app-relaunch.timer', self.calls())
+
+
+class AppRelaunchTurnedOffAgain(ServicesBase):
+    """Turning the piece off after it was on must leave nothing ticking: a timer that keeps firing prints `OFF` forever."""
+    modules = 'core,supervision'
+
+    def turn(self, value: bool) -> None:
+        self.write('config/app-relaunch.json', json.dumps({'enabled': value}), self.override)
+        self.install(override=True)
+
+    def setUp(self):
+        super().setUp()
+        self.turn(True)
+
+    def test_enabled_then_off_disables_and_removes_both_units(self):
+        code, out = self.svc('--enable', override=True)
+        self.assertEqual(code, 0, out)
+        self.assertTrue((self.units / 'app-relaunch.timer').is_file())
+        before = len(self.calls())
+        self.turn(False)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        self.assertIn('skip     app-relaunch: its config piece has enabled false', out)
+        self.assertIn('removed  ', out)
+        self.assertFalse((self.units / 'app-relaunch.service').exists())
+        self.assertFalse((self.units / 'app-relaunch.timer').exists())
+        later = self.calls()[before:]
+        self.assertEqual(later, ['systemctl --user disable --now app-relaunch.timer', 'systemctl --user daemon-reload'])
+        record = json.loads((self.target / 'toolkit/services.json').read_text())
+        self.assertEqual([u['path'] for u in record['units'] if 'app-relaunch' in u['path']], [])
+        code, out = self.svc(override=True)                   # a second run has nothing left to retire
+        self.assertNotIn('removed', out)
+        self.assertEqual(self.calls()[before + 2:], [])
+
+    def test_written_without_enable_then_off_removes_the_files_and_calls_no_systemctl(self):
+        code, out = self.svc(override=True)
+        self.assertTrue((self.units / 'app-relaunch.timer').is_file())
+        self.turn(False)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        self.assertFalse((self.units / 'app-relaunch.timer').exists())
+        self.assertFalse((self.units / 'app-relaunch.service').exists())
+        self.assertEqual(self.calls(), [])
+
+    def test_a_unit_edited_by_hand_stays(self):
+        self.svc('--enable', override=True)
+        (self.units / 'app-relaunch.service').write_text('[Service]\nExecStart=/bin/true\n')
+        self.turn(False)
+        code, out = self.svc(override=True)
+        self.assertIn('kept     ', out)
+        self.assertTrue((self.units / 'app-relaunch.service').is_file())
+        self.assertFalse((self.units / 'app-relaunch.timer').exists())
+
+    def test_a_dry_run_names_what_it_would_retire_and_removes_nothing(self):
+        self.svc('--enable', override=True)
+        self.turn(False)
+        before = len(self.calls())
+        code, out = self.svc('--dry-run', override=True)
+        self.assertIn('retire   ', out)
+        self.assertTrue((self.units / 'app-relaunch.timer').is_file())
+        self.assertEqual(self.calls()[before:], [])
+
+    def test_off_from_the_start_has_nothing_to_retire(self):
+        self.turn(False)
+        code, out = self.svc(override=True)
+        self.assertNotIn('removed', out)
+        self.assertNotIn('retire', out)
+
+
 class FallbackIsGatedByItsConfig(ServicesBase):
     modules = 'core,accounts,provider-fallback'
 
