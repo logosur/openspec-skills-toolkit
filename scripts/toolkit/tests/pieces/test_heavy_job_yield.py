@@ -159,7 +159,9 @@ class YieldTest(YieldCase):
         self.enable(streak_max_min=0.1)                                       # long enough to queue both waiters first
         job_id = self.resumable(YIELDING)
         self.wait_until(lambda: self.log_lines() == ['R1-start'], what='the first run')
+        # one after the other: two processes started together queue in whatever order they happen to reach the lock
         first = self.waiter('W1')
+        self.wait_until(lambda: len(self.status()['queue']) == 1, timeout=5, what='the first waiter in the queue')
         second = self.waiter('W2')
         self.wait_until(lambda: len(self.status()['queue']) == 2, timeout=5, what='both waiters in the queue')
         self.assertEqual(self.run_in(self.mine, 'wait', job_id, '--timeout', '60').returncode, 0)
