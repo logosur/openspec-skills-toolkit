@@ -64,3 +64,5 @@ Each item: its own commit, its own test, spec and README updated when the behavi
       `Pressure` tests.
 - [x] 10.4 `services` retires the units of a piece turned off after it was on. Check: `SV` `AppRelaunchTurnedOffAgain`.
 - [x] 10.5 An unreadable `/proc` is unknown, not dead. Check: `AR` `UnknownTable` tests.
+- [x] 10.6 The scan reads another user's command line never, and the service has a finite `TimeoutStartSec`. Check:
+      `AR` `Cost` test, `SV` units test.
