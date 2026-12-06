@@ -51,8 +51,9 @@ ANNOUNCE_ONCE_S = 10 ** 9             # a set is announced once (the 48 h memory
 NO_RC_ENV = 'SUPERVISOR_SELFTEST_NO_RC'   # the self-test switches the Stop gate off, as with the titles gate
 
 ROLE_ORDER = {'supervisor': 0, 'questions': 1, 'closer': 2}   # wakes are granted in this order, children last
-MEMORY_CACHE_S = 60                   # a memory verdict is reused this long for the same need
-MEMORY_TIMEOUT_S = 15                 # `heavy-job memory` slower than this is no verdict (treated as WAIT)
+MEMORY_CACHE_S = RC_POLL_S           # a verdict is reused this long (one watcher poll), so the end-of-turn hook finds it
+MEMORY_TIMEOUT_S = 15                 # outside a hook, `heavy-job memory` slower than this is no verdict (UNKNOWN)
+HOOK_MEMORY_TIMEOUT_S = 1             # in the end-of-turn hook (cut at 4 s): no fresh cache and slower than this, UNKNOWN
 DEFERRED_KINDS = {'memory': 'aplazada por memoria', 'cap': 'aplazada: cupo de despertares de esta pasada',
                   'priority': 'aplazada: antes va la sesión de preguntas de otra supervisión'}
 TOP_ROLES = ('supervisor', 'questions')   # never held back for another supervision's questions session
@@ -174,11 +175,12 @@ def mark_lost(sids, now):
                 entry['lost_at'] = now
 
 
-def wanted(now=None):
+def wanted(now=None, ids=None):
     """[row] for every session that must have Remote Control, with what the app last reported about it and what the
-    script knows by itself (a live process, Remote Control lost with it, a deferred wake)."""
+    script knows by itself (a live process, Remote Control lost with it, a deferred wake). `ids` limits the rows, and the
+    read of the app's records, to those sessions."""
     now = time.time() if now is None else now
-    records = titles.app_records()
+    records = titles.app_records(sorted(set(ids)) if ids is not None else None)
     known = state_load()['sessions']
     live = live_ids()
     rows = []
@@ -203,41 +205,62 @@ def row_line(row):
     return f'RC {row["session_id"]} {row["role"]} {row["lock"]} state={row["state"]}{extra}'
 
 
+def record(data, sid, state, row, now, args):
+    """Write one report (`state` on|off) or, with state None, a refusal the supervisor received, under the caller's lock."""
+    entry = data['sessions'].get(sid) if isinstance(data['sessions'].get(sid), dict) else {}
+    entry.update(role=row['role'], lock=row['lock'], project=row['project'], checked_at=now)
+    if state is None:
+        entry['declined_at'] = now
+    elif state == 'on':
+        entry.update(state='on', off_since=None)
+        for field in ('declined_at', 'needs_wake', 'wake_reported', 'deferred', 'deferred_at', 'lost_at'):
+            entry.pop(field, None)
+    else:
+        # whether it needs a wake is computed from its process (`wanted`); the task's --wake is only kept.
+        # Off on a session without a process restarts nothing: it is lost (`lost_at`), with no grace.
+        entry.pop('needs_wake', None)
+        entry.update(state='off', wake_reported=bool(args.wake))
+        if not util.num(entry.get('off_since')):
+            entry['off_since'] = now
+        if not row['live'] and util.num(entry.get('lost_at')) is None:
+            entry['lost_at'] = now
+    data['sessions'][sid] = entry
+
+
+def report_items(args):
+    """[(id, state)] from `--report ID [ID ...] --state on|off` or `--report ID=on ID=off ...` (both may mix); dies
+    with 2 when an id has no state."""
+    out = []
+    for item in args.report or []:
+        sid, _, state = item.partition('=')
+        state = state or args.state
+        if not sid or state not in ('on', 'off'):
+            util.die(f'rc --report {item}: needs a state (ID=on|off, or --state on|off)', 2)
+        out.append((sid, state))
+    return out
+
+
 def cmd_rc(args):
-    """`rc [--json]`, `rc --report ID --state on|off [--wake]`, `rc --declined ID`."""
+    """`rc [--json]`, `rc --report ID [ID ...] --state on|off [--wake]`, `rc --report ID=on|off [ID=on|off ...]`,
+    `rc --declined ID`. One call reads the app's records once, only for the sessions it names."""
     now = time.time()
     if args.report and args.declined:
         util.die('rc: --report and --declined are two different calls', 2)
     if args.report or args.declined:
-        sid = args.report or args.declined
-        rows = {row['session_id']: row for row in wanted(now)}
-        if sid not in rows:
+        items = report_items(args) if args.report else [(args.declined, None)]
+        rows = {row['session_id']: row for row in wanted(now, [sid for sid, _ in items])}
+        missing = [sid for sid, _ in items if sid not in rows]
+        for sid in missing:
             print(f'NOT-WANTED {sid}: not a session of a supervision that must have Remote Control (the option '
                   'remote_control_always is off, its project is paused, or the session is archived)', file=sys.stderr)
-            return 1
-        if args.report and args.state not in ('on', 'off'):
-            util.die('rc --report <id> needs --state on|off', 2)
         with state_locked() as data:
-            entry = data['sessions'].get(sid) if isinstance(data['sessions'].get(sid), dict) else {}
-            entry.update(role=rows[sid]['role'], lock=rows[sid]['lock'], project=rows[sid]['project'], checked_at=now)
-            if args.declined:
-                entry['declined_at'] = now
-            elif args.state == 'on':
-                entry.update(state='on', off_since=None)
-                for field in ('declined_at', 'needs_wake', 'wake_reported', 'deferred', 'deferred_at', 'lost_at'):
-                    entry.pop(field, None)
-            else:
-                # whether it needs a wake is computed from its process (`wanted`); the task's --wake is only kept.
-                # Off on a session without a process restarts nothing: it is lost (`lost_at`), with no grace.
-                entry.pop('needs_wake', None)
-                entry.update(state='off', wake_reported=bool(args.wake))
-                if not util.num(entry.get('off_since')):
-                    entry['off_since'] = now
-                if not rows[sid]['live'] and util.num(entry.get('lost_at')) is None:
-                    entry['lost_at'] = now
-            data['sessions'][sid] = entry
-        print(f'recorded {sid}')
-        return 0
+            for sid, state in items:
+                if sid not in missing:
+                    record(data, sid, state, rows[sid], now, args)
+        for sid, _ in items:
+            if sid not in missing:
+                print(f'recorded {sid}')
+        return 1 if missing else 0
     rows = wanted(now)
     with state_locked() as data:   # a session that is no longer wanted (archived, project paused, option off) is forgotten
         live = {r['session_id'] for r in rows}
@@ -306,23 +329,42 @@ def heavy_job_argv():
     return argv
 
 
-def memory_verdict(need, now=None):
+def cached_verdict(need, now):
+    """A fresh cached verdict that answers `need`: a GO asked for at least as much, a WAIT for at most as much, or the
+    same need; else None."""
+    cached = state_load().get('memory')
+    if not isinstance(cached, dict) or util.num(cached.get('at')) is None or util.num(cached.get('need')) is None:
+        return None
+    if not 0 <= now - cached['at'] < MEMORY_CACHE_S:
+        return None
+    verdict, asked = cached.get('verdict'), cached['need']
+    if (verdict == 'GO' and asked >= need) or (verdict == 'WAIT' and asked <= need) or (
+            verdict == 'UNKNOWN' and asked == need):
+        return verdict
+    return None
+
+
+def memory_verdict(need, now=None, hook=False):
     """GO, WAIT or UNKNOWN for `need` % of the RAM, from `heavy-job memory --need`; GO without heavy-job (nothing to
-    pass). A verdict is reused for MEMORY_CACHE_S for the same need. Never raises."""
+    pass). A fresh cached verdict is used first (`cached_verdict`). In the end-of-turn hook (`hook`) a query without a
+    fresh cache gets HOOK_MEMORY_TIMEOUT_S, and an UNKNOWN from that short query is not cached (the watcher asks again
+    with the long timeout). Never raises."""
     now = time.time() if now is None else now
     argv = heavy_job_argv()
     if argv is None:
         return 'GO'
-    cached = state_load().get('memory')
-    if (isinstance(cached, dict) and cached.get('need') == need and util.num(cached.get('at')) is not None
-            and 0 <= now - cached['at'] < MEMORY_CACHE_S and cached.get('verdict') in ('GO', 'WAIT', 'UNKNOWN')):
-        return cached['verdict']
+    cached = cached_verdict(need, now)
+    if cached:
+        return cached
     try:
-        code = subprocess.run(argv + ['memory', '--need', f'{need:g}'], capture_output=True, text=True,
-                              timeout=MEMORY_TIMEOUT_S).returncode
+        code = subprocess.run(argv + ['memory', '--need', f'{need:g}'], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=HOOK_MEMORY_TIMEOUT_S if hook else MEMORY_TIMEOUT_S).returncode
         verdict = {0: 'GO', 75: 'WAIT'}.get(code, 'UNKNOWN')
     except (OSError, subprocess.SubprocessError):
         verdict = 'UNKNOWN'
+    if hook and verdict == 'UNKNOWN':
+        return verdict
     with state_locked() as data:
         data['memory'] = {'at': now, 'need': need, 'verdict': verdict}
     return verdict
@@ -389,7 +431,7 @@ def decide(data, wake, now, verdict, covered, cap, window, key=None):
     return decided
 
 
-def admit(rows, now=None, key=None):
+def admit(rows, now=None, key=None, hook=False):
     """The rows to propose now. A row with a process always goes. A row that needs a wake goes only when it was granted
     in the current pass, or there is room under `rc_wakes_per_pass` machine-wide and `heavy-job memory` answers GO for
     the new grants, in the order supervisor, questions, closer, children. The others are marked deferred (`memory` or
@@ -409,7 +451,7 @@ def admit(rows, now=None, key=None):
     cap = int(settings.RC_WAKES_PER_PASS)
     seen = live_grants(state_load(), time.time() if now is None else now, window)
     covered = min(max(0, cap - len(seen)), len([r for r in wake if r['session_id'] not in seen]))
-    verdict = memory_verdict(settings.RC_WAKE_NEED_PCT * covered) if covered else None
+    verdict = memory_verdict(settings.RC_WAKE_NEED_PCT * covered, hook=hook) if covered else None
     with state_locked() as data:
         stamp = time.time() if now is None else now   # read under the lock
         decided = decide(data, wake, stamp, verdict, covered, cap, window, key)
@@ -428,10 +470,11 @@ def admit(rows, now=None, key=None):
     return sorted(ready + granted, key=wake_order)
 
 
-def signal_rows(key, now=None):
-    """off_rows of lock `key` after the admission of wakes: what RCOFF names and the end-of-turn block asks for."""
+def signal_rows(key, now=None, hook=False):
+    """off_rows of lock `key` after the admission of wakes: what RCOFF names and the end-of-turn block asks for (`hook`:
+    the short memory query of the end-of-turn hook)."""
     rows = off_rows(key, now)
-    return admit(rows, now, key)
+    return admit(rows, now, key, hook)
 
 
 def deferred_rows(key, now=None):
@@ -475,7 +518,7 @@ def stop_block(owner, local):
     try:
         if not settings.RC_ALWAYS or os.environ.get(NO_RC_ENV) or not eligible(owner):
             return ''
-        rows = signal_rows(owner.get('key'))
+        rows = signal_rows(owner.get('key'), hook=True)
         if not rows:
             return ''
         key, sig = owner.get('key'), digest(rows)

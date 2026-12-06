@@ -3,14 +3,14 @@
 ### Requirement: The revive task never asks the developer
 
 The scheduled task `reanimar-supervisoras` SHALL only read the Remote Control state (`list_sessions`) and record it
-(`rc --report <id> --state on|off`). It SHALL NOT call `set_remote_control`, SHALL NOT run `rc --declined`, and SHALL
+for all the sessions in one call (`rc --report <id>=on|off …`). It SHALL NOT call `set_remote_control`, SHALL NOT run `rc --declined`, and SHALL
 forbid any tool that asks the developer for approval.
 
 #### Scenario: A session of a supervision is off
 
 - **GIVEN** `remote_control_always` on and a questions session whose Remote Control is off
 - **WHEN** the task runs its step 4
-- **THEN** it records `rc --report <id> --state off` and calls no tool that opens an approval dialog
+- **THEN** it records it with `rc --report <id>=off` and calls no tool that opens an approval dialog
 
 ### Requirement: Scheduled tasks are checked against the approval list
 
@@ -103,6 +103,18 @@ moment their supervisors are back. A session left out SHALL be shown as deferred
   with a process, memory GO and the defaults
 - **WHEN** their watchers poll every 2 minutes
 - **THEN** every questions session is on in less than 20 minutes, before the auxiliaries; with memory WAIT none is woken
+
+#### Scenario: A slow heavy-job in the end-of-turn hook
+
+- **GIVEN** a questions session to wake, no fresh cached verdict and a `heavy-job` that answers after 6 s
+- **WHEN** the supervisor ends its turn
+- **THEN** the hook finishes in well under 4 s, does not block, and leaves no cached verdict
+
+#### Scenario: The task reports every session in one call
+
+- **GIVEN** three sessions of a supervision seen in `list_sessions`
+- **WHEN** the task runs `rc --report <id>=on <id>=off <id>=off`
+- **THEN** the three states are recorded by that one call
 
 #### Scenario: Sessions with a process need no admission
 

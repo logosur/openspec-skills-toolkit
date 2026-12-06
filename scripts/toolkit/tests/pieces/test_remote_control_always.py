@@ -46,14 +46,15 @@ class Base(sl.TitlesBase):
         for sid in sids:
             os.remove(os.path.join(self.cli_dir, sid + '.json'))
 
-    def fake_heavy_job(self, code):
-        """`heavy-job memory` answers with exit `code` (0 GO, 75 WAIT) and logs its arguments."""
+    def fake_heavy_job(self, code, sleep=0):
+        """`heavy-job memory` answers with exit `code` (0 GO, 75 WAIT) after `sleep` s and logs its arguments."""
         self.hj_log = os.path.join(self.tmp, 'heavy-job.log')
         path = os.path.join(self.tmp, 'fake-heavy-job')
         with open(path, 'w') as handle:
-            handle.write('#!/usr/bin/env python3\nimport sys\n'
+            handle.write('#!/usr/bin/env python3\nimport sys, time\n'
                          'if sys.argv[1:2] != ["memory"]:\n    print("{}")\n    sys.exit(0)\n'   # status, queue: idle
                          f'open({self.hj_log!r}, "a").write(" ".join(sys.argv[1:]) + "\\n")\n'
+                         f'time.sleep({sleep})\n'
                          f'sys.exit({code})\n')
         os.chmod(path, 0o755)
         self.env['SUPERVISOR_HEAVY_JOB'] = path
@@ -529,6 +530,59 @@ class PriorityTest(Base):
 
     def stop(self):
         return SignalAndGateTest.stop(self)
+
+
+class HookBudgetTest(Base):
+    """The end-of-turn hook stays far under its 4 s cut with a slow `heavy-job` (review defect 4)."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_config(remote_control_always=True, rc_off_grace_min=10)
+
+    off = PriorityTest.off
+    stop = SignalAndGateTest.stop
+
+    def test_a_slow_heavy_job_costs_the_hook_one_second_at_most(self):
+        self.fake_heavy_job(0, sleep=6)
+        self.off('local_box', 20)
+        self.kill('local_box')
+        started = time.monotonic()
+        block = self.stop()
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 2.5)
+        self.assertEqual(block, '')                       # no answer: UNKNOWN, neither a block nor a proposal
+        self.assertEqual(self.wanted()['local_box']['deferred'], 'memory')
+        with open(self.state_path()) as handle:
+            self.assertNotIn('memory', json.load(handle))   # the short query's UNKNOWN is not cached for the watcher
+
+    def test_the_hook_uses_the_watchers_fresh_verdict(self):
+        self.fake_heavy_job(0, sleep=6)
+        self.off('local_box', 20)
+        self.kill('local_box')
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        data['memory'] = {'at': time.time(), 'need': 6, 'verdict': 'GO'}   # the watcher asked for two wakes a moment ago
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+        started = time.monotonic()
+        self.assertIn('local_box', self.stop())
+        self.assertLess(time.monotonic() - started, 2.5)
+        self.assertEqual(self.hj_calls(), [])
+
+    def test_one_report_call_records_several_sessions(self):
+        r = self.rc('--report', 'local_box=on', 'local_child=off', 'local_closer=off')
+        self.assertEqual(r.stdout.split(), ['recorded', 'local_box', 'recorded', 'local_child', 'recorded', 'local_closer'])
+        rows = self.wanted()
+        self.assertEqual([rows[s]['state'] for s in ('local_box', 'local_child', 'local_closer')], ['on', 'off', 'off'])
+        r = self.rc('--report', 'local_box', 'local_nobody', '--state', 'off', check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('NOT-WANTED local_nobody', r.stderr)
+        self.assertEqual(self.wanted()['local_box']['state'], 'off')   # the known one is still recorded
+        self.assertEqual(self.rc('--report', 'local_box', check=False).returncode, 2)
+
+    def test_the_task_reports_every_session_in_one_call(self):
+        task = (sl.REPO_ROOT / 'global/scheduled-tasks/reanimar-supervisoras/SKILL.md').read_text(encoding='utf-8')
+        self.assertIn('rc --report <session_id>=on <session_id>=off', task)
 
 
 class DeadSupervisorTextTest(Base):

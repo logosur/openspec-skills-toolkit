@@ -66,8 +66,15 @@ A session without a process is proposed for a wake only through an admission:
    a copy; and no call grants more than the number its memory verdict covered. The decision is a pure function
    (`rc.decide`) of the state, the rows, the clock and the verdict.
 3. Memory: before granting new wakes, `heavy-job memory --need <rc_wake_need_pct x new grants>` (default 3 % per
-   session). GO grants; WAIT or UNKNOWN grants nothing; the verdict is cached 60 s. Without `heavy-job` installed (the
-   module is optional) there is no admission to pass.
+   session). GO grants; WAIT or UNKNOWN grants nothing. A verdict is cached for one watcher poll (120 s) and answers a
+   later question it covers (a GO for at least that need, a WAIT for at most that need). Without `heavy-job` installed
+   (the module is optional) there is no admission to pass.
+4. Time budget. The end-of-turn hook is cut at 4 s and other checks run after this one, so in the hook the memory
+   question uses the fresh cached verdict or, without one, waits at most 1 s; no answer is UNKNOWN (no block, no
+   proposal), and that UNKNOWN is not cached, so the watcher asks again with its long timeout (15 s) outside any hook.
+   `sessions` and `status` never ask `heavy-job`: they only read what the last admission stored. `rc --report` takes
+   several sessions in one call (`ID=on ID=off …`, or bare ids with `--state`) and reads the app's records once, only
+   for the sessions it names; the task reports all of them in one call.
 
 A session left out is `deferred`: `memory`, `cap` or `priority`. `rc` shows it (`deferred=memory`, «aplazada por memoria»), the
 census shows `rc=off(aplazada por memoria)`, and `status` adds `rc_deferred` (JSON) and one `RC-DEFERRED` line. A
