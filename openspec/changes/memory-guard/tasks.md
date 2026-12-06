@@ -52,7 +52,8 @@ killed. Locally at most five test files per command and one test command at a ti
       `supervisor-lock skill-lint` does not get worse.
 - [x] 7.2 Merge `origin/develop`, privacy check of the range, `openspec validate memory-guard --strict`.
       Check: all pass; the branch is pushed and the PR is a draft against `develop`.
-- [ ] 7.3 Full suite in the cloud and independent review (the supervisor's part, not this branch's).
+- [x] 7.3 Full suite in the cloud and independent review: green in the cloud for the integrated commit, and the
+      independent review found it fit.
 
 ## 8. Fixes from the independent review
 
