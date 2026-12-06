@@ -308,16 +308,36 @@ def run(target: Path, ov, enable: bool, dry_run: bool) -> int:
                         continue
                     backup = None
                     was_by_hand = False
-                    if old is not None and sha(old) != units.get(str(path), {}).get('sha256'):
+                    previous = units.get(str(path), {})
+                    if old is not None and sha(old) != previous.get('sha256'):
                         backup = f'{path}.bak-{stamp}'
-                        was_by_hand = path.suffix == '.timer' and _enabled_by_hand(ud, name)
+                        n = 1
+                        while Path(backup).exists():        # two runs in the same second never overwrite a saved copy
+                            n += 1
+                            backup = f'{path}.bak-{stamp}-{n}'
+                        # a path the record already has is our unit, edited since: whatever link is in `*.wants` is ours or
+                        # was made by the owner for OUR timer, never one for a unit of the owner's own that this copy
+                        # replaced. Only a path the record did not have held the owner's unit, and only its link is given
+                        # back when that copy returns
+                        was_by_hand = (path.suffix == '.timer' and str(path) not in units and _enabled_by_hand(ud, name))
                         path.rename(backup)
                     path.write_text(text, encoding='utf-8')
-                    previous = units.get(str(path), {})
-                    units[str(path)] = {'path': str(path), 'sha256': sha(text), 'backup': backup or previous.get('backup'),
-                                        'enabled': bool(previous.get('enabled')),
-                                        'backup_enabled': was_by_hand if backup else bool(previous.get('backup_enabled'))}
-                    print(f'wrote    {_short(path)}' + (f' (the old one is {_short(Path(backup))})' if backup else ''))
+                    saved = previous.get('backup') if previous.get('backup') and Path(previous['backup']).is_file() else None
+                    if backup and saved:
+                        # the owner's own unit was saved the first time: that is the copy that comes back. The unit moved
+                        # aside now is our own, edited since, and stays where it is as a plain file
+                        keep, keep_enabled = saved, bool(previous.get('backup_enabled'))
+                    elif backup:
+                        keep, keep_enabled = backup, was_by_hand
+                    else:
+                        keep, keep_enabled = previous.get('backup'), bool(previous.get('backup_enabled'))
+                    units[str(path)] = {'path': str(path), 'sha256': sha(text), 'backup': keep,
+                                        'enabled': bool(previous.get('enabled')), 'backup_enabled': keep_enabled}
+                    if backup and saved:
+                        print(f'wrote    {_short(path)} (the copy edited since is {_short(Path(backup))}; the unit that was there '
+                              f'before stays saved in {_short(Path(saved))})')
+                    else:
+                        print(f'wrote    {_short(path)}' + (f' (the old one is {_short(Path(backup))})' if backup else ''))
             else:
                 r = subprocess.run(e.argv, capture_output=True, text=True, env=quiet)
                 tail = (r.stdout.strip().splitlines() or [''])[-1]

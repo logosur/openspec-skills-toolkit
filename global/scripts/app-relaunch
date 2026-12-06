@@ -565,6 +565,8 @@ def cmd_check(args) -> int:
 def run_check(args) -> int:
     cfg = config()
     if not cfg['enabled']:
+        if not args.dry_run:
+            clear_trouble()      # off: no tick writes the state any more, so an old episode can only end here
         print('OFF app-relaunch is off (config piece app-relaunch, enabled false); nothing checked')
         return 0
     if args.missing_for is not None and not args.dry_run:
