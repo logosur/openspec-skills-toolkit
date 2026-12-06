@@ -67,6 +67,24 @@ user has an active local graphical session, and this host holds a supervisor loc
 - **WHEN** `check` runs with every other condition met
 - **THEN** it relaunches
 
+### Requirement: An unreadable process table is unknown, never dead
+
+When the process table cannot be read, `check` SHALL decide nothing: no relaunch, no change to its clocks, one trail
+line per episode and `status` SHALL report the app as unknown.
+
+#### Scenario: The table cannot be read
+
+- **GIVEN** every condition for a relaunch met, but a process table that cannot be listed
+- **WHEN** `check` runs three times
+- **THEN** each run prints `UNKNOWN`, the launcher is not run, `missing_since` is unchanged and the log has one
+  `UNKNOWN` line
+
+#### Scenario: It vanishes right before the launch
+
+- **GIVEN** the first scan found the app missing and the table is unreadable at the second scan under the lock
+- **WHEN** `check` reaches the launch
+- **THEN** it prints `UNKNOWN` and runs no launcher
+
 ### Requirement: The relaunch is the desktop's launch, outside the timer's service
 
 The launcher SHALL run the desktop entry through `gtk-launch` (or `gio launch`) inside a new transient scope of
