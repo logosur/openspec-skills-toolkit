@@ -13,3 +13,5 @@ os.environ.setdefault('SUPERVISOR_MEMORY_GATE', 'off')
 # And no test may change a real unit's oomd preference: `heavy-job oom-avoid` talks to a systemctl that does not exist
 # unless the test brings a fake one.
 os.environ.setdefault('HEAVY_JOB_SYSTEMCTL', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'systemctl'))
+# And no `--detach` starts a real `systemd --user` unit: the detached runner uses plain setsid unless a test says otherwise.
+os.environ.setdefault('HEAVY_JOB_DETACH_LAUNCHER', 'setsid')
