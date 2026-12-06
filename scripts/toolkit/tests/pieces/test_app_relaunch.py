@@ -635,6 +635,42 @@ class StateTroubleNotice(Relaunch):
         self.assertEqual(self.notices(), [])
         self.assertFalse(os.path.exists(self.mark))
 
+    def leave_a_mark(self):
+        with open(self.mark, 'w') as fh:
+            json.dump({'since': T0, 'why': 'disk full'}, fh)
+
+    def test_turning_the_piece_off_takes_the_mark_off(self):
+        """Third review: with the piece off no tick writes the state, so the mark of an old episode stayed and `status`
+        went on saying the state cannot be written."""
+        self.app_alive()
+        self.check(extra=self.extra)
+        self.leave_a_mark()
+        self.configure(enabled=False)
+        self.clock += 60
+        code, out = self.check(extra=self.extra)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith('OFF'), out)
+        self.assertFalse(os.path.exists(self.mark))
+        self.assertNotIn('CANNOT BE WRITTEN', self.run_script('status', extra=self.extra)[1])
+
+    def test_a_tick_that_wrote_nothing_and_did_not_fail_leaves_the_mark(self):
+        """The condition `State.writes`: a rejected invocation (`--missing-for` outside a dry run) ends with code 2 before
+        it touches the state, so it proves nothing about the state being writable again."""
+        self.app_alive()
+        self.check(extra=self.extra)
+        self.leave_a_mark()
+        code, out = self.check('--missing-for', '5', extra=self.extra)
+        self.assertEqual(code, 2, out)
+        self.assertTrue(os.path.exists(self.mark))
+
+    def test_a_dry_run_leaves_the_mark_of_an_episode_alone(self):
+        self.app_alive()
+        self.check(extra=self.extra)
+        self.leave_a_mark()
+        self.clock += 60
+        self.assertEqual(self.check('--dry-run', extra=self.extra)[0], 0)
+        self.assertTrue(os.path.exists(self.mark))
+
 
 class QuietTick(Relaunch):
     """2026-12-06 (review): with the app alive and nothing to change, a tick wrote an ALIVE line to the journal and
