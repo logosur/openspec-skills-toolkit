@@ -59,3 +59,6 @@ worktree).
 - [x] 7.1 Lost means no process, whatever was reported (design D3): `is_lost`, sticky `lost_at` until an `on` report;
       the grace only for a live session that is off. Check: `RC` scenarios `off written on a session without a process`,
       `reported off without a process`, `lost session woken again`.
+- [x] 7.2 Atomic machine cap (design D4.2): `rc.decide` under one lock, clock read inside it, future stamps counted,
+      grants added and pruned in place, no more grants than the memory verdict covered. Check: `RC`
+      `AtomicCapTest` (10 real processes at once, cap 3: 3 granted and 3 recorded).
