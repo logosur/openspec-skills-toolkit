@@ -19,6 +19,10 @@ import time
 import unittest
 from unittest import mock
 
+# The safety defaults of the suite (scripts/toolkit/tests/__init__.py: no real systemd scope or unit, no read of the
+# machine's pressure, no change to a real oomd preference) also apply when this file runs as a loose script.
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), *['..'] * 4)))
+import scripts.toolkit.tests  # noqa: E402,F401
 from scripts.toolkit.paths import REPO_ROOT
 
 SCRIPT = str(REPO_ROOT / 'global/scripts/heavy-job')
@@ -812,6 +816,14 @@ class SlotTest(SlotTestCase):
         self.assertFalse(os.path.exists(f'/proc/{child}') and 'sleep' in open(f'/proc/{child}/cmdline').read())
 
     def test_slot_survives_wrapper_sigkill(self):
+        # The lock lives on the open file description: while any holder lives, the slot stays held. By default `run`
+        # now stops its command when the wrapper dies (`pdeathsig`, test_heavy_job_scope.py); with that switched off
+        # the command outlives the wrapper and keeps the slot, which is the property checked here.
+        config = tempfile.mkdtemp(prefix='heavy-job-pdeathsig-off-')
+        self.addCleanup(shutil.rmtree, config, True)
+        with open(os.path.join(config, 'heavy-job.json'), 'w') as handle:
+            json.dump({'pdeathsig': False}, handle)
+        self.env = dict(self.env, CLAUDE_TOOLKIT_CONFIG_DIR=config)
         proc = self.spawn('run', '--', 'sleep', '30')
         child = self.wait_for_json()['pid']
         os.kill(proc.pid, signal.SIGKILL)

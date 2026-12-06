@@ -37,6 +37,15 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
    no (esperas a que haya memoria), y de una en una: hasta que la anterior no tiene proceso y Remote Control, no
    despiertas la siguiente.
 
+## 2026-12-06: la reanimación espera a la memoria
+
+1. La tarea de reanimación (`$L revive`) ya no despierta a nadie mientras `heavy-job memory` no da GO: verás
+   `HOLD-MEMORY` en su salida, y `DEFER` si la pieza `supervision` pone `revive_max_per_pass`. No es un fallo ni pide
+   nada tuyo: la siguiente pasada lo intenta otra vez sin gastar intentos. Pasados `revive_memory_hold_max_min` minutos
+   (30; 0 = sin tope) retenida por memoria, cada pasada deja pasar como mucho a una supervisora (`RELEASE-MEMORY`),
+   salvo que la presión supere `admission_psi_some_max_pct`; y el aviso del watchdog dice «retenida porque la memoria no
+   está libre, se despertará sola»: no hay que abrir la app. Este cambio no pide ningún paso al recargar.
+
 ## 2026-12-05 (5): los workflows automáticos los decides tú, no el desarrollador
 
 1. Lee en `vigilancia.md` la sección «Workflows automáticos: decide la supervisora» y la fila `ACTIONS`. La clave
