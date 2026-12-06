@@ -36,18 +36,13 @@ AGNOSTIC_SUFFIXES = {'.md', '.mdc', '.sh', '.py', '.yaml', '.yml'}
 UNSHIPPED = 'unshipped-reference'
 APPROVAL_FILE = 'scripts/approval-tools.yaml'
 SCHEDULED_TASKS_GLOB = 'global/scheduled-tasks/*/SKILL.md'
-# Rule scheduled-task-approval (OpenSpec change revive-task-never-prompts, design D2). A listed tool may be named in a
-# scheduled task only inside a prohibition: the nearest action verb before it, in its clause, is negated right before it
-# (up to two words), or a negation stands between that verb and the tool. A clause ends at . ; : ! ? , a blank line or
-# a list item. A mention without an action verb before it in its clause is an error too.
-ACTION_VERB_RE = re.compile(
-    r"\b(?:llam(?:a|ar|e|es|en|ad|ando)|us(?:a|ar|e|es|en|ad|ando)|ejecut(?:a|ar|e|es|en|ad|ando)|invoc(?:a|ar|ad|ando)"
-    r"|invoqu(?:e|es|en)|activ(?:a|ar|e|es|en|ad|ando)|abr(?:e|ir|a|as|an|id|iendo)|borr(?:a|ar|e|es|en|ad|ando)"
-    r"|lanz(?:a|ar|ad|ando)|lanc(?:e|es|en)|pid(?:e|a|as|an|iendo)|ped(?:ir|id)|pregunt(?:a|ar|e|es|en|ad|ando)"
-    r"|call(?:s|ed|ing)?|use[sd]?|using|invok(?:e|es|ed|ing)|run(?:s|ning)?|trigger(?:s|ed|ing)?|ask(?:s|ed|ing)?)\b",
-    re.IGNORECASE)
-NEGATION_RE = re.compile(r"\b(?:no|nunca|jamás|ni|tampoco|never|not|nor|don't|doesn't|mustn't)\b", re.IGNORECASE)
-CLAUSE_END_RE = re.compile(r'[.;:!?,](?:\s|$)|\n[ \t]*\n|\n[ \t]*(?:\d+\.|[-*])[ \t]')
+# Rule scheduled-task-approval (OpenSpec change revive-task-never-prompts, design D2). The check is structural, not a
+# reading of the wording: in a scheduled task a listed tool (`name` or `mcp__<server>__name`) may appear only as an
+# item of a forbidden block. The block is a line that is exactly FORBIDDEN_BLOCK_MARKER, followed by one item per line,
+# `- name` or `- mcp__<server>__name` (optionally in backticks), and ends at the first blank line or the end of the
+# file. Any other line inside a block, a block in the frontmatter, or a mention anywhere else is an error.
+FORBIDDEN_BLOCK_MARKER = 'Prohibido en esta tarea (piden permiso al desarrollador en una sesión programada):'
+FORBIDDEN_ITEM_RE = re.compile(r'- (`?)(?:mcp__[A-Za-z0-9_-]+?__)?[A-Za-z][A-Za-z0-9_]*\1')
 REF_RE = re.compile(r'`([\w./<>-]*(?:\.mdc|(?:\.claude|\.cursor)/(?:skills|scripts)/[\w./<>-]+))`')
 
 # Routing contract (design of the OpenSpec change toolkit-catalog-validation, D4 and D5).
@@ -517,23 +512,37 @@ class Validator:
             return None
         return out
 
-    @staticmethod
-    def forbids(text: str, start: int) -> bool:
-        """True when the mention of a tool at `start` sits inside a prohibition (design D2 of revive-task-never-prompts)."""
-        ends = list(CLAUSE_END_RE.finditer(text, 0, start))
-        clause_start = ends[-1].end() if ends else 0
-        clause = text[clause_start:start]
-        verbs = list(ACTION_VERB_RE.finditer(clause))
-        if not verbs:
-            return False
-        verb = verbs[-1]
-        before = clause[:verb.start()].split()[-2:]
-        between = clause[verb.end():]
-        return any(NEGATION_RE.fullmatch(w.strip('«»"\'()*_`')) for w in before) or bool(NEGATION_RE.search(between))
+    def forbidden_spans(self, rel: str, text: str) -> list[tuple[int, int]]:
+        """[(start, end)] of the items of the forbidden blocks of a scheduled task (FORBIDDEN_BLOCK_MARKER); an ERROR for
+        every other line inside a block and for a block in the frontmatter."""
+        spans, inside, offset, body_from = [], False, 0, 0
+        lines = text.splitlines(keepends=True)
+        if lines and lines[0].strip() == '---':
+            for number, line in enumerate(lines[1:], start=1):
+                if line.strip() == '---':
+                    body_from = number + 1
+                    break
+        for number, line in enumerate(lines):
+            stripped = line.rstrip('\n').rstrip()
+            if stripped == FORBIDDEN_BLOCK_MARKER:
+                if number < body_from or inside:
+                    self.error(f'{rel}:{number + 1}', 'scheduled-task-approval',
+                               'a forbidden block opens in the frontmatter or inside another block')
+                inside = number >= body_from
+            elif inside and not stripped:
+                inside = False
+            elif inside:
+                if FORBIDDEN_ITEM_RE.fullmatch(stripped):
+                    spans.append((offset, offset + len(line)))
+                else:
+                    self.error(f'{rel}:{number + 1}', 'scheduled-task-approval',
+                               'a forbidden block holds only items `- <tool>`, one per line, up to a blank line')
+            offset += len(line)
+        return spans
 
     def check_scheduled_task_approval(self) -> None:
-        """Rule scheduled-task-approval: a scheduled task of global/ never tells the model to call a tool that asks the
-        developer for approval in a session started by a schedule (scripts/approval-tools.yaml)."""
+        """Rule scheduled-task-approval: a scheduled task of global/ names a tool that asks the developer for approval in a
+        session started by a schedule (scripts/approval-tools.yaml) only as an item of a forbidden block."""
         paths = sorted(self.root.glob(SCHEDULED_TASKS_GLOB))
         if not paths:
             return
@@ -543,15 +552,17 @@ class Validator:
         for path in paths:
             rel = self.rel(path)
             text = path.read_text(encoding='utf-8', errors='replace')
+            spans = self.forbidden_spans(rel, text)
             for name, why in tools:
                 pattern = re.compile(r'(?<![A-Za-z0-9_])(?:mcp__[A-Za-z0-9_-]+?__)?' + re.escape(name) + r'(?![A-Za-z0-9_])')
                 for match in pattern.finditer(text):
-                    if self.forbids(text, match.start()):
+                    if any(start <= match.start() < end for start, end in spans):
                         continue
                     line = text.count('\n', 0, match.start()) + 1
                     self.error(f'{rel}:{line}', 'scheduled-task-approval',
-                               f'tells the model to call {name}, which asks the developer for approval in a scheduled '
-                               f'session ({why}); name it only to forbid it («no llames nunca a {name}»)')
+                               f'names {name} outside a forbidden block: it asks the developer for approval in a '
+                               f'scheduled session ({why}); list it only under the line «{FORBIDDEN_BLOCK_MARKER}» as '
+                               f'`- {name}`')
 
     # -- cross-tree checks -----------------------------------------------------
 

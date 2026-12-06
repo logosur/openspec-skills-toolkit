@@ -4,7 +4,10 @@
 # A scheduled task of the app (global/scheduled-tasks/*/SKILL.md) runs while nobody is watching. In a session started
 # by a schedule the app asks the developer before these tools run, whatever the permission mode: the call returns at
 # once, a "needs your answer" card and a desktop notification stay behind, and the task ends up depending on him.
-# A scheduled task may name them only to forbid them («no llames nunca a…», "never call…").
+# A scheduled task may name them only as items of a forbidden block: the exact line
+#   Prohibido en esta tarea (piden permiso al desarrollador en una sesión programada):
+# followed by one item per line (`- <tool>` or `- mcp__<server>__<tool>`, optionally in backticks), up to a blank line.
+# Any other mention is an error, whatever its wording (design D2 of the change revive-task-never-prompts).
 #
 # Each entry: the tool's name (as the app exposes it, without the mcp__<server>__ prefix) and why it is here.
 

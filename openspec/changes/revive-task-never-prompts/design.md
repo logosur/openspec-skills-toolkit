@@ -20,15 +20,29 @@ supervisor, which does receive a real refusal.
 `global/scheduled-tasks/*/SKILL.md` (frontmatter included) and finds each mention of a listed tool, bare or as
 `mcp__<server>__<tool>`.
 
-A mention is allowed only inside a prohibition: in the same sentence, the nearest action verb before it (llamar, usar,
-ejecutar, invocar, activar, call, use, invoke, run…) is negated by a word right before it (no, nunca, never, not, ni…),
-or a negation stands between that verb and the mention without punctuation («llama a A y no a B»). A comma ends the
-clause, so «sin `declined`, llama a X» stays an order. A mention with no action verb before it in its sentence is also
-an error: describing the tool in a scheduled task is rewritten as a prohibition. The reading is deliberately strict;
-a false positive costs a rewording, a false negative costs a dialog the developer has to answer.
+The check is structural, not a reading of the wording. A first version allowed a mention «inside a prohibition» by
+looking for a negated verb before it; the review found sentences it let through as prohibitions that are orders («No
+olvides llamar a…», «Do not skip calling…», «If it is not on call…»), and no list of verbs and negations closes that.
+So a listed tool may appear in a scheduled task only as an item of a forbidden block, with a fixed marker:
 
-The rule runs in `validate-toolkit.py`, which every catalog change runs before closing; the evidence that it catches
-the old task is a fixture copied from the task before this change (`tasks.md` 2.2).
+```
+Prohibido en esta tarea (piden permiso al desarrollador en una sesión programada):
+- `mcp__<server>__<tool>`
+```
+
+The block is the marker line, exactly, followed by one item per line (`- <tool>` or `- mcp__<server>__<tool>`,
+optionally in backticks), and it ends at the first blank line or the end of the file. Any other line inside a block is
+an error, so a name in it never carries an order; a block in the frontmatter does not count; any mention elsewhere is
+an error, whatever its wording, a prohibition in prose included. The marker reads as a prohibition to the model that
+runs the task, and the prose of the task points at «the list at the end» instead of naming the tools.
+
+Orders can also arrive indirectly: a task that runs a command and does what it prints. `account-switch brief` told an
+interactive session to call the tool that offers the Connect buttons; with `--scheduled`, the form the scheduled task
+runs, it prints the missing connectors only as data for the summary and orders no listed tool (a test checks its output
+against the list in `scripts/approval-tools.yaml`).
+
+The rule runs in `validate-toolkit.py`, which every catalog change runs before closing; `evidence/gate-fails-on-develop.txt`
+shows it failing on the tasks of `origin/develop` and on the prose prohibitions of the reviewed branch.
 
 ## D3. What the script computes by itself
 
