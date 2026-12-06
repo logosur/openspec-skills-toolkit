@@ -81,6 +81,11 @@ census shows `rc=off(aplazada por memoria)`, and `status` adds `rc_deferred` (JS
 deferred session is not in `RCOFF` and does not block the end of a turn: it is neither a failure nor a refusal.
 Sessions with a process are never deferred.
 
+A session that `RCOFF` names also blocks the end of its supervisor's turn, naming each session at most twice in each
+`rc_block_window_min` minutes (default 60), whatever the set it comes in. Counting per set, as before, restarted from
+zero every time the set changed, and a memory verdict that alternates GO and WAIT changes the set on every pass; per
+session and per window the number of blocks stays bounded.
+
 ## D5. Within 20 minutes of the app's return, with nothing from the developer
 
 After an app restart every session has lost its process. Two paths reach the supervisor:

@@ -585,6 +585,50 @@ class HookBudgetTest(Base):
         self.assertIn('rc --report <session_id>=on <session_id>=off', task)
 
 
+class BlockBudgetTest(Base):
+    """The end-of-turn block names each session at most twice per window, whatever the set (review defect 5)."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_config(remote_control_always=True, rc_off_grace_min=10)
+
+    off = PriorityTest.off
+    stop = SignalAndGateTest.stop
+
+    def edit_state(self, change):
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        change(data)
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+
+    def test_memory_that_goes_go_and_wait_does_not_restart_the_count(self):
+        self.off('local_child', 20)               # live and off past the grace: always in the set
+        self.off('local_box', 20)
+        self.kill('local_box')                    # needs a wake: in the set only when memory says GO
+        named = {'local_child': 0, 'local_box': 0}
+        blocks = 0
+        for phase in range(6):
+            self.fake_heavy_job(0 if phase % 2 == 0 else 75)
+            self.edit_state(lambda data: (data.pop('memory', None), data['wakes'].clear()))   # a new pass, a new verdict
+            block = self.stop()
+            blocks += bool(block)
+            for sid in named:
+                named[sid] += sid in block
+        self.assertEqual(named, {'local_child': 2, 'local_box': 2})
+        self.assertLessEqual(blocks, 4)
+
+    def test_the_count_starts_again_after_the_window(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_block_window_min=30)
+        self.off('local_child', 20)
+        self.assertIn('local_child', self.stop())
+        self.assertIn('local_child', self.stop())
+        self.assertEqual(self.stop(), '')
+        self.edit_state(lambda data: data['blocks'].update(
+            {key: {sid: [t - 31 * 60 for t in ts] for sid, ts in kept.items()} for key, kept in data['blocks'].items()}))
+        self.assertIn('2 veces cada 30 minutos', self.stop())
+
+
 class DeadSupervisorTextTest(Base):
     """The wake-up text of a dead supervisor asks for the Remote Control check in the same turn (design D5)."""
 
