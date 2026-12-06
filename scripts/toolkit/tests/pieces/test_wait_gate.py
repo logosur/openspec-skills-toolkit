@@ -343,6 +343,12 @@ class CanonicalBoundTest(GateBase):
         self.set_config(wait_max_canonical_bound_min=60, wait_max_bound_min=240)
         self.assert_allowed(self.background(f'cloud-tests wait {RUN} --timeout 14400'))
 
+    def test_a_wait_on_an_id_in_a_variable_is_still_denied_at_launch(self):
+        # the detector does not call a running one dead (its id is read from the process), but a new one has no limit
+        got = self.check(['heavy-job wait "$ID"'])[0]
+        self.assertEqual(got['rule'], 'unbounded')
+        self.assertIn('--timeout', got['proposal'])
+
     def test_a_build_wait_counts_minutes_like_its_cli(self):
         # `--timeout 10800` is an abbreviation of `--timeout-min 10800`: seven and a half days
         reason = self.assert_denied(self.background(f'cloud-tests build-wait {RUN} --timeout 10800'))

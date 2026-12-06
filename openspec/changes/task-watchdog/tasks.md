@@ -219,6 +219,11 @@ Each point has a test that fails without its fix (checked once by undoing the fi
   owes no decision; the false alarm of a long quiet job is a known limit in `design.md`. Test:
   `test_supervisor_queue.VitalsInLinesTest.test_the_idle_line_does_not_hold_back_the_line_that_owes_a_decision` (failed
   with the shared key); `test_supervisor_coverage_lint` (the repository's skill passes `skill-lint`) passes.
+- [x] S17 second retouch, point 5: `heavy-job wait "$ID"` / `cloud-tests wait "$RUN"` already running: the id is read from
+  the arguments of the processes under the shell (`waits.resolve_variable_targets`) and the wait is judged by that job or
+  run; unreadable, it is `UNKNOWN_TARGET` (never `UNBOUNDED`, no `DEADWAIT`); another open wait in the same command is
+  still judged; the launch gate still denies a new one. Tests: `test_supervisor_waits.VariableTargetTest` (the first
+  three failed before the fix), `test_wait_gate.CanonicalBoundTest.test_a_wait_on_an_id_in_a_variable_is_still_denied_at_launch`.
 - Known limits (m3, m8): waits inside `$(…)`, inside shell functions and the follow commands of other tools (`docker
   compose logs -f`, `journalctl -f`, `kubectl logs -f`) are not seen; the hook starts Python on every Bash call (about
   70 ms, 210 ms when it judges). Noted in `design.md`.
