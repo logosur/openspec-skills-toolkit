@@ -16,7 +16,7 @@ import shlex
 import subprocess
 import time
 
-from . import settings, util
+from . import settings, util, waitparse
 
 DEAD_CLASSES = ('JOB_DONE', 'TARGET_DEAD', 'STALE_OUTPUT', 'DEVELOPER', 'UNBOUNDED')
 CLASSES = DEAD_CLASSES + ('OVERLONG', 'QUEUED_TARGET', 'LIVE', 'UNKNOWN_TARGET')
@@ -152,64 +152,28 @@ def bash_tool_command(argv):
 
 # ---------------------------------------------------------------- parsing a wait
 
-WATCHER = re.compile(r'supervisor-lock(?![\w-]).*?(?<![\w-])wait(?:-closer)?(?![\w-])', re.S)
-HEAVY_RUN = re.compile(r'^\s*(?:\S*/)?heavy-job\s+(?:run|hold)\b')
-HEAVY_WAIT = re.compile(r'(?<![\w-])heavy-job\s+wait(?![\w-])')
-HEAVY_MEMORY = re.compile(r'(?<![\w-])heavy-job\s+memory\b[^\n;&|)]*--wait')
-CLOUD_WAIT = re.compile(r'(?<![\w-])cloud-tests\s+wait(?![\w-])')
-BUILD_WAIT = re.compile(r'(?<![\w-])cloud-tests\s+build-wait(?![\w-])')
-LOOP = re.compile(r'\b(until|while)\b(.*?)(?:;|\n|&&)\s*do\b(.*)\bdone\b', re.S)
-FOR_LOOP = re.compile(r'\bfor\b(.*?)(?:;|\n)\s*do\b(.*)\bdone\b', re.S)
-SLEEP = re.compile(r'\bsleep\s+(\d+(?:\.\d+)?)([smhd]?)(?![\w.])')
-BARE_SLEEP = re.compile(r'^\s*sleep\s+(\d+(?:\.\d+)?)([smhd]?)\s*$')
-FOLLOW = re.compile(r'(?<![\w-])(?:tail\s+(?:-[A-Za-z]*[fF][A-Za-z]*|--follow(?:=\w+)?)\b|inotifywait\b[^\n;&|]*\s-\w*m)')
+DETACHED_RX = re.compile(r'(?<![\w-])(' + DETACHED_ID + r')(?![\w-])')
+RUN_RX = re.compile(r'(?<![\w-])(' + RUN_ID + r')(?![\w-])')
 COUNTED = re.compile(r'\$\(\s*seq\s+(?:\d+\s+)?(\d+)\s*\)|\{\s*\d+\s*\.\.\s*(\d+)\s*\}|'
                      r'\(\(\s*\w+\s*=\s*\d+\s*;\s*\w+\s*<=?\s*(\d+)')
 UNITS = {'': 1, 's': 1, 'm': 60, 'h': 3600, 'd': 86400}
+SHELLS = ('bash', 'sh', 'zsh', 'dash')
+# stages that only set things up, report or read: never «other work», never a wait
+SCAFFOLD = ('cd', 'pushd', 'popd', 'export', 'set', 'unset', 'shopt', 'source', '.', 'echo', 'printf', 'date', 'true',
+            'false', ':', 'break', 'continue', 'exit', 'return', 'local', 'declare', 'let', 'read', 'trap', 'mkdir',
+            'touch', 'basename', 'dirname', 'realpath', 'readlink', 'pwd', 'type', 'which', 'hash', 'umask', 'eval')
+# passive readers and filters (after a pipe, or a report like `; tail -5 log`): never «other work»
+PASSIVE = ('tail', 'head', 'grep', 'egrep', 'fgrep', 'rg', 'tee', 'cat', 'sed', 'awk', 'cut', 'tr', 'sort', 'uniq',
+           'wc', 'jq', 'less', 'more', 'column', 'fold', 'nl', 'xargs', 'ls', 'stat', 'find', 'file', 'du', 'df', 'diff')
+# what a poll loop tests its target with: looking, not working
+PROBES = ('test', '[', '[[', 'kill', 'ps', 'pgrep', 'pidof', 'pkill', 'curl', 'wget', 'nc', 'ss', 'netstat', 'lsof',
+          'fuser', 'systemctl', 'docker', 'git')
+HEAVY_PROBES = ('status', 'scan', 'jobs', 'logs', 'classify', 'memory')
+CLOUD_PROBES = ('status', 'result', 'brief', 'poll', 'run-state', 'check', 'local-guard')
 
 
 def duration(number, unit=''):
     return float(number) * UNITS.get(unit or '', 1)
-
-
-def leading_timeout(text):
-    """(seconds, the command after it) when `text` starts with `timeout [options] DURATION`, else (None, text)."""
-    m = re.match(r'\s*(?:\S*/)?timeout\s+', text)
-    if not m:
-        return None, text
-    rest = text[m.end():]
-    while True:
-        opt = re.match(r'(-\S+)\s+', rest)
-        if not opt:
-            break
-        rest = rest[opt.end():]
-        if opt.group(1) in ('-s', '-k', '--signal', '--kill-after'):
-            skip = re.match(r'\S+\s+', rest)
-            rest = rest[skip.end():] if skip else rest
-    d = re.match(r'(\d+(?:\.\d+)?)([smhd]?)(?:\s+|$)', rest)
-    if not d:
-        return None, text
-    return duration(d.group(1), d.group(2)), rest[d.end():]
-
-
-def timeout_before_loop(text):
-    """The bound of a `timeout N` that starts a command before any loop of `text`, or None."""
-    kw = re.search(r'\b(?:until|while|for)\b', text)
-    limit = kw.start() if kw else len(text)
-    for m in re.finditer(r'(?:^|&&|;|\|\||\()\s*((?:\S*/)?timeout\s+[^\n]*)', text):
-        if m.start(1) >= limit:
-            break
-        seconds, _rest = leading_timeout(m.group(1))
-        if seconds is not None:
-            return seconds
-    return None
-
-
-def segment(text, match):
-    """The simple command that starts at `match` (up to the next ; & | newline or closing parenthesis)."""
-    tail = text[match.start():]
-    end = re.search(r'[;&|\n)]', tail)
-    return tail[:end.start()] if end else tail
 
 
 def option_seconds(seg, name, scale=1.0):
@@ -265,101 +229,237 @@ def file_of_reader(seg, command):
     return files[0] if files else None
 
 
-OTHER_WORK_FILLER = re.compile(
-    r"""\btimeout\s+(?:-\S+\s+)*\d+\w*|\b(?:bash|sh)\s+-c\b|\bcd\s+\S+|\bexport\s+\S+|\bset\s+[-+]\w+|\becho\b[^;&|\n]*"""
-    r"""|\b(?:true|false)\b|(?<![\w$-])[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s;&|()]+)|\d*[<>]+&?\S*|[;&|(){}!:\n'"\s]""")
+class Scan:
+    """What the stages of one script hold: the wait parts, and whether any stage works or sleeps."""
+
+    def __init__(self):
+        self.parts, self.work, self.sleeps, self.exempt = [], False, False, False
 
 
-def has_other_work(text, start, end):
-    """True when `text` outside [start, end) holds a command that is not a wait's own scaffolding: the command then
-    does more than wait, and its age alone says nothing about it."""
-    rest = text[:start] + ' ' + text[end:]
-    return bool(OTHER_WORK_FILLER.sub(' ', rest).strip())
+def new_part(shape, text, a, b, ctx, bound, src, canonical=None):
+    region = text[a:b]
+    return {'shape': shape, 'canonical': canonical, 'bound_s': bound, 'bound_src': src, 'works': False,
+            'jobs': DETACHED_RX.findall(region), 'runs': RUN_RX.findall(region), 'pids': [], 'pgreps': [],
+            'files': [], 'content': [], 'absence': None, 'span': (a, b) if ctx['direct'] else None,
+            'top': ctx['top'], 'sole': ctx['sole'], 'text': region, 'insert_at': None, 'option': None, 'unit': 1,
+            'local_refs': local_refs(region, ctx['variables'])}
+
+
+def local_refs(region, variables):
+    """True when `region` reads a shell value a child `bash -c` would not have: `$!`, `$$`, `$?`, a positional
+    parameter, or a variable assigned in the same command."""
+    if re.search(r'\$[!$?#@*0-9]|\$\{[!$?#@*0-9]', region):
+        return True
+    return any(re.search(r'\$\{?' + re.escape(name) + r'(?![\w])', region) for name in variables)
+
+
+def bound_of(ctx, bounds):
+    """(seconds, source) of the tightest of the bounds around a stage and its own `timeout` words."""
+    bound, src = ctx['bound'], ctx['bound_src']
+    for seconds, tok in bounds:
+        if bound is None or seconds < bound:
+            bound, src = seconds, ({'kind': 'timeout', 'span': (tok['s'], tok['e'])} if ctx['direct'] else None)
+    return bound, src
+
+
+def analyze(text, a, b, ctx, scan):
+    """Judge every stage of `text[a:b]` into `scan`."""
+    segments = waitparse.split(text, a, b)
+    sole = ctx['sole'] and len(segments) == 1 and len(segments[0]['stages']) == 1
+    for seg in segments:
+        for (sa, sb) in seg['stages']:
+            sub = dict(ctx, sole=sole)
+            if ctx['depth'] == 0:
+                sub['top'] = (sa, sb)
+            analyze_stage(text, sa, sb, sub, scan)
+
+
+def analyze_stage(text, a, b, ctx, scan):
+    blk = waitparse.block(text, a, b)
+    if blk:
+        return analyze_block(text, a, b, blk, ctx, ctx['bound'], ctx['bound_src'], scan)
+    ws, _redirs = waitparse.words(text, a, b)
+    while ws and ws[0]['t'] == 'kw' and ws[0]['w'] in ('then', 'else', 'elif', 'do', '!', 'time'):
+        ws = ws[1:]
+    if not ws:
+        return
+    k, bounds, _assigns = waitparse.strip_prefixes(ws)
+    bound, src = bound_of(ctx, bounds)
+    if k >= len(ws):
+        return
+    if ws[k]['t'] == 'kw':
+        # `timeout 600 until …; done` is not valid shell, but read it as the bounded loop it means
+        blk = waitparse.block(text, ws[k]['s'], b)
+        if blk:
+            return analyze_block(text, ws[k]['s'], b, blk, ctx, bound, src, scan)
+        return
+    name, args = waitparse.command_name(ws[k]['v']), ws[k + 1:]
+    values = [w['v'] for w in args]
+    if name == 'supervisor-lock':
+        scan.exempt = True                  # the supervisor's own watcher has its own gate (`wait_armed`)
+        return
+    if name == 'heavy-job':
+        sub = next((v for v in values if not v.startswith('-')), '')
+        if sub in ('run', 'hold'):
+            scan.work = True                # a job, not a wait: the queue rules cover it
+        elif sub == 'wait':
+            canonical_part(text, a, b, ctx, scan, 'heavy-job wait', args, bound, src)
+        elif sub == 'memory' and any(v == '--wait' for v in values):
+            canonical_part(text, a, b, ctx, scan, 'heavy-job memory --wait', args, bound, src)
+        elif sub not in HEAVY_PROBES:
+            scan.work = True
+        return
+    if name == 'cloud-tests':
+        rest = [v for v in values]
+        while rest and rest[0].startswith('-'):
+            rest = rest[2:] if rest[0] == '--repo' else rest[1:]
+        sub = rest[0] if rest else ''
+        if sub in ('wait', 'build-wait'):
+            canonical_part(text, a, b, ctx, scan, f'cloud-tests {sub}', args, bound, src)
+        elif sub not in CLOUD_PROBES:
+            scan.work = True
+        return
+    if name in SHELLS:
+        script = next((i for i, v in enumerate(values) if re.fullmatch(r'-[a-zA-Z]*c[a-zA-Z]*', v)), None)
+        if script is None or script + 1 >= len(values):
+            scan.work = True
+            return
+        inner = values[script + 1]
+        sub = dict(ctx, bound=bound, bound_src=src, direct=False, depth=ctx['depth'] + 1, variables=assignments(inner))
+        analyze(inner, 0, len(inner), sub, scan)
+        return
+    if name == 'tail' and any(re.fullmatch(r'-[A-Za-z]*[fF][A-Za-z]*', v) or v.startswith('--follow') for v in values):
+        if ctx['in_loop']:
+            return
+        part = new_part('follow', text, a, b, ctx, bound, src)
+        target = file_of_reader(text[ws[k]['s']:b], 'tail')
+        if target:
+            part['content'].append(substitute(target, ctx['variables'], ''))
+        scan.parts.append(part)
+        return
+    if name == 'inotifywait':
+        if ctx['in_loop']:
+            return
+        monitor = any(v in ('-m', '--monitor') or re.fullmatch(r'-[a-zA-Z]*m[a-zA-Z]*', v) for v in values)
+        own = None if monitor else option_seconds(text[a:b], '-t') or option_seconds(text[a:b], '--timeout')
+        if own and (bound is None or own < bound):
+            bound, src = own, None
+        scan.parts.append(new_part('follow', text, a, b, ctx, bound, src))
+        return
+    if name == 'sleep':
+        if ctx['in_loop']:
+            scan.sleeps = True
+            return
+        total = 0.0
+        for v in values:
+            m = re.fullmatch(r'(\d+(?:\.\d+)?)([smhd]?)', v)
+            if m:
+                total += duration(m.group(1), m.group(2))
+            elif v in ('infinity', 'inf'):
+                total = None
+                break
+        own = total if total else None
+        if own is not None and (bound is None or own < bound):
+            bound, src = own, ({'kind': 'sleep'} if ctx['direct'] else None)
+        scan.parts.append(new_part('sleep', text, a, b, ctx, bound, src))
+        return
+    if name == 'wait':
+        part = new_part('wait', text, a, b, ctx, bound, src)
+        part['pids'] = [v for v in values if v.isdigit()]
+        part['works'] = True                # it waits for the command's own background jobs (D2 decision)
+        scan.parts.append(part)
+        return
+    if name in SCAFFOLD or name in PASSIVE or name in PROBES:
+        return
+    scan.work = True
+
+
+def canonical_part(text, a, b, ctx, scan, canonical, args, bound, src):
+    seg = text[a:b]
+    part = new_part('canonical', text, a, b, ctx, bound, src, canonical)
+    option, unit, default = {'heavy-job wait': ('--timeout', 1, None),
+                             'heavy-job memory --wait': ('--max-wait', 1, None),
+                             'cloud-tests wait': ('--timeout', 1, DEFAULT_CLOUD_WAIT_S),
+                             'cloud-tests build-wait': ('--timeout-min', 60, DEFAULT_BUILD_WAIT_S)}[canonical]
+    own = option_seconds(seg, option, unit)
+    own_src = None
+    if own:
+        m = re.search(r'(?<![\w-])' + re.escape(option) + r'(?:=|\s+)(\d+(?:\.\d+)?)', seg)
+        own_src = {'kind': 'option', 'span': (a + m.start(1), a + m.end(1))} if ctx['direct'] else None
+    else:
+        own = default
+        own_src = {'kind': 'default'} if ctx['direct'] else None
+    if own and (part['bound_s'] is None or own < part['bound_s']):
+        part['bound_s'], part['bound_src'] = own, own_src
+    sub = canonical.split()[1]
+    word = next((w for w in args if w['v'] == sub), None)
+    part.update(option=option, unit=unit, insert_at=word['e'] if word and ctx['direct'] else None)
+    scan.parts.append(part)
+
+
+def analyze_block(text, a, b, blk, ctx, bound, src, scan):
+    inner_ctx = dict(ctx, bound=bound, bound_src=src, depth=ctx['depth'] + 1)
+    if blk['kind'] in ('until', 'while', 'for', 'select'):
+        loop_ctx = dict(inner_ctx, in_loop=True)
+        inner = Scan()
+        analyze(text, *blk['head'], loop_ctx, inner) if blk['kind'] != 'for' else None
+        analyze(text, *blk['body'], loop_ctx, inner)
+        scan.work = scan.work or inner.work
+        scan.exempt = scan.exempt or inner.exempt
+        count_bound = None
+        if blk['kind'] == 'for':
+            header = text[blk['head'][0]:blk['head'][1]]
+            c = COUNTED.search(header)
+            m = re.fullmatch(r'\s*\w+\s+in\s+([^$`*?\[\]{}()]*?)\s*;?\s*', header)
+            count = int(next(g for g in c.groups() if g)) if c else (len(m.group(1).split()) if m else None)
+            sleep = re.search(r'\bsleep\s+(\d+(?:\.\d+)?)([smhd]?)(?![\w.])', text[blk['body'][0]:blk['body'][1]])
+            if count is not None and sleep:
+                count_bound = count * duration(sleep.group(1), sleep.group(2))
+        if inner.sleeps:
+            part = new_part('poll loop', text, a, b, ctx, bound, src)
+            if count_bound is not None and (part['bound_s'] is None or count_bound < part['bound_s']):
+                part['bound_s'], part['bound_src'] = count_bound, None
+            part['works'] = inner.work
+            cond = text[blk['head'][0]:blk['head'][1]] if blk['kind'] != 'for' else ''
+            body = text[blk['body'][0]:blk['body'][1]]
+            scan_loop(part, blk['kind'] if blk['kind'] != 'select' else 'for', cond, body, ctx['variables'])
+            part['canonical_inside'] = any(p['canonical'] for p in inner.parts)
+            scan.parts.append(part)
+        scan.parts.extend(inner.parts)
+        return
+    if blk['kind'] == 'case':
+        return
+    analyze(text, *blk['inner'], inner_ctx, scan)
 
 
 def parse_wait(cmd):
-    """The wait a command is, or None: {shape, canonical, bound_s, job, runs, pids, pgreps, files, absence,
-    command}. `bound_s` is None when nothing bounds it."""
+    """The wait a command is, or None. Every stage of the command is judged by itself (B1 of the review): a wait that
+    sits after a path, a pipe to a filter, or before a report is still a wait. Returns {command, parts, canonical,
+    shape, bound_s, unbounded, works, compound, jobs, runs, pids, pgreps, files, content, absence, variables};
+    `bound_s` is None when a wait of it has no bound, `unbounded` when one that does no other work has none."""
     text = (cmd or '').strip()
-    if not text or WATCHER.search(text):
+    if not text:
         return None
-    lead_bound, inner = leading_timeout(text)
-    if HEAVY_RUN.match(inner):
-        return None
-    bounds = []
-    if lead_bound is not None:
-        bounds.append(lead_bound)
-    elif (b := timeout_before_loop(text)) is not None:
-        bounds.append(b)
-    wait = {'command': text, 'canonical': None, 'pids': [], 'pgreps': [], 'files': [], 'content': [], 'absence': None,
-            'jobs': re.findall(r'(?<![\w-])(' + DETACHED_ID + r')(?![\w-])', text),
-            'runs': re.findall(r'(?<![\w-])(' + RUN_ID + r')(?![\w-])', text)}
     variables = assignments(text)
-    canon, span_ = None, None
-    m = HEAVY_WAIT.search(text)
-    if m:
-        seg = segment(text, m)
-        canon, t = 'heavy-job wait', option_seconds(seg, '--timeout')
-        span_ = (m.start(), m.start() + len(seg))
-        if t:
-            bounds.append(t)
-    elif (m := HEAVY_MEMORY.search(text)):
-        seg = segment(text, m)
-        canon, t = 'heavy-job memory --wait', option_seconds(seg, '--max-wait')
-        span_ = (m.start(), m.start() + len(seg))
-        if t:
-            bounds.append(t)
-    elif (m := BUILD_WAIT.search(text)):
-        canon = 'cloud-tests build-wait'
-        seg = segment(text, m)
-        span_ = (m.start(), m.start() + len(seg))
-        t = option_seconds(seg, '--timeout-min', 60)
-        bounds.append(t if t else DEFAULT_BUILD_WAIT_S)
-    elif (m := CLOUD_WAIT.search(text)):
-        canon = 'cloud-tests wait'
-        seg = segment(text, m)
-        span_ = (m.start(), m.start() + len(seg))
-        t = option_seconds(seg, '--timeout')
-        bounds.append(t if t else DEFAULT_CLOUD_WAIT_S)
-    if canon:
-        wait.update(shape='canonical', canonical=canon)
-    else:
-        loop = LOOP.search(text)
-        counted = None
-        if not loop:
-            fl = FOR_LOOP.search(text)
-            if fl and SLEEP.search(fl.group(2)) and (c := COUNTED.search(fl.group(1))):
-                counted = int(next(g for g in c.groups() if g))
-                s = SLEEP.search(fl.group(2))
-                bounds.append(counted * duration(s.group(1), s.group(2)))
-                loop = fl
-        if loop and SLEEP.search(text):
-            wait['shape'] = 'poll loop'
-            span_ = (loop.start(), loop.end())
-            cond, body = (loop.group(2), loop.group(3)) if loop.re is LOOP else (loop.group(1), loop.group(2))
-            keyword = loop.group(1) if loop.re is LOOP else 'for'
-            scan_loop(wait, keyword, cond, body, variables)
-        elif FOLLOW.search(inner):
-            wait['shape'] = 'follow'
-            fm = FOLLOW.search(inner)
-            span_ = (text.find(fm.group(0)), text.find(fm.group(0)) + len(segment(inner, fm)))
-            target = file_of_reader(segment(inner, fm), 'tail')
-            if target:
-                wait['content'].append(substitute(target, variables, ''))
-        else:
-            sm = BARE_SLEEP.match(inner)
-            if sm:
-                wait['shape'] = 'sleep'
-                span_ = (0, len(text))
-                bounds.append(duration(sm.group(1), sm.group(2)))
-            elif re.match(r'\s*sleep\s+infinity\s*$', inner):
-                wait['shape'] = 'sleep'
-                span_ = (0, len(text))
-            else:
-                return None
-    wait['bound_s'] = min(bounds) if bounds else None
-    wait['compound'] = bool(span_) and has_other_work(text, *span_)
-    wait['variables'] = variables
+    ctx = {'bound': None, 'bound_src': None, 'direct': True, 'in_loop': False, 'top': (0, len(text)), 'sole': True,
+           'depth': 0, 'variables': variables}
+    scan = Scan()
+    try:
+        analyze(text, 0, len(text), ctx, scan)
+    except RecursionError:
+        return None
+    parts = scan.parts
+    if not parts or scan.exempt:
+        return None                         # the supervisor's own watcher is never a wait (`wait_armed` gates it)
+    open_parts = [p for p in parts if p['bound_s'] is None]
+    lead = next((p for p in open_parts if not p['works']), None) or (open_parts or parts)[0]
+    wait = {'command': text, 'parts': parts, 'canonical': lead['canonical'], 'shape': lead['shape'],
+            'bound_s': None if open_parts else max(p['bound_s'] for p in parts),
+            'unbounded': any(not p['works'] for p in open_parts), 'works': bool(open_parts) and all(
+                p['works'] for p in open_parts), 'compound': scan.work, 'variables': variables,
+            'jobs': DETACHED_RX.findall(text), 'runs': RUN_RX.findall(text), 'absence': lead['absence']}
+    for key in ('pids', 'pgreps', 'files', 'content'):
+        wait[key] = [v for p in parts for v in p[key]]
     return wait
 
 
@@ -369,9 +469,9 @@ def scan_loop(wait, keyword, cond, body, variables):
         neg = bool(m.group(1) or m.group(3) or m.group(5))
         wait['pids'].append(substitute(m.group(2) or m.group(4) or m.group(6), variables, '').strip('"\''))
         wait['absence'] = (keyword == 'while') != neg if wait['absence'] is None else wait['absence']
-    for m in re.finditer(r'(!\s*)?\b(pgrep|pidof)\b([^\n;&|)]*)', cond):
+    for m in re.finditer(r'(!\s*)?\b(pgrep|pidof|pkill)\b([^\n;&|)]*)', cond):
         toks = [t for t in shell_tokens(m.group(3)) if not re.match(r'^(?:\d*|&)[<>]', t)]
-        full = any(t.startswith('-') and not t.startswith('--') and 'f' in t for t in toks)
+        full = any((t.startswith('-') and not t.startswith('--') and 'f' in t) or t == '--full' for t in toks)
         pats = [t for t in toks if not t.startswith('-')]
         if pats:
             wait['pgreps'].append({'pattern': substitute(pats[-1], variables, ''), 'full': full})
@@ -389,6 +489,12 @@ def scan_loop(wait, keyword, cond, body, variables):
 
 def shape_label(wait):
     return wait['canonical'] or wait['shape']
+
+
+def hand_polls(wait):
+    """The parts that poll by hand what has a canonical command (a detached job id or a cloud run id in a loop or a
+    follow), each with the canonical command for it."""
+    return [p for p in wait['parts'] if not p['canonical'] and not p.get('canonical_inside') and (p['jobs'] or p['runs'])]
 
 
 # ---------------------------------------------------------------- developer paths
@@ -483,6 +589,7 @@ class Env:
         self.cwd = cwd
         self.unbounded_after_s = cfg.get('unbounded_after_s', settings.WAIT_UNBOUNDED_AFTER_MIN * 60)
         self.max_bound_s = cfg.get('max_bound_s', settings.max_bound_min(cwd) * 60)
+        self.max_canonical_s = cfg.get('max_canonical_s', self.max_bound_s)
         self.stale_s = cfg.get('stale_s', settings.WAIT_STALE_OUTPUT_MIN * 60)
         self.dev_paths = cfg.get('dev_paths') or developer_paths()
         self.grace_s = cfg.get('grace_s', float(os.environ.get('SUPERVISOR_WAITS_GRACE_S') or DEAD_GRACE_S))
@@ -548,16 +655,26 @@ def classify(wait, pid, env):
     for path in wait['files'] + wait['content']:
         if under(resolve_path(path, cwd), env.dev_paths):
             return 'DEVELOPER', f'espera algo que solo el desarrollador puede dejar en {path}'
-    bound = wait['bound_s']
-    if bound is None and age is not None and age >= env.unbounded_after_s and not wait.get('compound'):
+    if wait['unbounded'] and age is not None and age >= env.unbounded_after_s:
         return 'UNBOUNDED', f'lleva {util.span(age)} sin ningún límite de tiempo'
-    if bound is not None and bound > env.max_bound_s:
-        return 'OVERLONG', f'su límite es de {util.span(bound)}, por encima de {util.span(env.max_bound_s)}'
+    for part in wait['parts']:
+        cap = part_cap_s(part, env)
+        if part['bound_s'] is not None and part['bound_s'] > cap:
+            return 'OVERLONG', f'su límite es de {util.span(part["bound_s"])}, por encima de {util.span(cap)}'
     if queued:
         return 'QUEUED_TARGET', f'el trabajo {queued} sigue en la cola de la máquina'
     resolved = bool(wait['jobs'] or wait['runs'] or wait['pids'] or wait['pgreps'] or wait['files'] or wait['content']
                     or wait['shape'] in ('sleep', 'follow'))
+    if wait['bound_s'] is None:
+        # only a loop or `wait` that does its own work has no bound and is still not dead: never call it «acotada»
+        return ('LIVE' if resolved else 'UNKNOWN_TARGET',
+                'sin límite de tiempo, pero hace su propio trabajo' + ('' if resolved else '; objetivo sin resolver'))
     return ('LIVE', 'acotada y con su objetivo vivo') if resolved else ('UNKNOWN_TARGET', 'acotada, objetivo sin resolver')
+
+
+def part_cap_s(part, env):
+    """The longest bound a part of a wait may have: canonical waits have their own, longer cap (review point 4)."""
+    return env.max_canonical_s if part.get('canonical') else env.max_bound_s
 
 
 def wait_record(session, pid, wait, env):
@@ -857,6 +974,7 @@ def gate_decide(command, background, terminal=False, cwd=None, max_bound_s=None,
     if wait is None:
         return None
     max_s = settings.max_bound_min(cwd) * 60 if max_bound_s is None else max_bound_s
+    max_canonical_s = max_s
     folders = developer_paths() if dev_paths is None else dev_paths
     for path in wait['files'] + wait['content']:
         if under(resolve_path(path, cwd), folders):
@@ -879,10 +997,13 @@ def gate_decide(command, background, terminal=False, cwd=None, max_bound_s=None,
         for run in wait['runs']:
             return ('hand-poll', f'Esto sondea a mano la ejecución en la nube {run}: para eso existe el comando '
                     f'canónico: `cloud-tests wait {run} --timeout {min(int(max_s), 3600)}`.')
-    bound = wait['bound_s']
-    if bound is None and wait.get('compound'):
-        return None   # it does other work besides waiting: a bound is not the wait's to set (as in the detector)
-    if bound is None or bound > max_s:
+    open_parts = [part for part in wait['parts'] if part['bound_s'] is None]
+    long_parts = [part for part in wait['parts'] if part['bound_s'] is not None and part['bound_s'] > (
+        max_canonical_s if part['canonical'] else max_s)]
+    if open_parts or long_parts:
+        # every stage that waits is judged by itself, whatever surrounds it (B1): a loop that also works is denied
+        # too, but the proposal bounds it and lets it work, and the detector never calls it a dead wait
+        bound = None if open_parts else max(part['bound_s'] for part in long_parts)
         fix = suggested(wait, command, min(int(max_s), 3600))
         why = 'no tiene ningún límite de tiempo' if bound is None else \
             f'su límite ({util.span(bound)}) pasa de {util.span(max_s)}'
@@ -892,8 +1013,6 @@ def gate_decide(command, background, terminal=False, cwd=None, max_bound_s=None,
                 f'mira el resultado y, si hace falta, vuelve a esperar.')
     return None
 
-
-# ---------------------------------------------------------------- command line
 
 def cmd_waits(args):
     from . import census, lock as lock_mod, projects

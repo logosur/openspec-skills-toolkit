@@ -111,8 +111,42 @@ class BoundTest(GateBase):
         self.assert_allowed(self.background('npm run dev'))
         self.assert_allowed(self.background('sleep 5 && echo done'))
 
-    def test_a_command_that_does_other_work_is_not_forced_to_a_bound(self):
-        self.assert_allowed(self.background('npm run dev & until curl -s localhost:1 >/dev/null; do sleep 1; done'))
+    def test_a_loop_next_to_a_dev_server_is_still_bounded(self):
+        # B1: the dev server in the background is fine, the loop after it is a wait like any other
+        reason = self.assert_denied(self.background('npm run dev & until curl -s localhost:1 >/dev/null; do sleep 1; done'))
+        self.assertIn('timeout', reason)
+        self.assert_allowed(self.background('npm run dev &'))
+
+
+class StagesTest(GateBase):
+    """B1 of the review: each stage that waits is judged by itself, whatever surrounds it."""
+
+    def test_the_command_name_is_normalised(self):
+        for cmd in (f'~/.claude/scripts/heavy-job wait {JOB}', f'/usr/local/bin/heavy-job wait {JOB}',
+                    f'env FOO=1 heavy-job wait {JOB}', f'nice -n 10 heavy-job wait {JOB}', f'exec heavy-job wait {JOB}',
+                    f'command heavy-job wait {JOB}'):
+            with self.subTest(cmd=cmd):
+                self.assertIn('--timeout', self.assert_denied(self.background(cmd)))
+
+    def test_filters_and_reports_are_not_other_work(self):
+        for cmd in (f'heavy-job wait {JOB} 2>&1 | tail -40', UNTIL + '; tail -5 dev.log', 'tail -f x.log | grep ERR',
+                    f'cloud-tests wait {RUN} --timeout 28800 | tee out.txt | tail -5 ; echo fin', 'cd /w && ' + UNTIL + ' && date'):
+            with self.subTest(cmd=cmd):
+                self.assert_denied(self.background(cmd))
+
+    def test_work_before_a_wait_does_not_hide_it(self):
+        self.assert_denied(self.background('make build; ' + UNTIL))
+        self.assert_denied(self.background('make build && ' + UNTIL))
+
+    def test_a_loop_that_works_is_denied_too(self):
+        self.assert_denied(self.background('while true; do ./snap.sh >> log; sleep 300; done'))
+
+    def test_bounded_forms_still_pass(self):
+        for cmd in (f'~/.claude/scripts/heavy-job wait {JOB} --timeout 600 2>&1 | tail -40',
+                    f'heavy-job run --detach --kind test -- make test', 'npm run dev > dev.log 2>&1 &',
+                    "timeout 600 bash -c 'tail -f x.log' | grep ERR", 'make build; sleep 30; tail -5 dev.log'):
+            with self.subTest(cmd=cmd):
+                self.assert_allowed(self.background(cmd))
 
 
 class RefusedAtLaunchTest(GateBase):
