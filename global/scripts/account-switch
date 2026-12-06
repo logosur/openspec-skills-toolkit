@@ -1339,7 +1339,17 @@ def claim(sid, mode=None, force=False):
     return event
 
 
-def connectors_step(missing):
+def connectors_step(missing, scheduled=False):
+    """What to do about the connectors the account lacks. For an interactive session: offer the Connect buttons. For a
+    scheduled run (`brief --scheduled`): only the data for its summary, with no order to call any tool, because in a
+    session started by a schedule the app asks the developer before the tool that offers them."""
+    if scheduled:
+        if not missing:
+            return ""
+        names = ", ".join(c["name"] for c in missing)
+        return (f"Conectores: en esta cuenta faltan {names}. Es solo un dato para tu resumen final: escríbelo como "
+                f"«Necesita decisión: conectar {names} en esta cuenta». Autorizarlos es del desarrollador, desde una "
+                "sesión que él tenga delante; aquí no se hace nada más con ellos.")
     with_buttons = [c for c in missing if c.get("directory")]
     if not with_buttons:
         return ""
@@ -1391,8 +1401,8 @@ def send_blocks(sessions):
     return lines
 
 
-def steps(event):
-    """What the claimant is told when it takes the event. It carries no list and no text on purpose: both come only from
+def steps(event, scheduled=False):
+    """What the claimant is told when it takes the event (`scheduled`: the scheduled task's run, see connectors_step). It carries no list and no text on purpose: both come only from
     `mine`, which the first step makes the way to them, so a sender that is slow (or that skipped a check) cannot work
     from a list that was true minutes ago."""
     deadline = hhmm((event.get("claimed_at") or now()) + CLAIM_WINDOW)
@@ -1416,7 +1426,7 @@ def steps(event):
                  "sesión no está en Bypass permissions (comprobado el 2026-11-04). Si te pasa, reinténtalo una vez "
                  "pasado un minuto; si sigue igual, dile al desarrollador en una línea que ponga esta sesión en Bypass "
                  "permissions y vuelve a enviarlas. No las des por perdidas.")
-    step = connectors_step(event.get("connectors_missing") or [])
+    step = connectors_step(event.get("connectors_missing") or [], scheduled)
     if step:
         lines.append("3. " + step)
     lines.append(f"{4 if step else 3}. Al terminar, ejecuta `~/.claude/scripts/account-switch done` y sigue con tu tarea.")
@@ -1463,9 +1473,9 @@ def cmd_brief(args):
     claimed = claim("scheduled-task:" + (os.environ.get("CLAUDE_CODE_SESSION_ID") or "?"), "bypassPermissions",
                     force=True)
     if claimed:
-        print(steps(claimed))
+        print(steps(claimed, args.scheduled))
         return 0
-    step = connectors_step(event.get("connectors_missing") or [])
+    step = connectors_step(event.get("connectors_missing") or [], args.scheduled)
     if step:
         print(step + " Después termina con una línea.")
     elif "connectors_missing" not in event:
@@ -1646,7 +1656,10 @@ def main():
     p.add_argument("--early", action="store_true")
     sub.add_parser("login").add_argument("--org")
     sub.add_parser("arm").add_argument("--verbose", action="store_true")
-    sub.add_parser("brief").add_argument("--wait", type=float, default=90)
+    p = sub.add_parser("brief")
+    p.add_argument("--wait", type=float, default=90)
+    p.add_argument("--scheduled", action="store_true",
+                   help="the run of the scheduled task: name the missing connectors as data, call no tool for them")
     p = sub.add_parser("done")
     p.add_argument("--session")
     p.add_argument("--force", action="store_true")

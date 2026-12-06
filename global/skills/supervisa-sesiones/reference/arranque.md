@@ -187,7 +187,8 @@ Si el proyecto tiene `.github/workflows/` y la pieza `supervision` tiene `action
 línea `AUTO` es un workflow que se lanza solo, y se corrige como dice la fila `ACTIONS` de `vigilancia.md`.
 
 Si la pieza `supervision` tiene `remote_control_always` activa y el proyecto no está en pausa, ejecuta `$L rc`: cada sesión de tu
-supervisión (tú, la de preguntas, la de cierre y tus hijas) debe tener Remote Control. Las que no estén `on` se activan como dice
-la fila `RCOFF` de `vigilancia.md`; vigilarlas es responsabilidad tuya.
+supervisión (tú, la de preguntas, la de cierre y tus hijas) debe tener Remote Control. Las que no estén `on` las activas tú como dice
+la fila `RCOFF` de `vigilancia.md` (la tarea de reanimación solo lo observa); vigilarlas es responsabilidad tuya. Las que no tienen
+proceso las despiertas solo cuando `RCOFF` te las propone: pasan antes la admisión de memoria y el cupo de la pasada.
 
 Lo que no esté documentado se escribe `desconocido`, y lo desconocido no está autorizado.

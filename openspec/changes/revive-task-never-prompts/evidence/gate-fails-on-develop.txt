@@ -1,0 +1,15 @@
+# This branch's validator (structural rule) run on a copy of the tree whose two scheduled tasks are the ones of origin/develop (d8ede25)
+$ python3 scripts/validate-toolkit.py --root <copy>
+ERROR global/scheduled-tasks/account-switch-resume/SKILL.md:11: [scheduled-task-approval] names suggest_connectors outside a forbidden block: it asks the developer for approval in a scheduled session (Connecting an account is authorised by the developer, never by an agent.); list it only under the line «Prohibido en esta tarea (piden permiso al desarrollador en una sesión programada):» as `- suggest_connectors`
+ERROR global/scheduled-tasks/account-switch-resume/SKILL.md:12: [scheduled-task-approval] names set_remote_control outside a forbidden block: it asks the developer for approval in a scheduled session (Switching Remote Control on or off always shows an approval card in a scheduled session.); list it only under the line «Prohibido en esta tarea (piden permiso al desarrollador en una sesión programada):» as `- set_remote_control`
+ERROR global/scheduled-tasks/reanimar-supervisoras/SKILL.md:12: [scheduled-task-approval] names set_remote_control outside a forbidden block: it asks the developer for approval in a scheduled session (Switching Remote Control on or off always shows an approval card in a scheduled session.); list it only under the line «Prohibido en esta tarea (piden permiso al desarrollador en una sesión programada):» as `- set_remote_control`
+validate-toolkit: 3 error(s), 0 warning(s)
+exit=1
+
+# The same run with the tasks of the reviewed branch (14bb777): their prohibitions in prose are errors too
+$ python3 scripts/validate-toolkit.py --root <copy>
+ERROR global/scheduled-tasks/account-switch-resume/SKILL.md:11: [scheduled-task-approval] names suggest_connectors outside a forbidden block
+ERROR global/scheduled-tasks/account-switch-resume/SKILL.md:12: [scheduled-task-approval] names set_remote_control outside a forbidden block
+ERROR global/scheduled-tasks/reanimar-supervisoras/SKILL.md:12: [scheduled-task-approval] names set_remote_control outside a forbidden block
+validate-toolkit: 3 error(s), 0 warning(s)
+exit=1

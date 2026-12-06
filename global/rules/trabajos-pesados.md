@@ -59,6 +59,19 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   `CPUWeight`, `MemoryHigh` e `IOWeight` bajos (clave `cgroup` de la misma pieza: `cpu_weight` 20, `memory_high` `"70%"`,
   `io_weight` 20; `null` desactiva cada uno). `MemoryHigh` frena el trabajo antes de que la máquina se quede sin memoria;
   nunca se usa `MemoryMax`, que lo mataría.
+- **Fuera del cgroup de la app y frenados por la presión:** `run` y `hold` sin `--detach` arrancan el trabajo en su
+  propio scope de usuario (`heavy-job-run-<id>.scope`, con los mismos topes); si no se puede crear, o `systemd-run` no
+  contesta en `scope_start_timeout_s` (30 s; se para por su pid), el trabajo corre una vez como antes. Un
+  `run` cuyo lanzador muere (también por SIGKILL) se lleva su trabajo entero, hijos incluidos, y libera el hueco
+  (clave `pdeathsig`, `true` por defecto; un vigilante dentro del scope, sin gastar CPU); un `hold` muere con la sesión
+  que lo lanzó. Un trabajo muere con la sesión que lo lanzó, y `--detach` es la forma de que sobreviva (con
+  `pdeathsig: false`, como antes: al morir el lanzador no se para nada y el trabajo sigue). Compilar apps y tests esperan, aunque no corra nada más, mientras la
+  presión de memoria del usuario pasa de `admission_psi_some_max_pct` (25 %) o la app de `admission_app_scope_max_pct`
+  (0: apagado); `status` dice por qué y, si la cola lleva esperando, cuántos minutos (la espera no tiene tope ni salto). `heavy-job samples` resume la muestra que el watchdog anota en cada pasada, y
+  `heavy-job oom-avoid` (apagado por defecto, `oom_avoid`) pide a systemd-oomd que respete la app mientras corre un
+  trabajo en su scope: pone la propiedad `ManagedOOMPreference` y escribe el atributo `user.oomd_avoid` del cgroup (la
+  propiedad sola no lo crea), lo lee de vuelta y solo dice «aplicado» si está; `oom-avoid status` dice por unidad si es
+  efectivo y por qué, y que lo comprobado es el atributo y su dueño, no que oomd lo respete bajo presión.
 - **Ningún proceso sobrevive a su trabajo:** todo proceso de un trabajo lleva su marca (`HEAVY_JOB_ID`) y, al terminar
   o al pararlo (`run`, también `--detach`), `heavy-job` para los que queden vivos. Cuentan también los que pierden la
   marca (un navegador de Playwright arranca con su propio entorno): los que cuelgan del trabajo y, con `--detach`, los
