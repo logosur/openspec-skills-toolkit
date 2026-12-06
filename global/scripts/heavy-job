@@ -95,8 +95,8 @@ sessions and says how many sessions "fit": the most seen with the highest pressu
 oomd preference (`heavy-job oom-avoid status|apply|reset [--dry-run]`, config `oom_avoid`, default false): sets
 `ManagedOOMPreference=avoid|none` at runtime (`systemctl --user set-property --runtime`) on the live units matching
 `oom_avoid_globs` (the app scopes and the desktop shell). With `oom_avoid` true, a scoped `run`/`hold` applies avoid
-while its job runs and `run` puts `none` back when no other heavy-job unit is alive; after a `hold`, the next `sample`
-does it (the supervision watchdog runs it; without that module, `oom-avoid reset` by hand). avoid with no job running would only move oomd's pick to the shell or a project service, so it is never left
+while its job runs and `run` puts `none` back when no other heavy-job job RUNS (it holds a slot; a detached unit that only waits for its turn
+does not count); after a `hold`, the next `sample` does it (the supervision watchdog runs it; without that module, `oom-avoid reset` by hand). avoid with no job running would only move oomd's pick to the shell or a project service, so it is never left
 on. Nothing persists across a restart. $HEAVY_JOB_SYSTEMCTL names systemctl (tests: a fake).
 
 Queue (first come, first served): a job is admitted only if it is the oldest live waiter. Without it, a
@@ -1717,6 +1717,30 @@ def job_scopes(root=None):
     return sorted({os.path.basename(path) for path in found if os.path.isdir(path)})
 
 
+def unit_job_id(name):
+    """The job id a heavy-job unit name carries (`heavy-job-run-<id>.scope` of an attached job, `heavy-job-<id>.service`
+    of a detached one), or None. The throwaway probe scope of `hold` is not a job."""
+    if name.endswith('-probe.scope'):
+        return None
+    for prefix, suffix in (('heavy-job-run-', '.scope'), (DETACHED_UNIT_PREFIX, '.service')):
+        if name.startswith(prefix) and name.endswith(suffix) and len(name) > len(prefix) + len(suffix):
+            return name[len(prefix):-len(suffix)]
+    return None
+
+
+def running_jobs(root=None):
+    """The heavy-job units whose job RUNS now: the job holds a slot (its id is stamped in the lock when the slots are
+    claimed, and a slot stays held only while a process of the job has its fd). A detached unit that still waits for
+    its turn has a unit and no slot, and is not a job that runs: it holds no memory, so it must not keep the oomd
+    preference on."""
+    units = job_scopes(root)
+    if not units:
+        return []
+    specs = [pool_spec(CPU_POOL)] + ([pool_spec(LIGHT_POOL)] if light_slot_count() > 0 else [])
+    ids = live_job_ids(specs)
+    return [unit for unit in units if unit_job_id(unit) in ids]
+
+
 def held_jobs():
     total = 0
     for name in (CPU_POOL, LIGHT_POOL):
@@ -1912,9 +1936,9 @@ def oom_set(preference, dry_run=False, quiet=False):
 
 
 def oom_reset_if_idle(own=None):
-    """Back to `none` when no other heavy-job scope or detached unit is alive (avoid with no job running would make
-    oomd pick the desktop shell or a project service first)."""
-    others = [name for name in (job_scopes() or []) if name != own and not name.endswith('-probe.scope')]
+    """Back to `none` when no other heavy-job job RUNS (a unit alive that only waits for its turn does not count:
+    avoid with no job running would make oomd pick the desktop shell or a project service first)."""
+    others = [name for name in running_jobs() if name != own]
     if others:
         return False
     oom_set('none', quiet=True)
@@ -1957,7 +1981,8 @@ def cmd_oom_avoid(args):
     root = user_service_cgroup()
     rows = [oom_unit_state(unit, path, root) for unit, path in oom_avoid_units(root)] if root else []
     data = {'enabled': oom_avoid_on(), 'cgroup_root': root, 'units': rows,
-            'applied': os.path.exists(os.path.join(state_dir(), OOM_AVOID_MARKER)), 'job_scopes': job_scopes()}
+            'applied': os.path.exists(os.path.join(state_dir(), OOM_AVOID_MARKER)), 'job_scopes': job_scopes(),
+            'jobs_running': running_jobs()}
     if args.json:
         print(json.dumps(data, indent=2))
         return 0
@@ -1974,7 +1999,9 @@ def cmd_oom_avoid(args):
               f'{", ".join(row["xattrs"]) or "ninguna"}; {owner}')
     if not rows:
         print('  ninguna unidad coincide con oom_avoid_globs')
-    print(f'Trabajos en su scope ahora: {len(data["job_scopes"])}.')
+    waiting = len(data['job_scopes']) - len(data['jobs_running'])
+    print(f'Trabajos en marcha en su scope ahora: {len(data["jobs_running"])}'
+          + (f' (y {waiting} unidad(es) esperando turno, que no cuentan)' if waiting > 0 else '') + '.')
     return 0
 
 

@@ -161,7 +161,8 @@ summarise the series and the largest session count that stayed under the pressur
 
 `heavy-job oom-avoid status|apply|reset` SHALL read or set `ManagedOOMPreference` at runtime on the user units that
 match `oom_avoid_globs`. With `oom_avoid` true, `run` and `hold` SHALL apply it once their job is scoped and reset it
-when no job scope or detached unit is left. It SHALL be off by default.
+when no other job RUNS. A job runs when it holds a slot; a detached unit that only waits for its turn holds none and
+SHALL NOT count. It SHALL be off by default.
 
 #### Scenario: off by default
 
@@ -176,11 +177,17 @@ when no job scope or detached unit is left. It SHALL be off by default.
 - **THEN** the fake saw `set-property --runtime <app scope> ManagedOOMPreference=avoid` for each match, then the same
   with `none`
 
-#### Scenario: another job keeps it on
+#### Scenario: another job that runs keeps it on
 
-- **GIVEN** `oom_avoid` true and a second job scope alive
+- **GIVEN** `oom_avoid` true and a second job that runs (its unit is alive and it holds a slot)
 - **WHEN** the first job ends
 - **THEN** no reset is sent
+
+#### Scenario: units that only wait for their turn do not keep it on
+
+- **GIVEN** `oom_avoid` true and detached units alive that wait in the queue (a unit and no slot held)
+- **WHEN** a job runs and ends
+- **THEN** the preference is reset when it ends, as if no other job existed
 
 #### Scenario: status and dry run
 

@@ -5,12 +5,14 @@ Everything is synthetic: `systemctl` and `systemd-run` are fake scripts that rec
 service cgroup is a fake tree with an app scope and the desktop shell's service. The real `set-property` is never
 called and no real unit is touched.
 """
+import fcntl
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from scripts.toolkit.paths import REPO_ROOT
@@ -47,6 +49,7 @@ class OomCase(unittest.TestCase):
         self.env = dict(os.environ, HOME=os.path.join(self.tmp, 'home'), CLAUDE_TOOLKIT_CONFIG_DIR=self.config,
                         HEAVY_JOB_DIR=os.path.join(self.tmp, 'state'), HEAVY_JOB_SLOTS='2', HEAVY_JOB_LIGHT_SLOTS='0',
                         HEAVY_JOB_SCAN='0', HEAVY_JOB_POLL='0.1', HEAVY_JOB_REAP_GRACE='1',
+                        HEAVY_JOB_SETTLE='0', HEAVY_JOB_MIN_AVAIL_GIB='0',
                         HEAVY_JOB_SCOPE_LAUNCHER='systemd', HEAVY_JOB_SYSTEMD_RUN=self.script('systemd-run', FAKE_SYSTEMD_RUN),
                         HEAVY_JOB_SYSTEMCTL=self.script('systemctl', FAKE_SYSTEMCTL), FAKE_SYSTEMCTL_LOG=self.log,
                         XDG_RUNTIME_DIR=self.runtime, HEAVY_JOB_CGROUP_ROOT=self.root,
@@ -64,6 +67,22 @@ class OomCase(unittest.TestCase):
             handle.write(text)
         os.chmod(path, 0o755)
         return path
+
+    def hold_slot(self, slot, job_id):
+        """Another job that RUNS: its slot lock held by this test and stamped with its id, as `claim_slots` does."""
+        state = os.path.join(self.tmp, 'state')
+        os.makedirs(state, exist_ok=True)
+        handle = os.open(os.path.join(state, f'slot-{slot}.lock'), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.write(handle, f'{os.getpid()} {time.time():.3f} {job_id}\n'.encode())
+        released = []
+
+        def release():
+            if not released:
+                released.append(True)
+                os.close(handle)
+        self.addCleanup(release)
+        return release
 
     def enable(self):
         with open(os.path.join(self.config, 'heavy-job.json'), 'w') as handle:
@@ -99,13 +118,24 @@ class OomAvoidTest(OomCase):
         self.assertEqual(self.calls(), self.sets('avoid') + self.sets('none'))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, 'state', 'oom-avoid.json')))
 
-    def test_another_job_alive_keeps_it_on(self):
+    def test_another_job_that_runs_keeps_it_on(self):
         self.enable()
         os.makedirs(os.path.join(self.root, 'app.slice', 'heavy-job-otherjob.service'))
+        self.hold_slot(0, 'otherjob')
         out = self.hj('run', '--kind', 'tests', '--', 'true')
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(self.calls(), self.sets('avoid'))
         self.assertTrue(os.path.exists(os.path.join(self.tmp, 'state', 'oom-avoid.json')))
+
+    def test_detached_units_that_only_wait_for_their_turn_do_not_keep_it_on(self):
+        """A queued detached job has a unit and no slot: it holds no memory, so the preference is taken off."""
+        self.enable()
+        for name in ('heavy-job-20261206-010101-aaaaaa.service', 'heavy-job-20261206-010102-bbbbbb.service'):
+            os.makedirs(os.path.join(self.root, 'app.slice', name))
+        out = self.hj('run', '--kind', 'tests', '--', 'true')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.calls(), self.sets('avoid') + self.sets('none'))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'state', 'oom-avoid.json')))
 
     def test_an_unscoped_job_changes_nothing(self):
         self.enable()
@@ -120,9 +150,10 @@ class OomAvoidTest(OomCase):
         self.assertEqual(self.calls(), self.sets('avoid'))
         job = os.path.join(self.root, 'app.slice', 'heavy-job-run-still.scope')
         os.makedirs(job)
+        release = self.hold_slot(0, 'still')
         self.assertEqual(self.hj('sample').returncode, 0)
-        self.assertEqual(self.calls(), self.sets('avoid'), 'a job scope is still alive')
-        os.rmdir(job)
+        self.assertEqual(self.calls(), self.sets('avoid'), 'a job still runs in its scope')
+        release()
         self.assertEqual(self.hj('sample').returncode, 0)
         self.assertEqual(self.calls(), self.sets('avoid') + self.sets('none'))
 
@@ -139,7 +170,18 @@ class OomCommandTest(OomCase):
         data = json.loads(self.hj('oom-avoid', 'status', '--json').stdout)
         self.assertEqual([row['unit'] for row in data['units']], [APP, SHELL])
         self.assertFalse(data['enabled'])
+        self.assertEqual(data['jobs_running'], [])
         self.assertTrue(all(c.startswith('--user show -p ManagedOOMPreference') for c in self.calls()))
+
+    def test_status_counts_only_the_jobs_that_run(self):
+        os.makedirs(os.path.join(self.root, 'app.slice', 'heavy-job-run-live.scope'))
+        os.makedirs(os.path.join(self.root, 'app.slice', 'heavy-job-20261206-010101-aaaaaa.service'))
+        self.hold_slot(0, 'live')
+        data = json.loads(self.hj('oom-avoid', 'status', '--json').stdout)
+        self.assertEqual(data['jobs_running'], ['heavy-job-run-live.scope'])
+        self.assertEqual(len(data['job_scopes']), 2)
+        out = self.hj('oom-avoid', 'status').stdout
+        self.assertIn('Trabajos en marcha en su scope ahora: 1 (y 1 unidad(es) esperando turno', out)
 
     def test_dry_run_prints_the_lines_and_calls_nothing(self):
         out = self.hj('oom-avoid', 'apply', '--dry-run')

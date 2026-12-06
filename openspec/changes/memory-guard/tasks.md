@@ -53,3 +53,8 @@ killed. Locally at most five test files per command and one test command at a ti
 - [x] 7.2 Merge `origin/develop`, privacy check of the range, `openspec validate memory-guard --strict`.
       Check: all pass; the branch is pushed and the PR is a draft against `develop`.
 - [ ] 7.3 Full suite in the cloud and independent review (the supervisor's part, not this branch's).
+
+## 8. Fixes from the independent review
+
+- [x] 8.1 The oomd preference counts only jobs that run (a slot held), not detached units waiting for their turn.
+      Check: `test_heavy_job_oom_avoid.py` (queued units present: the preference is reset).

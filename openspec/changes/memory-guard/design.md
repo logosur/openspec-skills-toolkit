@@ -152,7 +152,9 @@ Before admitting a compile-and-test job, after the slot and queue rules, `admiss
     the desktop shell (`org.gnome.Shell@*.service`, a candidate with `none`), which ends the graphical session and the
     app with it. So `avoid` must not be left on when no job runs, and the shell gets `avoid` too while it is on.
 - **Policy:** `oom_avoid: false` by default. When true, `run`/`hold` call `oom-avoid apply` after the job is in its scope
-  and, when it ends, `oom-avoid reset` if no other job scope or detached unit is alive. `apply` sets
+  and, when it ends, `oom-avoid reset` if no other job RUNS. A job runs when it holds a slot (the id is stamped in the
+  slot lock): a detached unit that only waits for its turn has a unit and no slot, holds no memory and does not count
+  (`running_jobs()`; review fix 1). `apply` sets
   `systemctl --user set-property --runtime <unit> ManagedOOMPreference=avoid` on every live unit matching
   `oom_avoid_globs` (default: the two app scope patterns and the GNOME shell service). Runtime only: a relaunched app
   has a new scope name, so the next job applies it again; nothing persists across a restart.
