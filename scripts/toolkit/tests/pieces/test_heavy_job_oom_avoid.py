@@ -329,6 +329,24 @@ class OomReconcileTest(OomCase):
         self.assertEqual(out.returncode, 0)
         self.assertIn('NO es efectivo', out.stderr)
 
+    def test_switching_on_while_a_job_runs_leaves_nothing_on_once_it_ends(self):
+        """`oom_avoid` is off when the hold starts and on later: the pass applies avoid without any wrapper having
+        marked it, and must mark it, or nobody takes it off when the hold ends."""
+        os.makedirs(os.path.join(self.root, 'app.slice', 'heavy-job-run-live.scope'))
+        release = self.hold_slot(0, 'live')
+        self.enable()
+        self.assertEqual(self.hj('sample').returncode, 0)
+        self.assertTrue(self.has_attr(APP) and self.has_attr(SHELL))
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, 'state', 'oom-avoid.json')), 'the pass must leave the mark')
+        release()
+        self.assertEqual(self.hj('sample').returncode, 0)
+        self.assertEqual(self.hj('sample').returncode, 0)
+        self.assertFalse(self.has_attr(APP) or self.has_attr(SHELL), 'no job runs: the attribute must be gone')
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'state', 'oom-avoid.json')))
+        self.env['FAKE_PREF'] = 'none'
+        status = self.hj('oom-avoid', 'status').stdout
+        self.assertNotIn('efectivo: sí', status)
+
     def test_off_or_without_a_running_job_the_pass_reapplies_nothing(self):
         self.running_job()
         self.assertEqual(self.hj('sample').returncode, 0)

@@ -2077,6 +2077,12 @@ def oom_apply_unit(unit, path, preference, dry_run=False):
     return ''
 
 
+def oom_mark(units):
+    """Record that avoid is on (`oom-avoid.json`): `oom_tidy` takes it off once no job runs only while this exists."""
+    with open(os.path.join(state_dir(), OOM_AVOID_MARKER), 'w') as handle:
+        json.dump({'at': time.time(), 'units': [unit for unit, _ in units]}, handle)
+
+
 def oom_set(preference, dry_run=False, quiet=False):
     """On every unit that matches `oom_avoid_globs`: the runtime property (`systemctl --user set-property --runtime`,
     gone with the unit or a reboot) and the cgroup attribute systemd-oomd reads, and it says `aplicado` only after
@@ -2100,8 +2106,7 @@ def oom_set(preference, dry_run=False, quiet=False):
         marker = os.path.join(state_dir(), OOM_AVOID_MARKER)
         try:
             if preference == 'avoid' and units:
-                with open(marker, 'w') as handle:
-                    json.dump({'at': time.time(), 'units': [unit for unit, _ in units]}, handle)
+                oom_mark(units)
             elif preference != 'avoid' and not failed and os.path.exists(marker):
                 os.remove(marker)
         except OSError:
@@ -2128,7 +2133,8 @@ def oom_reconcile():
     if not oom_avoid_on() or not running_jobs():
         return 0
     failed = 0
-    for unit, path in oom_avoid_units():
+    units = oom_avoid_units()
+    for unit, path in units:
         try:
             if xattr_read(path, OOMD_AVOID_XATTR):
                 continue
@@ -2138,6 +2144,13 @@ def oom_reconcile():
         if why:
             failed += 1
             print(f'heavy-job: oom-avoid avoid en {unit} NO es efectivo: {why}', file=sys.stderr)
+    if units and not os.path.exists(os.path.join(state_dir(), OOM_AVOID_MARKER)):
+        # Whoever set avoid (this pass included) must be able to take it off: without the marker, `oom_tidy` would
+        # never reset it once the job that was running when `oom_avoid` was switched on ends.
+        try:
+            oom_mark(units)
+        except OSError:
+            pass
     return failed
 
 
