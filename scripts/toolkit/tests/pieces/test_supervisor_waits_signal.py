@@ -257,6 +257,22 @@ class ClosableTest(SignalBase):
         self.assertNotIn('CLOSABLE local_a', out)
         self.assertIn('1 stuck on dead waits', out)
 
+    def report(self, budget):
+        return self.py('''
+            from supervisor import closable, lock, projects
+            project = projects.resolve_supervision(%r, None)
+            with lock.Store() as store:
+                owner = store.read(project['key'])
+            _, _, working, _ = closable.closable_report(project, owner, budget_s=%r)
+            result = [{'id': e['id'], 'stuck': 'stuck' in e} for e in working]
+            ''' % (self.repo_dir, budget))
+
+    def test_the_closing_report_classifies_inside_a_budget(self):
+        # review m5: past its budget a session with a command running is working, never stuck
+        self.start(self.DEAD_LOOP)
+        self.assertEqual(self.report(None), [{'id': 'local_a', 'stuck': True}])
+        self.assertEqual(self.report(0), [{'id': 'local_a', 'stuck': False}])
+
     def test_finished_child_with_a_leftover_loop(self):
         self.start(self.DEAD_LOOP, verdict='Sí, puedes cerrar. Todo quedó verificado.')
         self.assertIn('CLOSABLE local_a deadwait', self.closable())
