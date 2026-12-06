@@ -1,0 +1,181 @@
+# Design — memory-guard
+
+Marks: **HECHO** (read or run on the reference machine, read-only or with a throwaway probe), **INFERENCIA** (follows
+from facts, not observed), **HIPÓTESIS** (to be proven; a task or a later measurement says how). Numbers of the
+reference machine are not copied here: the toolkit names no machine.
+
+## Facts
+
+- **HECHO (systemd):** systemd 255. `oomctl dump` lists one memory-pressure monitored cgroup: the user's
+  `user@<uid>.service`, with a pressure limit and a duration, and `ManagedOOMMemoryPressure=kill`. The swap monitor is
+  empty.
+- **HECHO (where the app lives):** the desktop launches the app in `…/user@<uid>.service/app.slice/
+  app-com.anthropic.Claude-<pid>.scope` (most of the user's memory) and a small `app-gnome-com.anthropic.Claude-<pid>.scope`.
+  Both have `ManagedOOMPreference=none`. Session processes and everything they start without detaching (a
+  `heavy-job run`, an emulator through `heavy-job hold`, `pytest`, `npm`) live in the first one.
+- **HECHO (who was killed):** the journal of both deaths says systemd-oomd killed processes in the app's scope after the
+  user's pressure stayed above its limit for longer than the duration. Each time an emulator and an e2e suite of other
+  projects ran inside that scope.
+- **HECHO (leaf candidates):** the leaf cgroups under the user's service include the app scopes, the detached
+  `heavy-job-<id>.service` units, project services, other app scopes and `session.slice/org.gnome.Shell@*.service`
+  (the desktop shell, `ManagedOOMPreference=none`).
+- **HECHO (`systemd-run --user --scope`):** probed with a throwaway `sh` command: the command keeps the pid `Popen`
+  returned (systemd-run moves itself into the new scope and execs), inherits the fds passed with `pass_fds`, keeps
+  the environment, runs in `app.slice/<unit>.scope`, gets the `MemoryHigh=70%` it was given (read back from
+  `memory.high`), and its exit code is the command's. When the scope cannot be created (an invalid property), it prints
+  one line and exits 1 **without running the command**.
+- **HECHO (preference xattr):** a throwaway scope started with `--property=ManagedOOMPreference=avoid` carries the
+  extended attribute `user.oomd_avoid="1"` on its cgroup: the user manager conveys the preference.
+- **HECHO (man page, systemd.resource-control, 255):** for memory-pressure candidates, systemd-oomd respects those
+  attributes "if the unit's cgroup is owned by root, or if the unit's cgroup owner, and the owner of the monitored
+  ancestor cgroup are the same". The monitored `user@<uid>.service` cgroup and the app scope are both owned by the
+  user. `avoid`: oomd "will only select this cgroup if there are no other viable candidates".
+- **HECHO (code):** `heavy-job run` starts the command with `subprocess.Popen` as a child of the wrapper, which is a
+  child of the session: same cgroup. `run --detach` already runs in its own `systemd --user` unit with `CPUWeight`,
+  `MemoryHigh`, `IOWeight` from the `cgroup` config object. `supervisor-lock revive --json` returns every target of
+  the pass. Nothing keeps a series of memory measures.
+
+## D1 — Run and hold in their own scope (`scope_launcher`)
+
+`run` starts:
+
+```
+systemd-run --user --scope --quiet --collect --unit=heavy-job-run-<job id>.scope \
+  --property=CPUWeight=… --property=MemoryHigh=… --property=IOWeight=… \
+  -- sh -c 'printf . >&N; exec N>&-; exec "$@"' heavy-job-scope CMD…
+```
+
+- The properties are exactly `cgroup_settings()` (one source for detached units and scopes). `KillMode` is not
+  passed: the wrapper sweeps the job itself and `reap_job` gets `unit=<scope>` so a process left in the scope is
+  swept too (`in_unit` already matches any unit suffix).
+- **Telling a failed scope from the job's exit 1:** the parent passes the write end of a pipe; the `sh` shim writes one
+  byte and closes it before exec'ing the command (same pid). After `Popen` the wrapper closes its write end and reads:
+  a byte means the command started in its scope; EOF without a byte means systemd-run failed before running anything,
+  so the wrapper reaps that pid and starts the command as today, with one stderr line. This happens before
+  `start_collector`, which assumes no other helper child is alive.
+- **`hold`** execs in place, so there is no "after". It first runs a throwaway `systemd-run --user --scope --quiet
+  --collect <same properties> -- true`; on exit 0 it execs systemd-run with the command (no shim), else it execs the
+  command as today. A scope that fails between the probe and the exec exits 1 with systemd-run's line: documented.
+- **When:** `scope_launcher()` is `systemd` when the `heavy-job` piece has `scope: true` (default), `systemd-run` is
+  on PATH and `$XDG_RUNTIME_DIR/bus` exists (the check `detach_launcher` already uses); `none` otherwise.
+  `HEAVY_JOB_SCOPE_LAUNCHER=none|systemd|auto` overrides it (tests: `none` in every sandbox, so the existing suites
+  create no real unit here or in the cloud). `HEAVY_JOB_SYSTEMD_RUN` names the binary (tests: a fake that drops its
+  options and `exec "$@"` after `--`, keeping the pid like the real one).
+- **Not scoped:** the detached runner (it already runs in its own unit; a scope would take the command out of the
+  unit and out of its `KillMode=control-group`) and a nested `run` inside a slot (it already runs in the parent's
+  scope). There is no new command-line flag: the switch is the config key and the variable.
+- **Unit names:** `heavy-job-run-<id>.scope` never matches the detached `heavy-job-<id>.service` (`in_unit` needs the
+  exact name with its suffix). No code globs `heavy-job-*` units (searched).
+- **INFERENCIA:** with the job out, the app's scope holds only the sessions; the job is a separate oomd candidate.
+  This is the precondition for D6, not by itself a change of victim: systemd-oomd picks by reclaim activity, and global
+  reclaim scans cgroups roughly in proportion to their size, so a large app scope will **probably still rank first**
+  even with the jobs out. `MemoryHigh` at 70 % rarely triggers and does not raise the job's rank. D6 is what changes
+  the pick.
+
+## D2 — A job does not outlive its wrapper (`PR_SET_PDEATHSIG`)
+
+Today an attached job dies with the app (same cgroup). In its own scope it would survive the app, keep its slot and
+memory, and write to a terminal nobody reads, while the app comes back and sessions are revived. So `run`'s pre-exec
+hook also calls `prctl(PR_SET_PDEATHSIG, SIGTERM)`: when the wrapper dies, the command gets SIGTERM.
+
+- **HECHO (kernel ABI):** the flag survives `execve` of a non-setuid program; `systemd-run`, `sh` and the command
+  exec in the same pid, so it holds until the command runs. It is set on the child, tied to the wrapper's thread that
+  forked it (the main thread).
+- **What escapes:** the command's own children do not get the signal. If the wrapper is gone, nobody sweeps them;
+  they stay in the job's scope (an empty scope is collected by systemd once its last process exits). `heavy-job scan`
+  lists them as orphans by their mark, as today. Documented, not solved.
+- `hold` keeps no parent to watch (it is the process itself): no flag. `--detach` must survive the session: no flag.
+- Off switch: `pdeathsig: false` in the piece.
+
+## D3 — Admission by real pressure (cpu pool only)
+
+Before admitting a compile-and-test job, after the slot and queue rules, `admission_block` gets a third rule,
+`pressure`:
+
+- **User pressure:** `some avg10` of `memory.pressure` of the user's service cgroup (the cgroup systemd-oomd watches;
+  found from `/proc/self/cgroup` → `/user.slice/user-<uid>.slice/user@<uid>.service`), else `/proc/pressure/memory`.
+  `some` is at least `full`, so this is the conservative reading; which line oomd uses is not settled here
+  (**HIPÓTESIS**: `full`). Limit `admission_psi_some_max_pct` (default 25: half way to a typical oomd limit; 0 turns
+  the rule off).
+- **App size:** sum of `memory.current` of the cgroups under the user's service that match `app_scope_globs` (default
+  the two app scope patterns), as a percentage of MemTotal. Limit `admission_app_scope_max_pct` (default 0: off). A
+  percentage, never a fixed size, so the toolkit holds no machine figure; the operator sets it from the D5 series.
+- **Applies even when no other heavy job runs:** pressure from the sessions alone is the risk, and PSI `avg10` falls
+  within seconds once stalls stop, so waiting on it does not starve. The memory rule of today (only while another job
+  runs) is unchanged.
+- **Only the cpu pool:** light jobs (installs, tsc, lint) are small and must not wait behind a pressure window.
+- `status` shows the reading and, when it holds the queue, the reason `pressure`/`app-scope` with the numbers;
+  `--json` adds `pressure` (`{'psi_some_avg10', 'source', 'app_scope_pct', 'app_scope_kib'}`).
+- Tests: `HEAVY_JOB_USER_PRESSURE` (a pressure file) and `HEAVY_JOB_CGROUP_ROOT` (a fake user service cgroup tree).
+
+## D4 — Staggered revival (`memory_gate.py`, three lines in `revival.py`)
+
+- A new module `lib/supervisor/memory_gate.py` reads its two keys raw from the `supervision` piece:
+  `revive_max_per_pass` (default 0 = no cap, as today) and `revive_memory_need_pct` (default 3; a negative value or a
+  non-number turns the memory gate off).
+- **Memory:** before planning, `memory_gate.verdict()` runs `heavy-job memory --need <pct> --json`
+  (`$SUPERVISOR_HEAVY_JOB` overrides the binary, as `providers.heavy_job_state` does). WAIT or UNKNOWN → the pass plans
+  nothing and prints `HOLD-MEMORY …` (UNKNOWN is never GO, as in `memory-wait-audit`). heavy-job missing or failing
+  (not installed, timeout) → no gate, one note `NOGATE-MEMORY …`: without the heavy-jobs module the reviver works as
+  today.
+- **Cap:** right after `revive_load()` the pass keeps a deep copy of `revive.json`. After planning,
+  `memory_gate.trim(targets, data, before, cap, lines)` keeps the first N targets (the plan's own order: dead, API
+  cuts, stalled, paused, unattended, skill), and for the rest restores their entry as it was before the pass (no
+  attempt spent, no `planned_at`, no message hash), logs `DEFER` and adds a note. A deferred supervisor is planned
+  again next pass with its attempts intact, so a deferral never reaches GIVEUP or the developer.
+- Lines in `revival.py`: the import, the gate call next to the usage HOLD, and the trim before the message-hash loop.
+
+## D5 — Memory samples (`heavy-job sample`, `heavy-job samples`)
+
+- `sample` appends one JSON line to `~/.local/state/heavy-job/memory-samples.jsonl` (`$HEAVY_JOB_SAMPLES` overrides):
+  `ts`, user `psi_some`/`psi_full` avg10, `mem_total_kib`, `mem_available_kib`, `swap_used_kib`, `app_scope_kib`
+  (memory.current), `app_scope_anon_kib` (memory.stat `anon`), `app_scope_swap_kib`, `session_procs` (processes of
+  the uid whose name is `claude`) and their RSS, `jobs` (held slots of both pools) and `job_scopes` (live
+  `heavy-job-*` scopes and units). Rotation: past `samples_max_lines` (default 5000, about a month at one line per
+  10 min) the file moves to `.1` (one generation kept). Exit 0 always: a measure never fails the watchdog.
+- **Placement:** an `ExecStart=-…/heavy-job sample` line in the watchdog service, rendered by `services.py` only when
+  `scripts/heavy-job` is installed (the `CLOUD_TESTS_SWEEP` pattern). The supervision library is not touched.
+- `samples [--hours H] [--json]`: count and span, max/avg of pressure and app size, and a table by number of session
+  processes (bucket) with the highest pressure and app size seen, plus "fits": the largest session count whose
+  highest pressure stayed under `admission_psi_some_max_pct`.
+
+## D6 — `ManagedOOMPreference=avoid` for the app (`heavy-job oom-avoid`), off by default
+
+- **Evaluation.** With the jobs out (D1), `avoid` on both app scopes is respected (man page and xattr facts above) and
+  moves the app behind every other viable candidate. The problem raised before this change ("`avoid` on one scope
+  diverts the death to the other; on both, oomd kills small services first without relief, because the memory is in
+  the app") changes as follows:
+  - while a heavy job runs in its own scope, it is a viable candidate with real memory: **INFERENCIA** it is the one
+    killed first, and the pressure goes away with it;
+  - while no job runs, the pressure comes from the sessions; `avoid` would make oomd kill project services and, worst,
+    the desktop shell (`org.gnome.Shell@*.service`, a candidate with `none`), which ends the graphical session and the
+    app with it. So `avoid` must not be left on when no job runs, and the shell gets `avoid` too while it is on.
+- **Policy:** `oom_avoid: false` by default. When true, `run`/`hold` call `oom-avoid apply` after the job is in its scope
+  and, when it ends, `oom-avoid reset` if no other job scope or detached unit is alive. `apply` sets
+  `systemctl --user set-property --runtime <unit> ManagedOOMPreference=avoid` on every live unit matching
+  `oom_avoid_globs` (default: the two app scope patterns and the GNOME shell service). Runtime only: a relaunched app
+  has a new scope name, so the next job applies it again; nothing persists across a restart.
+- `oom-avoid status` prints, for each matching unit, its preference and whether the xattr is there, the owner check
+  of the man page, and the policy. `--dry-run` prints the `systemctl` lines without running them.
+- **HIPÓTESIS (not proven here):** that systemd-oomd picks the job before the app in a real pressure episode. Proving it
+  needs real pressure, which is forbidden; the operator turns it on after review and the D5 series shows the outcome.
+- Tests: a fake `systemctl` (`HEAVY_JOB_SYSTEMCTL`) and the fake cgroup tree; the real `set-property` is never called.
+
+## D7 — Config, neutral by default
+
+`heavy-job` piece: `scope` true, `pdeathsig` true, `admission_psi_some_max_pct` 25, `admission_app_scope_max_pct` 0,
+`app_scope_globs` [two patterns], `samples_max_lines` 5000, `oom_avoid` false, `oom_avoid_globs` [three patterns].
+`supervision` piece: `revive_max_per_pass` 0, `revive_memory_need_pct` 3. All are percentages, counts or switches;
+none names a machine. A wrong value keeps the default (`load_checked`); the two list keys are read raw and checked.
+
+## D8 — Tests
+
+Synthetic only: fake `systemd-run` and `systemctl` scripts in the test's temporary directory, a fake cgroup tree, a
+fake pressure file, `HEAVY_JOB_SCOPE_LAUNCHER=none` in every existing heavy-job sandbox. No real unit is created, no
+memory pressure is generated, nothing real is killed. At most five test files per command, one command at a time.
+
+## Open hypotheses
+
+- **H1** oomd's pick with D1+D6 on (see D6). Measured only by the D5 series after the operator enables D6.
+- **H2** that the app's scope still ranks first with D1 alone (D1, INFERENCIA). Same measurement.
+- **H3** whether `some` or `full` is what oomd compares (D3). The admission uses `some`, which is safe either way.
