@@ -11,9 +11,12 @@ import sys
 import tempfile
 import unittest
 
+import textwrap
+
 from scripts.toolkit.paths import REPO_ROOT
 
 HOOK = str(REPO_ROOT / 'global/hooks/wait-gate')
+LIB = str(REPO_ROOT / 'global/scripts/lib')
 JOB = '20990101-000000-abcdef'
 RUN = '20990101-000000-abcd'
 UNTIL = 'until grep -q "Ready" dev.log; do sleep 1; done'
@@ -51,6 +54,23 @@ class GateBase(unittest.TestCase):
                    'session_id': 'sess-1', 'cwd': self.tmp}
         payload.update(extra)
         return self.run_hook(payload)
+
+    def check(self, commands, **env):
+        """`waits.gate_check` of each command (as a background call), run in one interpreter with the same temporary
+        HOME and configuration as the hook: [{rule, reason, proposal} or None]."""
+        full = dict(os.environ, HOME=self.tmp, CLAUDE_TOOLKIT_CONFIG_DIR=self.config, XDG_DOWNLOAD_DIR=self.downloads,
+                    XDG_DESKTOP_DIR=os.path.join(self.tmp, 'desktop'))
+        full.update(env)
+        prog = textwrap.dedent('''\
+            import json, sys
+            sys.path.insert(0, %r)
+            from supervisor import waits
+            print(json.dumps([waits.gate_check(c, True, False, %r) for c in json.loads(sys.argv[1])]))
+            ''') % (LIB, self.tmp)
+        r = subprocess.run([sys.executable, '-c', prog, json.dumps(commands)], capture_output=True, text=True,
+                           env=full, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
 
     def log(self, name):
         try:
@@ -98,9 +118,9 @@ class BoundTest(GateBase):
     def test_a_canonical_wait_with_a_timeout(self):
         self.assert_allowed(self.background(f'heavy-job wait {JOB} --timeout 3600'))
 
-    def test_an_eight_hour_bound(self):
+    def test_a_ten_hour_bound(self):
         self.set_config(wait_max_bound_min=120)
-        reason = self.assert_denied(self.background(f'cloud-tests wait {RUN} --timeout 28800'))
+        reason = self.assert_denied(self.background(f'cloud-tests wait {RUN} --timeout 36000'))
         self.assertIn('--timeout', reason)
         self.assert_allowed(self.background(f'cloud-tests wait {RUN} --timeout 7200'))
 
@@ -130,7 +150,7 @@ class StagesTest(GateBase):
 
     def test_filters_and_reports_are_not_other_work(self):
         for cmd in (f'heavy-job wait {JOB} 2>&1 | tail -40', UNTIL + '; tail -5 dev.log', 'tail -f x.log | grep ERR',
-                    f'cloud-tests wait {RUN} --timeout 28800 | tee out.txt | tail -5 ; echo fin', 'cd /w && ' + UNTIL + ' && date'):
+                    f'cloud-tests wait {RUN} --timeout 36000 | tee out.txt | tail -5 ; echo fin', 'cd /w && ' + UNTIL + ' && date'):
             with self.subTest(cmd=cmd):
                 self.assert_denied(self.background(cmd))
 
@@ -147,6 +167,150 @@ class StagesTest(GateBase):
                     "timeout 600 bash -c 'tail -f x.log' | grep ERR", 'make build; sleep 30; tail -5 dev.log'):
             with self.subTest(cmd=cmd):
                 self.assert_allowed(self.background(cmd))
+
+
+class CanonicalBoundTest(GateBase):
+    """Review point 4: a canonical wait ends by itself at its bound, so it has a longer cap than a hand-made loop."""
+
+    def test_a_long_canonical_wait_passes_and_a_long_loop_does_not(self):
+        self.assert_allowed(self.background(f'cloud-tests wait {RUN} --timeout 21600'))
+        self.assert_allowed(self.background(f'heavy-job wait {JOB} --timeout 28800 2>&1 | tail -5'))
+        reason = self.assert_denied(self.background("timeout 21600 bash -c '%s'" % UNTIL))
+        self.assertIn('timeout 3600', reason)
+
+    def test_past_the_canonical_cap_the_proposal_uses_the_canonical_option(self):
+        reason = self.assert_denied(self.background(f'cloud-tests wait {RUN} --timeout 36000 | tail -5'))
+        self.assertIn(f'cloud-tests wait {RUN} --timeout 3600 | tail -5', reason)
+        self.assertIn('8 h', reason)
+
+    def test_the_canonical_cap_is_a_setting_and_follows_the_loop_cap_upwards(self):
+        self.set_config(wait_max_canonical_bound_min=200)
+        self.assert_allowed(self.background(f'cloud-tests wait {RUN} --timeout 12000'))
+        self.assert_denied(self.background(f'cloud-tests wait {RUN} --timeout 13000'))
+        # a value below the hand-made cap never shortens it: 120 min stays allowed
+        self.set_config(wait_max_canonical_bound_min=60)
+        self.assert_allowed(self.background(f'cloud-tests wait {RUN} --timeout 7200'))
+        self.assert_denied(self.background(f'cloud-tests wait {RUN} --timeout 10800'))
+        self.set_config(wait_max_canonical_bound_min=60, wait_max_bound_min=240)
+        self.assert_allowed(self.background(f'cloud-tests wait {RUN} --timeout 14400'))
+
+    def test_a_build_wait_counts_minutes_like_its_cli(self):
+        # `--timeout 10800` is an abbreviation of `--timeout-min 10800`: seven and a half days
+        reason = self.assert_denied(self.background(f'cloud-tests build-wait {RUN} --timeout 10800'))
+        self.assertIn(f'cloud-tests build-wait {RUN} --timeout 60', reason)
+        self.assert_allowed(self.background(f'cloud-tests build-wait {RUN} --timeout 120'))
+        self.assert_allowed(self.background(f'cloud-tests build-wait {RUN} --timeout-min=90'))
+
+    def test_a_prefix_of_the_option_and_an_equals_sign_are_read(self):
+        self.assert_allowed(self.background(f'heavy-job wait {JOB} --time=600'))
+        self.assert_allowed(self.background(f'cloud-tests wait {RUN} --tim 600'))
+        self.assert_denied(self.background(f'heavy-job wait {JOB} --timeout=0'))        # 0 is «without limit» there
+
+
+# One entry per form of a machine with live supervisions: (label, command, rule or None when it passes, what the
+# proposal has to keep). {J} is a detached job id and {R} a cloud run id.
+FORMS = [
+    ('a path in front', '~/.claude/scripts/heavy-job wait {J}', 'unbounded', ['~/.claude/scripts/heavy-job wait']),
+    ('2>&1 into tail', 'heavy-job wait {J} 2>&1 | tail -40', 'unbounded', ['2>&1 | tail -40']),
+    ('a report after it', 'heavy-job wait {J}; echo fin', 'unbounded', ['; echo fin']),
+    ('a tail of a file after it', 'heavy-job wait {J}; tail -5 dev.log', 'unbounded', ['; tail -5 dev.log']),
+    ('a loop and a report', 'until grep -q Ready dev.log; do sleep 1; done; tail -5 dev.log', 'unbounded',
+     ['grep -q Ready dev.log', '; tail -5 dev.log']),
+    ('a follow into grep', 'tail -f x.log | grep ERR', 'unbounded', ['tail -f x.log | grep ERR']),
+    ('a hand-made poll and then the canonical wait',
+     'until heavy-job jobs | grep {J} | grep -qE "finished|failed"; do sleep 30; done; heavy-job wait {J} | tail -3',
+     'hand-poll', ['| tail -3']),
+    ('a detached job and its wait', 'heavy-job run --detach --kind test -- make test; heavy-job wait {J}', 'unbounded',
+     ['heavy-job run --detach --kind test -- make test;']),
+    ('a cloud wait of ten hours into tail', 'cloud-tests wait {R} --timeout 36000 | tail -5', 'too-long', ['| tail -5']),
+    ('a build wait in days', 'cloud-tests build-wait {R} --timeout 10800', 'too-long', ['cloud-tests build-wait {R}']),
+    ('a loop of a day behind timeout', "timeout 86400 bash -c 'until [ -f x ]; do sleep 1; done'", 'too-long', []),
+    ('a loop that works every turn', 'while true; do ./snap.sh >> log; sleep 300; done', 'unbounded',
+     ['./snap.sh >> log']),
+    ('a loop next to a server', 'npm run dev & until curl -s localhost:1 >/dev/null; do sleep 1; done', 'unbounded',
+     ['npm run dev &']),
+    ('a wait for the jobs of the shell', 'npm run dev & wait $!', 'unbounded', ['npm run dev & wait $!']),
+    ('a loop inside bash -c', "bash -c 'until [ -f x ]; do sleep 1; done'", 'unbounded', ['until [ -f x ]']),
+    ('a variable of the same command', 'X=/tmp/f; until [ -s $X ]; do sleep 1; done', 'unbounded', ['X=/tmp/f']),
+    ('a memory wait', 'heavy-job memory --need 3 --wait', 'unbounded', ['--need 3 --wait']),
+    ('an endless sleep', 'sleep infinity', 'unbounded', ['sleep infinity']),
+    ('exec in front', 'exec tail -f x.log', 'unbounded', ['tail -f x.log']),
+    ('an assignment in front', 'LOG=1 tail -f x.log', 'unbounded', ['LOG=1']),
+    ('a poll of a detached job inside bash -c',
+     "timeout 600 bash -c 'until [ -f ~/.local/state/heavy-job/detached/{J}/exit.json ]; do sleep 30; done'",
+     'hand-poll', ['heavy-job wait {J}']),
+    ('a poll of a cloud run', "timeout 600 bash -c 'until grep -q done runs/{R}.json; do sleep 30; done'", 'hand-poll',
+     ['cloud-tests wait {R}']),
+    ('a self-matching pgrep', "timeout 600 bash -c 'while pgrep -f \"make smoke\"; do sleep 5; done'", 'self-match', None),
+    ('a download', "timeout 600 bash -c 'until [ -f {DL}/report.pdf ]; do sleep 5; done'", 'developer', None),
+    # what passes
+    ('a bounded canonical wait with a path', '~/.claude/scripts/heavy-job wait {J} --timeout 600 2>&1 | tail -40', None, None),
+    ('a cloud wait of six hours into tail', 'cloud-tests wait {R} --timeout 21600 | tail -5', None, None),
+    ('a detached job and a bounded wait', 'heavy-job run --detach --kind test -- make test; heavy-job wait {J} --timeout 3600', None, None),
+    ('a development server in the background', 'npm run dev > dev.log 2>&1 &', None, None),
+    ('a follow behind timeout', "timeout 600 bash -c 'tail -f x.log' | grep ERR", None, None),
+    ('the supervisor watcher', '~/.claude/scripts/supervisor-lock wait --owner local_x --timeout 21600', None, None),
+    ('the closing watcher', '~/.claude/scripts/supervisor-lock wait-closer --owner local_x', None, None),
+    ('a short sleep and a report', 'make build; sleep 30; tail -5 dev.log', None, None),
+]
+
+
+class ProposalTest(GateBase):
+    """Review point 3 (B3): the proposal is the same command with its limit in its place, and every proposal is a
+    command that this gate lets pass and `bash -n` accepts."""
+
+    def forms(self):
+        out = []
+        for label, command, rule, keeps in FORMS:
+            fill = lambda text: text.format(J=JOB, R=RUN, DL=self.downloads)
+            out.append((label, fill(command), rule, None if keeps is None else [fill(k) for k in keeps]))
+        return out
+
+    def test_every_form_has_the_decision_and_a_proposal_that_passes(self):
+        forms = self.forms()
+        results = self.check([command for _l, command, _r, _k in forms])
+        for (label, command, rule, keeps), got in zip(forms, results):
+            with self.subTest(label=label, command=command):
+                if rule is None:
+                    self.assertIsNone(got)
+                    continue
+                self.assertIsNotNone(got)
+                self.assertEqual(got['rule'], rule, got)
+                proposal = got['proposal']
+                if keeps is None:
+                    self.assertIsNone(proposal)
+                    # the text says how to go on: no ready command, or (a wait for the developer) the question
+                    self.assertTrue('No hay una orden lista' in got['reason'] or 'ask-queue add' in got['reason'])
+                    continue
+                self.assertIsNotNone(proposal, got['reason'])
+                self.assertIn(proposal, got['reason'])
+                for part in keeps:
+                    self.assertIn(part, proposal)
+                self.assertNotEqual(proposal, command)
+                self.assertEqual(self.check([proposal])[0], None, proposal)
+                self.assertEqual(subprocess.run(['bash', '-n', '-c', proposal], capture_output=True).returncode, 0, proposal)
+
+    def test_the_proposal_of_a_denial_is_never_denied_again_with_the_same_text(self):
+        # B3 of the review: `heavy-job wait X; echo fin` used to propose `…; echo fin --timeout 3600`, which was denied
+        # with the same proposal (a loop of denials)
+        first = self.check([f'heavy-job wait {JOB}; echo fin'])[0]
+        self.assertEqual(first['proposal'], f'heavy-job wait --timeout 3600 {JOB}; echo fin')
+        self.assertNotIn('echo fin --timeout', first['proposal'])
+        second = self.check([f'cloud-tests wait {RUN} --timeout 36000 | tail -5'])[0]
+        self.assertEqual(second['proposal'], f'cloud-tests wait {RUN} --timeout 3600 | tail -5')
+
+    def test_a_stage_that_has_no_safe_wrapping_runs_the_whole_command_behind_timeout(self):
+        got = self.check(['npm run dev & wait $!'])[0]
+        self.assertEqual(got['proposal'], "timeout 3600 bash -c 'npm run dev & wait $!'")
+
+    def test_the_hook_gives_the_proposal_to_the_session(self):
+        reason = self.assert_denied(self.background(f'heavy-job wait {JOB} 2>&1 | tail -40'))
+        self.assertIn(f'heavy-job wait --timeout 3600 {JOB} 2>&1 | tail -40', reason)
+
+    def test_when_no_proposal_is_safe_the_text_says_so_and_proposes_no_broken_command(self):
+        reason = self.assert_denied(self.background("timeout 600 bash -c 'while pgrep -f \"make smoke\"; do sleep 5; done'"))
+        self.assertIn('No hay una orden lista', reason)
+        self.assertNotIn('Orden propuesta', reason)
 
 
 class RefusedAtLaunchTest(GateBase):
@@ -208,9 +372,9 @@ class FailOpenTest(GateBase):
 
     def test_a_wrong_value_falls_back_to_the_default(self):
         self.set_config(wait_max_bound_min='long')
-        reason = self.assert_denied(self.background(f'heavy-job wait {JOB} --timeout 28800'))
+        reason = self.assert_denied(self.background("timeout 28800 bash -c '%s'" % UNTIL))
         self.assertIn('2 h', reason.replace('2h', '2 h'))
-        r = self.background(f'heavy-job wait {JOB} --timeout 7200')
+        r = self.background("timeout 7200 bash -c '%s'" % UNTIL)
         self.assert_allowed(r)
         self.assertIn('wait_max_bound_min', r.stderr)
 
