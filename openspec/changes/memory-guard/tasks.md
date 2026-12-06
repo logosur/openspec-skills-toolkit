@@ -92,3 +92,6 @@ One item, one commit, its test; the test fails without the change (checked by un
 - [x] 9.3 The memory cap releases one supervisor per time window (`revive_memory_release_window_min`), not per pass.
       Check: `HoldCapTest` in `test_supervisor_memory_gate.py` (ten concurrent `revive --json` wake exactly one; window
       0 keeps the old behaviour; a GO forgets the release).
+- [x] 9.4 The texts about `pdeathsig: false` say what happens: nothing is stopped when the launcher dies, the command and
+      its children keep running (the docstring, the rule, the spec and the design said the command still got SIGTERM).
+      Check: `DocumentedTest` in `test_heavy_job_scope.py`.

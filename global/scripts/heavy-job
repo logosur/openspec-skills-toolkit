@@ -79,7 +79,7 @@ $HEAVY_JOB_SCOPE_LAUNCHER (`auto`, `systemd`, `none`) and $HEAVY_JOB_SYSTEMD_RUN
   PR_SET_PDEATHSIG (SIGTERM) on the command and a guard (`_guard`, started by the shim inside the scope) that stops
   EVERYTHING of the job when its launcher dies, even by SIGKILL: PDEATHSIG only reaches the command, not its children.
   The job dies with the session that launched it, and `--detach` is how to make one survive (config `pdeathsig`,
-  default true; false = the old behaviour: only the command gets the signal, its children stay in the scope).
+  default true; false = the old behaviour: nothing is stopped when the launcher dies, the command and its children keep running).
     - `run`: the guard blocks reading a pipe whose write end only the wrapper holds. A byte means "the job ended,
       leave"; end of file means the wrapper died: it stops (SIGTERM, `reap_grace` seconds, SIGKILL) what carries the
       job's mark or runs in the job's scope, by mark and exact unit, never the cgroup as a whole, and frees the slot.

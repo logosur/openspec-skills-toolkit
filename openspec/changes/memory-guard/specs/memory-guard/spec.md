@@ -49,7 +49,7 @@ command SHALL keep its pid, terminal output, exit code, job mark, slot fds and p
 
 With `pdeathsig` true (default), `heavy-job run` and `heavy-job hold` SHALL stop EVERY process of the job's scope
 (SIGTERM, a short grace, SIGKILL) when their launcher dies, also by SIGKILL, and free the slot. `--detach` SHALL
-start no watcher. With `pdeathsig` false only the command receives SIGTERM. The README, the rule and `heavy-job --help`
+start no watcher. With `pdeathsig` false nothing is stopped when the launcher dies: the command and its children keep running. The README, the rule and `heavy-job --help`
 SHALL say that a job dies with the session that launched it and that `--detach` survives.
 
 #### Scenario: how the watcher behaves
