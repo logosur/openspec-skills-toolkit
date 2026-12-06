@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""PreToolUse(Bash, run_in_terminal) gate for background waits: a wait is born bounded, never polls by hand what has a
+canonical command and never waits for the developer.
+
+Why: a session that waits for something that never happens (a loop whose target died, a `pgrep -f` that matches its own
+shell, a file only the developer can drop) stays parked for hours, and with it every slot, branch and report that
+depends on it. The supervision detects such waits after the fact (`supervisor-lock waits`); this hook stops the
+commonest ones before they start.
+
+What it judges: a `Bash` call with `run_in_background: true` and any command of the app terminal tool
+(`mcp__<server>__run_in_terminal`), because only those can run without end. A foreground `Bash` call and `Monitor` are
+bounded by their tools and never judged. The parsing and the rules are `gate_decide` of lib/supervisor/waits.py, which
+this file loads from the supervision library installed next to it (../scripts/lib/supervisor) after a cheap early exit
+for every call it does not judge. The supervisor's own watcher commands are exempt (`parse_wait` returns none for them).
+
+A deny is logged to $WAIT_GATE_STATE/decisions.log (default ~/.claude/state/wait-gate/) with time, session, rule and the
+start of the command. `wait_gate_enabled` false in the `supervision` config piece turns the hook off. It fails open: any
+error (bad JSON, a missing or broken library, a crash) is appended to errors.log in the state dir and the command goes
+ahead, so a broken hook never blocks work.
+
+Env: WAIT_GATE_LIB overrides the path of the supervision package directory (tests).
+"""
+
+import importlib
+import importlib.util
+import json
+import os
+import sys
+import traceback
+from datetime import datetime
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+LIB = os.environ.get('WAIT_GATE_LIB') or os.path.join(os.path.dirname(HERE), 'scripts', 'lib', 'supervisor')
+STATE_DIR = os.environ.get('WAIT_GATE_STATE') or os.path.expanduser('~/.claude/state/wait-gate')
+
+
+def now_iso():
+    return datetime.now().astimezone().isoformat(timespec='seconds')
+
+
+def append(name, line):
+    """Append one line to a log in the state dir; logging must never break the hook."""
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(os.path.join(STATE_DIR, name), 'a') as handle:
+            handle.write(line.replace('\n', ' ') + '\n')
+    except OSError:
+        pass
+
+
+def fail_open(context):
+    append('errors.log', '%s %s: %s' % (now_iso(), context, traceback.format_exc().strip().splitlines()[-1]))
+    sys.exit(0)
+
+
+def deny(reason):
+    print(json.dumps({
+        'hookSpecificOutput': {
+            'hookEventName': 'PreToolUse',
+            'permissionDecision': 'deny',
+            'permissionDecisionReason': reason,
+        }
+    }))
+    sys.exit(0)
+
+
+def judged(payload):
+    """(command, background, terminal) of a call this hook judges, else None."""
+    tool = payload.get('tool_name')
+    tool_input = payload.get('tool_input')
+    if not isinstance(tool, str) or not isinstance(tool_input, dict):
+        return None
+    command = tool_input.get('command')
+    if not isinstance(command, str) or not command.strip():
+        return None
+    if tool == 'Bash':
+        return (command, True, False) if tool_input.get('run_in_background') is True else None
+    if tool.startswith('mcp__') and tool.rsplit('__', 1)[-1] == 'run_in_terminal':
+        return command, False, True
+    return None
+
+
+def load_waits():
+    name = '_wait_gate_' + str(abs(hash(LIB)))
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, os.path.join(LIB, '__init__.py'),
+                                                      submodule_search_locations=[LIB])
+        package = importlib.util.module_from_spec(spec)
+        sys.modules[name] = package
+        try:
+            spec.loader.exec_module(package)
+        except BaseException:
+            sys.modules.pop(name, None)
+            raise
+    return importlib.import_module(name + '.waits'), importlib.import_module(name + '.settings')
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+        if not isinstance(payload, dict):
+            sys.exit(0)
+        call = judged(payload)
+        if call is None:
+            sys.exit(0)
+        waits, settings = load_waits()
+        if not settings.WAIT_GATE_ENABLED:
+            sys.exit(0)
+        command, background, terminal = call
+        verdict = waits.gate_decide(command, background, terminal, payload.get('cwd') or None)
+    except SystemExit:
+        raise
+    except BaseException:
+        fail_open('hook')
+    if not verdict:
+        sys.exit(0)
+    rule, reason = verdict
+    append('decisions.log', '%s session=%s rule=%s cwd=%s cmd=%s' % (
+        now_iso(), payload.get('session_id') or '-', rule, payload.get('cwd') or '-', command[:200]))
+    deny('Espera en segundo plano rechazada (supervisión de esperas): %s' % reason)
+
+
+if __name__ == '__main__':
+    main()

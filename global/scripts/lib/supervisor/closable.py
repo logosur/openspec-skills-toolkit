@@ -59,7 +59,7 @@ def read_holds(key, now=None, expired=False):
 HOLD_HISTORY_S = 48 * 3600  # an expired hold is remembered this long: holding it again counts as a renewal
 
 
-def closable_report(project, owner, rows=None, kids=None, now=None):
+def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=None):
     """(candidates, held, working, cut): sessions of the project that F4b must close now, oldest first.
 
     A candidate is any non-archived session except the lock owner and its questions session (by lock field or
@@ -69,7 +69,10 @@ def closable_report(project, owner, rows=None, kids=None, now=None):
     that still run something of their own (for the report). `cut` are sessions whose last record is an API error: not
     finished, never candidates (entries {id, title, idle_s, reason: limit|api, since, text}); a held one is in `held`.
     A session whose last message is the /cierra-sesion verdict «Sí, puedes cerrar» is a candidate at once, whatever
-    its idle time, and a hold does not park it (entry `verdict`: when it said so)."""
+    its idle time, and a hold does not park it (entry `verdict`: when it said so).
+
+    `budget_s` bounds the time classifying the waits of all the sessions may take (a Stop hook passes one): past it a
+    session with commands running counts as working, never as stuck, so it is not closed on a guess (review m5)."""
     now = time.time() if now is None else now
     rows = census.collect_sessions(project, False, {}) if rows is None else rows
     kids = census.children_map() if kids is None else kids
@@ -80,6 +83,17 @@ def closable_report(project, owner, rows=None, kids=None, now=None):
     holds = read_holds(project['key'], now)
     mine = {i for i in ((owner or {}).get('session_id'),) if i}
     candidates, held, working, cut = [], [], [], []
+    scan = {}
+
+    def stuck_on(cli_pid):
+        """The dead waits when every command alive under the CLI process is one (design D10), else None. One /proc pass
+        per report, taken when the first session with commands needs it."""
+        from . import waits   # lazily: the module reads /proc only when it is used
+        if not scan:
+            snap = waits.snapshot()
+            scan.update(snap=snap, env=waits.Env(snap, now, budget_s=budget_s))
+        return waits.stuck_waits(cli_pid, scan['snap'], scan['env'])
+
     for r in rows:
         if r['id'] in mine or r.get('cli') in mine or closing.is_helper_row(r, owner):
             continue
@@ -97,7 +111,16 @@ def closable_report(project, owner, rows=None, kids=None, now=None):
         pid = pids.get(r.get('cli'))
         bg = background_work(pid, kids) if pid else None
         subs = transcripts.session_files(r.get('cli'), r.get('cwd'))[1] if r.get('cli') else []
-        if bg or any(now - util.file_mtime(p) < SUBAGENT_RECENT_S for p in subs):
+        busy_subagent = any(now - util.file_mtime(p) < SUBAGENT_RECENT_S for p in subs)
+        dead = stuck_on(pid) if bg and not busy_subagent and not stop else None
+        if dead and verdict:
+            entry['reason'] = 'deadwait'   # finished: the leftover loop is not work, the closing session reads its text
+            bg = None
+        elif dead:
+            working.append(dict(entry, pid=dead[0]['pid'], stuck={'class': dead[0]['class'], 'pid': dead[0]['pid'],
+                                                                   'proof': dead[0]['proof']}))
+            continue
+        if bg or busy_subagent:
             working.append(dict(entry, pid=bg))
             continue
         hold = holds.get(r['id'])
@@ -135,10 +158,15 @@ def cmd_closable(args):
                f'{", " + str(hold.get("renewals")) + " renovaciones" if hold.get("renewals") else ""}') if since else ''
         print(f'HOLD {e["id"]} hasta {hold.get("until") or "-"}{age}: {hold.get("reason")} | {e["title"]}')
     for e in working:
+        if e.get('stuck'):
+            print(f'STUCK {e["id"]} {e["stuck"]["class"]} pid={e["stuck"]["pid"]} quieta {util.hours(e["idle_s"])}: solo '
+                  f'tiene esperas muertas ({e["stuck"]["proof"]}); no ha leído su resultado, no se cierra | {e["title"]}')
+            continue
         print(f'WORKING {e["id"]} quieta {util.hours(e["idle_s"])} pero con trabajo propio en marcha'
               f'{" (pid " + str(e["pid"]) + ")" if e.get("pid") else " (subagente)"} | {e["title"]}')
-    print(f'closable: {len(candidates)} to close now (F4b), {len(held)} on hold, {len(working)} quiet but working, '
-          f'{len(cut)} cut (resume, never close)')
+    stuck = sum(1 for e in working if e.get('stuck'))
+    print(f'closable: {len(candidates)} to close now (F4b), {len(held)} on hold, {len(working) - stuck} quiet but working, '
+          f'{stuck} stuck on dead waits, {len(cut)} cut (resume, never close)')
     return 0
 
 

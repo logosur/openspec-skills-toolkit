@@ -74,6 +74,11 @@ KEYS = {
                                                '[{"workflow": "<file name>", "why": "<reason>"}]'),
         'free_messages': (bool, GRANT, 'sessions of this project may write to any session without a dialog'),
         'subprojects': (dict, DECLARE, 'how this repository is divided among supervisors: {id: {...}}'),
+        'wait_max_bound_min': (int, GRANT, 'the longest bound, in minutes, a background wait of this project may have '
+                                           '(longer than the machine allows)'),
+        'wait_max_canonical_bound_min': (int, GRANT, 'the longest bound, in minutes, a background wait of this project '
+                                                     'through `heavy-job wait` or `cloud-tests wait` may have '
+                                                     '(longer than the machine allows)'),
     },
     'test-account': {
         'forbidden': (bool, RESTRICT, 'no test-account file is ever written inside this project'),
@@ -280,7 +285,7 @@ def parse(piece: str, raw: bytes):
         if key not in known:
             problems.append(f'unknown key {key!r}')
         elif not _shape_ok(value, known[key][0]):
-            kind = {bool: 'true or false', list: 'a list'}.get(known[key][0], 'an object')
+            kind = {bool: 'true or false', list: 'a list', int: 'a whole number'}.get(known[key][0], 'an object')
             problems.append(f'{key!r} must be {kind}')
         elif known[key][0] is list:
             good, bad = _entries(key, value)
