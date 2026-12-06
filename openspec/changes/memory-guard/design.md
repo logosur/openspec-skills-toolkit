@@ -115,9 +115,10 @@ Before admitting a compile-and-test job, after the slot and queue rules, `admiss
   non-number turns the memory gate off).
 - **Memory:** before planning, `memory_gate.verdict()` runs `heavy-job memory --need <pct> --json`
   (`$SUPERVISOR_HEAVY_JOB` overrides the binary, as `providers.heavy_job_state` does). WAIT or UNKNOWN → the pass plans
-  nothing and prints `HOLD-MEMORY …` (UNKNOWN is never GO, as in `memory-wait-audit`). heavy-job missing or failing
-  (not installed, timeout) → no gate, one note `NOGATE-MEMORY …`: without the heavy-jobs module the reviver works as
-  today.
+  nothing and prints `HOLD-MEMORY …` (UNKNOWN is never GO, as in `memory-wait-audit`); so does a reading that does not
+  answer within 60 s (`$SUPERVISOR_MEMORY_GATE_TIMEOUT`): a thrashing machine is the worst moment to wake anybody.
+  heavy-job missing or giving no verdict (not installed, not JSON) → no gate, one note `NOGATE-MEMORY …`: without the
+  heavy-jobs module the reviver works as today.
 - **Cap:** right after `revive_load()` the pass keeps a deep copy of `revive.json`. After planning,
   `memory_gate.trim(targets, data, before, cap, lines)` keeps the first N targets (the plan's own order: dead, API
   cuts, stalled, paused, unattended, skill), and for the rest restores their entry as it was before the pass (no
