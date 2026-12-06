@@ -12,16 +12,16 @@ killed. Locally at most five test files per command and one test command at a ti
 
 ## 2. Jobs out of the app's scope (D1, D2)
 
-- [ ] 2.1 `scope_launcher()`, the `sh` shim with its pipe, the fallback, `reap_job(unit=<scope>)`; `hold` probe and
+- [x] 2.1 `scope_launcher()`, the `sh` shim with its pipe, the fallback, `reap_job(unit=<scope>)`; `hold` probe and
       exec; config `scope`; `HEAVY_JOB_SCOPE_LAUNCHER`, `HEAVY_JOB_SYSTEMD_RUN`; `none` in every heavy-job test sandbox.
       Check: `test_heavy_job_scope.py` (scoped run, exit code, output, mark, fallback, hold, detached and nested not
       scoped, switched off) passes, and `test_heavy_job.py` still passes.
-- [ ] 2.2 `PR_SET_PDEATHSIG` in `run`'s pre-exec hook; config `pdeathsig`.
+- [x] 2.2 `PR_SET_PDEATHSIG` in `run`'s pre-exec hook; config `pdeathsig`.
       Check: the wrapper-killed and switched-off tests pass.
 
 ## 3. Admission by pressure (D3)
 
-- [ ] 3.1 Read the user service cgroup pressure and the app scopes' size (`HEAVY_JOB_USER_PRESSURE`,
+- [x] 3.1 Read the user service cgroup pressure and the app scopes' size (`HEAVY_JOB_USER_PRESSURE`,
       `HEAVY_JOB_CGROUP_ROOT`); `pressure` rule in the cpu pool's admission; `status` and `--json`; config keys.
       Check: `test_heavy_job_pressure.py` passes, and `test_heavy_job.py` and `test_heavy_job_memory.py` still pass.
 

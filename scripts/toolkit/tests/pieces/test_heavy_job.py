@@ -812,6 +812,14 @@ class SlotTest(SlotTestCase):
         self.assertFalse(os.path.exists(f'/proc/{child}') and 'sleep' in open(f'/proc/{child}/cmdline').read())
 
     def test_slot_survives_wrapper_sigkill(self):
+        # The lock lives on the open file description: while any holder lives, the slot stays held. By default `run`
+        # now stops its command when the wrapper dies (`pdeathsig`, test_heavy_job_scope.py); with that switched off
+        # the command outlives the wrapper and keeps the slot, which is the property checked here.
+        config = tempfile.mkdtemp(prefix='heavy-job-pdeathsig-off-')
+        self.addCleanup(shutil.rmtree, config, True)
+        with open(os.path.join(config, 'heavy-job.json'), 'w') as handle:
+            json.dump({'pdeathsig': False}, handle)
+        self.env = dict(self.env, CLAUDE_TOOLKIT_CONFIG_DIR=config)
         proc = self.spawn('run', '--', 'sleep', '30')
         child = self.wait_for_json()['pid']
         os.kill(proc.pid, signal.SIGKILL)

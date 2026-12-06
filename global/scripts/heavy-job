@@ -60,6 +60,31 @@ adds `--property=CPUWeight=`, `MemoryHigh=` and `IOWeight=` from the `cgroup` ob
 kills; MemoryMax is never set. To keep the emulator at normal niceness while the rest runs nicer, set
 `"nice_by_kind": {"emulator": 0}`.
 
+Own scope for attached jobs: a job started by `run` or `hold` is a child of the session that typed it, so it lived in
+the session's cgroup: in the desktop app's scope, where systemd-oomd kills the whole leaf cgroup (the app with every
+session) when the user's memory pressure stays over its limit. So `run` and `hold` start the command in its own
+transient user scope, `heavy-job-run-<job id>.scope`, through `systemd-run --user --scope --quiet --collect` with the
+same `cgroup_settings()` as detached units. systemd-run moves itself into the scope and execs, so the command keeps the
+pid, the terminal, the environment (HEAVY_JOB_ID and the rest), the slot fds and the exit code. When systemd-run cannot
+create the scope it exits 1 without running anything, so `run` sends the command through a `sh` shim that writes one
+byte to a pipe before exec'ing it: no byte means the command never ran, and `run` starts it as a plain child, saying so.
+`hold` execs, so it first creates a throwaway probe scope (`-- true`) and falls back the same way. Leftovers in the
+scope are swept with the job (`reap_job(unit=<scope>)`). Not scoped: the detached runner (already its own unit) and a
+nested `run`. When: config `scope` (default true), systemd-run on PATH and the user bus socket present;
+$HEAVY_JOB_SCOPE_LAUNCHER (`auto`, `systemd`, `none`) and $HEAVY_JOB_SYSTEMD_RUN (tests: a fake) override it.
+  Outside the app, a job would also outlive an app that died, keeping its slot and memory for nobody: `run` sets
+  PR_SET_PDEATHSIG (SIGTERM) on the command, so it stops when its wrapper dies (config `pdeathsig`, default true; not
+  for `hold` nor `--detach`). The command's own children do not get that signal; `scan` lists them as orphans.
+
+Pressure admission (compile-and-test pool only): a job also waits while the memory pressure of the user's service
+cgroup (`user@<uid>.service/memory.pressure`, PSI `some avg10`, the cgroup systemd-oomd watches; /proc/pressure/memory
+when it cannot be read) is above `admission_psi_some_max_pct` (config, 25), or while the app's scopes (`memory.current`
+of the cgroups matching `app_scope_globs` under that cgroup) use more of MemTotal than `admission_app_scope_max_pct`
+(config, 0 = off). 0 turns a rule off. Unlike the memory rule it applies with or without other jobs running: pressure
+from the sessions alone is the risk, and avg10 falls within seconds once stalls stop. `status` prints the reading;
+`status --json` has `pressure`. Tests: $HEAVY_JOB_USER_PRESSURE (a pressure file) and $HEAVY_JOB_CGROUP_ROOT (a fake
+user service cgroup).
+
 Queue (first come, first served): a job is admitted only if it is the oldest live waiter. Without it, a
 weight-2 job (`--kind ml`) starves: each time one slot frees, a later weight-1 job takes it. Design:
   - Every `run`/`hold` without `--no-wait` takes a ticket in $HEAVY_JOB_DIR/queue/ the moment it arrives, named
@@ -210,9 +235,15 @@ except ImportError:
 
     def _load_raw_config(piece, defaults=None):
         return dict(defaults or {})
+APP_SCOPE_GLOBS = ['app.slice/app-com.anthropic.Claude-*.scope', 'app.slice/app-gnome-com.anthropic.Claude-*.scope']
+OOM_AVOID_GLOBS = APP_SCOPE_GLOBS + ['session.slice/org.gnome.Shell@*.service']
 CONFIG = _load_config('heavy-job', {'default_slots': 4, 'reap_grace_s': 10, 'orphan_min_rss_mib': 256,
                                     'orphan_min_cpu_pct': 10, 'memory_reserve_pct': 15,
-                                    'memory_psi_some_max_pct': 10, 'memory_top_holders': 10})
+                                    'memory_psi_some_max_pct': 10, 'memory_top_holders': 10,
+                                    'scope': True, 'pdeathsig': True, 'admission_psi_some_max_pct': 25,
+                                    'admission_app_scope_max_pct': 0, 'app_scope_globs': APP_SCOPE_GLOBS,
+                                    'samples_max_lines': 5000, 'oom_avoid': False,
+                                    'oom_avoid_globs': OOM_AVOID_GLOBS})
 SUPERVISION = _load_config('supervision', {'presence_min': 20})
 
 # 0 = wait as long as needed. A limit would make a queued job die and lose its place.
@@ -1485,6 +1516,146 @@ def admission_block(weight, holders, others, mem_available_kib, threshold_gib, s
     return None
 
 
+# --------------------------------------------------------------------------------------------------------
+# Admission by the user's real memory pressure and the app's size (see "Pressure admission" in the docstring)
+# --------------------------------------------------------------------------------------------------------
+
+def user_service_cgroup():
+    """The cgroup directory of the user's service manager (`user@<uid>.service`), the one systemd-oomd watches, or
+    None. $HEAVY_JOB_CGROUP_ROOT names it directly (tests: a fake tree)."""
+    forced = os.environ.get('HEAVY_JOB_CGROUP_ROOT')
+    if forced:
+        return forced if os.path.isdir(forced) else None
+    try:
+        with open('/proc/self/cgroup') as handle:
+            path = handle.read().splitlines()[-1].split(':', 2)[-1]
+    except (OSError, IndexError):
+        path = ''
+    parts = path.strip('/').split('/')
+    for i, part in enumerate(parts):
+        if part.startswith('user@') and part.endswith('.service'):
+            candidate = os.path.join('/sys/fs/cgroup', *parts[:i + 1])
+            if os.path.isdir(candidate):
+                return candidate
+    uid = os.getuid()
+    candidate = f'/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service'
+    return candidate if os.path.isdir(candidate) else None
+
+
+def _cgroup_int(directory, name):
+    try:
+        with open(os.path.join(directory, name)) as handle:
+            return int(handle.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _cgroup_stat(directory, key):
+    try:
+        with open(os.path.join(directory, 'memory.stat')) as handle:
+            for line in handle:
+                name, _, value = line.partition(' ')
+                if name == key:
+                    return int(value)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def config_globs(key, default):
+    value = CONFIG.get(key, default)
+    return [v for v in value if isinstance(v, str) and v.strip()] if isinstance(value, list) else list(default)
+
+
+def app_scope_usage(root=None):
+    """The app's scopes under the user's service cgroup (config `app_scope_globs`), summed: {'units', 'current_kib',
+    'anon_kib', 'swap_kib'}, or None when none is found."""
+    root = root or user_service_cgroup()
+    if not root:
+        return None
+    units, current, anon, swap = [], 0, 0, 0
+    for pattern in config_globs('app_scope_globs', APP_SCOPE_GLOBS):
+        for path in sorted(glob.glob(os.path.join(root, pattern))):
+            value = _cgroup_int(path, 'memory.current')
+            if value is None:
+                continue
+            units.append(os.path.basename(path))
+            current += value
+            anon += _cgroup_stat(path, 'anon') or 0
+            swap += _cgroup_int(path, 'memory.swap.current') or 0
+    if not units:
+        return None
+    return {'units': units, 'current_kib': current // 1024, 'anon_kib': anon // 1024, 'swap_kib': swap // 1024}
+
+
+def user_pressure():
+    """(PSI dict, source) of the user's service cgroup ($HEAVY_JOB_USER_PRESSURE overrides the file), else of the
+    whole system ('system'), else (None, None)."""
+    forced = os.environ.get('HEAVY_JOB_USER_PRESSURE')
+    if forced:
+        return parse_pressure_file(forced), 'user'
+    root = user_service_cgroup()
+    if root:
+        found = parse_pressure_file(os.path.join(root, 'memory.pressure'))
+        if found:
+            return found, 'user'
+    return read_pressure(), 'system'
+
+
+def pressure_limits():
+    """(PSI some avg10 limit %, app share limit % of MemTotal): 0 turns a rule off."""
+    def pct(key, default):
+        value = CONFIG.get(key, default)
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 100 \
+            else float(default)
+    return pct('admission_psi_some_max_pct', 25), pct('admission_app_scope_max_pct', 0)
+
+
+def pressure_reading(mem_total_kib=None):
+    """What the pressure rule looks at now: {'psi_some_avg10', 'psi_full_avg10', 'source', 'app_scope_kib',
+    'app_scope_pct', 'psi_max_pct', 'app_scope_max_pct'} (None for what cannot be read)."""
+    psi, source = user_pressure()
+    app = app_scope_usage()
+    total = mem_total_kib if mem_total_kib is not None else read_meminfo().get('MemTotal')
+    psi_max, app_max = pressure_limits()
+    app_kib = app['current_kib'] if app else None
+    return {'psi_some_avg10': psi['some']['avg10'] if psi else None,
+            'psi_full_avg10': (psi.get('full') or {}).get('avg10') if psi else None, 'source': source,
+            'app_scope_kib': app_kib, 'app_scope_units': app['units'] if app else [],
+            'app_scope_pct': round(100.0 * app_kib / total, 1) if app_kib is not None and total else None,
+            'psi_max_pct': psi_max, 'app_scope_max_pct': app_max}
+
+
+def pressure_text(reading):
+    """One line for `status`: the readings the pressure rule uses, and its limits."""
+    if not reading:
+        return 'Presión: sin lectura.'
+    psi, app = reading.get('psi_some_avg10'), reading.get('app_scope_pct')
+    where = 'del usuario' if reading.get('source') == 'user' else 'del sistema'
+    psi_text = f'{psi:g} %' if psi is not None else 'sin PSI'
+    psi_rule = f'límite {reading["psi_max_pct"]:g} %' if reading['psi_max_pct'] > 0 else 'regla desactivada'
+    app_text = (f'{app:g} % de la RAM ({gib(reading["app_scope_kib"])})' if app is not None
+                else 'no encontrada')
+    app_rule = f'límite {reading["app_scope_max_pct"]:g} %' if reading['app_scope_max_pct'] > 0 else 'regla desactivada'
+    return (f'Presión de memoria {where} (PSI some avg10): {psi_text}, {psi_rule}; la app: {app_text}, {app_rule}. '
+            'Solo frena a compilar apps y tests.')
+
+
+def pressure_block(reading):
+    """Why a compile-and-test job must wait for memory pressure, or None. Applies with or without other heavy jobs:
+    pressure from the sessions alone is the risk, and PSI avg10 falls within seconds once the stalls stop."""
+    psi, limit = reading['psi_some_avg10'], reading['psi_max_pct']
+    if limit > 0 and psi is not None and psi > limit:
+        where = 'del usuario' if reading['source'] == 'user' else 'del sistema'
+        return {'reason': 'pressure', 'wait': None,
+                'text': f'presión de memoria {where} {psi:g} % > {limit:g} % (PSI some avg10): se espera a que baje'}
+    share, limit = reading['app_scope_pct'], reading['app_scope_max_pct']
+    if limit > 0 and share is not None and share > limit:
+        return {'reason': 'app-scope', 'wait': None,
+                'text': f'la app usa el {share:g} % de la RAM > {limit:g} %: se espera a que baje'}
+    return None
+
+
 def pool_state(spec):
     """Slots (held or not, with their holder), stale jsons and live queue of one pool."""
     directory = spec['dir']
@@ -1525,6 +1696,7 @@ def collect_status():
     shown = mark_covered(scan_unwrapped()) if scan_enabled() else []
     unwrapped = counted_unwrapped(shown)
     mem = read_meminfo()
+    pressure = pressure_reading(mem.get('MemTotal'))
     now = time.time()
     by_pool = {}
     for state in states:
@@ -1546,6 +1718,8 @@ def collect_status():
             holders, others = admission_inputs(spec['name'], by_pool, unwrapped, mine)
             block = admission_block(1, holders, others, mem.get('MemAvailable'), spec['threshold'], spec['settle'],
                                     now)
+            if block is None and spec['name'] == CPU_POOL:
+                block = pressure_block(pressure)
         pools[spec['name']] = {
             'dir': spec['dir'],
             'slot_count': spec['n'],
@@ -1569,6 +1743,7 @@ def collect_status():
                 unwrapped=[dict(u, pool=unwrapped_pool(u)) for u in shown],
                 light=pools.get(LIGHT_POOL),
                 mem_available_kib=mem.get('MemAvailable'),
+                pressure=pressure,
                 swap_total_kib=mem.get('SwapTotal'),
                 swap_used_kib=swap_used,
                 load=list(os.getloadavg()))
@@ -1729,6 +1904,7 @@ def print_status(status):
     memory_rule = (f'{status["min_avail_gib"]:g} GiB disponibles por peso' if status['min_avail_gib'] > 0
                    else 'desactivado')
     print(f'Admisión: umbral de memoria {memory_rule}; pausa de arranque {status["settle_s"]:g} s.')
+    print(f'  {pressure_text(status.get("pressure"))}')
     admission = status['admission']
     print('  Un trabajo de peso 1 ahora: ' + ('se admitiría.' if admission['admitted']
                                               else f'NO se admitiría: {admission["text"]}.'))
@@ -1829,8 +2005,13 @@ def memory_settings():
 def read_pressure():
     """Memory PSI ({'some': {'avg10': .., 'avg60': .., 'avg300': ..}, 'full': {...}}) or None when the kernel has no
     PSI. $HEAVY_JOB_PRESSURE overrides /proc/pressure/memory (tests)."""
+    return parse_pressure_file(os.environ.get('HEAVY_JOB_PRESSURE') or '/proc/pressure/memory')
+
+
+def parse_pressure_file(path):
+    """A PSI file (`/proc/pressure/memory` or a cgroup's `memory.pressure`) as read_pressure returns it, or None."""
     try:
-        with open(os.environ.get('HEAVY_JOB_PRESSURE') or '/proc/pressure/memory') as handle:
+        with open(path) as handle:
             lines = handle.read().splitlines()
     except OSError:
         return None
@@ -2211,6 +2392,8 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                 holders, others = admission_inputs(spec['name'], by_pool, unwrapped, mine)
                 mem = read_meminfo().get('MemAvailable')
                 block = admission_block(weight, holders, others, mem, threshold, settle, time.time())
+                if block is None and spec['name'] == CPU_POOL:
+                    block = pressure_block(pressure_reading())   # light jobs never wait for pressure
                 if block is None:
                     if not others and threshold > 0 and mem is not None \
                             and mem < threshold * weight * 1048576:
@@ -2477,6 +2660,135 @@ def nested_job(spec):
     return job
 
 
+# --------------------------------------------------------------------------------------------------------
+# Own scope for attached jobs (see "Own scope" in the module docstring)
+# --------------------------------------------------------------------------------------------------------
+
+SCOPE_UNIT_PREFIX = 'heavy-job-run-'   # never matches a detached `heavy-job-<id>.service` (in_unit needs the suffix)
+SCOPE_SHIM_NAME = 'heavy-job-scope'
+PR_SET_PDEATHSIG = 1
+
+
+def scope_launcher():
+    """The `systemd-run` to start an attached job in its own user scope, or None to run it as a plain child.
+
+    $HEAVY_JOB_SCOPE_LAUNCHER: `none` never, `systemd` always (tests, with $HEAVY_JOB_SYSTEMD_RUN naming a fake),
+    `auto` (default) when the config piece has `scope` true, systemd-run is on PATH and the user bus socket exists."""
+    choice = os.environ.get('HEAVY_JOB_SCOPE_LAUNCHER', 'auto')
+    if choice == 'none':
+        return None
+    binary = os.environ.get('HEAVY_JOB_SYSTEMD_RUN') or shutil.which('systemd-run')
+    if not binary:
+        return None
+    if choice == 'systemd':
+        return binary
+    if not CONFIG.get('scope', True):
+        return None
+    runtime = os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
+    return binary if os.path.exists(os.path.join(runtime, 'bus')) else None
+
+
+def scope_unit(job_id):
+    return f'{SCOPE_UNIT_PREFIX}{job_id}.scope'
+
+
+def scope_argv(binary, unit, label):
+    """systemd-run options for an attached job's scope, ending in `--`: the cgroup limits of detached units."""
+    return [binary, '--user', '--scope', '--quiet', '--collect', f'--unit={unit}', *cgroup_settings(),
+            f'--description=heavy-job {label or unit}', '--']
+
+
+def pdeathsig_hook():
+    """A pre-exec function that asks the kernel to send SIGTERM to the command when the wrapper dies (config
+    `pdeathsig`, default true), or None. The flag survives the exec of systemd-run, of the shim and of the command,
+    all in the same pid. If the wrapper is already gone when it runs, the child stops itself."""
+    if not CONFIG.get('pdeathsig', True):
+        return None
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+    except (ImportError, OSError):
+        return None
+    parent = os.getpid()
+
+    def apply():
+        try:
+            libc.prctl(PR_SET_PDEATHSIG, int(signal.SIGTERM), 0, 0, 0)
+            if os.getppid() != parent:
+                os.kill(os.getpid(), signal.SIGTERM)
+        except Exception:           # noqa: BLE001 - a hook between fork and exec must never fail the job
+            pass
+    return apply
+
+
+def chain_hooks(*hooks):
+    hooks = [h for h in hooks if h is not None]
+
+    def apply():
+        for hook in hooks:
+            hook()
+    return apply
+
+
+def start_scoped(binary, cmd, env, fds, preexec, unit, label):
+    """Popen the command in its own scope; returns the Popen, or None when the scope could not be created (the
+    command did not run: the caller starts it as a plain child).
+
+    systemd-run exits 1 WITHOUT running anything when it cannot create the scope, which looks like the command's own
+    exit 1. So the command goes through a `sh` shim that writes one byte to a pipe and closes it before exec'ing the
+    command in the same pid: a byte means the command started in its scope; end of file without one means it never
+    ran."""
+    read_end, write_end = os.pipe()
+    shim = ['sh', '-c', f'printf . >&{write_end}; exec {write_end}>&-; exec "$@"', SCOPE_SHIM_NAME, *cmd]
+    try:
+        proc = subprocess.Popen(scope_argv(binary, unit, label) + shim, env=env,
+                                pass_fds=tuple(fds) + (write_end,), preexec_fn=preexec)
+    except OSError:
+        os.close(read_end)
+        os.close(write_end)
+        return None
+    os.close(write_end)
+    try:
+        started = os.read(read_end, 1)
+    except OSError:
+        started = b''
+    finally:
+        os.close(read_end)
+    if started:
+        return proc
+    proc.wait()
+    print(f'heavy-job: no se pudo crear el scope propio del trabajo ({unit}); lo arranco como hasta ahora, dentro '
+          'de la sesión.', file=sys.stderr)
+    return None
+
+
+def runnable(program, env):
+    """True when `program` can be executed as `subprocess.Popen` would find it (an unknown or non-executable command
+    is not sent through the scope, so its error keeps the usual message and code)."""
+    if os.sep in program:
+        return os.path.isfile(program) and os.access(program, os.X_OK)
+    return shutil.which(program, path=env.get('PATH')) is not None
+
+
+def hold_argv(cmd, job_id, label):
+    """The argv `hold` execs: the command through systemd-run in its own scope, after a throwaway probe scope proves
+    it can be created (an exec leaves nothing to fall back from), else the command as it is."""
+    binary = scope_launcher() if runnable(cmd[0], os.environ) else None
+    if not binary:
+        return list(cmd), None
+    unit = scope_unit(job_id)
+    probe = scope_argv(binary, f'{SCOPE_UNIT_PREFIX}{job_id}-probe.scope', label) + ['true']
+    try:
+        ok = subprocess.run(probe, capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    if not ok:
+        print('heavy-job: no se pudo crear el scope propio del trabajo; lo arranco como hasta ahora, dentro de la '
+              'sesión.', file=sys.stderr)
+        return list(cmd), None
+    return scope_argv(binary, unit, label) + list(cmd), unit
+
+
 def cmd_run(args):
     if getattr(args, 'detach', False):
         return run_detached(args)
@@ -2525,8 +2837,17 @@ def cmd_run(args):
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, forward)
     adopted = become_subreaper()
+    detached = getattr(args, 'detached_id', None)
+    # an attached job runs in its own user scope, out of the session's (the app's) cgroup; a detached one already runs
+    # in its own unit, and a job that dies with its wrapper never keeps a slot nobody reads (both: "Own scope")
+    preexec = lower_priority if detached else chain_hooks(lower_priority, pdeathsig_hook())
+    binary = None if detached or not runnable(args.cmd[0], env) else scope_launcher()  # else Popen says why
+    scope = scope_unit(job_id) if binary else None
+    proc = start_scoped(binary, args.cmd, env, fds, preexec, scope, args.label) if binary else None
+    if proc is None:
+        scope = None
     try:
-        proc = subprocess.Popen(args.cmd, env=env, pass_fds=tuple(fds), preexec_fn=lower_priority)
+        proc = proc or subprocess.Popen(args.cmd, env=env, pass_fds=tuple(fds), preexec_fn=preexec)
     except FileNotFoundError:
         release()
         die(f'heavy-job: no encuentro el comando {args.cmd[0]!r}', 127)
@@ -2537,6 +2858,8 @@ def cmd_run(args):
     info = build_info(slots, weight, kind, proc.pid, args, 'run', spec)
     info['wrapper_pid'] = os.getpid()
     info['job_id'] = job_id
+    if scope:
+        info['scope'] = scope
     if getattr(args, 'detached_id', None):
         info['detached'] = args.detached_id
     write_infos(directory, slots, info)
@@ -2551,7 +2874,7 @@ def cmd_run(args):
     # Nothing the job started may outlive it (a server that closed its fds, a `cmd &`, a browser started with an
     # environment of its own): they would keep the memory and CPU of a job whose slots are given to the next one.
     # Swept while the slots are still held.
-    unit = f'{DETACHED_UNIT_PREFIX}{args.detached_id}.service' if getattr(args, 'detached_id', None) else None
+    unit = f'{DETACHED_UNIT_PREFIX}{args.detached_id}.service' if detached else scope
     report_reaped(reap_job(job_id, env['HEAVY_JOB_STATE'], root=os.getpid(), unit=unit))
     remove_infos(directory, slots, proc.pid)  # before releasing the slots, so the next holder's json is never ours
     release()
@@ -2587,11 +2910,12 @@ def cmd_hold(args):
         os.set_inheritable(handle, True)
     os.environ.update(slot_env(spec, slots, args.label))
     os.environ.update(job_env(job_id, os.getpid(), spec, kind))   # exec keeps the pid: the command owns the slots
+    argv, scope = hold_argv(args.cmd, job_id, args.label)
     write_infos(directory, slots, dict(build_info(slots, weight, kind, os.getpid(), args, 'hold', spec),
-                                       job_id=job_id))
+                                       job_id=job_id, **({'scope': scope} if scope else {})))
     priority_hook(kind)()
     try:
-        os.execvp(args.cmd[0], args.cmd)
+        os.execvp(argv[0], argv)
     except FileNotFoundError:
         remove_infos(directory, slots, os.getpid())
         die(f'heavy-job: no encuentro el comando {args.cmd[0]!r}', 127)
