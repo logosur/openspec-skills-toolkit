@@ -92,11 +92,16 @@ code and end time, the missing pid, the file's size and age).
 ### Requirement: Bounds are read from the command
 The detector SHALL take a wait's bound from the command, reading each option as the CLI of its subcommand does, and
 SHALL judge a compound command stage by stage. A wait with no bound alive for `wait_unbounded_after_min` SHALL be
-`UNBOUNDED`, unless every stage without a bound is a `heavy-job wait`, or a poll loop of a detached job or a cloud run,
-whose target is alive (queued or running): that wait ends by itself when its target does, so it is classified by its
-target (`QUEUED_TARGET` or `LIVE`) and never called dead, and no text SHALL say it cannot end well. (The launch gate
-still denies such a wait when it is new.) A wait with a bound above `wait_max_bound_min` (`wait_max_canonical_bound_min`
-for a canonical wait) SHALL be `OVERLONG` unless an earlier class holds.
+`UNBOUNDED`, unless its target is alive: it is then classified by that target (`QUEUED_TARGET` or `LIVE`) and never
+called dead. A bound above `wait_max_bound_min` (`wait_max_canonical_bound_min` for a canonical wait) SHALL be
+`OVERLONG` unless an earlier class holds.
+
+#### Scenario: A live target excuses the missing bound
+- **GIVEN** every stage without a bound is a `heavy-job wait`, or a poll loop of a detached job or a cloud run, whose
+  target is alive (queued or running)
+- **WHEN** it is classified
+- **THEN** it ends by itself when its target does, so no text says it cannot end well; the launch gate still denies
+  such a wait when it is new
 
 #### Scenario: An unbounded loop past the limit
 - **GIVEN** an `until` loop with no `timeout`, alive 25 min, target unresolved, `wait_unbounded_after_min` 20
@@ -193,17 +198,21 @@ that interval. No `DEADWAIT` SHALL be emitted in a paused project or during a fa
 
 ### Requirement: The supervisor gets the exact text and records what it did
 `supervisor-lock waits --text <session>` SHALL print one message, starting with `[espera muerta]`, naming each dead wait
-of that session (pid, class, age, proof) and telling the session how to stop it without leaving a member of it alive
-(the app's task tool when the session launched it as a background task; else `kill -- -<pgid>` when the shell leads its
-own process group, read from `/proc`; else the pids of every member of its tree; never `pkill` or `killall`), act on
-the result and wait from then on with a bounded canonical command. `waits --sent` SHALL record the delivery for the wait's current step. A
-session the developer wrote in within `presence_min` SHALL be listed `driven` and SHALL NOT be escalated.
+of that session (pid, class, age, proof) and telling the session how to stop it without leaving a member of it alive,
+act on the result and wait from then on with a bounded canonical command. `waits --sent` SHALL record the delivery for
+the wait's current step. A session the developer wrote in within `presence_min` SHALL be listed `driven` and SHALL NOT be escalated.
 
 #### Scenario: Text for a child
 - **GIVEN** a child with one `JOB_DONE` wait
 - **WHEN** `waits --text <child>` runs
 - **THEN** the output starts with `[espera muerta]`, names the pid, the class, the exit code and the instruction to stop
   it
+
+#### Scenario: How a wait is stopped
+- **WHEN** the text is built
+- **THEN** it names the app's task tool when the session launched the wait as a background task; else `kill -- -<pgid>`
+  when the shell leads its own process group, read from `/proc`; else the pids of every member of its tree; never
+  `pkill` or `killall`
 
 #### Scenario: Stopping a pipeline leaves nothing alive
 - **GIVEN** a dead wait `a | b` whose shell leads its process group, with both stages in it
