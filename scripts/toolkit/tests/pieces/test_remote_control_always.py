@@ -812,6 +812,33 @@ class EpisodeTest(Base):
         self.assertEqual(self.stop(), '')                        # its third block is not allowed in the window
         self.assertEqual(self.grants(), {})                      # so the pass took nothing for it
 
+    def test_a_loss_right_after_an_on_report_with_a_process_signals_again(self):
+        """Third review, `record()`: the report that finds the session on and with a process ends its episode at once,
+        so a loss before the watcher runs again is a new episode (the watcher's own close never ran in between)."""
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.process('local_box')                                # woken, switched on and reported on, in one go
+        self.report('local_box', 'on')
+        self.kill('local_box')                                   # lost again before the watcher is rearmed
+        self.edit_state(lambda data: data['wakes'].clear())
+        self.assertIn('RCOFF 1 local_box', self.wait())
+
+    def test_a_pass_admits_only_the_sessions_it_is_due_to_signal(self):
+        """Third review, `events()`: a session signalled and never woken (its episode is open, the window is over) takes no
+        grant of the cap in a pass where another one is newly lost; only the one that gets its signal does."""
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=2)
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.edit_state(lambda data: (data['wakes'].clear(),
+                                      data['noted'].update({k: t - 200 for k, t in data['noted'].items()})))
+        self.report('local_closer', 'on')
+        self.kill('local_closer')
+        self.settled()
+        self.assertIn('local_closer', self.wait())
+        self.assertEqual(sorted(self.grants()), ['local_closer'])
+
     def test_a_quiet_session_with_a_process_is_named_with_a_new_one(self):
         self.off('local_child', 20)
         self.assertIn('RCOFF 1 local_child', self.wait())
