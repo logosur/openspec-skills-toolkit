@@ -197,7 +197,8 @@ Each point has a test that fails without its fix (checked once by undoing the fi
   session with commands running counts as working, never stuck. Test:
   `test_supervisor_waits_signal.ClosableTest.test_the_closing_report_classifies_inside_a_budget` (failed before the fix).
   Not run: the turn-end hook of the closing session itself (it only passes the budget).
-- [ ] S12 m2: the denial for waiting on a download says the wait fits only in the foreground.
+- [x] S12 m2: the denial for waiting on a download says the wait fits only in the foreground. Test:
+  `test_wait_gate.RefusedAtLaunchTest.test_waiting_for_a_download` (extended; failed before the fix).
 - Known limits (m3, m8): waits inside `$(…)`, inside shell functions and the follow commands of other tools (`docker
   compose logs -f`, `journalctl -f`, `kubectl logs -f`) are not seen; the hook starts Python on every Bash call (about
   70 ms, 210 ms when it judges). Noted in `design.md`.

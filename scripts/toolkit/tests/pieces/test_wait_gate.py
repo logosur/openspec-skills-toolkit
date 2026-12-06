@@ -436,6 +436,7 @@ class RefusedAtLaunchTest(GateBase):
         command = "timeout 600 bash -c 'until [ -f %s/report.pdf ]; do sleep 5; done'" % self.downloads
         reason = self.assert_denied(self.background(command))
         self.assertIn('ask-queue add', reason)
+        self.assertIn('solo cabe en primer plano', reason)      # review m2: a download of this session fits only there
 
     def test_waiting_for_a_file_of_the_project_passes(self):
         self.assert_allowed(self.background("timeout 600 bash -c 'until [ -f %s/out.log ]; do sleep 5; done'" % self.tmp))

@@ -432,6 +432,15 @@ carry a bound; `--resumable` and the yield exist, off unless the owner turns the
 - **A legitimate wait longer than two hours** → it re-arms; a project with long suites declares a longer bound in its
   approved override.
 
+## Known limits (second review, kept on purpose)
+
+- **Waits the parser does not see.** A wait inside a command substitution `$(…)`, inside a shell function body, or made
+  by the follow commands of other tools (`docker compose logs -f`, `journalctl -f`, `kubectl logs -f`) is not discovered:
+  neither the launch gate nor the detector judges it. Seeing them needs a list of follow commands per tool and a function
+  table in the parser; neither is worth the false positives for now.
+- **Hook start-up cost.** `wait-gate` starts Python on every Bash call (about 70 ms, about 210 ms when it judges a
+  command). It is the price of one gate with the same parser as the detector; a shell pre-filter would split the rule in two.
+
 ## Testing strategy
 
 All tests run in a temporary `HOME` with a synthetic `/proc` (`SUPERVISOR_PROC_ROOT`, `HEAVY_JOB_PROC_ROOT`), a fake
