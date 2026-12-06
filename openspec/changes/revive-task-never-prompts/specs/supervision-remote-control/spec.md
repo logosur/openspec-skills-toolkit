@@ -194,7 +194,7 @@ end-of-turn block.
 Wakes SHALL go questions session first, then the closing session, then the other children. A wake of a closing
 session or a child SHALL NOT be granted while another supervision has a questions session waiting, noted less than
 three windows ago, nor while the supervision's own note of a pending wake is less than one window old. With memory GO
-and the defaults, the questions sessions SHALL be back in less than 12.5 minutes from their supervisors' return.
+and the defaults, the questions sessions SHALL be back about 9 minutes after their supervisor's first admission pass.
 
 #### Scenario: Another supervision's questions session goes first
 
@@ -223,8 +223,9 @@ and the defaults, the questions sessions SHALL be back in less than 12.5 minutes
 - **GIVEN** 10 supervisions with a process again, each with a questions session and 19 auxiliaries in all, none with a
   process, memory GO and the defaults
 - **WHEN** their watchers poll every 2 minutes
-- **THEN** every questions session is on in less than 12.5 minutes from their return, before the auxiliaries; with
-  memory WAIT none is woken
+- **THEN** every questions session is on about 9 minutes after their first admission pass (less than 12.5 minutes from
+  the supervisor having a process while that pass comes within about 3.5 minutes of it; 13 minutes when it comes 4
+  minutes late), before the auxiliaries; with memory WAIT none is woken
 
 #### Scenario: Counted from the return of the app
 
@@ -232,7 +233,7 @@ and the defaults, the questions sessions SHALL be back in less than 12.5 minutes
   15 minutes later
 - **WHEN** the admission runs with a fake clock
 - **THEN** the last questions session is on about 25 minutes after the return of the app (less than 12.5 after the
-  supervisors are back), and about 10 minutes when the supervisors were back at once; the figure from the return of the
+  supervisors are back and their first pass came at once), and about 10 minutes when the supervisors were back at once; the figure from the return of the
   app depends on when the task of the app, every 15 minutes, wakes the supervisors that stayed dead
 
 ### Requirement: The end-of-turn block is bounded and fast

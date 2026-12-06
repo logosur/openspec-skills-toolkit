@@ -157,7 +157,15 @@ minutes, one turn of about a minute to wake a session and switch it on):
   before them (the first-pass hold above), so they take exactly 5 windows: the last one is granted about 8 minutes after
   the supervisors are back and is on about a minute later (simulated: 9.9 min).
 - The 19 auxiliaries follow at the same rate: about 20 minutes more (simulated: 31.7 min from the return).
-- The bound is **12.5 minutes from the moment the supervisors have a process again**, with memory GO. It does not
+- The count above is from a supervisor's **first admission pass**, which is the end of its revive turn: its last
+  questions session is granted 8 minutes after it (5 windows of 2 minutes, the first at minute 0) and is on 1 minute
+  later, so 9 minutes. From the moment the supervisor has a process the time is those 9 minutes plus the minutes until
+  that first pass, one for one (simulated: 0 minutes 9.0, 2 minutes 11.0, 3 minutes 12.0, 4 minutes 13.0, 5 minutes
+  14.0). So **less than 12.5 minutes holds only while the first pass comes within 12.5 - 9 = 3.5 minutes of the process**;
+  a revive turn that lasts 5 minutes gives about 14. The count also assumes `revive_max_per_pass` 0 (no cap on how
+  many supervisors the task revives in one pass); a cap spreads the supervisors over several passes of the task and the
+  time grows by the number of 15-minute passes it needs.
+- The bound is **12.5 minutes from the moment the supervisors have a process again, under that condition**, with memory GO. It does not
   count the time until they have one: a supervisor that came back with the app polls `rc` at once, but one that stayed
   dead is woken only by the task of the app, which runs every 15 minutes, so from the return of the app the questions
   sessions are on between about 10 minutes (supervisors back at once, 9.9 simulated) and about 25 minutes (every

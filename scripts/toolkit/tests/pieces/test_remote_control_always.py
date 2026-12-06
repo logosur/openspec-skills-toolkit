@@ -466,10 +466,10 @@ import json
 rc = load('sl_entry')._module('rc')
 
 
-def simulate(backs, aux, verdict='GO', cap=2, window=120, poll=120, turn=60, horizon=3 * 3600):
+def simulate(backs, aux, verdict='GO', cap=2, window=120, poll=120, turn=60, horizon=3 * 3600, since=None):
     \"\"\"Second at which each session has Remote Control on again, with the real admission (`rc.decide`) and a fake
-    clock. `backs`: second each supervisor is back (its revive turn calls the admission at once, then its watcher every
-    `poll` s); every supervision has a questions session and `aux[key]` auxiliaries (closing session, children), all
+    clock. `backs`: second each supervisor's first admission runs (then its watcher every `poll` s); `since`: second each
+    supervisor has a process (default: the same second, the revive turn calls the admission at once); every supervision has a questions session and `aux[key]` auxiliaries (closing session, children), all
     without a process. A granted session is woken and switched on one turn later.\"\"\"
     data = {'sessions': {}, 'blocks': {}, 'wakes': {}, 'pending': {}, 'noted': {}}
     rows = {k: [{'session_id': f'{k}-q', 'role': 'questions', 'needs_wake': True}]
@@ -488,7 +488,10 @@ def simulate(backs, aux, verdict='GO', cap=2, window=120, poll=120, turn=60, hor
     on = {sid: t + turn for sid, t in granted.items()}
     questions = [on.get(f'{k}-q') for k in backs]
     aux_on = [on.get(f'{k}-a{i}') for k in backs for i in range(aux[k])]
+    since = since or backs
+    own = [on.get(f'{k}-q') - since[k] if f'{k}-q' in on else None for k in backs]
     return {'questions_min': None if None in questions else max(questions) / 60,
+            'from_process_min': None if None in own else max(own) / 60,
             'aux_min': None if None in aux_on else max(aux_on) / 60, 'granted': len(granted)}
 
 
@@ -497,15 +500,18 @@ aux = {k: 1 if k == 's9' else 2 for k in keys}             # 10 questions sessio
 back_at_once = {k: 6 * i for i, k in enumerate(keys)}      # every supervisor back when the app returns
 two_late = dict(back_at_once, s8=900, s9=906)              # two of them woken by the revive task at minute 15
 all_late = {k: 900 + 6 * i for i, k in enumerate(keys)}    # every one woken by the task at minute 15 (known limit)
+late = lambda minutes: simulate({k: b + 60 * minutes for k, b in back_at_once.items()}, aux, since=back_at_once)
 print(json.dumps({'at_once': simulate(back_at_once, aux), 'two_late': simulate(two_late, aux),
-                  'all_late': simulate(all_late, aux), 'wait': simulate(back_at_once, aux, verdict='WAIT')}))
+                  'all_late': simulate(all_late, aux), 'wait': simulate(back_at_once, aux, verdict='WAIT'),
+                  'first_pass_after': {str(m): late(m) for m in (0, 2, 3, 4, 5)}}))
 """
 
 
 class PriorityTest(Base):
-    """Priority across the machine and the time objective (review defect 3, design D5): less than 12.5 minutes from the
-    moment the supervisors have a process again, and between about 10 and about 25 minutes from the return of the app,
-    because the supervisors that stayed dead are woken only by the task of the app, which runs every 15 minutes."""
+    """Priority across the machine and the time objective (review defect 3, design D5): about 9 minutes from the moment
+    a supervisor has a process plus the time until its first admission pass, so less than 12.5 only when that pass comes
+    within about 3.5 minutes; between about 10 and about 25 minutes from the return of the app, because the supervisors
+    that stayed dead are woken only by the task of the app, which runs every 15 minutes. Both with `revive_max_per_pass` 0."""
 
     def test_the_questions_sessions_are_back_within_12_5_minutes_of_their_supervisors(self):
         out = json.loads(self.python(SIMULATION))
@@ -521,6 +527,17 @@ class PriorityTest(Base):
         self.assertIsNotNone(out['at_once']['aux_min'])   # the auxiliaries come back too, after the questions sessions
         self.assertGreater(out['at_once']['aux_min'], out['at_once']['questions_min'])
         self.assertEqual(out['wait']['granted'], 0)       # memory WAIT: nobody is woken
+
+    def test_the_12_5_minute_bound_holds_only_while_the_first_admission_comes_soon_enough(self):
+        """Third review: the bound counts from the supervisor having a process, and the count is about 9 minutes plus the
+        minutes until its first admission pass (the end of its revive turn); past about 3.5 minutes it no longer holds."""
+        later = json.loads(self.python(SIMULATION))['first_pass_after']
+        self.assertAlmostEqual(later['0']['from_process_min'], 9.0, delta=0.5)
+        for minutes in (0, 2, 3):
+            self.assertLess(later[str(minutes)]['from_process_min'], 12.5, minutes)
+        for minutes in (4, 5):
+            self.assertGreater(later[str(minutes)]['from_process_min'], 12.5, minutes)
+        self.assertAlmostEqual(later['5']['from_process_min'] - later['0']['from_process_min'], 5.0, delta=0.5)
 
     def test_a_lower_wake_waits_for_another_supervisions_questions_session(self):
         self.write_config(remote_control_always=True, rc_off_grace_min=10)
