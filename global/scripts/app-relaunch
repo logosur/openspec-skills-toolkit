@@ -1,0 +1,595 @@
+#!/usr/bin/env python3
+"""app-relaunch: bring the Claude desktop app back by itself when it dies while a supervision needs it.
+
+  app-relaunch check [--dry-run] [--missing-for S] [--proc-root DIR]   one tick (the systemd --user timer runs it)
+  app-relaunch status [--json] [--proc-root DIR]                       when it died, when it came back, how often
+  app-relaunch --hold MIN --reason TEXT                                a flow closes the app on purpose: no relaunch
+  app-relaunch --release                                               end the hold now
+
+Every supervisor, worker session and the app task that revives supervisors live inside the desktop app: when the app
+dies (the user-level OOM killer kills its scope, a crash) all of them stop, and nothing inside the app can bring it
+back. `check` relaunches it when ALL of these hold:
+  1. the app's main process is missing (a process of this user whose executable or argv[0] is `process_name`, without
+     a `--type=` argument; ` (deleted)` after an upgrade still counts) since `after_min` minutes, counted from the later
+     of «first seen missing» and «graphical session seen since»;
+  2. the user has an active local graphical session (loginctl: Type x11|wayland, Class user, Active yes, Remote no; a
+     locked screen counts);
+  3. this host holds a supervisor lock of a project that is not paused (the lock file, not a fresh heartbeat: the
+     app's death makes every owner stale);
+  4. no hold is active, no relaunch is starting (less than `after_min` ago), and the brake allows it: at most
+     `max_per_hour` relaunches in any sliding 60 minutes; the next one sends ONE desktop notification and nothing more
+     until a slot frees.
+
+How: `systemd-run --user --scope --slice=app.slice --unit=app-relaunch-<desktop id>-<epoch> -- gtk-launch <desktop
+id>` (`gio launch <entry>` without gtk-launch), with the user manager's environment (`systemctl --user
+show-environment`), never this caller's. That is what the desktop shell does: a transient scope of its own, so the app
+is not a child of the timer's oneshot service (which would kill it on exit), and the desktop entry's own Exec. The
+scan is repeated under the state lock right before launching: never a second instance. The launcher's output goes to
+/dev/null (the app keeps its own log).
+
+Outcome words (first word of the line): OFF, ALIVE, HELD, NO-SESSION, NO-SUPERVISION, WAIT, STARTING, BRAKE,
+NO-ENTRY, NO-ENV, NO-LAUNCHER, RELAUNCHED, FAILED; with --dry-run the launch becomes `would relaunch with: <command>`
+and nothing is launched, notified or written. --missing-for (dry run only) pretends the app has been missing S seconds.
+
+Config piece `app-relaunch` (off in the toolkit): enabled, after_min, max_per_hour, hold_max_min, desktop_id,
+process_name, notify_title, notify_text. State and log: $APP_RELAUNCH_HOME (default ~/.claude/state/app-relaunch).
+Environment (tests): APP_RELAUNCH_HOME, APP_RELAUNCH_PROC_ROOT, APP_RELAUNCH_NOW (epoch), APP_RELAUNCH_HOST,
+SUPERVISOR_LOCK_HOME, PROJECT_PAUSE_BIN, CLAUDE_TOOLKIT_CONFIG_DIR.
+
+Exit codes: 0 ok (whatever was decided) · 1 the launcher failed · 2 usage error or refused hold.
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import glob
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+ENTRY = os.path.realpath(__file__)
+sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
+
+import toolkit_config as T  # noqa: E402
+
+PIECE = 'app-relaunch'
+DEFAULTS = {
+    'enabled': False,
+    'after_min': 3,
+    'max_per_hour': 3,
+    'hold_max_min': 120,
+    'desktop_id': 'com.anthropic.Claude',
+    'process_name': 'claude-desktop',
+    'notify_title': 'La app de Claude no se queda abierta',
+    'notify_text': ('Se ha relanzado {count} veces en la última hora y ha vuelto a cerrarse. No se relanza más hasta '
+                    'las {until}. Ábrela a mano cuando puedas y revisa la memoria del equipo.'),
+}
+WINDOW_S = 3600
+KEEP_S = 24 * 3600
+LAUNCH_TIMEOUT_S = 60
+LOG_MAX_BYTES = 256 * 1024
+DESKTOP_ID = re.compile(r'^[A-Za-z0-9._-]+$')
+GRAPHICAL = ('x11', 'wayland')
+
+
+# ---------------------------------------------------------------- small helpers
+
+def now() -> float:
+    value = os.environ.get('APP_RELAUNCH_NOW')
+    try:
+        return float(value) if value else time.time()
+    except ValueError:
+        return time.time()
+
+
+def stamp(epoch) -> str:
+    return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(epoch)) if epoch else '-'
+
+
+def span(seconds) -> str:
+    seconds = int(max(0, seconds))
+    if seconds < 120:
+        return f'{seconds}s'
+    if seconds < 7200:
+        return f'{seconds // 60}m'
+    return f'{seconds // 3600}h{(seconds % 3600) // 60:02d}m'
+
+
+def home() -> str:
+    return os.path.expanduser(os.environ.get('APP_RELAUNCH_HOME') or '~/.claude/state/app-relaunch')
+
+
+def config() -> dict:
+    cfg = T.load_checked(PIECE, DEFAULTS)
+    if not DESKTOP_ID.match(cfg['desktop_id']):
+        print(f'WARN config: desktop_id {cfg["desktop_id"]!r} is not a desktop id; using the default', file=sys.stderr)
+        cfg['desktop_id'] = DEFAULTS['desktop_id']
+    if '/' in cfg['process_name'] or not cfg['process_name'].strip():
+        cfg['process_name'] = DEFAULTS['process_name']
+    return cfg
+
+
+class State:
+    """state.json under an exclusive flock held for the whole run: two ticks never overlap."""
+
+    def __init__(self, write: bool):
+        self.write = write
+        self.dir = home()
+        self.path = os.path.join(self.dir, 'state.json')
+        self.data: dict = {}
+        self.fh = None
+
+    def __enter__(self):
+        if self.write:
+            os.makedirs(self.dir, exist_ok=True)
+            self.fh = open(os.path.join(self.dir, '.lock'), 'w')
+            fcntl.flock(self.fh, fcntl.LOCK_EX)
+        try:
+            with open(self.path, encoding='utf-8') as fh:
+                data = json.load(fh)
+            self.data = data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            self.data = {}
+        self.data.setdefault('launches', [])
+        return self
+
+    def save(self):
+        if not self.write:
+            return
+        tmp = f'{self.path}.tmp-{os.getpid()}'
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            json.dump(self.data, fh, indent=2, sort_keys=True)
+            fh.write('\n')
+        os.replace(tmp, self.path)
+
+    def __exit__(self, *exc):
+        if self.fh:
+            fcntl.flock(self.fh, fcntl.LOCK_UN)
+            self.fh.close()
+
+
+def log(event: str, text: str, t: float, write: bool = True) -> None:
+    """One trail line: printed (the journal keeps it) and appended to the log file."""
+    line = f'{stamp(t)} {event} {text}'.rstrip()
+    print(f'{event} {text}'.rstrip())
+    if not write:
+        return
+    os.makedirs(home(), exist_ok=True)
+    path = os.path.join(home(), 'log')
+    try:
+        if os.path.getsize(path) > LOG_MAX_BYTES:
+            with open(path, encoding='utf-8', errors='replace') as fh:
+                keep = fh.readlines()[-500:]
+            with open(path, 'w', encoding='utf-8') as fh:
+                fh.writelines(keep)
+    except OSError:
+        pass
+    with open(path, 'a', encoding='utf-8') as fh:
+        fh.write(line + '\n')
+
+
+# ---------------------------------------------------------------- detector
+
+def proc_root(args=None) -> str:
+    return (getattr(args, 'proc_root', None) or os.environ.get('APP_RELAUNCH_PROC_ROOT') or '/proc').rstrip('/') or '/'
+
+
+def app_pids(root: str, name: str, uid: int | None = None) -> list[int]:
+    """PIDs of the app's main process in the process table at `root`: this user's, not a zombie, executable or argv[0]
+    named `name` (an upgrade's ` (deleted)` suffix removed), and no `--type=` argument (the helpers all have one)."""
+    uid = os.getuid() if uid is None else uid
+    found = []
+    try:
+        entries = os.listdir(root)
+    except OSError:
+        return found
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        base = os.path.join(root, entry)
+        try:
+            with open(os.path.join(base, 'status'), encoding='utf-8', errors='replace') as fh:
+                status = fh.read()
+            with open(os.path.join(base, 'cmdline'), 'rb') as fh:
+                argv = [a.decode('utf-8', 'replace') for a in fh.read().split(b'\0') if a]
+        except OSError:
+            continue
+        fields = dict(line.split(':', 1) for line in status.splitlines() if ':' in line)
+        try:
+            if int(fields.get('Uid', '').split()[0]) != uid:
+                continue
+        except (IndexError, ValueError):
+            continue
+        if fields.get('State', '').strip().startswith('Z') or not argv:
+            continue
+        if any(a.startswith('--type=') for a in argv[1:]):
+            continue
+        try:
+            exe = os.readlink(os.path.join(base, 'exe'))
+        except OSError:
+            exe = ''
+        if exe.endswith(' (deleted)'):
+            exe = exe[:-len(' (deleted)')]
+        if os.path.basename(exe) == name or os.path.basename(argv[0]) == name:
+            found.append(int(entry))
+    return sorted(found)
+
+
+def _run(argv, timeout=15, env=None):
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def graphical_session() -> str:
+    """The id of an active local graphical session of this user, or '' (also without loginctl: fail closed)."""
+    loginctl = shutil.which('loginctl')
+    if not loginctl:
+        return ''
+    r = _run([loginctl, 'show-user', str(os.getuid()), '-p', 'Sessions', '--value'])
+    if not r or r.returncode != 0:
+        return ''
+    for sid in r.stdout.split():
+        s = _run([loginctl, 'show-session', sid, '-p', 'Type', '-p', 'Class', '-p', 'Active', '-p', 'Remote'])
+        if not s or s.returncode != 0:
+            continue
+        props = dict(line.split('=', 1) for line in s.stdout.splitlines() if '=' in line)
+        if (props.get('Type') in GRAPHICAL and props.get('Class') == 'user' and props.get('Active') == 'yes'
+                and props.get('Remote') == 'no'):
+            return sid
+    return ''
+
+
+_PAUSE: list = []
+
+
+def paused(checkout) -> bool:
+    """Whether `checkout` belongs to a paused project, through the optional project-pause script; absent means no."""
+    if not checkout:
+        return False
+    try:
+        if not _PAUSE:
+            path = os.path.expanduser(os.environ.get('PROJECT_PAUSE_BIN', '~/.claude/scripts/project-pause'))
+            if not os.path.isfile(path):
+                _PAUSE.append(None)
+            else:
+                loader = importlib.machinery.SourceFileLoader('project_pause_for_relaunch', path)
+                spec = importlib.util.spec_from_loader(loader.name, loader)
+                module = importlib.util.module_from_spec(spec)
+                loader.exec_module(module)
+                _PAUSE.append(module)
+        return bool(_PAUSE[0] and _PAUSE[0].paused_marker(checkout))
+    except Exception:
+        return False
+
+
+def supervision_lock() -> str:
+    """The key of a supervisor lock of this host whose project is not paused, or ''. The file counts, not its
+    heartbeat: when the app dies every owner goes stale, and those are the supervisions that need it back."""
+    lock_home = os.path.expanduser(os.environ.get('SUPERVISOR_LOCK_HOME', '~/.claude/supervisor'))
+    host = os.environ.get('APP_RELAUNCH_HOST') or socket.gethostname()
+    for path in sorted(glob.glob(os.path.join(lock_home, 'locks', '*.json'))):
+        try:
+            with open(path, encoding='utf-8') as fh:
+                owner = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(owner, dict):
+            continue
+        if owner.get('host') and owner.get('host') != host:
+            continue
+        if paused(owner.get('checkout')):
+            continue
+        return str(owner.get('key') or os.path.basename(path)[:-5])
+    return ''
+
+
+# ---------------------------------------------------------------- action
+
+def desktop_entry(desktop_id: str) -> str:
+    """Path of <desktop_id>.desktop in the XDG data dirs (user first), or ''."""
+    data_home = os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share')
+    dirs = [data_home] + [d for d in (os.environ.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share').split(':') if d]
+    for directory in dirs:
+        path = os.path.join(directory, 'applications', desktop_id + '.desktop')
+        if os.path.isfile(path):
+            return path
+    return ''
+
+
+def manager_env() -> dict | None:
+    """The user manager's environment (what the desktop shell gives the apps it starts), or None."""
+    systemctl = shutil.which('systemctl')
+    if not systemctl:
+        return None
+    r = _run([systemctl, '--user', 'show-environment'])
+    if not r or r.returncode != 0:
+        return None
+    env = dict(line.split('=', 1) for line in r.stdout.splitlines() if '=' in line)
+    return env or None
+
+
+def unit_escape(text: str) -> str:
+    return text.replace('-', '\\x2d')
+
+
+def launch_argv(desktop_id: str, entry: str, t: float) -> tuple[list[str], str]:
+    systemd_run = shutil.which('systemd-run')
+    if not systemd_run:
+        return [], 'systemd-run not found'
+    gtk_launch = shutil.which('gtk-launch')
+    gio = shutil.which('gio')
+    if gtk_launch:
+        inner = [gtk_launch, desktop_id]
+    elif gio:
+        inner = [gio, 'launch', entry]
+    else:
+        return [], 'neither gtk-launch nor gio found'
+    unit = f'app-relaunch-{unit_escape(desktop_id)}-{int(t)}'
+    return [systemd_run, '--user', '--scope', '--quiet', '--collect', '--slice=app.slice', f'--unit={unit}',
+            '--description=Claude desktop app relaunched by app-relaunch', '--', *inner], ''
+
+
+def notify(cfg: dict, count: int, until: float) -> bool:
+    sender = shutil.which('notify-send')
+    if not sender:
+        return False
+    try:
+        text = cfg['notify_text'].format(count=count, until=time.strftime('%H:%M', time.localtime(until)),
+                                         window_min=WINDOW_S // 60)
+    except (KeyError, IndexError, ValueError):
+        text = cfg['notify_text']
+    r = _run([sender, '-a', 'app-relaunch', '-u', 'critical', cfg['notify_title'], text])
+    return bool(r and r.returncode == 0)
+
+
+# ---------------------------------------------------------------- check
+
+def returned(st: State, pids: list[int], t: float, write: bool) -> None:
+    d = st.data
+    if d.get('missing_since'):
+        by = 'relaunch' if d.get('last_launch') and d['last_launch'] >= d['missing_since'] else 'other'
+        d['last_return'] = {'at': t, 'by': by, 'missing_since': d['missing_since'],
+                            'last_seen_alive': d.get('last_seen_alive'), 'after_s': int(t - d['missing_since'])}
+        log('RETURNED', f'pid={pids[0]} by={by} missing for {span(t - d["missing_since"])} '
+                        f'(last seen alive {stamp(d.get("last_seen_alive"))})', t, write)
+    d['missing_since'] = None
+    d['last_seen_alive'] = t
+
+
+def cmd_check(args) -> int:
+    cfg = config()
+    if not cfg['enabled']:
+        print('OFF app-relaunch is off (config piece app-relaunch, enabled false); nothing checked')
+        return 0
+    if args.missing_for is not None and not args.dry_run:
+        print('ERROR --missing-for only goes with --dry-run', file=sys.stderr)
+        return 2
+    write = not args.dry_run
+    t = now()
+    after_s = float(cfg['after_min']) * 60
+    root = proc_root(args)
+    with State(write) as st:
+        d = st.data
+        d['launches'] = [x for x in d['launches'] if isinstance(x, (int, float)) and t - x < KEEP_S]
+        pids = app_pids(root, cfg['process_name'])
+        if pids:
+            was_missing = bool(d.get('missing_since'))
+            returned(st, pids, t, write)
+            st.save()
+            if not was_missing:
+                print(f'ALIVE pid={pids[0]} nothing to do')
+            return 0
+        if args.missing_for is not None:
+            d['missing_since'] = t - args.missing_for
+            d['session_since'] = d['missing_since']
+        elif not d.get('missing_since'):
+            d['missing_since'] = t
+            log('MISSING', f'app not running (last seen alive {stamp(d.get("last_seen_alive"))})', t, write)
+        hold = d.get('hold') or {}
+        if hold and hold.get('until', 0) > t:
+            st.save()
+            print(f'HELD until {stamp(hold["until"])}: {hold.get("reason", "")}')
+            return 0
+        if hold:
+            d['hold'] = None
+            log('RELEASE', f'hold expired ({hold.get("reason", "")})', t, write)
+        session = graphical_session()
+        if not session:
+            d['session_since'] = None
+            st.save()
+            print('NO-SESSION no active local graphical session of this user')
+            return 0
+        if not d.get('session_since'):
+            d['session_since'] = t
+        lock = supervision_lock()
+        if not lock:
+            st.save()
+            print('NO-SUPERVISION no supervisor lock of an unpaused project on this host')
+            return 0
+        due_from = max(d['missing_since'], d['session_since'])
+        if t - due_from < after_s:
+            st.save()
+            print(f'WAIT missing for {span(t - d["missing_since"])}; relaunch due in {span(after_s - (t - due_from))}')
+            return 0
+        last = d.get('last_launch')
+        if last and last >= d['missing_since'] and t - last < after_s:
+            st.save()
+            print(f'STARTING relaunched {span(t - last)} ago; waiting for it to start')
+            return 0
+        recent = sorted(x for x in d['launches'] if t - x < WINDOW_S)
+        if len(recent) >= cfg['max_per_hour']:
+            until = (recent[0] if recent else t) + WINDOW_S      # max_per_hour 0: never, retried every hour
+            if not d.get('brake_notified_at'):
+                if write:
+                    sent = notify(cfg, len(recent), until)
+                    d['brake_notified_at'] = t
+                    log('BRAKE', f'{len(recent)} relaunches in the last hour; notified={"yes" if sent else "no"}; '
+                                 f'next possible at {stamp(until)}', t, write)
+                else:
+                    print(f'BRAKE {len(recent)} relaunches in the last hour; would notify once; next possible at {stamp(until)}')
+            else:
+                print(f'BRAKE {len(recent)} relaunches in the last hour; already notified; next possible at {stamp(until)}')
+            st.save()
+            return 0
+        entry = desktop_entry(cfg['desktop_id'])
+        if not entry:
+            st.save()
+            print(f'NO-ENTRY no {cfg["desktop_id"]}.desktop in the XDG data dirs')
+            return 0
+        env = manager_env()
+        if env is None:
+            st.save()
+            print('NO-ENV `systemctl --user show-environment` gave nothing: no user manager to launch through')
+            return 0
+        argv, why = launch_argv(cfg['desktop_id'], entry, t)
+        if not argv:
+            st.save()
+            print(f'NO-LAUNCHER {why}')
+            return 0
+        if args.dry_run:
+            print(f'would relaunch with: {shlex.join(argv)}')
+            return 0
+        pids = app_pids(root, cfg['process_name'])        # never a second instance
+        if pids:
+            returned(st, pids, t, write)
+            st.save()
+            print(f'ALIVE pid={pids[0]} appeared before the launch; nothing launched')
+            return 0
+        try:
+            code = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=LAUNCH_TIMEOUT_S).returncode
+        except subprocess.TimeoutExpired:
+            code = 124
+        except OSError:
+            code = 127
+        d['launches'].append(t)
+        d['last_launch'] = t
+        d['total_launches'] = int(d.get('total_launches') or 0) + 1
+        d['brake_notified_at'] = None
+        if code != 0:
+            log('FAILED', f'launcher exit {code}: {shlex.join(argv)}', t)
+            st.save()
+            return 1
+        log('RELAUNCHED', f'missing for {span(t - d["missing_since"])}; lock {lock}; {shlex.join(argv)}', t)
+        st.save()
+        return 0
+
+
+# ---------------------------------------------------------------- hold, release, status
+
+def cmd_hold(args) -> int:
+    cfg = config()
+    reason = (args.reason or '').strip()
+    if not reason:
+        print('ERROR a hold needs --reason <why the app is closed on purpose>', file=sys.stderr)
+        return 2
+    if not (args.hold > 0):
+        print('ERROR --hold takes a number of minutes above 0', file=sys.stderr)
+        return 2
+    t = now()
+    minutes = min(float(args.hold), float(cfg['hold_max_min']))
+    with State(True) as st:
+        st.data['hold'] = {'until': t + minutes * 60, 'reason': reason, 'since': t}
+        st.save()
+    capped = f' (capped at hold_max_min {cfg["hold_max_min"]})' if minutes < args.hold else ''
+    log('HOLD', f'until {stamp(t + minutes * 60)} ({span(minutes * 60)}){capped}: {reason}', t)
+    if not cfg['enabled']:
+        print('note: app-relaunch is off on this machine; the hold is recorded anyway')
+    return 0
+
+
+def cmd_release(args) -> int:
+    t = now()
+    with State(True) as st:
+        hold = st.data.get('hold')
+        st.data['hold'] = None
+        st.save()
+    if hold:
+        log('RELEASE', f'by hand ({hold.get("reason", "")})', t)
+    else:
+        print('RELEASE no hold was active')
+    return 0
+
+
+def cmd_status(args) -> int:
+    cfg = config()
+    t = now()
+    with State(False) as st:
+        d = st.data
+    pids = app_pids(proc_root(args), cfg['process_name'])
+    launches = [x for x in d.get('launches', []) if isinstance(x, (int, float))]
+    hold = d.get('hold') if (d.get('hold') or {}).get('until', 0) > t else None
+    report = {
+        'enabled': cfg['enabled'], 'app_pid': pids[0] if pids else None,
+        'last_seen_alive': d.get('last_seen_alive'), 'missing_since': d.get('missing_since'),
+        'last_return': d.get('last_return'), 'last_launch': d.get('last_launch'),
+        'launches_last_hour': sum(1 for x in launches if t - x < WINDOW_S),
+        'launches_last_24h': sum(1 for x in launches if t - x < KEEP_S),
+        'launches_total': int(d.get('total_launches') or 0), 'max_per_hour': cfg['max_per_hour'],
+        'after_min': cfg['after_min'], 'hold': hold, 'brake_notified_at': d.get('brake_notified_at'),
+    }
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0
+    print(f'app-relaunch: {"on" if cfg["enabled"] else "off"} (after {cfg["after_min"]} min, '
+          f'at most {cfg["max_per_hour"]} per hour)')
+    print(f'app: running, pid {pids[0]}' if pids else
+          f'app: not running' + (f', missing since {stamp(d["missing_since"])}' if d.get('missing_since') else ''))
+    print(f'last seen alive: {stamp(d.get("last_seen_alive"))}')
+    ret = d.get('last_return') or {}
+    if ret:
+        print(f'last outage: died after {stamp(ret.get("last_seen_alive"))}, first seen missing '
+              f'{stamp(ret.get("missing_since"))}, back at {stamp(ret.get("at"))} '
+              f'({"relaunched" if ret.get("by") == "relaunch" else "opened by someone else"}, after {span(ret.get("after_s", 0))})')
+    else:
+        print('last outage: none recorded')
+    print(f'relaunches: {report["launches_last_hour"]} in the last hour, {report["launches_last_24h"]} in 24 h, '
+          f'{report["launches_total"]} in total; last {stamp(d.get("last_launch"))}')
+    print(f'hold: until {stamp(hold["until"])}: {hold.get("reason", "")}' if hold else 'hold: none')
+    print(f'brake: notified at {stamp(d["brake_notified_at"])}' if d.get('brake_notified_at') else 'brake: off')
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog='app-relaunch', description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--hold', type=float, metavar='MIN', help='no relaunch for MIN minutes (capped by hold_max_min)')
+    parser.add_argument('--reason', help='why the app is closed on purpose (required with --hold)')
+    parser.add_argument('--release', action='store_true', help='end the hold now')
+    sub = parser.add_subparsers(dest='cmd')
+    check = sub.add_parser('check', help='one tick: relaunch the app if every condition holds')
+    check.add_argument('--dry-run', action='store_true', help='decide and print; launch, notify and write nothing')
+    check.add_argument('--missing-for', type=float, metavar='S', help='dry run only: pretend the app is missing S seconds')
+    check.add_argument('--proc-root', help='process table to read (default /proc)')
+    status = sub.add_parser('status', help='when the app died, when it came back, how many relaunches')
+    status.add_argument('--json', action='store_true')
+    status.add_argument('--proc-root', help='process table to read (default /proc)')
+    args = parser.parse_args(argv)
+    if args.hold is not None:
+        if args.cmd or args.release:
+            parser.error('--hold goes alone (with --reason)')
+        return cmd_hold(args)
+    if args.release:
+        if args.cmd:
+            parser.error('--release goes alone')
+        return cmd_release(args)
+    if args.cmd == 'check':
+        return cmd_check(args)
+    if args.cmd == 'status':
+        return cmd_status(args)
+    parser.print_help(sys.stderr)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,471 @@
+"""Tests of `app-relaunch` (global/scripts/app-relaunch): detector, launcher, hold, brake, trail and dry run.
+
+Nothing here can reach the real app or the real systemd: every run has a throwaway HOME, a synthetic process table
+(`APP_RELAUNCH_PROC_ROOT`), its own config, lock and pause directories, a fixed clock (`APP_RELAUNCH_NOW`), and a PATH
+made ONLY of fake `loginctl`, `systemctl`, `systemd-run`, `gtk-launch`, `gio` and `notify-send` that record their argv.
+The script is run with this interpreter, so no real program is on PATH at all.
+
+Run from the repository root:  python3 -m unittest scripts.toolkit.tests.pieces.test_app_relaunch
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from scripts.toolkit.paths import REPO_ROOT
+
+ENTRY = str(REPO_ROOT / 'global/scripts/app-relaunch')
+PAUSE = str(REPO_ROOT / 'global/scripts/project-pause')
+SHIPPED = str(REPO_ROOT / 'global/config')
+HOST = 'test-host'
+T0 = 1_900_000_000.0
+DESKTOP_ID = 'com.anthropic.Claude'
+X11 = 'Type=x11\nClass=user\nActive=yes\nRemote=no\nLockedHint=no\n'
+
+
+class Relaunch(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix='app-relaunch-test-'))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.fakes = os.path.join(self.tmp, 'fakes')        # data the fakes read and the calls they record
+        self.bin = os.path.join(self.tmp, 'bin')
+        self.proc = os.path.join(self.tmp, 'proc')
+        self.state = os.path.join(self.tmp, 'state')
+        self.config_dir = os.path.join(self.tmp, 'config')
+        self.locks = os.path.join(self.tmp, 'supervisor')
+        self.pauses = os.path.join(self.tmp, 'pauses')
+        self.checkout = os.path.join(self.tmp, 'project')
+        for d in (self.fakes, self.bin, self.proc, self.config_dir, os.path.join(self.locks, 'locks'), self.pauses,
+                  self.checkout, os.path.join(self.tmp, 'share', 'applications'), os.path.join(self.tmp, 'home')):
+            os.makedirs(d, exist_ok=True)
+        self.calls = os.path.join(self.fakes, 'calls')
+        rec = f'printf "%s\\n" "${{0##*/}} $*" >> {self.calls}\n'
+        self.fake('loginctl', f'''
+case "$1" in
+  show-user) [ -f {self.fakes}/sessions ] && while IFS= read -r l; do printf "%s\\n" "$l"; done < {self.fakes}/sessions; exit 0;;
+  show-session) f={self.fakes}/session-$2; [ -f "$f" ] || exit 1; while IFS= read -r l; do printf "%s\\n" "$l"; done < "$f"; exit 0;;
+esac
+exit 1
+''')
+        self.fake('systemctl', f'''
+[ -f {self.fakes}/env-fail ] && exit 1
+[ -f {self.fakes}/appear ] && {{ /bin/mkdir -p {self.proc}/777; printf "Uid:\\t{os.getuid()}\\t0\\t0\\t0\\nState:\\tS (sleeping)\\n" > {self.proc}/777/status; printf "/opt/app/claude-desktop\\0" > {self.proc}/777/cmdline; }}
+printf "DISPLAY=:9\\nXDG_SESSION_TYPE=x11\\nMANAGER_ONLY=yes\\n"
+''')
+        self.fake('systemd-run', rec + f'export -p > {self.fakes}/systemd-run-env\n'
+                                       f'[ -f {self.fakes}/run-exit ] && exit $(while read c; do printf "%s" "$c"; done < {self.fakes}/run-exit)\nexit 0\n')
+        for name in ('gtk-launch', 'gio', 'notify-send'):
+            self.fake(name, rec + 'exit 0\n')
+        self.entry = os.path.join(self.tmp, 'share', 'applications', DESKTOP_ID + '.desktop')
+        with open(self.entry, 'w') as fh:
+            fh.write('[Desktop Entry]\nName=Claude\nExec=claude-desktop %U\nType=Application\n')
+        self.configure()
+        self.session(X11)
+        self.lock('demo')
+        self.clock = T0
+
+    # ------------------------------------------------------------ fixtures
+
+    def fake(self, name, body):
+        path = os.path.join(self.bin, name)
+        with open(path, 'w') as fh:
+            fh.write('#!/bin/sh\n' + body)
+        os.chmod(path, 0o755)
+
+    def configure(self, **values):
+        piece = {'enabled': True, 'after_min': 3, 'max_per_hour': 3, 'hold_max_min': 120}
+        piece.update(values)
+        with open(os.path.join(self.config_dir, 'app-relaunch.json'), 'w') as fh:
+            json.dump(piece, fh)
+
+    def session(self, props, sid='4'):
+        with open(os.path.join(self.fakes, 'sessions'), 'w') as fh:
+            fh.write(sid + '\n')
+        with open(os.path.join(self.fakes, f'session-{sid}'), 'w') as fh:
+            fh.write(props)
+
+    def lock(self, key, host=HOST, checkout=None, heartbeat='2000-01-01T00:00:00+00:00'):
+        with open(os.path.join(self.locks, 'locks', key + '.json'), 'w') as fh:
+            json.dump({'key': key, 'host': host, 'checkout': checkout or self.checkout, 'heartbeat': heartbeat,
+                       'state': 'running'}, fh)
+
+    def process(self, pid, argv, exe=None, uid=None, state='S (sleeping)'):
+        base = os.path.join(self.proc, str(pid))
+        os.makedirs(base, exist_ok=True)
+        with open(os.path.join(base, 'status'), 'w') as fh:
+            fh.write(f'Name:\t{os.path.basename(argv[0])[:15]}\nState:\t{state}\nUid:\t{os.getuid() if uid is None else uid}\t0\t0\t0\n')
+        with open(os.path.join(base, 'cmdline'), 'wb') as fh:
+            fh.write(b'\0'.join(a.encode() for a in argv) + b'\0')
+        if exe:
+            os.symlink(exe, os.path.join(base, 'exe'))
+
+    def app_alive(self, pid=4242, exe='/opt/app/claude-desktop'):
+        self.process(pid, [exe], exe=exe)
+
+    def app_gone(self):
+        shutil.rmtree(self.proc)
+        os.makedirs(self.proc)
+
+    def env(self, extra=None):
+        env = {'PATH': self.bin, 'HOME': os.path.join(self.tmp, 'home'), 'APP_RELAUNCH_HOME': self.state,
+               'APP_RELAUNCH_PROC_ROOT': self.proc, 'APP_RELAUNCH_NOW': str(self.clock), 'APP_RELAUNCH_HOST': HOST,
+               'SUPERVISOR_LOCK_HOME': self.locks, 'PROJECT_PAUSE_BIN': PAUSE, 'PROJECT_PAUSE_HOME': self.pauses,
+               'CLAUDE_TOOLKIT_CONFIG_DIR': self.config_dir, 'XDG_DATA_DIRS': os.path.join(self.tmp, 'share'),
+               'XDG_DATA_HOME': os.path.join(self.tmp, 'home', 'share'), 'CLAUDECODE': '1',
+               'CLAUDE_CODE_ENTRYPOINT': 'cli', 'LANG': 'C.UTF-8'}
+        env.update(extra or {})
+        return env
+
+    def run_script(self, *args, extra=None):
+        r = subprocess.run([sys.executable, ENTRY, *args], capture_output=True, text=True, env=self.env(extra),
+                           timeout=60)
+        return r.returncode, r.stdout + r.stderr
+
+    def check(self, *args, extra=None):
+        return self.run_script('check', *args, extra=extra)
+
+    def recorded(self):
+        try:
+            with open(self.calls) as fh:
+                return fh.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def read_state(self):
+        with open(os.path.join(self.state, 'state.json')) as fh:
+            return json.load(fh)
+
+    def write_state(self, data):
+        os.makedirs(self.state, exist_ok=True)
+        with open(os.path.join(self.state, 'state.json'), 'w') as fh:
+            json.dump(data, fh)
+
+    def missing_long_enough(self):
+        """The app missing for 10 minutes with the graphical session seen as long."""
+        self.write_state({'missing_since': self.clock - 600, 'session_since': self.clock - 600, 'launches': []})
+
+    def launches(self):
+        return [c for c in self.recorded() if c.startswith('systemd-run ')]
+
+    def assertNoFakeRan(self):
+        self.assertEqual([c for c in self.recorded() if not c.startswith(('loginctl', 'systemctl'))], [])
+
+
+class Off(Relaunch):
+    def test_the_shipped_piece_is_off_and_check_touches_nothing(self):
+        with open(os.path.join(SHIPPED, 'app-relaunch.json')) as fh:
+            self.assertIs(json.load(fh)['enabled'], False)
+        self.missing_long_enough()
+        shutil.rmtree(self.state)
+        code, out = self.check(extra={'CLAUDE_TOOLKIT_CONFIG_DIR': SHIPPED})
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith('OFF'), out)
+        self.assertEqual(self.recorded(), [])
+        self.assertFalse(os.path.exists(self.state))
+
+
+class Detector(Relaunch):
+    def test_the_app_runs(self):
+        self.app_alive()
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith('ALIVE pid=4242'), out)
+        self.assertEqual(self.read_state()['last_seen_alive'], T0)
+        self.assertEqual(self.launches(), [])
+
+    def test_missing_for_less_than_after_min_waits(self):
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertIn('MISSING', out)
+        self.assertIn('WAIT', out)
+        self.assertEqual(self.read_state()['missing_since'], T0)
+        self.assertEqual(self.launches(), [])
+
+    def test_missing_long_enough_relaunches_once(self):
+        code, out = self.check()
+        self.clock += 200
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+        self.assertEqual(len(self.launches()), 1)
+        with open(os.path.join(self.state, 'log')) as fh:
+            self.assertEqual(sum(1 for line in fh if ' RELAUNCHED ' in line), 1)
+
+    def test_helpers_alone_do_not_count(self):
+        for pid, kind in ((10, 'zygote'), (11, 'renderer'), (12, 'gpu-process')):
+            self.process(pid, ['/opt/app/claude-desktop', f'--type={kind}'], exe='/opt/app/claude-desktop')
+        code, out = self.check()
+        self.assertIn('WAIT', out)
+
+    def test_other_users_and_zombies_do_not_count(self):
+        self.process(20, ['/opt/app/claude-desktop'], exe='/opt/app/claude-desktop', uid=os.getuid() + 1)
+        self.process(21, ['/opt/app/claude-desktop'], exe='/opt/app/claude-desktop', state='Z (zombie)')
+        code, out = self.check()
+        self.assertIn('WAIT', out)
+
+    def test_a_binary_replaced_by_an_upgrade_still_counts(self):
+        self.process(30, ['/opt/app/claude-desktop'], exe='/opt/app/claude-desktop (deleted)')
+        code, out = self.check()
+        self.assertTrue(out.startswith('ALIVE pid=30'), out)
+
+    def test_no_graphical_session(self):
+        self.missing_long_enough()
+        for props in ('Type=tty\nClass=user\nActive=yes\nRemote=no\n', 'Type=x11\nClass=user\nActive=no\nRemote=no\n',
+                      'Type=x11\nClass=user\nActive=yes\nRemote=yes\n', 'Type=x11\nClass=greeter\nActive=yes\nRemote=no\n'):
+            self.session(props)
+            code, out = self.check()
+            self.assertEqual(code, 0, out)
+            self.assertIn('NO-SESSION', out, props)
+        os.remove(os.path.join(self.fakes, 'sessions'))
+        code, out = self.check()
+        self.assertIn('NO-SESSION', out)
+        self.assertEqual(self.launches(), [])
+
+    def test_a_wayland_session_counts(self):
+        self.missing_long_enough()
+        self.session('Type=wayland\nClass=user\nActive=yes\nRemote=no\n')
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+
+    def test_a_locked_screen_does_not_stop_the_relaunch(self):
+        self.missing_long_enough()
+        self.session(X11.replace('LockedHint=no', 'LockedHint=yes'))
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+
+    def test_after_a_new_login_the_clock_starts_again(self):
+        self.write_state({'missing_since': self.clock - 7200, 'session_since': None, 'launches': []})
+        code, out = self.check()
+        self.assertIn('WAIT', out)
+        self.clock += 181
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+
+    def test_no_lock_paused_lock_or_another_hosts_lock(self):
+        self.missing_long_enough()
+        os.remove(os.path.join(self.locks, 'locks', 'demo.json'))
+        code, out = self.check()
+        self.assertIn('NO-SUPERVISION', out)
+        self.lock('elsewhere', host='other-host')
+        code, out = self.check()
+        self.assertIn('NO-SUPERVISION', out)
+        self.lock('demo')
+        with open(os.path.join(self.pauses, 'demo.json'), 'w') as fh:
+            json.dump({'key': 'demo', 'checkout': self.checkout}, fh)
+        code, out = self.check()
+        self.assertIn('NO-SUPERVISION', out)
+        self.assertEqual(self.launches(), [])
+        os.remove(os.path.join(self.pauses, 'demo.json'))
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+
+    def test_a_stale_lock_still_counts(self):
+        self.missing_long_enough()
+        self.lock('demo', heartbeat='1999-01-01T00:00:00+00:00')
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+
+
+class Launcher(Relaunch):
+    def test_the_exact_launcher_and_its_environment(self):
+        self.missing_long_enough()
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        unit = f'app-relaunch-{DESKTOP_ID}-{int(T0)}'
+        self.assertEqual(self.launches(), [
+            f'systemd-run --user --scope --quiet --collect --slice=app.slice --unit={unit} '
+            f'--description=Claude desktop app relaunched by app-relaunch -- {self.bin}/gtk-launch {DESKTOP_ID}'])
+        with open(os.path.join(self.fakes, 'systemd-run-env')) as fh:
+            env = fh.read()
+        self.assertIn('MANAGER_ONLY', env)          # the user manager's environment...
+        self.assertIn("DISPLAY=':9'", env)
+        self.assertNotIn('CLAUDECODE', env)        # ...never the caller's
+        self.assertNotIn('CLAUDE_CODE_ENTRYPOINT', env)
+        self.assertNotIn('APP_RELAUNCH', env)
+
+    def test_without_gtk_launch_it_uses_gio(self):
+        os.remove(os.path.join(self.bin, 'gtk-launch'))
+        self.missing_long_enough()
+        code, out = self.check()
+        self.assertTrue(self.launches()[0].endswith(f'-- {self.bin}/gio launch {self.entry}'), self.launches())
+
+    def test_a_dash_in_the_desktop_id_is_escaped_in_the_unit_name(self):
+        os.rename(self.entry, os.path.join(self.tmp, 'share', 'applications', 'my-app.desktop'))
+        self.configure(desktop_id='my-app')
+        self.missing_long_enough()
+        code, out = self.check()
+        self.assertIn('--unit=app-relaunch-my\\x2dapp-', self.launches()[0])
+
+    def test_the_app_appears_right_before_launching(self):
+        self.missing_long_enough()
+        open(os.path.join(self.fakes, 'appear'), 'w').close()   # the fake systemctl creates the process
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertIn('RETURNED', out)
+        self.assertIn('ALIVE pid=777', out)
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(self.read_state()['last_return']['by'], 'other')
+
+    def test_waiting_for_a_launched_app_to_start(self):
+        self.missing_long_enough()
+        self.check()
+        self.clock += 60
+        code, out = self.check()
+        self.assertTrue(out.startswith('STARTING'), out)
+        self.assertEqual(len(self.launches()), 1)
+        self.clock += 130
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+        self.assertEqual(len(self.launches()), 2)
+
+    def test_no_desktop_entry(self):
+        os.remove(self.entry)
+        self.missing_long_enough()
+        code, out = self.check()
+        self.assertIn('NO-ENTRY', out)
+        self.assertEqual(self.launches(), [])
+
+    def test_no_user_manager_environment(self):
+        open(os.path.join(self.fakes, 'env-fail'), 'w').close()
+        self.missing_long_enough()
+        code, out = self.check()
+        self.assertIn('NO-ENV', out)
+        self.assertEqual(self.launches(), [])
+
+    def test_a_failed_launcher_is_logged_and_counted(self):
+        with open(os.path.join(self.fakes, 'run-exit'), 'w') as fh:
+            fh.write('1\n')
+        self.missing_long_enough()
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        self.assertTrue(out.startswith('FAILED launcher exit 1'), out)
+        self.assertEqual(self.read_state()['launches'], [T0])
+        with open(os.path.join(self.state, 'log')) as fh:
+            self.assertIn(' FAILED launcher exit 1', fh.read())
+
+
+class Hold(Relaunch):
+    def test_held_then_released(self):
+        self.missing_long_enough()
+        code, out = self.run_script('--hold', '30', '--reason', 'package upgrade')
+        self.assertEqual(code, 0, out)
+        self.assertIn('HOLD', out)
+        code, out = self.check()
+        self.assertTrue(out.startswith('HELD'), out)
+        self.assertIn('package upgrade', out)
+        self.assertEqual(self.launches(), [])
+        code, out = self.run_script('--release')
+        self.assertIn('RELEASE', out)
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+
+    def test_an_expired_hold_relaunches(self):
+        self.missing_long_enough()
+        self.run_script('--hold', '30', '--reason', 'package upgrade')
+        self.clock += 31 * 60
+        code, out = self.check()
+        self.assertIn('RELEASE hold expired', out)
+        self.assertIn('RELAUNCHED', out)
+
+    def test_capped_and_refused(self):
+        code, out = self.run_script('--hold', '600', '--reason', 'x')
+        self.assertEqual(code, 0, out)
+        self.assertIn('capped at hold_max_min 120', out)
+        self.assertEqual(self.read_state()['hold']['until'], T0 + 120 * 60)
+        before = self.read_state()
+        for args in (('--hold', '10'), ('--hold', '10', '--reason', '   '), ('--hold', '0', '--reason', 'y')):
+            code, out = self.run_script(*args)
+            self.assertEqual(code, 2, out)
+        self.assertEqual(self.read_state(), before)
+
+    def test_closed_by_hand_without_a_hold_comes_back(self):
+        self.app_alive()
+        self.check()
+        self.app_gone()
+        self.clock += 60
+        code, out = self.check()
+        self.assertIn('WAIT', out)
+        self.clock += 180
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+
+
+class Brake(Relaunch):
+    def test_the_fourth_is_braked_with_one_notification(self):
+        self.write_state({'missing_since': T0 - 600, 'session_since': T0 - 600,
+                          'launches': [T0 - 3000, T0 - 2000, T0 - 1000], 'last_launch': T0 - 1000})
+        code, out = self.check()
+        self.assertTrue(out.startswith('BRAKE'), out)
+        self.clock += 60
+        code, out = self.check()
+        self.assertTrue(out.startswith('BRAKE'), out)
+        self.assertEqual(len([c for c in self.recorded() if c.startswith('notify-send')]), 1)
+        self.assertEqual(self.launches(), [])
+
+    def test_a_slot_frees_and_the_next_brake_notifies_again(self):
+        self.write_state({'missing_since': T0 - 600, 'session_since': T0 - 600,
+                          'launches': [T0 - 3000, T0 - 2000, T0 - 1000], 'last_launch': T0 - 1000})
+        self.check()
+        self.clock = T0 + 601                    # the oldest launch is now 3601 s old
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+        self.clock += 200                        # three in the window again, and one more due
+        code, out = self.check()
+        self.assertTrue(out.startswith('BRAKE'), out)
+        self.assertEqual(len([c for c in self.recorded() if c.startswith('notify-send')]), 2)
+
+
+class Trail(Relaunch):
+    def test_status_after_a_relaunch_and_a_return(self):
+        self.missing_long_enough()
+        self.check()
+        self.clock += 90
+        self.app_alive()
+        code, out = self.check()
+        self.assertIn('RETURNED pid=4242 by=relaunch', out)
+        code, out = self.run_script('status', '--json')
+        self.assertEqual(code, 0, out)
+        report = json.loads(out)
+        self.assertEqual(report['last_return']['by'], 'relaunch')
+        self.assertEqual(report['last_return']['missing_since'], T0 - 600)
+        self.assertEqual(report['last_return']['at'], T0 + 90)
+        self.assertEqual(report['launches_last_hour'], 1)
+        self.assertEqual(report['app_pid'], 4242)
+        code, out = self.run_script('status')
+        self.assertIn('relaunched', out)
+        self.assertIn('1 in the last hour', out)
+        with open(os.path.join(self.state, 'log')) as fh:
+            events = [line.split()[2] for line in fh]
+        self.assertEqual(events, ['RELAUNCHED', 'RETURNED'])
+
+
+class DryRun(Relaunch):
+    def test_rehearsal_against_an_empty_process_table(self):
+        shutil.rmtree(self.state, True)
+        code, out = self.check('--dry-run', '--missing-for', '600')
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'would relaunch with: {self.bin}/systemd-run --user --scope', out)
+        self.assertIn(f'gtk-launch {DESKTOP_ID}', out)
+        self.assertNoFakeRan()
+        self.assertFalse(os.path.exists(self.state))
+
+    def test_rehearsal_with_the_app_running(self):
+        self.app_alive()
+        code, out = self.check('--dry-run')
+        self.assertTrue(out.startswith('ALIVE'), out)
+        self.assertNoFakeRan()
+        self.assertFalse(os.path.exists(os.path.join(self.state, 'state.json')))
+
+    def test_missing_for_needs_the_dry_run(self):
+        code, out = self.check('--missing-for', '600')
+        self.assertEqual(code, 2, out)
+        self.assertEqual(self.launches(), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

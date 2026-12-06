@@ -11,32 +11,32 @@ One implementer, in order; each task has its own check before the next starts. `
 
 ## 2. Detector
 
-- [ ] 2.1 `global/scripts/app-relaunch` skeleton: config (`load_checked`), state and log under `APP_RELAUNCH_HOME`,
+- [x] 2.1 `global/scripts/app-relaunch` skeleton: config (`load_checked`), state and log under `APP_RELAUNCH_HOME`,
       `flock`, `check` printing `OFF` while off. Check: `AR` off test (no fake called, no state written).
-- [ ] 2.2 Process scan over `--proc-root` (D2), graphical session through `loginctl` (D3), locks and pauses (D4), the
+- [x] 2.2 Process scan over `--proc-root` (D2), graphical session through `loginctl` (D3), locks and pauses (D4), the
       `after_min` clock (D3). Check: `AR` detector scenarios (alive, helpers only, `(deleted)`, wait, no session,
       locked screen, no or paused lock, stale lock).
 
 ## 3. Action
 
-- [ ] 3.1 Launcher (D5): desktop entry lookup, `systemd-run --user --scope … gtk-launch`, `gio launch` fallback, final
+- [x] 3.1 Launcher (D5): desktop entry lookup, `systemd-run --user --scope … gtk-launch`, `gio launch` fallback, final
       re-scan (D6), `STARTING` gap, `FAILED`. Check: `AR` launcher scenarios with fake commands.
 
 ## 4. Hold
 
-- [ ] 4.1 `--hold <min> --reason <text>`, `--release`, cap and refusal (D9). Check: `AR` hold scenarios.
+- [x] 4.1 `--hold <min> --reason <text>`, `--release`, cap and refusal (D9). Check: `AR` hold scenarios.
 
 ## 5. Brake
 
-- [ ] 5.1 Sliding window and one notification (D8). Check: `AR` brake scenarios.
+- [x] 5.1 Sliding window and one notification (D8). Check: `AR` brake scenarios.
 
 ## 6. Trail
 
-- [ ] 6.1 Log lines and `status [--json]` (D10). Check: `AR` status scenario.
+- [x] 6.1 Log lines and `status [--json]` (D10). Check: `AR` status scenario.
 
 ## 7. Dry run
 
-- [ ] 7.1 `--dry-run` and `--missing-for` (D12). Check: `AR` rehearsal scenario; on this machine
+- [x] 7.1 `--dry-run` and `--missing-for` (D12). Check: `AR` rehearsal scenario; on this machine
       `app-relaunch check --dry-run` with the piece forced on prints `ALIVE`, and against an empty synthetic `/proc`
       prints `would relaunch with:`.
 
