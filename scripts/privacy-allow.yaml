@@ -15,3 +15,11 @@ allow:
     pattern: home-path
     match: '^/home/usuario$'
     reason: An invented generic path in a fixture that proves the report renderer finds paths; later commits use a path outside any home folder.
+  - path: scripts/privacy-allow.yaml
+    pattern: home-path
+    match: '^/home/usuario$'
+    reason: The exception above names its one literal fixture path, so this file contains that path.
+  - path: 'commit * scripts/privacy-allow.yaml'
+    pattern: home-path
+    match: '^/home/usuario$'
+    reason: Same literal path, seen through --range.
