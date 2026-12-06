@@ -141,5 +141,82 @@ class PressureStatusTest(PressureCase):
         self.assertEqual(data['admission']['reason'], None)
 
 
+class PressureWaitTest(PressureCase):
+    """2026-12-06 (review): the wait on pressure has no cap, and said nothing about how long it had lasted."""
+
+    def wait_file(self):
+        return os.path.join(self.tmp, 'state', 'pressure-wait.json')
+
+    def waiter(self):
+        proc = subprocess.Popen([sys.executable, SCRIPT, 'run', '--max-wait', '60', '--kind', 'tests', '--', 'echo',
+                                 'admitido'], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                cwd=self.tmp)
+        self.addCleanup(lambda: (proc.kill(), proc.communicate()) if proc.poll() is None else None)
+        deadline = time.monotonic() + 20
+        while not os.path.exists(self.wait_file()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(os.path.exists(self.wait_file()), 'the waiter records since when it waits')
+        return proc
+
+    def backdate(self, minutes):
+        with open(self.wait_file()) as handle:
+            data = json.load(handle)
+        data['since'] -= minutes * 60
+        with open(self.wait_file(), 'w') as handle:
+            json.dump(data, handle)
+
+    def test_status_says_for_how_many_minutes_the_queue_waits_on_pressure(self):
+        self.set_pressure(40)
+        proc = self.waiter()
+        self.backdate(7)
+        time.sleep(0.5)                                        # the waiter renews `last` and keeps `since`
+        self.assertIsNone(proc.poll(), 'still waiting: no cap and no skip')
+        out = self.hj('status')
+        self.assertIn('La cola espera por presión desde hace 7', out.stdout)
+        self.assertIn('no hay tope ni salto automático', out.stdout)
+        waiting = json.loads(self.hj('status', '--json').stdout)['admission']['pressure_wait']
+        self.assertGreaterEqual(waiting['minutes'], 7.0)
+        self.assertLess(waiting['minutes'], 8.0)
+        self.assertRegex(waiting['since'], r'^\d{4}-\d\d-\d\dT')
+
+    def test_a_wait_that_nobody_renews_is_not_reported(self):
+        self.set_pressure(40)
+        os.makedirs(os.path.dirname(self.wait_file()), exist_ok=True)
+        with open(self.wait_file(), 'w') as handle:
+            json.dump({'since': time.time() - 7200, 'last': time.time() - 3600}, handle)
+        data = json.loads(self.hj('status', '--json').stdout)
+        self.assertEqual(data['admission']['reason'], 'pressure')
+        self.assertIsNone(data['admission']['pressure_wait'])
+        self.assertNotIn('La cola espera por presión', self.hj('status').stdout)
+
+    def test_no_pressure_no_wait_line(self):
+        data = json.loads(self.hj('status', '--json').stdout)
+        self.assertNotIn('pressure_wait', data['admission'])
+        self.assertNotIn('La cola espera por presión', self.hj('status').stdout)
+
+    def test_the_record_is_forgotten_when_the_pressure_falls_and_the_job_runs(self):
+        self.set_pressure(40)
+        proc = self.waiter()
+        self.set_pressure(2)
+        out, err = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertFalse(os.path.exists(self.wait_file()))
+
+    def test_a_new_wait_after_a_break_starts_its_own_clock(self):
+        self.set_pressure(40)
+        os.makedirs(os.path.dirname(self.wait_file()), exist_ok=True)
+        with open(self.wait_file(), 'w') as handle:
+            json.dump({'since': time.time() - 7200, 'last': time.time() - 3600}, handle)
+        self.waiter()
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:       # the stale record is replaced by the waiter's own
+            with open(self.wait_file()) as handle:
+                if json.load(handle)['since'] > time.time() - 60:
+                    break
+            time.sleep(0.05)
+        waiting = json.loads(self.hj('status', '--json').stdout)['admission']['pressure_wait']
+        self.assertLess(waiting['minutes'], 1.0)
+
+
 if __name__ == '__main__':
     unittest.main()

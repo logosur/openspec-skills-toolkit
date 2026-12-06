@@ -126,6 +126,19 @@ of 0 SHALL turn its rule off. Light-pool jobs SHALL NOT be held by these rules.
 - **WHEN** a session runs `heavy-job status`
 - **THEN** it prints the pressure reading and that a new job would wait for pressure; `--json` carries `pressure`
 
+#### Scenario: status says for how long
+
+- **GIVEN** a test job that has waited on pressure for 7 minutes and is still waiting
+- **WHEN** a session runs `heavy-job status`
+- **THEN** it prints that the queue has waited on pressure for 7 minutes and that there is no cap and no automatic skip;
+  `--json` carries `admission.pressure_wait` with `since` and `minutes`; the wait itself is never cut short
+
+#### Scenario: the record ends with the wait
+
+- **GIVEN** a waiting job and then pressure that falls
+- **WHEN** the job is admitted
+- **THEN** the record of since when it waited is deleted, and a record that nobody renewed for 90 seconds is not reported
+
 ### Requirement: Revival is staggered and admitted by memory
 
 `supervisor-lock revive` SHALL plan no target while `heavy-job memory --need <revive_memory_need_pct>` answers WAIT

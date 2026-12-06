@@ -67,7 +67,7 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   que lo lanzó. Un trabajo muere con la sesión que lo lanzó, y `--detach` es la forma de que sobreviva (con
   `pdeathsig: false`, como antes: solo el comando recibe la señal). Compilar apps y tests esperan, aunque no corra nada más, mientras la
   presión de memoria del usuario pasa de `admission_psi_some_max_pct` (25 %) o la app de `admission_app_scope_max_pct`
-  (0: apagado); `status` dice por qué. `heavy-job samples` resume la muestra que el watchdog anota en cada pasada, y
+  (0: apagado); `status` dice por qué y, si la cola lleva esperando, cuántos minutos (la espera no tiene tope ni salto). `heavy-job samples` resume la muestra que el watchdog anota en cada pasada, y
   `heavy-job oom-avoid` (apagado por defecto, `oom_avoid`) pide a systemd-oomd que respete la app mientras corre un
   trabajo en su scope.
 - **Ningún proceso sobrevive a su trabajo:** todo proceso de un trabajo lleva su marca (`HEAVY_JOB_ID`) y, al terminar
