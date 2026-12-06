@@ -67,7 +67,8 @@ worktree; each undone fix and its failing test in `evidence/fixes-undone.txt`).
       count simulated with `rc.decide` and a fake clock; a child held back by another supervision's questions session).
 - [x] 7.4 Time budget of the hook (design D4.4): cached verdict or a 1 s query in the end-of-turn hook, its UNKNOWN not
       cached; `rc --report` for several sessions in one read of the app's records; the task uses it. Check: `RC`
-      `HookBudgetTest` (a `heavy-job` that answers after 6 s: the hook call stays under 2.5 s, no block).
+      `HookBudgetTest` (a `heavy-job` that answers after 6 s: the hook call stays under 2.5 s, no block; `status`
+      and `sessions` stay under 2.5 s and ask `heavy-job` nothing).
 - [x] 7.5 Block budget per session and window (design D4): at most 2 blocks naming one session within
       `rc_block_window_min` (60) minutes, whatever the set. Check: `RC` `BlockBudgetTest` (six passes with memory
       alternating GO and WAIT: each session named twice; named again once the window passed).

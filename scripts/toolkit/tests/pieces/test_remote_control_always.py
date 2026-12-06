@@ -554,6 +554,13 @@ class HookBudgetTest(Base):
         self.assertEqual(self.wanted()['local_box']['deferred'], 'memory')
         with open(self.state_path()) as handle:
             self.assertNotIn('memory', json.load(handle))   # the short query's UNKNOWN is not cached for the watcher
+        asked = len(self.hj_calls())
+        for command in ('status', 'sessions'):   # they only read what the last admission stored
+            started = time.monotonic()
+            r = self.run_cli(command, '--dir', self.repo_dir)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertLess(time.monotonic() - started, 2.5, command)
+        self.assertEqual(len(self.hj_calls()), asked)
 
     def test_the_hook_uses_the_watchers_fresh_verdict(self):
         self.fake_heavy_job(0, sleep=6)
