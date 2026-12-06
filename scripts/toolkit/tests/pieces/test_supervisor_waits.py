@@ -196,6 +196,14 @@ class DiscoveryTest(WaitsBase):
         self.add_wait(102, 100, "cat > x.sh <<EOS\n%s\nEOS\n%s" % (LOOP, LOOP.replace('some-result', 'other')))
         self.assertEqual([w['pid'] for w in self.waits_of()], [102])
 
+    def test_the_body_of_a_heredoc_that_feeds_a_shell_is_a_wait(self):
+        # second review: `bash <<EOF` and `cat <<EOF | bash` run their body, so the detector sees the loop in it
+        self.add_session(100)
+        self.add_wait(101, 100, "bash <<EOF\n%s\nEOF" % LOOP)
+        self.add_wait(102, 100, "cat <<'EOF' | sh -s\n%s\nEOF" % LOOP.replace('some-result', 'other'))
+        self.add_wait(103, 100, "python3 - <<EOF\n%s\nEOF" % LOOP.replace('some-result', 'third'))
+        self.assertEqual([w['pid'] for w in self.waits_of()], [101, 102])
+
     def test_an_ordinary_command_is_not_a_wait(self):
         self.add_session(100)
         self.add_wait(101, 100, 'npm run build && echo done')

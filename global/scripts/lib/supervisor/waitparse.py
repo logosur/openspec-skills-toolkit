@@ -7,6 +7,7 @@ quotes, `$( … )`, `${ … }` and back quotes are kept whole, so a `;` inside a
 This module knows nothing about waits: `waits.py` judges each stage. It imports nothing of the package and never runs
 anything, so the launch gate can load it on every call.
 """
+import functools
 import os
 import re
 import shlex
@@ -119,32 +120,115 @@ def unquote_delimiter(word):
     return re.sub(r"""['"\\]""", '', word)
 
 
-def skip_heredoc_bodies(text, i, end, heredocs):
-    """Index after the bodies of the here-documents opened on the line that just ended (`i` is the start of the next
-    line): each body runs to a line that is exactly its delimiter (leading tabs ignored for `<<-`). A body is data: it is
-    never tokenized, so nothing in it is judged as a command or edited by a proposal."""
-    for delimiter, strip_tabs in heredocs:
-        while i < end:
-            nl = text.find('\n', i, end)
-            line_end = end if nl < 0 else nl
-            line = text[i:line_end].lstrip('\t') if strip_tabs else text[i:line_end]
-            i = line_end + 1 if nl >= 0 else end
-            if line == delimiter:
-                break
-    return min(i, end)
+def heredoc_body(text, i, end, delimiter, strip_tabs):
+    """(start, end, next) of the here-document body that begins at line `i`: it runs to a line that is exactly its
+    delimiter (leading tabs ignored for `<<-`); `end` is where that line starts and `next` where the text goes on. A body
+    with no closing line runs to the end of the text."""
+    start = i
+    while i < end:
+        nl = text.find('\n', i, end)
+        line_end = end if nl < 0 else nl
+        line = text[i:line_end].lstrip('\t') if strip_tabs else text[i:line_end]
+        following = line_end + 1 if nl >= 0 else end
+        if line == delimiter:
+            return start, i, following
+        i = following
+    return start, end, end
+
+
+SHELLS = ('bash', 'sh', 'zsh', 'dash')
+# commands that hand their standard input on to the next stage of a pipeline: `cat <<EOF | bash` feeds that shell
+PASSTHROUGH = ('cat', 'tee', 'envsubst')
+SHELL_VALUED = ('-o', '+o', '-O', '+O', '--rcfile', '--init-file')
+
+
+def feeds_shell(ws):
+    """True when the simple command whose words are `ws` ([{v}], after any leading keyword) reads its program from its
+    standard input: a shell with no `-c` and no script file (`bash`, `sh -s -- a b`, `bash -`, `zsh -e`), or `source`
+    of `/dev/stdin`. A shell that runs `-c` or a file reads that, and the here-document is plain input to it."""
+    k, _bounds, _assigns = strip_prefixes(ws)
+    if k >= len(ws):
+        return False
+    name, args = command_name(ws[k]['v']), [w['v'] for w in ws[k + 1:]]
+    if name in ('source', '.'):
+        return bool(args) and args[0] in ('/dev/stdin', '/dev/fd/0')
+    if name not in SHELLS:
+        return False
+    stdin, i = False, 0
+    while i < len(args):
+        a = args[i]
+        if a == '-':
+            stdin, i = True, i + 1
+            break
+        if a == '--':
+            i += 1
+            break
+        if a in SHELL_VALUED:
+            i += 2
+        elif a.startswith('--'):
+            i += 1
+        elif re.fullmatch(r'[-+][A-Za-z]+', a):
+            if a[0] == '-' and 'c' in a:
+                return False
+            stdin = stdin or (a[0] == '-' and 's' in a)
+            i += 2 if a[-1] in 'oO' else 1
+        else:
+            break
+    return stdin or i >= len(args)
+
+
+def heredoc_consumer(text, out, index):
+    """Where the first word of the shell stage that reads the here-document opened by `out[index]` starts, or None when
+    the body is not shell code: the stage with the `<<` is itself a shell that takes its program from standard input,
+    or it is `cat`/`tee` and a later stage of the same pipeline is one (`cat <<EOF | sh -s`)."""
+    depth = out[index]['depth']
+    before = out[index - 1] if index else None
+    if before and before['t'] == 'word' and before['e'] == out[index]['s'] and re.fullmatch(r'\d+', before['w']) \
+            and before['w'] != '0':
+        return None                         # `3<<EOF` is not the input of the command
+    lo = index
+    while lo > 0 and out[lo - 1]['depth'] >= depth and not (out[lo - 1]['t'] in ('sep', 'pipe') and out[lo - 1]['depth'] == depth):
+        lo -= 1
+    chain = []
+    while lo <= len(out) - 1:
+        hi = lo
+        while hi < len(out) and out[hi]['depth'] >= depth and not (out[hi]['t'] in ('sep', 'pipe') and out[hi]['depth'] == depth):
+            hi += 1
+        if hi > lo and out[lo]['t'] in ('word', 'kw'):
+            ws, _redirs = words(text, out[lo]['s'], out[hi - 1]['e'])
+            while ws and ws[0]['t'] == 'kw' and ws[0]['w'] in ('then', 'else', 'elif', 'do', '!', 'time'):
+                ws = ws[1:]
+            if ws and ws[0]['t'] != 'kw':
+                chain.append((lo <= index < hi, ws))
+        if hi >= len(out) or out[hi]['t'] != 'pipe' or out[hi]['depth'] != depth:
+            break
+        lo = hi + 1
+    for position, (own, ws) in enumerate(chain):
+        if own:
+            if feeds_shell(ws):
+                return ws[0]['s']
+            k, _bounds, _assigns = strip_prefixes(ws)
+            if k < len(ws) and command_name(ws[k]['v']) in PASSTHROUGH:
+                for _own, later in chain[position + 1:]:
+                    if feeds_shell(later):
+                        return later[0]['s']
+            return None
+    return None
 
 
 REDIRECTION = re.compile(r'&>>?|<<<|<<-?|>>|<>|>&|<&|>\||[<>]')
 
 
-def tokens(text, start=0, end=None):
+def tokens(text, start=0, end=None, bodies=None):
     """The tokens of `text[start:end]`, each a dict {t, s, e, w, depth}: `t` is `word`, `kw` (a reserved word where a
     command starts), `open`/`close` (a subshell or group parenthesis), `redir`, `sep` (`;`, `&&`, `||`, `&`, a
-    newline) or `pipe`; `depth` is the nesting outside the token (an opener and its closer have the same depth)."""
+    newline) or `pipe`; `depth` is the nesting outside the token (an opener and its closer have the same depth).
+    The body of a here-document is data and gives no tokens; when `bodies` is a list, each body that a shell reads as
+    its program is appended to it as {s, e, consumer} (the span of the body, and where the shell stage starts)."""
     end = len(text) if end is None else end
     text = text[:end]
     out, stack, i, at_cmd, prefix_mode = [], [], start, True, False
-    heredocs, expect = [], None         # delimiters waiting for their body, and the `<<`/`<<-` that expects its delimiter
+    heredocs, expect, expect_at = [], None, 0   # delimiters waiting for their body, and the `<<`/`<<-` that expects one
     while i < end:
         c = text[i]
         if c in ' \t':
@@ -164,7 +248,11 @@ def tokens(text, start=0, end=None):
             i += width
             at_cmd, prefix_mode = True, False
             if c == '\n' and heredocs:
-                i = skip_heredoc_bodies(text, i, end, heredocs)
+                for delimiter, strip_tabs, at in heredocs:
+                    first, last, i = heredoc_body(text, i, end, delimiter, strip_tabs)
+                    consumer = heredoc_consumer(text, out, at) if bodies is not None else None
+                    if consumer is not None:
+                        bodies.append({'s': first, 'e': last, 'consumer': consumer})
                 heredocs = []
             continue
         if text.startswith('&&', i) or text.startswith('||', i):
@@ -212,7 +300,7 @@ def tokens(text, start=0, end=None):
             m = REDIRECTION.match(text, i)
             j = m.end()
             out.append({'t': 'redir', 's': i, 'e': j, 'w': text[i:j], 'depth': depth})
-            expect = text[i:j] if text[i:j] in ('<<', '<<-') else None
+            expect, expect_at = (text[i:j] if text[i:j] in ('<<', '<<-') else None), len(out) - 1
             i = j
             continue
         j = max(read_word(text, i), i + 1)
@@ -220,7 +308,7 @@ def tokens(text, start=0, end=None):
         kind = 'word'
         if expect is not None:
             # the delimiter of a here-document: a plain word; its body, from the next line on, is data
-            heredocs.append((unquote_delimiter(word), expect == '<<-'))
+            heredocs.append((unquote_delimiter(word), expect == '<<-', expect_at))
             expect = None
             out.append({'t': 'word', 's': i, 'e': j, 'w': word, 'depth': depth})
             i = j
@@ -252,6 +340,21 @@ def tokens(text, start=0, end=None):
         out.append({'t': kind, 's': i, 'e': j, 'w': word, 'depth': depth})
         i = j
     return out
+
+
+@functools.lru_cache(maxsize=32)
+def shell_bodies(text):
+    """The here-document bodies of `text` that a shell reads as its program, as ({s, e, consumer}, …): `bash <<EOF`,
+    `sh -s -- a <<EOF`, `cat <<EOF | bash`. A body inside another such body is found too. Any other here-document (to a
+    file, `tee`, `python3 -`, `git commit -F-`) is plain data and is not listed."""
+    found, todo = [], [(0, len(text))]
+    while todo:
+        start, end = todo.pop()
+        new = []
+        tokens(text, start, end, new)
+        found.extend(new)
+        todo.extend((b['s'], b['e']) for b in new)
+    return tuple(found)
 
 
 # ---------------------------------------------------------------- structure

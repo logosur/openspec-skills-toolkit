@@ -159,7 +159,7 @@ RUN_RX = re.compile(r'(?<![\w-])(' + RUN_ID + r')(?![\w-])')
 COUNTED = re.compile(r'\$\(\s*seq\s+(?:\d+\s+)?(\d+)\s*\)|\{\s*\d+\s*\.\.\s*(\d+)\s*\}|'
                      r'\(\(\s*\w+\s*=\s*\d+\s*;\s*\w+\s*<=?\s*(\d+)')
 UNITS = {'': 1, 's': 1, 'm': 60, 'h': 3600, 'd': 86400}
-SHELLS = ('bash', 'sh', 'zsh', 'dash')
+SHELLS = waitparse.SHELLS
 # stages that only set things up, report or read: never «other work», never a wait
 SCAFFOLD = ('cd', 'pushd', 'popd', 'export', 'set', 'unset', 'shopt', 'source', '.', 'echo', 'printf', 'date', 'true',
             'false', ':', 'break', 'continue', 'exit', 'return', 'local', 'declare', 'let', 'read', 'trap', 'mkdir',
@@ -244,7 +244,7 @@ def new_part(shape, text, a, b, ctx, bound, src, canonical=None):
             'jobs': DETACHED_RX.findall(region), 'runs': RUN_RX.findall(region), 'pids': [], 'pgreps': [],
             'files': [], 'content': [], 'absence': None, 'span': (a, b) if ctx['direct'] else None, 'option_span': None,
             'top': ctx['top'], 'sole': ctx['sole'], 'text': region, 'insert_at': None, 'option': None, 'unit': 1,
-            'local_refs': local_refs(region, ctx['variables'])}
+            'local_refs': local_refs(region, ctx['variables']), 'heredoc': bool(ctx.get('heredoc'))}
 
 
 def local_refs(region, variables):
@@ -274,6 +274,17 @@ def analyze(text, a, b, ctx, scan):
             if ctx['depth'] == 0:
                 sub['top'] = (sa, sb)
             analyze_stage(text, sa, sb, sub, scan)
+
+
+def analyze_bodies(text, start, ctx, bound, src, scan):
+    """Judge the here-document bodies that the shell stage starting at `start` reads as its program: the body is its
+    code, inside the same bound as the stage, and no proposal ever edits it (`heredoc` on its parts)."""
+    for body in waitparse.shell_bodies(text):
+        if body['consumer'] == start:
+            inner = text[body['s']:body['e']]
+            sub = dict(ctx, bound=bound, bound_src=src, direct=False, depth=ctx['depth'] + 1, sole=False, heredoc=True,
+                       variables=assignments(inner))
+            analyze(text, body['s'], body['e'], sub, scan)
 
 
 def analyze_stage(text, a, b, ctx, scan):
@@ -326,6 +337,7 @@ def analyze_stage(text, a, b, ctx, scan):
         script = next((i for i, v in enumerate(values) if re.fullmatch(r'-[a-zA-Z]*c[a-zA-Z]*', v)), None)
         if script is None or script + 1 >= len(values):
             scan.work = True
+            analyze_bodies(text, ws[0]['s'], ctx, bound, src, scan)
             return
         inner = values[script + 1]
         sub = dict(ctx, bound=bound, bound_src=src, direct=False, depth=ctx['depth'] + 1, variables=assignments(inner))
@@ -371,6 +383,9 @@ def analyze_stage(text, a, b, ctx, scan):
         part['pids'] = [v for v in values if v.isdigit()]
         part['works'] = True                # it waits for the command's own background jobs (D2 decision)
         scan.parts.append(part)
+        return
+    if name in ('source', '.'):
+        analyze_bodies(text, ws[0]['s'], ctx, bound, src, scan)         # `source /dev/stdin <<EOF`: the body is the code
         return
     if name in SCAFFOLD or name in PASSIVE or name in PROBES:
         return
@@ -1334,6 +1349,14 @@ def propose(command, first, max_s, max_canonical_s, folders, cwd):
     return None
 
 
+HEREDOC_WHY = {
+    'unbounded': 'la espera no tiene ningún límite de tiempo: si su objetivo muere o el patrón nunca coincide, la sesión se '
+                 'queda parada para siempre.',
+    'too-long': 'la espera tiene un límite por encima de lo que se permite en segundo plano.',
+    'hand-poll': 'sondea a mano un trabajo o una ejecución en la nube, para lo que existe el comando canónico '
+                 '(`heavy-job wait <id>` o `cloud-tests wait <id>`, con su límite).'}
+
+
 def gate_check(command, background, terminal=False, cwd=None, max_bound_s=None, dev_paths=None, max_canonical_s=None):
     """What `wait-gate` denies a command for, as {rule, reason, proposal}, or None. `proposal` is the same command with
     its limit in its place (it passes this gate and `bash -n`), or None when no safe one exists: the reason then
@@ -1368,6 +1391,13 @@ def gate_check(command, background, terminal=False, cwd=None, max_bound_s=None, 
             f'siempre el propio shell y la espera no acabaría nunca. Espera por el pid (`until ! kill -0 <pid> '
             f'2>/dev/null; do sleep 5; done`, dentro de `timeout <segundos>`) o por el trabajo (`heavy-job wait <id> '
             f'--timeout <segundos>`). ' + NO_PROPOSAL)}
+    if any(part.get('heredoc') for part in parts):
+        return {'rule': rule, 'proposal': None, 'reason': (
+            'Esta espera está dentro de un heredoc que alimenta a un shell (`bash <<EOF`, `sh -s <<EOF`, `cat <<EOF | '
+            'bash`): su cuerpo es el programa que ese shell ejecuta, y ' + HEREDOC_WHY[rule] + ' No se propone una orden '
+            'automática, porque habría que editar el cuerpo del heredoc. Pon el límite dentro del propio script (`timeout '
+            '<segundos>` delante de la espera, o `--timeout <segundos>` si es `heavy-job wait` o `cloud-tests wait`), o '
+            'guarda el script en un fichero y lánzalo con `timeout <segundos> bash <fichero>`.')}
     proposal = propose(command, verdict, max_s, max_c, folders, cwd)
     ending = (f'Orden propuesta, la misma con el límite en su sitio: `{proposal}`. Al acabar el límite, mira el '
               f'resultado y, si hace falta, vuelve a esperar.') if proposal else NO_PROPOSAL
