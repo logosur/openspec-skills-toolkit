@@ -11,7 +11,8 @@ reachable from a script, so the work is shared out:
   session started by a schedule the app asks the developer before `set_remote_control`, and a scheduled task cannot
   tell a refusal from a dialog nobody answered;
 * the supervisor switches it on: a session that stays off longer than `rc_off_grace_min` is signalled to it (`RCOFF
-  <n> <ids>` in `wait`) and blocks the end of its turn at most twice per set. From the supervisor the tool asks nothing.
+  <n> <ids>` in `wait`) and blocks the end of its turn, naming each session at most twice per
+  `rc_block_window_min` minutes. From the supervisor the tool asks nothing.
   `rc --declined <id>` records a real refusal the supervisor received (left alone for 24 h).
 
 What the script computes by itself, from the CLI process files (the census column `live`): whether a session has a
@@ -44,7 +45,7 @@ import time
 from . import census, lock as lock_mod, providers, settings, subprojects, titles, util
 
 
-STOP_BLOCKS_MAX = 2                   # Stop blocks per distinct set of sessions that stay off
+STOP_BLOCKS_MAX = 2                   # Stop blocks naming one session within `rc_block_window_min` minutes
 RC_POLL_S = 120                       # how often `wait` re-reads the reported states
 DECLINED_WAIT_S = 24 * 3600           # after the app refused, nobody insists this long
 ANNOUNCE_ONCE_S = 10 ** 9             # a set is announced once (the 48 h memory of announce_once forgets it later)
@@ -511,23 +512,35 @@ def events(project):
         return []
 
 
+def budget_rows(data, key, rows, now, window):
+    """The rows that may still block the end of the turn, recorded as blocked now (in place, under the caller's lock):
+    each session names at most STOP_BLOCKS_MAX blocks within `window` seconds, whatever the set it comes in, so a set
+    that changes (memory that goes GO and WAIT, a pass that grants and defers) never restarts the count."""
+    kept = data['blocks'].get(key)
+    kept = kept if isinstance(kept, dict) and 'digest' not in kept else {}   # 'digest': the count per set, before
+    stamps = {sid: [t for t in ts if util.num(t) is not None and 0 <= now - t < window]
+              for sid, ts in kept.items() if isinstance(ts, list)}
+    named = [r for r in rows if len(stamps.get(r['session_id'], [])) < STOP_BLOCKS_MAX]
+    for row in named:
+        stamps.setdefault(row['session_id'], []).append(now)
+    data['blocks'][key] = {sid: ts for sid, ts in stamps.items() if ts}
+    return named
+
+
 def stop_block(owner, local):
     """Stop-hook reason for a lock owner whose project has sessions that stay without Remote Control, or ''. Each
-    distinct set blocks at most STOP_BLOCKS_MAX times, so an app that refuses never loops the supervisor. A paused project
-    is skipped. Never raises."""
+    session is named at most STOP_BLOCKS_MAX times within `rc_block_window_min` minutes (`budget_rows`), so an app that
+    refuses never loops the supervisor. A paused project is skipped. Never raises."""
     try:
         if not settings.RC_ALWAYS or os.environ.get(NO_RC_ENV) or not eligible(owner):
             return ''
         rows = signal_rows(owner.get('key'), hook=True)
         if not rows:
             return ''
-        key, sig = owner.get('key'), digest(rows)
         with state_locked() as data:
-            block = data['blocks'].get(key)
-            count = block.get('count', 0) if isinstance(block, dict) and block.get('digest') == sig else 0
-            if count >= STOP_BLOCKS_MAX:
-                return ''
-            data['blocks'][key] = {'digest': sig, 'count': count + 1}
+            rows = budget_rows(data, owner.get('key'), rows, time.time(), settings.RC_BLOCK_WINDOW_MIN * 60)
+        if not rows:
+            return ''
         lines = '\n'.join(f'- {ROLE_WORDS.get(r["role"], r["role"])}, id {r["session_id"]}'
                           + (' (sin proceso: antes hay que despertarla; ya pasó la admisión de memoria)' if r['needs_wake']
                              else '') for r in rows)
@@ -543,7 +556,8 @@ def stop_block(owner, local):
                 'esperan a que haya memoria o a la siguiente pasada (`supervisor-lock rc` las muestra como aplazadas). '
                 'Cuando lo consigas, `~/.claude/scripts/supervisor-lock rc --report <id> --state on`; si la '
                 'app te lo niega a ti, `~/.claude/scripts/supervisor-lock rc --declined <id>` y sigue con tu trabajo. '
-                f'Este aviso sale como mucho {STOP_BLOCKS_MAX} veces por conjunto de sesiones.')
+                f'Este aviso nombra cada sesión como mucho {STOP_BLOCKS_MAX} veces cada '
+                f'{settings.RC_BLOCK_WINDOW_MIN:g} minutos.')
     except Exception:
         util.hook_log('hook-errors.log', 'rc.stop_block failed: ' + repr(sys.exc_info()[1])[:300])
         return ''

@@ -69,7 +69,8 @@ the closing session, then the other children. The cap SHALL hold when several su
 reading, deciding and writing the grants SHALL happen under one lock. A wake of a closing session or a child SHALL
 NOT be granted while another supervision has a questions session waiting, noted less than three windows ago. With
 memory GO and the defaults, the questions sessions SHALL have Remote Control again in less than 20 minutes from the
-moment their supervisors are back. A session left out SHALL be shown as deferred in `rc`, `sessions` and
+moment their supervisors are back. The end-of-turn block SHALL name each session at most twice within `rc_block_window_min` minutes, whatever the set it
+comes in. A session left out SHALL be shown as deferred in `rc`, `sessions` and
 `status`, and SHALL NOT be signalled or block the end of a turn.
 
 #### Scenario: Memory WAIT
@@ -103,6 +104,14 @@ moment their supervisors are back. A session left out SHALL be shown as deferred
   with a process, memory GO and the defaults
 - **WHEN** their watchers poll every 2 minutes
 - **THEN** every questions session is on in less than 20 minutes, before the auxiliaries; with memory WAIT none is woken
+
+#### Scenario: Memory that alternates GO and WAIT
+
+- **GIVEN** a live child off past the grace and a questions session to wake, and memory that alternates GO and WAIT on
+  six passes
+- **WHEN** the supervisor ends its turn on each pass
+- **THEN** each session is named by the end-of-turn block at most twice in the window (`rc_block_window_min`, 60 by
+  default), and once the window has passed it may be named again
 
 #### Scenario: A slow heavy-job in the end-of-turn hook
 

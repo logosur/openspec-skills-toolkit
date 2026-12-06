@@ -60,6 +60,7 @@ DEFAULTS = {
     'rc_wake_need_pct': 3,
     'rc_wakes_per_pass': 2,
     'rc_wake_pass_min': 2,
+    'rc_block_window_min': 60,
     'actions_manual_only': False,
     'actions_exempt_paths': [],
     'skill_file': '~/.claude/skills/supervisa-sesiones/SKILL.md',
@@ -167,6 +168,8 @@ RC_OFF_GRACE_MIN = _positive('rc_off_grace_min')
 RC_WAKE_NEED_PCT = _positive('rc_wake_need_pct')
 RC_WAKES_PER_PASS = max(1, int(_positive('rc_wakes_per_pass')))
 RC_WAKE_PASS_MIN = _positive('rc_wake_pass_min')
+# The end-of-turn block names one session at most twice in each `rc_block_window_min` minutes.
+RC_BLOCK_WINDOW_MIN = _positive('rc_block_window_min')
 # First words of the one-line message a supervisor sends to a session without a process so Remote Control can be turned
 # on. The transcript readers do not count a message that starts with it as the developer's input (`human_turns`), so the
 # turn it opens is never taken for an answer (`questions_wake`).
