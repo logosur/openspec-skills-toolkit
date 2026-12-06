@@ -7,16 +7,17 @@ time, after `heavy-job memory --need 3` answers GO. `RC` means
 
 ## 1. The task only observes (requirement: the revive task never asks the developer)
 
-- [ ] 1.1 Step 4 of `global/scheduled-tasks/reanimar-supervisoras/SKILL.md` reads and reports only; no
+- [x] 1.1 Step 4 of `global/scheduled-tasks/reanimar-supervisoras/SKILL.md` reads and reports only; no
       `set_remote_control`, no `rc --declined`; the closing line forbids tools that ask for approval; the `description`
       says the same. Check: `grep -c set_remote_control` only in prohibitions; task 2.2 passes on it.
 
 ## 2. The gate (requirement: scheduled tasks are checked against the approval list)
 
-- [ ] 2.1 `scripts/approval-tools.yaml` (tools and reasons) and rule `scheduled-task-approval` in
+- [x] 2.1 `scripts/approval-tools.yaml` (tools and reasons) and rule `scheduled-task-approval` in
       `scripts/validate-toolkit.py` (design D2). Check: `python3 scripts/validate-toolkit.py` passes on the tree.
-- [ ] 2.2 Tests in `scripts/test_validate_toolkit.py`: the step of the task before this change fails, a prohibition
+- [x] 2.2 Tests in `scripts/test_validate_toolkit.py`: the step of the task before this change fails, a prohibition
       passes, a bare description fails, an unknown tool passes. Check: `python3 -m unittest scripts/test_validate_toolkit.py`.
+      Evidence: `evidence/gate-fails-on-develop.txt` (3 errors on the tasks of `origin/develop`, exit 1).
 
 ## 3. The script computes (requirement: the script decides whether a session needs a wake)
 
