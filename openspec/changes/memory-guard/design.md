@@ -213,6 +213,12 @@ Synthetic only: fake `systemd-run` and `systemctl` scripts in the test's tempora
 fake pressure file, `HEAVY_JOB_SCOPE_LAUNCHER=none` in every existing heavy-job sandbox. No real unit is created, no
 memory pressure is generated, nothing real is killed. At most five test files per command, one command at a time.
 
+Review of 2026-12-06 (point 7): the defaults live in `scripts/toolkit/tests/__init__.py`, which only runs when a test
+module is imported through the package; a file started as `python3 path/to/test_x.py` skipped them and could create real
+scopes. Each file this change adds or touches now puts the repository root on `sys.path` and imports
+`scripts.toolkit.tests` first; the package also sets `HEAVY_JOB_DETACH_LAUNCHER=setsid`. Demonstrated outside the suite
+with a marked fake `systemd-run` (0 calls with the import, 34 without) and kept by `LooseScriptProtectionTest`.
+
 ## Open hypotheses
 
 - **H1** oomd's pick with D1+D6 on (see D6). Measured only by the D5 series after the operator enables D6.

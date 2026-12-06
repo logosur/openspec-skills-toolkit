@@ -288,3 +288,17 @@ SHALL NOT count. It SHALL be off by default.
 - **WHEN** a session runs `heavy-job oom-avoid status` and `heavy-job oom-avoid apply --dry-run`
 - **THEN** status lists each matching unit with its preference and the owner check; the dry run prints the lines and
   calls nothing
+
+### Requirement: Test files of this change are safe however they are started
+
+Each test file new or touched by this change SHALL import the suite's safety defaults itself, before any other import
+of the repository, so that starting it as a script (not through the package) creates no real systemd scope or unit,
+reads no machine pressure and changes no real oomd preference. The defaults SHALL include the detached launcher
+(`setsid`).
+
+#### Scenario: loose run with a marked fake systemd-run
+
+- **GIVEN** a file of this change that starts jobs, run as a script, and a marked fake `systemd-run` in the environment
+- **WHEN** the file runs
+- **THEN** the fake is never called (without the import the same run calls it dozens of times)
+

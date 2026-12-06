@@ -7,9 +7,14 @@ never read.
 """
 import json
 import os
+import sys
 import time
 import unittest
 
+# The safety defaults of the suite (scripts/toolkit/tests/__init__.py: no real systemd scope or unit, no read of the
+# machine's pressure, no change to a real oomd preference) also apply when this file runs as a loose script.
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), *['..'] * 4)))
+import scripts.toolkit.tests  # noqa: E402,F401
 from scripts.toolkit.tests.pieces.test_supervisor_lock import ApiErrorBase
 
 

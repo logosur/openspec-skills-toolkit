@@ -16,6 +16,10 @@ import tempfile
 import time
 import unittest
 
+# The safety defaults of the suite (scripts/toolkit/tests/__init__.py: no real systemd scope or unit, no read of the
+# machine's pressure, no change to a real oomd preference) also apply when this file runs as a loose script.
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), *['..'] * 4)))
+import scripts.toolkit.tests  # noqa: E402,F401
 from scripts.toolkit.paths import REPO_ROOT
 
 SCRIPT = str(REPO_ROOT / 'global/scripts/heavy-job')
@@ -484,6 +488,47 @@ class DocumentedTest(ScopeCase):
         self.assertIn('muere con la sesión que lo lanzó', rule)
         readme = (REPO_ROOT / 'README.md').read_text(encoding='utf-8')
         self.assertIn('with the session that launched them, while `--detach` survives', readme)
+
+
+class LooseScriptProtectionTest(unittest.TestCase):
+    """2026-12-06 (review, point 7): the safety defaults live in scripts/toolkit/tests/__init__.py, which only runs when a
+    test module is imported as part of the package. A test file started as a script (`python3 path/to/test_x.py`) would
+    skip it and could create real scopes. Each file of this change imports the package itself, before anything else of
+    the repository, and the package sets the detached launcher to setsid."""
+
+    FILES = ('test_cloud_tests', 'test_heavy_job', 'test_heavy_job_oom_avoid', 'test_heavy_job_orphans',
+             'test_heavy_job_pressure', 'test_heavy_job_samples', 'test_heavy_job_scope', 'test_supervisor_memory_gate')
+
+    def test_each_file_imports_the_protection_before_other_repository_imports(self):
+        for name in self.FILES:
+            text = (REPO_ROOT / 'scripts/toolkit/tests/pieces' / f'{name}.py').read_text(encoding='utf-8')
+            guard = text.find('import scripts.toolkit.tests  # noqa')
+            first = text.find('from scripts.')
+            self.assertGreater(guard, 0, f'{name} does not import the protection')
+            self.assertLess(guard, first, f'{name} imports the repository before the protection')
+
+    def test_the_package_defaults_cover_scopes_units_pressure_and_oomd(self):
+        text = (REPO_ROOT / 'scripts/toolkit/tests/__init__.py').read_text(encoding='utf-8')
+        for key in ('HEAVY_JOB_SCOPE_LAUNCHER', 'HEAVY_JOB_DETACH_LAUNCHER', 'HEAVY_JOB_USER_PRESSURE',
+                    'HEAVY_JOB_CGROUP_ROOT', 'SUPERVISOR_MEMORY_GATE', 'HEAVY_JOB_SYSTEMCTL'):
+            self.assertIn(f"setdefault('{key}'", text)
+
+    def test_started_as_a_script_a_file_gets_the_defaults(self):
+        """A loose run of a file of this change that does start jobs, with a marked fake systemd-run in the environment: no scope is
+        asked for. (Without the import the same run asks for dozens.)"""
+        marker = os.path.join(tempfile.mkdtemp(prefix='hjloose-'), 'marker.log')
+        self.addCleanup(shutil.rmtree, os.path.dirname(marker), True)
+        fake = os.path.join(os.path.dirname(marker), 'fake-systemd-run')
+        with open(fake, 'w') as handle:
+            handle.write('#!/bin/sh\nprintf "%s\\n" "$*" >> "$MARKER_LOG"\nwhile [ $# -gt 0 ]; do a=$1; shift; '
+                         '[ "$a" = "--" ] && break; done\nexec "$@"\n')
+        os.chmod(fake, 0o755)
+        env = {k: v for k, v in os.environ.items() if not k.startswith('HEAVY_JOB_') and k != 'SUPERVISOR_MEMORY_GATE'}
+        env.update(HEAVY_JOB_SYSTEMD_RUN=fake, MARKER_LOG=marker)
+        out = subprocess.run([sys.executable, str(REPO_ROOT / 'scripts/toolkit/tests/pieces/test_heavy_job_orphans.py')],
+                             env=env, capture_output=True, text=True, timeout=170, cwd=os.path.dirname(marker))
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        self.assertFalse(os.path.exists(marker) and os.path.getsize(marker), 'a loose run asked for a real scope')
 
 
 if __name__ == '__main__':

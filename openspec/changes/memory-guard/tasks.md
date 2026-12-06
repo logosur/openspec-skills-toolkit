@@ -74,3 +74,6 @@ killed. Locally at most five test files per command and one test command at a ti
 - [x] 8.6 Decided and documented: `some` stays; `pdeathsig` true stays as the default; a job dies with the session that
       launched it and `--detach` survives (contract probe, rule, README, `heavy-job --help`).
       Check: `DocumentedTest` in `test_heavy_job_scope.py` passes.
+- [x] 8.7 The test files of this change protect themselves when started as scripts.
+      Check: `LooseScriptProtectionTest` in `test_heavy_job_scope.py` passes (static order of the imports, the package
+      defaults, and a loose run of `test_heavy_job_orphans.py` with a marked fake `systemd-run` that is never called).
