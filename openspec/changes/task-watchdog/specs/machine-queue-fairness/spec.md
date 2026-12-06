@@ -80,6 +80,11 @@ expires, `QUEUESTALL` SHALL return.
 - **WHEN** `queue-exit --exit cloud --reason "the suite has a cloud recipe"` runs without `--run`
 - **THEN** it exits 2 and records nothing
 
+#### Scenario: Cloud run of another project
+- **GIVEN** a cloud run id that only the ledger of another project holds
+- **WHEN** `queue-exit --exit cloud --run <that id>` (or `slot-decision --decision cloud`) runs
+- **THEN** it exits 2 and records nothing: the run must be in the ledger of this project's repository
+
 #### Scenario: Park, then expiry
 - **GIVEN** a `park` record written 121 min ago with `queued_exit_renew_min` 120 and the job still queued
 - **WHEN** the watcher polls the queue

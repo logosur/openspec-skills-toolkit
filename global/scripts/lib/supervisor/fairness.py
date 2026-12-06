@@ -243,9 +243,9 @@ def _check_run(args, project):
     run = (getattr(args, 'run', None) or '').strip()
     if not run:
         util.die('--run <cloud run id> is required with cloud: the suite must already be requested there', 2)
-    state = waits.cloud_run_state(run, project.get('checkout'))
+    state = waits.cloud_run_state(run, project.get('checkout'), project.get('base_key') or project['key'])
     if state is None:
-        util.die(f'--run {run}: cloud-tests has no run with that id for this project (or cannot read its ledger)', 2)
+        util.die(f'--run {run}: cloud-tests has no run with that id for this project (a run of another project does not count, or its ledger cannot be read)', 2)
     return run
 
 

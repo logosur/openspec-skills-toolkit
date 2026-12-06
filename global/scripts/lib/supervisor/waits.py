@@ -616,16 +616,19 @@ def cloud_state_dir():
     return os.path.expanduser(os.environ.get('CLOUD_TESTS_STATE') or '~/.claude/state/cloud-tests')
 
 
-def cloud_run_state(run, cwd=None):
+def cloud_run_state(run, cwd=None, key=None):
     """`state` of a cloud run, read straight from the ledger files of `cloud-tests` (STATE_DIR/<project>.json), or None
     when it cannot be read. It never starts a process and never takes the ledger lock: the ledger is replaced
     atomically, so a plain read sees a whole file, and `cloud-tests result` would rewrite it under an exclusive lock
-    that another session may hold (review point 6)."""
+    that another session may hold (review point 6). With `key` only that project's ledger is read: a run of another
+    project is not found (review m7)."""
     base = cloud_state_dir()
     try:
         names = sorted(n for n in os.listdir(base) if n.endswith('.json') and not n.endswith('.tmp'))
     except OSError:
         return None
+    if key:
+        names = [n for n in names if n == f'{key}.json']
     for name in names:
         try:
             with open(os.path.join(base, name)) as fh:
