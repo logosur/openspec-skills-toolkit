@@ -91,7 +91,7 @@ class CrossProjectGateTest(unittest.TestCase):
                    'tool_input': {'session_id': to, 'message': text}}
         env = gate_env(self.tmp, CROSS_PROJECT_GATE_STATE=self.state, CROSS_PROJECT_GATE_REGISTRY=self.registry,
                    CROSS_PROJECT_GATE_APP_SESSIONS=self.app, ACCOUNT_SWITCH_STATE=self.switch,
-                   ACCOUNT_SWITCH_PROJECTS=self.projects)
+                   ACCOUNT_SWITCH_PROJECTS=self.projects, **getattr(self, 'extra_env', {}))
         out = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True, text=True,
                              env=env, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -533,7 +533,7 @@ class SkillReloadExceptionTest(unittest.TestCase):
                    ACCOUNT_SWITCH_PROJECTS=os.path.join(self.tmp, 'none'), CROSS_PROJECT_GATE_CONFIG_DIRS=self.config_dirs,
                    CROSS_PROJECT_GATE_LOCKS=self.locks,
                    CROSS_PROJECT_GATE_REVIVE=os.path.join(self.tmp, 'revive.json'),
-                   CROSS_PROJECT_GATE_UPDATED_GLOBS=self.updated_globs,
+                   CROSS_PROJECT_GATE_UPDATED_GLOBS=self.updated_globs, **getattr(self, 'extra_env', {}),
                    )
         out = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True, text=True,
                              env=env, timeout=30)
@@ -823,7 +823,7 @@ class ReportMarkerExceptionTest(SupervisorReviveExceptionTest):
 
     def plan_report(self, ago=60, sent_ago=None, text=REPORT, session=REPORTS_LOCAL, cli=TARGET):
         entry = {'session': session, 'cli': cli, 'kind': 'report', 'slot': '2026-12-05T10:00', 'attempts': 1,
-                 'project': 'project-b', 'planned_at': time.time() - ago,
+                 'project': 'project-b', 'planned_at': time.time() - ago, 'checkout': self.proj_b,
                  'message_sha': hashlib.sha256(text.strip().encode('utf-8')).hexdigest()}
         if sent_ago is not None:
             entry['sent_at'] = time.time() - sent_ago
@@ -849,6 +849,49 @@ class ReportMarkerExceptionTest(SupervisorReviveExceptionTest):
     def test_also_by_its_cli_session_id(self):
         self.plan_report()
         self.assertIsNone(self.sendr(to=TARGET))
+
+    def clear_log(self):
+        # the decisions log outlives one send: the refusal below must be judged on its own lines
+        try:
+            os.remove(os.path.join(self.state, 'decisions.log'))
+        except OSError:
+            pass
+
+    def pause_double(self, paused):
+        path = os.path.join(self.tmp, 'project-pause-double')
+        with open(path, 'w') as fh:
+            fh.write('def paused_marker(path):\n    return %s\n'
+                     % ('{"paused_at": "2026-12-05T10:05:00+00:00"}' if paused else 'None'))
+        self.extra_env = {'PROJECT_PAUSE_BIN': path}
+
+    def fallback_double(self, mode, age=5):
+        home = os.path.join(self.tmp, 'fallback-home')
+        os.makedirs(home, exist_ok=True)
+        with open(os.path.join(home, 'state.json'), 'w') as fh:
+            json.dump({'mode': mode, 'episode': 1, 'written_at': time.time() - age}, fh)
+        self.extra_env = dict(getattr(self, 'extra_env', {}), FALLBACK_MODE_HOME=home)
+
+    def test_a_project_paused_after_the_plan_was_made_is_not_sent_its_report(self):
+        # the plan excluded a paused project when it was made, up to half an hour ago; the gate looks again when it sends
+        self.plan_report()
+        self.pause_double(False)
+        self.assertIsNone(self.sendr())
+        self.plan_report()
+        self.pause_double(True)
+        self.clear_log()
+        self.refused(self.sendr(), 'el proyecto está en pausa')
+
+    def test_the_reserve_mode_beginning_after_the_plan_was_made_holds_the_send(self):
+        self.plan_report()
+        self.fallback_double('anthropic')
+        self.assertIsNone(self.sendr())
+        self.plan_report()
+        self.fallback_double('fallback')
+        self.clear_log()
+        self.refused(self.sendr(), 'el modo de reserva está activo')
+        self.plan_report()
+        self.fallback_double('fallback', age=3600)   # a stale state is not a live episode
+        self.assertIsNone(self.sendr())
 
     def test_a_second_send_of_the_same_plan_is_decided_by_the_normal_gate(self):
         self.plan_report(ago=120, sent_ago=60)
