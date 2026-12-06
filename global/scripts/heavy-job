@@ -286,6 +286,45 @@ CONFIG = _load_config('heavy-job', {'default_slots': 4, 'reap_grace_s': 10, 'orp
                                     'oom_avoid_globs': OOM_AVOID_GLOBS})
 SUPERVISION = _load_config('supervision', {'presence_min': 20})
 
+# Task watchdog settings (vitals and the checkpoint yield). A wrong value falls back to its default with one stderr
+# line; `load_checked` would drop it without a word, so these are read raw and checked here.
+WATCH_DEFAULTS = {'vitals_min_cpu_pct': 5, 'vitals_output_stale_s': 600,
+                  'yield': {'enabled': False, 'streak_max_min': 180, 'grace_min': 20}}
+_WATCH_WARNED = set()
+
+
+def _watch_positive(value):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool) and value == value
+            and value not in (float('inf'), float('-inf')) and value > 0)
+
+
+def _watch_bad(name, value, default):
+    if name not in _WATCH_WARNED:
+        _WATCH_WARNED.add(name)
+        print(f'heavy-job: config heavy-job.{name}={value!r} is not valid; using {default!r}', file=sys.stderr)
+    return default
+
+
+def watch_setting(key):
+    """A watchdog setting of the `heavy-job` config piece, with its default for a missing or wrong value. `yield` is
+    returned whole (a dict with its three keys, each checked on its own)."""
+    default = WATCH_DEFAULTS[key]
+    raw = _load_raw_config('heavy-job')
+    raw = raw if isinstance(raw, dict) else {}
+    if key not in raw:
+        return dict(default) if isinstance(default, dict) else default
+    value = raw[key]
+    if not isinstance(default, dict):
+        return value if _watch_positive(value) else _watch_bad(key, value, default)
+    if not isinstance(value, dict):
+        return _watch_bad(key, value, dict(default))
+    out = {}
+    for name, fallback in default.items():
+        item = value.get(name, fallback)
+        ok = isinstance(item, bool) if isinstance(fallback, bool) else _watch_positive(item)
+        out[name] = item if ok else _watch_bad(f'{key}.{name}', item, fallback)
+    return out
+
 # 0 = wait as long as needed. A limit would make a queued job die and lose its place.
 DEFAULT_MAX_WAIT = 0
 # Cloud tests (optional: cloud-tests comes with this module, and a project opts in with its .claude/cloud-tests.json):
@@ -303,6 +342,9 @@ DETACHED_UNIT_PREFIX = 'heavy-job-'
 DETACHED_ID_RE = re.compile(r'^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$')
 DETACHED_DIED = 70          # `wait`: the runner died without leaving an exit code
 WAIT_TIMED_OUT = 124        # `wait --timeout`: the job is still queued or running
+YIELD_EXIT = 78             # a resumable job's exit after the runner asked it to yield: it re-queues at the tail
+YIELD_POLL_S = 30           # how often a resumable job's runner looks at the pool ($HEAVY_JOB_YIELD_POLL overrides it)
+YIELD_GAP_S = 120           # how long the repository may lose a slot without ending its streak
 DETACHED_KEEP_DAYS = 7      # finished detached jobs older than this are pruned at the next launch
 ML_WEIGHT = 2
 DEFAULT_MIN_AVAIL_GIB = 2.5
@@ -2275,6 +2317,186 @@ def admission_inputs(pool, by_pool, unwrapped, mine):
     return holders, held + len(mine)
 
 
+# --------------------------------------------------------------------------------------------------------
+# Vitals: is a running job doing anything? Read from its whole process tree and its output, never from the parent
+# process alone (a wrapper that waits for a busy child is idle and alive).
+# --------------------------------------------------------------------------------------------------------
+VITALS_FILE = 'vitals.json'
+VITALS_FRESH_S = 600        # a stored sample older than this is not a baseline
+VITALS_KEEP_S = 30          # the stored baseline moves forward only when the window is at least this long
+VITALS_SAMPLE_S = 1.0       # the window of a sample taken on the spot
+
+
+def span_text(seconds):
+    seconds = int(seconds)
+    if seconds < 60:
+        return f'{seconds} s'
+    if seconds < 3600:
+        return f'{seconds // 60} min'
+    return f'{seconds // 3600} h {seconds % 3600 // 60} min'
+
+
+def tree_pids(root, pid):
+    """The pids of `pid` and every descendant under the /proc at `root`, or None when `pid` cannot be read there."""
+    children = {}
+    present = set()
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return None
+    for name in names:
+        if not name.isdigit():
+            continue
+        fields = _stat_fields_at(root, int(name))
+        if fields is None or fields[0] in ('Z', 'X'):
+            continue
+        present.add(int(name))
+        children.setdefault(fields[1], []).append(int(name))
+    if pid not in present:
+        return None
+    found, stack = [], [pid]
+    while stack:
+        cur = stack.pop()
+        if cur in found:
+            continue
+        found.append(cur)
+        stack.extend(children.get(cur, ()))
+    return found
+
+
+def _stat_fields_at(root, pid):
+    data = _read_bytes(os.path.join(root, str(pid), 'stat'))
+    if not data:
+        return None
+    try:
+        rest = data[data.rindex(b')') + 2:].split()
+        return rest[0].decode('ascii', 'replace'), int(rest[1])
+    except (ValueError, IndexError):
+        return None
+
+
+def tree_totals(root, pids):
+    """(CPU ticks used so far, resident KiB) summed over `pids`."""
+    ticks = rss = 0
+    for pid in pids:
+        data = _read_bytes(os.path.join(root, str(pid), 'stat'))
+        if data:
+            try:
+                rest = data[data.rindex(b')') + 2:].split()
+                ticks += int(rest[11]) + int(rest[12])
+            except (ValueError, IndexError):
+                pass
+        fields = _proc_status(root, pid)
+        rss += _status_kib(fields, 'VmRSS') if fields else 0
+    return ticks, rss
+
+
+def detached_output_age(info, now):
+    """Seconds since the detached job's log last changed, or None for an attached job or an unreadable log."""
+    job_id = info.get('detached')
+    if not job_id or not DETACHED_ID_RE.match(str(job_id)):
+        return None
+    try:
+        return max(0.0, now - os.stat(os.path.join(detached_root(), job_id, 'log')).st_mtime)
+    except OSError:
+        return None
+
+
+def vitals_verdict(cpu, output_age, window, running_s, min_cpu, stale_s):
+    """progressing | stalled | unknown (design D15). Stalled needs a CPU reading taken over a real window (or an output
+    to look at) and a job that has run at least `stale_s`: a job that has only just started, or one read for a
+    second, is not called stalled."""
+    if (cpu is not None and cpu >= min_cpu) or (output_age is not None and output_age <= stale_s):
+        return 'progressing'
+    if cpu is None or running_s is None or running_s < stale_s:
+        return 'unknown'
+    if output_age is None and window < VITALS_KEEP_S:
+        return 'unknown'
+    return 'stalled'
+
+
+def job_vitals(holders, now=None, sleep=time.sleep):
+    """Fill `vitals` on each holder dict (the info of a running job): `tree_cpu_pct`, `tree_rss_kib`, `output_age_s`
+    and `verdict`. CPU is measured against the previous sample stored in the state dir when it is younger than
+    VITALS_FRESH_S, else over one second on the spot. Never raises: a failure leaves the verdict `unknown`."""
+    now = time.time() if now is None else now
+    root = proc_root()
+    min_cpu = watch_setting('vitals_min_cpu_pct')
+    stale_s = watch_setting('vitals_output_stale_s')
+    path = os.path.join(state_dir(), VITALS_FILE)
+    stored = read_json(path)
+    stored = stored if isinstance(stored, dict) else {}
+    clk = os.sysconf('SC_CLK_TCK') or 100
+    work = []
+    for info in holders:
+        vitals = {'tree_cpu_pct': None, 'tree_rss_kib': None, 'output_age_s': None, 'verdict': 'unknown'}
+        info['vitals'] = vitals
+        try:
+            vitals['output_age_s'] = detached_output_age(info, now)
+            pids = tree_pids(root, int(info['pid'])) if info.get('pid') else None
+            if pids is None:
+                if vitals['output_age_s'] is not None and vitals['output_age_s'] <= stale_s:
+                    vitals['verdict'] = 'progressing'
+                continue
+            ticks, rss = tree_totals(root, pids)
+            vitals['tree_rss_kib'] = rss
+            key = f'{info["pid"]}:{info.get("started_ts")}'
+            base = stored.get(key) if isinstance(stored.get(key), dict) else None
+            if base and 0 < now - base.get('ts', 0) <= VITALS_FRESH_S:
+                work.append((info, vitals, key, pids, ticks, now, base, False))
+            else:
+                work.append((info, vitals, key, pids, ticks, now, {'ts': now, 'ticks': ticks}, True))
+        except Exception:
+            continue
+    if any(item[-1] for item in work):
+        sleep(VITALS_SAMPLE_S)
+    end = now + VITALS_SAMPLE_S if any(item[-1] for item in work) else now
+    fresh = {}
+    for info, vitals, key, pids, ticks, taken, base, spot in work:
+        try:
+            if spot:
+                pids2 = tree_pids(root, int(info['pid']))
+                if pids2 is None:
+                    continue
+                ticks2, rss = tree_totals(root, pids2)
+                vitals['tree_rss_kib'] = rss
+                window, delta = end - base['ts'], ticks2 - base['ticks']
+                latest = {'ts': end, 'ticks': ticks2}
+            else:
+                window, delta = taken - base['ts'], ticks - base['ticks']
+                latest = {'ts': taken, 'ticks': ticks}
+            cpu = round(100 * delta / clk / window, 1) if window > 0 and delta >= 0 else None
+            vitals['tree_cpu_pct'] = cpu
+            started = info.get('started_ts')
+            running = (end - started) if isinstance(started, (int, float)) else None
+            vitals['verdict'] = vitals_verdict(cpu, vitals['output_age_s'], window, running, min_cpu, stale_s)
+            fresh[key] = latest if (spot or window >= VITALS_KEEP_S) else base
+        except Exception:
+            continue
+    for item in work:
+        key = item[2]
+        fresh.setdefault(key, item[6])
+    try:
+        write_json(path, fresh)
+    except OSError:
+        pass
+    return holders
+
+
+def vitals_text(vitals):
+    """One line with a job's vitals, for the text status."""
+    if not vitals:
+        return None
+    parts = [f'vitales: {vitals["verdict"]}']
+    if vitals.get('tree_cpu_pct') is not None:
+        parts.append(f'CPU del árbol {vitals["tree_cpu_pct"]:.0f} %')
+    if vitals.get('tree_rss_kib') is not None:
+        parts.append(f'RSS {gib(vitals["tree_rss_kib"])}')
+    if vitals.get('output_age_s') is not None:
+        parts.append(f'salida hace {span_text(vitals["output_age_s"])}')
+    return ', '.join(parts[:1]) + (' — ' + ', '.join(parts[1:]) if len(parts) > 1 else '')
+
+
 def collect_status():
     specs = [pool_spec(CPU_POOL)]
     if light_slot_count() > 0:
@@ -2289,6 +2511,15 @@ def collect_status():
     for state in states:
         held = [e['slot'] for e in state['slots'] if e['held']]
         by_pool[state['spec']['name']] = (slot_holders(state['spec']['dir'], held), len(held))
+    running = [e['holder'] for state in states for e in state['slots']
+               if e['held'] and e['holder'] and not secondary_slot(e)]
+    if running:
+        job_vitals(running, now)
+    yield_config = watch_setting('yield')
+    for holder in running:
+        asked = holder.get('yield_requested_ts')
+        if isinstance(asked, (int, float)):
+            holder['yield_late'] = now - asked >= yield_config['grace_min'] * 60
     pools = {}
     for state in states:
         spec = state['spec']
@@ -2330,6 +2561,7 @@ def collect_status():
     return dict({key: cpu[key] for key in ('dir', 'slot_count', 'slots', 'stale', 'jobs', 'queue', 'free_effective',
                                            'min_avail_gib', 'settle_s', 'admission')},
                 hostname=socket.gethostname(),
+                **{'yield': yield_config},
                 unwrapped=[dict(u, pool=unwrapped_pool(u)) for u in shown],
                 light=pools.get(LIGHT_POOL),
                 mem_available_kib=mem.get('MemAvailable'),
@@ -2359,6 +2591,8 @@ def holder_text(entry):
     parts.append(f'desde hace {age_text(info.get("started"))}')
     if info.get('detached'):
         parts.append(f'(desacoplado {info["detached"]})')
+    if isinstance(info.get('yield_requested_ts'), (int, float)):
+        parts.append('(se le pidió ceder el hueco' + (' y no lo ha cedido a tiempo: yield-late)' if info.get('yield_late') else ')'))
     text = ' '.join(parts)
     if info.get('argv'):
         text += ': ' + ' '.join(info['argv'])[:120]
@@ -2419,7 +2653,7 @@ def queue_entry(item):
             'project': info.get('project'), 'weight': info.get('weight', 1), 'mode': info.get('mode'),
             'queued': info.get('queued'), 'argv': info.get('argv') or [], 'paused': paused_cwd(info.get('cwd')),
             'priority': info.get('priority') if isinstance(info.get('priority'), dict) else None,
-            'detached': info.get('detached')}
+            'detached': info.get('detached'), 'cwd': info.get('cwd')}
 
 
 def queue_in_turn_order(queue):
@@ -2462,6 +2696,9 @@ def print_pool(pool, title):
                   f'{info.get("weight")}, huecos {",".join(map(str, shown))})')
             continue
         print(f'  {slot_label(entry)}: ' + (f'OCUPADO por {holder_text(entry)}' if entry['held'] else 'libre'))
+        line = vitals_text((entry.get('holder') or {}).get('vitals')) if entry['held'] else None
+        if line:
+            print(f'      {line}')
     for item in pool['stale']:
         print(f'  (json obsoleto ignorado en el hueco {item.get("shown", item["slot"])}: pid {item["info"].get("pid")})')
     if pool['queue']:
@@ -3066,6 +3303,7 @@ def build_info(slots, weight, kind, pid, args, mode, spec=None):
         'argv': list(args.cmd),
         'started': now_iso(),
         'started_ts': time.time(),
+        **({'resumable': True} if getattr(args, 'resumable', False) else {}),
     }
 
 
@@ -3253,6 +3491,73 @@ def nested_job(spec):
     if not state or os.path.realpath(state) != os.path.realpath(spec['dir']):
         return None
     return job
+
+
+def repo_key(cwd, cache=None):
+    """The repository a directory belongs to: its git common dir (every worktree is one repository), else the
+    directory itself; None without a directory."""
+    if not cwd:
+        return None
+    cache = {} if cache is None else cache
+    real = os.path.realpath(cwd)
+    if real not in cache:
+        try:
+            out = subprocess.run(['git', '-C', real, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                                 capture_output=True, text=True, timeout=10)
+            cache[real] = os.path.realpath(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else real
+        except (OSError, subprocess.SubprocessError):
+            cache[real] = real
+    return cache[real]
+
+
+def yield_due(state, mine, config, now, track, cache=None):
+    """True when the runner of a resumable job should ask it to yield now: the job's repository has held every slot
+    of its pool for `yield.streak_max_min` and a job of another repository waits. `track` keeps the streak between
+    polls ({'since', 'lost'}). The streak starts at the earliest start of the jobs that hold the slots when it is first
+    seen and survives a gap of YIELD_GAP_S in which the repository did not hold them all."""
+    slots = state.get('slots') or []
+    held = [e for e in slots if e.get('held')]
+    holders = [e['holder'] for e in held if e.get('holder')]
+    ours = bool(slots) and len(held) == len(slots) and len(holders) == len(held) and \
+        {repo_key(h.get('cwd'), cache) for h in holders} == {mine}
+    if ours:
+        track['lost'] = None
+        if track.get('since') is None:
+            track['since'] = min(h.get('started_ts') or now for h in holders)
+    elif track.get('lost') is None:
+        track['lost'] = now
+    elif now - track['lost'] > YIELD_GAP_S:
+        track['since'] = None
+    if not ours or track.get('since') is None or now - track['since'] < config['streak_max_min'] * 60:
+        return False
+    return any(repo_key((item.get('info') or {}).get('cwd'), cache) != mine for item in state.get('queue') or [])
+
+
+def wait_for_exit(proc, args, spec, directory, slots, info):
+    """`proc.wait()`. A resumable detached job under an enabled yield is also looked at every YIELD_POLL_S: when
+    `yield_due` says so the runner writes HEAVY_JOB_YIELD_FILE once and records when in the holder's json, so `status`
+    can say `yield-late` if the job does not stop in time. Nothing is ever killed; any error here is ignored."""
+    config = watch_setting('yield')
+    yield_file = os.environ.get('HEAVY_JOB_YIELD_FILE')
+    if not getattr(args, 'resumable', False) or not config['enabled'] or not yield_file:
+        return proc.wait()
+    poll = float(os.environ.get('HEAVY_JOB_YIELD_POLL', YIELD_POLL_S))
+    mine, cache, track = repo_key(os.getcwd()), {}, {}
+    while True:
+        try:
+            return proc.wait(timeout=poll)
+        except subprocess.TimeoutExpired:
+            pass
+        if os.path.exists(yield_file):
+            continue
+        try:
+            now = time.time()
+            if yield_due(pool_state(spec), mine, config, now, track, cache):
+                write_json(yield_file, {'requested': now_iso(), 'requested_ts': now})
+                info['yield_requested_ts'] = now
+                write_infos(directory, slots, info)
+        except Exception as exc:
+            print(f'heavy-job: no pude mirar si hay que ceder el hueco: {exc}', file=sys.stderr)
 
 
 # --------------------------------------------------------------------------------------------------------
@@ -3726,7 +4031,7 @@ def cmd_run(args):
     # Only now: the collector reaps every zombie child but the command, so no helper of this process (build_info runs
     # git) may be alive while it runs, or its Popen would read a reaped status as exit code 0.
     collector = start_collector(proc.pid) if adopted else None
-    code = proc.wait()
+    code = wait_for_exit(proc, args, spec, directory, slots, info)
     if collector is not None:
         collector()
     if guard_w is not None:
@@ -4037,14 +4342,30 @@ def run_detached(args):
     write_json(os.path.join(base, 'job.json'), {
         'id': job_id, 'argv': list(args.cmd), 'cwd': os.getcwd(), 'env': dict(os.environ),
         'kind': args.kind, 'label': args.label or '', 'weight': args.weight, 'max_wait': args.max_wait,
-        'no_wait': args.no_wait, 'priority_order': order, 'session': os.environ.get('CLAUDE_CODE_SESSION_ID', ''),
+        'no_wait': args.no_wait, 'priority_order': order, 'resumable': bool(getattr(args, 'resumable', False)),
+        'session': os.environ.get('CLAUDE_CODE_SESSION_ID', ''),
         'project': project_of(os.getcwd()), 'requested': now_iso(), 'requested_ts': time.time()})
     how = start_runner(job_id, base, args.label)
     print(job_id)
     print(f'heavy-job: desacoplado ({how}); espera turno y corre aunque se corte esta sesión. '
-          f'Resultado: heavy-job wait {job_id} · salida: heavy-job logs {job_id} · parar: heavy-job stop {job_id}',
+          f'Resultado: heavy-job wait {job_id} --timeout <s> · salida: heavy-job logs {job_id} · parar: heavy-job stop {job_id}',
           file=sys.stderr)
     return 0
+
+
+YIELD_FILE = 'yield-request'
+
+
+def note_yield(base):
+    """Record that the job yielded (`yielded.json`: how many times and when) and take the request away."""
+    path = os.path.join(base, 'yielded.json')
+    record = read_json(path) or {'count': 0}
+    record.update(count=int(record.get('count') or 0) + 1, at=now_iso(), at_ts=time.time())
+    write_json(path, record)
+    try:
+        os.unlink(os.path.join(base, YIELD_FILE))
+    except OSError:
+        pass
 
 
 def cmd_detached_runner(args):
@@ -4068,12 +4389,23 @@ def cmd_detached_runner(args):
     code = 1
     try:
         os.chdir(job['cwd'])
+        resumable = bool(job.get('resumable'))
+        yield_file = os.path.join(base, YIELD_FILE)
+        if resumable:
+            os.environ['HEAVY_JOB_YIELD_FILE'] = yield_file
         ns = argparse.Namespace(command='run', kind=job.get('kind'), label=job.get('label'), max_wait=job.get('max_wait'),
-                                no_wait=job.get('no_wait'), weight=job.get('weight'),
+                                no_wait=job.get('no_wait'), weight=job.get('weight'), resumable=resumable,
                                 priority_order=job.get('priority_order'), cmd=job['argv'], detached_id=args.job_id,
                                 on_admitted=lambda: write_json(os.path.join(base, 'runner.json'),
                                                                dict(runner, admitted=now_iso())))
-        code = cmd_run(ns)
+        while True:
+            code = cmd_run(ns)
+            if not (resumable and code == YIELD_EXIT and os.path.exists(yield_file)):
+                break
+            # it stopped at a checkpoint because it was asked to: its slots are free; it takes a new ticket at the
+            # tail of the queue, with the same id, and runs again only when it is the head and passes admission
+            note_yield(base)
+            write_json(os.path.join(base, 'runner.json'), runner)
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, int) else 1
     except OSError as exc:
@@ -4176,6 +4508,10 @@ def build_parser():
         if name == 'run':
             p.add_argument('--detach', action='store_true',
                            help='return at once with an id; the job waits and runs outside this session')
+            p.add_argument('--resumable', action='store_true',
+                           help='with --detach: the command can stop between units of work (exit 78 when '
+                                '$HEAVY_JOB_YIELD_FILE appears) and continue when run again; with the yield turned on '
+                                'it gives its slots back to a waiting job of another repository and re-queues')
     p = sub.add_parser('priority', help='poner primero en su cola un trabajo que espera, por orden del desarrollador')
     p.add_argument('pid', type=int, help='el pid de la línea de la cola en `heavy-job status`')
     p.add_argument('--order', required=True, metavar='SUS PALABRAS', help='la orden del desarrollador, literal')
@@ -4249,6 +4585,8 @@ def main(argv=None):
         parser.error(f'{args.command}: falta el comando tras --')
     if args.command in ('run', 'hold') and args.weight is not None and args.weight < 1:
         parser.error(f'{args.command}: --weight debe ser un entero >= 1')
+    if args.command == 'run' and args.resumable and not args.detach:
+        parser.error('run: --resumable solo vale con --detach (un trabajo atado a una sesión no puede re-encolarse)')
     if args.command in ('status', 'scan', 'memory', 'wait', 'logs', 'stop', 'jobs', '_detached', 'sample',
                         'samples', 'oom-avoid', GUARD_COMMAND) and args.cmd:
         parser.error(f'{args.command}: no admite comando')
