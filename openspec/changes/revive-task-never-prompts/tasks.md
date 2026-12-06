@@ -126,3 +126,8 @@ One item, one commit, its test; the test fails without the change (checked by un
       break. Reason: the first needs a table of confusables, the second would also flag ordinary prose that wraps
       «set remote control»; neither has been seen, and the gate states its limit (design D2).
 
+- [x] 9.3 The two fixes of the first review round that no test watched now have one: the report that finds a session on
+      and with a process ends its episode at once (`record()` drops `signaled_at`), and a pass admits wakes only for the
+      sessions it is due to signal. Both tests fail with their fix undone (checked once, by undoing each). Check: `RC`
+      `EpisodeTest` (`test_a_loss_right_after_an_on_report_with_a_process_signals_again`,
+      `test_a_pass_admits_only_the_sessions_it_is_due_to_signal`).
