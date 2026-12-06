@@ -1,11 +1,16 @@
 """Tests for `heavy-job oom-avoid` and its hooks in `run`, `hold` and `sample` (systemd-oomd preference of the app,
 off by default, runtime only).
 
-Everything is synthetic: `systemctl` and `systemd-run` are fake scripts that record their arguments, and the user's
-service cgroup is a fake tree with an app scope and the desktop shell's service. The real `set-property` is never
-called and no real unit is touched.
+Everything is synthetic except `RealScopeTest`: `systemctl` and `systemd-run` are fake scripts that record their
+arguments, the user's service cgroup is a fake tree with an app scope and the desktop shell's service, and the cgroup
+attributes live in plain files (`HEAVY_JOB_XATTR_FAKE_DIR`). The real `set-property` is never called on them and no real
+unit is touched. `RealScopeTest` creates ONE throwaway scope of its own, puts the preference on it with the real
+systemctl, reads the real attribute from its cgroup and stops it by its exact name; it skips itself where there is no
+user manager or no attribute support (the cloud).
 """
+import errno
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -27,7 +32,7 @@ SHELL = '@'.join(('org.gnome.Shell', 'x11.service'))   # built here: the repo's 
 
 FAKE_SYSTEMCTL = r'''#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_SYSTEMCTL_LOG"
-case "$*" in *" show "*) echo none ;; esac
+case "$*" in *" show "*) echo "${FAKE_PREF:-none}" ;; esac
 exit 0
 '''
 FAKE_SYSTEMD_RUN = r'''#!/bin/sh
@@ -50,12 +55,15 @@ class OomCase(unittest.TestCase):
         os.makedirs(self.config)
         os.makedirs(self.runtime)
         self.log = os.path.join(self.tmp, 'systemctl.log')
+        self.xattrs = os.path.join(self.tmp, 'xattrs')
+        os.makedirs(self.xattrs)
         self.env = dict(os.environ, HOME=os.path.join(self.tmp, 'home'), CLAUDE_TOOLKIT_CONFIG_DIR=self.config,
                         HEAVY_JOB_DIR=os.path.join(self.tmp, 'state'), HEAVY_JOB_SLOTS='2', HEAVY_JOB_LIGHT_SLOTS='0',
                         HEAVY_JOB_SCAN='0', HEAVY_JOB_POLL='0.1', HEAVY_JOB_REAP_GRACE='1',
                         HEAVY_JOB_SETTLE='0', HEAVY_JOB_MIN_AVAIL_GIB='0',
                         HEAVY_JOB_SCOPE_LAUNCHER='systemd', HEAVY_JOB_SYSTEMD_RUN=self.script('systemd-run', FAKE_SYSTEMD_RUN),
                         HEAVY_JOB_SYSTEMCTL=self.script('systemctl', FAKE_SYSTEMCTL), FAKE_SYSTEMCTL_LOG=self.log,
+                        HEAVY_JOB_XATTR_FAKE_DIR=self.xattrs,
                         XDG_RUNTIME_DIR=self.runtime, HEAVY_JOB_CGROUP_ROOT=self.root,
                         HEAVY_JOB_USER_PRESSURE=os.path.join(self.root, 'memory.pressure'),
                         HEAVY_JOB_SAMPLES=os.path.join(self.tmp, 'samples.jsonl'),
@@ -102,6 +110,18 @@ class OomCase(unittest.TestCase):
                 return [line.strip() for line in handle]
         except OSError:
             return []
+
+    def attr_path(self, unit):
+        return os.path.join(self.root, 'app.slice' if unit == APP else 'session.slice', unit)
+
+    def has_attr(self, unit):
+        name = hashlib.sha1(f'{self.attr_path(unit)}\0user.oomd_avoid'.encode()).hexdigest()
+        return os.path.exists(os.path.join(self.xattrs, name))
+
+    def put_attr(self, unit):
+        name = hashlib.sha1(f'{self.attr_path(unit)}\0user.oomd_avoid'.encode()).hexdigest()
+        with open(os.path.join(self.xattrs, name), 'wb') as handle:
+            handle.write(b'1')
 
     @staticmethod
     def sets(preference):
@@ -168,8 +188,9 @@ class OomCommandTest(OomCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn('oom_avoid desactivado (por defecto)', out.stdout)
         for unit in (APP, SHELL):
-            self.assertIn(f'{unit}: ManagedOOMPreference=none', out.stdout)
-        self.assertIn('mismo dueño que user@', out.stdout)
+            self.assertIn(f'{unit}: propiedad ManagedOOMPreference=none; atributo del cgroup ninguno; efectivo: no', out.stdout)
+        self.assertIn('efectivo: no', out.stdout)
+        self.assertNotIn('la respeta', out.stdout)
         self.assertNotIn('other.service', out.stdout)
         data = json.loads(self.hj('oom-avoid', 'status', '--json').stdout)
         self.assertEqual([row['unit'] for row in data['units']], [APP, SHELL])
@@ -204,7 +225,209 @@ class OomCommandTest(OomCase):
         self.env['HEAVY_JOB_SYSTEMCTL'] = self.script('systemctl', '#!/bin/sh\necho "Failed: fake" >&2\nexit 1\n')
         out = self.hj('oom-avoid', 'apply')
         self.assertEqual(out.returncode, 1)
-        self.assertIn('falló: Failed: fake', out.stderr)
+        self.assertIn('NO es efectivo: systemctl: Failed: fake', out.stderr)
+
+
+class OomEffectTest(OomCase):
+    """The attribute systemd-oomd reads, not only the property, is what `apply` must leave and `status` must report."""
+
+    def test_apply_writes_the_attribute_reads_it_back_and_says_so(self):
+        out = self.hj('oom-avoid', 'apply')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(self.has_attr(APP) and self.has_attr(SHELL))
+        self.assertIn(f'{APP}: ManagedOOMPreference=avoid, atributo user.oomd_avoid presente (leído del cgroup)', out.stdout)
+
+    def test_apply_that_cannot_write_the_attribute_does_not_say_applied_and_fails(self):
+        open(os.path.join(self.xattrs, 'DENY'), 'w').close()
+        out = self.hj('oom-avoid', 'apply')
+        self.assertEqual(out.returncode, 1)
+        self.assertNotIn('atributo user.oomd_avoid presente', out.stdout)
+        for unit in (APP, SHELL):
+            self.assertIn(f'oom-avoid avoid en {unit} NO es efectivo: la propiedad quedó puesta pero el atributo del cgroup no se pudo escribir', out.stderr)
+
+    def test_reset_removes_the_attribute_and_checks_it(self):
+        self.assertEqual(self.hj('oom-avoid', 'apply').returncode, 0)
+        out = self.hj('oom-avoid', 'reset')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertFalse(self.has_attr(APP) or self.has_attr(SHELL))
+        self.assertIn('atributo user.oomd_avoid ausente (leído del cgroup)', out.stdout)
+
+    def test_reset_that_cannot_remove_the_attribute_fails_and_keeps_the_marker(self):
+        self.assertEqual(self.hj('oom-avoid', 'apply').returncode, 0)
+        open(os.path.join(self.xattrs, 'DENY'), 'w').close()
+        out = self.hj('oom-avoid', 'reset')
+        self.assertEqual(out.returncode, 1)
+        self.assertIn('NO es efectivo', out.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, 'state', 'oom-avoid.json')))
+
+    def test_status_says_not_effective_when_only_the_property_is_set(self):
+        """What the real manager does after `set-property` on a live unit: the property reads avoid, the cgroup has no
+        attribute. It must not claim oomd respects it."""
+        self.env['FAKE_PREF'] = 'avoid'
+        out = self.hj('oom-avoid', 'status')
+        self.assertIn(f'{APP}: propiedad ManagedOOMPreference=avoid; atributo del cgroup ninguno; efectivo: no, '
+                      'la propiedad dice avoid pero el cgroup no tiene el atributo: oomd la ignora', out.stdout)
+        data = json.loads(self.hj('oom-avoid', 'status', '--json').stdout)
+        self.assertTrue(all(row['effective'] is False for row in data['units']))
+
+    def test_status_says_effective_only_after_reading_the_attribute(self):
+        self.env['FAKE_PREF'] = 'avoid'
+        self.put_attr(APP)
+        data = {row['unit']: row for row in json.loads(self.hj('oom-avoid', 'status', '--json').stdout)['units']}
+        self.assertTrue(data[APP]['effective'])
+        self.assertEqual(data[APP]['xattrs'], ['user.oomd_avoid'])
+        self.assertFalse(data[SHELL]['effective'])
+        self.assertIn(f'{APP}: propiedad ManagedOOMPreference=avoid; atributo del cgroup user.oomd_avoid; efectivo: sí',
+                      self.hj('oom-avoid', 'status').stdout)
+
+    def test_status_does_not_take_an_unreadable_attribute_for_absent(self):
+        """A cgroup whose attribute cannot be read says so; it is not reported as 'no preference'."""
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader('hj_oom_status', SCRIPT)
+        spec = importlib.util.spec_from_loader('hj_oom_status', loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+
+        def boom(path, name):
+            raise OSError(errno.EOPNOTSUPP, 'Operation not supported')
+        module.xattr_read = boom
+        module.systemctl_bin = lambda: self.env['HEAVY_JOB_SYSTEMCTL']
+        row = module.oom_unit_state(APP, self.attr_path(APP), self.root)
+        self.assertFalse(row['effective'])
+        self.assertIn('no se pudo leer el atributo', row['why'])
+
+
+class OomReconcileTest(OomCase):
+    """The periodic pass (`sample`) re-checks the attribute while a job runs."""
+
+    def running_job(self):
+        os.makedirs(os.path.join(self.root, 'app.slice', 'heavy-job-run-live.scope'))
+        self.hold_slot(0, 'live')
+
+    def test_a_scope_without_the_attribute_gets_it_on_the_next_pass(self):
+        self.enable()
+        self.running_job()
+        self.put_attr(APP)
+        self.assertEqual(self.hj('sample').returncode, 0)
+        self.assertEqual(self.calls(), [f'--user set-property --runtime {SHELL} ManagedOOMPreference=avoid'])
+        self.assertTrue(self.has_attr(SHELL))
+
+    def test_nothing_is_called_when_every_unit_carries_the_attribute(self):
+        self.enable()
+        self.running_job()
+        self.put_attr(APP)
+        self.put_attr(SHELL)
+        self.assertEqual(self.hj('sample').returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_failed_reapply_is_reported_on_stderr_of_the_pass(self):
+        self.enable()
+        self.running_job()
+        open(os.path.join(self.xattrs, 'DENY'), 'w').close()
+        out = self.hj('sample')
+        self.assertEqual(out.returncode, 0)
+        self.assertIn('NO es efectivo', out.stderr)
+
+    def test_off_or_without_a_running_job_the_pass_reapplies_nothing(self):
+        self.running_job()
+        self.assertEqual(self.hj('sample').returncode, 0)
+        self.enable()
+        os.rmdir(os.path.join(self.root, 'app.slice', 'heavy-job-run-live.scope'))
+        self.assertEqual(self.hj('sample').returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+
+def real_scope_environment():
+    """(systemd-run, systemctl) when a systemd user manager answers and the cgroup of a throwaway scope can carry a
+    user attribute, else None. Probes with a scope of its own, stopped by its exact name."""
+    run, ctl = shutil.which('systemd-run'), shutil.which('systemctl')
+    if not run or not ctl:
+        return None
+    try:
+        probe = subprocess.run([ctl, '--user', 'show', '-p', 'Version', '--value'], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (run, ctl) if probe.returncode == 0 and probe.stdout.strip() else None
+
+
+class RealScopeTest(unittest.TestCase):
+    """The one test that touches systemd for real: a throwaway scope this test starts and stops by its exact name."""
+
+    def setUp(self):
+        env = real_scope_environment()
+        if not env:
+            self.skipTest('no systemd user manager here')
+        self.run_bin, self.ctl = env
+        self.tmp = tempfile.mkdtemp(prefix='hjoomreal-')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.unit = f'hjtest-oom-{os.getpid()}-{int(time.time() * 1000)}.scope'
+        started = subprocess.Popen([self.run_bin, '--user', '--scope', f'--unit={self.unit}', 'sleep', '300'],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(self.stop_scope, started)
+        self.path = None
+        for _ in range(50):
+            shown = subprocess.run([self.ctl, '--user', 'show', '-p', 'ControlGroup', '--value', self.unit],
+                                   capture_output=True, text=True, timeout=10)
+            group = shown.stdout.strip()
+            if group and os.path.isdir('/sys/fs/cgroup' + group):
+                self.path = '/sys/fs/cgroup' + group
+                break
+            time.sleep(0.1)
+        if not self.path:
+            self.skipTest('the throwaway scope did not start')
+        try:   # can this cgroup carry a user attribute at all? (the cloud: no)
+            os.setxattr(self.path, 'user.hjtest_probe', b'1')
+            os.removexattr(self.path, 'user.hjtest_probe')
+        except OSError:
+            self.skipTest('the cgroup cannot carry user attributes here')
+        config = os.path.join(self.tmp, 'config')
+        os.makedirs(config)
+        with open(os.path.join(config, 'heavy-job.json'), 'w') as handle:
+            json.dump({'oom_avoid_globs': [f'app.slice/{self.unit}']}, handle)
+        self.env = {key: value for key, value in os.environ.items()
+                    if key not in ('HEAVY_JOB_CGROUP_ROOT', 'HEAVY_JOB_XATTR_FAKE_DIR')}
+        self.env.update(HOME=os.path.join(self.tmp, 'home'), CLAUDE_TOOLKIT_CONFIG_DIR=config,
+                        HEAVY_JOB_DIR=os.path.join(self.tmp, 'state'), HEAVY_JOB_SYSTEMCTL=self.ctl,
+                        HEAVY_JOB_SAMPLES=os.path.join(self.tmp, 'samples.jsonl'))
+
+    def stop_scope(self, started):
+        subprocess.run([self.ctl, '--user', 'stop', self.unit], capture_output=True, timeout=20)
+        try:
+            started.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            started.kill()
+            started.wait()
+
+    def hj(self, *args):
+        return subprocess.run([sys.executable, SCRIPT, *args], env=self.env, capture_output=True, text=True,
+                              timeout=60, cwd=self.tmp)
+
+    def attr(self):
+        try:
+            return os.getxattr(self.path, 'user.oomd_avoid')
+        except OSError as err:
+            if err.errno == errno.ENODATA:
+                return None
+            raise
+
+    def test_apply_makes_the_real_cgroup_carry_the_attribute_and_reset_removes_it(self):
+        self.assertIsNone(self.attr())
+        before = json.loads(self.hj('oom-avoid', 'status', '--json').stdout)
+        self.assertEqual([row['unit'] for row in before['units']], [self.unit], 'the globs must match only the own scope')
+        self.assertFalse(before['units'][0]['effective'])
+        out = self.hj('oom-avoid', 'apply')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.attr(), b'1', 'the cgroup carries the attribute systemd-oomd reads')
+        shown = subprocess.run([self.ctl, '--user', 'show', '-p', 'ManagedOOMPreference', '--value', self.unit],
+                               capture_output=True, text=True, timeout=10).stdout.strip()
+        self.assertEqual(shown, 'avoid')
+        after = json.loads(self.hj('oom-avoid', 'status', '--json').stdout)['units'][0]
+        self.assertTrue(after['effective'], after)
+        out = self.hj('oom-avoid', 'reset')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIsNone(self.attr())
+        self.assertFalse(json.loads(self.hj('oom-avoid', 'status', '--json').stdout)['units'][0]['effective'])
 
 
 if __name__ == '__main__':

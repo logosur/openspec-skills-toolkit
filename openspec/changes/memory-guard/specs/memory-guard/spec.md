@@ -286,8 +286,49 @@ SHALL NOT count. It SHALL be off by default.
 
 - **GIVEN** the fake tree
 - **WHEN** a session runs `heavy-job oom-avoid status` and `heavy-job oom-avoid apply --dry-run`
-- **THEN** status lists each matching unit with its preference and the owner check; the dry run prints the lines and
-  calls nothing
+- **THEN** status lists each matching unit with its property, the attribute read from its cgroup and `efectivo: sí/no`
+  with the reason; the dry run prints the lines and calls nothing
+
+### Requirement: The oomd preference is effective and honest
+
+`oom-avoid apply` SHALL leave each matching cgroup carrying `user.oomd_avoid`, the attribute systemd-oomd reads, and say
+a unit is applied only after reading it back; otherwise it SHALL name the unit and exit non-zero. `status` SHALL
+report per unit the property, the attribute read from the cgroup and whether it is effective, never claiming more than
+it read.
+
+#### Scenario: apply leaves the attribute and reset removes it
+
+- **GIVEN** the fake tree and a fake `systemctl`
+- **WHEN** `oom-avoid apply` runs, and then `oom-avoid reset`
+- **THEN** after apply each matching cgroup carries `user.oomd_avoid` and the output says so from the read-back; after
+  reset none carries it and the output says so
+
+#### Scenario: an attribute that cannot be written is not reported as applied
+
+- **GIVEN** a cgroup whose attribute cannot be written
+- **WHEN** `oom-avoid apply` runs
+- **THEN** the unit is named as not effective on stderr, the output does not say the attribute is present, and the exit
+  code is 1; a failing `reset` exits 1 and keeps the marker so the next pass tries again
+
+#### Scenario: status does not claim what it has not read
+
+- **GIVEN** a unit whose property reads `avoid` and whose cgroup has no attribute
+- **WHEN** a session runs `oom-avoid status`
+- **THEN** it says `efectivo: no` and that oomd ignores it; an attribute that cannot be read is reported as unreadable,
+  not as absent
+
+#### Scenario: the periodic pass re-checks the attribute
+
+- **GIVEN** `oom_avoid` true, a job that runs and a matching unit without the attribute (a scope the app started later)
+- **WHEN** `heavy-job sample` runs
+- **THEN** only that unit is set; with every unit carrying the attribute, or with no job running, `systemctl` is not called
+
+#### Scenario: the attribute is real on a throwaway scope
+
+- **GIVEN** a user manager and a throwaway scope started by the test, the globs matching only it
+- **WHEN** `oom-avoid apply` runs, and then `reset`
+- **THEN** `getxattr(<its cgroup>, "user.oomd_avoid")` is `1` after apply and absent after reset; the test skips itself
+  where there is no user manager or no attribute support
 
 ### Requirement: Test files of this change are safe however they are started
 

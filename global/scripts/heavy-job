@@ -107,10 +107,17 @@ sessions and says how many sessions "fit": the most seen with the highest pressu
 
 oomd preference (`heavy-job oom-avoid status|apply|reset [--dry-run]`, config `oom_avoid`, default false): sets
 `ManagedOOMPreference=avoid|none` at runtime (`systemctl --user set-property --runtime`) on the live units matching
-`oom_avoid_globs` (the app scopes and the desktop shell). With `oom_avoid` true, a scoped `run`/`hold` applies avoid
+`oom_avoid_globs` (the app scopes and the desktop shell) AND writes or removes the cgroup attribute `user.oomd_avoid`
+that systemd-oomd actually reads (changing the property of a live unit does not make the user manager write it), then
+reads it back: it says "applied" only for a unit whose cgroup carries it, names each unit where it does not hold and
+exits 1. `status` shows, per unit, the property, the attribute read from the cgroup and "efectivo: sí/no" with the reason;
+it never claims oomd respects a preference it has not read. With `oom_avoid` true, a scoped `run`/`hold` applies avoid
 while its job runs and `run` puts `none` back when no other heavy-job job RUNS (it holds a slot; a detached unit that only waits for its turn
-does not count); after a `hold`, the next `sample` does it (the supervision watchdog runs it; without that module, `oom-avoid reset` by hand). avoid with no job running would only move oomd's pick to the shell or a project service, so it is never left
-on. Nothing persists across a restart. $HEAVY_JOB_SYSTEMCTL names systemctl (tests: a fake).
+does not count); after a `hold`, the next `sample` does it (the supervision watchdog runs it; without that module, `oom-avoid reset` by hand). The same `sample` pass
+re-checks, while a job runs, that every matching unit carries the attribute (the app starts a new scope each time it is
+relaunched) and applies it where it is missing. avoid with no job running would only move oomd's pick to the shell or a project service, so it is never left
+on. Nothing persists across a restart. $HEAVY_JOB_SYSTEMCTL names systemctl (tests: a fake); $HEAVY_JOB_XATTR_FAKE_DIR
+keeps the attributes in plain files (tests, where the filesystem has no user xattrs).
 
 Queue (first come, first served): a job is admitted only if it is the oldest live waiter. Without it, a
 weight-2 job (`--kind ml`) starves: each time one slot frees, a later weight-1 job takes it. Design:
@@ -231,8 +238,10 @@ HEAVY_JOB_LOADAVG /proc/loadavg, HEAVY_JOB_CPUS the core count and HEAVY_JOB_PRO
 from (with it, no orphan scan).
 """
 import argparse
+import errno
 import fcntl
 import glob
+import hashlib
 import json
 import os
 import re
@@ -1946,7 +1955,8 @@ def cmd_samples(args):
 # --------------------------------------------------------------------------------------------------------
 
 OOM_AVOID_MARKER = 'oom-avoid.json'
-OOMD_XATTRS = ('user.oomd_avoid', 'user.oomd_omit')
+OOMD_AVOID_XATTR = 'user.oomd_avoid'
+OOMD_XATTRS = (OOMD_AVOID_XATTR, 'user.oomd_omit')
 
 
 def oom_avoid_on():
@@ -1970,34 +1980,129 @@ def oom_avoid_units(root=None):
     return sorted(found.items())
 
 
+# The extended attribute systemd-oomd reads. Probed on a throwaway scope (systemd 255): the user manager writes it on
+# the cgroup when the unit is created with the property and when it re-realizes the cgroup (`daemon-reload`), NOT when
+# `set-property --runtime` changes the property of a live unit, and it does not remove it on `none` either. The cgroup
+# belongs to the user, so we write the attribute ourselves and read it back: the property keeps the manager consistent
+# with it on later reloads. $HEAVY_JOB_XATTR_FAKE_DIR (tests) keeps the attributes in plain files instead.
+
+def _fake_xattr(path, name):
+    return os.path.join(os.environ['HEAVY_JOB_XATTR_FAKE_DIR'], hashlib.sha1(f'{path}\0{name}'.encode()).hexdigest())
+
+
+def xattr_read(path, name):
+    """The attribute's value, or None when the cgroup does not carry it. Other errors propagate as OSError."""
+    if os.environ.get('HEAVY_JOB_XATTR_FAKE_DIR'):
+        try:
+            with open(_fake_xattr(path, name), 'rb') as handle:
+                return handle.read()
+        except FileNotFoundError:
+            return None
+    try:
+        return os.getxattr(path, name)
+    except OSError as err:
+        if err.errno in (errno.ENODATA, errno.ENOENT):
+            return None
+        raise
+
+
+def xattr_write(path, name, value):
+    if os.environ.get('HEAVY_JOB_XATTR_FAKE_DIR'):
+        if os.path.exists(os.path.join(os.environ['HEAVY_JOB_XATTR_FAKE_DIR'], 'DENY')):
+            raise PermissionError(errno.EPERM, 'Operation not permitted')
+        with open(_fake_xattr(path, name), 'wb') as handle:
+            handle.write(value)
+        return
+    os.setxattr(path, name, value)
+
+
+def xattr_remove(path, name):
+    if os.environ.get('HEAVY_JOB_XATTR_FAKE_DIR'):
+        if os.path.exists(os.path.join(os.environ['HEAVY_JOB_XATTR_FAKE_DIR'], 'DENY')):
+            raise PermissionError(errno.EPERM, 'Operation not permitted')
+        try:
+            os.remove(_fake_xattr(path, name))
+        except FileNotFoundError:
+            pass
+        return
+    try:
+        os.removexattr(path, name)
+    except OSError as err:
+        if err.errno not in (errno.ENODATA, errno.ENOENT):
+            raise
+
+
+def oom_read_xattrs(path):
+    """The oomd attributes this cgroup carries, e.g. ['user.oomd_avoid'], read from the cgroup itself. Raises OSError
+    when it cannot be read (no xattr support, a permission error): the caller must not take that for 'absent'."""
+    return [name for name in OOMD_XATTRS if xattr_read(path, name)]
+
+
+def oom_property(unit):
+    try:
+        result = subprocess.run([systemctl_bin(), '--user', 'show', '-p', 'ManagedOOMPreference', '--value', unit],
+                                capture_output=True, text=True, timeout=15)
+        if result.returncode == 0:
+            return result.stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def oom_apply_unit(unit, path, preference, dry_run=False):
+    """Put `preference` (avoid|none) on one unit and make it count: the runtime property and the cgroup's attribute.
+    Returns '' when it holds (the attribute read back from the cgroup matches), else the reason it does not."""
+    argv = [systemctl_bin(), '--user', 'set-property', '--runtime', unit, f'ManagedOOMPreference={preference}']
+    if dry_run:
+        print(' '.join(shlex.quote(part) for part in argv))
+        print(f'{"setxattr" if preference == "avoid" else "removexattr"} {OOMD_AVOID_XATTR} {path}')
+        return ''
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as err:
+        return f'systemctl: {type(err).__name__}'
+    if result.returncode != 0:
+        why = (result.stderr or result.stdout).strip().splitlines()[-1:]
+        return f'systemctl: {" ".join(why) or "código " + str(result.returncode)}'
+    try:
+        if preference == 'avoid':
+            xattr_write(path, OOMD_AVOID_XATTR, b'1')
+        else:
+            xattr_remove(path, OOMD_AVOID_XATTR)
+        present = bool(xattr_read(path, OOMD_AVOID_XATTR))
+    except OSError as err:
+        return f'la propiedad quedó puesta pero el atributo del cgroup no se pudo {"escribir" if preference == "avoid" else "quitar"} ({err.strerror or type(err).__name__})'
+    if present != (preference == 'avoid'):
+        return f'la propiedad quedó puesta pero el atributo {OOMD_AVOID_XATTR} {"no está" if preference == "avoid" else "sigue"} en el cgroup'
+    return ''
+
+
 def oom_set(preference, dry_run=False, quiet=False):
-    """`systemctl --user set-property --runtime <unit> ManagedOOMPreference=<preference>` on every match: runtime only,
-    gone with the unit or a reboot. Returns the number of units that failed."""
+    """On every unit that matches `oom_avoid_globs`: the runtime property (`systemctl --user set-property --runtime`,
+    gone with the unit or a reboot) and the cgroup attribute systemd-oomd reads, and it says `aplicado` only after
+    reading the attribute back. Returns the number of units where it does not hold."""
     failed = 0
     units = oom_avoid_units()
-    for unit, _path in units:
-        argv = [systemctl_bin(), '--user', 'set-property', '--runtime', unit, f'ManagedOOMPreference={preference}']
+    done = []
+    for unit, path in units:
+        why = oom_apply_unit(unit, path, preference, dry_run)
         if dry_run:
-            print(' '.join(shlex.quote(part) for part in argv))
             continue
-        try:
-            result = subprocess.run(argv, capture_output=True, text=True, timeout=15)
-            ok = result.returncode == 0
-            why = (result.stderr or result.stdout).strip().splitlines()[-1:] if not ok else []
-        except (OSError, subprocess.SubprocessError) as err:
-            ok, why = False, [type(err).__name__]
-        if not ok:
+        if why:
             failed += 1
-            print(f'heavy-job: oom-avoid {preference} en {unit} falló: {" ".join(why)}', file=sys.stderr)
-        elif not quiet:
-            print(f'{unit}: ManagedOOMPreference={preference}')
+            print(f'heavy-job: oom-avoid {preference} en {unit} NO es efectivo: {why}', file=sys.stderr)
+        else:
+            done.append(unit)
+            if not quiet:
+                print(f'{unit}: ManagedOOMPreference={preference}, atributo '
+                      f'{OOMD_AVOID_XATTR} {"presente" if preference == "avoid" else "ausente"} (leído del cgroup)')
     if not dry_run:
         marker = os.path.join(state_dir(), OOM_AVOID_MARKER)
         try:
             if preference == 'avoid' and units:
                 with open(marker, 'w') as handle:
                     json.dump({'at': time.time(), 'units': [unit for unit, _ in units]}, handle)
-            elif preference != 'avoid' and os.path.exists(marker):
+            elif preference != 'avoid' and not failed and os.path.exists(marker):
                 os.remove(marker)
         except OSError:
             pass
@@ -2016,34 +2121,62 @@ def oom_reset_if_idle(own=None):
     return True
 
 
+def oom_reconcile():
+    """While a job runs and `oom_avoid` is on, every matching unit must carry the attribute: the app starts a new scope
+    each time it is relaunched, and the attribute may be gone after a reload. Applies only where it is missing (reading
+    the attribute is cheap; the property is set only for those)."""
+    if not oom_avoid_on() or not running_jobs():
+        return 0
+    failed = 0
+    for unit, path in oom_avoid_units():
+        try:
+            if xattr_read(path, OOMD_AVOID_XATTR):
+                continue
+        except OSError:
+            pass
+        why = oom_apply_unit(unit, path, 'avoid')
+        if why:
+            failed += 1
+            print(f'heavy-job: oom-avoid avoid en {unit} NO es efectivo: {why}', file=sys.stderr)
+    return failed
+
+
 def oom_tidy():
     """Called by `sample` (each watchdog pass): if avoid was applied and no job is alive any more (a `hold` that ended,
-    a wrapper killed before its reset), put it back to `none`."""
+    a wrapper killed before its reset), put it back to `none`; if a job runs and `oom_avoid` is on, make sure each
+    matching unit (a scope the app started after the job did, say) carries the attribute."""
     if os.path.exists(os.path.join(state_dir(), OOM_AVOID_MARKER)):
-        oom_reset_if_idle()
+        if oom_reset_if_idle():
+            return
+    oom_reconcile()
 
 
 def oom_unit_state(unit, path, root):
-    preference = None
+    preference = oom_property(unit)
     try:
-        result = subprocess.run([systemctl_bin(), '--user', 'show', '-p', 'ManagedOOMPreference', '--value', unit],
-                                capture_output=True, text=True, timeout=15)
-        if result.returncode == 0:
-            preference = result.stdout.strip() or None
-    except (OSError, subprocess.SubprocessError):
-        pass
-    xattrs = []
-    for name in OOMD_XATTRS:
-        try:
-            if os.getxattr(path, name):
-                xattrs.append(name)
-        except OSError:
-            pass
+        xattrs, read_error = oom_read_xattrs(path), None
+    except OSError as err:
+        xattrs, read_error = [], err.strerror or type(err).__name__
     try:
         same_owner = os.stat(path).st_uid == os.stat(root).st_uid
     except OSError:
         same_owner = None
-    return {'unit': unit, 'preference': preference, 'xattrs': xattrs, 'same_owner': same_owner}
+    if read_error:
+        effective, why = False, f'no se pudo leer el atributo del cgroup ({read_error})'
+    elif OOMD_AVOID_XATTR not in xattrs:
+        effective = False
+        why = ('la propiedad dice avoid pero el cgroup no tiene el atributo: oomd la ignora'
+               if preference == 'avoid' else 'sin preferencia avoid: el cgroup no tiene el atributo')
+    elif same_owner is not True:
+        effective = False
+        why = ('el cgroup es de otro dueño que user@<uid>.service: oomd ignora el atributo' if same_owner is False
+               else 'no se pudo comprobar el dueño del cgroup')
+    else:
+        effective = True
+        why = ('atributo presente en un cgroup del mismo dueño que user@<uid>.service' +
+               ('' if preference == 'avoid' else f'; pero la propiedad dice {preference or "?"}: incoherente, un reload lo quitaría'))
+    return {'unit': unit, 'preference': preference, 'xattrs': xattrs, 'xattr_error': read_error,
+            'same_owner': same_owner, 'effective': effective, 'why': why}
 
 
 def cmd_oom_avoid(args):
@@ -2064,10 +2197,8 @@ def cmd_oom_avoid(args):
         print('No encuentro el cgroup del servicio del usuario (user@<uid>.service).')
         return 0
     for row in rows:
-        owner = {True: 'mismo dueño que user@ (oomd la respeta)', False: 'otro dueño: oomd la ignora',
-                 None: 'dueño desconocido'}[row['same_owner']]
-        print(f'  {row["unit"]}: ManagedOOMPreference={row["preference"] or "?"}, xattr '
-              f'{", ".join(row["xattrs"]) or "ninguna"}; {owner}')
+        print(f'  {row["unit"]}: propiedad ManagedOOMPreference={row["preference"] or "?"}; atributo del cgroup '
+              f'{", ".join(row["xattrs"]) or "ninguno"}; efectivo: {"sí" if row["effective"] else "no"}, {row["why"]}')
     if not rows:
         print('  ninguna unidad coincide con oom_avoid_globs')
     waiting = len(data['job_scopes']) - len(data['jobs_running'])
