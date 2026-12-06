@@ -120,3 +120,5 @@ One item, one commit, its test; the test fails without the change (checked by un
       applies avoid itself, so the pass that follows takes it off once no job runs (case: `oom_avoid` switched on
       while a `hold` already runs). Check: `OomReconcileTest.test_switching_on_while_a_job_runs_leaves_nothing_on_once_it_ends`
       in `test_heavy_job_oom_avoid.py`.
+- [x] 10.2 `oom-avoid apply` exits 1 when no unit matches (it protected nothing); `reset` and `apply --dry-run` still
+      exit 0. Check: `OomCommandTest.test_apply_that_matches_no_unit_fails_and_reset_does_not`.
