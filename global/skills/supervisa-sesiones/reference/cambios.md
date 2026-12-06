@@ -16,6 +16,19 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-06: la tarea de reanimación ya no activa el Remote Control; lo activas tú
+
+1. Lee en `vigilancia.md` la fila `RCOFF`. La tarea `reanimar-supervisoras` solo observa el Remote Control y lo anota:
+   nunca lo activa ni marca una sesión como rechazada (en una sesión abierta por una programación la app le pediría
+   permiso al desarrollador). Lo activas tú, que no necesitas diálogo. Una sesión que estaba `on` y perdió su proceso
+   (un reinicio de la app) sale en `RCOFF` sin esperar la gracia. Una sesión sin proceso solo sale si pasa la admisión
+   de memoria y el cupo de despertares de la pasada (la de preguntas primero); las demás quedan aplazadas
+   (`deferred=memory` o `cap`) y no son un fallo.
+2. Una vez ahora, si `remote_control_always` está activa y el proyecto no está en pausa: ejecuta `supervisor-lock rc` y
+   activa el Remote Control de tus sesiones que no estén `on`, primero las que tienen proceso. Despierta solo las que
+   `RCOFF` o el hook de fin de turno te propongan. Si una sesión tiene la marca `declined` puesta por la tarea antes de
+   este cambio, inténtalo igual: esa marca no era una negativa del desarrollador.
+
 ## 2026-12-05 (5): los workflows automáticos los decides tú, no el desarrollador
 
 1. Lee en `vigilancia.md` la sección «Workflows automáticos: decide la supervisora» y la fila `ACTIONS`. La clave
