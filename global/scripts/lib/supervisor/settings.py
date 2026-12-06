@@ -99,6 +99,7 @@ DEFAULTS = {
         'no_reports_grace_min': 10,
         'declined_wait_min': 120,
         'auto_adopt': True,
+        'wake_supervisor_without_session': False,
         'full_tokens': 130000,
         'max_chars': 6000,
         'max_items': 8,
@@ -368,8 +369,9 @@ def _valid_reports(raw):
     if isinstance(raw.get('session_titles'), list) and raw['session_titles'] and all(
             isinstance(v, str) and v.strip() for v in raw['session_titles']):
         out['session_titles'] = list(raw['session_titles'])
-    if isinstance(raw.get('auto_adopt'), bool):
-        out['auto_adopt'] = raw['auto_adopt']
+    for flag in ('auto_adopt', 'wake_supervisor_without_session'):
+        if isinstance(raw.get(flag), bool):
+            out[flag] = raw[flag]
     bounds = {'poll_s': (5, 3600), 'generate_grace_min': (1, 720), 'deliver_grace_min': (1, 1440),
               'notify_after_min': (1, 2880), 'retry_min': (1, 1440), 'max_attempts': (1, 20),
               'no_reports_grace_min': (0, 1440), 'declined_wait_min': (0, 10080), 'full_tokens': (1000, 10 ** 7),

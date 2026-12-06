@@ -110,15 +110,10 @@ without such a call SHALL NOT count.
 
 ### Requirement: An existing session with the reports title is adopted without opening one
 
-A session carries the reports title when its title, case, accents and spaces folded, is the configured title or that
-title as the toolkit's own child rename leaves it (`worker_session_title` around it, by the same `worker_title` rule):
-one function, `titles.is_reports_title`, decides it for adoption, for the child rename (which leaves such a session
-alone) and for the census of helpers. With `reports.auto_adopt` on, when a lock lacks its reports session and one or
-more non-archived app sessions in the lock's scope carry the reports title and are not the lock's questions or closing
-session, the first of the watchdog, `beat`, the watcher and the owner's developer turn to see them SHALL register the
-one with the most recent activity as the lock's `reports` and print one adoption line; the other candidates SHALL be
-listed and left untouched. A registered session is never replaced by a candidate. With such a session there SHALL be no
-`NOREPORTS`, no `REPORTDUE … no-session`, no block asking to open a session and no second series of reports.
+With `reports.auto_adopt` on and a lock lacking its reports session, the first of the watchdog, `beat`, the watcher and the
+owner's developer turn to see a non-archived session in its scope that carries the reports title SHALL register the one
+most recently active as `reports`, list the others and leave them untouched. One function, `titles.is_reports_title`
+(the configured title, or the one the child rename leaves, folded), serves adoption, the rename and the census.
 
 **Detector**: the app records scanned with `titles.is_reports_title` within the lock's scope.
 **Signal**: `REPORTS-ADOPTED <key> <id> «<title>»` and, with others, `REPORTS-OTHERS <key> <ids>`.
@@ -215,10 +210,10 @@ never be rewritten, and concurrent calls SHALL produce one file. Slots SHALL com
 The watchdog SHALL call `report --ensure --all` on every run, the supervisor's watcher SHALL call it for its lock every
 `reports.poll_s` seconds, and `beat` SHALL call it for its lock; their errors SHALL go to `report-errors.log` without
 changing their own output or exit code. A slot not generated within `generate_grace_min` of its instant SHALL be
-`MISSED`, and the next report's section 6 SHALL name it.
+`MISSED` in `report --status`; the next report SHALL NOT announce it.
 
 **Detector**: slot instant plus `generate_grace_min` against the files on disk.
-**Signal**: `MISSED <key> <slot>` in `report --status`; the sentence in section 6 of the next report.
+**Signal**: `MISSED <key> <slot>` in `report --status`.
 **Gate**: `report --status` exits 1 (the self-test's healthy probe fails on it).
 **Test**: each caller with a fake clock; a collector that raises.
 
@@ -235,8 +230,7 @@ changing their own output or exit code. A slot not generated within `generate_gr
 #### Scenario: Missed slot
 - **GIVEN** no generator ran between 10:00 and 10:20
 - **WHEN** `report --status --session <owner> --now <10:20>` runs
-- **THEN** it prints `MISSED <key> <today>T10:00` and exits 1, and the 18:00 report's section 6 names the 10:00 report as
-  not produced
+- **THEN** it prints `MISSED <key> <today>T10:00` and exits 1, and the 18:00 report does not name the 10:00 slot
 
 ### Requirement: The report is deterministic and nobody rewrites it
 
@@ -345,11 +339,9 @@ not presented SHALL be counted as noted decisions, with when they will be presen
 
 ### Requirement: The objectives come first and in words
 
-Section 1 SHALL print the registry's goal and every row of its `## Objetivos` table with its state in words (the
-canonical states mapped as in `design.md` D5, other states as written), each printed cell made readable by the
-composer: a loose internal code omitted with the brackets it leaves empty, and a cell longer than `objective_max_chars`
-cut after its last whole sentence that fits (or, when that would keep less than a third, between words with «…»); the
-summary line SHALL count objectives done of total.
+Section 1 SHALL print the registry's goal and every row of its `## Objetivos` table with its state in words, each cell
+made readable by the composer (a loose internal code omitted, a cell over `objective_max_chars` cut at a sentence), and a
+summary line counting objectives done of total.
 
 **Detector**: the registry parser of `collect`.
 **Signal**: the summary line («N de M objetivos hechos»).
@@ -377,12 +369,9 @@ summary line SHALL count objectives done of total.
 ### Requirement: Unreadable objective text goes back to the supervisor
 
 `report --lint --session <owner>` SHALL judge the report as it will be composed, never the registry as written, and
-print one `REPORTLINT <kind> <where> «<excerpt>»` line per finding — `no-objectives` (no table, or an empty one) and
-`internal-code` (a printed objective cell that held two or more internal codes, or that keeps fewer than two words once
-its code is omitted) — and exit 1 when there is any. What the composer already makes readable is never a finding: a
-canonical state with its command (`hecho (verificado: <comando>)`, the format the skill requires), a long cell, one
-loose code, the criterion of a done objective, and every cell of the work in flight (its units and ids are not printed
-as written). No finding may contradict a format the skill requires in the registry.
+print one `REPORTLINT <kind> <where> «<excerpt>»` line per finding (`no-objectives`, `internal-code`), exiting 1
+when there is any. What the composer already
+makes readable, and any format the skill requires in the registry, is never a finding.
 
 **Detector**: `report --lint`, over `reports.composed_registry`, the same function `collect` uses.
 **Signal**: the `REPORTLINT` lines, on demand.
@@ -516,20 +505,31 @@ marker as automatic.
 
 ### Requirement: When the reports session cannot deliver, the supervisor does
 
-For a slot unpublished `deliver_grace_min` minutes after its instant because the lock has no reports session, its record
-is archived or missing, its open was refused, the slot is `giveup`, or the answer was wrong, the watcher SHALL print
-`REPORTDUE <slot> <reason>` once per slot (also on guard). The owner's Stop hook SHALL then block, at most twice per
-slot, until a final text of the owner contains the stored report, which records `published_by: supervisor`.
+For a slot still unpublished `deliver_grace_min` minutes after its instant with no usable reports session or a failed one,
+the owner's Stop hook SHALL block, at most twice per slot, until its final text contains the stored report
+(`published_by: supervisor`). `REPORTDUE <slot> <reason>` SHALL wake the supervisor only when a registered session
+failed, or when `reports.wake_supervisor_without_session` is on; without a usable session nothing wakes it.
 
 **Detector**: slot age plus the lock's reports state.
-**Signal**: `REPORTDUE <slot> <reason>`.
+**Signal**: `REPORTDUE <slot> <reason>` (see above), and the Stop block itself.
 **Gate**: the owner's Stop block naming `report --show <slot> --session <owner>`.
 **Test**: `wait --guard` with a fake clock; hook payloads.
 
-#### Scenario: No reports session: the watcher tells the supervisor
-- **GIVEN** a lock without `reports` and the 10:00 slot generated and unpublished at 10:46
+#### Scenario: No reports session: nobody wakes the supervisor by default
+- **GIVEN** a lock without `reports` (or with an archived one, or after a refused open), `wake_supervisor_without_session`
+  false, and the 10:00 slot generated and unpublished at 10:46
+- **WHEN** the owner's watcher polls on guard
+- **THEN** it prints no `REPORTDUE`, and the stored report of the slot still exists
+
+#### Scenario: No reports session, the option on: the watcher tells the supervisor
+- **GIVEN** the same lock with `wake_supervisor_without_session` true
 - **WHEN** the owner's watcher polls on guard
 - **THEN** it prints `REPORTDUE <today>T10:00 no-session` once, and a second wait prints nothing for that slot
+
+#### Scenario: A registered reports session that failed still wakes the supervisor
+- **GIVEN** a registered reports session and the slot `giveup`
+- **WHEN** the owner's watcher polls on guard
+- **THEN** it prints `REPORTDUE <slot> giveup` once
 
 #### Scenario: The supervisor's turn must contain the report
 - **GIVEN** `REPORTDUE` for a slot and an owner turn whose final text is only its waiting line
@@ -537,13 +537,14 @@ slot, until a final text of the owner contains the stored report, which records 
 - **THEN** it blocks naming `report --show <slot> --session <owner>`; after a turn whose final text contains the stored
   report, the slot is `published_by` `supervisor`
 
-### Requirement: As a last resort the developer gets one notice per undelivered report
+### Requirement: As a last resort the developer gets one notice per report turn for the whole machine
 
 For a slot unpublished `notify_after_min` minutes after its instant, the watchdog SHALL print `REPORTUNSEEN <key> <slot>`
-and send one desktop notification per slot naming the project, the hour, why the report was not shown and what the
-developer can do. The notification SHALL NOT mark the slot published.
+and send one desktop notification for the report turn, for all supervisions together, naming how many projects have a
+report he has not seen, which ones, and which of them have no reports session. It SHALL NOT send one notification per
+project. The notification SHALL NOT mark the slot published.
 
-**Detector**: slot age against `notify_after_min`, the notice stamp per slot.
+**Detector**: slot age against `notify_after_min`, the machine's record of the last turn noticed.
 **Signal**: `REPORTUNSEEN` and the desktop notification.
 **Gate**: none beyond the notice: this rung only reaches the developer when no session can.
 **Test**: `watchdog --notify` with a stub notifier that counts calls.
@@ -551,7 +552,13 @@ developer can do. The notification SHALL NOT mark the slot published.
 #### Scenario: Last resort
 - **GIVEN** the slot still unpublished at 12:01 and the supervisor DEAD
 - **WHEN** `watchdog --notify` runs twice
-- **THEN** it prints `REPORTUNSEEN` and sends exactly one notification for that slot, and the slot stays unpublished
+- **THEN** it prints `REPORTUNSEEN` and sends exactly one notification for that report turn, and the slot stays unpublished
+
+#### Scenario: Two supervisions, one notice
+- **GIVEN** two supervisions with an unpublished slot of the same turn, only one of them without a reports session
+- **WHEN** `watchdog --notify` runs at 12:01 and again at 12:16
+- **THEN** one notification names both projects and marks only the one without a session as such, and the next report
+  turn sends one notification again
 
 ### Requirement: A full reports session is recycled when recycling is on
 

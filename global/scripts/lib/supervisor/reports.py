@@ -753,6 +753,17 @@ def due_slots(owner, now):
         return []
 
 
+NO_SESSION_REASONS = ('no-session', 'archived', 'declined')   # no usable reports session: only the supervisor is left
+
+
+def waking_slots(due):
+    """The `due_slots` that may wake a supervisor with `REPORTDUE`: those whose reports session exists and failed. A
+    slot with no usable session waits for the supervisor's next natural turn unless `wake_supervisor_without_session`."""
+    if settings.REPORTS['wake_supervisor_without_session']:
+        return list(due)
+    return [(slot, why) for slot, why in due if why not in NO_SESSION_REASONS]
+
+
 REASON_WORDS = {
     'no-session': 'la supervisión no tiene sesión de informes',
     'archived': 'la sesión de informes está archivada o ya no existe',
@@ -778,13 +789,35 @@ def unseen_slots(owner, now):
         return []
 
 
-def unseen_notice(owner, slot, reason):
-    """(title, text) of the one desktop notice of an undelivered report: project, hour, why, and what he can do."""
-    why = REASON_WORDS.get(reason, 'todavía no ha podido mostrarse')
-    return (f'Informe sin entregar: {project_name(owner)}',
-            f'El informe de las {slot[11:16]} de {project_name(owner)} no ha llegado a mostrarse: {why}. Puedes pedirlo '
-            f'escribiendo en la sesión supervisora «enséñame el informe de las {slot[11:16]}», o abrir una sesión con '
-            f'el título exacto «{reports_session_title(owner)}».')
+def notice_path():
+    """The machine's record of the last report turn a desktop notice was sent for (rung 3 is one notice per turn)."""
+    return os.path.join(util.home(), 'report-notice.json')
+
+
+def noticed_turn():
+    return (util.read_json(notice_path(), {}) or {}).get('turn')
+
+
+def record_noticed(turn, now):
+    os.makedirs(os.path.dirname(notice_path()), exist_ok=True)
+    util.write_json_atomic(notice_path(), {'turn': turn, 'at': now})
+
+
+def turn_notice(turn, items):
+    """(title, text) of the one desktop notice of a report turn for the whole machine: how many projects have a report
+    he has not seen, which ones, and which of them have no reports session (their report waits in the supervisor)."""
+    hour = turn[11:16]
+    names = sorted({project_name(owner) for owner, _, _ in items})
+    lonely = sorted({project_name(owner) for owner, _, why in items if why in NO_SESSION_REASONS})
+    many = len(names) != 1
+    text = (f'{len(names)} {"proyectos tienen" if many else "proyecto tiene"} un informe que aún no has visto: '
+            f'{", ".join(names)}.')
+    if lonely:
+        text += (f' Sin sesión de informes: {", ".join(lonely)}. Su informe sale en la sesión supervisora en cuanto '
+                 f'vuelva a trabajar; para verlo ya, escribe en ella «enséñame el informe de las {hour}».')
+    if len(lonely) < len(names):
+        text += ' Los demás están en la sesión de informes de cada proyecto.'
+    return f'Informes de estado de las {hour}', text
 
 
 def mark_notified(key, slot, now):

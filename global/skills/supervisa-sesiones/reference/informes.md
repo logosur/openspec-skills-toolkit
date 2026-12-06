@@ -35,12 +35,17 @@ entiende (sin tabla de objetivos, o un objetivo con dos o más códigos o que se
    informe entre dos líneas `---`. Su único turno es repetirlo tal cual. El hook de fin de turno compara su mensaje
    con el guardado: si coincide, el hueco queda `published` por `reports`; si no, le devuelve el turno una vez, y tras
    `reports.max_attempts` intentos fallidos el hueco pasa a `giveup`.
-2. **La supervisora.** Si no hay sesión, está archivada, la app se negó, se rindió o contestó otro texto, el vigilante
-   (también de guardia) te da `REPORTDUE <hueco> <motivo>` una vez por hueco. En tu siguiente fin de turno el hook te
-   pide, como mucho dos veces por hueco, que ejecutes `$L report --show <hueco> --session <tu id>` y pongas ese texto
-   entero como mensaje final. Eso lo deja `published` por `supervisor`.
+2. **La supervisora.** Si no hay sesión, está archivada, la app se negó, se rindió o contestó otro texto, en tu siguiente
+   fin de turno (el que ya ibas a tener por otra razón) el hook te pide, como mucho dos veces por hueco, que ejecutes
+   `$L report --show <hueco> --session <tu id>` y pongas ese texto entero como mensaje final. Eso lo deja `published`
+   por `supervisor`. **Sin sesión de informes nadie te despierta para esto**: el informe se compone igual y queda
+   guardado, y si no llegas a entregarlo lo releva el siguiente. Solo si la sesión de informes existe y falló
+   (`giveup`, `wrong-text`) el vigilante, también de guardia, te da `REPORTDUE <hueco> <motivo>` una vez por hueco;
+   con `reports.wake_supervisor_without_session` activa (apagada por defecto) también para `no-session`, `archived` y
+   `declined`.
 3. **El escritorio.** Si pasan `reports.notify_after_min` minutos y el hueco sigue sin entregar, el vigía imprime
-   `REPORTUNSEEN <clave> <hueco>` y manda una notificación («Informe sin entregar…») una sola vez por hueco. Una
+   `REPORTUNSEEN <clave> <hueco>` y manda **una sola notificación por franja para toda la máquina** («Informes de
+   estado de las …»): cuántos proyectos tienen un informe sin ver, cuáles, y cuáles no tienen sesión de informes. Una
    notificación no entrega nada: el hueco sigue sin publicar y el siguiente informe vuelve a nombrarlo.
 
 Motivos de `REPORTDUE`: `no-session`, `archived`, `declined`, `giveup`, `wrong-text`.
@@ -59,8 +64,10 @@ Motivos de `REPORTDUE`: `no-session`, `archived`, `declined`, `giveup`, `wrong-t
   genera `TURN`, `STATUS`, `IDLE`, `HUNG`, `HANDOFF`, `CLOSABLE` ni `NOWAKE`.
 - **Fuera de un turno del desarrollador** el hook no puede abrir una sesión (la app solo lo permite entonces): un turno
   automático (aviso de tarea, vigilante, otra sesión) no bloquea por la falta de la sesión de informes. Lo que sí
-  funciona sin él es la escalera: el informe se genera, `REPORTDUE` y el hook de la supervisora lo entregan en su propia
-  ventana, y la notificación llega al escritorio. La sesión se abre en el primer turno que escriba el desarrollador.
+  funciona sin él es la escalera: el informe se genera y se guarda, el hook de la supervisora lo entrega en su propia
+  ventana en el siguiente turno que tenga (sin despertarla para eso), y una notificación por franja llega al
+  escritorio. La sesión la abres tú en el primer turno que escriba el desarrollador. Ninguna tarea programada abre
+  sesiones: la app pide permiso al desarrollador para eso.
 - **Modo reserva, pausa y máquina en espera:** durante un episodio de reserva se sigue generando pero no se despierta a
   nadie; después solo se entrega el hueco más reciente y los anteriores pasan a `superseded`. Un proyecto en pausa no
   genera nada y lo saltado no se recupera después.

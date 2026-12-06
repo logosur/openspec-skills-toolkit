@@ -177,7 +177,8 @@ Datos tomados a las <HH:MM>. Próximo informe: <weekday> a las <HH:MM>.
 - **Waker:** `revive` (run by the app task every 15 min, F7) plans a target with `reason: report` for the newest
   generated, unpublished, not superseded slot of each active lock whose `reports` session has a non-archived record.
   One target per lock and run; `retry_min` (15) between attempts; `max_attempts` (3) per slot, after which the slot is
-  `giveup` and D9 takes over. A busy reports session is skipped (`BUSY`).
+  `giveup` and D9 takes over. A busy reports session is skipped (`BUSY`). The task only sends a message to a session
+  that exists; it never opens one, and this change does not touch its text (D10).
 - **Message:** the marker `reports_marker` (default `[informe de supervisión]`), one line of instructions and the report
   between two `---` lines:
 
@@ -220,10 +221,17 @@ the cross-session form; this is a second guard).
 | Rung | Condition (detector) | Signal | Gate / action |
 |---|---|---|---|
 | 1 | slot generated, reports session registered | — | D7 |
-| 2 | not published `deliver_grace_min` (45) after its instant, and: no reports session, or its record archived or missing, or the slot is `giveup`, or the last open was refused | watcher line `REPORTDUE <slot> <reason>` (also on guard), once per slot | the supervisor's Stop gate blocks until it runs `report --show <slot> --session <owner>` and its final text contains the stored report as one block; at most 2 blocks per slot; then `published_by: supervisor` |
-| 3 | not published `notify_after_min` (120) after its instant | watchdog `REPORTUNSEEN <key> <slot>` | one desktop notification per slot (`notified_at`): project, hour, why it was not shown, and what the developer can do (write in the supervisor, or open a session with the exact title) |
+| 2 | not published `deliver_grace_min` (45) after its instant, and: no reports session, or its record archived or missing, or the slot is `giveup`, or the last open was refused | the supervisor's Stop gate, at the end of any turn it takes anyway; watcher line `REPORTDUE <slot> <reason>` (also on guard) only when the reports session exists and failed (`giveup`, `wrong-text`), or with `wake_supervisor_without_session` on | the supervisor's Stop gate blocks until it runs `report --show <slot> --session <owner>` and its final text contains the stored report as one block; at most 2 blocks per slot; then `published_by: supervisor` |
+| 3 | not published `notify_after_min` (120) after its instant | watchdog `REPORTUNSEEN <key> <slot>` | **one** desktop notification per report turn for the whole machine (`report-notice.json`, `notified_at` in each slot): how many projects have a report he has not seen, which, and which of them have no reports session |
 
 - Reasons: `no-session`, `archived`, `declined`, `giveup`, `wrong-text`.
+- *Changed after the independent review (2026-12-05):* the first version woke the supervisor with `REPORTDUE` for every
+  reason, so a supervision without a reports session was woken three times a day only to paste a report: with ten
+  supervisions about thirty wakes of a large context a day, each several times the cost of a helper's wake (D7). Now the
+  reasons without a usable session (`no-session`, `archived`, `declined`) never wake a resting supervisor
+  (`reports.wake_supervisor_without_session`, `false` by default): the report is composed and kept in the supervision's
+  report folder anyway, the supervisor's Stop gate hands it over in the next turn it takes for any other reason, and
+  the next slot replaces what is left. The desktop notice was per project and slot (thirty a day); it is one per slot.
 - *Why 45 min:* three task runs after the slot. *Why 120:* the supervisor's watcher may back off up to 2 h only when
   nothing happens; `REPORTDUE` is an event, so 120 min leaves at least one wake.
 - A notification is not a delivery: the slot stays unpublished and the next report names it.
@@ -253,8 +261,14 @@ the cross-session form; this is a second guard).
   before the next developer turn.
 - **Outside a developer turn** (the supervisor was started or woken by another session, a task or a notice; H1 aside):
   - the supervisor does not call `start_session`, retry it or work around it, and shows no card;
-  - reports are still generated every slot (D3) and delivered by rung 2 in the supervisor's own session, so the
-    developer still gets every report;
+  - **no scheduled task opens the session.** A session started by a schedule asks the developer to approve every
+    session-management tool (the app does it even in bypass mode), and the `reanimar-supervisoras` task already lists
+    `start_session` among the tools it must never use (`scheduled-task-approval` rule of the validator), so the opener
+    stays the supervisor in a developer turn: detector `lacks_reports`, signal `SIN SESIÓN DE INFORMES` and `NOREPORTS`,
+    gate the Stop block above (once per developer turn, then `declined_wait_min` after a refusal);
+  - reports are still generated every slot (D3), kept in the supervision's report folder and handed over by rung 2 in
+    the supervisor's own session the next time it takes a turn (nobody wakes it for that, D9), so the developer still
+    gets the report, and one desktop notice per slot for the whole machine tells him which projects wait;
   - the gap is visible: the beat hint, `NOREPORTS`, the flag in `list`, section 6 of each report («La supervisión aún
     no tiene su sesión de informes; los informes salen en la sesión supervisora»);
   - the session is opened in the first turn the developer writes in the supervisor (the gate above), or adopted at once
@@ -291,8 +305,9 @@ the cross-session form; this is a second guard).
 | Lock released | none for that lock | none | none |
 
 Slots skipped while paused or on standby are neither generated nor named later. After `project-pause resume`, the next
-slot is generated as usual. A slot not generated in time for another reason is `MISSED` in `report --status` and named
-in the next report («El informe de las 02:00 no se generó»).
+slot is generated as usual. A slot not generated in time for another reason is `MISSED` in `report --status` only: the
+next report does not name it (the developer never saw the slot, so a line about it would be a puzzle, not information).
+Slots that were generated but could not be delivered are still named («no se pudo entregar»).
 
 ### D13 — Sections a project adds
 
@@ -405,10 +420,13 @@ or empty give the default list.
 
 ## Risks / Trade-offs
 
-- **Cost.** About two plan points a day for ten locks (D7). Mitigation: the cheapest row, tool-free turns, D11.
+- **Cost.** About two plan points a day for ten locks with a reports session (D7). Without one, nothing is woken: the
+  thirty daily wakes of a supervisor's large context the first version caused are gone (D9). Mitigation: the cheapest
+  row, tool-free turns, D11.
 - **The developer reads the report twice** if H2 holds (D7).
 - **A supervisor that never gets a developer turn** never opens the session; rung 2 keeps him informed in the
-  supervisor's window, and the gap is visible in every report.
+  supervisor's window the next time it works, one desktop notice per slot tells him which projects have a report
+  waiting, and the gap is visible in every report. Nothing wakes the supervisor for it (D9).
 - **Clock and time zone.** Slots use `zoneinfo`; a daylight-saving change can make a slot instant not exist or repeat.
   A missing local time maps to the next existing minute; a repeated one is the first occurrence. Tested in task 2.3.
 - **A project's section command** is code from the repository; D13's rails limit what runs.
