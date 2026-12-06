@@ -277,6 +277,10 @@ def trim(targets, data, before, lines, extra_cap=None):
     if extra_cap and targets:
         try:
             util.write_json_atomic(_release_path(), {'at': time.time()})
-        except OSError:
-            pass
+        except OSError as err:
+            # Without the record the window cannot be kept: the next pass releases one again. Say so, so that nobody
+            # reads the stream of wake-ups as the window failing.
+            lines.append(f'NOWINDOW-MEMORY the release record {RELEASE_FILE} cannot be written ({err.strerror or type(err).__name__}): '
+                         'the memory cap falls back to one supervisor per pass')
+            util.hook_log('revive.log', f'NOWINDOW-MEMORY {type(err).__name__}')
     return targets

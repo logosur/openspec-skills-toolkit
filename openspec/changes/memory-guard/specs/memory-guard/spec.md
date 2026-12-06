@@ -209,6 +209,13 @@ and ask for no action. A held pass SHALL still spend no attempt.
 - **THEN** exactly one target goes through in all, with one attempt spent; the others get `DEFER` notes and no attempt; after
   the window the next one goes through, and with a window of 0 each pass releases one as before
 
+#### Scenario: an unwritable release record is said
+
+- **GIVEN** held past the cap and a `memory-release.json` that cannot be written
+- **WHEN** the task runs `revive --json`
+- **THEN** one target goes through and the notes carry `NOWINDOW-MEMORY`, saying that the cap falls back to one supervisor
+  per pass; with a record that can be written there is no such note
+
 #### Scenario: pressure above the limit
 
 - **GIVEN** held for 90 minutes and pressure 40 % against a limit of 25 %
