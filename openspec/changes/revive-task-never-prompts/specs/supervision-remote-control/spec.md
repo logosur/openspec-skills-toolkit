@@ -66,7 +66,10 @@ a process again, until an `on` report. The grace SHALL apply only to a session t
 A session that needs a wake SHALL be proposed (`RCOFF`, end-of-turn block) only when `heavy-job memory --need` answers
 GO for the wakes granted, at most `rc_wakes_per_pass` per `rc_wake_pass_min` machine-wide, questions session first, then
 the closing session, then the other children. The cap SHALL hold when several supervisors admit at the same time:
-reading, deciding and writing the grants SHALL happen under one lock. A session left out SHALL be shown as deferred in `rc`, `sessions` and
+reading, deciding and writing the grants SHALL happen under one lock. A wake of a closing session or a child SHALL
+NOT be granted while another supervision has a questions session waiting, noted less than three windows ago. With
+memory GO and the defaults, the questions sessions SHALL have Remote Control again in less than 20 minutes from the
+moment their supervisors are back. A session left out SHALL be shown as deferred in `rc`, `sessions` and
 `status`, and SHALL NOT be signalled or block the end of a turn.
 
 #### Scenario: Memory WAIT
@@ -86,6 +89,20 @@ reading, deciding and writing the grants SHALL happen under one lock. A session 
 - **GIVEN** 10 processes admitting distinct sessions at the same moment, `rc_wakes_per_pass` 3 and memory GO
 - **WHEN** each runs the admission
 - **THEN** exactly 3 wakes are granted in all, and exactly those 3 are recorded
+
+#### Scenario: Another supervision's questions session goes first
+
+- **GIVEN** another supervision noted a questions session waiting a moment ago, and this supervision has a questions
+  session and a child without a process, memory GO
+- **WHEN** this supervisor ends its turn
+- **THEN** its questions session is proposed and its child is `deferred=priority`, until that note is three windows old
+
+#### Scenario: 10 questions sessions and 19 auxiliaries after an app restart
+
+- **GIVEN** 10 supervisions back when the app returns, each with a questions session and 19 auxiliaries in all, none
+  with a process, memory GO and the defaults
+- **WHEN** their watchers poll every 2 minutes
+- **THEN** every questions session is on in less than 20 minutes, before the auxiliaries; with memory WAIT none is woken
 
 #### Scenario: Sessions with a process need no admission
 

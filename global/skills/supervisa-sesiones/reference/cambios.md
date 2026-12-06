@@ -23,8 +23,8 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
    permiso al desarrollador). Lo activas tú, que no necesitas diálogo. Una sesión sin proceso (un reinicio de la app), se
    anotara `on` u `off`, sale en `RCOFF` sin esperar la gracia, y sigue saliendo después de despertarla hasta que anotes
    `on`. Una sesión sin proceso solo sale si pasa la admisión
-   de memoria y el cupo de despertares de la pasada (la de preguntas primero); las demás quedan aplazadas
-   (`deferred=memory` o `cap`) y no son un fallo.
+   de memoria y el cupo de despertares de la pasada (2 cada 2 minutos en toda la máquina; las de preguntas de todas las
+   supervisiones primero); las demás quedan aplazadas (`deferred=memory`, `cap` o `priority`) y no son un fallo.
 2. Una vez ahora, si `remote_control_always` está activa y el proyecto no está en pausa: ejecuta `supervisor-lock rc` y
    activa el Remote Control de tus sesiones que no estén `on`, primero las que tienen proceso. Despierta solo las que
    `RCOFF` o el hook de fin de turno te propongan. Si una sesión tiene la marca `declined` puesta por la tarea antes de
