@@ -122,8 +122,11 @@ def collect(target: Path, ov, installed: dict) -> list[Entry]:
     if 'supervision' in mods:
         sweep = (f'# archive the cloud test runners nobody needs any more; "-" so a failure never marks the watchdog failed\n'
                  f'ExecStart=-/usr/bin/env python3 {cdir}/scripts/cloud-tests sweep') if 'scripts/cloud-tests' in files else ''
+        sample = (f'# one memory sample per pass (heavy-job samples summarises them); "-" so it never marks the watchdog failed\n'
+                  f'ExecStart=-/usr/bin/env python3 {cdir}/scripts/heavy-job sample') if 'scripts/heavy-job' in files else ''
         out.append(Entry('supervisor-watchdog', 'own', {
-            'supervisor-watchdog.service': render('supervisor-watchdog.service.in', {'CLAUDE_DIR': cdir, 'CLOUD_TESTS_SWEEP': sweep}),
+            'supervisor-watchdog.service': render('supervisor-watchdog.service.in', {'CLAUDE_DIR': cdir, 'CLOUD_TESTS_SWEEP': sweep,
+                                                                                    'MEMORY_SAMPLE': sample}),
             'supervisor-watchdog.timer': render('supervisor-watchdog.timer.in', {})}, ['supervisor-watchdog.timer']))
         if _piece_config(target, 'app-relaunch').get('enabled') is True:
             relaunch = f'/usr/bin/env python3 {cdir}/scripts/app-relaunch check'

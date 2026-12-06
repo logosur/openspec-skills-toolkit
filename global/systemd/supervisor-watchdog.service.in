@@ -6,3 +6,4 @@ Type=oneshot
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/usr/bin/env python3 @CLAUDE_DIR@/scripts/supervisor-lock watchdog --notify --nudge
 @CLOUD_TESTS_SWEEP@
+@MEMORY_SAMPLE@
