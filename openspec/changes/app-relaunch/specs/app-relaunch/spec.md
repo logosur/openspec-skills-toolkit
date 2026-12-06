@@ -241,6 +241,13 @@ write no unit. `--dry-run` SHALL never launch, notify or write state.
 - **WHEN** `check` runs and `./install.sh services` runs
 - **THEN** `check` prints `OFF`, no fake is called, no state is written, and no `app-relaunch` unit is written
 
+#### Scenario: Turned off again after it was on
+
+- **GIVEN** the piece was on and `./install.sh services --enable` wrote and enabled the two units
+- **WHEN** the piece is turned off and `./install.sh services` runs again
+- **THEN** it disables `app-relaunch.timer`, removes both units it wrote, runs a daemon-reload and drops them from its
+  record; a unit edited since stays and is reported, and a second run has nothing left to remove
+
 #### Scenario: On, the units
 
 - **GIVEN** the piece turned on in the override

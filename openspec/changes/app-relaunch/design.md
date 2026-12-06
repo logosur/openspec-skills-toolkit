@@ -138,6 +138,12 @@ rehearsal).
 `enabled` false, `after_min` 3, `max_per_hour` 3, `hold_max_min` 120, `desktop_id` `com.anthropic.Claude`,
 `process_name` `claude-desktop`, `notify_title`, `notify_text`. A value of the wrong shape keeps the code's default
 (`load_checked`). Off: `check` prints `OFF` and touches nothing, and `services` writes no unit.
+- Turning it off after it was on: `services` retires what it wrote (the same rule `uninstall` applies): the timer is
+  disabled with `systemctl --user disable --now` only if the record says it was enabled, both unit files are removed
+  when their hash still matches what was written (an edited or foreign file is kept and reported), a daemon-reload
+  follows and the record forgets them. The other conditioned entry, `fallback-mode`, is left as it was: it does not
+  write units of its own, and changing it is not part of this change. A timer that stayed behind kept firing every
+  minute and printing `OFF`, which contradicted the README.
 
 ## D12. Dry run and tests
 
