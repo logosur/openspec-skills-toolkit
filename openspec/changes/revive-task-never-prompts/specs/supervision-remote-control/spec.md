@@ -33,13 +33,27 @@ reported.
 ### Requirement: The script decides whether a session needs a wake
 
 `supervisor-lock rc` SHALL compute `needs_wake` from whether the session has a live CLI process, whatever `--wake`
-said. A session last reported `on` that has no live process SHALL count as off at once, without `rc_off_grace_min`.
+said. A reported session (`on` or `off`) that has no live process SHALL count as lost: off at once, without
+`rc_off_grace_min`, and a later `off` report SHALL NOT restart any grace. A lost session SHALL stay lost after it gets
+a process again, until an `on` report. The grace SHALL apply only to a session that has a process and is off.
 
 #### Scenario: Remote Control lost with the process
 
 - **GIVEN** a questions session reported `on` whose process is gone, and `rc_off_grace_min` 30
 - **WHEN** its supervisor's watcher polls
 - **THEN** `RCOFF` names it at once and `rc` shows it `off` with `needs_wake`
+
+#### Scenario: The task writes off after an app restart
+
+- **GIVEN** a questions session reported `on`, its process gone, `rc_off_grace_min` 30 and memory GO
+- **WHEN** the task reports it `off` and the supervisor's watcher polls
+- **THEN** `RCOFF` names it at once and the end-of-turn block names it
+
+#### Scenario: A lost session woken again
+
+- **GIVEN** a lost questions session that its supervisor woke, with no `on` report yet
+- **WHEN** the watcher polls or the supervisor ends its turn
+- **THEN** it is still lost and named, and an `on` report clears it
 
 #### Scenario: A live session reported off
 

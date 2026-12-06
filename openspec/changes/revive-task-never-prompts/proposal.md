@@ -27,9 +27,9 @@ session. A wake therefore has to pass the machine's memory admission and be spre
   (tools that ask for approval in a scheduled session, each with its reason). Naming a tool to forbid it («no llames
   nunca a…», "never call…") is not an order to call it.
 - **`supervisor-lock rc` computes what it can.** Whether a session needs a wake comes from the script (a live CLI
-  process for that session, as the census column `live`), not from the task's `--wake` (still accepted). A session last
-  seen with Remote Control on that has lost its process has lost Remote Control too: it is signalled at once, without the
-  grace. `--declined` stays for a real refusal a supervisor receives.
+  process for that session, as the census column `live`), not from the task's `--wake` (still accepted). A reported session
+  without a process has lost Remote Control: it is signalled at once, without the grace, whatever the task writes on it
+  afterwards, and stays lost after a wake until an `on` report. `--declined` stays for a real refusal a supervisor receives.
 - **Memory admission and pacing of wakes.** A session that needs a wake is proposed (in `RCOFF` and in the end-of-turn
   block) only when `heavy-job memory --need <rc_wake_need_pct x wakes>` answers GO, at most `rc_wakes_per_pass`
   machine-wide per `rc_wake_pass_min`, the questions session first, then the closing session, then the other children.

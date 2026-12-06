@@ -36,11 +36,16 @@ the old task is a fixture copied from the task before this change (`tasks.md` 2.
 column `live`). From that:
 
 - `needs_wake` is `true` when the session has no live process. The task's `--wake` is accepted and ignored for this.
-- Remote Control lives only while the session has a process. A session last reported `on` that now has no process has
-  lost it: it counts as off at once, with no grace (`lost`), so the supervisor hears of it in its next poll instead of
-  after the task's next run plus the grace.
-- A session reported `off` keeps the grace from `off_since`, as before. A session never reported is left to the task's
-  next report.
+- Remote Control lives only while the session has a process. A reported session (`on` or `off`) that has no process
+  has lost it: it counts as off at once, with no grace (`lost`), so the supervisor hears of it in its next poll instead
+  of after the task's next run plus the grace. After an app restart the task writes `off` on every session it sees;
+  that write restarts nothing, because lost depends on the process, not on what was written.
+- Lost is sticky: the script stores `lost_at` the first time it sees the reported session without a process (`rc`, the
+  watcher, the end-of-turn hook, `--report off`), and only an `on` report clears it. A lost session that its supervisor
+  woke has a process again but still no Remote Control; without the mark the grace would hide it.
+- The grace (`off_since` + `rc_off_grace_min`) is only for a session that has a process and is off: someone switched it
+  off by hand. A session never reported is left to the task's next report (covering it would need the full read of
+  the app's records in the end-of-turn hook, which its time budget does not allow).
 
 ## D4. A wake is a local session start: memory admission and pacing
 
