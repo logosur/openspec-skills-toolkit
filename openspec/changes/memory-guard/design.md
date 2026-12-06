@@ -217,4 +217,5 @@ memory pressure is generated, nothing real is killed. At most five test files pe
 
 - **H1** oomd's pick with D1+D6 on (see D6). Measured only by the D5 series after the operator enables D6.
 - **H2** that the app's scope still ranks first with D1 alone (D1, INFERENCIA). Same measurement.
-- **H3** whether `some` or `full` is what oomd compares (D3). The admission uses `some`, which is safe either way.
+- **H3** whether `some` or `full` is what oomd compares (D3). The admission uses `some`, which is safe either way
+  (decision of 2026-12-06: `some` stays; so does `pdeathsig: true` as the default, see D2).
