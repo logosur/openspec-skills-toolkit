@@ -61,6 +61,12 @@ user has an active local graphical session, and this host holds a supervisor loc
 - **WHEN** `check` runs
 - **THEN** it prints `NO-SUPERVISION` and launches nothing
 
+#### Scenario: Another user's processes are never read
+
+- **GIVEN** processes of another user and a zombie of this one, next to the app
+- **WHEN** `check` scans the process table
+- **THEN** it opens the command line only of this user's live processes
+
 #### Scenario: A stale lock still counts
 
 - **GIVEN** a lock whose heartbeat is hours old
@@ -270,7 +276,8 @@ write no unit. `--dry-run` SHALL never launch, notify or write state.
 
 - **GIVEN** the piece turned on in the override
 - **WHEN** `./install.sh services` runs
-- **THEN** it writes `app-relaunch.service` and `app-relaunch.timer`, the service running `app-relaunch check`
+- **THEN** it writes `app-relaunch.service` and `app-relaunch.timer`, the service running `app-relaunch check`, with a finite
+  `TimeoutStartSec` so that a read that blocks cannot hang the timer for good
 
 #### Scenario: Rehearsal
 

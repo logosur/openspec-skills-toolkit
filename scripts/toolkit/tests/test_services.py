@@ -266,6 +266,7 @@ class AppRelaunchIsGatedByItsConfig(ServicesBase):
                       '/usr/bin/env python3 %h/.claude/scripts/app-relaunch check', service)
         self.assertNotRegex(service, r'(?m)^Environment=')
         self.assertNotIn(str(self.home), service)
+        self.assertRegex(service, r'(?m)^TimeoutStartSec=\d+(s|min)$')       # a oneshot has no start timeout by default
         timer = (self.units / 'app-relaunch.timer').read_text()
         self.assertIn('OnUnitActiveSec=1min', timer)
         self.assertIn('AccuracySec=5s', timer)

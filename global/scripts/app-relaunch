@@ -227,17 +227,22 @@ def app_pids(root: str, name: str, uid: int | None = None) -> list[int] | None:
         try:
             with open(os.path.join(base, 'status'), encoding='utf-8', errors='replace') as fh:
                 status = fh.read()
-            with open(os.path.join(base, 'cmdline'), 'rb') as fh:
-                argv = [a.decode('utf-8', 'replace') for a in fh.read().split(b'\0') if a]
         except OSError:
             continue
         fields = dict(line.split(':', 1) for line in status.splitlines() if ':' in line)
         try:
             if int(fields.get('Uid', '').split()[0]) != uid:
-                continue
+                continue                    # another user's process: its command line is never read
         except (IndexError, ValueError):
             continue
-        if fields.get('State', '').strip().startswith('Z') or not argv:
+        if fields.get('State', '').strip().startswith('Z'):
+            continue
+        try:
+            with open(os.path.join(base, 'cmdline'), 'rb') as fh:
+                argv = [a.decode('utf-8', 'replace') for a in fh.read().split(b'\0') if a]
+        except OSError:
+            continue
+        if not argv:
             continue
         if HELPER.search(' '.join(argv)):      # one string or several arguments: Electron presents either
             continue

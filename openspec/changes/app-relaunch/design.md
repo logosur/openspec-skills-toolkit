@@ -39,6 +39,12 @@ rehearsal).
   `app_state` `unknown`. A process that disappears or whose file cannot be read while the table is listed is just
   skipped (it exited).
 
+- FACT: a oneshot service has no start timeout by default (`TimeoutStartSec=infinity`). The scan therefore reads the
+  `status` file first and the command line only of this user's live processes, and the unit sets `TimeoutStartSec=2min`
+  (a launcher that hangs is cut at its own 60 s timeout; the rest of a run takes a fraction of a second, measured
+  0.12 to 0.19 s per pass by the independent review). A blocked read under memory pressure can no longer stop the
+  timer from ticking.
+
 ## D3. "An active graphical session of the user"
 
 - FACT: `loginctl show-session` gives `Type`, `Class`, `Active`, `Remote` and `LockedHint` per session.

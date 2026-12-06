@@ -612,6 +612,42 @@ class Pressure(Relaunch):
         self.assertFalse(os.path.exists(self.state))
 
 
+class Cost(Relaunch):
+    """The scan reads as little as it can: another user's command line is never opened."""
+
+    def load(self):
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader('app_relaunch_under_test', ENTRY)
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+        return module
+
+    def test_the_command_line_of_other_users_processes_is_never_read(self):
+        import builtins
+        module = self.load()
+        self.process(20, ['/opt/app/claude-desktop'], exe='/opt/app/claude-desktop', uid=os.getuid() + 1)
+        self.process(21, ['/opt/app/claude-desktop'], exe='/opt/app/claude-desktop', state='Z (zombie)')
+        self.app_alive(pid=22)
+        opened = []
+        real_open = builtins.open
+
+        def spy(path, *args, **kwargs):
+            opened.append(str(path))
+            return real_open(path, *args, **kwargs)
+
+        builtins.open = spy
+        try:
+            pids = module.app_pids(self.proc, 'claude-desktop')
+        finally:
+            builtins.open = real_open
+        self.assertEqual(pids, [22])
+        read = [os.path.relpath(p, self.proc) for p in opened]
+        self.assertIn('22/cmdline', read)
+        self.assertNotIn('20/cmdline', read)        # another user's
+        self.assertNotIn('21/cmdline', read)        # a zombie has none worth reading
+
+
 class Hold(Relaunch):
     def test_held_then_released(self):
         self.missing_long_enough()
