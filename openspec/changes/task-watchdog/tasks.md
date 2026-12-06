@@ -188,7 +188,9 @@ Each point has a test that fails without its fix (checked once by undoing the fi
   Test: `test_wait_gate.AdviceTextTest` (failed before the fix).
 - [x] S8 m4: `until pgrep -f X` (waiting for X to appear) is not denied as «it would never end»: it is still denied (it
   waits for nothing) but the reason says it ends at once. Test: `test_wait_gate.RefusedAtLaunchTest.test_waiting_for_a_process_to_appear_is_not_called_endless` (failed before the fix).
-- [ ] S9 m6: a corrupt `blocks.json` cannot make a block repeat without a limit.
+- [x] S9 m6: a corrupt `blocks.json` cannot make a block repeat without a limit: an unreadable counter file is reset and the
+  turn goes through (it applies to the three counter files, they share `waits.bump`). Test:
+  `test_supervisor_waits_gates.OwnerGateTest.test_a_corrupt_counter_file_cannot_make_the_block_repeat` (failed before the fix).
 - [ ] S10 m7: `queue-exit --run` rejects a cloud run of another project.
 - [ ] S11 m5: `closable_report` classifies with a budget inside the closing session's turn end.
 - [ ] S12 m2: the denial for waiting on a download says the wait fits only in the foreground.

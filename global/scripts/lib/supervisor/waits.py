@@ -1000,17 +1000,23 @@ def text_for(session, waits):
 # ---------------------------------------------------------------- Stop gates
 
 def bump(path, key, limit, now=None, keep_s=48 * 3600):
-    """Count one block of `key` in `path`; False when it already reached `limit` (the block is not given)."""
+    """Count one block of `key` in `path`; False when it already reached `limit` (the block is not given). A counter
+    file that exists but cannot be read as a table is never read as «nothing counted yet»: the file is reset and this
+    block is let through, so a damaged file cannot make a block repeat (review m6)."""
     from . import lock as lock_mod
     now = time.time() if now is None else now
     with lock_mod.Store():
-        data = util.read_json(path, {})
-        data = {k: v for k, v in (data if isinstance(data, dict) else {}).items()
-                if isinstance(v, dict) and now - (util.num(v.get('at')) or 0) < keep_s}
-        entry = data.get(key) or {'n': 0}
-        if (util.num(entry.get('n')) or 0) >= limit:
+        data = util.read_json(path, {}) if not os.path.exists(path) else util.read_json(path, None)
+        if not isinstance(data, dict):
+            util.hook_log('wait-errors.log', f'{os.path.basename(path)}: unreadable block counters, reset')
+            util.write_json_atomic(path, {})
             return False
-        data[key] = {'n': (util.num(entry.get('n')) or 0) + 1, 'at': now}
+        data = {k: v for k, v in data.items() if isinstance(v, dict) and now - (util.num(v.get('at')) or 0) < keep_s}
+        entry = data.get(key) or {'n': 0}
+        count = util.num(entry.get('n')) or 0     # a damaged entry is rewritten with a real count, so it stays bounded
+        if count >= limit:
+            return False
+        data[key] = {'n': count + 1, 'at': now}
         util.write_json_atomic(path, data)
     return True
 

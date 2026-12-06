@@ -64,6 +64,18 @@ class OwnerGateTest(GateBase):
         self.assertIn('waits --text local_a', second)
         self.assertEqual(third, '')
 
+    def test_a_corrupt_counter_file_cannot_make_the_block_repeat(self):
+        # review m6: damaged counters are not «nothing counted yet»; the turn goes through and the file is reset
+        blocks = os.path.join(self.env['SUPERVISOR_LOCK_HOME'], 'waits', f'{self.key}.blocks.json')
+        self.assertIn('waits --text local_a', self.stop('cli-sup'))
+        for damage in ('{not json', '[1, 2]', '"text"'):
+            with self.subTest(damage=damage):
+                with open(blocks, 'w') as fh:
+                    fh.write(damage)
+                self.assertEqual(self.stop('cli-sup'), '')
+                with open(blocks) as fh:
+                    self.assertIsInstance(json.load(fh), dict)
+
     def test_every_dead_wait_is_in_one_block_and_the_limits_do_not_grow(self):
         # review C-c: one block per turn end for all of them, not one per wait on consecutive turn ends
         self.add_wait(102, self.cli_pid, 'until [ -f /tmp/second-result ]; do sleep 5; done', age=40 * 60, cwd=self.repo_dir)
