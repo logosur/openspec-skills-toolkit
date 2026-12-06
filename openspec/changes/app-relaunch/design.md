@@ -30,8 +30,8 @@ rehearsal).
 
 - FACT: `loginctl show-session` gives `Type`, `Class`, `Active`, `Remote` and `LockedHint` per session.
 - Decision: some session of the calling user with `Type` `x11` or `wayland`, `Class=user`, `Active=yes`, `Remote=no`.
-  `LockedHint` is not looked at: the app died at night with the screen locked, and that is exactly when it must come
-  back. Without `loginctl`, or when it fails, there is no session (fail closed: nothing is launched blind).
+  `LockedHint` is not looked at: the developer is away, often with the screen locked, exactly when the app has to
+  come back. Without `loginctl`, or when it fails, there is no session (fail closed: nothing is launched blind).
 - The `after_min` clock starts at the later of «first seen missing» and «graphical session seen since»: after a logout
   and a new login the user gets `after_min` minutes to open the app himself.
 
@@ -63,6 +63,12 @@ rehearsal).
   installed). It is what gnome-shell does: a scope of its own under `app.slice`, the desktop entry's own `Exec`, the
   launcher returns at once, and the app then moves itself to its usual scope. The desktop id is checked against
   `[A-Za-z0-9._-]+` and its entry must exist in the XDG data dirs; `-` is escaped as `\x2d` in the unit name.
+- FACT: the user manager's environment (`systemctl --user show-environment`) has the same keys and the same `PATH` as
+  the desktop shell's own environment, minus the variables systemd sets per unit. Decision: the launcher runs with
+  exactly that environment, never the caller's (a `check` run by hand from a session would otherwise pass that
+  session's variables to the app and to every session it starts), and the unit sets no `Environment=`. Without it
+  (`show-environment` fails) the outcome is `NO-ENV` and nothing is launched. The launcher's stdin, stdout and stderr
+  are `/dev/null`: an app that inherited a caller's pipe would keep that caller waiting; the app keeps its own log.
 - Rejected: a transient service (`systemd-run --user --no-block`). HYPOTHESIS: when the app moves its main process out
   of the service's cgroup the service may consider its main process gone and stop, killing the helpers left behind.
   Not worth finding out on the real app.
