@@ -181,11 +181,23 @@ Before admitting a compile-and-test job, after the slot and queue rules, `admiss
   needs real pressure, which is forbidden; the operator turns it on after review and the D5 series shows the outcome.
 - Tests: a fake `systemctl` (`HEAVY_JOB_SYSTEMCTL`) and the fake cgroup tree; the real `set-property` is never called.
 
+### D4b — The hold has a cap (review of 2026-12-06)
+
+A held pass spends no attempt, so a supervisor held by memory never reached GIVEUP, and the watchdog's alert after
+`DEAD_ALERT_GRACE_S` (50 min) told the developer to open the app, which is not the cause. Now: the first held pass
+writes `memory-hold.json` (`since`; `last` on each held pass; deleted by a pass that finds GO, the gate off or silent;
+a `last` older than 45 min is not current). Held for `revive_memory_hold_max_min` (30; 0 = no cap), a pass lets through
+one supervisor despite WAIT (`RELEASE-MEMORY`, the memory cap joins `revive_max_per_pass`: the lower wins), unless the
+verdict's `psi.some.avg10` is above `admission_psi_some_max_pct` of the `heavy-job` piece (then `HOLD-MEMORY … the cap does
+not apply`), or the verdict is UNKNOWN without a reading. The watchdog asks `memory_gate.held_for_min()` and, if it
+answers, its notice says "held for N min, it will wake by itself, nothing to do"; an exhausted revive keeps the old text.
+The system pressure of `memory --json` is what is compared (same source as the verdict), not the user cgroup's.
+
 ## D7 — Config, neutral by default
 
 `heavy-job` piece: `scope` true, `pdeathsig` true, `admission_psi_some_max_pct` 25, `admission_app_scope_max_pct` 0,
 `app_scope_globs` [two patterns], `samples_max_lines` 5000, `oom_avoid` false, `oom_avoid_globs` [three patterns].
-`supervision` piece: `revive_max_per_pass` 0, `revive_memory_need_pct` 3. All are percentages, counts or switches;
+`supervision` piece: `revive_max_per_pass` 0, `revive_memory_need_pct` 3, `revive_memory_hold_max_min` 30. All are percentages, counts or switches;
 none names a machine. A wrong value keeps the default (`load_checked`); the two list keys are read raw and checked.
 
 ## D8 — Tests

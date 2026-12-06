@@ -7,6 +7,7 @@ never read.
 """
 import json
 import os
+import time
 import unittest
 
 from scripts.toolkit.tests.pieces.test_supervisor_lock import ApiErrorBase
@@ -24,10 +25,12 @@ class MemoryGateTest(ApiErrorBase):
         self.set_verdict('GO')
         self.env['SUPERVISOR_MEMORY_GATE'] = self.fake
 
-    def set_verdict(self, verdict):
+    def set_verdict(self, verdict, some=None):
+        data = {'verdict': verdict, 'exit': 0 if verdict == 'GO' else 75, 'text': f'{verdict}: synthetic reading'}
+        if some is not None:
+            data['psi'] = {'some': {'avg10': some, 'avg60': some, 'avg300': some}}
         with open(self.verdict_file, 'w') as fh:
-            json.dump({'verdict': verdict, 'exit': 0 if verdict == 'GO' else 75,
-                       'text': f'{verdict}: synthetic reading'}, fh)
+            json.dump(data, fh)
 
     def supervision(self, **values):
         with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
@@ -170,6 +173,171 @@ class PerPassCapTest(MemoryGateTest):
         self.two_cut_sessions()
         self.supervision(revive_max_per_pass='two')
         self.assertEqual(len(self.plan()['targets']), 2)
+
+
+class HoldCapTest(MemoryGateTest):
+    """2026-12-06 (review of memory-guard): a supervisor held by memory spends no attempts, so it never reached GIVEUP and
+    nothing ever let it through while memory stayed at WAIT. After `revive_memory_hold_max_min` held, one per pass goes
+    through, unless the pressure is above the heavy-job limit."""
+
+    def hold_file(self):
+        return os.path.join(self.home, '.claude', 'supervisor', 'memory-hold.json')
+
+    def held_for(self, minutes, fresh=True):
+        now = time.time()
+        os.makedirs(os.path.dirname(self.hold_file()), exist_ok=True)
+        with open(self.hold_file(), 'w') as fh:
+            json.dump({'since': now - minutes * 60, 'last': now - (0 if fresh else 3 * 3600)}, fh)
+
+    def test_the_first_held_pass_starts_the_clock_and_a_go_ends_it(self):
+        self.two_cut_sessions()
+        self.set_verdict('WAIT', some=2)
+        self.assertEqual(self.plan()['targets'], [])
+        with open(self.hold_file()) as fh:
+            self.assertAlmostEqual(json.load(fh)['since'], time.time(), delta=60)
+        self.set_verdict('GO')
+        self.assertEqual(len(self.plan()['targets']), 2)
+        self.assertFalse(os.path.exists(self.hold_file()), 'memory is back: no hold on record')
+
+    def test_before_the_cap_nobody_goes_through(self):
+        self.two_cut_sessions()
+        self.held_for(10)
+        self.set_verdict('WAIT', some=2)
+        out = self.plan()
+        self.assertEqual(out['targets'], [])
+        self.assertTrue(any(n.startswith('HOLD-MEMORY WAIT') for n in out['notes']), out)
+        self.assertFalse(os.path.exists(self.state_path()))
+
+    def test_after_the_cap_exactly_one_goes_through_per_pass_and_the_rest_spend_nothing(self):
+        self.two_cut_sessions()
+        self.held_for(40)
+        self.set_verdict('WAIT', some=2)
+        first = self.plan()
+        self.assertEqual(len(first['targets']), 1, first)
+        self.assertTrue(any(n.startswith('RELEASE-MEMORY WAIT') and 'held by memory for 40 min' in n
+                            for n in first['notes']), first['notes'])
+        named = first['targets'][0]['session_id']
+        other = ({'local_worker', 'local_second'} - {named}).pop()
+        self.assertEqual(self.revive_state().get(f'apierr:{other}', {}).get('attempts', 0), 0)
+        self.assertTrue(any(n.startswith(f'DEFER {other} ') for n in first['notes']), first['notes'])
+        second = self.plan()
+        self.assertEqual([t['session_id'] for t in second['targets']], [other], 'the next pass names the other one')
+
+    def test_pressure_above_the_heavy_job_limit_keeps_it_held_and_says_so(self):
+        self.two_cut_sessions()
+        self.held_for(90)
+        self.set_verdict('WAIT', some=40)
+        out = self.plan()
+        self.assertEqual(out['targets'], [])
+        self.assertTrue(any(n.startswith('HOLD-MEMORY WAIT') and 'cap does not apply' in n and '40 % > 25 %' in n
+                            for n in out['notes']), out['notes'])
+
+    def test_the_pressure_limit_is_the_one_of_the_heavy_job_piece(self):
+        self.two_cut_sessions()
+        with open(os.path.join(self.config, 'heavy-job.json'), 'w') as fh:
+            json.dump({'admission_psi_some_max_pct': 50}, fh)
+        self.held_for(90)
+        self.set_verdict('WAIT', some=40)
+        self.assertEqual(len(self.plan()['targets']), 1, 'below 50 %: one goes through')
+
+    def test_no_pressure_reading_on_a_wait_lets_one_through_but_on_unknown_stays_held(self):
+        self.two_cut_sessions()
+        self.held_for(90)
+        self.set_verdict('WAIT')
+        self.assertEqual(len(self.plan()['targets']), 1)
+        self.age_plans(3600)
+        self.set_verdict('UNKNOWN')
+        out = self.plan()
+        self.assertEqual(out['targets'], [])
+        self.assertTrue(any('no pressure reading to compare' in n for n in out['notes']), out['notes'])
+
+    def test_zero_means_no_cap(self):
+        self.two_cut_sessions()
+        self.supervision(revive_memory_hold_max_min=0)
+        self.held_for(600)
+        self.set_verdict('WAIT', some=1)
+        self.assertEqual(self.plan()['targets'], [])
+
+    def test_the_cap_comes_from_the_supervision_piece(self):
+        self.two_cut_sessions()
+        self.supervision(revive_memory_hold_max_min=5)
+        self.held_for(6)
+        self.set_verdict('WAIT', some=1)
+        self.assertEqual(len(self.plan()['targets']), 1)
+
+    def test_a_hold_nobody_renewed_for_hours_starts_again(self):
+        self.two_cut_sessions()
+        self.held_for(600, fresh=False)
+        self.set_verdict('WAIT', some=1)
+        self.assertEqual(self.plan()['targets'], [], 'a stale record is not a long hold')
+        with open(self.hold_file()) as fh:
+            self.assertAlmostEqual(json.load(fh)['since'], time.time(), delta=60)
+
+    def test_the_memory_cap_and_revive_max_per_pass_both_apply(self):
+        for n in range(3):
+            self.session(f'local_w{n}', f'cli-w{n}', self.repo(f'proj-{n}'), f'proj-{n} · tarea', [self.error(300 + 60 * n)])
+        self.supervision(revive_max_per_pass=2)
+        self.held_for(60)
+        self.set_verdict('WAIT', some=1)
+        self.assertEqual(len(self.plan()['targets']), 1)
+        self.set_verdict('GO')
+        self.assertEqual(len(self.plan()['targets']), 2, 'back to GO: only the per-pass cap applies')
+
+
+class HoldNoticeTest(MemoryGateTest):
+    """The watchdog's notice of a dead supervisor names the real cause when the reviver is held by memory."""
+
+    def setUp(self):
+        super().setUp()
+        self.notified = os.path.join(self.tmp, 'notified.log')
+        path = os.path.join(self.tmp, 'notify.sh')
+        with open(path, 'w') as fh:
+            fh.write(f'#!/bin/sh\necho "$@" >> {self.notified}\nexit 0\n')
+        os.chmod(path, 0o755)
+        self.env.update(SUPERVISOR_NOTIFY=path, SUPERVISOR_WATCHDOG_CLOUD='0')
+        self.take_lock()
+        folder = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        for name in os.listdir(folder):
+            with open(os.path.join(folder, name)) as fh:
+                owner = json.load(fh)
+            owner['heartbeat'] = '2020-01-01T00:00:00+00:00'
+            with open(os.path.join(folder, name), 'w') as fh:
+                json.dump(owner, fh)
+
+    def notices(self):
+        try:
+            with open(self.notified) as fh:
+                return fh.read()
+        except OSError:
+            return ''
+
+    def test_held_by_memory_the_notice_says_so_and_asks_for_nothing(self):
+        self.set_verdict('WAIT', some=2)
+        self.plan()
+        r = self.run_cli('watchdog', '--notify')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = self.notices()
+        self.assertIn('retenida porque la memoria', text)
+        self.assertIn('se despertará sola', text)
+        self.assertIn('No hace falta hacer nada', text)
+        self.assertNotIn('Ábrela', text)
+        self.assertNotIn('reanuda', text)
+        self.assertFalse(os.path.exists(self.state_path()) and self.revive_state(), 'no attempt was spent')
+
+    def test_not_held_by_memory_the_old_notice_stays(self):
+        r = self.run_cli('watchdog', '--notify')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('Ábrela y escribe «reanuda»', self.notices())
+
+    def test_once_memory_is_back_the_old_notice_returns_for_a_supervisor_that_still_does_not_wake(self):
+        self.set_verdict('WAIT', some=2)
+        self.plan()
+        self.set_verdict('GO')
+        self.plan()        # it is named now (an attempt is spent) and the hold record is gone
+        self.assertFalse(os.path.exists(os.path.join(self.home, '.claude', 'supervisor', 'memory-hold.json')))
+        r = self.run_cli('watchdog', '--notify')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn('retenida porque la memoria', self.notices())
 
 
 if __name__ == '__main__':
