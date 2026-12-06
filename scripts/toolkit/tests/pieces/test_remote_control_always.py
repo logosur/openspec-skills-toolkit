@@ -503,14 +503,21 @@ print(json.dumps({'at_once': simulate(back_at_once, aux), 'two_late': simulate(t
 
 
 class PriorityTest(Base):
-    """Priority across the machine and the 20-minute objective (review defect 3, design D5)."""
+    """Priority across the machine and the time objective (review defect 3, design D5): less than 12.5 minutes from the
+    moment the supervisors have a process again, and between about 10 and about 25 minutes from the return of the app,
+    because the supervisors that stayed dead are woken only by the task of the app, which runs every 15 minutes."""
 
-    def test_the_questions_sessions_are_back_within_20_minutes(self):
+    def test_the_questions_sessions_are_back_within_12_5_minutes_of_their_supervisors(self):
         out = json.loads(self.python(SIMULATION))
-        self.assertLess(out['at_once']['questions_min'], 20)
-        self.assertLess(out['two_late']['questions_min'], 20)
-        # the bound counts from the supervisors' return: a supervisor woken late by the task adds its delay
+        # from the moment the supervisors have a process: every supervisor back at once, two woken by the task at minute
+        # 15, and all of them woken by it
+        self.assertLess(out['at_once']['questions_min'], 12.5)
+        self.assertLess(out['two_late']['questions_min'] - 15, 12.5)
         self.assertLess(out['all_late']['questions_min'] - 15, 12.5)
+        # from the return of the app: about 10 minutes at best, about 25 at worst (the task of the app runs every 15)
+        self.assertLess(out['at_once']['questions_min'], 11)
+        self.assertGreater(out['all_late']['questions_min'], 15 + 5)
+        self.assertLess(out['all_late']['questions_min'], 26)
         self.assertIsNotNone(out['at_once']['aux_min'])   # the auxiliaries come back too, after the questions sessions
         self.assertGreater(out['at_once']['aux_min'], out['at_once']['questions_min'])
         self.assertEqual(out['wait']['granted'], 0)       # memory WAIT: nobody is woken
