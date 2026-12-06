@@ -24,7 +24,7 @@ Labels: **FACT** read in the code or measured; **INFERENCE** follows from facts;
 | F15 | New watcher signals stay quiet in a paused project and during a provider-fallback episode | FACT | `watch.hold_while_paused`, `hold_while_fallback`; commit «Leave the new signals quiet while the provider fallback mode is on» |
 | F16 | `cloud-tests` stops a local copy of a suite that runs (or ran green) in the cloud for the same code | FACT | `cloud-tests` docstring |
 | H1 | Reading `/proc/*/cmdline`, `/proc/*/stat` and `/proc/*/fd` for about 60 sessions takes well under one second | FACT (task 0.1, 2026-12-05): one pass over 511 processes of the uid with `cmdline`, `stat` and the `fd` links took a median of 79 ms (max 93 ms) in 10 runs, and 21 ms without `fd`; no need to read `fd` only for file targets, but the code still reads it lazily. Re-measured with the real `waits.snapshot` (cmdline and stat only, `fd` on demand): median 21 ms, max 33 ms over 482 processes; the lazy `fd` pass costs about 57 ms more | task 0.1 |
-| H2 | When a session's background Bash command ends (killed or not), the harness delivers its completion to the session, which wakes it | FACT (task 0.2, the supervisor's real test of 2026-12-05 14:18): a wait started in the background with Bash and killed by pid from another call of the same session makes the app deliver the end to that session within seconds (state «failed», exit code 144). So a session killing its own wait by pid is told; the D5 text keeps `kill <PID>`. Killing it from another session was not tried (the process-kill guard forbids it anyway) | task 0.2 |
+| H2 | When a session's background Bash command ends (killed or not), the harness delivers its completion to the session, which wakes it | FACT (task 0.2, the supervisor's real test of 2026-12-05 14:18): a wait started in the background with Bash and killed by pid from another call of the same session makes the app deliver the end to that session within seconds (state «failed», exit code 144). So a session killing its own wait is told. (Review C-b: the D5 text no longer says only `kill <PID>`: see D5.) Killing it from another session was not tried (the process-kill guard forbids it anyway) | task 0.2 |
 | H3 | The state of a cloud run can be read without network and without side effects | **CORRECTED (review C1).** The first reading, that `cloud-tests result RUN --repo DIR` was free of effects, was wrong: it takes the ledger lock exclusively and rewrites the ledger, and the pump and each turn of `cloud-tests wait` hold that lock while they run `git ls-remote` / `git fetch` without a timeout, so the call can block for its whole 20 s limit. The ledger is replaced atomically (`os.replace`), so the file `<CLOUD_TESTS_STATE>/<project>.json` can be read without the lock: `waits.cloud_run_state` reads it directly, reports `runs[RUN].state` (`queued`, `sent`, `done`, `mismatch`, `expired`, `superseded` or `local`) and starts nothing | task 0.3, review C1 |
 | U1 | Which long jobs of consuming projects can stop at a checkpoint and continue | UNKNOWN | answered per project, by its own declaration (`--resumable`) |
 
@@ -114,12 +114,20 @@ it was waiting for. So:
 
 1. `supervisor-lock waits --text <session>` prints one fixed message for that session: «[espera muerta]», then per dead
    wait its pid, class, age, the proof (for example «the job ended with code 143 at 10:34; its last log lines: …»), and
-   the instruction: stop it by its own pid or `TaskStop`, read the result, act on it, and from now on wait with the
+   the instruction: stop it (below), read the result, act on it, and from now on wait with the
    canonical bounded command. The marker at the start lets the receiving session's Stop gate and the watcher tell this
    message from the developer's.
 2. The supervisor sends that text unchanged with `SendMessage` (same project, F13) and records it:
    `supervisor-lock waits --sent <session> --pid <pid> --delivery delivered|queued|error`.
-3. Its own dead waits it stops itself (they are its processes).
+   **Stopping leaves no orphan (second review, C-b).** The shell of a Bash-tool command is the head of its pipeline: a
+   `kill` of its pid alone leaves `heavy-job wait` or a `tail -f | grep` running, out of the detector's sight. Each wait
+   record carries `members` (the shell and all that descends from it), `pgid` and `leader` (the shell's pgid, read from
+   `/proc`, equals its pid) and `strays` (members that left the group). The advice is, in this order: the app's task tool
+   when the session launched the command as a background task (it stops the whole task); else `kill -- -<pid>` when the
+   shell leads its group (the process-kill guard evaluates the group's members, which are all the session's own), plus
+   the pids of the strays; else `kill` with the pids of every member, because then the shell's group is the session's
+   own and a group kill would reach the session. Never `pkill` or `killall`.
+3. Its own dead waits it stops itself (they are its processes), the same way.
 4. A session the developer is driving (written to within `presence_min`) is left alone, as the skill already says; its
    waits are listed with `driven`, never escalated, and never block the supervisor's Stop.
 

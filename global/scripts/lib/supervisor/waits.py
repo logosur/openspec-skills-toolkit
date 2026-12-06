@@ -40,7 +40,7 @@ def proc_root():
 # ---------------------------------------------------------------- /proc
 
 class Snapshot:
-    """One pass over the processes of the current uid: pid -> {ppid, argv, start (epoch s)}."""
+    """One pass over the processes of the current uid: pid -> {ppid, pgid, argv, start (epoch s)}."""
 
     def __init__(self, root=None):
         self.root = root or proc_root()
@@ -66,11 +66,11 @@ class Snapshot:
                 with open(os.path.join(base, 'stat')) as fh:
                     stat = fh.read()
                 fields = stat[stat.rfind(')') + 2:].split()
-                ppid, start = int(fields[1]), int(fields[19]) / tick + boot
+                ppid, pgid, start = int(fields[1]), int(fields[2]), int(fields[19]) / tick + boot
             except (OSError, ValueError, IndexError):
                 continue
             pid = int(name)
-            self.procs[pid] = {'ppid': ppid, 'argv': argv, 'start': start}
+            self.procs[pid] = {'ppid': ppid, 'pgid': pgid, 'argv': argv, 'start': start}
             self.children.setdefault(ppid, []).append(pid)
 
     def _boot_time(self):
@@ -779,11 +779,23 @@ def part_cap_s(part, env):
     return env.max_canonical_s if part.get('canonical') else env.max_bound_s
 
 
+def group_of(snap, pid):
+    """How to reach every process of the wait that runs as `pid` (review C-b): `members` are the shell and all that
+    descends from it (the stages of a pipe, `heavy-job wait`, a `tail`), `leader` is true when the shell leads its own
+    process group (its pgid is its pid, read from /proc, never assumed), and `strays` are the members that left that
+    group. `kill -- -<pid>` reaches the group of a leader; otherwise only the members' own pids reach them."""
+    members = sorted(snap.subtree(pid), key=lambda p: (p != pid, p))
+    pgid = (snap.procs.get(pid) or {}).get('pgid')
+    leader = pgid == pid
+    strays = [m for m in members if leader and (snap.procs.get(m) or {}).get('pgid') != pgid]
+    return {'pgid': pgid, 'leader': leader, 'members': members, 'strays': strays}
+
+
 def wait_record(session, pid, wait, env):
     cls, proof = classify(wait, pid, env)
     start = env.snap.procs.get(pid, {}).get('start') or env.now
-    return {'wid': f'{session}:{pid}:{int(start)}', 'session': session, 'pid': pid, 'age_s': int(max(0, env.now - start)),
-            'shape': shape_label(wait), 'bound_s': wait['bound_s'], 'class': cls, 'dead': cls in DEAD_CLASSES,
+    return {**group_of(env.snap, pid), 'wid': f'{session}:{pid}:{int(start)}', 'session': session, 'pid': pid,
+            'age_s': int(max(0, env.now - start)), 'shape': shape_label(wait), 'bound_s': wait['bound_s'], 'class': cls, 'dead': cls in DEAD_CLASSES,
             'proof': proof, 'command': util.clip(wait['command'], 400), 'head': util.clip(wait['command'], 60),
             'target': (wait['jobs'] or wait['runs'] or wait['pids'] or [p['pattern'] for p in wait['pgreps']]
                        or wait['content'] or wait['files'] or [None])[0], 'driven': False}
@@ -954,6 +966,23 @@ REMEDY_DEVELOPER = ('Si lo que esperas lo tiene que hacer el desarrollador, no e
                     '--blocks "<lo que de verdad bloquea>"` y sigue con lo que no dependa de ello.')
 
 
+def stop_advice(rec):
+    """How the session stops the wait of `rec` without leaving a member of it alive (review C-b). The shell of a Bash-tool
+    command is the head of its pipeline: a `kill` of its pid alone leaves the other members (`heavy-job wait`, a `tail
+    -f`) running and out of the detector's sight. So: the app's task tool first when the session launched it as a
+    background task; else `kill -- -<pid>` when the shell leads its own process group (read from /proc, not assumed),
+    plus the pids of any member that left the group; else the pids of every member. Never `pkill` or `killall`."""
+    pid = rec['pid']
+    members = [m for m in (rec.get('members') or [pid])]
+    task = 'con TaskStop si la lanzaste como tarea en segundo plano (para toda la tarea); si no, '
+    if rec.get('leader'):
+        strays = rec.get('strays') or []
+        extra = (' y, aparte, `kill ' + ' '.join(str(m) for m in strays) + '` (salieron de su grupo)') if strays else ''
+        return task + f'`kill -- -{pid}` (el shell es jefe de su grupo y alcanza a todos sus miembros){extra}'
+    return task + (f'`kill {" ".join(str(m) for m in members)}` (el shell no es jefe de su grupo: un `kill` solo de su '
+                   f'pid dejaría vivos a los demás miembros)' if len(members) > 1 else f'`kill {pid}`')
+
+
 def text_for(session, waits):
     """The message the supervisor sends to `session` about its dead waits (design D5), or '' when there are none."""
     dead = [w for w in waits if w['session'] == session and w['dead']]
@@ -961,10 +990,10 @@ def text_for(session, waits):
         return ''
     lines = ['[espera muerta] Tienes en marcha esperas que ya no pueden acabar bien:']
     for w in dead:
-        lines.append(f'- pid {w["pid"]}, {w["class"]}, desde hace {util.span(w["age_s"])}: «{w["head"]}». {w["proof"]}.')
-    lines.append('Páralas tú, cada una por su pid (`kill <pid>`; si la lanzaste como tarea en segundo plano, con '
-                 'TaskStop): ningún otro puede pararlas. Lee el resultado que esperabas, actúa según él y, desde ahora, '
-                 f'espera con un comando acotado: {CANONICAL_HOWTO}. ' + REMEDY_DEVELOPER)
+        lines.append(f'- pid {w["pid"]}, {w["class"]}, desde hace {util.span(w["age_s"])}: «{w["head"]}». {w["proof"]}. '
+                     f'Páralo {stop_advice(w)}.')
+    lines.append('Páralas tú, cada una como dice su línea: ningún otro puede pararlas. Lee el resultado que esperabas, '
+                 f'actúa según él y, desde ahora, espera con un comando acotado: {CANONICAL_HOWTO}. ' + REMEDY_DEVELOPER)
     return '\n'.join(lines)
 
 
@@ -1041,9 +1070,10 @@ def _stop_block(owner, local, key, cache, gone):
         if not bump(path_of(key, 'blocks'), f'{rec["wid"]}#{rec.get("step", 1)}', settings.WAITS_STOP_BLOCKS_MAX):
             continue
         if own:
+            rec.update(group_of(snap, int(rec['pid'])))
             return (f'Antes de terminar el turno: tienes una espera propia muerta ({rec["class"]}, pid {rec["pid"]}, '
-                    f'«{rec["head"]}»): {rec["proof"]}. Páralo tú con `kill {rec["pid"]}` (o TaskStop), lee el '
-                    f'resultado y espera desde ahora con un comando acotado: {CANONICAL_HOWTO}.')
+                    f'«{rec["head"]}»): {rec["proof"]}. Páralo tú {stop_advice(rec)}, lee el resultado y espera desde '
+                    f'ahora con un comando acotado: {CANONICAL_HOWTO}.')
         return (f'Antes de terminar el turno: la sesión {rec["session"]} de {owner.get("project")} tiene una espera '
                 f'muerta ({rec["class"]}, pid {rec["pid"]}, «{rec["head"]}», paso {rec.get("step", 1)}): {rec["proof"]}. '
                 f'Solo ella puede pararla. Imprime el mensaje con `~/.claude/scripts/supervisor-lock waits --text '

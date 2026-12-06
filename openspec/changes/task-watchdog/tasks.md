@@ -166,8 +166,10 @@ Each point has a test that fails without its fix (checked once by undoing the fi
   and no text saying it cannot end well; the launch gate still denies new ones. Tests: `test_supervisor_waits.BoundTest`
   (running job, job queued two hours, job gone, report after the wait, another unbounded stage, a follow of a job's log,
   hand polls, turn-end check). Five failed before the fix.
-- [ ] S2 C-b: the advice to stop a dead wait leaves no orphans (the app's task tool first; else `kill -- -<pgid>` when the
-  shell leads its group, read from `/proc`; else the pids of every member).
+- [x] S2 C-b: the advice to stop a dead wait leaves no orphans (the app's task tool first; else `kill -- -<pgid>` when the
+  shell leads its group, read from `/proc`; else the pids of every member). Tests: `test_supervisor_waits.StopAdviceTest`
+  (leader, not a leader, a stray, no pattern kill, the turn-end reason, a real pipeline under a real `/proc` killed by
+  its group); `test_supervisor_waits_signal.CommandTest.test_text_for_a_child`. Failed before the fix.
 - [ ] S3 C-c: one turn-end block for all the dead waits of a session, with the same limits as before.
 - [ ] S4 C-d: `cmd & cmd & wait` and `cmd & PID=$!; wait $PID` are not denied; each child is judged by what it is.
 - [ ] S5 C-e: a heredoc body is data: never judged, never edited by a proposal; the command that runs it is judged.
