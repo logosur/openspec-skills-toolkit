@@ -60,3 +60,5 @@ Each item: its own commit, its own test, spec and README updated when the behavi
 - [x] 10.1 Helpers recognised in the shape the real app shows them (one string, one NUL). Check: `AR` real-shape tests.
 - [x] 10.2 The attempt is saved before launching; an unwritable state launches nothing; an unwritable log is a warning.
       Check: `AR` `StateTrouble` tests.
+- [x] 10.3 Memory pressure postpones a relaunch (`max_memory_pressure_pct`, `pressure_defer_max_min`). Check: `AR`
+      `Pressure` tests.

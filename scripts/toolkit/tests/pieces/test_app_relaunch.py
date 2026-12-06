@@ -165,6 +165,13 @@ printf "DISPLAY=:9\\nXDG_SESSION_TYPE=x11\\nMANAGER_ONLY=yes\\n"
         with open(os.path.join(self.state, 'state.json'), 'w') as fh:
             json.dump(data, fh)
 
+    def pressure(self, avg10, text=None):
+        """The kernel's memory pressure file of the synthetic /proc: `some avg10` is the number that counts."""
+        os.makedirs(os.path.join(self.proc, 'pressure'), exist_ok=True)
+        with open(os.path.join(self.proc, 'pressure', 'memory'), 'w') as fh:
+            fh.write(text if text is not None else
+                     f'some avg10={avg10:.2f} avg60=1.00 avg300=0.50 total=123\nfull avg10=0.50 avg60=0.10 avg300=0.00 total=45\n')
+
     def missing_long_enough(self):
         """The app missing for 10 minutes with the graphical session seen as long."""
         self.write_state({'missing_since': self.clock - 600, 'session_since': self.clock - 600, 'launches': []})
@@ -436,6 +443,120 @@ class StateTrouble(Relaunch):
         self.missing_long_enough()
         self.ticks(3)
         self.assertEqual(self.read_state()['launches'], [T0, T0 + 181, T0 + 362])
+
+
+class Pressure(Relaunch):
+    """Relaunching into a memory that is still under pressure only feeds the next kill."""
+
+    def defer_lines(self):
+        with open(os.path.join(self.state, 'log')) as fh:
+            return [line for line in fh if ' DEFER ' in line]
+
+    def test_high_pressure_postpones_without_using_a_slot_and_traces_once(self):
+        self.pressure(45.0)
+        self.missing_long_enough()
+        outs = []
+        for _ in range(3):
+            outs.append(self.check())
+            self.clock += 60
+        self.assertEqual(self.launches(), [])
+        for code, out in outs:
+            self.assertEqual(code, 0, out)
+            self.assertTrue(out.startswith('DEFER'), out)
+        self.assertEqual(self.read_state()['launches'], [])
+        self.assertEqual(len(self.defer_lines()), 1)        # one trail line per episode, not one per tick
+
+    def test_when_the_pressure_drops_it_relaunches(self):
+        self.pressure(45.0)
+        self.missing_long_enough()
+        self.check()
+        self.clock += 60
+        self.pressure(3.0)
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+        self.assertIn('postponed 60s for memory pressure', out)
+        self.assertEqual(len(self.launches()), 1)
+        self.assertIsNone(self.read_state()['defer_since'])
+
+    def test_the_limit_itself_does_not_postpone(self):
+        self.pressure(30.0)
+        self.missing_long_enough()
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+
+    def test_after_the_cap_it_relaunches_anyway(self):
+        self.pressure(80.0)
+        self.missing_long_enough()
+        self.check()
+        self.clock += 15 * 60 - 1
+        code, out = self.check()
+        self.assertTrue(out.startswith('DEFER'), out)
+        self.clock += 1
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+        self.assertIn('postponed 15m for memory pressure', out)
+        self.assertEqual(len(self.launches()), 1)
+
+    def test_the_cap_and_the_limit_come_from_the_config(self):
+        self.configure(max_memory_pressure_pct=60, pressure_defer_max_min=2)
+        self.pressure(45.0)
+        self.missing_long_enough()
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+        self.app_gone()
+        self.clock += 4000
+        self.missing_long_enough()
+        self.pressure(70.0)
+        self.check()
+        self.clock += 119
+        code, out = self.check()
+        self.assertTrue(out.startswith('DEFER'), out)
+        self.clock += 1
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+
+    def test_zero_turns_the_check_off(self):
+        self.configure(max_memory_pressure_pct=0)
+        self.pressure(99.0)
+        self.missing_long_enough()
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+
+    def test_no_pressure_file_or_a_garbled_one_never_postpones(self):
+        self.missing_long_enough()                     # the synthetic /proc has no pressure/memory at all
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+        for text in ('', 'garbage\n', 'some avg10=abc avg60=1\n', 'some avg60=9 avg300=9\n', 'some avg10=nan avg60=1\n'):
+            self.app_gone()
+            self.clock += 4000
+            self.pressure(0, text)
+            self.missing_long_enough()
+            code, out = self.check()
+            self.assertTrue(out.startswith('RELAUNCHED'), (text, out))
+
+    def test_the_brake_is_checked_before_the_pressure(self):
+        self.pressure(90.0)
+        self.write_state({'missing_since': T0 - 600, 'session_since': T0 - 600,
+                          'launches': [T0 - 3000, T0 - 2000, T0 - 1000], 'last_launch': T0 - 1000})
+        code, out = self.check()
+        self.assertTrue(out.startswith('BRAKE'), out)
+
+    def test_the_app_coming_back_ends_the_postponement(self):
+        self.pressure(90.0)
+        self.missing_long_enough()
+        self.check()
+        self.clock += 60
+        self.app_alive()
+        self.check()
+        self.assertIsNone(self.read_state()['defer_since'])
+
+    def test_a_rehearsal_says_defer_and_writes_nothing(self):
+        self.pressure(90.0)
+        shutil.rmtree(self.state, True)
+        code, out = self.check('--dry-run', '--missing-for', '600')
+        self.assertTrue(out.startswith('DEFER'), out)
+        self.assertNoFakeRan()
+        self.assertFalse(os.path.exists(self.state))
 
 
 class Hold(Relaunch):

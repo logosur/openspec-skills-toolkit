@@ -128,6 +128,44 @@ written SHALL be a warning and never stop the state from being saved.
 - **WHEN** `check` runs three times, `after_min` minutes apart
 - **THEN** the state holds the three attempts
 
+### Requirement: A relaunch waits while the memory is under pressure, for a bounded time
+
+While `some avg10` of the memory pressure file (`/proc/pressure/memory`, read directly) is above
+`max_memory_pressure_pct`, `check` SHALL postpone a due relaunch without using a relaunch slot, with one trail line
+per episode, and SHALL relaunch anyway once `pressure_defer_max_min` minutes have passed since the first postponement.
+`max_memory_pressure_pct` 0 SHALL turn the check off, and a missing or unreadable pressure file SHALL never postpone.
+
+#### Scenario: Postponed without using a slot
+
+- **GIVEN** every condition met and a pressure of 45 % with the limit at 30 %
+- **WHEN** `check` runs three times a minute apart
+- **THEN** each run prints `DEFER`, the launcher is not run, no relaunch is recorded for the brake and the log has a
+  single `DEFER` line
+
+#### Scenario: The pressure drops
+
+- **GIVEN** a relaunch postponed one minute ago and a pressure now below the limit
+- **WHEN** `check` runs
+- **THEN** it relaunches and says how long it was postponed
+
+#### Scenario: The cap is reached
+
+- **GIVEN** a pressure that stays above the limit and `pressure_defer_max_min` 15
+- **WHEN** 15 minutes have passed since the first postponement
+- **THEN** `check` relaunches anyway; one second earlier it still printed `DEFER`
+
+#### Scenario: Off, or no data
+
+- **GIVEN** `max_memory_pressure_pct` 0, or no pressure file, or one without a readable `some avg10`
+- **WHEN** `check` would relaunch
+- **THEN** it relaunches without waiting
+
+#### Scenario: The brake comes first
+
+- **GIVEN** `max_per_hour` relaunches in the last hour and a high pressure
+- **WHEN** `check` would relaunch
+- **THEN** it prints `BRAKE`
+
 ### Requirement: A deliberate hold keeps the app closed for a bounded time
 
 `app-relaunch --hold <min> --reason <text>` SHALL stop relaunches until it expires or `--release` runs, capped by
