@@ -59,7 +59,7 @@ def read_holds(key, now=None, expired=False):
 HOLD_HISTORY_S = 48 * 3600  # an expired hold is remembered this long: holding it again counts as a renewal
 
 
-def closable_report(project, owner, rows=None, kids=None, now=None):
+def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=None):
     """(candidates, held, working, cut): sessions of the project that F4b must close now, oldest first.
 
     A candidate is any non-archived session except the lock owner and its questions session (by lock field or
@@ -69,7 +69,10 @@ def closable_report(project, owner, rows=None, kids=None, now=None):
     that still run something of their own (for the report). `cut` are sessions whose last record is an API error: not
     finished, never candidates (entries {id, title, idle_s, reason: limit|api, since, text}); a held one is in `held`.
     A session whose last message is the /cierra-sesion verdict «Sí, puedes cerrar» is a candidate at once, whatever
-    its idle time, and a hold does not park it (entry `verdict`: when it said so)."""
+    its idle time, and a hold does not park it (entry `verdict`: when it said so).
+
+    `budget_s` bounds the time classifying the waits of all the sessions may take (a Stop hook passes one): past it a
+    session with commands running counts as working, never as stuck, so it is not closed on a guess (review m5)."""
     now = time.time() if now is None else now
     rows = census.collect_sessions(project, False, {}) if rows is None else rows
     kids = census.children_map() if kids is None else kids
@@ -88,7 +91,7 @@ def closable_report(project, owner, rows=None, kids=None, now=None):
         from . import waits   # lazily: the module reads /proc only when it is used
         if not scan:
             snap = waits.snapshot()
-            scan.update(snap=snap, env=waits.Env(snap, now))
+            scan.update(snap=snap, env=waits.Env(snap, now, budget_s=budget_s))
         return waits.stuck_waits(cli_pid, scan['snap'], scan['env'])
 
     for r in rows:

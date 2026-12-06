@@ -193,7 +193,10 @@ Each point has a test that fails without its fix (checked once by undoing the fi
   `test_supervisor_waits_gates.OwnerGateTest.test_a_corrupt_counter_file_cannot_make_the_block_repeat` (failed before the fix).
 - [x] S10 m7: `queue-exit --run` (and `slot-decision --run`) rejects a cloud run of another project: only the project's own
   ledger is read. Test: `test_supervisor_fairness.QueueExitCommandTest.test_a_cloud_run_of_another_project_is_rejected` (failed before the fix).
-- [ ] S11 m5: `closable_report` classifies with a budget inside the closing session's turn end.
+- [x] S11 m5: `closable_report` classifies with a budget (`END_OF_TURN_BUDGET_S`) inside the closing session's turn end; past it a
+  session with commands running counts as working, never stuck. Test:
+  `test_supervisor_waits_signal.ClosableTest.test_the_closing_report_classifies_inside_a_budget` (failed before the fix).
+  Not run: the turn-end hook of the closing session itself (it only passes the budget).
 - [ ] S12 m2: the denial for waiting on a download says the wait fits only in the foreground.
 - Known limits (m3, m8): waits inside `$(…)`, inside shell functions and the follow commands of other tools (`docker
   compose logs -f`, `journalctl -f`, `kubectl logs -f`) are not seen; the hook starts Python on every Bash call (about
