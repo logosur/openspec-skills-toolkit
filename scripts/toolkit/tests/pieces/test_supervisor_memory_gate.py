@@ -245,7 +245,9 @@ class HoldCapTest(MemoryGateTest):
         self.set_verdict('WAIT', some=40)
         self.assertEqual(len(self.plan()['targets']), 1, 'below 50 %: one goes through')
 
-    def test_no_pressure_reading_on_a_wait_lets_one_through_but_on_unknown_stays_held(self):
+    def test_no_pressure_reading_lets_one_through_per_pass_on_a_wait_and_on_unknown(self):
+        """An unreadable memory must not keep every supervisor down for ever: after the cap, UNKNOWN also lets one go
+        per pass, as a WAIT without a pressure figure does."""
         self.two_cut_sessions()
         self.held_for(90)
         self.set_verdict('WAIT')
@@ -253,8 +255,52 @@ class HoldCapTest(MemoryGateTest):
         self.age_plans(3600)
         self.set_verdict('UNKNOWN')
         out = self.plan()
+        self.assertEqual(len(out['targets']), 1, out)
+        self.assertTrue(any(n.startswith('RELEASE-MEMORY UNKNOWN') for n in out['notes']), out['notes'])
+
+    def test_unknown_before_the_cap_still_holds_and_with_a_high_pressure_figure_stays_held(self):
+        self.two_cut_sessions()
+        self.held_for(10)
+        self.set_verdict('UNKNOWN')
+        out = self.plan()
         self.assertEqual(out['targets'], [])
-        self.assertTrue(any('no pressure reading to compare' in n for n in out['notes']), out['notes'])
+        self.assertTrue(any(n.startswith('HOLD-MEMORY UNKNOWN') for n in out['notes']), out['notes'])
+        self.held_for(90)
+        self.set_verdict('UNKNOWN', some=60)
+        out = self.plan()
+        self.assertEqual(out['targets'], [])
+        self.assertTrue(any('cap does not apply' in n for n in out['notes']), out['notes'])
+
+    def test_an_unreadable_memory_that_never_answers_lets_one_through_after_the_cap(self):
+        self.two_cut_sessions()
+        with open(self.fake, 'w') as fh:
+            fh.write('#!/bin/sh\nsleep 5\n')
+        self.env['SUPERVISOR_MEMORY_GATE_TIMEOUT'] = '0.5'
+        self.held_for(90)
+        out = self.plan()
+        self.assertEqual(len(out['targets']), 1, out)
+        self.assertTrue(any(n.startswith('RELEASE-MEMORY UNKNOWN') for n in out['notes']), out['notes'])
+
+    def test_unknown_since_is_kept_while_it_lasts_and_a_wait_starts_it_again(self):
+        self.two_cut_sessions()
+        self.held_for(5)
+        self.set_verdict('UNKNOWN')
+        self.plan()
+        with open(self.hold_file()) as fh:
+            first = json.load(fh)['unknown_since']
+        self.assertAlmostEqual(first, time.time(), delta=60)
+        with open(self.hold_file()) as fh:
+            data = json.load(fh)
+        data['unknown_since'] = first - 600
+        with open(self.hold_file(), 'w') as fh:
+            json.dump(data, fh)
+        self.plan()
+        with open(self.hold_file()) as fh:
+            self.assertEqual(json.load(fh)['unknown_since'], first - 600)
+        self.set_verdict('WAIT', some=2)
+        self.plan()
+        with open(self.hold_file()) as fh:
+            self.assertNotIn('unknown_since', json.load(fh))
 
     def test_zero_means_no_cap(self):
         self.two_cut_sessions()
@@ -328,6 +374,18 @@ class HoldNoticeTest(MemoryGateTest):
         self.assertNotIn('Ábrela', text)
         self.assertNotIn('reanuda', text)
         self.assertFalse(os.path.exists(self.state_path()) and self.revive_state(), 'no attempt was spent')
+
+    def test_held_because_the_memory_cannot_be_read_the_notice_says_so_and_since_when(self):
+        self.set_verdict('UNKNOWN')
+        self.plan()
+        with open(os.path.join(self.home, '.claude', 'supervisor', 'memory-hold.json')) as fh:
+            since = json.load(fh)['unknown_since']
+        r = self.run_cli('watchdog', '--notify')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = self.notices()
+        self.assertIn('No se pudo leer la memoria del equipo desde las ' + time.strftime('%H:%M', time.localtime(since)), text)
+        self.assertNotIn('No hace falta hacer nada', text)
+        self.assertNotIn('porque la memoria del equipo no está libre', text)
 
     def test_not_held_by_memory_the_old_notice_stays(self):
         r = self.run_cli('watchdog', '--notify')

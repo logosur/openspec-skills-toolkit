@@ -203,9 +203,18 @@ and ask for no action. A held pass SHALL still spend no attempt.
 
 #### Scenario: no reading on UNKNOWN
 
-- **GIVEN** held for 90 minutes and an UNKNOWN verdict without a pressure reading
+- **GIVEN** held for 90 minutes and an UNKNOWN verdict without a pressure reading (also when the reading never answers)
 - **WHEN** the task runs `revive --json`
-- **THEN** `targets` is empty (a reading that stalls is the worst moment to wake anybody)
+- **THEN** exactly one target goes through per pass with a `RELEASE-MEMORY UNKNOWN` note, so a memory reading that fails
+  for good cannot keep every supervisor down for ever; before the cap, or with a pressure figure above the limit, it
+  stays held
+
+#### Scenario: the notice says the memory could not be read
+
+- **GIVEN** a dead supervisor whose revive is held because the memory reading is UNKNOWN
+- **WHEN** `watchdog --notify` runs
+- **THEN** the notice says the memory could not be read, since when, and that one session per pass wakes after the cap; it
+  does not say that nothing has to be done
 
 #### Scenario: the notice says the real cause
 

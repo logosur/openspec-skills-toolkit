@@ -222,8 +222,11 @@ writes `memory-hold.json` (`since`; `last` on each held pass; deleted by a pass 
 a `last` older than 45 min is not current). Held for `revive_memory_hold_max_min` (30; 0 = no cap), a pass lets through
 one supervisor despite WAIT (`RELEASE-MEMORY`, the memory cap joins `revive_max_per_pass`: the lower wins), unless the
 verdict's `psi.some.avg10` is above `admission_psi_some_max_pct` of the `heavy-job` piece (then `HOLD-MEMORY … the cap does
-not apply`), or the verdict is UNKNOWN without a reading. The watchdog asks `memory_gate.held_for_min()` and, if it
-answers, its notice says "held for N min, it will wake by itself, nothing to do"; an exhausted revive keeps the old text.
+not apply`). Follow-up (2026-12-06): an UNKNOWN verdict without a reading no longer stays held for ever: past the cap it
+also lets one supervisor through per pass (a persistent failure of `heavy-job memory` would otherwise stop every
+supervisor). The watchdog asks `memory_gate.held_state()` and, if it answers, its notice says "held for N min, it will wake
+by itself, nothing to do"; when the verdict is UNKNOWN it says instead that the memory could not be read and since when
+(`unknown_since` in the hold file, kept while the readings keep failing). An exhausted revive keeps the old text.
 The system pressure of `memory --json` is what is compared (same source as the verdict), not the user cgroup's.
 
 ## D7 — Config, neutral by default
