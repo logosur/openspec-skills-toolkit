@@ -91,9 +91,13 @@ code and end time, the missing pid, the file's size and age).
 
 ### Requirement: Bounds are read from the command
 The detector SHALL take a wait's bound from a leading `timeout N`, `--timeout`, `--timeout-min`, `--max-wait` or a counted
-`for` loop with `sleep`, and the documented defaults of `cloud-tests wait` and `cloud-tests build-wait`. A wait with no
-bound alive for `wait_unbounded_after_min` SHALL be `UNBOUNDED`; a wait with a bound above `wait_max_bound_min` SHALL be
-`OVERLONG` unless an earlier class holds.
+`for` loop with `sleep`, and the documented defaults of `cloud-tests wait` (3600 s) and `cloud-tests build-wait` (90
+min). Each option SHALL be read as the CLI of its subcommand reads it: its unit (`heavy-job wait --timeout` and
+`cloud-tests wait --timeout` are seconds, `cloud-tests build-wait --timeout-min` and its abbreviation `--timeout` are
+minutes), unique prefixes, `--opt=value` and the last use. A compound command SHALL be judged stage by stage. A wait with
+no bound alive for `wait_unbounded_after_min` SHALL be `UNBOUNDED`; a wait with a bound above `wait_max_bound_min`
+(`wait_max_canonical_bound_min` for a canonical wait) SHALL be `OVERLONG` unless an earlier class holds. The proof of a
+loop without a bound SHALL NOT call it bounded.
 
 #### Scenario: An unbounded loop past the limit
 - **GIVEN** an `until` loop with no `timeout`, alive 25 min, target unresolved, `wait_unbounded_after_min` 20
@@ -104,6 +108,21 @@ bound alive for `wait_unbounded_after_min` SHALL be `UNBOUNDED`; a wait with a b
 - **GIVEN** `timeout 432000 bash -c 'until [ -f data.json ]; do sleep 60; done'` on a path outside the developer paths
 - **WHEN** it is classified with `wait_max_bound_min` 120
 - **THEN** the class is `OVERLONG`
+
+#### Scenario: A canonical wait with a long explicit limit
+- **GIVEN** `cloud-tests wait <run> --timeout 21600` alive 30 min, with `wait_max_canonical_bound_min` 480
+- **WHEN** it is classified
+- **THEN** the class is not `OVERLONG`; with `--timeout 36000` it is
+
+#### Scenario: Minutes are minutes
+- **GIVEN** `cloud-tests build-wait <id> --timeout 10800`
+- **WHEN** its bound is read
+- **THEN** it is 10800 minutes, not seconds
+
+#### Scenario: A wait followed by a report
+- **GIVEN** `heavy-job wait <id>; echo fin` alive 30 min with no `--timeout`
+- **WHEN** it is classified
+- **THEN** the class is `UNBOUNDED`
 
 #### Scenario: heavy-job wait without a timeout
 - **GIVEN** `heavy-job wait <id>` with no `--timeout`, alive 30 min, on a job that is `running`
@@ -193,10 +212,25 @@ SHALL give the `waits --text` and `waits --sent` commands (or, for its own wait,
 - **WHEN** its turn ends
 - **THEN** the hook blocks and the reason names that pid
 
+#### Scenario: A wait that ended after the cache was written
+- **GIVEN** a cache with a child's dead wait, and the process of that wait no longer exists (or its pid belongs to a
+  process that started later)
+- **WHEN** the owner's turn ends
+- **THEN** this check does not block and the record is dropped from the cache
+
+#### Scenario: A corrupt state file
+- **GIVEN** `waits/<key>.sent.json` holds an entry that is not an object, or is not JSON
+- **WHEN** the owner's turn ends
+- **THEN** the file is read as empty and the check still blocks; a check of the chain that raises is logged and the next
+  ones are still evaluated
+
 ### Requirement: A supervised session cannot end its own turn over its own dead wait
 The Stop hook of a supervised session, of a questions session and of a closing session SHALL check the waits under its
 own CLI process and SHALL block once per `(pid, class)` when one is dead, with the same text as `waits --text`. It SHALL
-work without the supervisor's cache and SHALL fail open.
+work without the supervisor's cache and SHALL fail open. It SHALL start no process and take no lock of another tool: a
+cloud run's state is read from the ledger file, and only for a wait old enough to be judged. It SHALL finish within a
+budget of 2 s and, when the budget is spent, let the turn end and write that to the hook log; the watcher SHALL have a
+budget per round.
 
 #### Scenario: A child ends its turn with a dead loop
 - **GIVEN** a supervised child whose CLI process runs a `JOB_DONE` loop
@@ -236,8 +270,10 @@ SHALL be a candidate with reason `deadwait`, and `wait-closer` SHALL hand it to 
 
 ### Requirement: New background waits are born bounded
 The PreToolUse hook `wait-gate` SHALL deny a `Bash` call with `run_in_background: true`, or a terminal-tool command, that
-contains a wait (design D2) with no bound or with a bound above `wait_max_bound_min`. The reason SHALL include the same
-command rewritten with a bound. It SHALL NOT judge foreground `Bash` or `Monitor`, which the tools already bound, nor the
+contains a wait (design D2) with no bound or with a bound above `wait_max_bound_min` (above
+`wait_max_canonical_bound_min` for a canonical wait). Every stage of a compound command SHALL be judged as a wait of its
+own. The reason SHALL include the same command with the limit in place on the offending stage; that command SHALL pass
+the same check and `bash -n`, and when no such command exists the reason SHALL say so and how to bound it by hand. It SHALL NOT judge foreground `Bash` or `Monitor`, which the tools already bound, nor the
 supervisor's watcher commands.
 
 #### Scenario: The harness's usual until loop
@@ -256,9 +292,25 @@ supervisor's watcher commands.
 - **WHEN** a background Bash call is `heavy-job wait 20990101-000000-abcdef`
 - **THEN** the hook denies it and the reason contains `--timeout`
 
-#### Scenario: An eight-hour bound
-- **WHEN** a background Bash call is `cloud-tests wait RUN --timeout 28800` with `wait_max_bound_min` 120
-- **THEN** the hook denies it
+#### Scenario: A ten-hour bound
+- **WHEN** a background Bash call is `cloud-tests wait RUN --timeout 36000` with `wait_max_canonical_bound_min` 480
+- **THEN** the hook denies it, and the proposal keeps the same command with `--timeout 3600`
+
+#### Scenario: A six-hour bound on a canonical wait
+- **WHEN** a background Bash call is `cloud-tests wait RUN --timeout 21600`
+- **THEN** the hook prints nothing
+
+#### Scenario: A compound command
+- **WHEN** a background Bash call is `heavy-job wait 20990101-000000-abcdef 2>&1 | tail -5`
+- **THEN** the hook denies it and the proposal puts `--timeout` inside the `heavy-job wait` stage, before the pipe
+
+#### Scenario: A poll before the canonical wait
+- **WHEN** a background call polls a detached job's `exit.json` in a loop and then runs `heavy-job wait <id> --timeout 600`
+- **THEN** the hook denies the loop as a hand-made poll
+
+#### Scenario: A development server
+- **WHEN** a background call starts a development server that is not a wait
+- **THEN** the hook prints nothing
 
 #### Scenario: The watcher is exempt
 - **WHEN** a background Bash call is `supervisor-lock wait --owner X --timeout 21600`
@@ -303,13 +355,13 @@ and SHALL print nothing when `wait_gate_enabled` is false. Every deny SHALL be l
 ### Requirement: Watchdog settings are configuration with stated defaults
 The watchdog keys and defaults of design D17 SHALL be read from the `supervision` config piece; a value of the wrong
 type or out of range SHALL fall back to its default with one stderr line. A project MAY declare a longer
-`wait_max_bound_min` in its `.claude/toolkit-override/supervision.json`, which SHALL apply only while the machine's
+`wait_max_bound_min` or `wait_max_canonical_bound_min` in its `.claude/toolkit-override/supervision.json`, which SHALL apply only while the machine's
 owner has approved that file.
 
 #### Scenario: Defaults
 - **GIVEN** an empty `supervision` piece
 - **WHEN** the settings are loaded
-- **THEN** `waits_poll_s` is 60, `wait_unbounded_after_min` 20, `wait_max_bound_min` 120, `wait_stale_output_min` 10,
+- **THEN** `waits_poll_s` is 60, `wait_unbounded_after_min` 20, `wait_max_bound_min` 120, `wait_max_canonical_bound_min` 480, `wait_stale_output_min` 10,
   `deadwait_reannounce_min` 30, `waits_stop_blocks_max` 2, `developer_wait_paths` is
   `["$XDG_DOWNLOAD_DIR", "$XDG_DESKTOP_DIR"]` and `wait_gate_enabled` is true
 
@@ -320,5 +372,5 @@ owner has approved that file.
 
 #### Scenario: Unapproved project bound
 - **GIVEN** a project override declares `wait_max_bound_min` 300 and the file is not approved
-- **WHEN** a background `heavy-job wait <id> --timeout 14400` is launched in that project
+- **WHEN** a background `timeout 14400 bash -c 'until [ -f out.json ]; do sleep 30; done'` is launched in that project
 - **THEN** the hook denies it

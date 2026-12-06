@@ -119,6 +119,44 @@ Rules for every task:
   line. `SKILL.md` untouched. Check: tests «the shipped skill», «background commands are covered», «the skill example»;
   a piece test runs `skill-lint` on the repository's skill and passes; `wc -c` of `SKILL.md` unchanged.
 
+## Review fixes (independent review, NO APTO)
+
+Each point has a test that fails without its fix (checked once by undoing the fix, noted per point) and a commit.
+
+- [x] R1 B1: each stage of a compound command is judged as a wait (`;`, `&&`, `||`, pipes, loop bodies, `bash -c`; path,
+  `env`, `nice`, `exec`, `command` in front; passive filters and report stages are not work). Commit `a506ad4`. Tests:
+  `test_wait_gate` `StagesTest`, `test_supervisor_waits` stage and `compound` tests. Failed before the fix.
+- [x] R2 B2: a hand poll is judged per stage even when the canonical wait follows. Commit `a506ad4`. Test:
+  `test_wait_gate.StagesTest` (poll then `heavy-job wait`). Failed before the fix.
+- [x] R3 B3: the proposal is the same command with its limit in the offending stage and must pass `gate_decide` and
+  `bash -n`, or the text says «No hay una orden lista». Commit `33afb0c`. Tests: `test_wait_gate.ProposalTest` and the
+  invariant over every denial of `FORMS`. Failed before the fix (`heavy-job wait X; echo fin` proposed
+  `…; echo fin --timeout 3600`).
+- [x] R4 Point 4: canonical waits have `wait_max_canonical_bound_min` (480) while 120 min stays for loops and hand-made
+  waits; the proposal of a `too-long` denial uses the cap that applies. Commit `cddfaa8`. Tests:
+  `test_task_watchdog_config` (defaults, wrong value, unapproved and approved override), `test_wait_gate.CanonicalBoundTest`.
+- [x] R5 C4: options per subcommand are read as their CLI reads them (units, argparse prefixes, `--opt=value`, last use,
+  `build-wait` default 90 min). Commit `33afb0c`. Tests: `test_supervisor_waits.BoundTest` (one per subcommand).
+- [x] R6 C1: `classify` looks at the age first, the run state is read from the ledger file without a process or a lock,
+  the end-of-turn path has a 2 s budget and the watcher 20 s per round; design H3 corrected. Commit `48e341d`. Tests:
+  `test_supervisor_waits.ClassTest` (state read without starting `cloud-tests`, no query for a young wait, unreadable
+  ledgers, a spent budget lets the turn through). Failed before the fix (4 of 5; the spent-budget test on `classify`
+  alone passes by luck with the old fake, the end-of-turn one fails).
+- [x] R7 C2: the supervisor's stop block looks the process up again (pid and start) and drops the record when it is gone.
+  Commit `3197554`. Tests: `test_supervisor_waits_gates.OwnerGateTest` (ended wait, reused pid, wait still there). The
+  first two failed before the fix.
+- [x] R8 C3: each stop block of the chain stands alone (`hook.first_block`); a corrupt `sent.json` entry or count reads as
+  empty. Commit `5b5074c`. Tests: `OwnerGateTest` (corrupt deliveries in four shapes, corrupt count, a raising block does
+  not silence the next). Failed before the fix.
+- [x] R9 Minors: the proof of a loop without a bound no longer says «acotada» (`a506ad4`; tests assert it); `pkill -f` is
+  detected as the spec says and the denial names it (`f34d97e`, `test_wait_gate.RefusedAtLaunchTest`);
+  `test_heavy_job_yield.test_yield_and_requeue_at_the_tail` failed 2 of 3 runs because two waiters started together queued
+  in either order; they now queue one after the other (`9717c58`), the same test then passes.
+- [x] R10 Point 10: the gate contract (`global/contracts/wait-gate.yaml`) has the real forms (path in front, `| tail`,
+  `; tail file`, loop plus tail, `tail -f | grep`, poll plus canonical, `heavy-job run --detach` then a bounded wait,
+  `cloud-tests wait … | tail`, a development server, `supervisor-lock wait` and `wait-closer` exempt), and
+  `test_wait_gate.FORMS` checks the decision and that every proposal passes. Commit `33afb0c`.
+
 ## 10. Checks before integration
 
 - [ ] 10.1 `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py` and
