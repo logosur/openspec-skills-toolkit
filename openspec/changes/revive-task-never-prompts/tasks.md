@@ -21,21 +21,24 @@ time, after `heavy-job memory --need 3` answers GO. `RC` means
 
 ## 3. The script computes (requirement: the script decides whether a session needs a wake)
 
-- [ ] 3.1 `rc.py`: `needs_wake` from the live CLI process; `on` without a process is `lost` and skips the grace; docstring
+- [x] 3.1 `rc.py`: `needs_wake` from the live CLI process; `on` without a process is `lost` and skips the grace; docstring
       and Stop text (the task observes, the supervisor switches on). Check: `RC`.
 
 ## 4. Memory admission and pacing (requirement: wakes pass the memory admission and are paced)
 
-- [ ] 4.1 Config keys `rc_wake_need_pct`, `rc_wakes_per_pass`, `rc_wake_pass_min`; admission, order and cap in `rc.py`
+- [x] 4.1 Config keys `rc_wake_need_pct`, `rc_wakes_per_pass`, `rc_wake_pass_min`; admission, order and cap in `rc.py`
       (design D4); `deferred` in `rc`, the census and `status`. Check: `RC` with the WAIT, GO-with-cap and live-session
       scenarios, and `test_toolkit_config`.
+      Evidence: `RC` 37 tests OK (memory GO before the run).
 
 ## 5. Same-turn check and docs (requirement: a revived supervisor checks Remote Control in the same turn)
 
-- [ ] 5.1 `revival.revive_text`: with the option on, the `dead` text names `supervisor-lock rc`. Check: a test in `RC`.
-- [ ] 5.2 `reference/vigilancia.md` (`RCOFF`), `reference/arranque.md`, `reference/cambios.md` (2026-12-06), module
-      manifest, README. Check: `supervisor-lock skill-lint` on the worktree skill no worse than before; the core
-      `SKILL.md` unchanged.
+- [x] 5.1 `revival.revive_text`: with the option on, the `dead` text names `supervisor-lock rc`. Check: a test in `RC`.
+- [x] 5.2 `reference/vigilancia.md` (`RCOFF`), `reference/arranque.md`, `reference/cambios.md` (2026-12-06), module
+      manifest, README, anti-pattern 61. Check: `supervisor-lock skill-lint` on the worktree skill no worse than before;
+      the core `SKILL.md` unchanged.
+      Evidence: skill-lint `FAIL 2` before and after (the same two anchors that only the machine's private config
+      requires); `git diff origin/develop -- global/skills/supervisa-sesiones/SKILL.md` is empty.
 
 ## 6. Checks
 
