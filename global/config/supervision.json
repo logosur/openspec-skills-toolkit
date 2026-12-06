@@ -44,6 +44,7 @@
   "rc_wakes_per_pass": 2,
   "rc_wake_pass_min": 2,
   "rc_block_window_min": 60,
+  "rc_resignal_min": 30,
   "actions_manual_only": false,
   "actions_exempt_paths": [],
   "skill_file": "~/.claude/skills/supervisa-sesiones/SKILL.md",

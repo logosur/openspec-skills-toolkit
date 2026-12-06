@@ -636,6 +636,92 @@ class BlockBudgetTest(Base):
         self.assertIn('2 veces cada 30 minutos', self.stop())
 
 
+class EpisodeTest(Base):
+    """`RCOFF` is one signal per episode of loss, not per set of sessions for 48 hours (second review, defect 1), and a
+    pass takes no grant of the cap that no signal or block uses."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=1)
+        self.fake_heavy_job(0)
+
+    off = PriorityTest.off
+    stop = SignalAndGateTest.stop
+    wait = SignalAndGateTest.wait
+    edit_state = BlockBudgetTest.edit_state
+
+    def grants(self):
+        with open(self.state_path()) as handle:
+            return json.load(handle)['wakes']
+
+    def test_a_second_loss_of_the_same_session_signals_again_at_once(self):
+        self.report('local_box', 'on')
+        self.kill('local_box')                                   # the app died
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.assertNotIn('RCOFF', self.wait())                   # the same episode: said once
+        self.process('local_box')                                # woken and switched on by its supervisor
+        self.report('local_box', 'on')
+        self.assertNotIn('RCOFF', self.wait())
+        self.kill('local_box')                                   # the app died again, within the 48 hours
+        self.edit_state(lambda data: data['wakes'].clear())      # (the pass of the first signal is over)
+        self.assertIn('RCOFF 1 local_box', self.wait())
+
+    def test_a_session_seen_recovered_by_the_watcher_ends_its_episode(self):
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.report('local_box', 'on')                           # reported on while it still has no process: not recovered
+        self.process('local_box')                                # now it has one: the watcher sees it recovered
+        self.assertNotIn('RCOFF', self.wait())
+        self.kill('local_box')
+        self.edit_state(lambda data: data['wakes'].clear())
+        self.assertIn('RCOFF 1 local_box', self.wait())
+
+    def test_an_open_episode_is_repeated_only_after_the_resignal_period(self):
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.edit_state(lambda data: data['sessions']['local_box'].update(signaled_at=time.time() - 29 * 60))
+        self.assertNotIn('RCOFF', self.wait())                   # under rc_resignal_min (30): quiet
+        self.edit_state(lambda data: data['sessions']['local_box'].update(signaled_at=time.time() - 31 * 60))
+        self.assertIn('RCOFF 1 local_box', self.wait())          # the episode is still open: said again
+        self.assertNotIn('RCOFF', self.wait())
+
+    def test_a_resignal_of_zero_never_repeats_it(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=1, rc_resignal_min=0)
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.edit_state(lambda data: data['sessions']['local_box'].update(signaled_at=time.time() - 5 * 3600))
+        self.assertNotIn('RCOFF', self.wait())
+
+    def test_a_silent_pass_takes_no_place_of_the_cap(self):
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertIn('RCOFF 1 local_box', self.wait())
+        self.assertEqual(sorted(self.grants()), ['local_box'])
+        self.edit_state(lambda data: data['wakes'].clear())      # the pass is over; the session still has no process
+        for _ in range(3):
+            self.assertNotIn('RCOFF', self.wait())
+            self.assertEqual(self.grants(), {})                  # nothing was granted for a signal that never came out
+
+    def test_a_session_that_used_its_blocks_takes_no_grant_in_the_hook(self):
+        self.report('local_box', 'on')
+        self.kill('local_box')
+        self.assertIn('local_box', self.stop())
+        self.assertIn('local_box', self.stop())
+        self.edit_state(lambda data: data['wakes'].clear())
+        self.assertEqual(self.stop(), '')                        # its third block is not allowed in the window
+        self.assertEqual(self.grants(), {})                      # so the pass took nothing for it
+
+    def test_a_quiet_session_with_a_process_is_named_with_a_new_one(self):
+        self.off('local_child', 20)
+        self.assertIn('RCOFF 1 local_child', self.wait())
+        self.kill('local_closer')
+        self.report('local_closer', 'on')
+        self.assertIn('RCOFF 2 local_child,local_closer', self.wait())
+
+
 class DeadSupervisorTextTest(Base):
     """The wake-up text of a dead supervisor asks for the Remote Control check in the same turn (design D5)."""
 
