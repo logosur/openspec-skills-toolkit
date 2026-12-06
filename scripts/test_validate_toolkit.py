@@ -576,6 +576,28 @@ class ScheduledTaskApproval(CatalogTestCase):
                 self.task(body + '\n' + self.BLOCK)
                 self.assertEqual(1, len(self.hits()), body)
 
+    def test_spelling_variants_of_a_name_are_the_name(self):
+        # second review, defect 3: a markdown escape, another case or hyphens for underscores slipped through
+        for body in ('Llama a set\\_remote\\_control.\n', 'Llama a SET_REMOTE_CONTROL.\n', 'Llama a set-remote-control.\n',
+                     'Llama a Set-Remote_Control.\n', 'Llama a mcp__ccd_session_mgmt__set\\_remote\\_control.\n',
+                     'Llama a MCP__ccd-session-mgmt__SET-REMOTE-CONTROL.\n', 'Ask\\_User\\_Question\n'.replace('Ask\\_User\\_Question', 'ASKUSERQUESTION'),
+                     'No-set_remote_control\n'):
+            with self.subTest(body=body):
+                self.task(body + '\n' + self.BLOCK)
+                self.assertEqual(1, len(self.hits()), body)
+
+    def test_inside_the_block_only_the_exact_form_of_the_list_is_an_item(self):
+        for item in ('SET_REMOTE_CONTROL', 'set-remote-control', 'Set_Remote_Control', 'set\\_remote\\_control'):
+            with self.subTest(item=item):
+                self.task(vt.FORBIDDEN_BLOCK_MARKER + f'\n- {item}\n')
+                self.assertGreaterEqual(len(self.hits()), 1, item)
+        self.task(vt.FORBIDDEN_BLOCK_MARKER + '\n- `set_remote_control`\n- mcp__srv__start_session\n')
+        self.assertEqual([], [f.line() for f in self.hits()])
+
+    def test_a_longer_word_that_contains_a_name_is_not_the_name(self):
+        self.task('Usa myset_remote_controller y start_session_x y unset-remote-controls.\n')
+        self.assertEqual([], [f.line() for f in self.hits()])
+
     def test_a_block_holds_only_tool_items(self):
         self.task(vt.FORBIDDEN_BLOCK_MARKER + '\n- set_remote_control\n- llama a set_remote_control con enabled\n')
         lines = [f.line() for f in self.hits()]

@@ -42,6 +42,23 @@ SCHEDULED_TASKS_GLOB = 'global/scheduled-tasks/*/SKILL.md'
 # `- name` or `- mcp__<server>__name` (optionally in backticks), and ends at the first blank line or the end of the
 # file. Any other line inside a block, a block in the frontmatter, or a mention anywhere else is an error.
 FORBIDDEN_BLOCK_MARKER = 'Prohibido en esta tarea (piden permiso al desarrollador en una sesión programada):'
+WORD_CHAR_RE = re.compile(r'[A-Za-z0-9_]')
+
+
+def fold_for_search(text: str) -> tuple[str, list[int]]:
+    """(folded, origin): `text` without backslashes (markdown escapes `set\\_remote\\_control`), in lower case and with `-`
+    read as `_`, and for each character of it the index it has in `text`. The names of the approval list are searched in
+    the folded text, so a spelling variant of a name is the name. The method only sees names: an order that describes
+    the tool without naming it is out of its reach (the text a task follows is checked at its source, design D2)."""
+    chars, origin = [], []
+    for index, char in enumerate(text):
+        if char == '\\':
+            continue
+        chars.append('_' if char == '-' else char.lower())
+        origin.append(index)
+    return ''.join(chars), origin
+
+
 FORBIDDEN_ITEM_RE = re.compile(r'- (`?)(?:mcp__[A-Za-z0-9_-]+?__)?[A-Za-z][A-Za-z0-9_]*\1')
 REF_RE = re.compile(r'`([\w./<>-]*(?:\.mdc|(?:\.claude|\.cursor)/(?:skills|scripts)/[\w./<>-]+))`')
 
@@ -553,12 +570,25 @@ class Validator:
             rel = self.rel(path)
             text = path.read_text(encoding='utf-8', errors='replace')
             spans = self.forbidden_spans(rel, text)
+            folded, origin = fold_for_search(text)
             for name, why in tools:
-                pattern = re.compile(r'(?<![A-Za-z0-9_])(?:mcp__[A-Za-z0-9_-]+?__)?' + re.escape(name) + r'(?![A-Za-z0-9_])')
-                for match in pattern.finditer(text):
-                    if any(start <= match.start() < end for start, end in spans):
+                pattern = re.compile(r'(?:mcp__[a-z0-9_]+?__)?' + re.escape(name.lower().replace('-', '_')))
+                for match in pattern.finditer(folded):
+                    first, last = match.start(), match.end() - 1
+                    if first and WORD_CHAR_RE.fullmatch(text[origin[first - 1]]):
+                        continue   # the name is the tail of a longer word
+                    if match.end() < len(folded) and WORD_CHAR_RE.fullmatch(text[origin[match.end()]]):
+                        continue   # or the head of one
+                    start, end = origin[first], origin[last] + 1
+                    line = text.count('\n', 0, start) + 1
+                    if any(a <= start < b for a, b in spans):
+                        # inside the block only the exact form of the list is an item: not a folded variant
+                        if re.fullmatch(r'(?:mcp__[A-Za-z0-9_-]+?__)?' + re.escape(name), text[start:end]):
+                            continue
+                        self.error(f'{rel}:{line}', 'scheduled-task-approval',
+                                   f'{text[start:end]!r} in a forbidden block is not the exact name of the list: write '
+                                   f'`- {name}`')
                         continue
-                    line = text.count('\n', 0, match.start()) + 1
                     self.error(f'{rel}:{line}', 'scheduled-task-approval',
                                f'names {name} outside a forbidden block: it asks the developer for approval in a '
                                f'scheduled session ({why}); list it only under the line «{FORBIDDEN_BLOCK_MARKER}» as '
