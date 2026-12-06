@@ -1550,8 +1550,12 @@ class QueueTest(SlotTestCase):
         self.wait_for_json(0)
         order_file = os.path.join(self.dir, 'order')
         waiters = []
+        # Weight 2 on a pool of 2: the waiters can only run one at a time, so the order of the lines they append is the
+        # order they were let in. With weight 1, w1 and w2 start together as soon as the holder leaves and their two
+        # `echo`s race each other, which made this test fail now and then without the queue being wrong.
         for label in ('w1', 'w2', 'w3', 'w4'):
-            waiters.append(self.spawn('run', '--label', label, '--', 'sh', '-c', f'echo {label} >> {order_file}'))
+            waiters.append(self.spawn('run', '--weight', '2', '--label', label, '--', 'sh', '-c',
+                                      f'echo {label} >> {order_file}'))
             self.wait_registered(waiters[-1])
         os.killpg(holder.pid, signal.SIGTERM)
         for proc in waiters:

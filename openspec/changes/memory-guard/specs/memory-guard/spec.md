@@ -72,6 +72,13 @@ SHALL say that a job dies with the session that launched it and that `--detach` 
 - **WHEN** that session process dies
 - **THEN** the command and its child end and the slot is free
 
+#### Scenario: the guard waits cheaply for what a hold leaves behind
+
+- **GIVEN** a `hold` whose command ended and left a child alive
+- **WHEN** the guard keeps watching that child
+- **THEN** it looks at the scope's process list with a gap that grows to 30 seconds, scans the process table only when
+  the scope is empty, and still ends everything when the launcher or the session dies
+
 #### Scenario: a job that ends on its own
 
 - **GIVEN** a `run` whose command ends
