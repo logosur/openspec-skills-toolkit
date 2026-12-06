@@ -3392,6 +3392,25 @@ def pid_exists(pid):
         return True
 
 
+GUARD_IDLE_START_S = 2.0    # after the command ended: first look at what it left behind...
+GUARD_IDLE_MAX_S = 30.0     # ...and then less and less often, up to this
+
+
+def job_cgroup_busy(unit):
+    """True when the job's scope holds a process other than this guard, False when only the guard is left, None when
+    that cannot be told (the guard is not in the scope `unit`, the file cannot be read): one small file, not a scan."""
+    try:
+        with open('/proc/self/cgroup') as handle:
+            path = handle.read().splitlines()[-1].split(':', 2)[-1]
+        if not unit or os.path.basename(path.rstrip('/')) != unit:
+            return None
+        with open('/sys/fs/cgroup' + path + '/cgroup.procs') as handle:
+            pids = {int(token) for token in handle.read().split()}
+    except (OSError, ValueError, IndexError):
+        return None
+    return bool(pids - {os.getpid()})
+
+
 def cmd_guard(args):
     """`_guard`: what the shim starts inside a job's scope (never typed by hand). Exits 0 always."""
     try:
@@ -3424,10 +3443,11 @@ def cmd_guard(args):
         main_fd, _ = pid_watch(owner_mark(main_pid))
         main_gone = main_fd == -1
         main_fd = main_fd if isinstance(main_fd, int) and main_fd >= 0 else None
+    idle_delay = GUARD_IDLE_START_S
     while True:
         polled = (launcher_pid is not None and launcher_fd is None) or (bool(main_pid) and not main_gone
                                                                          and main_fd is None)
-        timeout = 1.0 if polled else 2.0 if main_pid and main_gone else None
+        timeout = 1.0 if polled else idle_delay if main_pid and main_gone else None
         waiting = [d for d in (launcher_fd, main_fd) if d is not None]
         if waiting:
             ready = select.select(waiting, [], [], timeout)[0]
@@ -3451,8 +3471,14 @@ def cmd_guard(args):
             main_fd, main_gone = None, True
         elif main_pid and not main_gone and main_fd is None and not pid_exists(main_pid):
             main_gone = True
-        if main_pid and main_gone and not processes_of_job(args.job_id, args.state, None, args.unit or None):
-            return 0                                 # the command and everything it left have ended
+        if main_pid and main_gone:
+            # the command ended: leave when nothing of the job remains. While the scope still holds another process
+            # there is nothing to scan (one small file says so); the look-ups come further apart each time, so a
+            # child that outlives the command (a server an emulator leaves) costs next to nothing to wait for.
+            if not job_cgroup_busy(args.unit) and not processes_of_job(args.job_id, args.state, None, args.unit or None):
+                return 0                             # the command and everything it left have ended
+            if not polled:
+                idle_delay = min(idle_delay * 2, GUARD_IDLE_MAX_S)
 
 
 def guard_stop(args, why):

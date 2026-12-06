@@ -472,6 +472,72 @@ class GuardTest(ScopeCase):
         self.assertEqual(process.returncode, 0)
 
 
+class GuardIdleTest(unittest.TestCase):
+    """2026-12-06 (review of memory-guard): once the command of a `hold` ended and left a child alive, the guard scanned
+    /proc every 2 s for as long as that child lived. Now it reads one small file (the scope's process list), and the
+    look-ups get further apart. The guard runs here in a throwaway interpreter with its intervals shortened and its two
+    probes replaced by counters; nothing real is scanned, stopped or created."""
+
+    DRIVER = r'''
+import argparse, importlib.machinery, importlib.util, json, os, sys, time
+loader = importlib.machinery.SourceFileLoader('hj_guard_idle', sys.argv[1])
+module = importlib.util.module_from_spec(importlib.util.spec_from_loader('hj_guard_idle', loader))
+loader.exec_module(module)
+log, flag, main_pid = sys.argv[2], sys.argv[3], int(sys.argv[4])
+module.GUARD_IDLE_START_S, module.GUARD_IDLE_MAX_S = 0.05, 0.4
+start = time.monotonic()
+events = []
+def busy(unit):
+    events.append(('cgroup', round(time.monotonic() - start, 3)))
+    return not os.path.exists(flag)
+def scan(*args, **kwargs):
+    events.append(('scan', round(time.monotonic() - start, 3)))
+    return []
+module.job_cgroup_busy, module.processes_of_job = busy, scan
+args = argparse.Namespace(job_id='j', state=os.path.dirname(log), unit='u.scope', grace=1.0, fd=None,
+                          watch_mark=None, main_pid=main_pid)
+code = module.cmd_guard(args)
+with open(log, 'w') as handle:
+    json.dump({'code': code, 'events': events, 'took': time.monotonic() - start}, handle)
+'''
+
+    def test_a_busy_scope_costs_a_small_read_with_growing_gaps_and_no_scan(self):
+        tmp = tempfile.mkdtemp(prefix='hjidle-')
+        self.addCleanup(shutil.rmtree, tmp, True)
+        log, flag = os.path.join(tmp, 'events.json'), os.path.join(tmp, 'idle')
+        main = subprocess.Popen(['sleep', '0.3'])
+        guard = subprocess.Popen([sys.executable, '-c', self.DRIVER, SCRIPT, log, flag, str(main.pid)],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(guard.stderr.close)
+        self.addCleanup(lambda: guard.poll() is None and guard.kill())
+        main.wait()
+        time.sleep(1.6)                       # the command is gone, the scope still holds something
+        self.assertIsNone(guard.poll(), 'the guard waits while the scope is busy')
+        open(flag, 'w').close()               # now the scope is empty
+        guard.wait(timeout=10)
+        self.assertEqual(guard.returncode, 0, guard.stderr.read())
+        with open(log) as handle:
+            data = json.load(handle)
+        self.assertEqual(data['code'], 0)
+        kinds = [kind for kind, _ in data['events']]
+        self.assertEqual(kinds.count('scan'), 1, 'one scan, only after the scope was empty')
+        self.assertEqual(kinds[-1], 'scan')
+        checks = [at for kind, at in data['events'] if kind == 'cgroup']
+        gaps = [b - a for a, b in zip(checks, checks[1:])]
+        self.assertLess(len(checks), 14, f'looked {len(checks)} times in 1.6 s: it must not keep a steady pace')
+        self.assertGreater(max(gaps[:-1]), 4 * min(gaps[:3]) - 0.02, f'the gaps grow: {gaps}')
+
+    def test_without_a_readable_scope_it_still_leaves_when_nothing_of_the_job_remains(self):
+        """`job_cgroup_busy` answers None when the guard is not in its scope (a fake launcher): the scan decides."""
+        tmp = tempfile.mkdtemp(prefix='hjidle-')
+        self.addCleanup(shutil.rmtree, tmp, True)
+        out = subprocess.run([sys.executable, '-c', 'import importlib.machinery as m, importlib.util as u, sys, os\n'
+                              'l = m.SourceFileLoader("hj", sys.argv[1]); mod = u.module_from_spec(u.spec_from_loader("hj", l))\n'
+                              'l.exec_module(mod); print(mod.job_cgroup_busy("no-such.scope"), mod.job_cgroup_busy(""))', SCRIPT],
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.stdout.strip(), 'None None', out.stderr)
+
+
 class DocumentedTest(ScopeCase):
     """2026-12-06 (review, point 6): `pdeathsig` true is the default, so a job dies with the session that launched it;
     where a developer reads about heavy-job it says so, and says that `--detach` survives."""
