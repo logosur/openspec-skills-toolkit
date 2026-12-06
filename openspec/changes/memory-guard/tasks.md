@@ -33,20 +33,20 @@ killed. Locally at most five test files per command and one test command at a ti
 
 ## 5. Memory samples (D5)
 
-- [ ] 5.1 `heavy-job sample` and `heavy-job samples`; rotation; config `samples_max_lines`.
+- [x] 5.1 `heavy-job sample` and `heavy-job samples`; rotation; config `samples_max_lines`.
       Check: `test_heavy_job_samples.py` passes.
-- [ ] 5.2 Optional `ExecStart=-` line in the watchdog service through `services.py`.
+- [x] 5.2 Optional `ExecStart=-` line in the watchdog service through `services.py`.
       Check: the services test for the watchdog render passes.
 
 ## 6. oomd preference (D6)
 
-- [ ] 6.1 `heavy-job oom-avoid status|apply|reset [--dry-run]`, the hooks in `run`/`hold`, config `oom_avoid`,
+- [x] 6.1 `heavy-job oom-avoid status|apply|reset [--dry-run]`, the hooks in `run`/`hold`, config `oom_avoid`,
       `oom_avoid_globs`; `HEAVY_JOB_SYSTEMCTL`.
       Check: `test_heavy_job_oom_avoid.py` passes.
 
 ## 7. Docs, contract and gates
 
-- [ ] 7.1 Docstring of heavy-job, `global/rules/trabajos-pesados.md`, `piezas-opcionales.md`, a `cambios.md` entry,
+- [x] 7.1 Docstring of heavy-job, `global/rules/trabajos-pesados.md`, `piezas-opcionales.md`, a `cambios.md` entry,
       README module row, contract probes for `sample`, `samples` and `oom-avoid status`.
       Check: `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py` pass;
       `supervisor-lock skill-lint` does not get worse.

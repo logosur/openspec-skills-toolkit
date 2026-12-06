@@ -85,6 +85,20 @@ from the sessions alone is the risk, and avg10 falls within seconds once stalls 
 `status --json` has `pressure`. Tests: $HEAVY_JOB_USER_PRESSURE (a pressure file) and $HEAVY_JOB_CGROUP_ROOT (a fake
 user service cgroup).
 
+Memory samples: `heavy-job sample` appends one JSON line (user PSI some/full avg10, RAM, swap, the app scopes' size,
+anon and swap, the number and RSS of this uid's processes named `claude`, held slots and live heavy-job units) to
+~/.local/state/heavy-job/memory-samples.jsonl ($HEAVY_JOB_SAMPLES); past `samples_max_lines` (config, 5000) the file
+becomes `.1`. It always exits 0. The supervision watchdog runs it on each pass when heavy-job is installed (an
+`ExecStart=-` line rendered by `services`). `heavy-job samples [--hours H] [--json]` summarises the series by number of
+sessions and says how many sessions "fit": the most seen with the highest pressure under `admission_psi_some_max_pct`.
+
+oomd preference (`heavy-job oom-avoid status|apply|reset [--dry-run]`, config `oom_avoid`, default false): sets
+`ManagedOOMPreference=avoid|none` at runtime (`systemctl --user set-property --runtime`) on the live units matching
+`oom_avoid_globs` (the app scopes and the desktop shell). With `oom_avoid` true, a scoped `run`/`hold` applies avoid
+while its job runs and `run` puts `none` back when no other heavy-job unit is alive; after a `hold`, the next `sample`
+does it. avoid with no job running would only move oomd's pick to the shell or a project service, so it is never left
+on. Nothing persists across a restart. $HEAVY_JOB_SYSTEMCTL names systemctl (tests: a fake).
+
 Queue (first come, first served): a job is admitted only if it is the oldest live waiter. Without it, a
 weight-2 job (`--kind ml`) starves: each time one slot frees, a later weight-1 job takes it. Design:
   - Every `run`/`hold` without `--no-wait` takes a ticket in $HEAVY_JOB_DIR/queue/ the moment it arrives, named
@@ -1656,6 +1670,314 @@ def pressure_block(reading):
     return None
 
 
+# --------------------------------------------------------------------------------------------------------
+# Memory samples (`sample`, `samples`): one line per watchdog pass, to see what the machine really holds
+# --------------------------------------------------------------------------------------------------------
+
+SESSION_PROCESS_NAME = 'claude'
+DEFAULT_SAMPLES_HOURS = 168
+
+
+def samples_path():
+    """$HEAVY_JOB_SAMPLES, else ~/.local/state/heavy-job/memory-samples.jsonl (it must outlive a reboot)."""
+    return os.environ.get('HEAVY_JOB_SAMPLES') or os.path.expanduser('~/.local/state/heavy-job/memory-samples.jsonl')
+
+
+def samples_max_lines():
+    value = CONFIG.get('samples_max_lines', 5000)
+    return int(value) if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else 5000
+
+
+def session_processes(root=None):
+    """(count, RSS KiB) of this uid's processes named `claude` (the sessions), read from proc_root()."""
+    root = root or proc_root()
+    uid = str(os.getuid())
+    count, rss = 0, 0
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return None, None
+    for name in names:
+        if not name.isdigit():
+            continue
+        fields = _proc_status(root, name)
+        if not fields or fields.get('Name') != SESSION_PROCESS_NAME or fields.get('Uid', '').split()[:1] != [uid]:
+            continue
+        count += 1
+        rss += _status_kib(fields, 'VmRSS')
+    return count, rss
+
+
+def job_scopes(root=None):
+    """The live units heavy-job started under the user's service cgroup (attached scopes, detached services)."""
+    root = root or user_service_cgroup()
+    if not root:
+        return []
+    found = glob.glob(os.path.join(root, '*', 'heavy-job-*')) + glob.glob(os.path.join(root, 'heavy-job-*'))
+    return sorted({os.path.basename(path) for path in found if os.path.isdir(path)})
+
+
+def held_jobs():
+    total = 0
+    for name in (CPU_POOL, LIGHT_POOL):
+        if name == LIGHT_POOL and light_slot_count() <= 0:
+            continue
+        spec = pool_spec(name)
+        total += len(held_slots(spec['dir'], spec['n']))
+    return total
+
+
+def take_sample():
+    """One sample: every source that cannot be read is None, never an error."""
+    def safe(function, *args):
+        try:
+            return function(*args)
+        except Exception:   # a measure never fails the watchdog pass
+            return None
+    mem = safe(read_meminfo) or {}
+    psi, source = safe(user_pressure) or (None, None)
+    app = safe(app_scope_usage)
+    procs, procs_rss = safe(session_processes) or (None, None)
+    swap_total, swap_free = mem.get('SwapTotal'), mem.get('SwapFree')
+    return {'ts': round(time.time(), 1), 'psi_source': source,
+            'psi_some': psi['some']['avg10'] if psi else None,
+            'psi_full': (psi.get('full') or {}).get('avg10') if psi else None,
+            'mem_total_kib': mem.get('MemTotal'), 'mem_available_kib': mem.get('MemAvailable'),
+            'swap_used_kib': swap_total - swap_free if swap_total is not None and swap_free is not None else None,
+            'app_scope_kib': app['current_kib'] if app else None, 'app_scope_anon_kib': app['anon_kib'] if app else None,
+            'app_scope_swap_kib': app['swap_kib'] if app else None,
+            'session_procs': procs, 'session_rss_kib': procs_rss,
+            'jobs': safe(held_jobs), 'job_scopes': safe(job_scopes)}
+
+
+def cmd_sample(args):
+    """Append one sample; past samples_max_lines the file becomes `.1` first. Always exit 0."""
+    path = samples_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            with open(path, 'rb') as handle:
+                lines = sum(1 for _ in handle)
+        except OSError:
+            lines = 0
+        if lines >= samples_max_lines():
+            os.replace(path, path + '.1')
+        with open(path, 'a') as handle:
+            handle.write(json.dumps(take_sample(), sort_keys=True) + '\n')
+    except OSError as err:
+        print(f'heavy-job sample: no se pudo escribir la muestra ({err})', file=sys.stderr)
+    try:
+        oom_tidy()
+    except Exception as err:   # never fails the watchdog pass
+        print(f'heavy-job sample: oom-avoid: {type(err).__name__}', file=sys.stderr)
+    return 0
+
+
+def read_samples(hours):
+    since = time.time() - hours * 3600 if hours and hours > 0 else 0
+    rows = []
+    path = samples_path()
+    for name in (path + '.1', path):
+        try:
+            with open(name) as handle:
+                for line in handle:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict) and isinstance(row.get('ts'), (int, float)) and row['ts'] >= since:
+                        rows.append(row)
+        except OSError:
+            continue
+    return sorted(rows, key=lambda row: row['ts'])
+
+
+def summarise_samples(rows, psi_limit):
+    def stats(key):
+        values = [row[key] for row in rows if isinstance(row.get(key), (int, float))]
+        return (max(values), round(sum(values) / len(values), 2)) if values else (None, None)
+    buckets = {}
+    for row in rows:
+        n = row.get('session_procs')
+        if not isinstance(n, int):
+            continue
+        bucket = buckets.setdefault(n, {'sessions': n, 'samples': 0, 'psi_some_max': None, 'app_scope_max_kib': None})
+        bucket['samples'] += 1
+        for key, field in (('psi_some', 'psi_some_max'), ('app_scope_kib', 'app_scope_max_kib')):
+            value = row.get(key)
+            if isinstance(value, (int, float)) and (bucket[field] is None or value > bucket[field]):
+                bucket[field] = value
+    table = [buckets[n] for n in sorted(buckets)]
+    under = [b['sessions'] for b in table if b['psi_some_max'] is not None and b['psi_some_max'] < psi_limit]
+    psi_max, psi_avg = stats('psi_some')
+    app_max, app_avg = stats('app_scope_kib')
+    return {'samples': len(rows), 'first_ts': rows[0]['ts'] if rows else None, 'last_ts': rows[-1]['ts'] if rows else None,
+            'psi_some_max': psi_max, 'psi_some_avg': psi_avg, 'app_scope_max_kib': app_max, 'app_scope_avg_kib': app_avg,
+            'psi_limit_pct': psi_limit, 'buckets': table,
+            'fits': max(under) if under and psi_limit > 0 else None}
+
+
+def cmd_samples(args):
+    psi_limit, _ = pressure_limits()
+    summary = summarise_samples(read_samples(args.hours), psi_limit)
+    summary['file'] = samples_path()
+    if args.json:
+        print(json.dumps(summary, indent=2))
+        return 0
+    if not summary['samples']:
+        print(f'heavy-job: no hay muestras de memoria en las últimas {args.hours:g} h ({summary["file"]}).')
+        return 0
+    seconds = int(summary['last_ts'] - summary['first_ts'])
+    span = f'{seconds // 3600} h {seconds % 3600 // 60} min' if seconds >= 3600 else f'{seconds // 60} min'
+    print(f'{summary["samples"]} muestras en {span} ({summary["file"]}).')
+    if summary['psi_some_max'] is not None:
+        print(f'Presión (PSI some avg10): máxima {summary["psi_some_max"]:g} %, media {summary["psi_some_avg"]:g} %.')
+    if summary['app_scope_max_kib'] is not None:
+        print(f'La app: máximo {gib(summary["app_scope_max_kib"])}, media {gib(summary["app_scope_avg_kib"])}.')
+    print('Por número de sesiones abiertas:')
+    for bucket in summary['buckets']:
+        psi = '-' if bucket['psi_some_max'] is None else f'{bucket["psi_some_max"]:g} %'
+        print(f'  {bucket["sessions"]:>3} sesiones: {bucket["samples"]} muestras, presión máxima {psi}, '
+              f'app máxima {gib(bucket["app_scope_max_kib"])}')
+    if summary['fits'] is not None:
+        print(f'Caben: {summary["fits"]} sesiones sin pasar del {psi_limit:g} % de presión (el mayor número visto así).')
+    else:
+        print('Caben: sin dato (ninguna muestra por debajo del límite, o la regla de presión está desactivada).')
+    return 0
+
+
+# --------------------------------------------------------------------------------------------------------
+# systemd-oomd preference of the app (`oom-avoid`; off by default, see "oomd preference" in the docstring)
+# --------------------------------------------------------------------------------------------------------
+
+OOM_AVOID_MARKER = 'oom-avoid.json'
+OOMD_XATTRS = ('user.oomd_avoid', 'user.oomd_omit')
+
+
+def oom_avoid_on():
+    return CONFIG.get('oom_avoid') is True
+
+
+def systemctl_bin():
+    return os.environ.get('HEAVY_JOB_SYSTEMCTL') or 'systemctl'
+
+
+def oom_avoid_units(root=None):
+    """[(unit, cgroup dir)] of the live units under the user's service cgroup that match `oom_avoid_globs`."""
+    root = root or user_service_cgroup()
+    if not root:
+        return []
+    found = {}
+    for pattern in config_globs('oom_avoid_globs', OOM_AVOID_GLOBS):
+        for path in sorted(glob.glob(os.path.join(root, pattern))):
+            if os.path.isdir(path):
+                found.setdefault(os.path.basename(path), path)
+    return sorted(found.items())
+
+
+def oom_set(preference, dry_run=False, quiet=False):
+    """`systemctl --user set-property --runtime <unit> ManagedOOMPreference=<preference>` on every match: runtime only,
+    gone with the unit or a reboot. Returns the number of units that failed."""
+    failed = 0
+    units = oom_avoid_units()
+    for unit, _path in units:
+        argv = [systemctl_bin(), '--user', 'set-property', '--runtime', unit, f'ManagedOOMPreference={preference}']
+        if dry_run:
+            print(' '.join(shlex.quote(part) for part in argv))
+            continue
+        try:
+            result = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+            ok = result.returncode == 0
+            why = (result.stderr or result.stdout).strip().splitlines()[-1:] if not ok else []
+        except (OSError, subprocess.SubprocessError) as err:
+            ok, why = False, [type(err).__name__]
+        if not ok:
+            failed += 1
+            print(f'heavy-job: oom-avoid {preference} en {unit} falló: {" ".join(why)}', file=sys.stderr)
+        elif not quiet:
+            print(f'{unit}: ManagedOOMPreference={preference}')
+    if not dry_run:
+        marker = os.path.join(state_dir(), OOM_AVOID_MARKER)
+        try:
+            if preference == 'avoid' and units:
+                with open(marker, 'w') as handle:
+                    json.dump({'at': time.time(), 'units': [unit for unit, _ in units]}, handle)
+            elif preference != 'avoid' and os.path.exists(marker):
+                os.remove(marker)
+        except OSError:
+            pass
+    if not units and not quiet:
+        print('heavy-job: oom-avoid: ninguna unidad coincide con oom_avoid_globs')
+    return failed
+
+
+def oom_reset_if_idle(own=None):
+    """Back to `none` when no other heavy-job scope or detached unit is alive (avoid with no job running would make
+    oomd pick the desktop shell or a project service first)."""
+    others = [name for name in (job_scopes() or []) if name != own and not name.endswith('-probe.scope')]
+    if others:
+        return False
+    oom_set('none', quiet=True)
+    return True
+
+
+def oom_tidy():
+    """Called by `sample` (each watchdog pass): if avoid was applied and no job is alive any more (a `hold` that ended,
+    a wrapper killed before its reset), put it back to `none`."""
+    if os.path.exists(os.path.join(state_dir(), OOM_AVOID_MARKER)):
+        oom_reset_if_idle()
+
+
+def oom_unit_state(unit, path, root):
+    preference = None
+    try:
+        result = subprocess.run([systemctl_bin(), '--user', 'show', '-p', 'ManagedOOMPreference', '--value', unit],
+                                capture_output=True, text=True, timeout=15)
+        if result.returncode == 0:
+            preference = result.stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        pass
+    xattrs = []
+    for name in OOMD_XATTRS:
+        try:
+            if os.getxattr(path, name):
+                xattrs.append(name)
+        except OSError:
+            pass
+    try:
+        same_owner = os.stat(path).st_uid == os.stat(root).st_uid
+    except OSError:
+        same_owner = None
+    return {'unit': unit, 'preference': preference, 'xattrs': xattrs, 'same_owner': same_owner}
+
+
+def cmd_oom_avoid(args):
+    if args.action in ('apply', 'reset'):
+        return 1 if oom_set('avoid' if args.action == 'apply' else 'none', dry_run=args.dry_run) else 0
+    root = user_service_cgroup()
+    rows = [oom_unit_state(unit, path, root) for unit, path in oom_avoid_units(root)] if root else []
+    data = {'enabled': oom_avoid_on(), 'cgroup_root': root, 'units': rows,
+            'applied': os.path.exists(os.path.join(state_dir(), OOM_AVOID_MARKER)), 'job_scopes': job_scopes()}
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return 0
+    print(f'Política: oom_avoid {"activado" if data["enabled"] else "desactivado (por defecto)"}: '
+          + ('run y hold piden avoid mientras su trabajo corre en su scope y lo quitan cuando no queda ninguno.'
+             if data['enabled'] else 'nadie cambia ManagedOOMPreference salvo `heavy-job oom-avoid apply` a mano.'))
+    if not root:
+        print('No encuentro el cgroup del servicio del usuario (user@<uid>.service).')
+        return 0
+    for row in rows:
+        owner = {True: 'mismo dueño que user@ (oomd la respeta)', False: 'otro dueño: oomd la ignora',
+                 None: 'dueño desconocido'}[row['same_owner']]
+        print(f'  {row["unit"]}: ManagedOOMPreference={row["preference"] or "?"}, xattr '
+              f'{", ".join(row["xattrs"]) or "ninguna"}; {owner}')
+    if not rows:
+        print('  ninguna unidad coincide con oom_avoid_globs')
+    print(f'Trabajos en su scope ahora: {len(data["job_scopes"])}.')
+    return 0
+
+
 def pool_state(spec):
     """Slots (held or not, with their holder), stale jsons and live queue of one pool."""
     directory = spec['dir']
@@ -2863,6 +3185,8 @@ def cmd_run(args):
     if getattr(args, 'detached_id', None):
         info['detached'] = args.detached_id
     write_infos(directory, slots, info)
+    if scope and oom_avoid_on():
+        oom_set('avoid', quiet=True)
     for signum in pending:
         proc.send_signal(signum)
     # Only now: the collector reaps every zombie child but the command, so no helper of this process (build_info runs
@@ -2876,6 +3200,8 @@ def cmd_run(args):
     # Swept while the slots are still held.
     unit = f'{DETACHED_UNIT_PREFIX}{args.detached_id}.service' if detached else scope
     report_reaped(reap_job(job_id, env['HEAVY_JOB_STATE'], root=os.getpid(), unit=unit))
+    if scope and oom_avoid_on():
+        oom_reset_if_idle(own=scope)
     remove_infos(directory, slots, proc.pid)  # before releasing the slots, so the next holder's json is never ours
     release()
     note = cloud_stop_note(os.getpid())
@@ -2914,6 +3240,8 @@ def cmd_hold(args):
     write_infos(directory, slots, dict(build_info(slots, weight, kind, os.getpid(), args, 'hold', spec),
                                        job_id=job_id, **({'scope': scope} if scope else {})))
     priority_hook(kind)()
+    if scope and oom_avoid_on():
+        oom_set('avoid', quiet=True)   # an exec leaves nobody to reset it: the next job's end or `sample` does
     try:
         os.execvp(argv[0], argv)
     except FileNotFoundError:
@@ -3333,6 +3661,15 @@ def build_parser():
     p.add_argument('--json', action='store_true')
     p.add_argument('--brief', action='store_true',
                    help='imprimir el encargo fijo del agente que audita la espera (con --need) y salir')
+    p = sub.add_parser('oom-avoid', help='preferencia de systemd-oomd de la app (avoid mientras corre un trabajo); '
+                       'desactivada por defecto')
+    p.add_argument('action', choices=('status', 'apply', 'reset'), nargs='?', default='status')
+    p.add_argument('--dry-run', action='store_true', help='imprimir las órdenes de systemctl sin ejecutarlas')
+    p.add_argument('--json', action='store_true')
+    sub.add_parser('sample', help='anotar una muestra de memoria (lo hace el watchdog en cada pasada); sale con 0')
+    p = sub.add_parser('samples', help='resumir las muestras de memoria: presión y tamaño de la app por sesiones')
+    p.add_argument('--hours', type=float, default=DEFAULT_SAMPLES_HOURS, help='ventana en horas (0: todas)')
+    p.add_argument('--json', action='store_true')
     p = sub.add_parser('jobs', help='listar los trabajos desacoplados')
     p.add_argument('--json', action='store_true')
     p.add_argument('--limit', type=int, default=20)
@@ -3356,12 +3693,14 @@ def main(argv=None):
         parser.error(f'{args.command}: falta el comando tras --')
     if args.command in ('run', 'hold') and args.weight is not None and args.weight < 1:
         parser.error(f'{args.command}: --weight debe ser un entero >= 1')
-    if args.command in ('status', 'scan', 'memory', 'wait', 'logs', 'stop', 'jobs', '_detached') and args.cmd:
+    if args.command in ('status', 'scan', 'memory', 'wait', 'logs', 'stop', 'jobs', '_detached', 'sample',
+                        'samples', 'oom-avoid') and args.cmd:
         parser.error(f'{args.command}: no admite comando')
     if args.command == 'priority' and args.cmd:
         parser.error('priority: no admite comando')
     handlers = {'run': cmd_run, 'hold': cmd_hold, 'status': cmd_status, 'scan': cmd_scan, 'classify': cmd_classify,
                 'priority': cmd_priority, 'memory': cmd_memory, 'wait': cmd_wait, 'logs': cmd_logs, 'stop': cmd_stop, 'jobs': cmd_jobs,
+                'sample': cmd_sample, 'samples': cmd_samples, 'oom-avoid': cmd_oom_avoid,
                 '_detached': cmd_detached_runner}
     try:
         return handlers[args.command](args)
