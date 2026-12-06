@@ -1,0 +1,16 @@
+{
+  "enabled": false,
+  "after_min": 3,
+  "max_per_hour": 3,
+  "max_memory_pressure_pct": 30,
+  "pressure_defer_max_min": 15,
+  "hold_max_min": 120,
+  "desktop_id": "com.anthropic.Claude",
+  "process_name": "claude-desktop",
+  "notify_title": "La app de Claude no se queda abierta",
+  "notify_unknown_title": "La reapertura automática de la app no ve los procesos",
+  "notify_unknown_text": "No se puede leer la tabla de procesos desde las {since}: no se sabe si la app está abierta y no se relanza nada hasta que se pueda leer.",
+  "notify_state_title": "La reapertura automática de la app no puede funcionar",
+  "notify_state_text": "No se puede escribir su estado ({why}) desde las {since}, así que no relanza la app aunque se cierre. Libera espacio o permisos en la carpeta de estado.",
+  "notify_text": "Se ha relanzado {count} veces en la última hora y ha vuelto a cerrarse. No se relanza más hasta las {until}. Ábrela a mano cuando puedas y revisa la memoria del equipo."
+}
