@@ -371,6 +371,15 @@ It SHALL NOT judge foreground `Bash`, `Monitor` or the supervisor's watcher comm
 - **WHEN** a background call starts a development server that is not a wait
 - **THEN** the hook prints nothing
 
+#### Scenario: A script written through a here-document
+- **WHEN** a background call is `cat > x.sh <<'EOS'` with an unbounded loop as its body, followed by `timeout 60 bash x.sh`
+  (also with `<<EOS`, `<<-EOS` and two here-documents in the command)
+- **THEN** the hook prints nothing: the body of a here-document is data, never judged and never edited by a proposal
+
+#### Scenario: The command after a here-document is judged as written
+- **WHEN** an unbounded loop follows the here-document in the same command
+- **THEN** the hook denies the loop, and the proposal leaves the body of the here-document byte for byte
+
 #### Scenario: Parallel work and the shell's own wait
 - **WHEN** a background Bash call is `npm run build & npm run lint & wait`, or `make a & PID=$!; wait $PID`
 - **THEN** the hook prints nothing: the shell's `wait` ends when the children of that shell end, and each child is judged

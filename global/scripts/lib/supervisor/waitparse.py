@@ -114,6 +114,26 @@ def read_word(text, i):
     return min(i, n)
 
 
+def unquote_delimiter(word):
+    """The text a here-document's closing line has to be: the delimiter word without its quotes or backslashes."""
+    return re.sub(r"""['"\\]""", '', word)
+
+
+def skip_heredoc_bodies(text, i, end, heredocs):
+    """Index after the bodies of the here-documents opened on the line that just ended (`i` is the start of the next
+    line): each body runs to a line that is exactly its delimiter (leading tabs ignored for `<<-`). A body is data: it is
+    never tokenized, so nothing in it is judged as a command or edited by a proposal."""
+    for delimiter, strip_tabs in heredocs:
+        while i < end:
+            nl = text.find('\n', i, end)
+            line_end = end if nl < 0 else nl
+            line = text[i:line_end].lstrip('\t') if strip_tabs else text[i:line_end]
+            i = line_end + 1 if nl >= 0 else end
+            if line == delimiter:
+                break
+    return min(i, end)
+
+
 REDIRECTION = re.compile(r'&>>?|<<<|<<-?|>>|<>|>&|<&|>\||[<>]')
 
 
@@ -124,6 +144,7 @@ def tokens(text, start=0, end=None):
     end = len(text) if end is None else end
     text = text[:end]
     out, stack, i, at_cmd, prefix_mode = [], [], start, True, False
+    heredocs, expect = [], None         # delimiters waiting for their body, and the `<<`/`<<-` that expects its delimiter
     while i < end:
         c = text[i]
         if c in ' \t':
@@ -142,6 +163,9 @@ def tokens(text, start=0, end=None):
             out.append({'t': 'sep', 's': i, 'e': i + width, 'w': text[i:i + width], 'depth': depth})
             i += width
             at_cmd, prefix_mode = True, False
+            if c == '\n' and heredocs:
+                i = skip_heredoc_bodies(text, i, end, heredocs)
+                heredocs = []
             continue
         if text.startswith('&&', i) or text.startswith('||', i):
             out.append({'t': 'sep', 's': i, 'e': i + 2, 'w': text[i:i + 2], 'depth': depth})
@@ -188,11 +212,19 @@ def tokens(text, start=0, end=None):
             m = REDIRECTION.match(text, i)
             j = m.end()
             out.append({'t': 'redir', 's': i, 'e': j, 'w': text[i:j], 'depth': depth})
+            expect = text[i:j] if text[i:j] in ('<<', '<<-') else None
             i = j
             continue
         j = max(read_word(text, i), i + 1)
         word = text[i:j]
         kind = 'word'
+        if expect is not None:
+            # the delimiter of a here-document: a plain word; its body, from the next line on, is data
+            heredocs.append((unquote_delimiter(word), expect == '<<-'))
+            expect = None
+            out.append({'t': 'word', 's': i, 'e': j, 'w': word, 'depth': depth})
+            i = j
+            continue
         if at_cmd and word in OPENERS:
             kind = 'kw'
             stack.append(OPENERS[word])
