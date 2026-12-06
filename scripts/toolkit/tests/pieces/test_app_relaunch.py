@@ -589,6 +589,34 @@ class StateTroubleNotice(Relaunch):
         self.assertEqual(len(self.notices()), 2)
 
     @unittest.skipIf(os.getuid() == 0, 'a read-only directory does not stop root')
+    def test_a_quiet_tick_that_writes_nothing_does_not_end_the_episode(self):
+        """The mark goes only after a write that worked. With the app alive and nothing to change a tick writes
+        nothing; it must not take the mark off then, and must write (and only then clear it) once it can."""
+        self.app_alive()
+        self.assertEqual(self.check(extra=self.extra)[0], 0)
+        with open(self.mark, 'w') as fh:
+            json.dump({'since': T0, 'why': 'disk full'}, fh)
+        os.chmod(self.state, 0o555)
+        self.addCleanup(os.chmod, self.state, 0o755)
+        self.clock += 60
+        code, out = self.check(extra=self.extra)
+        self.assertEqual(code, 1, out)
+        self.assertTrue(os.path.exists(self.mark), 'nothing could be written: the episode is not over')
+        os.chmod(self.state, 0o755)
+        self.clock += 60
+        code, out = self.check(extra=self.extra)
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(self.mark), 'the state was written again')
+
+    def test_a_quiet_tick_without_a_mark_still_writes_nothing(self):
+        self.app_alive()
+        self.check(extra=self.extra)
+        before = os.stat(os.path.join(self.state, 'state.json')).st_mtime_ns
+        self.clock += 60
+        self.assertEqual(self.check(extra=self.extra), (0, ''))
+        self.assertEqual(os.stat(os.path.join(self.state, 'state.json')).st_mtime_ns, before)
+
+    @unittest.skipIf(os.getuid() == 0, 'a read-only directory does not stop root')
     def test_without_a_runtime_dir_it_still_refuses_to_launch_and_does_not_fail_on_the_mark(self):
         self.missing_long_enough()
         os.chmod(self.state, 0o555)

@@ -84,3 +84,11 @@ Each item: its own commit, its own test, spec and README updated when the behavi
 - [x] 11.7 An unknown table for 15 minutes is told once per episode (minor 5). Check: `AR` `UnknownTable`.
 - [ ] 11.8 DEFERRED, minor 3 (a clock that jumps back repeatedly, a state deleted every few minutes): needs a monotonic
       clock beside every mark; see design D14. Neither case has been seen.
+
+## 12. Follow-up after the independent review of the follow-up (2026-12-06)
+
+One item, one commit, its test; the test fails without the change (checked by undoing it once).
+
+- [x] 12.1 The unwritable-state mark is taken off only after a write that worked: while it exists every tick writes the
+      state, and a tick that wrote nothing no longer wipes it. Check: `AR` `StateTroubleNotice`
+      (`test_a_quiet_tick_that_writes_nothing_does_not_end_the_episode`, `test_a_quiet_tick_without_a_mark_still_writes_nothing`).

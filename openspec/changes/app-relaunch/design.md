@@ -206,8 +206,9 @@ touches nothing, and `services` writes no unit.
   notification (`notify_state_title`, `notify_state_text`, with `{why}` and `{since}`) and writes a mark
   `app-relaunch-state.json` in `$XDG_RUNTIME_DIR`. The mark lives in the runtime directory because the state folder is
   exactly what cannot be written, and it vanishes at logout or reboot, which ends an episode too. The mark is the
-  «already told» flag, so a minute-by-minute timer sends one notification, not one per tick; the first tick that can
-  write removes it. `status` reads the mark and says `CANNOT BE WRITTEN since …`. Without a runtime directory there is
+  «already told» flag, so a minute-by-minute timer sends one notification, not one per tick; the first tick that writes
+  successfully removes it (while the mark exists every tick writes, even if nothing changed, so a quiet tick can neither
+  prove recovery nor wipe the mark without having written). `status` reads the mark and says `CANNOT BE WRITTEN since …`. Without a runtime directory there is
   no mark and no notification (stderr and the journal remain). Dry run never writes the mark.
 - **Quiet tick (was: about 4,000 `ALIVE` lines and as many state rewrites a day).** `State.save()` writes only when the
   data differ from what was read, and `last_seen_alive` is refreshed at most every `ALIVE_REFRESH_S` (300 s) unless the
