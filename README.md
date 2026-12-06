@@ -117,7 +117,7 @@ host holds a supervisor lock of a project that is not paused. It starts the app'
 (`gio launch` without it) inside a transient scope of its own, `systemd-run --user --scope --slice=app.slice`, with the
 user manager's environment: what the desktop shell does, so the app is never a child of the timer's service. It never
 starts a second instance, writes each attempt to its state before launching (a state folder that cannot be written means
-`NO-STATE` on stderr, exit 1 and no launch), waits `after_min` for a launched app to come up, and after `max_per_hour` relaunches in any
+`NO-STATE` on stderr, exit 1 and no launch, plus one desktop notification per episode and a mark that `status` shows), waits `after_min` for a launched app to come up, and after `max_per_hour` relaunches in any
 60 minutes it sends one desktop notification and waits until a slot frees. While the memory is under pressure (`some avg10`
 above `max_memory_pressure_pct`) it postpones a due relaunch, up to `pressure_defer_max_min`, without using a slot. A
 process table it cannot read counts as «unknown», never as a dead app; a timestamp in its state later than the clock
@@ -135,6 +135,7 @@ counts as not paused.
 | `desktop_id` | `com.anthropic.Claude` | the desktop entry to launch (`<id>.desktop` in the XDG data dirs) |
 | `process_name` | `claude-desktop` | executable name of the app's main process |
 | `notify_title`, `notify_text` | Spanish texts | the brake notification; `{count}` and `{until}` are filled in |
+| `notify_state_title`, `notify_state_text` | Spanish texts | the notification for a state that cannot be written; `{why}` and `{since}` are filled in |
 
 A flow that closes the app on purpose runs `app-relaunch --hold <min> --reason <text>` first and `--release` after;
 the app closed by hand without a hold comes back after `after_min`. `app-relaunch status [--json]` says when it was last

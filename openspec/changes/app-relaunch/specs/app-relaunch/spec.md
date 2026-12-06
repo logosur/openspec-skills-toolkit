@@ -8,7 +8,7 @@ user has an active local graphical session, and this host holds a supervisor loc
 #### Scenario: The app runs
 
 - **GIVEN** the piece on and a synthetic process table with the app's main process
-- **WHEN** `app-relaunch check` runs
+- **WHEN** `app-relaunch check` runs for the first time
 - **THEN** it prints `ALIVE`, launches nothing and records the time it was last seen alive
 
 #### Scenario: Missing for less than after_min
@@ -325,3 +325,44 @@ write no unit. `--dry-run` SHALL never launch, notify or write state.
 - **GIVEN** an empty synthetic process table, every other condition met
 - **WHEN** `check --dry-run --missing-for 600` runs
 - **THEN** it prints `would relaunch with: ` and the exact command, and no fake is called and no state is written
+
+### Requirement: An unwritable state is announced
+
+When `check` cannot write its state it SHALL tell the developer once per episode, leave a mark in `$XDG_RUNTIME_DIR`,
+and `status` SHALL report it, because nothing is relaunched while the state cannot be written.
+
+#### Scenario: The first failing run notifies
+
+- **GIVEN** every condition met and a state folder that cannot be written
+- **WHEN** `check` runs three times in a row
+- **THEN** exactly one desktop notification is sent, the mark `app-relaunch-state.json` exists in `$XDG_RUNTIME_DIR`
+  with the time and the reason, and the launcher is never run
+
+#### Scenario: status says it
+
+- **GIVEN** the mark exists
+- **WHEN** `app-relaunch status` runs, plain or with `--json`
+- **THEN** it reports that the state cannot be written, since when and why, instead of an apparently healthy line
+
+#### Scenario: The episode ends
+
+- **GIVEN** the mark exists and the state folder is writable again
+- **WHEN** `check` runs and writes its state
+- **THEN** the mark is removed, and a later failure notifies again
+
+### Requirement: A quiet tick leaves no trace
+
+With the app alive and nothing to change, `check` SHALL print nothing and SHALL NOT rewrite its state file; the time
+it was last seen alive is refreshed at most every five minutes.
+
+#### Scenario: Ticks while the app stays alive
+
+- **GIVEN** the app is alive and the first tick has already printed `ALIVE`
+- **WHEN** `check` runs again within five minutes
+- **THEN** it prints nothing and `state.json` keeps the same bytes and modification time
+
+#### Scenario: The refresh and the return
+
+- **GIVEN** the app is alive
+- **WHEN** more than five minutes have passed, or the app comes back after being missing
+- **THEN** `last_seen_alive` is updated, and a dry run still prints `ALIVE`

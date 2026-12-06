@@ -498,6 +498,136 @@ class StateTrouble(Relaunch):
         self.assertEqual(self.read_state()['launches'], [T0, T0 + 181, T0 + 362])
 
 
+class StateTroubleNotice(Relaunch):
+    """2026-12-06 (review): with a state that cannot be written the app stayed dead and nobody knew. Once per episode a
+    desktop notification, a mark in $XDG_RUNTIME_DIR, and `status` says it."""
+
+    def setUp(self):
+        super().setUp()
+        self.runtime = os.path.join(self.tmp, 'runtime')
+        os.makedirs(self.runtime)
+        self.extra = {'XDG_RUNTIME_DIR': self.runtime}
+        self.mark = os.path.join(self.runtime, 'app-relaunch-state.json')
+
+    def notices(self):
+        return [c for c in self.recorded() if c.startswith('notify-send ')]
+
+    @unittest.skipIf(os.getuid() == 0, 'a read-only directory does not stop root')
+    def test_one_notification_per_episode_a_mark_and_status_saying_it(self):
+        self.missing_long_enough()
+        open(os.path.join(self.state, '.lock'), 'w').close()
+        os.chmod(self.state, 0o555)
+        self.addCleanup(os.chmod, self.state, 0o755)
+        for _ in range(4):
+            code, out = self.check(extra=self.extra)
+            self.assertEqual(code, 1, out)
+            self.clock += 181
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(len(self.notices()), 1, 'once per episode, not once per tick')
+        self.assertIn('La reapertura automática de la app no puede funcionar', self.notices()[0])
+        with open(self.mark) as fh:
+            self.assertEqual(json.load(fh)['since'], T0)
+        code, out = self.run_script('status', extra=self.extra)
+        self.assertIn('state: CANNOT BE WRITTEN since', out)
+        report = json.loads(self.run_script('status', '--json', extra=self.extra)[1])
+        self.assertEqual(report['state_trouble']['since'], T0)
+
+    @unittest.skipIf(os.getuid() == 0, 'a read-only directory does not stop root')
+    def test_the_mark_goes_when_the_state_can_be_written_again_and_the_next_episode_notifies_again(self):
+        self.missing_long_enough()
+        os.chmod(self.state, 0o555)
+        self.check(extra=self.extra)
+        os.chmod(self.state, 0o755)
+        self.assertTrue(os.path.exists(self.mark))
+        self.clock += 181
+        code, out = self.check(extra=self.extra)
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(self.mark))
+        self.assertNotIn('CANNOT BE WRITTEN', self.run_script('status', extra=self.extra)[1])
+        os.chmod(self.state, 0o555)
+        self.clock += 2000
+        self.check(extra=self.extra)
+        os.chmod(self.state, 0o755)
+        self.assertEqual(len(self.notices()), 2)
+
+    @unittest.skipIf(os.getuid() == 0, 'a read-only directory does not stop root')
+    def test_without_a_runtime_dir_it_still_refuses_to_launch_and_does_not_fail_on_the_mark(self):
+        self.missing_long_enough()
+        os.chmod(self.state, 0o555)
+        self.addCleanup(os.chmod, self.state, 0o755)
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn('NO-STATE', out)
+        self.assertEqual(self.launches(), [])
+
+    @unittest.skipIf(os.getuid() == 0, 'a read-only directory does not stop root')
+    def test_a_dry_run_neither_notifies_nor_leaves_a_mark(self):
+        self.missing_long_enough()
+        os.chmod(self.state, 0o555)
+        self.addCleanup(os.chmod, self.state, 0o755)
+        self.check('--dry-run', extra=self.extra)
+        self.assertEqual(self.notices(), [])
+        self.assertFalse(os.path.exists(self.mark))
+
+
+class QuietTick(Relaunch):
+    """2026-12-06 (review): with the app alive and nothing to change, a tick wrote an ALIVE line to the journal and
+    rewrote state.json every minute (about 4,000 lines a day)."""
+
+    def state_stamp(self):
+        stat = os.stat(os.path.join(self.state, 'state.json'))
+        return stat.st_mtime_ns, stat.st_ino
+
+    def test_the_first_sighting_says_alive_and_the_next_ticks_say_and_write_nothing(self):
+        self.app_alive()
+        code, out = self.check()
+        self.assertTrue(out.startswith('ALIVE pid=4242'), out)
+        before = self.state_stamp()
+        for _ in range(4):
+            self.clock += 60
+            code, out = self.check()
+            self.assertEqual((code, out), (0, ''), out)
+        self.assertEqual(self.state_stamp(), before, 'state.json was not rewritten')
+        self.assertFalse(os.path.exists(os.path.join(self.state, 'log')))
+        self.clock += 60                               # five minutes on: the refresh is written, still no line
+        self.assertEqual(self.check(), (0, ''))
+        self.assertEqual(self.read_state()['last_seen_alive'], T0 + 300)
+
+    def test_last_seen_alive_is_refreshed_every_few_minutes_not_every_tick(self):
+        self.app_alive()
+        self.check()
+        self.clock += 120
+        self.check()
+        self.assertEqual(self.read_state()['last_seen_alive'], T0)
+        self.clock += 200
+        self.check()
+        self.assertEqual(self.read_state()['last_seen_alive'], T0 + 320)
+
+    def test_an_outage_still_records_when_it_was_last_seen_and_when_it_came_back(self):
+        self.app_alive()
+        self.check()
+        self.clock += 400
+        self.check()                                   # refreshed: T0 + 400
+        self.app_gone()
+        self.clock += 60
+        self.check()
+        self.app_alive()
+        self.clock += 60
+        code, out = self.check()
+        self.assertIn('RETURNED pid=4242 by=other', out)
+        last = self.read_state()['last_return']
+        self.assertEqual(last['last_seen_alive'], T0 + 400)
+        self.assertEqual(last['at'], T0 + 520)
+
+    def test_the_dry_run_still_says_alive_and_writes_nothing(self):
+        self.app_alive()
+        self.check()
+        before = self.state_stamp()
+        code, out = self.check('--dry-run')
+        self.assertTrue(out.startswith('ALIVE'), out)
+        self.assertEqual(self.state_stamp(), before)
+
+
 class Pressure(Relaunch):
     """Relaunching into a memory that is still under pressure only feeds the next kill."""
 
