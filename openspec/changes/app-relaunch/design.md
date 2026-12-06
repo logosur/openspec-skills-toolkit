@@ -31,6 +31,14 @@ rehearsal).
   command line starts with `--type=`. The `/proc` root is a parameter (`--proc-root`, env `APP_RELAUNCH_PROC_ROOT`) so tests use a
   synthetic process table. The app's single-instance lock file is not used: it names the host, and `/proc` is enough.
 
+- INFERENCE: reading `/proc` can fail (a restricted mount, a descriptor limit, memory pressure). The first version treated a
+  failed listing as an empty table, that is, as a dead app, and relaunched. Now `app_pids` returns `None` for an
+  unreadable table and every caller treats it as «unknown»: `check` prints `UNKNOWN`, leaves `missing_since` and the
+  other clocks as they were, writes one `UNKNOWN` trail line per episode (`proc_unknown_since` in the state) and
+  launches nothing, also when the table is lost between the first scan and the one under the lock. `status` reports
+  `app_state` `unknown`. A process that disappears or whose file cannot be read while the table is listed is just
+  skipped (it exited).
+
 ## D3. "An active graphical session of the user"
 
 - FACT: `loginctl show-session` gives `Type`, `Class`, `Active`, `Remote` and `LockedHint` per session.
@@ -141,8 +149,8 @@ rehearsal).
 - Turning it off after it was on: `services` retires what it wrote (the same rule `uninstall` applies): the timer is
   disabled with `systemctl --user disable --now` only if the record says it was enabled, both unit files are removed
   when their hash still matches what was written (an edited or foreign file is kept and reported), a daemon-reload
-  follows and the record forgets them. The other conditioned entry, `fallback-mode`, is left as it was: it does not
-  write units of its own, and changing it is not part of this change. A timer that stayed behind kept firing every
+  follows and the record forgets them. The other conditioned entry, `fallback-mode`, is left as it was: it installs
+  itself through its own script, and changing it is not part of this change. A timer that stayed behind kept firing every
   minute and printing `OFF`, which contradicted the README.
 
 ## D12. Dry run and tests

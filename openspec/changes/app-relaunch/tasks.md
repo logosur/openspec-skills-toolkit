@@ -63,3 +63,4 @@ Each item: its own commit, its own test, spec and README updated when the behavi
 - [x] 10.3 Memory pressure postpones a relaunch (`max_memory_pressure_pct`, `pressure_defer_max_min`). Check: `AR`
       `Pressure` tests.
 - [x] 10.4 `services` retires the units of a piece turned off after it was on. Check: `SV` `AppRelaunchTurnedOffAgain`.
+- [x] 10.5 An unreadable `/proc` is unknown, not dead. Check: `AR` `UnknownTable` tests.

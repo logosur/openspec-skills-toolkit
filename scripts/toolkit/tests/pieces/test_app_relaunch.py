@@ -318,6 +318,59 @@ class Detector(Relaunch):
         self.assertTrue(out.startswith('RELAUNCHED'), out)
 
 
+class UnknownTable(Relaunch):
+    """A process table that cannot be read says nothing about the app: it is not a dead app."""
+
+    def gone(self):
+        return {'APP_RELAUNCH_PROC_ROOT': os.path.join(self.tmp, 'no-such-proc')}
+
+    def test_an_unreadable_table_launches_nothing_and_traces_once(self):
+        self.missing_long_enough()
+        before = self.read_state()
+        outs = []
+        for _ in range(3):
+            outs.append(self.check(extra=self.gone()))
+            self.clock += 60
+        self.assertEqual(self.launches(), [])
+        for code, out in outs:
+            self.assertEqual(code, 0, out)
+            self.assertTrue(out.startswith('UNKNOWN'), out)
+        with open(os.path.join(self.state, 'log')) as fh:
+            self.assertEqual([line.split()[2] for line in fh], ['UNKNOWN'])
+        after = self.read_state()
+        self.assertEqual(after['missing_since'], before['missing_since'])    # the clocks were left alone
+        self.assertEqual(after['launches'], [])
+
+    def test_the_table_readable_again_decides_as_usual(self):
+        self.missing_long_enough()
+        self.check(extra=self.gone())
+        self.clock += 60
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+        self.assertNotIn('proc_unknown_since', self.read_state())
+        self.app_alive()
+        self.clock += 60
+        self.check(extra=self.gone())                # a second episode traces again
+        self.clock += 60
+        self.check()
+        with open(os.path.join(self.state, 'log')) as fh:
+            self.assertEqual(sum(1 for line in fh if ' UNKNOWN ' in line), 2)      # one per episode
+
+    def test_the_table_vanishing_between_the_first_scan_and_the_launch_launches_nothing(self):
+        self.missing_long_enough()
+        # the fake systemctl (run for the user manager's environment, between the two scans) takes the table away
+        self.fake('systemctl', f'/bin/rm -rf {self.proc}\nprintf "DISPLAY=:9\\n"\n')
+        code, out = self.check()
+        self.assertTrue(out.startswith('UNKNOWN'), out)
+        self.assertEqual(self.launches(), [])
+
+    def test_status_says_unknown(self):
+        code, out = self.run_script('status', '--json', extra=self.gone())
+        self.assertEqual(json.loads(out)['app_state'], 'unknown')
+        code, out = self.run_script('status', extra=self.gone())
+        self.assertIn('app: unknown', out)
+
+
 class Launcher(Relaunch):
     def test_the_exact_launcher_and_its_environment(self):
         self.missing_long_enough()

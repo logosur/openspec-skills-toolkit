@@ -30,8 +30,8 @@ is not a child of the timer's oneshot service (which would kill it on exit), and
 scan is repeated under the state lock right before launching: never a second instance. The launcher's output goes to
 /dev/null (the app keeps its own log).
 
-Outcome words (first word of the line): OFF, ALIVE, HELD, NO-SESSION, NO-SUPERVISION, WAIT, STARTING, BRAKE, DEFER, NO-STATE,
-NO-ENTRY, NO-ENV, NO-LAUNCHER, RELAUNCHED, FAILED; with --dry-run the launch becomes `would relaunch with: <command>`
+Outcome words (first word of the line): OFF, ALIVE, HELD, NO-SESSION, NO-SUPERVISION, WAIT, STARTING, BRAKE, DEFER, UNKNOWN,
+NO-STATE, NO-ENTRY, NO-ENV, NO-LAUNCHER, RELAUNCHED, FAILED; with --dry-run the launch becomes `would relaunch with: <command>`
 and nothing is launched, notified or written. --missing-for (dry run only) pretends the app has been missing S seconds.
 
 Config piece `app-relaunch` (off in the toolkit): enabled, after_min, max_per_hour, max_memory_pressure_pct,
@@ -208,17 +208,18 @@ def proc_root(args=None) -> str:
     return (getattr(args, 'proc_root', None) or os.environ.get('APP_RELAUNCH_PROC_ROOT') or '/proc').rstrip('/') or '/'
 
 
-def app_pids(root: str, name: str, uid: int | None = None) -> list[int]:
+def app_pids(root: str, name: str, uid: int | None = None) -> list[int] | None:
     """PIDs of the app's main process in the process table at `root`: this user's, not a zombie, executable or argv[0]
     named `name` (an upgrade's ` (deleted)` suffix removed), and no `--type=` argument (the helpers all have one). The
     real helpers' command line is ONE string with spaces inside and a single NUL at the end, so `--type=` is looked for
-    in the whole line, not in separate arguments."""
+    in the whole line, not in separate arguments. None when the process table itself cannot be read: unknown is not
+    «dead», and nothing may be relaunched on it."""
     uid = os.getuid() if uid is None else uid
     found = []
     try:
         entries = os.listdir(root)
     except OSError:
-        return found
+        return None
     for entry in entries:
         if not entry.isdigit():
             continue
@@ -410,6 +411,19 @@ def returned(st: State, pids: list[int], t: float, write: bool) -> None:
     d['last_seen_alive'] = t
 
 
+def unknown_table(st: State, root: str, t: float, write: bool) -> int:
+    """The process table cannot be read: nothing is known about the app, so nothing is decided and nothing launched. The
+    clocks stay as they were; one trail line per episode, a printed line on every tick."""
+    if not st.data.get('proc_unknown_since'):
+        st.data['proc_unknown_since'] = t
+        log('UNKNOWN', f'the process table {root} cannot be read: the app is neither alive nor dead as far as I know; '
+                       f'nothing is launched', t, write)
+    else:
+        print(f'UNKNOWN the process table {root} still cannot be read; nothing is launched')
+    st.save()
+    return 0
+
+
 def cmd_check(args) -> int:
     try:
         return run_check(args)
@@ -434,6 +448,9 @@ def run_check(args) -> int:
         d = st.data
         d['launches'] = [x for x in d['launches'] if isinstance(x, (int, float)) and t - x < KEEP_S]
         pids = app_pids(root, cfg['process_name'])
+        if pids is None:
+            return unknown_table(st, root, t, write)
+        d.pop('proc_unknown_since', None)
         if pids:
             was_missing = bool(d.get('missing_since'))
             returned(st, pids, t, write)
@@ -530,6 +547,8 @@ def run_check(args) -> int:
             print(f'would relaunch with: {shlex.join(argv)}')
             return 0
         pids = app_pids(root, cfg['process_name'])        # never a second instance
+        if pids is None:
+            return unknown_table(st, root, t, write)
         if pids:
             returned(st, pids, t, write)
             st.save()
@@ -600,10 +619,13 @@ def cmd_status(args) -> int:
     with State(False) as st:
         d = st.data
     pids = app_pids(proc_root(args), cfg['process_name'])
+    unknown = pids is None
+    pids = pids or []
     launches = [x for x in d.get('launches', []) if isinstance(x, (int, float))]
     hold = d.get('hold') if (d.get('hold') or {}).get('until', 0) > t else None
     report = {
-        'enabled': cfg['enabled'], 'app_pid': pids[0] if pids else None,
+        'enabled': cfg['enabled'], 'app_pid': pids[0] if pids else None, 'app_state': (
+            'unknown' if unknown else 'running' if pids else 'not running'),
         'last_seen_alive': d.get('last_seen_alive'), 'missing_since': d.get('missing_since'),
         'last_return': d.get('last_return'), 'last_launch': d.get('last_launch'),
         'launches_last_hour': sum(1 for x in launches if t - x < WINDOW_S),
@@ -616,7 +638,8 @@ def cmd_status(args) -> int:
         return 0
     print(f'app-relaunch: {"on" if cfg["enabled"] else "off"} (after {cfg["after_min"]} min, '
           f'at most {cfg["max_per_hour"]} per hour)')
-    print(f'app: running, pid {pids[0]}' if pids else
+    print('app: unknown (the process table cannot be read)' if unknown else
+          f'app: running, pid {pids[0]}' if pids else
           f'app: not running' + (f', missing since {stamp(d["missing_since"])}' if d.get('missing_since') else ''))
     print(f'last seen alive: {stamp(d.get("last_seen_alive"))}')
     ret = d.get('last_return') or {}
