@@ -27,7 +27,7 @@ is not a child of the timer's oneshot service (which would kill it on exit), and
 scan is repeated under the state lock right before launching: never a second instance. The launcher's output goes to
 /dev/null (the app keeps its own log).
 
-Outcome words (first word of the line): OFF, ALIVE, HELD, NO-SESSION, NO-SUPERVISION, WAIT, STARTING, BRAKE,
+Outcome words (first word of the line): OFF, ALIVE, HELD, NO-SESSION, NO-SUPERVISION, WAIT, STARTING, BRAKE, NO-STATE,
 NO-ENTRY, NO-ENV, NO-LAUNCHER, RELAUNCHED, FAILED; with --dry-run the launch becomes `would relaunch with: <command>`
 and nothing is launched, notified or written. --missing-for (dry run only) pretends the app has been missing S seconds.
 
@@ -118,6 +118,10 @@ def config() -> dict:
     return cfg
 
 
+class StateError(Exception):
+    """The state cannot be written. Nothing may be launched then: the brake counts what the state remembers."""
+
+
 class State:
     """state.json under an exclusive flock held for the whole run: two ticks never overlap."""
 
@@ -130,9 +134,12 @@ class State:
 
     def __enter__(self):
         if self.write:
-            os.makedirs(self.dir, exist_ok=True)
-            self.fh = open(os.path.join(self.dir, '.lock'), 'w')
-            fcntl.flock(self.fh, fcntl.LOCK_EX)
+            try:
+                os.makedirs(self.dir, exist_ok=True)
+                self.fh = open(os.path.join(self.dir, '.lock'), 'w')
+                fcntl.flock(self.fh, fcntl.LOCK_EX)
+            except OSError as exc:
+                raise StateError(f'cannot lock {self.dir}: {exc}') from exc
         try:
             with open(self.path, encoding='utf-8') as fh:
                 data = json.load(fh)
@@ -146,10 +153,17 @@ class State:
         if not self.write:
             return
         tmp = f'{self.path}.tmp-{os.getpid()}'
-        with open(tmp, 'w', encoding='utf-8') as fh:
-            json.dump(self.data, fh, indent=2, sort_keys=True)
-            fh.write('\n')
-        os.replace(tmp, self.path)
+        try:
+            with open(tmp, 'w', encoding='utf-8') as fh:
+                json.dump(self.data, fh, indent=2, sort_keys=True)
+                fh.write('\n')
+            os.replace(tmp, self.path)
+        except OSError as exc:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise StateError(f'cannot write {self.path}: {exc}') from exc
 
     def __exit__(self, *exc):
         if self.fh:
@@ -158,23 +172,27 @@ class State:
 
 
 def log(event: str, text: str, t: float, write: bool = True) -> None:
-    """One trail line: printed (the journal keeps it) and appended to the log file."""
+    """One trail line: printed (the journal keeps it) and appended to the log file. A log that cannot be written is a
+    warning, never an error: the journal still has the line, and the decision it records must not be lost with it."""
     line = f'{stamp(t)} {event} {text}'.rstrip()
     print(f'{event} {text}'.rstrip())
     if not write:
         return
-    os.makedirs(home(), exist_ok=True)
     path = os.path.join(home(), 'log')
     try:
-        if os.path.getsize(path) > LOG_MAX_BYTES:
-            with open(path, encoding='utf-8', errors='replace') as fh:
-                keep = fh.readlines()[-500:]
-            with open(path, 'w', encoding='utf-8') as fh:
-                fh.writelines(keep)
-    except OSError:
-        pass
-    with open(path, 'a', encoding='utf-8') as fh:
-        fh.write(line + '\n')
+        os.makedirs(home(), exist_ok=True)
+        try:
+            if os.path.getsize(path) > LOG_MAX_BYTES:
+                with open(path, encoding='utf-8', errors='replace') as fh:
+                    keep = fh.readlines()[-500:]
+                with open(path, 'w', encoding='utf-8') as fh:
+                    fh.writelines(keep)
+        except OSError:
+            pass
+        with open(path, 'a', encoding='utf-8') as fh:
+            fh.write(line + '\n')
+    except OSError as exc:
+        print(f'WARN the log {path} cannot be written ({exc}); this line is in the journal only', file=sys.stderr)
 
 
 # ---------------------------------------------------------------- detector
@@ -370,6 +388,14 @@ def returned(st: State, pids: list[int], t: float, write: bool) -> None:
 
 
 def cmd_check(args) -> int:
+    try:
+        return run_check(args)
+    except StateError as exc:
+        print(f'NO-STATE {exc}; nothing is launched until the state can be written', file=sys.stderr)
+        return 1
+
+
+def run_check(args) -> int:
     cfg = config()
     if not cfg['enabled']:
         print('OFF app-relaunch is off (config piece app-relaunch, enabled false); nothing checked')
@@ -468,6 +494,13 @@ def cmd_check(args) -> int:
             st.save()
             print(f'ALIVE pid={pids[0]} appeared before the launch; nothing launched')
             return 0
+        # The attempt is written BEFORE the launch: the brake and the wait after a launch only see what the state
+        # remembers, so a state that cannot be written means no launch at all (StateError), never an unbraked loop.
+        d['launches'].append(t)
+        d['last_launch'] = t
+        d['total_launches'] = int(d.get('total_launches') or 0) + 1
+        d['brake_notified_at'] = None
+        st.save()
         try:
             code = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, timeout=LAUNCH_TIMEOUT_S).returncode
@@ -475,16 +508,10 @@ def cmd_check(args) -> int:
             code = 124
         except OSError:
             code = 127
-        d['launches'].append(t)
-        d['last_launch'] = t
-        d['total_launches'] = int(d.get('total_launches') or 0) + 1
-        d['brake_notified_at'] = None
         if code != 0:
             log('FAILED', f'launcher exit {code}: {shlex.join(argv)}', t)
-            st.save()
             return 1
         log('RELAUNCHED', f'missing for {span(t - d["missing_since"])}; lock {lock}; {shlex.join(argv)}', t)
-        st.save()
         return 0
 
 
@@ -578,14 +605,18 @@ def main(argv=None) -> int:
     status.add_argument('--json', action='store_true')
     status.add_argument('--proc-root', help='process table to read (default /proc)')
     args = parser.parse_args(argv)
-    if args.hold is not None:
-        if args.cmd or args.release:
-            parser.error('--hold goes alone (with --reason)')
-        return cmd_hold(args)
-    if args.release:
-        if args.cmd:
-            parser.error('--release goes alone')
-        return cmd_release(args)
+    try:
+        if args.hold is not None:
+            if args.cmd or args.release:
+                parser.error('--hold goes alone (with --reason)')
+            return cmd_hold(args)
+        if args.release:
+            if args.cmd:
+                parser.error('--release goes alone')
+            return cmd_release(args)
+    except StateError as exc:
+        print(f'ERROR {exc}', file=sys.stderr)
+        return 1
     if args.cmd == 'check':
         return cmd_check(args)
     if args.cmd == 'status':

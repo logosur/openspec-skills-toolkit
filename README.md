@@ -116,7 +116,8 @@ been missing for `after_min` minutes, the user has an active local graphical ses
 host holds a supervisor lock of a project that is not paused. It starts the app's desktop entry with `gtk-launch`
 (`gio launch` without it) inside a transient scope of its own, `systemd-run --user --scope --slice=app.slice`, with the
 user manager's environment: what the desktop shell does, so the app is never a child of the timer's service. It never
-starts a second instance, waits `after_min` for a launched app to come up, and after `max_per_hour` relaunches in any
+starts a second instance, writes each attempt to its state before launching (a state folder that cannot be written means
+`NO-STATE` on stderr, exit 1 and no launch), waits `after_min` for a launched app to come up, and after `max_per_hour` relaunches in any
 60 minutes it sends one desktop notification and waits until a slot frees.
 
 | Key (config piece `app-relaunch`) | Default | Meaning |
