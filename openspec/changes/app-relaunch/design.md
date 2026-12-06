@@ -84,6 +84,12 @@ rehearsal).
 
 - `check` holds an exclusive `flock` on its state for its whole run; two ticks never overlap.
 - Right before launching it scans `/proc` again; if the app is there it records `RETURNED` and launches nothing.
+- The attempt (`launches`, `last_launch`, `total_launches`) is written to `state.json` BEFORE the launcher runs. The
+  brake and the wait after a launch only see what the state remembers; the first version launched first and saved
+  after, so a state folder that could not be written (or a log that could not be appended to, which raised before the
+  save) produced a relaunch every minute with no brake. Now an unwritable state or lock is a `StateError`: `check`
+  prints `NO-STATE` to stderr, exits 1 and launches nothing («fail towards not launching»). An unwritable log is only a
+  `WARN` on stderr; the journal still has the line.
 - After a launch it waits `after_min` minutes before another attempt (the app may take time to start), and the brake
   (D8) bounds the rest. The app is single-instance (a second start only focuses the main window), so even a race with
   the user opening it by hand shows no new window.

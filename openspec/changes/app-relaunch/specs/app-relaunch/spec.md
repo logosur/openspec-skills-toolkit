@@ -103,6 +103,31 @@ The launcher SHALL run the desktop entry through `gtk-launch` (or `gio launch`) 
 - **WHEN** `check` would relaunch
 - **THEN** it prints `NO-ENTRY` and launches nothing
 
+### Requirement: The attempt is remembered before it is made
+
+`check` SHALL write the relaunch attempt to its state before it runs the launcher, and SHALL launch nothing when the
+state cannot be written, so that the brake and the wait after a launch always see every attempt. A log that cannot be
+written SHALL be a warning and never stop the state from being saved.
+
+#### Scenario: A state folder that cannot be written
+
+- **GIVEN** every condition met and a state folder that cannot be written (read-only)
+- **WHEN** `check` runs repeatedly
+- **THEN** each run prints `NO-STATE` to stderr, exits 1 and the launcher is never run
+
+#### Scenario: A log that cannot be written
+
+- **GIVEN** every condition met, a writable state and a log that cannot be written
+- **WHEN** `check` runs every `after_min` minutes for more than an hour's worth of attempts
+- **THEN** at most `max_per_hour` relaunches happen in the hour, the later runs print `BRAKE`, and a warning about the
+  log goes to stderr
+
+#### Scenario: A failed launcher is already counted
+
+- **GIVEN** a launcher that exits 1
+- **WHEN** `check` runs three times, `after_min` minutes apart
+- **THEN** the state holds the three attempts
+
 ### Requirement: A deliberate hold keeps the app closed for a bounded time
 
 `app-relaunch --hold <min> --reason <text>` SHALL stop relaunches until it expires or `--release` runs, capped by

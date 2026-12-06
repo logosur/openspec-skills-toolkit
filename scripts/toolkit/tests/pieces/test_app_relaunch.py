@@ -389,6 +389,55 @@ class Launcher(Relaunch):
             self.assertIn(' FAILED launcher exit 1', fh.read())
 
 
+class StateTrouble(Relaunch):
+    """A relaunch the brake cannot see is a loop: when the attempt cannot be remembered, nothing is launched."""
+
+    def ticks(self, count, step=181):
+        outs = []
+        for _ in range(count):
+            outs.append(self.check())
+            self.clock += step
+        return outs
+
+    @unittest.skipIf(os.getuid() == 0, 'a read-only directory does not stop root')
+    def test_a_state_folder_that_cannot_be_written_launches_nothing(self):
+        self.missing_long_enough()
+        open(os.path.join(self.state, '.lock'), 'w').close()
+        os.chmod(self.state, 0o555)
+        self.addCleanup(os.chmod, self.state, 0o755)
+        outs = self.ticks(6)
+        self.assertEqual(self.launches(), [])
+        for code, out in outs:
+            self.assertEqual(code, 1, out)
+            self.assertIn('NO-STATE', out)
+
+    @unittest.skipIf(os.getuid() == 0, 'a read-only directory does not stop root')
+    def test_a_state_folder_that_cannot_even_be_locked_launches_nothing(self):
+        os.makedirs(self.state)
+        os.chmod(self.state, 0o555)
+        self.addCleanup(os.chmod, self.state, 0o755)
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn('NO-STATE', out)
+        self.assertEqual(self.launches(), [])
+
+    def test_a_log_that_cannot_be_written_does_not_skip_the_brake(self):
+        self.missing_long_enough()
+        os.makedirs(os.path.join(self.state, 'log'))       # a directory where the log file should be
+        outs = self.ticks(8)                                # 8 ticks, 181 s apart: 24 minutes
+        self.assertEqual(len(self.launches()), 3)           # max_per_hour 3, not one per tick
+        self.assertTrue(any(out.startswith('BRAKE') for _, out in outs[3:]), outs)
+        self.assertEqual(len(self.read_state()['launches']), 3)
+        self.assertIn('WARN the log', outs[0][1])
+
+    def test_the_attempt_is_in_the_state_when_the_launcher_fails(self):
+        with open(os.path.join(self.fakes, 'run-exit'), 'w') as fh:
+            fh.write('1\n')
+        self.missing_long_enough()
+        self.ticks(3)
+        self.assertEqual(self.read_state()['launches'], [T0, T0 + 181, T0 + 362])
+
+
 class Hold(Relaunch):
     def test_held_then_released(self):
         self.missing_long_enough()
