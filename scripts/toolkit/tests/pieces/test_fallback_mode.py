@@ -9,6 +9,9 @@ and `systemctl`, `routines` and `notify-send` are stubs found through PATH. The 
 real usage endpoint are never touched. All values are synthetic.
 """
 import copy
+import importlib.machinery
+import importlib.util
+import io
 import json
 import os
 import shutil
@@ -136,9 +139,9 @@ class DecideTests(unittest.TestCase):
         return D.decide(reading, refusal, state, cfg or cfg_of(), now)
 
     def test_decide_five_hour_crosses_the_threshold(self):
-        out = self.decide(reading_of(usage_answer(five=86, seven=40)), {'mode': 'anthropic', 'episode': 2})
+        out = self.decide(reading_of(usage_answer(five=91, seven=40)), {'mode': 'anthropic', 'episode': 2})
         self.assertEqual((out['mode'], out['event'], out['episode']), ('fallback', 'enter', 3))
-        self.assertEqual((out['reason']['window'], out['reason']['utilization']), ('five_hour', 86))
+        self.assertEqual((out['reason']['window'], out['reason']['utilization']), ('five_hour', 91))
         self.assertEqual(out['reason']['resets_at'], iso(NOW + 2 * H))
         self.assertEqual((out['since'], out['entered_key']), (NOW, 'K1'))
 
@@ -147,7 +150,7 @@ class DecideTests(unittest.TestCase):
         self.assertEqual((out['mode'], out['event']), ('anthropic', None))
 
     def test_decide_exactly_at_the_threshold_enters(self):
-        self.assertEqual(self.decide(reading_of(usage_answer(seven=85)))['mode'], 'fallback')
+        self.assertEqual(self.decide(reading_of(usage_answer(seven=90)))['mode'], 'fallback')
 
     def test_decide_model_scoped_window_is_not_counted_by_default(self):
         out = self.decide(reading_of(usage_answer(five=30, seven=50, scoped=95)))
@@ -162,17 +165,85 @@ class DecideTests(unittest.TestCase):
         out = self.decide(reading_of(usage_answer(five=99, five_resets=-60)))
         self.assertEqual(out['mode'], 'anthropic')
 
-    def test_decide_capped_extra_usage_with_room_stays(self):
-        out = self.decide(reading_of(usage_answer(five=100, extra=capped(40))))
-        self.assertEqual(out['mode'], 'anthropic')
+    def test_decide_a_capped_extra_usage_does_not_keep_the_mode_off(self):
+        # Former rule: a capped extra usage with room kept the mode off. Extra usage is billed, not plan: it no
+        # longer delays the entry.
+        for extra in (capped(40), capped(90)):
+            out = self.decide(reading_of(usage_answer(five=100, extra=extra)))
+            self.assertEqual((out['mode'], out['event']), ('fallback', 'enter'), extra)
 
-    def test_decide_capped_extra_usage_nearly_spent_enters(self):
-        out = self.decide(reading_of(usage_answer(five=100, extra=capped(90))))
+    def test_decide_the_weekly_window_alone_enters(self):
+        out = self.decide(reading_of(usage_answer(five=62, seven=91)))
         self.assertEqual(out['mode'], 'fallback')
+        self.assertEqual(out['reason']['window'], 'seven_day')
+
+    def test_decide_each_window_has_its_own_threshold(self):
+        cfg = cfg_of(threshold_pct_by_window={'five_hour': 80, 'seven_day': 95})
+        over = self.decide(reading_of(usage_answer(five=84, seven=70)), cfg=cfg)
+        self.assertEqual((over['mode'], over['reason']['window']), ('fallback', 'five_hour'))
+        self.assertEqual(self.decide(reading_of(usage_answer(five=79, seven=94)), cfg=cfg)['mode'], 'anthropic')
+        # the exit margin is subtracted from each window's own threshold
+        episode = fallback_state(reason={'kind': 'window', 'window': 'five_hour'})
+        self.assertEqual(self.decide(reading_of(usage_answer(five=69, seven=84)), episode, cfg=cfg)['mode'], 'anthropic')
+        self.assertEqual(self.decide(reading_of(usage_answer(five=71, seven=10)), episode, cfg=cfg)['mode'], 'fallback')
+
+    def test_decide_an_older_override_with_one_number_applies_to_both_windows(self):
+        cfg = cfg_of(threshold_pct=70, threshold_pct_by_window={})
+        self.assertEqual(self.decide(reading_of(usage_answer(five=72, seven=50)), cfg=cfg)['mode'], 'fallback')
+        self.assertEqual(self.decide(reading_of(usage_answer(five=69, seven=50)), cfg=cfg)['mode'], 'anthropic')
+
+    def test_decide_the_shipped_default_is_90_for_both_windows(self):
+        self.assertEqual(C.DEFAULTS['threshold_pct'], 90)
+        self.assertEqual(C.DEFAULTS['threshold_pct_by_window'], {'five_hour': 90, 'seven_day': 90})
+        self.assertEqual(C.load()['threshold_pct_by_window'], {'five_hour': 90, 'seven_day': 90})
+
+    def test_decide_exit_is_ten_points_below_each_windows_threshold(self):
+        cfg = cfg_of(threshold_pct_by_window={'five_hour': 90, 'seven_day': 95})
+        for five, seven, mode in ((79, 79, 'anthropic'), (80, 10, 'fallback'), (10, 85, 'fallback'), (10, 84, 'anthropic')):
+            self.assertEqual(self.decide(reading_of(usage_answer(five=five, seven=seven)), fallback_state(), cfg=cfg)['mode'],
+                             mode, (five, seven))
+
+    def test_decide_the_state_carries_each_window_and_the_extra_summary(self):
+        extra = {'is_enabled': True, 'spend_limit_reached': False, 'monthly_limit': 100, 'utilization': 40}
+        out = self.decide(reading_of(usage_answer(five=62, seven=93, extra=extra)))
+        self.assertEqual(out['usage'], {'five_hour': 62.0, 'seven_day': 93.0})
+        self.assertEqual(out['extra'], {'enabled': True, 'limit_reached': False, 'utilization': 40.0, 'monthly_limit': 100.0})
+        # a window whose reset passed is live at zero
+        gone = self.decide(reading_of(usage_answer(five=99, seven=93, five_resets=-60, extra=extra)))
+        self.assertEqual(gone['usage'], {'five_hour': 0.0, 'seven_day': 93.0})
+
+    def test_decide_each_extra_field_is_null_when_the_answer_lacks_it(self):
+        out = self.decide(reading_of(usage_answer(five=10)))
+        self.assertEqual(out['extra'], {'enabled': None, 'limit_reached': None, 'utilization': None, 'monthly_limit': None})
+        partial = self.decide(reading_of(usage_answer(five=10, extra={'is_enabled': False, 'utilization': 5})))
+        self.assertEqual(partial['extra'], {'enabled': False, 'limit_reached': None, 'utilization': 5.0, 'monthly_limit': None})
+
+    def test_decide_an_untrusted_reading_keeps_the_last_trusted_figures(self):
+        first = self.decide(reading_of(usage_answer(five=62, extra=capped(40))))
+        later = self.decide(dict(reading_of(None, trusted=False, problem='no reading'), refusal_answered=False), first,
+                            now=NOW + 300)
+        self.assertEqual((later['usage'], later['extra']), (first['usage'], first['extra']))
+
+    def test_decide_the_extra_text_reports_and_never_prices(self):
+        on = {'enabled': True, 'limit_reached': False, 'utilization': 40, 'monthly_limit': 100}
+        self.assertEqual(D.paid_extra(on), 'on')
+        text = D.extra_text(on)
+        self.assertIn('paid extra usage is on: every turn of a session on the plan is billed', text)
+        self.assertIn('used 40 % of the extra budget', text)
+        self.assertIn('limit as returned by the API: 100', text)
+        self.assertEqual(D.paid_extra({'enabled': False}), 'off')
+        self.assertEqual(D.extra_text({'enabled': False}), 'paid extra usage is off')
+        for empty in (None, {}, {'enabled': None}, 'x'):
+            self.assertEqual((D.paid_extra(empty), D.extra_text(empty)), ('unknown', 'paid extra usage is unknown'), empty)
+        reached = D.extra_text(dict(on, limit_reached=True))
+        self.assertIn('its limit is reached', reached)
+        for shown in (text, reached):
+            for price in ('$', '€', 'USD', 'EUR', 'cost', 'price'):
+                self.assertNotIn(price, shown.lower())
 
     def test_decide_disabled_extra_usage_is_ignored(self):
         extra = {'is_enabled': False, 'monthly_limit': 100, 'utilization': 95}
-        self.assertEqual(self.decide(reading_of(usage_answer(seven=85, extra=extra)))['mode'], 'fallback')
+        self.assertEqual(self.decide(reading_of(usage_answer(seven=90, extra=extra)))['mode'], 'fallback')
 
     def test_decide_extra_usage_without_a_cap_is_ignored(self):
         for limit in (None, 0, 'x'):
@@ -203,8 +274,8 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(out['episode'], 4)   # same episode, nothing re-entered
 
     def test_decide_just_below_the_exit_margin_leaves(self):
-        self.assertEqual(self.decide(reading_of(usage_answer(five=74)), fallback_state())['mode'], 'anthropic')
-        self.assertEqual(self.decide(reading_of(usage_answer(five=75)), fallback_state())['mode'], 'fallback')
+        self.assertEqual(self.decide(reading_of(usage_answer(five=79)), fallback_state())['mode'], 'anthropic')
+        self.assertEqual(self.decide(reading_of(usage_answer(five=80)), fallback_state())['mode'], 'fallback')
 
     def test_decide_too_soon_after_entering_stays(self):
         out = self.decide(reading_of(usage_answer(five=10, seven=10)), fallback_state(since=NOW - 300))
@@ -317,12 +388,12 @@ class DecideTests(unittest.TestCase):
         self.assertEqual((out['mode'], out['event']), ('fallback', None))
 
     def test_decide_a_window_without_a_reset_time_counts_as_live(self):
-        usage = {'five_hour': {'utilization': 40}, 'seven_day': {'utilization': 85}}
+        usage = {'five_hour': {'utilization': 40}, 'seven_day': {'utilization': 90}}
         out = self.decide(reading_of(usage))
         self.assertEqual((out['mode'], out['reason']['window'], out['reason']['utilization']),
-                         ('fallback', 'seven_day', 85))
+                         ('fallback', 'seven_day', 90))
         self.assertIsNone(out['reason']['resets_at'])
-        below = {'five_hour': {'utilization': 40}, 'seven_day': {'utilization': 84}}
+        below = {'five_hour': {'utilization': 40}, 'seven_day': {'utilization': 89}}
         self.assertEqual(self.decide(reading_of(below))['mode'], 'anthropic')
         # leaving: counts as it is, so a window still in the hysteresis band keeps the episode
         self.assertEqual(self.decide(reading_of({'seven_day': {'utilization': 80}}), fallback_state())['mode'],
@@ -493,11 +564,13 @@ class ReaderTests(AccountBase):
 
 class StateTests(Base):
     def test_state_write_is_atomic_and_complete(self):
-        S.write({'mode': 'fallback', 'episode': 2, 'since': NOW, 'reason': {'kind': 'refusal'}, 'extra': 'dropped'}, NOW + 5)
+        S.write({'mode': 'fallback', 'episode': 2, 'since': NOW, 'reason': {'kind': 'refusal'},
+                 'not_a_state_field': 'dropped', 'extra': {'enabled': False}}, NOW + 5)
         self.assertEqual(sorted(os.listdir(self.state_dir)), ['state.json'])   # no temporary file left behind
         data = json.loads(slurp(S.state_file()))
         self.assertEqual((data['mode'], data['episode'], data['written_at']), ('fallback', 2, NOW + 5))
-        self.assertNotIn('extra', data)
+        self.assertNotIn('not_a_state_field', data)
+        self.assertEqual(data['extra'], {'enabled': False})
         self.assertEqual(stat.S_IMODE(os.stat(S.state_file()).st_mode), 0o600)
 
     def test_state_failed_write_leaves_the_old_file_and_no_temporary(self):
@@ -533,6 +606,12 @@ class StateTests(Base):
             with open(S.state_file(), 'w') as fh:
                 json.dump(data, fh)
             self.assertEqual(S.read(NOW, 600)['mode'], 'anthropic', data)
+
+    def test_state_keeps_the_reading_of_each_window_and_the_extra_summary(self):
+        extra = {'enabled': True, 'limit_reached': False, 'utilization': 40.0, 'monthly_limit': 100.0}
+        S.write({'mode': 'fallback', 'episode': 2, 'usage': {'five_hour': 62.0, 'seven_day': 93.0}, 'extra': extra}, NOW)
+        data = json.loads(slurp(S.state_file()))
+        self.assertEqual((data['usage'], data['extra']), ({'five_hour': 62.0, 'seven_day': 93.0}, extra))
 
     def test_state_flag_exists_exactly_while_in_fallback_or_forced(self):
         flag = S.flag_file()
@@ -617,6 +696,17 @@ class NoticeTests(Base):
         for needle in ('Automatic work', 'stays on the plan', 'desktop app', 'claude-desktop-provider', 'seven_day'):
             self.assertIn(needle, text)
         self.assertNotIn('?', text)
+
+    def test_notice_enter_text_says_whether_paid_extra_usage_is_on(self):
+        reason = {'kind': 'window', 'window': 'seven_day', 'utilization': 93, 'resets_at': 'T'}
+        _, on = N.texts('enter', reason, {'enabled': True, 'utilization': 40})
+        self.assertIn('Paid extra usage is on: every turn of a session on the plan is billed', on)
+        self.assertIn('used 40 % of the extra budget', on)
+        _, unknown = N.texts('enter', reason, None)
+        self.assertIn('Paid extra usage is unknown.', unknown)
+        self.assertNotIn('is off', unknown)
+        _, off = N.texts('enter', reason, {'enabled': False})
+        self.assertIn('Paid extra usage is off.', off)
 
     def test_notice_texts_name_no_provider_or_model(self):
         for kind in ('enter', 'exit', 'provider-down', 'provider-up'):
@@ -798,13 +888,14 @@ class CliTests(CliBase):
 
     def test_cli_tick_enters_fallback_writes_state_flag_log_and_notice(self):
         self.enable()
-        self.account(usage=usage_answer(five=86, seven=40))
+        self.account(usage=usage_answer(five=91, seven=40))
         out = self.run_cli('tick')
         self.assertEqual(out.returncode, 0, out.stderr)
         state = self.state()
         self.assertEqual((state['mode'], state['episode'], state['trusted'], state['provider_ok']),
                          ('fallback', 1, True, True))
-        self.assertEqual((state['reason']['window'], state['reason']['utilization']), ('five_hour', 86))
+        self.assertEqual((state['reason']['window'], state['reason']['utilization']), ('five_hour', 91))
+        self.assertEqual(state['usage'], {'five_hour': 91.0, 'seven_day': 40.0})
         self.assertEqual(state['written_at'], NOW)
         self.assertTrue(os.path.exists(S.flag_file()))
         self.assertIn('enter episode=1', slurp(S.flips_log()))
@@ -823,7 +914,7 @@ class CliTests(CliBase):
 
     def test_cli_tick_leaves_fallback_when_the_window_resets(self):
         self.enable()
-        self.account(usage=usage_answer(five=86))
+        self.account(usage=usage_answer(five=91))
         self.run_cli('tick', now=NOW)
         self.account(usage=usage_answer(five=2, seven=60, now=NOW + 3 * H))
         out = self.run_cli('tick', now=NOW + 3 * H)
@@ -836,7 +927,7 @@ class CliTests(CliBase):
 
     def test_cli_tick_keeps_fallback_on_noise_just_under_the_threshold(self):
         self.enable()
-        self.account(usage=usage_answer(five=86))
+        self.account(usage=usage_answer(five=91))
         self.run_cli('tick', now=NOW)
         self.account(usage=usage_answer(five=80, now=NOW + 3 * H))
         self.run_cli('tick', now=NOW + 3 * H)
@@ -926,6 +1017,45 @@ class CliTests(CliBase):
         self.assertEqual((data['mode'], data['in_fallback'], data['unusable']), ('fallback', True, None))
         self.assertNotIn('m:cloud', json.dumps(data))   # the model id is not printed, only whether one is set
         self.assertIs(data['model_configured'], True)
+
+    EXTRA_ON = {'is_enabled': True, 'monthly_limit': 100, 'utilization': 40, 'spend_limit_reached': False}
+    EXTRA_SUMMARY = {'enabled': True, 'limit_reached': False, 'utilization': 40.0, 'monthly_limit': 100.0}
+
+    def test_cli_status_shows_the_paid_extra_figures_as_read(self):
+        self.enable()
+        self.account(usage=usage_answer(five=91, extra=self.EXTRA_ON))
+        self.run_cli('tick')
+        out = self.run_cli('status')
+        self.assertIn('paid extra usage is on', out.stdout)
+        self.assertIn('every turn of a session on the plan is billed', out.stdout)
+        self.assertIn('used 40 % of the extra budget', out.stdout)
+        for price in ('$', '€', 'USD', 'EUR', 'cost'):
+            self.assertNotIn(price, out.stdout.lower())
+        data = json.loads(self.run_cli('status', '--json').stdout)
+        self.assertEqual(data['extra'], self.EXTRA_SUMMARY)
+        self.assertEqual((data['paid_extra'], data['usage']), ('on', {'five_hour': 91.0, 'seven_day': 0.0}))
+        self.assertEqual(data['threshold_pct_by_window'], {'five_hour': 90, 'seven_day': 90})   # read, not hardcoded
+        self.assertNotIn('m:cloud', self.run_cli('status').stdout)
+
+    def test_cli_status_reading_without_the_block_says_unknown_never_off(self):
+        # a reading from a source that keeps no extra-usage block
+        self.enable()
+        S.write(dict(fallback_state(), trusted=True, reading_at=NOW, reading_source='app-history',
+                     reading_summary={'window': 'seven_day', 'utilization': 93.0}, usage={'seven_day': 93.0},
+                     extra={'enabled': None, 'limit_reached': None, 'utilization': None, 'monthly_limit': None}), NOW)
+        out = self.run_cli('status')
+        self.assertIn('paid extra usage is unknown', out.stdout)
+        self.assertNotIn('is off', out.stdout)
+        self.assertEqual(json.loads(self.run_cli('status', '--json').stdout)['paid_extra'], 'unknown')
+
+    def test_cli_flip_notice_says_whether_paid_extra_usage_is_on(self):
+        self.enable()
+        self.account(usage=usage_answer(five=91, extra=self.EXTRA_ON))
+        self.stub('routines', f'printf "%s|%s|%s\\n" "$1" "$2" "$3" >> "{self.routines_log}"')   # title and text
+        self.run_cli('tick')
+        notice = [n for n in self.notices() if n.startswith('notify|Automatic work moved')][0].lower()
+        self.assertIn('paid extra usage is on: every turn of a session on the plan is billed', notice)
+        self.assertIn('used 40 % of the extra budget', notice)
 
     def test_cli_status_corrupt_state_prints_anthropic_with_the_reason_and_exits_0(self):
         self.enable()
@@ -1746,6 +1876,16 @@ class GatePromptTests(GateBase):
         repeated = self.hook(prompt=current, origin='task-notification')
         self.assertEqual(repeated['decision'], 'block')
 
+    def test_gate_prompt_typed_context_states_the_paid_extra_usage_of_the_reading(self):
+        extra = {'enabled': True, 'limit_reached': False, 'utilization': 40.0, 'monthly_limit': 100.0}
+        self.activate()
+        out = self.hook(prompt='one small thing')
+        self.assertIn('Paid extra usage is unknown.', out['hookSpecificOutput']['additionalContext'])
+        self.activate(extra=extra)
+        out = self.hook(prompt='one small thing', session='S2')
+        self.assertIn('Paid extra usage is on: every turn of a session on the plan is billed; used 40 % of the extra budget',
+                      out['hookSpecificOutput']['additionalContext'])
+
     def test_gate_prompt_typed_prompt_has_context_and_resets_the_budget(self):
         self.activate()
         out = self.hook(prompt='please do one small thing')
@@ -1782,6 +1922,16 @@ class GateDesktopTests(GateBase):
                 decision = out['hookSpecificOutput']
                 self.assertEqual(decision['permissionDecision'], 'deny')
                 self.assertIn('fallback-mode run add', decision['permissionDecisionReason'])
+
+    def test_gate_desktop_notice_says_whether_paid_extra_usage_is_on(self):
+        self.activate(extra={'enabled': False})
+        reason = self.hook(event='PreToolUse', tool='Read')['hookSpecificOutput']['permissionDecisionReason'].lower()
+        self.assertIn('paid extra usage is off', reason)
+        self.activate(episode=8, extra={'enabled': None})
+        reason = self.hook(event='PreToolUse', tool='Read',
+                           session='S2')['hookSpecificOutput']['permissionDecisionReason'].lower()
+        self.assertIn('paid extra usage is unknown', reason)
+        self.assertNotIn('is off', reason)
 
     def test_gate_desktop_fallback_process_keeps_its_own_subagents(self):
         self.activate()
@@ -2111,6 +2261,60 @@ class GateKimiTests(GateBase):
             with self.subTest(tool=tool):
                 self.denied(self.kimi(tool, tool_input), 'question queue')
         self.assertIsNone(self.kimi('Read', {'file_path': '/synthetic/state/runs/synthetic.json'}))
+
+
+class GateNoNetworkTests(GateBase):
+    """The hook reads the state file only: no socket and no command that reads usage (the state carries the reading)."""
+
+    def load_gate(self):
+        loader = importlib.machinery.SourceFileLoader('fallback_gate_under_test', self.gate)
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        return module
+
+    def test_gate_handles_a_call_with_no_socket_and_no_usage_command(self):
+        self.activate(extra={'enabled': True, 'utilization': 40.0})
+        gate = self.load_gate()
+        seen = []
+
+        real_run = subprocess.run
+        clock = mock.patch.dict(os.environ, {'FALLBACK_MODE_NOW': str(NOW)})   # the hook reads the clock itself
+        clock.start()
+        self.addCleanup(clock.stop)
+
+        def no_socket(*args, **kwargs):
+            seen.append('socket')
+            raise AssertionError('the gate opened a socket')
+
+        def run(argv, **kwargs):
+            if any('usage' in part or 'get_usage' in part for part in argv):
+                seen.append('usage-command')
+                raise AssertionError('the gate ran a command that reads usage')
+            return real_run(argv, **kwargs)
+
+        def call(payload):
+            out = io.StringIO()
+            with mock.patch('sys.stdin', io.StringIO(json.dumps(payload))), mock.patch('sys.stdout', out), \
+                    mock.patch('socket.socket', side_effect=no_socket), \
+                    mock.patch.object(gate.subprocess, 'run', side_effect=run):
+                code = gate.main()
+            self.assertEqual(code, 0)
+            return out.getvalue()
+
+        for event in ('UserPromptSubmit', 'PreToolUse'):
+            payload = {'hook_event_name': event, 'session_id': 'S', 'cwd': self.cwd}
+            payload.update({'prompt': 'hello', 'origin': {'kind': 'human'}} if event == 'UserPromptSubmit'
+                           else {'tool_name': 'Read', 'tool_input': {'file_path': 'README.md'}})
+            call(payload)
+        self.assertEqual(seen, [])
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'errors.log')))
+        # a state written by the previous version (no `usage` field) is handled too
+        S.write({'mode': 'fallback', 'episode': 3, 'written_at': NOW}, NOW)
+        out = call({'hook_event_name': 'PreToolUse', 'session_id': 'S', 'cwd': self.cwd, 'tool_name': 'Agent',
+                    'tool_input': {}})
+        self.assertIn('fallback-mode run add', out)
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'errors.log')))
 
 
 class GateFailopenTests(GateBase):
@@ -2766,7 +2970,8 @@ class ConfigTests(Base):
         self.assertFalse(cfg['enabled'])
         self.assertEqual(cfg['provider']['model'], '')
         self.assertFalse(C.active(cfg))
-        for key, value in {'threshold_pct': 85, 'exit_margin_pct': 10, 'min_dwell_s': 600, 'tick_interval_s': 120,
+        for key, value in {'threshold_pct': 90, 'threshold_pct_by_window': {'five_hour': 90, 'seven_day': 90},
+                           'exit_margin_pct': 10, 'min_dwell_s': 600, 'tick_interval_s': 120,
                            'state_max_age_s': 600, 'handoff_max_calls': 25}.items():
             self.assertEqual(cfg[key], value, key)
         self.assertEqual(cfg['windows'], ['five_hour', 'seven_day'])
@@ -2789,11 +2994,13 @@ class ConfigTests(Base):
         self.assertEqual(findings, [], findings)
 
     def test_config_valid_values_replace_the_defaults(self):
-        self.set_config({'enabled': True, 'threshold_pct': 90, 'windows': ['five_hour'], 'bin_links': ['a-link'],
+        self.set_config({'enabled': True, 'threshold_pct': 70, 'threshold_pct_by_window': {'seven_day': 80},
+                         'windows': ['five_hour'], 'bin_links': ['a-link'],
                          'provider': {'model': 'm:cloud', 'service': 'x.service'}, 'runs': {'max_parallel': 3}})
         cfg = C.load()
         self.assertTrue(cfg['enabled'])
-        self.assertEqual((cfg['threshold_pct'], cfg['windows'], cfg['bin_links']), (90, ['five_hour'], ['a-link']))
+        self.assertEqual((cfg['threshold_pct'], cfg['windows'], cfg['bin_links']), (70, ['five_hour'], ['a-link']))
+        self.assertEqual(cfg['threshold_pct_by_window'], {'seven_day': 80})
         self.assertEqual(cfg['provider']['model'], 'm:cloud')
         self.assertEqual(cfg['provider']['service'], 'x.service')
         self.assertEqual(cfg['provider']['base_url'], C.DEFAULTS['provider']['base_url'])   # untouched entry kept
@@ -2810,6 +3017,16 @@ class ConfigTests(Base):
             self.assertEqual(cfg[key], defaults[key], key)
         self.assertEqual(cfg['provider'], defaults['provider'])
         self.assertEqual(cfg['bin_dir'], defaults['bin_dir'])
+
+    def test_config_a_threshold_map_of_the_wrong_shape_keeps_the_default(self):
+        for bad in ('ninety', 90, [], {'five_hour': 'eighty'}, {'five_hour': 0}, {'five_hour': True}):
+            self.set_config({'threshold_pct_by_window': bad})
+            self.assertEqual(C.load()['threshold_pct_by_window'], {'five_hour': 90, 'seven_day': 90}, bad)
+        self.set_config({'threshold_pct_by_window': {'five_hour': 80.5, 'seven_day': 95}})
+        self.assertEqual(C.load()['threshold_pct_by_window'], {'five_hour': 80.5, 'seven_day': 95})
+        for bad in (0, -5, 'x', True):
+            self.set_config({'threshold_pct': bad})
+            self.assertEqual(C.load()['threshold_pct'], 90, bad)
 
     def test_config_zero_where_it_would_disable_a_limit_keeps_the_default(self):
         self.set_config({'tick_interval_s': 0, 'handoff_max_calls': 0, 'windows': [], 'runs': {'max_parallel': 0}})
@@ -3190,11 +3407,11 @@ class AppHistoryTickTests(AppHistoryBase):
         self.enable()
 
     def test_tick_enters_at_the_threshold_from_the_app_history(self):
-        self.write_history(self.sample(NOW - 120, fh=20, sd=85))
+        self.write_history(self.sample(NOW - 120, fh=20, sd=90))
         state = self.tick(NOW)
         self.assertEqual((state['mode'], state['trusted'], state['reading_source']), ('fallback', True, 'app-history'))
         self.assertEqual((state['reason']['kind'], state['reason']['window'], state['reason']['utilization']),
-                         ('window', 'seven_day', 85.0))
+                         ('window', 'seven_day', 90.0))
         self.assertNotIn(H_ORG, json.dumps(state))
         self.assertNotIn(H_ORG, slurp(S.flips_log()))
 
@@ -3215,7 +3432,7 @@ class AppHistoryTickTests(AppHistoryBase):
     def test_tick_a_sample_in_the_hysteresis_band_keeps_the_episode(self):
         self.write_history(self.sample(NOW - 60, fh=10, sd=90))
         self.tick(NOW)
-        self.write_history(self.sample(NOW + 700, fh=10, sd=78))
+        self.write_history(self.sample(NOW + 700, fh=10, sd=82))
         self.assertEqual(self.tick(NOW + 800)['mode'], 'fallback')
 
     def test_tick_a_stale_sample_changes_nothing(self):
@@ -3426,13 +3643,13 @@ class SessionUsageReaderTests(SessionUsageBase):
         got = R.read(cfg_of(), NOW)
         self.assertEqual((got['source'], got['usage']['five_hour']['utilization']), ('cli', 40))
 
-    def test_captured_weekly_reading_at_87_percent_enters_at_the_85_threshold(self):
-        self.capture(self.answer(fh=10, sd=87), at=NOW)
+    def test_captured_weekly_reading_at_91_percent_enters_at_the_90_threshold(self):
+        self.capture(self.answer(fh=10, sd=91), at=NOW)
         reading = R.read(cfg_of(), NOW)
         self.assertEqual(reading['source'], 'app-get-usage')
         out = D.decide(reading, reading.get('refusal'), None, cfg_of(), NOW)
         self.assertEqual((out['mode'], out['event'], out['reason']['window'], out['reason']['utilization']),
-                         ('fallback', 'enter', 'seven_day', 87.0))
+                         ('fallback', 'enter', 'seven_day', 91.0))
         self.assertEqual(out['reason']['resets_at'], iso(NOW + 3 * 24 * H))
 
 

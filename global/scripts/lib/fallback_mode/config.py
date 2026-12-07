@@ -20,7 +20,8 @@ PIECE = 'fallback-mode'
 
 DEFAULTS = {
     'enabled': False,
-    'threshold_pct': 85,
+    'threshold_pct': 90,   # the threshold of a counted window the map below does not name
+    'threshold_pct_by_window': {'five_hour': 90, 'seven_day': 90},
     'exit_margin_pct': 10,
     'min_dwell_s': 600,
     'tick_interval_s': 120,
@@ -114,6 +115,17 @@ def _nested(value, default: dict, positive=()) -> dict:
     return out
 
 
+def _percent_map(value, default: dict) -> dict:
+    """A map from a name to a percentage: only names and positive numbers count; anything else keeps the default."""
+    if not isinstance(value, dict) or not value:
+        return _copy(default)
+    out = {}
+    for name, number_ in value.items():
+        if isinstance(name, str) and name.strip() and _number(number_) and number_ > 0:
+            out[name] = number_
+    return out or _copy(default)
+
+
 def _copy(value):
     if isinstance(value, dict):
         return {k: _copy(v) for k, v in value.items()}
@@ -132,7 +144,9 @@ def load() -> dict:
     if isinstance(nested.get('app_usage_history_path'), str) and not nested['app_usage_history_path'].strip():
         cfg['app_usage_history_path'] = ''
     for key, default in DEFAULTS.items():
-        if isinstance(default, dict):
+        if key == 'threshold_pct_by_window':
+            cfg[key] = _percent_map(nested.get(key), default)
+        elif isinstance(default, dict):
             cfg[key] = _nested(nested.get(key), default, NESTED_POSITIVE.get(key, ()))
     cfg['windows'] = cfg['windows'] or list(DEFAULTS['windows'])
     return {key: _copy(cfg[key]) for key in DEFAULTS}
