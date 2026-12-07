@@ -1,0 +1,185 @@
+# Tasks — supervisor-fallback-relay
+
+Requirement references: **RP** = `specs/reserve-provider-relay/spec.md`, **SR** =
+`specs/supervisor-reserve-relay/spec.md`. Decisions: **D1**–**D11** in `design.md`, with the facts **F1**–**F29**.
+
+Rules for every task:
+- One goal per task, with its own check, run before the next task starts. One implementing agent works through a
+  section in order; do not launch one agent per task.
+- Tests run only in a temporary `HOME`, with a fake CLI (`FALLBACK_CLAUDE_BIN`) that records its arguments and
+  environment, a fake usage answer and a simulated clock (`FALLBACK_MODE_NOW`). A synthetic token value only; never a
+  real one. Run only the touched test files locally; the whole suite is the `full` cloud suite.
+- Never copy a real base URL, token, account, host or price into code, defaults, tests or documentation. A provider
+  name appears only in an example marked as such.
+- Nothing in these tasks installs the module on a machine, writes its private configuration or changes a running
+  session.
+
+## 0. Hypotheses (settle before the code that depends on them; record the answer in `design.md`)
+
+- [ ] 0.1 H1: with a throwaway endpoint and a throwaway credential, start the CLI once with `ANTHROPIC_BASE_URL` set
+  and the credential supplied through the `apiKeyHelper` setting, and once through the environment. Check: written
+  answer to «does the CLI authenticate against a custom base URL with the helper only?»; if yes, D3 uses the helper and
+  the token is in no environment; if no, D3 keeps the environment and its limit stays written.
+- [ ] 0.2 H2: read the shape of one live `get_usage` answer (field names only, no account data). Check: a written list
+  of its fields; when it has extra-usage fields, task 2.2 keeps them in the capture, and `design.md` U1 is answered.
+- [ ] 0.3 **[prod-verify]** H3: on a reserve endpoint whose quota is spent, send one minimal request. Check: the HTTP
+  status and a line of the body written in `design.md`; `credit_refusal_pattern` is set from it in the machine's
+  private configuration, never in the defaults.
+
+## 1. Detection per window (RP: threshold per window; paid extra usage reported)
+
+- [ ] 1.1 `threshold_pct_by_window` in `config.py` and `decide.entering` / `decide.recovered` (D1), default 90 for
+  both keys. Check: tests «the weekly window alone», «different thresholds», «an older override with one number»,
+  «the shipped default», «exit»; the existing decide tests pass with the new default.
+- [ ] 1.2 Remove the capped-extra clause of `entering` (F4). Check: tests «a capped extra usage does not keep the mode
+  off» and the former test of that clause rewritten to the new rule.
+- [ ] 1.3 `usage` and `extra` in the state (`state.STATE_FIELDS`, `decide.decide`), the reading keeping the
+  extra-usage block (D2). Check: tests «the state carries each window», «each field null when absent»,
+  «hooks read the state only» (a test double fails on any socket).
+- [ ] 1.4 `status` line and `--json`, the flip notice, the gate's notice and the typed-prompt context with the
+  paid-extra sentence (D2). Check: tests «the figures are shown as read», «a reading without the block says
+  unknown», «extra usage off», and that no text computes a price.
+
+## 2. The reading sources (RP: paid extra usage is never hidden)
+
+- [ ] 2.1 `fallback-usage-capture` and `session_usage` keep the extra-usage summary of a `get_usage` answer when the
+  answer has one (depends on 0.2). Check: tests «an answer with extra usage keeps its summary», «an answer without it
+  keeps none»; the existing probes of `global/contracts/fallback-usage-capture.yaml` pass.
+- [ ] 2.2 `app_history` reads `xu` as «extra usage used», when a sample has it, and marks `enabled` unknown. Check:
+  test «a sample with `xu` gives the percentage and enabled unknown».
+
+## 3. Provider and credential (RP: any endpoint; credential from a file; two tiers)
+
+- [ ] 3.1 New shape of `provider` in `config.py` and `global/config/fallback-mode.json`: `model_small`, `auth`
+  (`token_file`, `token_env`), empty defaults for `base_url`, `health_url`, `service`; no `auth_token` (D3). Check:
+  tests «the defaults are empty», «a value of the wrong shape keeps the default», «no base URL fails doctor»; the
+  existing tests that set the old keys are rewritten to the new ones.
+- [ ] 3.2 The launcher reads the token file, puts it under `token_env` in the child's environment only, refuses a
+  missing, empty or multi-line file (D3; the form depends on 0.1). Check: tests «the child gets the token from the
+  file», «a caller's token is not inherited», «an empty file», «a multi-line file», «no token file means no
+  credential variable».
+- [ ] 3.3 `redact()` applied to every text the module writes (`runner`, `sandbox` error record, hook logs, notices),
+  and the token file in the sandbox read denials. Check: tests «an error that echoes the credential», «the reserve
+  process cannot read the file back», and a test that walks the run folder and the state directory after a refused
+  run and finds the synthetic token in no file.
+- [ ] 3.4 `doctor`: warns on a leftover `auth_token`, on a token file readable by others, fails on an empty
+  `base_url`. Check: tests «the token is not in the configuration», «a world-readable file», «no base URL».
+- [ ] 3.5 Model tiers: small-tier variables from `model_small`, `run add --tier`, the runner passing it to the
+  launcher (D4). Check: tests «the small tier», «a run without a tier», «an unknown tier is a usage error».
+- [ ] 3.6 The launcher passes no credential on a command line. Check: a test over a whole run with the fake CLI
+  asserting that no argument of the CLI process contains the synthetic token.
+
+## 4. Optional health and service (RP: optional health; known by its runs)
+
+- [ ] 4.1 `provider.check` with empty `health_url` or `service`; `doctor` and the notices accordingly (D5). Check:
+  tests «a provider without health URL» (no socket, no `systemctl`), «a provider with health URL», «a local
+  service», «the notice names a start attempt only with a unit».
+- [ ] 4.2 Failure streak (`runs.fail_streak`) and the unavailable latch (D5). Check: tests «three runs in a row with a
+  provider error», «the provider answers again», «a run that ends in any other way resets the count».
+
+## 5. Quota exhausted (RP: the work waits; nothing falls through)
+
+- [ ] 5.1 A run refused for credit returns to `pending` with `attempts` and `credit_refused` until
+  `runs.max_attempts`; the added preamble line of a retried brief (D6). Check: tests «first refusal», «too many
+  attempts», «the retried brief says a previous attempt was cut».
+- [ ] 5.2 The latch lasts `credit_retry_min`; the dispatcher releases one pending run, the oldest, as the probe (D6).
+  Check: tests «the work waits», «one probe per interval», «the quota is back».
+- [ ] 5.3 No path changes provider or mode on a refusal; notices «out of credit, work waits» and «answering again».
+  Check: tests «nothing is moved to another provider», «the gate stays on», «the notices»; the test of the notices
+  asserts that no provider name appears.
+- [ ] 5.4 This replaces the latch of F14. Check: the existing tests of the latch that assumed it never clears are
+  rewritten, and the test «the latch is gone after the episode ends» passes.
+
+## 6. Gate (RP: delegation refused; verification let through; one review)
+
+- [ ] 6.1 `relay_denied_tools` with the default list, denied before any budget is counted; `advisor` in the PreToolUse
+  registration of the hook (D7); every denial written to the gate's log with time, session and tool (the gate logs
+  only errors today). Check: tests «a subagent», «a message to another session», «the advisor»,
+  «the developer types», «every denial is logged».
+- [ ] 6.2 Budget per turn: every admitted prompt sets `calls` to zero; default `handoff_max_calls` 40 (D8.2).
+  Check: tests «integration during an episode», «the budget is per turn», «the budget is spent», «the developer's
+  prompt renews it».
+- [ ] 6.3 The review exception `[relay-review <run id>]`, `relay_reviews_per_run`, per run and episode (D8.3).
+  Check: tests «the first review», «a second review of the same run», «a review that is not marked», «the limit set
+  to zero».
+- [ ] 6.4 The exclusion reason: a refused delegation tool in an excluded project says that the work waits for the plan
+  (D8). Check: tests «an excluded project», «an unknown project gives the command of today»; the gate still answers
+  within its timeout with the lookup failing.
+- [ ] 6.5 The prompt gate knows `FALLBACK_RUN` (SR: the run signal reaches the turn). Check: tests «the background
+  completion of the watcher», «a marker of another episode is held».
+- [ ] 6.6 Fail open with the new code paths. Check: tests «malformed input», «no episode», «a state with no `usage`
+  field» (a state written by the previous version).
+
+## 7. Watcher signals (SR: `FALLBACK` with its reading; `FALLBACK_RUN`; nothing else)
+
+- [ ] 7.1 `FALLBACK` with its fields (D9). Check: tests «the signal carries the reading», «the reading says nothing
+  of extra usage», «once per episode».
+- [ ] 7.2 `FALLBACK_RUN` while the watcher holds: run metadata read per poll, delivered runs kept in the lock's
+  marker, in `GUARD_EVENTS` and `SIGNALS` (D9). Check: tests «a run ends», «a run is held for credit», «a run of
+  another project», «a run that ended while no watcher was armed», «not repeated», «no brief is read», «a run of
+  another subproject scope».
+- [ ] 7.3 No other signal during an episode; a paused project emits none (F21, F22). Check: tests «a child ends its
+  turn during an episode», «the episode ends», «a paused project»; the existing watcher tests pass.
+
+## 8. Skill, rule and lint (SR: the text; D10, D11)
+
+- [ ] 8.1 Rewrite `global/skills/supervisa-sesiones/reference/modo-reserva.md`: generic provider, thresholds read from
+  the configuration, the table of wakes of D10, the spend rules, the billed-turn line in the report, the one marked
+  review; the manual procedure removed; the title and the first paragraph without a provider name. Check: tests on
+  the shipped text «each wake has an entry», «no subagent in the hand-off», «the spend rules», «the threshold is not
+  in the text», «no provider name outside an example».
+- [ ] 8.2 `reference/vigilancia.md`: the `FALLBACK` row with its fields and a `FALLBACK_RUN` row with its remedy.
+  Check: tests «the lint passes» and «the lint fails without the row»; a piece test runs `skill-lint` on the
+  repository's skill.
+- [ ] 8.3 One row of `SKILL.md` rewritten (no provider name, no percentage) and one entry at the top of
+  `reference/cambios.md` (D11). Check: `wc -c` of `SKILL.md` is not larger than before the change; test «the entry
+  exists»; test «a paused supervisor» on the entry's text.
+- [ ] 8.4 `global/rules/proveedor-de-reserva.md`: one line for the credential file, one for paid extra usage, and
+  the budget per turn. Check: the toolkit validator and the tests of the installed rule pass; the rule names no
+  provider.
+- [ ] 8.5 `global/modules/provider-fallback.yaml` summary and `README.md` (the section of the module, if it names a
+  provider or a fixed threshold). Check: `python3 scripts/validate-toolkit.py` exits 0; `python3
+  scripts/privacy-check.py --range origin/develop..HEAD` exits 0.
+
+## 9. Wiring, contracts and examples
+
+- [ ] 9.1 `examples/override-full/config/fallback-mode.json` with the new keys and synthetic values; its `try.sh`
+  step still runs with a fake endpoint. Check: the `full` cloud suite covers it (task 10.2); locally, a test loads
+  the example and asserts its shape.
+- [ ] 9.2 Contracts: probes in `global/contracts/fallback-gate.yaml` (a denied `Agent`, a marked review that passes, a
+  state of the previous version that passes) and in `global/contracts/fallback-mode.yaml` (`status` prints the
+  paid-extra status; `doctor` passes with no health URL). Check: `python3 scripts/validate-toolkit.py` exits 0 and
+  the probes run in the `full` suite.
+- [ ] 9.3 `project-override keys` still lists `excluded` for the piece, and no new key of this change is a key a
+  project may grant itself. Check: the output of `project-override keys` for `fallback-mode` is unchanged.
+
+## 10. Checks before integration
+
+- [ ] 10.1 `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py` and
+  `python3 scripts/privacy-check.py --range origin/develop..HEAD`. Check: all exit 0.
+- [ ] 10.2 The `full` cloud suite on the pushed branch (`cloud-tests request --suite full --ref <branch>`, then
+  `cloud-tests wait <run> --timeout 7200`). Check: a green `cloud-tests result <run>` for the branch head.
+- [ ] 10.3 After installation, with the module disabled: one supervised project runs a full cycle. Check:
+  `fallback-mode status` says disabled, the gate's state directory gained no `active` flag and no session record in
+  the period (the gate logs no denial: add that line to the hook in task 6.1), and the supervisor's cycle is the
+  ordinary one.
+
+## 11. On a real reserve provider (nobody has tried these yet)
+
+- [ ] 11.1 **[prod-verify]** A long session: one run of more than 40 tool calls on a remote endpoint. Check: the run
+  ends with its `RESULT:` line, `output.log` is complete, and the time per call is written in `design.md`.
+- [ ] 11.2 **[prod-verify]** Subagents inside a reserve run: a brief that asks for two read-only subagents. Check:
+  whether the CLI starts them against the same base URL or refuses them; the result decides whether the preamble of
+  the runner says «no subagents» as a fact or the launcher denies the tool.
+- [ ] 11.3 **[prod-verify]** Compaction: a run long enough to compact once. Check: the compaction request goes to the
+  configured endpoint (the sandbox allow-list admits no other host), the run continues, and the tier variables used
+  by the compaction are written in `design.md`.
+- [ ] 11.4 **[prod-verify]** Unattended execution: a run queued by a supervisor, started by the timer with no session
+  open, through a logout and login of the desktop session. Check: the run finishes, its result is recorded, and the
+  watcher delivers its `FALLBACK_RUN` to the supervisor when the session is back.
+- [ ] 11.5 **[prod-verify]** Quota exhausted on the real endpoint (needs 0.3): a run refused, then the quota back.
+  Check: the run returns to `pending`, one probe is released after the interval, the notices are sent once each, and
+  no plan-model subagent or session was started in between (the gate's log of task 6.1).
+- [ ] 11.6 **[prod-verify]** A supervisor through a whole episode with at least three runs: hand-off, three
+  `FALLBACK_RUN` wakes, integration, exit. Check: the supervisor's registry shows one short turn per signal, no
+  transcript read, and its report carries the paid-extra line when the signal says `paid=on`.
