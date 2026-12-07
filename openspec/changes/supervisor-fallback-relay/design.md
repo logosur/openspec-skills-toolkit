@@ -4,7 +4,8 @@
 
 Labels: **FACT** read in the code; **INFERENCE** follows from facts; **HYPOTHESIS** to be settled by a task 0.x;
 **UNKNOWN** nobody has observed it yet. Paths are relative to `global/`; `fallback_mode/…` means
-`scripts/lib/fallback_mode/…`. Nothing here was run: this change is documentation only.
+`scripts/lib/fallback_mode/…`. The context was written from the code without running anything; the section «Answers to the hypotheses» records what
+the implementation measured.
 
 | # | Statement | Label | Evidence |
 |---|---|---|---|
@@ -48,6 +49,27 @@ Labels: **FACT** read in the code; **INFERENCE** follows from facts; **HYPOTHESI
 | H5 | The CLI can be started without them (a private home for the child, a choice of settings sources, or both) while it keeps the sandbox and the hooks the launcher names | HYPOTHESIS | task 0.4 |
 | U1 | Whether the usage answer carries the money spent or only a percentage of the extra budget, and in which unit the monthly limit is given | UNKNOWN | the code reads no field of the extra-usage block but `is_enabled`, `spend_limit_reached`, `monthly_limit` and `utilization` (`decide.py:46-52,77`) |
 | U2 | Whether a reserve session can compact, run subagents and survive a long unattended run on a remote endpoint | UNKNOWN | tasks 10.x |
+
+## Answers to the hypotheses (implementation, 2026-12-07)
+
+Measured with the real CLI, a temporary `HOME`, synthetic values and a loopback endpoint that records every request.
+The probe lives in the piece tests as the canary test of D12; its canaries are synthetic words.
+
+| # | Answer | Label | Evidence |
+|---|---|---|---|
+| H1 | **No.** With `ANTHROPIC_BASE_URL` set and the credential given only through `apiKeyHelper` (in the `--settings` JSON and in the user settings file), the CLI sends no request and ends «Not logged in». With the credential in the environment it authenticates (`Authorization: Bearer …`). D3 keeps the environment and its limit stays written. | FACT | task 0.1 |
+| H2 | The usage endpoint's answer carries `extra_usage` (`is_enabled`, `monthly_limit`, `utilization`, `spend_limit_reached`). The shape of a desktop `get_usage` answer was **not read**: no session of this implementation could call that tool. The capture reads the block tolerantly (a few known key names, see task 2.1) and keeps `null` for what it lacks. | FACT for the endpoint (`kimi-fallback`, E1); UNKNOWN for `get_usage` | task 0.2 |
+| H3 | Not measured: no reserve endpoint was available to this implementation. | UNKNOWN | task 0.3, `[prod-verify]` |
+| H4 | **Confirmed.** The launch of today sends the global instruction file, the global rules, the agent memory and the project's own instruction file, and runs the hooks of the user's settings. | FACT | task 0.4 |
+| H5 | **A private home for the child.** With `HOME` pointing to a private directory the run sends only the project's file and runs no hook of the user's settings. `--setting-sources project` exists in the CLI but keeps the memory in the context, so it is not enough on its own. | FACT | task 0.4 |
+
+Choices taken where the tasks left room:
+
+- **U1 stays unknown.** Every text says «used N % of the extra budget» and, when the answer has it, «limit as returned
+  by the API»; the toolkit computes no price.
+- **Task 2.1.** A captured `get_usage` answer is kept under the names the endpoint uses: `is_enabled` (or `enabled`),
+  `spend_limit_reached` (or `limit_reached`), `utilization` (or `percentUsed`) and `monthly_limit`. Anything else in
+  the block is dropped: it could be account data.
 
 ## Goals / Non-Goals
 
