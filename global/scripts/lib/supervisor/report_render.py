@@ -62,11 +62,15 @@ REASON_DEFAULT = 'no llegó a enviarse'
 # ---------------------------------------------------------------- internal codes
 
 # What a person must never have to read in a report: an app session id, a commit hash, a branch, a path, a task id.
+# The path pattern comes before the hash one: a path is taken whole, never cut around a segment that looks like a hash.
+# A path that starts with a dot is taken from the dot (`.claude/config.json`), never from its first letter, which
+# left the dot behind in the report.
 _PATTERNS = (
     ('session-id', re.compile(r'\blocal_[0-9A-Za-z-]{4,}')),
-    ('hash', re.compile(r'(?<![0-9A-Za-z_])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![0-9A-Za-z_])')),
     ('branch', re.compile(r'\b(?:feature|fix|hotfix|release)/[\w./-]+')),
-    ('path', re.compile(r'(?<![\w/])(?:~/|/)[\w.-]+(?:/[\w.-]+)*|\b[\w.-]+(?:/[\w.-]+)+\.[A-Za-z0-9]{1,6}\b')),
+    ('path', re.compile(r'(?<![\w/])(?:~/|/)[\w.-]+(?:/[\w.-]+)*|(?<![\w/.])\.?[\w.-]+(?:/[\w.-]+)+'
+                        r'\.[A-Za-z0-9]{1,6}\b|(?<![\w/.])\.[\w.-]+(?:/[\w.-]+)+')),
+    ('hash', re.compile(r'(?<![0-9A-Za-z_])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![0-9A-Za-z_])')),
     ('task-id', re.compile(r'\bT\d+(?:\.\d+)?\b')),
 )
 
@@ -97,23 +101,69 @@ def plain(text):
     return re.sub(r'\s+', ' ', ''.join(out)).strip()
 
 
+# What a dropped code leaves dangling in a registry cell: a preposition or article that had only the code after it
+# («hecho en feature/x» -> «hecho»), a label that named only the code («Página: docs/a.html (72 audios)» ->
+# «(72 audios)») and the separator that joined it to what comes next («en feature/x; luego» -> «en luego»).
+_DANGLING_BEFORE = re.compile(r'\s*\b(?:de|del|la|las|el|los|en|a|con|por|para|desde|sobre|hasta|sin|al|y|o|e)$', re.I)
+_LABEL_BEFORE = re.compile(r'\s*\b[\w-]+:$')
+_SEPARATOR_AFTER = re.compile(r'\s*[:;,](?=\s)(?!\s*[)\]])')
+# quotes left around nothing: an opening quote is one that no word or closing quote precedes
+_EMPTY_QUOTES = re.compile(r'(?<![\w`])`[^\w`]*`|(?<![\w»])«[^«»\w]*»|(?<![\w"])"[^"\w]*"')
+_EMPTY_GROUP = re.compile(r'[(\[]\s*[^()\[\]\w]*\s*[)\]]')
+_JOIN_WORDS = re.compile(r'\b(?:y|e|o|ni)\b', re.I)
+_QUOTE_OPEN = {'`': '`', '»': '«', '"': '"'}   # closing quote -> the one it closes
+
+
+def _closes_quote(kept, after):
+    """True when `kept` ends with the quote `after` starts with the closing mate of («`code`», ««code»»)."""
+    opening = _QUOTE_OPEN.get(after[:1])
+    return bool(kept and opening) and kept.endswith(opening)
+
+
+def _only_join(gap):
+    """True when `gap`, the text between two codes, holds no words but the connectors («+», «->», « y »): the two
+    codes go and the join with them."""
+    return not re.search(r'[^\W\d_]', _JOIN_WORDS.sub('', gap))
+
+
 def omit_codes(text):
     """`text` with each internal code dropped, together with the brackets, quotes and separators it leaves empty:
     «Publicar (rama feature/x)» -> «Publicar (rama)», «hecho (verificado: tests/a.py)» -> «hecho (verificado)». Used
     on the registry cells the report prints, so a loose code the supervisor keeps for itself never reaches him."""
-    out, last = [], 0
-    for start, end, _ in find_codes(text or ''):
-        out.append(text[last:start])
+    text = text or ''
+    codes = find_codes(text)
+    kept, last, skipped = '', 0, False
+    for index, (start, end, _) in enumerate(codes):
+        if not skipped:
+            kept += text[last:start]
+        skipped = False
         last = end
-    out.append((text or '')[last:])
-    s = ''.join(out)
-    s = re.sub(r'`\s*`|«\s*»|"\s*"', '', s)
-    s = re.sub(r'\s*[:;,]\s*(?=[)\]])', '', s)
-    s = re.sub(r'[(\[]\s*[)\]]', '', s)
-    s = re.sub(r'([(\[])\s+', r'\1', s)
-    s = re.sub(r'\s+([,.;:)\]])', r'\1', s)
-    s = re.sub(r'\s+', ' ', s).strip()
-    return s.strip(' ,;:')
+        following = codes[index + 1][0] if index + 1 < len(codes) else len(text)
+        after = text[end:following]
+        if index + 1 < len(codes) and _only_join(after):
+            skipped = True   # the next code goes too: nothing is left to clean between them
+            continue
+        if _closes_quote(kept, after):   # «`feature/x`»: the quotes quoted the code and go with it
+            kept, after = kept[:-1], after[1:]
+        tight = kept.rstrip()
+        trimmed = _DANGLING_BEFORE.sub('', tight)
+        dangling = trimmed != tight
+        kept = trimmed if dangling else kept   # else the space before the code is kept for what follows
+        if re.match(r'\s*(?:[(\[]|$)', after):
+            kept = _LABEL_BEFORE.sub('', kept.rstrip())
+        # the separator after the code goes only when a dangling word went too: else it still joins two clauses
+        kept += _SEPARATOR_AFTER.sub('', after, count=1) if dangling else after
+        last = following   # what came after the code until the next one is already in `kept`
+    kept += text[last:]
+    kept = _EMPTY_QUOTES.sub('', kept)
+    kept = re.sub(r'\s*[:;,]\s*(?=[)\]])', '', kept)
+    for _ in range(3):
+        if not _EMPTY_GROUP.search(kept):
+            break
+        kept = _EMPTY_GROUP.sub('', kept)
+    kept = re.sub(r'([(\[])\s+', r'\1', kept)
+    kept = re.sub(r'\s+([,.;:)\]])', r'\1', kept)
+    return re.sub(r'\s+', ' ', kept).strip().strip(' ,;:')
 
 
 def clip_sentence(text, limit):

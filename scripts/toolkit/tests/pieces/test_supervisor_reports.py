@@ -167,8 +167,9 @@ class ReportsBase(tsl.Base):
         self.app = self.mkdir('app')
         self.env['SUPERVISOR_APP_SESSIONS_GLOB'] = os.path.join(self.app, '*', '*', 'local_*.json')
 
-    def app_record(self, local_id, title='Informes de la supervisión de demo', archived=False, cwd=None, **extra):
-        folder = self.mkdir(os.path.join('app', 'acct', 'org'))
+    def app_record(self, local_id, title='Informes de la supervisión de demo', archived=False, cwd=None,
+                   account='acct', **extra):
+        folder = self.mkdir(os.path.join('app', account, 'org'))   # one folder per account, as the app keeps them
         with open(os.path.join(folder, local_id + '.json'), 'w') as fh:
             json.dump({'sessionId': local_id, 'title': title, 'cwd': cwd or self.tmp, 'lastActivityAt': 5,
                        'isArchived': archived, **extra}, fh)
@@ -610,6 +611,47 @@ class ReportCodesTest(ReportsBase):
         out = self.call("print(json.dumps(render.plain('Pagos local_9f3c2d1a-77aa   sobre feature/x')))")
         self.assertEqual(out, 'Pagos … sobre …')
 
+    def test_a_path_that_starts_with_a_dot_is_one_code_from_the_dot(self):
+        for text, expected in (('la página .claude/worktrees/demo/x.html está', ['.claude/worktrees/demo/x.html']),
+                               ('la receta .claude/panel.json y el script scripts/build.sh',
+                                ['.claude/panel.json', 'scripts/build.sh']),
+                               ('leer .ddev/config.yaml', ['.ddev/config.yaml'])):
+            with self.subTest(text=text):
+                self.assertEqual([c[0] for c in self.codes(text)], expected)
+
+    def test_a_path_is_one_code_even_when_a_segment_looks_like_a_hash(self):
+        self.assertEqual([c[0] for c in self.codes('el artefacto build/3fa9c2e/out.zip llegó')],
+                         ['build/3fa9c2e/out.zip'])
+        self.assertEqual([c[0] for c in self.codes('el cambio 3fa9c2e llegó')], ['3fa9c2e'])
+
+    def test_omitting_the_codes_leaves_nothing_unreadable_behind(self):
+        for text, expected in (
+                ("Página: `.claude/worktrees/demo/x.html` (72 audios)", '(72 audios)'),
+                ("receta `.claude/panel.json` + `scripts/build.sh`", 'receta'),
+                ("receta `.claude/panel.json` + `scripts/build.sh` lista", 'receta lista'),
+                ("(`/prepara-tarea` → `/gaps-spec` → `/mejora-tarea`)", ''),
+                ("en verde en `feature/pagos`; luego publicar", 'en verde luego publicar'),
+                ('hecho (verificado: tests/test_pagos.py)', 'hecho (verificado)'),
+                ('Publicar (rama feature/pagos)', 'Publicar (rama)')):
+            with self.subTest(text=text):
+                shown = self.call(f"print(json.dumps(render.omit_codes({text!r})))")
+                self.assertEqual(shown, expected)
+                self.assertEqual(self.call(f"print(json.dumps(render.find_codes({shown!r})))"), [])
+                for leftover in ('`', '→', ' .', '( ', ' ;'):
+                    self.assertNotIn(leftover, shown)
+
+    def test_omitting_the_codes_keeps_the_words_around_them(self):
+        for text, expected in (
+                ("pagos `feature/pagos` y `fix/tarifas`: listos", 'pagos: listos'),
+                ('Pagos, en la rama feature/pagos, falta revisar', 'Pagos, en la rama, falta revisar'),
+                ('las notas (docs/meta.md) y los pasos (scripts/build.sh) siguen', 'las notas y los pasos siguen'),
+                ("hecho con `feature/pagos`; falta `fix/tarifas`", 'hecho falta'),   # the dangling «con» takes its ';'
+                ('Tareas: (2 listas)', 'Tareas: (2 listas)'),
+                ('dijo "sí" "no" y «quizá»', 'dijo "sí" "no" y «quizá»'),
+                ('una nota «x» y otra `y`', 'una nota «x» y otra `y`')):
+            with self.subTest(text=text):
+                self.assertEqual(self.call(f"print(json.dumps(render.omit_codes({text!r})))"), expected)
+
 
 class ReportCommandTest(ReportsBase):
     NOW = '2026-12-05T10:05:00+00:00'
@@ -1015,6 +1057,35 @@ class ReportsAdoptionTest(ReportsRealLockBase):
         self.assertIn(f'REPORTS-OTHERS {self.key} local_a', out.splitlines())
         self.assertNotIn('reports_previous', self.lock())
         self.assertNotIn('NOREPORTS', out)
+
+    def test_one_session_listed_under_several_accounts_is_adopted_once_and_never_listed_as_other(self):
+        self.age(30)
+        for account, activity in (('acct', 5), ('acct-two', 9), ('acct-three', 9), ('acct-four', 1)):
+            self.app_record('local_r', cwd=self.repo_dir, account=account, lastActivityAt=activity)
+        out = self.run_cli('watchdog').stdout
+        self.assertEqual(self.lock()['reports'], 'local_r')
+        self.assertIn(f'REPORTS-ADOPTED {self.key} local_r «Informes de la supervisión de demo»', out.splitlines())
+        self.assertNotIn('REPORTS-OTHERS', out)
+
+    def test_one_session_listed_under_several_accounts_is_hinted_as_the_only_one(self):
+        self.config_reports(auto_adopt=False)
+        self.age(30)
+        for account in ('acct', 'acct-two', 'acct-three'):
+            self.app_record('local_r', cwd=self.repo_dir, account=account)
+        err = self.beat().stderr
+        self.assertNotIn('Hay varias', err)
+        self.assertIn('Ya existe «Informes de la supervisión de demo» (local_r)', err)
+
+    def test_two_sessions_each_listed_under_several_accounts_keep_their_order_by_last_activity(self):
+        self.config_reports(auto_adopt=False)
+        self.age(30)
+        self.app_record('local_a', cwd=self.repo_dir, lastActivityAt=30)
+        self.app_record('local_a', cwd=self.repo_dir, account='acct-two', lastActivityAt=1)
+        for account in ('acct', 'acct-two', 'acct-three'):
+            self.app_record('local_b', cwd=self.repo_dir, account=account, lastActivityAt=20)
+        err = self.beat().stderr
+        self.assertIn('la de actividad más reciente es local_a', err)
+        self.assertEqual(err.count('local_b'), 1)   # named once among the others, not once per account
 
     def test_the_registered_one_wins_over_any_other_candidate(self):
         self.age(30)
