@@ -1,7 +1,7 @@
 # Tasks — supervisor-fallback-relay
 
 Requirement references: **RP** = `specs/reserve-provider-relay/spec.md`, **SR** =
-`specs/supervisor-reserve-relay/spec.md`. Decisions: **D1**–**D11** in `design.md`, with the facts **F1**–**F29**.
+`specs/supervisor-reserve-relay/spec.md`. Decisions: **D1**–**D12** in `design.md`, with the facts **F1**–**F33**.
 
 Rules for every task:
 - One goal per task, with its own check, run before the next task starts. One implementing agent works through a
@@ -25,6 +25,12 @@ Rules for every task:
 - [ ] 0.3 **[prod-verify]** H3: on a reserve endpoint whose quota is spent, send one minimal request. Check: the HTTP
   status and a line of the body written in `design.md`; `credit_refusal_pattern` is set from it in the machine's
   private configuration, never in the defaults.
+- [ ] 0.4 H4, H5: with the real CLI, a temporary `HOME`, the loopback endpoint that records every request and a canary
+  in each location of section 12, start one run as the launcher starts it today and list what the recorded requests
+  contain (canaries, never real data). Then start it once with a private home for the child and once with a choice of
+  the settings sources. Check: a written list in `design.md` of what the run of today sends, of the mechanism D12
+  uses, and of the lines the preamble has to gain; a canary in the brief or the worktree is in a request and the
+  others are not.
 
 ## 1. Detection per window (RP: threshold per window; paid extra usage reported)
 
@@ -114,12 +120,13 @@ Rules for every task:
 
 - [ ] 7.1 `FALLBACK` with its fields (D9). Check: tests «the signal carries the reading», «the reading says nothing
   of extra usage», «once per episode».
-- [ ] 7.2 `FALLBACK_RUN` while the watcher holds: run metadata read per poll, delivered runs kept in the lock's
+- [ ] 7.2 `FALLBACK_RUN` while the watcher holds: run metadata read per poll, delivered runs kept in the watcher's
   marker, in `GUARD_EVENTS` and `SIGNALS` (D9). Check: tests «a run ends», «a run is held for credit», «a run of
   another project», «a run that ended while no watcher was armed», «not repeated», «no brief is read», «a run of
   another subproject scope».
-- [ ] 7.3 No other signal during an episode; a paused project emits none (F21, F22). Check: tests «a child ends its
-  turn during an episode», «the episode ends», «a paused project»; the existing watcher tests pass.
+- [ ] 7.3 No other signal during an episode, except the skill-change line, computed at each poll while the watcher
+  holds (F31); a paused project emits none (F21, F22). Check: tests «a child ends its turn during an episode», «the
+  episode ends», «the skill changes during an episode», «a paused project»; the existing watcher tests pass.
 
 ## 8. Skill, rule and lint (SR: the text; D10, D11)
 
@@ -134,8 +141,9 @@ Rules for every task:
 - [ ] 8.3 One row of `SKILL.md` rewritten (no provider name, no percentage) and one entry at the top of
   `reference/cambios.md` (D11). Check: `wc -c` of `SKILL.md` is not larger than before the change; test «the entry
   exists»; test «a paused supervisor» on the entry's text.
-- [ ] 8.4 `global/rules/proveedor-de-reserva.md`: one line for the credential file, one for paid extra usage, and
-  the budget per turn. Check: the toolkit validator and the tests of the installed rule pass; the rule names no
+- [ ] 8.4 `global/rules/proveedor-de-reserva.md`: one line for the credential file, one for paid extra usage, the
+  budget per turn, and one for what a reserve run sends (the brief, its worktree and the rules of its project).
+  Check: the toolkit validator and the tests of the installed rule pass; the rule names no
   provider.
 - [ ] 8.5 `global/modules/provider-fallback.yaml` summary and `README.md` (the section of the module, if it names a
   provider or a fixed threshold). Check: `python3 scripts/validate-toolkit.py` exits 0; `python3
@@ -148,8 +156,8 @@ Rules for every task:
   the example and asserts its shape.
 - [ ] 9.2 Contracts: probes in `global/contracts/fallback-gate.yaml` (a denied `Agent`, a marked review that passes, a
   state of the previous version that passes) and in `global/contracts/fallback-mode.yaml` (`status` prints the
-  paid-extra status; `doctor` passes with no health URL). Check: `python3 scripts/validate-toolkit.py` exits 0 and
-  the probes run in the `full` suite.
+  paid-extra status; `doctor` passes with no health URL; `doctor` prints the context check). Check:
+  `python3 scripts/validate-toolkit.py` exits 0 and the probes run in the `full` suite.
 - [ ] 9.3 `project-override keys` still lists `excluded` for the piece, and no new key of this change is a key a
   project may grant itself. Check: the output of `project-override keys` for `fallback-mode` is unchanged.
 
@@ -163,6 +171,32 @@ Rules for every task:
   `fallback-mode status` says disabled, the gate's state directory gained no `active` flag and no session record in
   the period (the gate logs no denial: add that line to the hook in task 6.1), and the supervisor's cycle is the
   ordinary one.
+
+## 12. The context of a reserve run (RP: no context of the machine; the sandbox denies it; a detector)
+
+- [ ] 12.1 The launch of D12 with the mechanism chosen in 0.4: the child loads no global instruction file, no rule,
+  no memory and no user-level server; the sandbox stays mandatory and the hooks the launcher names keep running
+  (depends on 0.4). Check: with the fake CLI, tests «the child's home is the private one», «the sandbox settings are
+  still passed», «a caller's settings argument is still discarded».
+- [ ] 12.2 `sandbox.mandatory_deny_read`: added to the sandbox denials and to the file-tool denies whatever the
+  machine's piece says; the launcher checks the settings it built and refuses to start when one is missing (D12).
+  Check: tests «a machine piece that names none of them», «a missing denial», «an older override».
+- [ ] 12.3 The preamble gains the lines listed by 0.4 (D12). Check: tests «a commit of the run carries no attribution»
+  (the fake CLI reads the preamble from its input), «the preamble names no project».
+- [ ] 12.4 `fallback-mode doctor`: the context check, one line per mandatory location, a failure naming the ones not
+  denied, and a warning when `other_checkouts` is empty (D12). Check: tests «every location denied», «one location not
+  denied», «other checkouts not configured».
+- [ ] 12.5 The canary test with the real CLI (the class of the credential test): a canary file in each mandatory
+  location and in another checkout, and the recording loopback endpoint. Check: no recorded request body contains a
+  canary; the test fails when the test removes one denial; the test is skipped where the real CLI is absent, as the
+  credential test is.
+
+## 13. On the context, on a real reserve provider
+
+- [ ] 13.1 **[prod-verify]** One run on the real endpoint, launched as 12.1 launches it, with a brief that asks for a
+  read of the worktree and a commit. Check: the run ends with its `RESULT:` line, its commits follow the preamble,
+  and `doctor` says every mandatory location denied; what the provider received cannot be read from here, so this
+  task proves that the isolated launch works, not what was sent (that is task 12.5).
 
 ## 11. On a real reserve provider (nobody has tried these yet)
 

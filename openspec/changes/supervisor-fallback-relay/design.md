@@ -16,31 +16,37 @@ Labels: **FACT** read in the code; **INFERENCE** follows from facts; **HYPOTHESI
 | F6 | The state file stores one summary figure (the highest window); `status` prints it and nothing about extra usage | FACT | `decide.py:127-128`, `cli.py:118-131`, `cli.py:134-175` |
 | F7 | The shipped provider is a local service: base URL and health URL on loopback, a unit name, and a placeholder token that the launcher copies into the child's environment as `ANTHROPIC_AUTH_TOKEN` | FACT | `config.py:34-38`, `claude-fallback:128-130` |
 | F8 | The launcher drops from the child's environment every variable ending in `_TOKEN`, `_KEY`, `_SECRET`, `_PASSWORD` before it adds the provider's own | FACT | `claude-fallback:39-46,111-113` |
-| F9 | The health check is a GET of `health_url` without a credential, then one `systemctl --user start` of `service`; `tick` and `doctor` depend on it; the launcher calls it and ignores the result | FACT | `provider.py:14-48`, `cli.py:76-84,235-239`, `claude-fallback:117` |
+| F9 | The health check is a GET of `health_url` without a credential, then one `systemctl --user start` of `service`; `tick` and `doctor` depend on it: `doctor` counts a provider that does not answer as a failure while the mode is fallback or runs are queued, and as a warning otherwise; the launcher calls it and ignores the result | FACT | `provider.py:14-48`, `cli.py:76-84,235-239`, `claude-fallback:117` |
 | F10 | The sandbox of a reserve process allows network only to the host of the base URL (and of the health URL when set) | FACT | `sandbox.py:105-111,121-126,144` |
 | F11 | Every model tier of the child is set to the one configured model | FACT | `claude-fallback:31-38,119` |
 | F12 | A refusal for lack of credit is an HTTP status (402 by default, «provisional») found in the provider or CLI error text; the run ends `failed` with reason `credit_refused` and the state is latched | FACT | `config.py:40-42`, `runner.py:67-94,186-188,214-215` |
 | F13 | While the latch is set no run is dispatched, `--now` returns at once and the tick never probes the provider again; the tick copies the latch from the previous state | FACT | `runs.py:262-264`, `cli.py:78-87,304-305` |
 | F14 | The latch is never cleared by a successful probe or by the end of an episode: it disappears only when the stored state is unusable, which happens after `state_max_age_s` (600) without a tick | INFERENCE | F13, `cli.py:72-87`, `runner.py:126-135` (no write path sets it back) |
-| F15 | The gate runs on every `UserPromptSubmit` and `PreToolUse` once the `active` flag exists; in an episode it refuses `Agent`, `Task`, `start_session`, `spawn_task` and `hand_off_to_session`, holds automated prompts in a journal, gives typed prompts a note, and after `handoff_max_calls` (25) calls in the episode lets through only `fallback-mode`, `supervisor-lock`, the turn tools and `stop_session` | FACT | `hooks.fallback.json:6-23`, `fallback-gate:45-48,149-181,184-206,297-332` |
-| F16 | The 25 calls are counted per session and episode; only a typed prompt sets the counter back to zero | FACT | `fallback-gate:104-137,179-181,320-328` |
+| F15 | The gate runs on every `UserPromptSubmit` and `PreToolUse` once the `active` flag exists, and on every `PreToolUse` of a reserve process; in an episode it refuses `Agent`, `Task`, `start_session`, `spawn_task` and `hand_off_to_session`, holds automated prompts in a journal, gives typed prompts a note, and after `handoff_max_calls` (25) calls in the episode lets through only `fallback-mode`, `supervisor-lock`, the turn tools and `stop_session` | FACT | `hooks.fallback.json:6-23`, `fallback-gate:45-48,149-181,184-206,297-332,806-808` |
+| F16 | The 25 calls are counted per session and episode; a new episode, a new session record and a typed prompt set the counter to zero, and a watcher signal does not | FACT | `fallback-gate:104-137,161-180,312-328` |
 | F17 | The advisor and the message tools are not refused by the gate; the skill says «no advisor» and the flip notice says advisor consultations stay on the plan | FACT | `fallback-gate:45-48`, `modo-reserva.md:54`, `notify.py:34-38` |
 | F18 | The client does not fire `PreToolUse` for the advisor, so a hook cannot deny it | FACT | `agent-model-gate:15-20`, `modelo-por-rol.md:25-27` |
 | F19 | A prompt that carries `FALLBACK <episode>` or `FALLBACK_END <episode>` passes the prompt gate once per marker | FACT | `fallback-gate:40,161-173` |
 | F20 | The completion of a background command delivers its output to the session inside a prompt that starts with a non-human prefix | INFERENCE | F19 exists for that case; `fallback-gate:34-39,86-96` |
 | F21 | The watcher emits `FALLBACK <episode>` once per episode and then holds, without a timeout and without emitting any other signal, until fresh state ends the episode; it is in the guard events | FACT | `watch.py:154-186,192-194,325-328,624-625` |
 | F22 | A paused project's watcher sleeps before it reads the reserve state, so a paused supervisor receives no signal of an episode | FACT | `watch.py:93-102,325-326` |
-| F23 | The signal names of the watcher are compared both ways with the signal table of `reference/vigilancia.md` by `skill-lint` | FACT | `watch.py:196-201`, `vigilancia.md:180-181` |
+| F23 | The signal names of the watcher are compared both ways with the signal table of `reference/vigilancia.md` by `skill-lint` | FACT | `watch.py:192-201`, `lint.py:212-217`, `vigilancia.md:107-108` |
 | F24 | The run metadata holds the episode, the status and the reason; the result holds the branch, the heads before and after, the new commits and the last 2 000 characters of the model output and of the check | FACT | `runs.py:206-208`, `runner.py:206-210` |
 | F25 | A project excluded for privacy (its own override, or the machine's list) cannot add a run; pending ordinary runs are cancelled when the mode ends | FACT | `runs.py:128-144,232-241`, `project_override.py:55-56` |
 | F26 | The gate fails open on a missing, corrupt or stale state and on any error of its own; nothing in the module changes the provider of a running session | FACT | `fallback-gate:791-795,819-820`, `fallback-mode:24-26`, `modules/provider-fallback.yaml:29`, `proveedor-de-reserva.md:28` |
 | F27 | Each wake of a supervisor re-reads its whole context: several model calls of hundreds of thousands of tokens each | FACT | `vigilancia.md:54-55` |
 | F28 | The skill names one provider and fixed percentages: its title and first paragraph, the manual command, one row of `SKILL.md`, and the entry of `cambios.md` | FACT | `modo-reserva.md:1,3-4,11-13,56-63`, `SKILL.md:112`, `cambios.md:239-244` |
 | F29 | A change of the skill reaches every running supervisor once per version through the reanimation task, also in a paused project, and there it only reloads | FACT | `vigilancia.md:220-224`, `cambios.md:85-97` |
+| F30 | A reserve process keeps `HOME` and the other variables of `env_keep`, runs in the run's worktree and receives the caller's arguments, with `--model` and `--settings` discarded and `--disallowedTools` merged with its own denies | FACT | `config.py:44-46`, `claude-fallback:111-113,120-124,145-150`, `runner.py:156-158` |
+| F31 | While the watcher holds in an episode it never reaches the skill-change check: the `SKILL_CHANGED` line is computed only before the loop and in a poll that the hold did not intercept | FACT | `watch.py:449-452,624-632` |
+| F32 | The read denials of a run are `sandbox.deny_read` and `sandbox.other_checkouts`; by default they name the credentials file, the test-account store and the question queue, and no instruction file, memory, transcript directory or other checkout | FACT | `config.py:47-51`, `sandbox.py:114-146` |
+| F33 | The hooks of the user's settings run in a reserve process, and the launcher reads the user's settings file only to deny the directories it grants; the one test with the real CLI checks that the credential is not sent and nothing else | FACT | `claude-fallback:4-6`, `fallback-gate:806-808`, `sandbox.py:82-96`, `test_fallback_mode.py:1466-1534` |
 | H1 | The CLI accepts the credential of a custom base URL through its `apiKeyHelper` setting, so the token need not be in the environment of the reserve process | HYPOTHESIS | task 0.1 |
 | H2 | A live `get_usage` answer carries extra-usage fields (enabled, used, limit) beyond the two windows | HYPOTHESIS | task 0.2; today the capture keeps two labels only (`session_usage.py:17`) |
 | H3 | On a real reserve endpoint a refusal for lack of credit is recognisable by an HTTP status, or by a text of its body | HYPOTHESIS | task 0.3; 402 is «provisional» (`config.py:41`) |
-| U1 | Whether the usage answer carries the money spent or only a percentage of the extra budget, and in which unit the monthly limit is given | UNKNOWN | the code reads `utilization` and `monthly_limit` only (`decide.py:46-52`) |
+| H4 | With `HOME` set (F30), a reserve process loads the global instruction files, the rules, the memory and the user-level servers of that home, so their content reaches the provider | HYPOTHESIS | task 0.4; the hooks of the user's settings do run in it (F33) |
+| H5 | The CLI can be started without them (a private home for the child, a choice of settings sources, or both) while it keeps the sandbox and the hooks the launcher names | HYPOTHESIS | task 0.4 |
+| U1 | Whether the usage answer carries the money spent or only a percentage of the extra budget, and in which unit the monthly limit is given | UNKNOWN | the code reads no field of the extra-usage block but `is_enabled`, `spend_limit_reached`, `monthly_limit` and `utilization` (`decide.py:46-52,77`) |
 | U2 | Whether a reserve session can compact, run subagents and survive a long unattended run on a remote endpoint | UNKNOWN | tasks 10.x |
 
 ## Goals / Non-Goals
@@ -53,6 +59,7 @@ Labels: **FACT** read in the code; **INFERENCE** follows from facts; **HYPOTHESI
 - The reserve provider is any compatible endpoint, with a credential that never sits in configuration.
 - An exhausted reserve quota stops the work; it never moves the work elsewhere.
 - Running supervisors adopt the change from the skill's change log, and paused projects stay still.
+- A reserve run sends its brief, its worktree and the rules of its project, and nothing else of the machine.
 
 **Non-Goals:** see `proposal.md`.
 
@@ -181,11 +188,15 @@ as today.
   change, so `skill-lint` (F23) and the marker rule (F19) hold.
 - `FALLBACK_RUN <id> <status> [reason]`, new, once per run and episode, when a run of the project's scope ends
   (`done`, `failed`, `blocked`, `stopped`) or returns to the queue (`pending credit_refused`). While it holds, the
-  watcher reads the run folders' metadata every interval (as it already does for the end of an episode: F24) and
+  watcher reads the run folders' metadata every interval (as it already does for the end of an episode:
+  `watch.py:109-151`) and
   remembers in its marker which runs it delivered, so a run that ended between two watchers is delivered by the next.
   It reads no brief and no log. The prompt gate learns the marker `FALLBACK_RUN` (F19, F20).
 - Both wake a supervisor on guard (they are guard events). Every other signal keeps silent during an episode (F21):
   that is what keeps the spend low, with the short turn of the skill (D10).
+- One exception, which is not new work: the notice that the skill changed. Today a watcher that holds never reaches
+  the skill-change check (F31), so a supervisor could spend a whole episode with the old reserve reference. While it
+  holds, the watcher computes that line at each poll, as the loop after it does (`watch.py:629-632`), and exits with it.
 - A paused project emits nothing (F22). Unchanged.
 
 ### D10 — What the supervisor does, and how little it spends
@@ -199,8 +210,9 @@ Written in `modo-reserva.md`, checked by tests on the shipped text:
 | `FALLBACK_RUN … failed, blocked, stopped` | Read the tail of `run logs`; decide with what is documented, without the panel (it is refused), and record the provisional decision; queue a smaller brief or park the piece; re-arm; end the turn |
 | `FALLBACK_RUN … pending credit_refused` | Record that the piece waits for the reserve quota; re-arm; end the turn |
 | `FALLBACK_END` | The exit of today: review and integrate only what passed, wake the held sessions, record the duration |
+| `SKILL_CHANGED` | The reload of today (`cambios.md`): no work, the entry of D11, re-arm the watcher |
 
-How little it spends: it is woken only by the three signals above (D9); the signal line and `run result --json`
+How little it spends: it is woken only by the signals above (D9); the signal line and `run result --json`
 carry what the turn needs, so no transcript is read; the budget per turn bounds it; no advisor, subagent, session or
 message; decisions are taken with the documents and recorded for the panel of later. Its own model it keeps (F26):
 no piece can change it. When paid extra usage is on, the signal says so and the skill makes the supervisor write it
@@ -213,4 +225,40 @@ such; the thresholds are read from the configuration (`fallback-mode status` pri
 without the module is removed (without the module there is no gate, and the order may not live in text only: F15).
 `vigilancia.md` gets the `FALLBACK_RUN` row and the new fields of `FALLBACK`; the row of `SKILL.md` changes without
 growing the file; `cambios.md` gets one entry, which in a pause says «reload only» (F29). The rule
-`proveedor-de-reserva.md` gets one line for the credential file and the paid extra usage.
+`proveedor-de-reserva.md` gets one line for the credential file, one for the paid extra usage and one for the context
+of a reserve run.
+
+### D12 — What leaves the machine in a reserve run
+
+Today the launcher controls the environment, the network and a few read denials (F10, F30, F32). What the CLI loads
+from `HOME` beyond that is not decided by the module, and nothing has measured it (H4). The rule is now short: a
+reserve run is a worker of one brief, not a session of the developer.
+
+- **Goes out:** the preamble, the brief, the files of the worktree the run reads (its own instruction files included:
+  the run must follow the rules of its project) and the output of the commands the allow-list admits.
+- **Does not go out:** the machine's global instruction files and rules, the agent memory, the transcripts and the
+  history of other sessions, the private configuration of the toolkit, every other checkout, and the user-level
+  servers and connectors of the user's configuration.
+- **Gate 1, the launch.** The launcher starts the child so that it loads none of them. The mechanism comes from task
+  0.4 (H5): a private home for the child, a choice of the settings sources, or both. The sandbox stays mandatory and
+  the hooks the launcher names keep running.
+- **Gate 2, the sandbox.** `sandbox.mandatory_deny_read` is a list of the module, not a setting a machine can empty:
+  the global instruction files and rules, the memory and transcript directory, the session history and the private
+  configuration directory. It is added to `deny_read` and `other_checkouts` in the sandbox and in the file-tool
+  denies. The launcher checks the settings it built against that list and refuses to start (the launcher error code)
+  when one is missing. `other_checkouts` stays a value of the machine: the toolkit cannot know its layout, and
+  `doctor` warns when it is empty.
+- **The limits travel with the run.** A line a run needs that today reaches it only through a global file goes into
+  the preamble, among them the authorship of its commits. Task 0.4 lists them from the answer of H4.
+- **Detector.** `doctor` builds the settings of a run and prints one line per mandatory location, `denied` or not,
+  and fails naming the ones that are not. The evidence that the context does not leave is a test of the piece: the
+  real CLI, a temporary `HOME`, a canary file in each location and the loopback endpoint that records every request,
+  which exists today for the credential (F33).
+
+*Rejected: send everything and say so.* The module summary already warns that content leaves the machine
+(`modules/provider-fallback.yaml:30`). The warning does not make the global rules of a machine, which can name other
+projects, hosts and people, a fitting input for a third-party endpoint; and a project excluded for privacy (F25)
+would still leave through the context of a run queued for another project.
+
+*Not covered:* what the brief itself contains. The supervisor writes it, and the rule `orquestacion-de-subagentes`
+of the machine asks for the minimum; a detector for the text of a brief is not in this change.

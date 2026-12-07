@@ -68,8 +68,8 @@ that ended between two watchers at the first poll of the next one. `FALLBACK_RUN
 
 ### Requirement: Nothing else wakes a supervisor during an episode, and a paused project is not woken
 While the episode is on the watcher SHALL emit no other signal and SHALL exit only for `FALLBACK`, `FALLBACK_RUN`,
-`FALLBACK_END` or the developer's own input, as it exits only for the first and the last today. In a paused project
-it SHALL emit none of the three.
+`FALLBACK_END`, the notice that the skill changed, or the developer's own input, as it exits only for the first and
+the last today. In a paused project it SHALL emit none of the reserve signals.
 
 #### Scenario: A child ends its turn during an episode
 - **GIVEN** an episode on and a child session that ends a turn
@@ -80,6 +80,11 @@ it SHALL emit none of the three.
 - **GIVEN** an episode announced
 - **WHEN** fresh state ends it
 - **THEN** the watcher prints `FALLBACK_END` with the run outcomes and the held sessions, as today
+
+#### Scenario: The skill changes during an episode
+- **GIVEN** an episode on, the watcher holding, and a skill change the owner has not reloaded
+- **WHEN** the watcher polls
+- **THEN** it prints the `SKILL_CHANGED` line and exits
 
 #### Scenario: A paused project
 - **GIVEN** the project paused by the developer and an episode starting
@@ -96,35 +101,60 @@ and SHALL set the session's tool budget back to zero for it.
 - **WHEN** the prompt gate judges it
 - **THEN** it does not block and the session's budget starts from zero; the same prompt again is held
 
-### Requirement: The supervisor hands off, then verifies and integrates during the episode
+### Requirement: The supervisor hands off in one turn when the episode starts
 The skill's reserve reference SHALL tell a supervisor woken by `FALLBACK` to do the hand-off of today in one turn:
 one reserve brief per open piece of work with its worktree and its check, busy sessions left alone until their
-operation in progress ends, the watcher re-armed. Woken by `FALLBACK_RUN … done` it SHALL tell it to read the run's
-result, verify on disk and run the check, integrate what passed by the project's rules, queue the next brief of the
-piece and record. Woken by `FALLBACK_RUN` with `failed`, `blocked` or `stopped` it SHALL tell it to read the end of
-the run's log, decide with what is documented, without the decision panel, and record the provisional decision. Woken
-by `FALLBACK_RUN … pending credit_refused` it SHALL tell it to record that the piece waits and do nothing else.
+operation in progress ends, the watcher re-armed.
 
-#### Scenario: The shipped text names each wake
+#### Scenario: The shipped text names the hand-off
 - **WHEN** the reserve reference of the installed skill is read
-- **THEN** it has one entry for each of `FALLBACK`, `FALLBACK_RUN` with `done`, with `failed`, `blocked` or
-  `stopped`, with `pending credit_refused`, and `FALLBACK_END`
+- **THEN** it has one entry for the wake `FALLBACK` with the four steps of the hand-off
 
 #### Scenario: No subagent and no session in the hand-off
 - **WHEN** the reserve reference is read
 - **THEN** it does not tell the supervisor to launch a subagent or a session for the work it hands off, apart from
   the one marked review per finished run
 
-### Requirement: The supervisor spends as little of the plan as possible
-The skill's reserve reference SHALL state that during an episode the supervisor is woken only by the three reserve
-signals; that the signal line and `fallback-mode run result --json` carry what the turn needs, so it reads no
-transcript; that it reads the end of a run's log and not the whole of it; that it uses no advisor, subagent, session
-or message tool; that it decides with the documents and leaves the decision panel for after the episode; and that it
-keeps its own model because no piece can change it.
+### Requirement: The supervisor verifies and integrates each finished run during the episode
+Woken by `FALLBACK_RUN … done` the reserve reference SHALL tell the supervisor to read the run's result, verify on
+disk and run the check, integrate what passed by the project's rules, queue the next brief of the piece and record.
 
-#### Scenario: The shipped text states the rules of spend
+#### Scenario: The shipped text names the wake of a finished run
+- **WHEN** the reserve reference of the installed skill is read
+- **THEN** it has one entry for the wake `FALLBACK_RUN` with `done`
+
+#### Scenario: Nothing is integrated without a check
 - **WHEN** the reserve reference is read
-- **THEN** it contains a section on what the supervisor still does and what it does not, with the rules above
+- **THEN** its entry for a finished run says to verify on disk and run the check before integrating
+
+### Requirement: The supervisor decides on a failed run and records a run held for credit
+Woken by `FALLBACK_RUN` with `failed`, `blocked` or `stopped` the reserve reference SHALL tell the supervisor to
+read the end of the run's log, decide with what is documented, without the decision panel, and record the provisional
+decision. Woken by `FALLBACK_RUN … pending credit_refused` it SHALL tell it to record that the piece waits and do
+nothing else.
+
+#### Scenario: The shipped text names the other wakes
+- **WHEN** the reserve reference of the installed skill is read
+- **THEN** it has one entry for `FALLBACK_RUN` with `failed`, `blocked` or `stopped`, one for
+  `pending credit_refused`, and one for `FALLBACK_END`
+
+### Requirement: The supervisor is woken only by the reserve signals and reads little
+The skill's reserve reference SHALL state that during an episode the supervisor is woken only by the reserve signals
+and the notice of a skill change; that the signal line and `fallback-mode run result --json` carry what the turn
+needs, so it reads no transcript; and that it reads the end of a run's log and not the whole of it.
+
+#### Scenario: The shipped text states what a turn reads
+- **WHEN** the reserve reference is read
+- **THEN** it says that no transcript is read during an episode and that only the end of a run's log is read
+
+### Requirement: The supervisor delegates nothing during an episode
+The skill's reserve reference SHALL state that during an episode the supervisor uses no advisor, subagent, session or
+message tool apart from the one marked review per finished run; that it decides with the documents and leaves the
+decision panel for after the episode; and that it keeps its own model because no piece can change it.
+
+#### Scenario: The shipped text states what a turn does not use
+- **WHEN** the reserve reference is read
+- **THEN** it has a section on what the supervisor still does and what it does not, with the rules above
 
 ### Requirement: A billed turn is said in the supervisor's report
 When the `FALLBACK` signal says `paid=on`, the supervisor's status report during the episode SHALL say that paid
@@ -156,14 +186,21 @@ The manual procedure for a machine without the module SHALL NOT be in the skill.
 
 ### Requirement: Running supervisors adopt the change from the change log
 The skill's change log SHALL have one entry, the newest, that tells a running supervisor to read the reserve
-reference again, to stop and re-arm its watcher once so that it runs with the new code, and to do nothing else. In a
-paused project that entry SHALL say that the supervisor only reloads: it SHALL NOT resume work, start or write to
-sessions, or touch routines. The existing notice of a skill change SHALL be the only channel; no piece SHALL wake a
-supervisor of a paused project for this change.
+reference again, to stop and re-arm its watcher once so that it runs with the new code, and to do nothing else. The
+existing notice of a skill change SHALL be the only channel.
 
 #### Scenario: The entry exists
 - **WHEN** the change log is read
 - **THEN** its first entry is the one of this change and has the three instructions
+
+#### Scenario: A supervisor in an episode learns the change
+- **GIVEN** a supervisor on guard with its watcher holding in an episode
+- **WHEN** the skill changes and the watcher is re-armed
+- **THEN** the supervisor is woken by the notice of a skill change, reloads and re-arms its watcher
+
+### Requirement: A paused project is not resumed by the change
+In a paused project the entry of the change log SHALL say that the supervisor only reloads: it SHALL NOT resume work,
+start or write to sessions, or touch routines. No piece SHALL wake a supervisor of a paused project for this change.
 
 #### Scenario: A paused supervisor
 - **GIVEN** a paused project whose supervisor receives the notice of a skill change
