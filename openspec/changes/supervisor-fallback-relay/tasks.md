@@ -16,7 +16,7 @@ Rules for every task:
 
 ## 0. Hypotheses (settle before the code that depends on them; record the answer in `design.md`)
 
-- [ ] 0.1 H1: with a throwaway endpoint and a throwaway credential, start the CLI once with `ANTHROPIC_BASE_URL` set
+- [x] 0.1 H1: with a throwaway endpoint and a throwaway credential, start the CLI once with `ANTHROPIC_BASE_URL` set
   and the credential supplied through the `apiKeyHelper` setting, and once through the environment. Check: written
   answer to «does the CLI authenticate against a custom base URL with the helper only?»; if yes, D3 uses the helper and
   the token is in no environment; if no, D3 keeps the environment and its limit stays written.
