@@ -1,0 +1,216 @@
+# Design — supervisor-fallback-relay
+
+## Context
+
+Labels: **FACT** read in the code; **INFERENCE** follows from facts; **HYPOTHESIS** to be settled by a task 0.x;
+**UNKNOWN** nobody has observed it yet. Paths are relative to `global/`; `fallback_mode/…` means
+`scripts/lib/fallback_mode/…`. Nothing here was run: this change is documentation only.
+
+| # | Statement | Label | Evidence |
+|---|---|---|---|
+| F1 | A timer runs `fallback-mode tick` every `tick_interval_s` (120); a tick reads usage, decides the mode and writes one state file plus an `active` flag that exists exactly while the mode is reserve or forced | FACT | `install.py:33-41`, `cli.py:53-89`, `state.py:133-146` |
+| F2 | Usage comes from account-switch's cache, or, when the CLI is logged into another organisation than the app, from the app's usage-history file or from the `get_usage` answers captured by a PostToolUse hook | FACT | `reader.py:119-159`, `hooks.fallback.json:25-35` |
+| F3 | One threshold decides for every counted window; it is 85; the mode ends when every window is 10 points below it for `min_dwell_s` | FACT | `config.py:23-24`, `decide.py:70-87`, `decide.py:162-166` |
+| F4 | A capped extra usage (enabled, limit not reached, positive monthly limit) keeps the mode off until the extra budget itself reaches the threshold | FACT | `decide.py:46-52`, `decide.py:76-78` |
+| F5 | The two app-side sources drop extra usage: the history reader ignores `xu`, the capture keeps only the two windows | FACT | `app_history.py:5-7`, `session_usage.py:3-5,40-52` |
+| F6 | The state file stores one summary figure (the highest window); `status` prints it and nothing about extra usage | FACT | `decide.py:127-128`, `cli.py:118-131`, `cli.py:134-175` |
+| F7 | The shipped provider is a local service: base URL and health URL on loopback, a unit name, and a placeholder token that the launcher copies into the child's environment as `ANTHROPIC_AUTH_TOKEN` | FACT | `config.py:34-38`, `claude-fallback:128-130` |
+| F8 | The launcher drops from the child's environment every variable ending in `_TOKEN`, `_KEY`, `_SECRET`, `_PASSWORD` before it adds the provider's own | FACT | `claude-fallback:39-46,111-113` |
+| F9 | The health check is a GET of `health_url` without a credential, then one `systemctl --user start` of `service`; `tick` and `doctor` depend on it; the launcher calls it and ignores the result | FACT | `provider.py:14-48`, `cli.py:76-84,235-239`, `claude-fallback:117` |
+| F10 | The sandbox of a reserve process allows network only to the host of the base URL (and of the health URL when set) | FACT | `sandbox.py:105-111,121-126,144` |
+| F11 | Every model tier of the child is set to the one configured model | FACT | `claude-fallback:31-38,119` |
+| F12 | A refusal for lack of credit is an HTTP status (402 by default, «provisional») found in the provider or CLI error text; the run ends `failed` with reason `credit_refused` and the state is latched | FACT | `config.py:40-42`, `runner.py:67-94,186-188,214-215` |
+| F13 | While the latch is set no run is dispatched, `--now` returns at once and the tick never probes the provider again; the tick copies the latch from the previous state | FACT | `runs.py:262-264`, `cli.py:78-87,304-305` |
+| F14 | The latch is never cleared by a successful probe or by the end of an episode: it disappears only when the stored state is unusable, which happens after `state_max_age_s` (600) without a tick | INFERENCE | F13, `cli.py:72-87`, `runner.py:126-135` (no write path sets it back) |
+| F15 | The gate runs on every `UserPromptSubmit` and `PreToolUse` once the `active` flag exists; in an episode it refuses `Agent`, `Task`, `start_session`, `spawn_task` and `hand_off_to_session`, holds automated prompts in a journal, gives typed prompts a note, and after `handoff_max_calls` (25) calls in the episode lets through only `fallback-mode`, `supervisor-lock`, the turn tools and `stop_session` | FACT | `hooks.fallback.json:6-23`, `fallback-gate:45-48,149-181,184-206,297-332` |
+| F16 | The 25 calls are counted per session and episode; only a typed prompt sets the counter back to zero | FACT | `fallback-gate:104-137,179-181,320-328` |
+| F17 | The advisor and the message tools are not refused by the gate; the skill says «no advisor» and the flip notice says advisor consultations stay on the plan | FACT | `fallback-gate:45-48`, `modo-reserva.md:54`, `notify.py:34-38` |
+| F18 | The client does not fire `PreToolUse` for the advisor, so a hook cannot deny it | FACT | `agent-model-gate:15-20`, `modelo-por-rol.md:25-27` |
+| F19 | A prompt that carries `FALLBACK <episode>` or `FALLBACK_END <episode>` passes the prompt gate once per marker | FACT | `fallback-gate:40,161-173` |
+| F20 | The completion of a background command delivers its output to the session inside a prompt that starts with a non-human prefix | INFERENCE | F19 exists for that case; `fallback-gate:34-39,86-96` |
+| F21 | The watcher emits `FALLBACK <episode>` once per episode and then holds, without a timeout and without emitting any other signal, until fresh state ends the episode; it is in the guard events | FACT | `watch.py:154-186,192-194,325-328,624-625` |
+| F22 | A paused project's watcher sleeps before it reads the reserve state, so a paused supervisor receives no signal of an episode | FACT | `watch.py:93-102,325-326` |
+| F23 | The signal names of the watcher are compared both ways with the signal table of `reference/vigilancia.md` by `skill-lint` | FACT | `watch.py:196-201`, `vigilancia.md:180-181` |
+| F24 | The run metadata holds the episode, the status and the reason; the result holds the branch, the heads before and after, the new commits and the last 2 000 characters of the model output and of the check | FACT | `runs.py:206-208`, `runner.py:206-210` |
+| F25 | A project excluded for privacy (its own override, or the machine's list) cannot add a run; pending ordinary runs are cancelled when the mode ends | FACT | `runs.py:128-144,232-241`, `project_override.py:55-56` |
+| F26 | The gate fails open on a missing, corrupt or stale state and on any error of its own; nothing in the module changes the provider of a running session | FACT | `fallback-gate:791-795,819-820`, `fallback-mode:24-26`, `modules/provider-fallback.yaml:29`, `proveedor-de-reserva.md:28` |
+| F27 | Each wake of a supervisor re-reads its whole context: several model calls of hundreds of thousands of tokens each | FACT | `vigilancia.md:54-55` |
+| F28 | The skill names one provider and fixed percentages: its title and first paragraph, the manual command, one row of `SKILL.md`, and the entry of `cambios.md` | FACT | `modo-reserva.md:1,3-4,11-13,56-63`, `SKILL.md:112`, `cambios.md:239-244` |
+| F29 | A change of the skill reaches every running supervisor once per version through the reanimation task, also in a paused project, and there it only reloads | FACT | `vigilancia.md:220-224`, `cambios.md:85-97` |
+| H1 | The CLI accepts the credential of a custom base URL through its `apiKeyHelper` setting, so the token need not be in the environment of the reserve process | HYPOTHESIS | task 0.1 |
+| H2 | A live `get_usage` answer carries extra-usage fields (enabled, used, limit) beyond the two windows | HYPOTHESIS | task 0.2; today the capture keeps two labels only (`session_usage.py:17`) |
+| H3 | On a real reserve endpoint a refusal for lack of credit is recognisable by an HTTP status, or by a text of its body | HYPOTHESIS | task 0.3; 402 is «provisional» (`config.py:41`) |
+| U1 | Whether the usage answer carries the money spent or only a percentage of the extra budget, and in which unit the monthly limit is given | UNKNOWN | the code reads `utilization` and `monthly_limit` only (`decide.py:46-52`) |
+| U2 | Whether a reserve session can compact, run subagents and survive a long unattended run on a remote endpoint | UNKNOWN | tasks 10.x |
+
+## Goals / Non-Goals
+
+**Goals**
+
+- Past a threshold per window, no implementation work goes to the plan's models through a subagent or a new session;
+  it goes to reserve runs.
+- The supervisor stays useful during an episode with few and short turns, and knows when its turns are billed.
+- The reserve provider is any compatible endpoint, with a credential that never sits in configuration.
+- An exhausted reserve quota stops the work; it never moves the work elsewhere.
+- Running supervisors adopt the change from the skill's change log, and paused projects stay still.
+
+**Non-Goals:** see `proposal.md`.
+
+## Decisions
+
+### D1 — One detector, a threshold per window
+
+The detector stays `fallback-mode tick` (F1): the only piece that reads usage and writes the mode. It changes in three
+points, all in `decide.py` and `config.py`:
+
+- `threshold_pct_by_window` is a map from window name to percentage; the threshold of a window is its entry, else
+  `threshold_pct`. Both default to 90. `exit_margin_pct` is subtracted per window as today (F3).
+- The clause of F4 goes: a capped extra usage no longer cancels the entry. Extra usage is billed, not plan, so a
+  window at its threshold means the same with or without it.
+- The reading keeps the extra-usage block as a small summary (D2).
+
+*Rejected: a second detector inside the supervision module.* Two readers of usage would disagree for the up to
+120 s between ticks and the gate already reads this state without network (F15).
+
+### D2 — Paid extra usage is reported, never obeyed
+
+The state gets `usage` (one percentage per counted window) and `extra` (`enabled`, `limit_reached`,
+`utilization`, `monthly_limit`, each `null` when the answer has no such field). The hook, `status` and the watcher
+read them from the state; nobody re-reads usage. The toolkit shows the figures as the answer gives them and computes
+no price (U1): «used 40 % of the extra budget, limit as returned by the API», or «unknown» when the reading came from
+a source that drops the block (F5). «Unknown» is printed, never read as «off».
+
+Where it is said: the status line, the flip notice, the gate's one-time notice, the context added to a typed prompt
+and the `FALLBACK` signal. The sentence is fixed: with paid extra usage on, every turn of a session on the plan,
+the supervisor's included, is billed.
+
+### D3 — The provider is a URL, two models and a file
+
+`provider` becomes: `base_url`, `model`, `model_small` (empty: the main model), `auth` (`token_file`,
+`token_env`), `health_url`, `service`, `start_wait_s`, `credit_refusal_pattern`. The shipped defaults are empty for
+the URL, the health URL and the unit: the module is inert as shipped either way (`config.py:22,36`,
+`decide.py:109`). `auth_token` leaves the defaults; a leftover value in a machine's piece is ignored (the loader keeps
+only the keys it knows: `config.py:101-114`) and `doctor` says so.
+
+The launcher reads the token file when a run starts, strips the trailing newline and refuses to start when the file
+is missing, empty or has more than one line. The token goes into the environment of the child under `token_env` only.
+It never goes into the settings JSON the launcher builds on its command line (`sandbox.settings` has no such key: F10),
+into a log or into the state: one `redact()` helper replaces the token's value in every string the module writes
+(`output.log`, `result.json`, the error logs). The token file is added to the sandbox's read denials, so the reserve
+process cannot read it back, and `doctor` warns when other users can read it.
+
+*Limit:* with the token in the environment, the CLI process of the run holds it; a command of the run could print
+its own environment through an allowed interpreter. H1 would remove even that: when the CLI accepts `apiKeyHelper`
+with a custom base URL, the helper is a subcommand of the launcher that prints the file, and the token is in no
+environment at all. The decision is taken by task 0.1 and recorded here.
+
+### D4 — Two model tiers
+
+`ANTHROPIC_SMALL_FAST_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL` get `model_small` when it is set; the other tiers
+get the main model (F11). A run chooses its tier with `run add --tier main|small` (default `main`); the runner passes
+it to the launcher. Use: a review of a diff, a summary or a classification is a brief for the small model.
+
+### D5 — Health and service are optional
+
+With an empty `health_url` the health result is «not checked» and counts as available; with an empty `service`
+nothing is started. `doctor` prints «not configured» instead of failing. The notice «provider not answering» says
+«could not be started» only when a unit is configured. A configured health URL keeps its meaning (F9) and sends no
+credential.
+
+A provider without a health URL is known by its runs: `runs.fail_streak` (default 3) consecutive runs that end with
+a provider or launcher error and no `RESULT` line set the unavailable latch (D6). A run refused for credit sets it at
+once.
+
+### D6 — Quota exhausted: the work waits
+
+- The refused run returns to `pending` with `attempts + 1` and the reason `credit_refused`; its brief is run again
+  later, with one added line that says a previous attempt was cut and to look at the worktree first. After
+  `runs.max_attempts` (default 5) it ends `failed`, so the supervisor sees it and decides.
+- The latch lasts `credit_retry_min` (default 60). When it expires the dispatcher releases exactly one pending run,
+  the oldest: that run is the probe. Refused again, the latch starts again. There is no other probe: a probe through
+  the CLI would cost reserve tokens when the quota is back, and a provider without health URL has nothing cheaper.
+- No path chooses another provider. The module has one provider slot; a refusal changes neither the base URL nor
+  the models nor the mode (the mode stays: `decide.py:147-149`), so the gate stays on and no plan model gets the work.
+- Notices: «reserve provider out of credit, work waits» at the latch, «answering again» at the release.
+
+This replaces F14, where the latch never left.
+
+### D7 — The gate: what it refuses
+
+Refused from the first call of a turn in an episode, in every session of the machine (the hook is installed for the
+user), whatever the budget:
+
+| Refused | Why |
+|---|---|
+| `Agent`, `Task`, `start_session`, `spawn_task`, `hand_off_to_session` | as today (F15): they would do the work on a plan model |
+| `advisor` | the skill already forbids it (F17). The client may not fire the hook for it (F18): the refusal is registered anyway and the skill text stays; `usage-watch` keeps measuring the excess |
+| `SendMessage` and any tool whose name ends in `send_message` | a message wakes another session for a turn on a plan model, and the prompt gate holds that turn anyway (F15), so the message is spent for nothing |
+
+The list is `relay_denied_tools` in the configuration, so a host that names a tool differently can add it.
+
+### D8 — The gate: what it lets through, and why
+
+1. **The supervisor's own work.** Before the budget is spent, everything it could do before the episode except
+   delegation: reading, `fallback-mode`, `supervisor-lock`, git, the project's checks and its integration. It stays
+   on its own model and stays accountable for what it integrates. *Why not wait for the exit:* runs are sequential
+   per project (`runs.py:245`), so the next brief of a piece depends on the result of the last run; a weekly episode
+   lasts days.
+2. **A budget per turn.** `handoff_max_calls` (default 40) bounds a turn and is set back to zero by every prompt the
+   gate admits: a typed one, or a watcher signal with its marker. After it, as today: `fallback-mode`,
+   `supervisor-lock`, the turn tools and `stop_session`. *Why per turn and not per episode (F16):* with a wake per
+   finished run (D9) the first turn would eat the budget of the episode.
+3. **One independent review per finished run.** A read-only subagent on a plan model, with an explicit cheap model,
+   whose description carries `[relay-review <run id>]`; at most `relay_reviews_per_run` (default 1) per run. *Why let
+   it through:* the supervisor integrates into the project's branch work it did not write. Its own reading of the diff
+   costs a turn of the largest context on the machine; a subagent with a clean context that reads only the diff is
+   the cheapest reading on the plan. A review on the reserve provider (`--tier small`) comes first when the piece
+   allows it; the plan-model review is for a project whose rules demand a reader that is not the reserve model.
+4. **The developer's own session.** What they type passes, with the notice (F15). Their session cannot delegate
+   either: the developer may open `claude-fallback` in a terminal, as today.
+5. **Nothing is cut in halves.** A merge, rebase, cherry-pick or deploy in progress ends first; delegation stays
+   refused meanwhile (F15).
+
+A call refused for an excluded project says that the work waits for the plan (F25). The gate finds the project of
+the call's working directory with the same lookup `run add` uses (`runs.project_of`, one `git` call: the gate already
+runs `git` for a branch, `fallback-gate:443-449`); when the lookup fails the reason gives the command to queue a run,
+as today.
+
+### D9 — Signals of an episode
+
+- `FALLBACK <episode> five_hour=<%> seven_day=<%> paid=<on|off|unknown> extra=<%|unknown>`. The first word does not
+  change, so `skill-lint` (F23) and the marker rule (F19) hold.
+- `FALLBACK_RUN <id> <status> [reason]`, new, once per run and episode, when a run of the project's scope ends
+  (`done`, `failed`, `blocked`, `stopped`) or returns to the queue (`pending credit_refused`). While it holds, the
+  watcher reads the run folders' metadata every interval (as it already does for the end of an episode: F24) and
+  remembers in its marker which runs it delivered, so a run that ended between two watchers is delivered by the next.
+  It reads no brief and no log. The prompt gate learns the marker `FALLBACK_RUN` (F19, F20).
+- Both wake a supervisor on guard (they are guard events). Every other signal keeps silent during an episode (F21):
+  that is what keeps the spend low, with the short turn of the skill (D10).
+- A paused project emits nothing (F22). Unchanged.
+
+### D10 — What the supervisor does, and how little it spends
+
+Written in `modo-reserva.md`, checked by tests on the shipped text:
+
+| Wake | The turn |
+|---|---|
+| `FALLBACK` | The hand-off of today: one brief per open piece of work, in its own worktree, with its check; busy sessions are left alone until their operation ends; re-arm the watcher; end the turn |
+| `FALLBACK_RUN … done` | Read `run result --json`; verify on disk (the diff of the new commits) and run the check; at most one review (D8.3); integrate per the project's rules when it passed; queue the next brief of the piece; record; re-arm; end the turn |
+| `FALLBACK_RUN … failed, blocked, stopped` | Read the tail of `run logs`; decide with what is documented, without the panel (it is refused), and record the provisional decision; queue a smaller brief or park the piece; re-arm; end the turn |
+| `FALLBACK_RUN … pending credit_refused` | Record that the piece waits for the reserve quota; re-arm; end the turn |
+| `FALLBACK_END` | The exit of today: review and integrate only what passed, wake the held sessions, record the duration |
+
+How little it spends: it is woken only by the three signals above (D9); the signal line and `run result --json`
+carry what the turn needs, so no transcript is read; the budget per turn bounds it; no advisor, subagent, session or
+message; decisions are taken with the documents and recorded for the panel of later. Its own model it keeps (F26):
+no piece can change it. When paid extra usage is on, the signal says so and the skill makes the supervisor write it
+in its report (D2).
+
+### D11 — The skill says it once, in generic words
+
+`modo-reserva.md` is rewritten: the provider is «the reserve provider»; a name appears only in an example marked as
+such; the thresholds are read from the configuration (`fallback-mode status` prints them); the manual procedure
+without the module is removed (without the module there is no gate, and the order may not live in text only: F15).
+`vigilancia.md` gets the `FALLBACK_RUN` row and the new fields of `FALLBACK`; the row of `SKILL.md` changes without
+growing the file; `cambios.md` gets one entry, which in a pause says «reload only» (F29). The rule
+`proveedor-de-reserva.md` gets one line for the credential file and the paid extra usage.
