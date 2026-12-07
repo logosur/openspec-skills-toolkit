@@ -27,6 +27,7 @@ ENTRY = os.path.realpath(__file__)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(ENTRY)), 'scripts', 'lib'))
 
 from fallback_mode import config as C  # noqa: E402
+from fallback_mode import decide as D  # noqa: E402
 from fallback_mode import paths  # noqa: E402
 from fallback_mode import state as S  # noqa: E402
 from toolkit_config import load_checked  # noqa: E402
@@ -46,10 +47,19 @@ SESSION_TOOLS = {
     'Agent', 'Task', 'mcp__ccd_session__start_session', 'mcp__ccd_session__spawn_task',
     'mcp__ccd_session__hand_off_to_session',
 }
-NOTICE = (
-    'Fallback mode is active. Put remaining work in `fallback-mode run add` briefs and end the turn; '
-    'do not start subagents or new desktop sessions.'
-)
+NOTICE = 'Fallback mode is active.'   # the full text is built per episode from the state (notice_text)
+
+
+def extra_sentence(current) -> str:
+    """The paid-extra-usage sentence of the state's reading, capitalised ('unknown' when the source kept no block)."""
+    text = D.extra_text(current.get('extra'))
+    return text[0].upper() + text[1:] + '.'
+
+
+def notice_text(current) -> str:
+    """The one-time notice of an episode; it says whether every turn of a session on the plan is billed."""
+    return (f'Fallback mode is active. Put remaining work in `fallback-mode run add` briefs and end the turn; '
+            f'do not start subagents or new desktop sessions. {extra_sentence(current)}')
 
 
 def log_text(text):
@@ -178,7 +188,8 @@ def prompt_decision(payload, cfg, current, now):
         return
     with session_record(session, episode) as record:
         record.update(noticed=True, calls=0)
-    emit({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': TYPED_CONTEXT}})
+    emit({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
+                                 'additionalContext': TYPED_CONTEXT + ' ' + extra_sentence(current)}})
 
 
 def allowed_after_cap(tool, tool_input):
@@ -312,7 +323,7 @@ def desktop_decision(payload, cfg, current):
     with session_record(session, episode) as record:
         if not record.get('noticed'):
             record.update(noticed=True, calls=0)
-            reason = NOTICE
+            reason = notice_text(current)
             if tool in SESSION_TOOLS:
                 reason += ' Use `fallback-mode run add` instead of this subagent or session tool.'
             deny(reason)

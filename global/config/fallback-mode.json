@@ -1,6 +1,10 @@
 {
   "enabled": false,
-  "threshold_pct": 85,
+  "threshold_pct": 90,
+  "threshold_pct_by_window": {
+    "five_hour": 90,
+    "seven_day": 90
+  },
   "exit_margin_pct": 10,
   "min_dwell_s": 600,
   "tick_interval_s": 120,

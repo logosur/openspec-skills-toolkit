@@ -91,7 +91,7 @@ def cmd_tick(args, cfg, now):
         print(f'fallback-mode: cannot write the state: {exc}', file=sys.stderr)
         return FAILED
     if decision['event']:
-        N.announce(decision['event'], now, decision['episode'], decision['reason'])
+        N.announce(decision['event'], now, decision['episode'], decision['reason'], decision.get('extra'))
     if change == 'down':
         N.announce('provider-down', now, decision['episode'])
     elif change == 'up':
@@ -125,6 +125,10 @@ def status_data(cfg: dict, now: float) -> dict:
         'unusable': st.get('unusable'), 'state_age_s': st.get('age'), 'stored_mode': st.get('stored_mode'),
         'reading_trusted': st.get('trusted'), 'reading_at': reading_at, 'problem': st.get('problem'),
         'reading_source': st.get('reading_source'), 'reading_summary': st.get('reading_summary'),
+        'usage': st.get('usage') if isinstance(st.get('usage'), dict) else None,
+        'extra': st.get('extra') if isinstance(st.get('extra'), dict) else None,
+        'paid_extra': D.paid_extra(st.get('extra')),
+        'threshold_pct': cfg['threshold_pct'], 'threshold_pct_by_window': cfg['threshold_pct_by_window'],
         'reading_age_s': now - reading_at if isinstance(reading_at, (int, float)) else None,
         'provider_ok': st.get('provider_ok'), 'forced': st.get('forced') if S.forced_in_force(st, now) else None,
         'in_fallback': S.in_fallback(st, now), 'launcher_error': B.error(),
@@ -163,6 +167,7 @@ def status_line(s: dict) -> str:
         parts.append('anthropic' + (f' (episode {s["episode"]} ended)' if s['episode'] else ''))
     if s['reading_trusted']:
         parts.append(reading_text(s))
+        parts.append(D.extra_text(s['extra']))
     else:
         why = s['problem'] and reader.PROBLEMS.get(s['problem'], s['problem'])
         parts.append(f'reading unknown since {stamp(s["reading_at"]) if s["reading_at"] else "ever"}'
