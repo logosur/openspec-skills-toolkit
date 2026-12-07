@@ -53,6 +53,10 @@ All of it extends the `provider-fallback` module and the supervision skill; no n
   verify, integrate and record within a budget per turn, plus one independent review per finished run.
 - **Signals.** `FALLBACK` carries the reading; a new `FALLBACK_RUN` wakes the supervisor when a reserve run of its
   project finishes, fails or is held for credit, so it integrates and queues the next brief during the episode.
+- **The context of a reserve run.** Today the launcher controls the environment, the network and three read
+  denials; whether a reserve run also sends the machine's global rules, its memory or the data of other projects has
+  not been measured. From now on a run sends only its brief, its worktree and the rules of its project: the launch
+  loads nothing else, the sandbox denies the rest, and `fallback-mode doctor` checks it.
 - **Skill.** `reference/modo-reserva.md` is rewritten without a provider name (one appears only as an example) and
   without fixed percentages; the manual procedure without the module is removed; new rows in `vigilancia.md`; one
   entry in `cambios.md` for running supervisors.
@@ -62,8 +66,8 @@ All of it extends the `provider-fallback` module and the supervision skill; no n
 ### New Capabilities
 
 - `reserve-provider-relay`: detection at a threshold per window, the reserve provider as any compatible endpoint
-  with a credential read from a file, optional health, work that waits when the reserve quota is exhausted, and the
-  gate that stops delegation and lets verification through.
+  with a credential read from a file, optional health, work that waits when the reserve quota is exhausted, the
+  gate that stops delegation and lets verification through, and the context a reserve run may send.
 - `supervisor-reserve-relay`: the watcher signals of an episode, what the supervisor still does during it, how it
   spends little, and how running supervisors learn the change without waking paused projects.
 
@@ -72,7 +76,8 @@ All of it extends the `provider-fallback` module and the supervision skill; no n
 - Code (`global/scripts/lib/fallback_mode/`): `config.py` (keys and defaults), `decide.py` (per-window threshold,
   extra usage reported not obeyed), `state.py` (reading fields), `cli.py` (status, doctor, latch handling),
   `provider.py` (optional health and service), `claude-fallback` (credential from file, tiers, redaction),
-  `runs.py` and `runner.py` (a refused run waits, the retry probe), `notify.py` (texts).
+  `runs.py` and `runner.py` (a refused run waits, the retry probe, the lines of the preamble), `sandbox.py` (the
+  mandatory read denials, the launch without the machine's context), `doctor` (the context check).
 - Hook: `global/hooks/fallback-gate` (denied tools, budget per turn, review exception, the new wake marker).
 - Supervision: `global/scripts/lib/supervisor/watch.py` (`FALLBACK` fields, `FALLBACK_RUN`), the skill references
   `modo-reserva.md`, `vigilancia.md`, `cambios.md`, one row of `SKILL.md` (same size or smaller), the rule
@@ -85,8 +90,12 @@ All of it extends the `provider-fallback` module and the supervision skill; no n
   notices four things after this change: the default threshold is 90 instead of 85; a capped extra usage no longer
   keeps the mode off; `provider.auth_token` is ignored (a `doctor` warning says which key replaces it); a session in
   an episode gets its budget back at every turn.
-- Risk: a remote provider sends every reserve brief off the machine. Unchanged in kind (the module says so today),
-  and the privacy exclusion of a project is the control.
+- Risk: a remote provider receives every reserve brief off the machine. Unchanged in kind (the module says so
+  today). The controls are the privacy exclusion of a project and, from this change, the context of a run: its brief,
+  its worktree and nothing else of the machine. What a run sends today is measured first (task 0.4), because nobody
+  has recorded it.
+- `proveedor-de-reserva.md` says today that the launcher starts from an allowed environment and hands the process no
+  credential; after this change it also says what the process may read and send.
 
 ## Non-goals
 

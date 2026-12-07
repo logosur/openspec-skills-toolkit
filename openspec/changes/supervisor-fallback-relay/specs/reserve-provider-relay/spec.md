@@ -5,7 +5,9 @@
 Defines how the machine learns that the plan is near its limit and reacts: the reserve mode is entered at a threshold
 per window, paid extra usage is reported and never obeyed, the reserve provider is any Anthropic-compatible endpoint
 whose credential is read from a file, a provider may have no health URL and no service, work waits when the reserve
-quota is exhausted, and a gate stops delegation while letting verification through. Detector: `fallback-mode tick`.
+quota is exhausted, a gate stops delegation while letting verification through, and a reserve run sends only its
+brief, its worktree and the project's own instructions, never the global rules, the memory or the data of other
+projects. Detector: `fallback-mode tick`.
 Gate: the hook `fallback-gate`. Everything here is opt-in: without the module installed, or with it disabled, no
 piece behaves differently (design D1).
 
@@ -42,18 +44,19 @@ own threshold for `min_dwell_s`.
 - **WHEN** both windows read 79 % or less for `min_dwell_s`
 - **THEN** the mode returns to `anthropic`
 
-### Requirement: Paid extra usage never delays the reserve mode and is never hidden
+### Requirement: Paid extra usage never delays the reserve mode
 The detector SHALL NOT let an enabled extra usage, capped or not, keep the mode off when a window is at its threshold.
-The state SHALL keep what the trusted reading says of extra usage (`enabled`, `limit_reached`, `utilization`,
-`monthly_limit`), each `null` when the answer has no such field. `fallback-mode status`, the flip notice, the gate's
-notice and the context added to a typed prompt SHALL say, when extra usage is enabled, that every turn of a session on
-the plan is billed, with the figures as the answer gives them; when the reading carries no extra-usage block they
-SHALL say that it is unknown, never that it is off. The toolkit SHALL compute no price from them.
 
 #### Scenario: A capped extra usage does not keep the mode off
 - **GIVEN** a reading with `seven_day` at 93 % and an extra usage that is enabled, under its limit
 - **WHEN** the detector decides
 - **THEN** the mode is `fallback`
+
+### Requirement: Paid extra usage is never hidden
+`fallback-mode status`, the flip notice, the gate's notice and the context added to a typed prompt SHALL say, when
+extra usage is enabled, that every turn of a session on the plan is billed, with the figures as the answer gives them.
+When the reading carries no extra-usage block they SHALL say that it is unknown, never that it is off. The toolkit
+SHALL compute no price from them.
 
 #### Scenario: The figures are shown as read
 - **GIVEN** an open episode and a reading whose extra usage is enabled with `utilization` 40
@@ -72,9 +75,10 @@ SHALL say that it is unknown, never that it is off. The toolkit SHALL compute no
 - **THEN** the notice says that paid extra usage is off
 
 ### Requirement: The state carries the reading for every other piece
-The state file SHALL hold the live utilization of each counted window and the extra-usage summary, so that the gate,
-`status` and the supervision watcher read them without a network call. A missing, corrupt or stale state SHALL read
-as `anthropic`, as today.
+The state file SHALL hold the live utilization of each counted window and what the trusted reading says of extra usage
+(`enabled`, `limit_reached`, `utilization`, `monthly_limit`), each `null` when the answer has no such field. The gate,
+`status` and the supervision watcher SHALL read them without a network call. A missing, corrupt or stale state SHALL
+read as `anthropic`, as today.
 
 #### Scenario: Hooks read the state only
 - **GIVEN** an open episode
@@ -103,22 +107,12 @@ only as an example marked as such.
 - **THEN** the small-model variables of the child get `model_small` and the other tiers the main model; a run without
   `--tier` uses the main model on every tier
 
-### Requirement: The credential is read from a file and never stored elsewhere
+### Requirement: The credential is read from a file when a run starts
 The launcher SHALL read the provider's credential from `provider.auth.token_file` when a run starts, under the
 variable name `provider.auth.token_env`, and SHALL put it only in the environment of the child process. An endpoint
 that needs no credential SHALL be configured with an empty `token_file`, and the child SHALL then receive no
-credential variable. The
-configuration SHALL hold no credential value: `provider.auth_token` SHALL NOT be read, and `doctor` SHALL say so when
-a machine's piece still has it. The credential SHALL NOT appear in any command line the module starts, in the state,
-in a run folder, in a log or in a notice; the module SHALL replace its value in every text it writes. The token file
-SHALL be unreadable for the reserve process. The launcher SHALL refuse to start when the file is missing, empty or
-longer than one line, without printing its content.
-
-#### Scenario: The token is not in the configuration
-- **GIVEN** a machine piece with `provider.auth_token` set to some value
-- **WHEN** the settings are loaded and `doctor` runs
-- **THEN** the loaded configuration has no credential value, the child does not receive that value, and `doctor`
-  warns that the key is ignored and names `auth.token_file`
+credential variable. The launcher SHALL refuse to start when the file is missing, empty or longer than one line,
+without printing its content.
 
 #### Scenario: The child gets the token from the file
 - **GIVEN** a token file with one line and `token_env` set to `RESERVE_TOKEN`
@@ -130,6 +124,28 @@ longer than one line, without printing its content.
 - **GIVEN** the launching process has a variable `RESERVE_TOKEN` in its environment and no token file is configured
 - **WHEN** the launcher starts a run
 - **THEN** the child's environment has no such variable and no credential variable, and its arguments carry none
+
+#### Scenario: An empty file
+- **GIVEN** a token file that exists and is empty
+- **WHEN** the launcher starts
+- **THEN** it exits with the launcher error code, prints a reason without the file's content and starts no CLI
+
+#### Scenario: A multi-line file
+- **GIVEN** a token file with two lines
+- **WHEN** the launcher starts
+- **THEN** it exits with the launcher error code, prints a reason without the file's content and starts no CLI
+
+### Requirement: The credential is never stored nor echoed
+The configuration SHALL hold no credential value: `provider.auth_token` SHALL NOT be read, and `doctor` SHALL say so
+when a machine's piece still has it. The credential SHALL NOT appear in any command line the module starts, in the
+state, in a run folder, in a log or in a notice; the module SHALL replace its value in every text it writes. The
+token file SHALL be unreadable for the reserve process.
+
+#### Scenario: The token is not in the configuration
+- **GIVEN** a machine piece with `provider.auth_token` set to some value
+- **WHEN** the settings are loaded and `doctor` runs
+- **THEN** the loaded configuration has no credential value, the child does not receive that value, and `doctor`
+  warns that the key is ignored and names `auth.token_file`
 
 #### Scenario: An error that echoes the credential
 - **GIVEN** a provider error text that contains the credential
@@ -190,19 +206,24 @@ count.
 - **WHEN** the dispatcher releases one pending run and it ends `done`
 - **THEN** the count starts from zero and the next pending run is dispatched at once
 
-### Requirement: An exhausted reserve quota stops the work and nothing falls through
+### Requirement: A run refused for credit returns to the queue
 When a run is refused for lack of credit the runner SHALL put that run back in the queue with its attempt count
 increased and the reason `credit_refused`, instead of ending it, until `runs.max_attempts` (default 5) is reached.
-The provider SHALL then be latched for `credit_retry_min` (default 60): during it no run is dispatched. When it
-passes, the dispatcher SHALL release exactly one pending run, the oldest, and nothing else. A refusal SHALL NOT change
-the provider, its base URL, its models or the mode, and SHALL NOT start any session or subagent on a plan model for
-that work. The module SHALL manage exactly one reserve provider.
 
 #### Scenario: First refusal
 - **GIVEN** a running run whose provider answers with the configured credit-refusal status
 - **WHEN** the runner records it
 - **THEN** the run is `pending` with `attempts` 1 and the reason `credit_refused`, the state says the provider is out
   of credit, one notice says that the work waits, and the other pending runs are not dispatched
+
+#### Scenario: Too many attempts
+- **GIVEN** a run refused `runs.max_attempts` times
+- **WHEN** the last refusal is recorded
+- **THEN** the run ends `failed` with the reason `credit_refused` and stays so
+
+### Requirement: The credit latch waits and releases one probe
+After a refusal the provider SHALL be latched for `credit_retry_min` (default 60): during it no run is dispatched.
+When it passes, the dispatcher SHALL release exactly one pending run, the oldest, and nothing else.
 
 #### Scenario: The work waits
 - **GIVEN** the latch set and two more pending runs
@@ -220,10 +241,9 @@ that work. The module SHALL manage exactly one reserve provider.
 - **WHEN** the dispatcher runs again
 - **THEN** the latch is gone, a notice says the provider answers again and the next pending run starts
 
-#### Scenario: Too many attempts
-- **GIVEN** a run refused `runs.max_attempts` times
-- **WHEN** the last refusal is recorded
-- **THEN** the run ends `failed` with the reason `credit_refused` and stays so
+### Requirement: A refusal for credit moves the work nowhere else
+A refusal SHALL NOT change the provider, its base URL, its models or the mode, and SHALL NOT start any session or
+subagent on a plan model for that work. The module SHALL manage exactly one reserve provider.
 
 #### Scenario: Nothing is moved to another provider
 - **GIVEN** the latch set
@@ -246,6 +266,70 @@ for the plan and SHALL NOT tell the session to queue a run.
 - **WHEN** a session of that project calls `Agent`, and then `fallback-mode run add`
 - **THEN** the call is denied with a reason that says the work waits for the plan, and `run add` is refused with the
   exclusion message of today
+
+### Requirement: A reserve run loads no context of the machine
+The launcher SHALL start a reserve process without the machine's global instruction files and rules, without the agent
+memory and without the user-level servers and connectors of the user's configuration. The context of a reserve run
+SHALL be its brief, its worktree and the project's own instruction files. The limits a run needs SHALL reach it
+through the runner's preamble or through the settings the launcher builds, never through the files of the machine.
+
+#### Scenario: No global rule and no memory reaches the provider
+- **GIVEN** an open episode, an endpoint on loopback that records every request it receives, a canary text in a
+  global instruction file of the temporary home directory and another canary in a memory file
+- **WHEN** a run starts and makes its requests
+- **THEN** no recorded request body contains either canary
+
+#### Scenario: The run keeps its limits
+- **GIVEN** a brief that asks for a commit
+- **WHEN** the model of the run commits
+- **THEN** the commit is on the run's own feature branch and carries no attribution, as the preamble requires
+
+### Requirement: The sandbox denies the machine's context to the reserve process
+The settings the launcher builds SHALL deny the reads of the global instruction files and rules, of the memory and
+session-transcript directory, of the session history, of the private configuration directory of the toolkit and of
+every path of `sandbox.other_checkouts`, for the shell sandbox and for the file tools. These denials SHALL be added
+even when the machine's `sandbox.deny_read` does not name them. The launcher SHALL refuse to start when one of them is
+missing from the settings it built.
+
+#### Scenario: A file of another checkout
+- **GIVEN** `sandbox.other_checkouts` naming another checkout that holds a file
+- **WHEN** the reserve process runs `cat` on that file, and then calls the file-reading tool on it
+- **THEN** the command fails with a read denial, the tool call is denied, and neither output contains the file's
+  content
+
+#### Scenario: A transcript of another session
+- **GIVEN** a session transcript outside the run's worktree
+- **WHEN** the reserve process runs `cat` on it
+- **THEN** the command fails with a read denial
+
+#### Scenario: A machine piece that names none of them
+- **GIVEN** a machine piece whose `sandbox.deny_read` lists other paths only
+- **WHEN** the settings of a run are built
+- **THEN** every location of this requirement is denied
+
+#### Scenario: A missing denial
+- **GIVEN** settings built without the denial of the memory directory
+- **WHEN** the launcher starts
+- **THEN** it exits with the launcher error code, records the reason and starts no CLI
+
+### Requirement: The context of a reserve run has a detector
+`fallback-mode doctor` SHALL build the settings of a run, report each mandatory location as denied or not denied,
+and SHALL fail naming the ones that are not denied. A test with a recording endpoint on loopback and canary files in
+each mandatory location SHALL be the evidence that the context does not leave, and SHALL be part of the `full` cloud
+suite.
+
+#### Scenario: Every location denied
+- **WHEN** `fallback-mode doctor` runs on a machine piece that denies every mandatory location
+- **THEN** it prints one `denied` line per location and passes
+
+#### Scenario: One location not denied
+- **GIVEN** settings that lack the denial of the session history
+- **WHEN** the context check runs on them
+- **THEN** it fails and its line names the session history
+
+#### Scenario: A canary in each location
+- **WHEN** a run is started against a recording endpoint with a canary file in every mandatory location
+- **THEN** no recorded request body contains a canary, and the test fails when one denial is removed
 
 ### Requirement: Past the threshold the gate refuses delegation from the first call
 While the reserve mode is on, the gate SHALL deny every call of `Agent`, `Task`, `start_session`, `spawn_task`,
@@ -356,18 +440,21 @@ had.
 - **WHEN** the reserve mode is entered
 - **THEN** the session's model is unchanged, and the script that switches the desktop application was not executed
 
-### Requirement: The relay settings are configuration with generic defaults
-The keys of this capability SHALL be read from the `fallback-mode` config piece with these defaults:
-`threshold_pct_by_window` `{"five_hour": 90, "seven_day": 90}`, `threshold_pct` 90, `handoff_max_calls` 40,
-`relay_denied_tools` the list of the requirement above, `relay_reviews_per_run` 1, `credit_retry_min` 60,
-`runs.fail_streak` 3, `runs.max_attempts` 5, and empty `base_url`, `model_small`, `health_url`, `service`,
-`auth.token_file` and `auth.token_env`. A value of the wrong shape SHALL keep its default. The shipped defaults
-SHALL name no provider, no host, no person, no project and no price.
+### Requirement: The relay settings are configuration
+The keys of this capability SHALL be read from the `fallback-mode` config piece. Defaults: `threshold_pct_by_window`
+`{"five_hour": 90, "seven_day": 90}`, `threshold_pct` 90, `handoff_max_calls` 40, `credit_retry_min` 60,
+`relay_reviews_per_run` 1, `runs.fail_streak` 3, `runs.max_attempts` 5; `relay_denied_tools` is the list of the gate
+requirement; `model_small`, `auth.token_file` and `auth.token_env` are empty. A value of the wrong shape SHALL keep
+its default.
 
 #### Scenario: A wrong shape
 - **GIVEN** `threshold_pct_by_window` set to the text `ninety`
 - **WHEN** the detector decides
 - **THEN** both thresholds are 90
+
+### Requirement: The shipped defaults name nothing of a machine
+The shipped defaults and the documentation of the repository SHALL name no provider, no host, no person, no project
+and no price. A provider name SHALL appear only where the text marks it as an example.
 
 #### Scenario: The repository names no provider
 - **WHEN** the privacy check and the catalog validation of the repository run
