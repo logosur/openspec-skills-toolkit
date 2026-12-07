@@ -266,11 +266,12 @@ reports_ids = util.reports_ids
 def candidates(owner):
     """[(local id, title)] of the non-archived app sessions of the lock's scope whose title is the reports title
     (`titles.is_reports_title`: the configured one, alone or with the prefix the child rename puts in front), leaving
-    out the lock's own sessions (supervisor, questions, closing) and the ones already registered. The most recently
+    out the lock's own sessions (supervisor, questions, closing) and the ones already registered. The app keeps a
+    record of one session in every account folder it was synced to, so one id is one candidate. The most recently
     active first (then by id): the one adoption takes."""
     root = os.path.realpath(owner.get('checkout') or '')
     skip = {owner.get('session_id'), owner.get('mailbox'), owner.get('closer')} | set(reports_ids(owner))
-    found = []
+    found = {}
     for rec in census.read_json_files(census.app_glob(), live_only=True):
         title, cwd, sid = rec.get('title'), rec.get('cwd'), rec.get('sessionId')
         if rec.get('isArchived') or not isinstance(title, str) or not isinstance(cwd, str) or not sid or sid in skip:
@@ -280,8 +281,10 @@ def candidates(owner):
             continue
         if not titles.is_reports_title(title, owner) or not session_roles.title_in_lock_scope(title, owner):
             continue
-        found.append((-(util.num(rec.get('lastActivityAt')) or 0), sid, title))
-    return [(sid, title) for _, sid, title in sorted(found)]
+        active = -(util.num(rec.get('lastActivityAt')) or 0)
+        if sid not in found or (active, title) < found[sid]:
+            found[sid] = (active, title)
+    return [(sid, title) for sid, (active, title) in sorted(found.items(), key=lambda item: (item[1][0], item[0]))]
 
 
 def hint_text(owner):
