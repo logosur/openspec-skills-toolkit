@@ -23,8 +23,10 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
    con el desarrollador y, cuando el hook de fin de turno te lo pida, mostrar el informe tú. Sin sesión de informes
    nadie te despierta para eso.
 2. Una vez ahora, si `reports.enabled` está activa y el proyecto no está en pausa: `$L report --status --session <tu id>`.
-   Con `NOREPORTS`, abre la sesión de informes como dice «Abrirla y mantenerla»; si ya existe una con el título exacto,
-   regístrala con `$L beat --session <tu id> --reports <id>`.
+   Con `NOREPORTS`: si ya existe una sesión con el título de informes (también con el prefijo «<proyecto> · »),
+   regístrala con `$L beat --session <tu id> --reports <id>`. Si no existe, no la abras ahora: este aviso suele llegar
+   en un turno automático y la app solo abre una sesión en un turno del desarrollador. La abrirás en el primer turno
+   en que él te escriba, como dice «Abrirla y mantenerla» en `informes.md`.
 3. Pasa `$L report --lint`. Si sale `REPORTLINT`, reescribe esas celdas del registro en lenguaje llano y vuelve a pasarlo.
    Si falta la tabla `## Objetivos`, créala con una fila por objetivo.
 
