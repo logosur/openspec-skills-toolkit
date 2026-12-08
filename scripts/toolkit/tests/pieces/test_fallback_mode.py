@@ -14,6 +14,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import statistics
@@ -2614,11 +2615,358 @@ class GateLatchTests(GateBase):
         stored = json.loads(slurp(S.state_file()))
         self.assertEqual(stored['mode'], 'fallback')   # a refusal changes neither the mode nor the latch
         self.assertEqual(stored['provider_latch']['reason'], 'credit_refused')
+        # a call that delegates nothing keeps the ordinary behaviour: the one-time notice, then the budget
+        self.assertIn('Fallback mode is active.', self.hook(event='PreToolUse', tool='Read', tool_input={})[
+            'hookSpecificOutput']['permissionDecisionReason'])
         self.assertIsNone(self.hook(event='PreToolUse', tool='Read', tool_input={}))
         self.activate()   # without a latch the reason does not speak of waiting
         reason = self.hook(event='PreToolUse', tool='Agent', tool_input={})['hookSpecificOutput'][
             'permissionDecisionReason']
         self.assertNotIn('the work waits for the reserve provider', reason)
+
+
+RUN_ID = '20990101-000000-abcdef'   # a run id of the queue's form (the runner module is imported as `RUN`)
+
+
+class GateRelayTests(GateBase):
+    """The gate of the relay (design D7 and D8): delegation refused from the first call, one marked review, a budget
+    per turn, and the run signal that reaches the supervisor's turn."""
+
+    READ = {'file_path': 'README.md'}
+    AGENT = {'description': 'implement the rest of the piece', 'prompt': 'do it', 'model': 'sonnet'}
+
+    def reason(self, **call):
+        out = self.hook(event='PreToolUse', **call)
+        self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny', out)
+        return out['hookSpecificOutput']['permissionDecisionReason']
+
+    def noticed(self, session='S'):
+        """Consume the one-time notice of a session so that the next call is judged on its own."""
+        self.hook(event='PreToolUse', tool='Read', tool_input=self.READ, session=session)
+
+    def budget(self, session='S'):
+        path = os.path.join(self.state_dir, 'sessions', session + '.json')
+        with open(path) as fh:
+            return json.load(fh)['calls']
+
+    def denials(self):
+        path = os.path.join(self.state_dir, 'denials.log')
+        return [line.split(' ', 1)[1] for line in slurp(path).splitlines()] if os.path.exists(path) else []
+
+    def finished_run(self, run_id=RUN_ID, status='done', episode=7):
+        base = os.path.join(self.state_dir, 'runs', run_id)
+        os.makedirs(base, exist_ok=True)
+        with open(os.path.join(base, 'run.json'), 'w') as fh:
+            json.dump({'id': run_id, 'status': status, 'episode': episode, 'cwd': self.cwd, 'project': '/synthetic/p',
+                       'reason': 'check_failed' if status == 'failed' else None}, fh)
+
+    def review(self, run_id=RUN_ID, model='sonnet', description=None, session='S'):
+        return self.hook(event='PreToolUse', tool='Agent', session=session, tool_input={
+            'description': description or f'[relay-review {run_id}] independent review of the diff',
+            'prompt': 'review the diff', 'model': model})
+
+    def git_repo(self, branch='feature/sup'):
+        subprocess.run(['git', 'init', '-q', '-b', branch, self.cwd], check=True)
+
+    # ---- 6.1: what the gate refuses
+
+    def test_gate_relay_a_subagent_is_refused_from_the_first_call_before_any_budget(self):
+        self.activate()
+        self.assertIn('fallback-mode run add', self.reason(tool='Agent', tool_input=self.AGENT))
+        self.assertEqual(self.session_files(), [])   # nothing was counted: no session record was written
+        for tool in ('Task', 'mcp__ccd_session__start_session', 'mcp__ccd_session__spawn_task',
+                     'mcp__ccd_session__hand_off_to_session', 'x__start_session'):
+            with self.subTest(tool=tool):
+                self.assertIn('fallback-mode run add', self.reason(tool=tool, tool_input={}))
+                self.assertEqual(self.session_files(), [])
+
+    def budget_spent_before_any_record(self):
+        return None
+
+    def test_gate_relay_a_message_to_another_session_is_refused(self):
+        self.activate()
+        for tool in ('SendMessage', 'mcp__ccd_session__send_message', 'other_host__send_message'):
+            with self.subTest(tool=tool):
+                reason = self.reason(tool=tool, tool_input={'to': 'other', 'message': 'continue'})
+                self.assertIn('turn on the plan', reason)
+                self.assertNotIn('run add', reason)
+
+    def test_gate_relay_the_advisor_is_refused_when_the_host_submits_it(self):
+        self.activate()
+        reason = self.reason(tool='advisor', tool_input={'query': 'is this design right?'})
+        self.assertIn('advisor runs on a plan model', reason)
+        self.assertNotIn('run add', reason)
+
+    def test_gate_relay_what_the_developer_types_passes_with_the_reading(self):
+        self.activate(extra={'enabled': True, 'utilization': 12.0})
+        out = self.hook(prompt='one small thing')
+        self.assertIn('Paid extra usage is on', out['hookSpecificOutput']['additionalContext'])
+        self.assertIn('used 12 %', out['hookSpecificOutput']['additionalContext'])
+
+    def test_gate_relay_a_merge_in_progress_is_not_cut_in_halves(self):
+        self.git_repo()
+        self.activate()
+        marker = os.path.join(self.cwd, '.git', 'MERGE_HEAD')
+        open(marker, 'w').close()
+        self.assertIn('fallback-mode run add', self.reason(tool='mcp__ccd_session__start_session', tool_input={}))
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Bash', tool_input={'command': 'git commit -m merged'}))
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', tool_input=self.AGENT,
+                                    env={'CLAUDE_FALLBACK_RUN': '1'}))   # a reserve process keeps its own tools
+
+    def test_gate_relay_every_denial_is_logged_with_time_session_and_tool(self):
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'}, 'handoff_max_calls': 1})
+        self.activate()
+        secret = 'synthetic-prompt-text-never-logged'
+        self.hook(prompt='<task-notification>' + secret + '</task-notification>', origin='task-notification')
+        self.reason(tool='Agent', tool_input=dict(self.AGENT, prompt=secret))
+        self.reason(tool='advisor', tool_input={'query': secret})
+        self.noticed()
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Read', tool_input=self.READ))
+        self.reason(tool='Edit', tool_input={'file_path': secret})
+        self.reason(tool='Bash', tool_input={'command': 'git status'})
+        lines = self.denials()
+        self.assertEqual(lines, ['session=S tool=- kind=held-prompt', 'session=S tool=Agent kind=delegation',
+                                 'session=S tool=advisor kind=delegation', 'session=S tool=Edit kind=budget',
+                                 'session=S tool=Bash kind=budget'])
+        raw = slurp(os.path.join(self.state_dir, 'denials.log'))
+        self.assertRegex(raw.splitlines()[0], r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00 session=S')
+        self.assertNotIn(secret, raw)
+        self.assertNotIn('run add', raw)
+        # the module off: its tick writes a state outside the reserve mode, nothing is refused, so nothing is logged
+        self.set_config({'enabled': False})
+        S.write({'mode': 'anthropic', 'episode': 7}, NOW)
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', tool_input=self.AGENT))
+        self.assertEqual(self.denials(), lines)
+
+    def test_gate_relay_the_hook_is_registered_for_every_refused_tool(self):
+        """The client fires PreToolUse only for tools the registration matches: the advisor and the messaging tools
+        are among them, whether or not the client does submit the advisor."""
+        fragment = json.loads((REPO_ROOT / 'global/settings/hooks.fallback.json').read_text())
+        matchers = [entry.get('matcher') or '' for entry in fragment['PreToolUse']]
+        for tool in ('advisor', 'SendMessage', 'Agent', 'Task', 'mcp__ccd_session__send_message',
+                     'mcp__ccd_session__start_session'):
+            with self.subTest(tool=tool):
+                self.assertTrue(any(re.fullmatch(matcher, tool) for matcher in matchers), matchers)
+                denied = C.load()['relay_denied_tools']
+                self.assertTrue(any(tool.endswith(name[1:]) if name.startswith('*') else tool == name
+                                    for name in denied), denied)
+
+    # ---- 6.2: the budget per turn
+
+    def test_gate_relay_the_supervisor_verifies_and_integrates_within_the_budget(self):
+        self.git_repo()
+        self.patch_config({'handoff_max_calls': 40})
+        self.activate()
+        self.noticed()
+        calls = [('Read', {'file_path': 'result.json'}),
+                 ('Bash', {'command': 'fallback-mode run result 20990101-000000-abcdef --json'}),
+                 ('Bash', {'command': 'git diff feature/x'}), ('Bash', {'command': 'git log -3'}),
+                 ('Bash', {'command': 'python3 -m unittest scripts/test_synthetic.py'}),
+                 ('Bash', {'command': 'git merge feature/x'}), ('Edit', {'file_path': 'notes.md'}),
+                 ('Bash', {'command': 'supervisor-lock beat'})]
+        for tool, tool_input in calls:
+            with self.subTest(tool=tool, command=tool_input.get('command')):
+                self.assertIsNone(self.hook(event='PreToolUse', tool=tool, tool_input=tool_input))
+        self.assertEqual(self.budget(), len(calls))
+        self.assertEqual(self.denials(), [])
+
+    def test_gate_relay_the_budget_is_per_turn(self):
+        self.patch_config({'handoff_max_calls': 5})
+        self.activate()
+        self.noticed()
+        for _ in range(5):
+            self.assertIsNone(self.hook(event='PreToolUse', tool='Read', tool_input=self.READ))
+        self.assertIn('end the turn', self.reason(tool='Read', tool_input=self.READ))
+        signal = '<task-notification>FALLBACK 7</task-notification>'
+        self.assertIsNone(self.hook(prompt=signal, origin='task-notification'))
+        self.assertEqual(self.budget(), 0)   # the watcher's signal starts a turn: the budget begins again
+        for _ in range(5):
+            self.assertIsNone(self.hook(event='PreToolUse', tool='Read', tool_input=self.READ))
+        self.assertIn('end the turn', self.reason(tool='Read', tool_input=self.READ))
+
+    def test_gate_relay_the_budget_is_spent(self):
+        self.patch_config({'handoff_max_calls': 1})
+        self.activate()
+        self.noticed()
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Read', tool_input=self.READ))
+        for tool, tool_input in (('Read', self.READ), ('Bash', {'command': 'git status'})):
+            self.assertIn('end the turn', self.reason(tool=tool, tool_input=tool_input))
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Bash', tool_input={'command': 'fallback-mode run list'}))
+        # a delegation tool stays refused after the budget too, with the reason of delegation
+        self.assertIn('fallback-mode run add', self.reason(tool='Agent', tool_input=self.AGENT))
+
+    # ---- 6.3: one marked review per finished run
+
+    def test_gate_relay_the_first_marked_review_of_a_finished_run_goes_through(self):
+        self.finished_run()
+        self.activate()
+        self.noticed()
+        self.assertIsNone(self.review())
+        self.assertEqual(self.budget(), 1)
+        with open(os.path.join(self.state_dir, 'relay-reviews.json')) as fh:
+            self.assertEqual(json.load(fh), {'episode': 7, 'runs': {RUN_ID: 1}})
+
+    def test_gate_relay_a_second_review_of_the_same_run_is_refused_in_every_session(self):
+        self.finished_run()
+        self.activate()
+        self.noticed()
+        self.noticed(session='other')
+        self.assertIsNone(self.review())
+        reason = self.reason(tool='Agent', session='other', tool_input={
+            'description': f'[relay-review {RUN_ID}] one more look', 'prompt': 'x', 'model': 'sonnet'})
+        self.assertIn('already made in this episode', reason)
+        self.assertIn('small tier', reason)
+        # another finished run has its own review, and a new episode counts again
+        other = '20990101-000000-abcdee'
+        self.finished_run(other)
+        self.assertIsNone(self.review(other, session='other'))
+        self.activate(episode=8)
+        self.finished_run(status='done', episode=8)   # a new episode counts again, for its own runs
+        self.noticed()
+        self.assertIsNone(self.review())
+        with open(os.path.join(self.state_dir, 'relay-reviews.json')) as fh:
+            self.assertEqual(json.load(fh), {'episode': 8, 'runs': {RUN_ID: 1}})
+
+    def test_gate_relay_a_review_that_is_not_marked_modelled_or_finished_is_refused(self):
+        self.finished_run()
+        self.activate()
+        self.noticed()
+        plain = self.reason(tool='Agent', tool_input={
+            'description': f'independent review of the diff of {RUN_ID}', 'prompt': 'x', 'model': 'sonnet'})
+        self.assertIn('fallback-mode run add', plain)
+        no_model = self.reason(tool='Agent', tool_input={'description': f'[relay-review {RUN_ID}] review', 'prompt': 'x'})
+        self.assertIn('names no model', no_model)
+        for run_id, needle in (('20990101-000000-abcddd', 'No reserve run of this episode'),):
+            with self.subTest(run_id=run_id):
+                self.assertIn(needle, self.reason(tool='Agent', tool_input={
+                    'description': f'[relay-review {run_id}] review', 'prompt': 'x', 'model': 'sonnet'}))
+        # a mark that is not a run id is no mark: the call is an ordinary delegation
+        self.assertIn('fallback-mode run add', self.reason(tool='Agent', tool_input={
+            'description': '[relay-review not-a-run-id] review', 'prompt': 'x', 'model': 'sonnet'}))
+        self.finished_run('20990101-000000-abcccc', status='running')
+        self.assertIn('has not ended', self.reason(tool='Agent', tool_input={
+            'description': '[relay-review 20990101-000000-abcccc] review', 'prompt': 'x', 'model': 'sonnet'}))
+        self.finished_run('20990101-000000-abcbbb', status='done', episode=6)
+        self.assertIn('No reserve run of this episode', self.reason(tool='Agent', tool_input={
+            'description': '[relay-review 20990101-000000-abcbbb] review', 'prompt': 'x', 'model': 'sonnet'}))
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'relay-reviews.json')))
+        # a refused review is not counted: the marked review is still available
+        self.assertIsNone(self.review())
+
+    def test_gate_relay_the_review_limit_set_to_zero_refuses_and_names_the_small_tier(self):
+        self.finished_run()
+        self.patch_config({'relay_reviews_per_run': 0})
+        self.activate()
+        self.noticed()
+        reason = self.reason(tool='Agent', tool_input={
+            'description': f'[relay-review {RUN_ID}] review', 'prompt': 'x', 'model': 'sonnet'})
+        self.assertIn('Reviews on the plan are off', reason)
+        self.assertIn('reserve run on the small tier', reason)
+
+    def test_gate_relay_a_review_does_not_get_around_the_notice_or_the_budget(self):
+        """A review is an ordinary call for the notice and the budget; a refusal there does not use it up."""
+        self.finished_run()
+        self.patch_config({'handoff_max_calls': 1})
+        self.activate()
+        self.assertIn('Fallback mode is active.', self.reason(tool='Agent', tool_input={
+            'description': f'[relay-review {RUN_ID}] review', 'prompt': 'x', 'model': 'sonnet'}))
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Read', tool_input=self.READ))
+        self.assertIn('end the turn', self.reason(tool='Agent', tool_input={
+            'description': f'[relay-review {RUN_ID}] review', 'prompt': 'x', 'model': 'sonnet'}))
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'relay-reviews.json')))
+        self.hook(prompt='a new small request')   # the developer's prompt starts a turn
+        self.assertIsNone(self.review())
+        with open(os.path.join(self.state_dir, 'relay-reviews.json')) as fh:
+            self.assertEqual(json.load(fh)['runs'], {RUN_ID: 1})
+
+    # ---- 6.4: an excluded project
+
+    def test_gate_relay_an_excluded_project_waits_for_the_plan_and_is_told_no_command(self):
+        self.git_repo()
+        override = os.path.join(self.cwd, '.claude', 'toolkit-override')
+        os.makedirs(override)
+        with open(os.path.join(override, 'fallback-mode.json'), 'w') as fh:
+            fh.write('{"excluded": true}')
+        self.activate()
+        reason = self.reason(tool='Agent', tool_input=self.AGENT)
+        self.assertIn('excluded from reserve runs', reason)
+        self.assertIn('waits for the plan', reason)
+        self.assertNotIn('run add', reason)
+
+    def test_gate_relay_an_unknown_project_keeps_the_command_of_today_and_answers_quickly(self):
+        self.assertNotIn('.git', os.listdir(self.cwd))   # no repository: the project cannot be known
+        self.activate()
+        started = time.monotonic()
+        for cwd in (self.cwd, os.path.join(self.tmp, 'absent'), None):
+            with self.subTest(cwd=cwd):
+                payload = {'hook_event_name': 'PreToolUse', 'session_id': 'S', 'cwd': cwd, 'tool_name': 'Agent',
+                           'tool_input': self.AGENT}
+                out = subprocess.run([sys.executable, self.gate], input=json.dumps(payload), capture_output=True,
+                                     text=True, env=self.env(FALLBACK_MODE_NOW=str(NOW)), timeout=30)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                reason = json.loads(out.stdout)['hookSpecificOutput']['permissionDecisionReason']
+                self.assertIn('fallback-mode run add', reason)
+                self.assertNotIn('excluded', reason)
+        self.assertLess(time.monotonic() - started, 20)
+
+    # ---- 6.5: the run signal reaches the turn
+
+    def test_gate_relay_the_run_signal_of_the_watcher_reaches_the_turn_once(self):
+        self.finished_run()
+        self.patch_config({'handoff_max_calls': 2})
+        self.activate(episode=7)
+        self.noticed()
+        for _ in range(2):
+            self.assertIsNone(self.hook(event='PreToolUse', tool='Read', tool_input=self.READ))
+        self.assertIn('end the turn', self.reason(tool='Read', tool_input=self.READ))
+        prompt = f'<task-notification>FALLBACK_RUN {RUN_ID} done</task-notification>'
+        self.assertIsNone(self.hook(prompt=prompt, origin='task-notification'))
+        self.assertEqual(self.budget(), 0)
+        held = self.hook(prompt=prompt, origin='task-notification')
+        self.assertEqual(held['decision'], 'block')   # the same prompt again is held
+
+    def test_gate_relay_a_run_signal_of_another_episode_or_an_unknown_run_is_held(self):
+        self.finished_run(status='done', episode=6)
+        self.activate(episode=7)
+        for run_id in (RUN_ID, '20990101-000000-abcfff'):
+            with self.subTest(run_id=run_id):
+                held = self.hook(prompt=f'<task-notification>FALLBACK_RUN {run_id} done</task-notification>',
+                                 origin='task-notification')
+                self.assertEqual(held['decision'], 'block')
+
+    # ---- 6.6: fail open
+
+    def test_gate_relay_fails_open_on_bad_input_and_bad_records(self):
+        for raw in ('{not json', '[1]', '"x"', '{"hook_event_name": "PreToolUse", "tool_name": "Agent"}',
+                    '{"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": "x", "session_id": "S"}'):
+            with self.subTest(raw=raw):
+                self.assertIsNone(self.hook(raw=raw))
+        self.activate()
+        for raw in ('{not json', '[1]', '{"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": []}'):
+            with self.subTest(raw=raw):
+                self.assertIsNone(self.hook(raw=raw))
+        self.assertTrue(slurp(os.path.join(self.state_dir, 'errors.log')).strip())
+        # a corrupt review record denies nothing that a clean one would admit, and never lets a second review through
+        self.finished_run()
+        with open(os.path.join(self.state_dir, 'relay-reviews.json'), 'w') as fh:
+            fh.write('{broken')
+        self.noticed()
+        self.assertIsNone(self.review())
+        self.assertIn('already made', self.reason(tool='Agent', tool_input={
+            'description': f'[relay-review {RUN_ID}] again', 'prompt': 'x', 'model': 'sonnet'}))
+
+    def test_gate_relay_a_wrong_shape_of_the_new_settings_keeps_the_defaults(self):
+        self.set_config({'enabled': True, 'relay_denied_tools': 'Agent', 'relay_reviews_per_run': '2',
+                         'handoff_max_calls': -3})
+        cfg = C.load()
+        self.assertEqual(cfg['relay_denied_tools'], C.DEFAULTS['relay_denied_tools'])
+        self.assertEqual(cfg['relay_reviews_per_run'], 1)
+        self.assertEqual(cfg['handoff_max_calls'], 40)
+        self.assertEqual(C.DEFAULTS['handoff_max_calls'], 40)
+        self.set_config({'enabled': True, 'relay_denied_tools': ['Agent'], 'relay_reviews_per_run': 0})
+        cfg = C.load()
+        self.assertEqual(cfg['relay_denied_tools'], ['Agent'])
+        self.assertEqual(cfg['relay_reviews_per_run'], 0)
 
 
 class GateFailopenTests(GateBase):
@@ -3542,7 +3890,7 @@ class ConfigTests(Base):
         self.assertFalse(C.active(cfg))
         for key, value in {'threshold_pct': 90, 'threshold_pct_by_window': {'five_hour': 90, 'seven_day': 90},
                            'exit_margin_pct': 10, 'min_dwell_s': 600, 'tick_interval_s': 120,
-                           'state_max_age_s': 600, 'handoff_max_calls': 25}.items():
+                           'state_max_age_s': 600, 'handoff_max_calls': 40, 'relay_reviews_per_run': 1}.items():
             self.assertEqual(cfg[key], value, key)
         self.assertEqual(cfg['windows'], ['five_hour', 'seven_day'])
         for key in ('provider', 'env_keep', 'sandbox', 'deny_tools', 'secret_patterns', 'protected_branches',
@@ -3603,7 +3951,7 @@ class ConfigTests(Base):
         self.set_config({'tick_interval_s': 0, 'handoff_max_calls': 0, 'windows': [], 'runs': {'max_parallel': 0}})
         cfg = C.load()
         self.assertEqual(cfg['tick_interval_s'], 120)
-        self.assertEqual(cfg['handoff_max_calls'], 25)
+        self.assertEqual(cfg['handoff_max_calls'], 40)
         self.assertEqual(cfg['windows'], ['five_hour', 'seven_day'])
         self.assertEqual(cfg['runs']['max_parallel'], 2)
 

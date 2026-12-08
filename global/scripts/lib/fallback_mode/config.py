@@ -65,7 +65,14 @@ DEFAULTS = {
                                  'rev-parse', 'show', 'status'],
     'deploy_patterns': ['make deploy', 'terraform apply', 'kubectl apply', 'helm upgrade'],
     'held_prompt_prefixes': [],
-    'handoff_max_calls': 25,
+    # The budget bounds one turn of a session: every prompt the gate admits starts it again from zero.
+    'handoff_max_calls': 40,
+    # Tools the gate refuses from the first call of a turn in an episode, in every session: they would do the work on
+    # a plan model. A name that starts with `*` matches every tool whose name ends with the rest.
+    'relay_denied_tools': ['Agent', 'Task', '*start_session', '*spawn_task', '*hand_off_to_session', 'advisor',
+                           'SendMessage', '*send_message'],
+    # Read-only review subagents on the plan allowed per finished reserve run and episode; 0 allows none.
+    'relay_reviews_per_run': 1,
     'deploy_lock_paths': [],
     # `fail_streak`: consecutive runs that end with a provider or launcher error and no result line, after which a
     # provider without a health URL is latched as unavailable. `credit_retry_min`: how long that latch, and the one
