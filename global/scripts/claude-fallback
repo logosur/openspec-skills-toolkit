@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Run the Claude Code CLI on the configured fallback provider.
 
-The child starts from the config `env_keep` allow-list, not from the caller's environment. Provider model and limits
-come from the `fallback-mode` config piece. `CLAUDE_FALLBACK_RUN=1` is the only marker hooks use to recognise this
+The child starts from the config `env_keep` allow-list, not from the caller's environment. Provider base URL, models
+and limits come from the `fallback-mode` config piece; the credential comes from `provider.auth.token_file`, is placed
+only in the child's environment under `provider.auth.token_env`, and never appears on a command line. `--fallback-tier
+main|small` selects the model tier of the run (default main). `CLAUDE_FALLBACK_RUN=1` is the only marker hooks use to
+recognise this
 process; the inherited entrypoint is deliberately discarded. `FALLBACK_CLAUDE_BIN` selects a fake CLI in tests.
 
 `--if-fallback` executes the plain `claude` found in PATH, with the environment untouched, unless the fresh state says
@@ -25,6 +28,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
 from fallback_mode import config as C  # noqa: E402
 from fallback_mode import paths  # noqa: E402
 from fallback_mode import provider as P  # noqa: E402
+from fallback_mode import redact as R  # noqa: E402
 from fallback_mode import state as S  # noqa: E402
 from fallback_mode import sandbox as B  # noqa: E402
 
@@ -37,6 +41,7 @@ TIER_MODEL_VARS = (
     'CLAUDE_CODE_SUBAGENT_MODEL',
 )
 SENSITIVE_SUFFIXES = ('_TOKEN', '_KEY', '_SECRET', '_PASSWORD')
+SMALL_TIER_MODEL_VARS = ('ANTHROPIC_SMALL_FAST_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL')
 
 
 def kept_environment(patterns: list[str]) -> dict[str, str]:
@@ -51,6 +56,7 @@ def refuse_sandbox(reason: str) -> int:
         B.record_error(reason)
     except OSError:
         pass
+    reason = R.redact(reason)
     print(f'claude-fallback: {reason}; refusing to run unsandboxed', file=sys.stderr)
     return 3
 
@@ -102,6 +108,11 @@ def main(argv: list[str]) -> int:
     if not model:
         print('claude-fallback: provider.model is empty; configure a fallback model first', file=sys.stderr)
         return 3
+    base_url = C.base_url(cfg)
+    if not base_url:
+        print('claude-fallback: provider.base_url is empty; configure the reserve provider\'s base URL first',
+              file=sys.stderr)
+        return 3
     executable = os.environ.get('FALLBACK_CLAUDE_BIN') or shutil.which('claude')
     if not executable:
         print('claude-fallback: no claude executable found (FALLBACK_CLAUDE_BIN may select one)', file=sys.stderr)
@@ -109,6 +120,20 @@ def main(argv: list[str]) -> int:
 
     # Scrub before the health check too, so its systemctl child cannot inherit a desktop session's credentials.
     clean = kept_environment(cfg['env_keep'])
+    # The credential comes from the file, never from the caller's environment: its variable is dropped like the others.
+    token_env = cfg['provider']['auth']['token_env'].strip()
+    for name in (token_env, 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'):
+        if name:
+            clean.pop(name, None)
+    token, problem = R.read_token(R.token_file(cfg))
+    if problem:
+        # The reason names the file's fault, never its content.
+        print(f'claude-fallback: {problem}; refusing to start', file=sys.stderr)
+        return 3
+    if token and not token_env:
+        print('claude-fallback: provider.auth.token_env is empty; name the variable that receives the credential',
+              file=sys.stderr)
+        return 3
     os.environ.clear()
     os.environ.update(clean)
     unavailable = B.preflight(clean)
@@ -116,7 +141,16 @@ def main(argv: list[str]) -> int:
         return refuse_sandbox(unavailable)
     P.check(cfg)
 
+    args, tiers = option_values(args, '--fallback-tier')
+    tier = tiers[-1] if tiers else 'main'
+    if tier not in ('main', 'small'):
+        print(f'claude-fallback: unknown tier {tier!r}; use main or small', file=sys.stderr)
+        return 3
+    small = cfg['provider']['model_small'].strip()
     model_env = {key: model for key in TIER_MODEL_VARS}
+    if tier == 'small' and small:
+        for key in SMALL_TIER_MODEL_VARS:
+            model_env[key] = small
     args, caller_models = option_values(args, '--model')
     del caller_models  # the configured model is authoritative on every tier
     args, caller_denies = option_values(args, '--disallowedTools')
@@ -126,8 +160,7 @@ def main(argv: list[str]) -> int:
     temporary = tempfile.mkdtemp(prefix='fallback-cli-')
     try:
         child_env = dict(clean, **model_env, **{
-            'ANTHROPIC_BASE_URL': cfg['provider']['base_url'],
-            'ANTHROPIC_AUTH_TOKEN': cfg['provider']['auth_token'],
+            'ANTHROPIC_BASE_URL': base_url,
             'ANTHROPIC_API_KEY': '',
             'CLAUDE_FALLBACK_RUN': '1',
             'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST': '1',
@@ -138,10 +171,12 @@ def main(argv: list[str]) -> int:
             'DISABLE_ERROR_REPORTING': '1',
             'TMPDIR': temporary,
         })
+        if token:
+            child_env[token_env] = token   # the only place the credential goes: the child's environment
         try:
-            settings = B.settings(cfg, os.getcwd(), temporary)
+            settings = B.settings(cfg, os.getcwd(), temporary, extra_deny=[R.token_file(cfg)])
         except ValueError as exc:
-            return refuse_sandbox(f'cannot build the sandbox settings: {exc}')
+            return refuse_sandbox(f'cannot build the sandbox settings: {R.redact(str(exc), cfg)}')
         command = [executable, '--model', model, '--settings', json.dumps(settings, separators=(',', ':'))]
         if denies:
             command += ['--disallowedTools', *denies]
@@ -156,5 +191,5 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main(sys.argv[1:]))
     except Exception as exc:
-        print(f'claude-fallback: {exc}', file=sys.stderr)
+        print(f'claude-fallback: {R.redact(str(exc))}', file=sys.stderr)
         raise SystemExit(1)

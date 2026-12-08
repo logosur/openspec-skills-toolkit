@@ -31,12 +31,17 @@ DEFAULTS = {
     'app_usage_history_path': '~/.config/Claude/plan-usage-history.json',   # '' disables the source
     'app_usage_max_age_s': 1200,   # the app writes a sample about every 900 s
     'windows': ['five_hour', 'seven_day'],
+    # The reserve provider is any compatible endpoint, defined by the machine's override. The shipped defaults are
+    # empty for the URL, the health URL and the service, so the module is inert as shipped. The credential is never
+    # a value here: `auth.token_file` names a file the launcher reads when a run starts and `auth.token_env` the
+    # variable of the child's environment that receives it (an endpoint that needs none leaves both empty).
     'provider': {
-        'base_url': 'http://127.0.0.1:11434',
-        'auth_token': 'placeholder',
+        'base_url': '',
+        'health_url': '',
+        'service': '',
         'model': '',
-        'health_url': 'http://127.0.0.1:11434/api/version',
-        'service': 'ollama.service',
+        'model_small': '',   # empty: the main model serves the small tier too
+        'auth': {'token_file': '', 'token_env': ''},
         'start_wait_s': 4,
         # How the provider's refusal for lack of credit looks: an HTTP status in `statuses`, and, when
         # `body_regex` is not empty, a body that matches it. 402 is provisional (evidence/probes.md, 0.4).
@@ -163,6 +168,19 @@ def _raw_nested() -> dict:
 
 def model_set(cfg: dict) -> bool:
     return bool((cfg.get('provider') or {}).get('model', '').strip())
+
+
+def base_url(cfg: dict) -> str:
+    return ((cfg.get('provider') or {}).get('base_url') or '').strip()
+
+
+def ready(cfg: dict) -> str | None:
+    """Why a run cannot be started, or None: the module must be active and name its provider's base URL."""
+    if not active(cfg):
+        return 'the module is disabled (enabled false or no provider model)'
+    if not base_url(cfg):
+        return 'no provider base URL is configured'
+    return None
 
 
 def active(cfg: dict) -> bool:

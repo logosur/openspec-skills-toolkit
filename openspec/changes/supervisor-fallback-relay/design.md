@@ -70,6 +70,26 @@ Choices taken where the tasks left room:
 - **Task 2.1.** A captured `get_usage` answer is kept under the names the endpoint uses: `is_enabled` (or `enabled`),
   `spend_limit_reached` (or `limit_reached`), `utilization` (or `percentUsed`) and `monthly_limit`. Anything else in
   the block is dropped: it could be account data.
+- **Task 3.1, an empty value.** The config loader keeps the shipped default for an empty string when that default is
+  not empty. The URL, the health URL, the service and the models have empty defaults, so an empty override really
+  empties them (`model_small` empty means «the main model serves the small tier»). A wrong shape keeps the default.
+- **Task 3.1, no base URL.** A model without a base URL no longer lets a run start: `run add` refuses to queue
+  (exit 2) and `doctor` fails on it. `enabled` and the model still switch the module, so the gate and the notices keep
+  working while the machine's piece is completed.
+- **Task 3.2.** A credential file is read only when `auth.token_file` names one. Its variable is dropped from the
+  caller's environment like every other sensitive variable, and `ANTHROPIC_API_KEY` is set empty so the CLI uses the
+  token. A file without `auth.token_env` is refused: the launcher would not know where to put the value. The reason
+  printed names the fault, never the content.
+- **Task 3.3.** Every text a run or the launcher writes goes through `redact()`: the model's output, the provider's
+  error text, the check's output, the sandbox error record, the gate's error log and the notices. The value becomes
+  `[credential]`. The file is also in the sandbox's read denials and in the `Read`/`Edit` denials, so the reserve
+  process cannot read it back. A file whose line is shorter than 8 characters is refused by the launcher and never
+  replaced: so short a value would match ordinary words in every text.
+- **Task 3.4.** A leftover `auth_token` is a warning, never a failure: an older machine's piece must not stop the
+  module. A missing or world-readable credential file, or one without its variable, is a warning too; only the
+  launcher refuses on them, when a run starts.
+- **Task 3.5.** A run's tier is stored in its metadata (`tier`, `main` by default) and `run list` shows it. The
+  runner passes `--fallback-tier small` to the launcher only for a small-tier run.
 
 ## Goals / Non-Goals
 

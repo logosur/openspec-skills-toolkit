@@ -18,11 +18,15 @@
     "seven_day"
   ],
   "provider": {
-    "base_url": "http://127.0.0.1:11434",
-    "auth_token": "placeholder",
+    "base_url": "",
+    "health_url": "",
+    "service": "",
     "model": "",
-    "health_url": "http://127.0.0.1:11434/api/version",
-    "service": "ollama.service",
+    "model_small": "",
+    "auth": {
+      "token_file": "",
+      "token_env": ""
+    },
     "start_wait_s": 4,
     "credit_refusal_pattern": {
       "statuses": [

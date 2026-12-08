@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -14,7 +15,7 @@ from . import config as C
 from . import sandbox as B
 from . import decide as D
 from . import notify as N
-from . import paths, provider, reader, runs
+from . import paths, provider, reader, redact as R, runs
 from . import state as S
 
 OK, FAILED, USAGE, REFUSED = 0, 1, 2, 3
@@ -209,6 +210,32 @@ def cmd_doctor(args, cfg, now):
         if not ok and fails:
             problems.append(text)
 
+    report(bool(C.base_url(cfg)), 'provider base URL configured' if C.base_url(cfg) else
+           'no provider base URL is configured (provider.base_url): no run can start')
+    leftover = (C._raw_nested().get('provider') or {})
+    leftover = leftover.get('auth_token') if isinstance(leftover, dict) else None
+    if leftover is not None:
+        print('warn  provider.auth_token is ignored: the credential is never a configuration value; put it in a file '
+              'and name the file in auth.token_file (and its variable in auth.token_env)')
+    token_file = R.token_file(cfg)
+    token_env = (cfg['provider'].get('auth') or {}).get('token_env', '').strip()
+    if token_file:
+        if not token_env:
+            print('warn  provider.auth.token_env is empty: the launcher refuses to start until it names the variable '
+                  'that receives the credential')
+        try:
+            mode = stat.S_IMODE(os.stat(token_file).st_mode)
+        except OSError:
+            mode = None
+        if mode is None:
+            report(False, f'the credential file ({os.path.basename(token_file)}) does not exist: the launcher refuses '
+                          'to start until it does', fails=False)
+        elif mode & 0o077:
+            print(f'warn  the credential file is readable by other users (mode {mode:04o}); use 0600')
+        else:
+            report(True, f'the credential file is private (mode {mode:04o})')
+    else:
+        print('ok    no credential file configured: the provider needs none')
     report(os.path.isfile(reader.account_switch_path()), 'accounts module (account-switch script) present')
     history = reader.app_history_status(cfg, now)
     if history['status'] != 'disabled':
@@ -324,7 +351,7 @@ def prepare_immediate_run(cfg, now):
 def cmd_run(args, cfg, now):
     try:
         if args.run_command == 'add':
-            data = runs.add(args.cwd, args.brief_file, args.check, args.label or '', args.now, cfg, now)
+            data = runs.add(args.cwd, args.brief_file, args.check, args.label or '', args.now, cfg, now, args.tier)
             print(data['id'])
             if args.now:
                 if not C.active(cfg):
@@ -427,6 +454,8 @@ def build_parser():
     a.add_argument('--check', required=True, help='shell command the runner executes after the model exits')
     a.add_argument('--label', help='short human-readable label')
     a.add_argument('--now', action='store_true', help='start even outside fallback mode, as soon as the provider answers')
+    a.add_argument('--tier', choices=['main', 'small'], default='main',
+                   help='model tier of the run: main (default) or small (a review, a summary, a classification)')
     l = rs.add_parser('list', help='list runs without reading their briefs or check commands')
     l.add_argument('--project', help='only runs of the project containing this directory')
     l.add_argument('--json', action='store_true')

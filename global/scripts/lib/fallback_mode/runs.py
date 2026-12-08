@@ -146,8 +146,8 @@ def excluded(project: str, cfg: dict) -> bool:
 
 def summary(data: dict) -> dict:
     """The metadata `run list` exposes; brief text and the check command stay out of it."""
-    keys = ('id', 'status', 'cwd', 'project', 'branch', 'label', 'created_at', 'started_at', 'ended_at',
-            'immediate', 'episode', 'unit', 'reason')
+    keys = ('id', 'status', 'cwd', 'project', 'branch', 'label', 'tier', 'attempts', 'created_at', 'started_at',
+            'ended_at', 'immediate', 'episode', 'unit', 'reason')
     return {key: data.get(key) for key in keys}
 
 
@@ -176,10 +176,26 @@ def queued() -> bool:
     return any(row.get('status') == 'pending' for row in all_runs())
 
 
-def add(cwd: str, brief_file: str, check: str, label: str, immediate: bool, cfg: dict, now: float) -> dict:
+def _provider_ready(cfg: dict) -> bool:
+    try:
+        from . import config
+        if not config.active(cfg):
+            return True   # the module is off: the run waits in the queue, as before
+        return bool(config.base_url(cfg))
+    except Exception:
+        return True   # never a queue error because the config could not be read: the launcher checks it again
+
+
+def add(cwd: str, brief_file: str, check: str, label: str, immediate: bool, cfg: dict, now: float,
+        tier: str = 'main') -> dict:
     """Validate everything before creating the queue folder, then copy the brief and enqueue atomically enough that
     concurrent ticks see either no run or a complete pending run."""
     work = worktree_of(cwd, cfg)
+    if tier not in ('main', 'small'):
+        raise RunError(f'fallback-mode: unknown tier {tier!r}; use main or small')
+    if not _provider_ready(cfg):
+        # No base URL, no run: the work would fail at the launcher and the piece would look done with nothing done.
+        raise RunError('fallback-mode: no provider base URL is configured (provider.base_url); no run was queued')
     try:
         with open(brief_file) as fh:
             brief = fh.read()
@@ -204,7 +220,7 @@ def add(cwd: str, brief_file: str, check: str, label: str, immediate: bool, cfg:
             sequence = max((row.get('sequence', 0) for row in all_runs()), default=0) + 1
             stored = S.fresh_raw(now, cfg['state_max_age_s'])
             data = dict(work, id=run_id, sequence=sequence, label=label or '', check=check, immediate=immediate,
-                        status='pending', created_at=now, started_at=None, ended_at=None,
+                        tier=tier, attempts=0, status='pending', created_at=now, started_at=None, ended_at=None,
                         episode=(stored or {}).get('episode', 0), unit=UNIT_PREFIX + run_id, reason=None)
             write_json(os.path.join(base, 'run.json'), data)
         except BaseException:
@@ -259,6 +275,8 @@ def dispatch(cfg: dict, now: float, script: str) -> list[str]:
         for row in rows:
             if row.get('status') != 'pending':
                 continue
+            if not _provider_ready(cfg):
+                break   # no base URL: nothing starts, whatever the queue holds
             ordinary = S.in_fallback(stored, now) and provider_ok is True
             if credit or provider_ok is not True or not (ordinary or row.get('immediate')):
                 continue
