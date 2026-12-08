@@ -3331,10 +3331,20 @@ class AppHistoryReaderTests(AppHistoryBase):
         self.assertTrue(got['trusted'])
         self.assertEqual((got['source'], got['problem'], got['at'], got['max_age_s']),
                          ('app-history', None, NOW - 180, 1200.0))
-        self.assertEqual(got['usage'], {'five_hour': {'utilization': 55.0}, 'seven_day': {'utilization': 75.0}})
+        self.assertEqual(got['usage'], {'five_hour': {'utilization': 55.0}, 'seven_day': {'utilization': 75.0},
+                                        'extra_usage': {'utilization': 12.0}})
         self.assertRegex(got['key'], r'^org-[0-9a-f]{12}$')
         self.assertNotIn(H_ORG, json.dumps(got))   # a hash of the organisation, never its id
         self.assertEqual(self.calls().count('usage'), 0)   # the CLI's endpoint was not asked
+
+    def test_app_history_a_sample_with_xu_gives_the_percentage_and_enabled_unknown(self):
+        self.write_history(self.sample(NOW - 60, fh=10, sd=20, xu=37))
+        out = D.decide(R.read(cfg_of(), NOW), None, None, cfg_of(), NOW)
+        self.assertEqual(out['extra'], {'enabled': None, 'limit_reached': None, 'utilization': 37.0, 'monthly_limit': None})
+        self.assertEqual(D.extra_text(out['extra']), 'paid extra usage is unknown; used 37 % of the extra budget')
+        self.write_history(self.sample(NOW - 60, fh=10, sd=20))
+        out = D.decide(R.read(cfg_of(), NOW), None, None, cfg_of(), NOW)
+        self.assertEqual(out['extra'], {'enabled': None, 'limit_reached': None, 'utilization': None, 'monthly_limit': None})
 
     def test_app_history_only_the_matching_organisation_counts_and_the_newest_sample_wins(self):
         self.write_history(self.sample(NOW - 100, fh=99, sd=99, org=H_OTHER), self.sample(NOW - 400, fh=10, sd=20),
@@ -3521,13 +3531,40 @@ class SessionUsageCaptureTests(SessionUsageBase):
                 self.assertFalse(U.capture(payload, cfg_of(), NOW))
                 self.assertFalse(os.path.exists(paths.session_usage_path()))
 
-    def test_capture_ignores_the_fable_window_and_extra_usage(self):
+    def test_capture_keeps_the_model_scoped_window_out(self):
         self.assertTrue(self.capture(self.answer(fh=10, sd=20)))
         usage = self.stored()['usage']
-        self.assertEqual(set(usage), {'five_hour', 'seven_day'})
         self.assertNotIn('Fable', json.dumps(usage))
-        self.assertNotIn('extra', json.dumps(usage))
         self.assertEqual(usage['seven_day'], {'utilization': 20.0, 'resets_at': iso(NOW + 3 * 24 * H)})
+
+    def test_capture_an_answer_with_extra_usage_keeps_its_summary(self):
+        extra = {'is_enabled': True, 'monthly_limit': 100, 'utilization': 40, 'spend_limit_reached': False,
+                 'not_kept': 'synthetic-account-data'}
+        answer = self.answer(fh=10, sd=20)
+        answer['plan']['extraUsage'] = extra
+        self.assertTrue(self.capture(answer))
+        self.assertEqual(self.stored()['usage']['extra_usage'],
+                         {'is_enabled': True, 'spend_limit_reached': False, 'utilization': 40, 'monthly_limit': 100})
+        self.assertNotIn('synthetic-account-data', slurp(paths.session_usage_path()))
+        got = U.inspect(cfg_of(), H_ORG, NOW)['reading']
+        self.assertEqual(D.extra_summary(got['usage']),
+                         {'enabled': True, 'limit_reached': False, 'utilization': 40.0, 'monthly_limit': 100.0})
+        # the other names a desktop answer may use
+        answer['plan'].pop('extraUsage')
+        answer['plan']['extra_usage'] = {'enabled': False, 'limit_reached': True, 'percentUsed': 7, 'monthly_limit': 50.5}
+        self.assertTrue(self.capture(answer))
+        self.assertEqual(self.stored()['usage']['extra_usage'],
+                         {'is_enabled': False, 'spend_limit_reached': True, 'utilization': 7, 'monthly_limit': 50.5})
+
+    def test_capture_an_answer_without_extra_usage_keeps_none(self):
+        answer = self.answer(fh=10, sd=20)
+        answer['plan'].pop('extraUsage')
+        answer.pop('extraUsage')
+        self.assertTrue(self.capture(answer))
+        self.assertEqual(set(self.stored()['usage']), {'five_hour', 'seven_day'})
+        answer['plan']['extraUsage'] = {'status': 'ok'}
+        self.assertTrue(self.capture(answer))
+        self.assertNotIn('extra_usage', self.stored()['usage'])
 
     def test_capture_is_atomic_private_and_never_stores_the_raw_organisation(self):
         self.assertTrue(self.capture(self.answer()))

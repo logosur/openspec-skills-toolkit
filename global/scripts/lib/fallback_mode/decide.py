@@ -104,7 +104,11 @@ def extra_text(extra) -> str:
         return text
     if status == 'off':
         return 'paid extra usage is off'
-    return 'paid extra usage is unknown'
+    text = 'paid extra usage is unknown'
+    used = extra.get('utilization')
+    if used is not None:   # a source may know the use and not whether extra usage is enabled
+        text += f'; used {figure(used)} % of the extra budget'
+    return text
 
 
 def counted(usage: dict, cfg: dict, now: float) -> list[dict]:
