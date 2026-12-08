@@ -74,18 +74,22 @@ def cmd_tick(args, cfg, now):
             provider_ok = prev.get('provider_ok')
             notified = prev.get('provider_notified_episode')
             change = None
+            # The latch and the failure streak belong to the provider, so they survive every tick of an episode and
+            # go when the episode ends: the next one starts with a clean count.
+            latched = S.latch_phase(prev, now) == 'waiting'
+            episode_over = decision['mode'] != 'fallback' and not S.forced_in_force(decision, now)
+            latch = None if episode_over else S.latch(prev)
+            streak = 0 if episode_over else prev.get('run_fail_streak')
             watching = C.active(cfg) and (decision['mode'] == 'fallback' or S.forced_in_force(decision, now)
                                           or runs_queued())
-            if watching and not prev.get('provider_credit_refused'):
+            if watching and not latched:
                 provider_ok = provider.check(cfg)['ok']
                 change = provider.change(prev.get('provider_ok'), provider_ok, decision['episode'], notified)
                 if change == 'down':
                     notified = decision['episode']
-            elif prev.get('provider_credit_refused'):
-                provider_ok = False
 
-            new = dict(decision, provider_ok=provider_ok, provider_notified_episode=notified,
-                       provider_credit_refused=bool(prev.get('provider_credit_refused')))
+            new = dict(decision, provider_ok=provider_ok, provider_notified_episode=notified, provider_latch=latch,
+                       run_fail_streak=streak)
             S.write(new, now)
             S.sync_flag(new, now)
     except OSError as exc:
@@ -94,7 +98,7 @@ def cmd_tick(args, cfg, now):
     if decision['event']:
         N.announce(decision['event'], now, decision['episode'], decision['reason'], decision.get('extra'))
     if change == 'down':
-        N.announce('provider-down', now, decision['episode'])
+        N.announce('provider-down', now, decision['episode'], service=bool(cfg['provider']['service'].strip()))
     elif change == 'up':
         S.log_flip(now, 'provider-up', decision['episode'], 'the provider answers again')
     if C.active(cfg) and decision['mode'] == 'anthropic' and not S.forced_in_force(decision, now):
@@ -121,7 +125,7 @@ def status_data(cfg: dict, now: float) -> dict:
     active = C.active(cfg)
     reading_at = st.get('reading_at')
     return {
-        'mode': st['mode'], 'enabled': bool(cfg['enabled']), 'model_configured': C.model_set(cfg),
+        'mode': st['mode'], 'now': now, 'enabled': bool(cfg['enabled']), 'model_configured': C.model_set(cfg),
         'active': active, 'episode': st.get('episode', 0), 'since': st.get('since'), 'reason': st.get('reason'),
         'unusable': st.get('unusable'), 'state_age_s': st.get('age'), 'stored_mode': st.get('stored_mode'),
         'reading_trusted': st.get('trusted'), 'reading_at': reading_at, 'problem': st.get('problem'),
@@ -131,7 +135,9 @@ def status_data(cfg: dict, now: float) -> dict:
         'paid_extra': D.paid_extra(st.get('extra')),
         'threshold_pct': cfg['threshold_pct'], 'threshold_pct_by_window': cfg['threshold_pct_by_window'],
         'reading_age_s': now - reading_at if isinstance(reading_at, (int, float)) else None,
-        'provider_ok': st.get('provider_ok'), 'forced': st.get('forced') if S.forced_in_force(st, now) else None,
+        'provider_ok': st.get('provider_ok'),
+        'provider_latch': S.latch(st), 'provider_waiting': S.latch_phase(st, now) == 'waiting',
+        'run_fail_streak': st.get('run_fail_streak'), 'forced': st.get('forced') if S.forced_in_force(st, now) else None,
         'in_fallback': S.in_fallback(st, now), 'launcher_error': B.error(),
     }
 
@@ -175,6 +181,12 @@ def status_line(s: dict) -> str:
                      + (f' ({why})' if why else ''))
     if s['provider_ok'] is not None:
         parts.append('provider ' + ('ok' if s['provider_ok'] else 'NOT answering'))
+    latch = S.latch(s)
+    if latch:
+        phase = S.latch_phase(s, s['now'])
+        why = 'out of credit' if latch.get('reason') == 'credit_refused' else 'not answering'
+        parts.append(f'reserve provider {why}: the work waits' + (
+            f' (a probe is released after {stamp(latch["until"])})' if phase == 'waiting' else ' (one run is released as a probe)'))
     if s['forced']:
         scope = f', session {s["forced"]["session"]}' if s['forced'].get('session') else ''
         parts.append(f'forced until {stamp(s["forced"]["until"])}{scope}')
@@ -264,11 +276,15 @@ def cmd_doctor(args, cfg, now):
         report(False, f'state is {st["unusable"]}: run `fallback-mode tick`')
     res = systemctl('is-active', TIMER)
     report(bool(res and res.stdout.strip() == 'active'), f'timer {TIMER} active')
-    answering = provider.probe(cfg['provider']['health_url'])
-    needed = st.get('mode') == 'fallback' or runs_queued()
-    report(answering, 'provider answers its health URL' + ('' if answering or needed else
-                                                          ' (asleep: the launcher starts it when needed)'),
-           fails=needed)
+    if not cfg['provider']['health_url'].strip():
+        # Optional by design (D5): a provider without a health URL counts as available and is known by its runs.
+        print('ok    provider health URL not configured: the provider is known by its runs')
+    else:
+        answering = provider.probe(cfg['provider']['health_url'])
+        needed = st.get('mode') == 'fallback' or runs_queued()
+        report(answering, 'provider answers its health URL' + ('' if answering or needed else
+                                                              ' (asleep: the launcher starts it when needed)'),
+               fails=needed)
     report(os.path.isfile(os.path.join(paths.claude_dir(), 'scripts', LAUNCHER)), f'launcher scripts/{LAUNCHER} installed')
     print('fallback-mode doctor: ' + ('all good' if not problems else f'{len(problems)} problem(s)'))
     return OK if not problems else FAILED
@@ -333,8 +349,8 @@ def prepare_immediate_run(cfg, now):
     """An --now run does not wait for the timer: probe once, persist the health and let dispatch start it at once."""
     with S.locked():
         stored = S.fresh_raw(now, cfg['state_max_age_s'])
-        if stored and stored.get('provider_credit_refused'):
-            return
+        if stored and S.latch_phase(stored, now) == 'waiting':
+            return   # the provider is latched: `--now` does not get around the wait
         new = dict(stored or D.base_state(None))
         provider_ok = provider.check(cfg)['ok']
         episode = new.get('episode', 0)
@@ -345,7 +361,7 @@ def prepare_immediate_run(cfg, now):
         S.write(new, now)
         S.sync_flag(new, now)
     if change == 'down':
-        N.announce('provider-down', now, episode)
+        N.announce('provider-down', now, episode, service=bool(cfg['provider']['service'].strip()))
 
 
 def cmd_run(args, cfg, now):

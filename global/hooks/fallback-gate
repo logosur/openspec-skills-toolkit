@@ -195,6 +195,15 @@ def prompt_decision(payload, cfg, current, now):
                                  'additionalContext': TYPED_CONTEXT + ' ' + extra_sentence(current)}})
 
 
+def waiting_sentence(current) -> str:
+    """Added to a refusal of delegation while the reserve provider is latched: the reason then says that the work
+    waits for it and goes nowhere else."""
+    if not S.latch(current):
+        return ''
+    return (' The reserve provider is latched (out of credit, or not answering): the work waits for the reserve '
+            'provider; nothing moves to another provider or to the plan.')
+
+
 def allowed_after_cap(tool, tool_input):
     if tool.startswith('mcp__ccd_turn__') or tool in ('mcp__ccd_session_mgmt__stop_session', 'stop_session'):
         return True
@@ -328,7 +337,7 @@ def desktop_decision(payload, cfg, current):
             record.update(noticed=True, calls=0)
             reason = notice_text(current)
             if tool in SESSION_TOOLS:
-                reason += ' Use `fallback-mode run add` instead of this subagent or session tool.'
+                reason += ' Use `fallback-mode run add` instead of this subagent or session tool.' + waiting_sentence(current)
             deny(reason)
             return
         if record.get('calls', 0) >= cfg['handoff_max_calls']:
@@ -336,13 +345,14 @@ def desktop_decision(payload, cfg, current):
                 return
             reason = f'Fallback hand-off budget is spent ({cfg["handoff_max_calls"]} calls): end the turn.'
             if tool in SESSION_TOOLS:
-                reason += ' Use `fallback-mode run add` for remaining work.'
+                reason += ' Use `fallback-mode run add` for remaining work.' + waiting_sentence(current)
             deny(reason)
             return
         record['calls'] = record.get('calls', 0) + 1
         if tool in SESSION_TOOLS:
             deny('Fallback mode does not start subagents or app sessions on the plan; use '
-                 '`fallback-mode run add --cwd <worktree> --brief-file <brief> --check <command>` instead.')
+                 '`fallback-mode run add --cwd <worktree> --brief-file <brief> --check <command>` instead.'
+                 + waiting_sentence(current))
             return
 
 

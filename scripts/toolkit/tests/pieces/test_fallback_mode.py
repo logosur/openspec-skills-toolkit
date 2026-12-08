@@ -71,6 +71,20 @@ class Base(unittest.TestCase):
         with open(os.path.join(self.config_dir, 'fallback-mode.json'), 'w') as fh:
             fh.write(data if isinstance(data, str) else json.dumps(data))
 
+    def patch_config(self, data):
+        """Change entries of the machine's piece and keep the rest (objects are merged entry by entry)."""
+        path = os.path.join(self.config_dir, 'fallback-mode.json')
+        with open(path) as fh:
+            current = json.load(fh)
+
+        def merge(base, over):
+            for key, value in over.items():
+                base[key] = merge(base[key], value) if isinstance(value, dict) and isinstance(base.get(key), dict) \
+                    else value
+            return base
+
+        self.set_config(merge(current, data))
+
     def stub(self, name, body='exit 0'):
         """An executable stub in the first PATH directory; returns its path."""
         path = os.path.join(self.bin, name)
@@ -767,12 +781,40 @@ class ProviderTests(Base):
         except OSError:
             return []
 
+    def test_provider_without_health_url_is_available_and_touches_nothing(self):
+        """No health URL: no socket, no systemctl, and the provider counts as available."""
+        self.systemctl_stub()
+
+        def no_socket(*_args, **_kwargs):
+            raise AssertionError('the health check opened a socket')
+
+        with mock.patch.dict(os.environ, {'PATH': self.bin}), \
+                mock.patch('socket.socket', side_effect=no_socket), \
+                mock.patch.object(P, 'probe', side_effect=AssertionError('a probe was sent')):
+            for start in (True, False):
+                self.assertEqual(P.check(self.provider_cfg(''), start=start),
+                                 {'ok': True, 'started': False, 'checked': False})
+            self.assertEqual(P.check(self.provider_cfg('   ')), {'ok': True, 'started': False, 'checked': False})
+        self.assertEqual(self.systemctl_calls(), [])
+
+    def test_provider_without_a_service_is_probed_but_never_started(self):
+        server = self.server()
+        self.systemctl_stub()
+        cfg = self.provider_cfg(server.url)
+        cfg['provider']['service'] = ''
+        with mock.patch.dict(os.environ, {'PATH': self.bin}):
+            got = P.check(cfg, start=True)
+        self.assertEqual(got, {'ok': False, 'started': False, 'checked': True})
+        self.assertEqual(self.systemctl_calls(), [])
+        self.assertEqual(server.requests, ['/api/version'])
+
     def test_provider_answering_is_ok_and_nothing_is_started(self):
         server = self.server()
         open(self.up_file, 'w').close()
         self.systemctl_stub()
         with mock.patch.dict(os.environ, {'PATH': self.bin}):
-            self.assertEqual(P.check(self.provider_cfg(server.url)), {'ok': True, 'started': False})
+            self.assertEqual(P.check(self.provider_cfg(server.url)),
+                             {'ok': True, 'started': False, 'checked': True})
         self.assertEqual(self.systemctl_calls(), [])
         self.assertEqual(server.requests, ['/api/version'])   # a metadata GET only
 
@@ -781,7 +823,7 @@ class ProviderTests(Base):
         self.systemctl_stub(touch_up=True)   # starting the service makes the stub answer
         with mock.patch.dict(os.environ, {'PATH': self.bin}):
             got = P.check(self.provider_cfg(server.url))
-        self.assertEqual(got, {'ok': True, 'started': True})
+        self.assertEqual(got, {'ok': True, 'started': True, 'checked': True})
         self.assertEqual(self.systemctl_calls(), ['--user start stub.service'])
 
     def test_provider_that_stays_down_is_not_ok_and_the_service_is_started_only_once(self):
@@ -789,7 +831,7 @@ class ProviderTests(Base):
         self.systemctl_stub()
         with mock.patch.dict(os.environ, {'PATH': self.bin}):
             got = P.check(self.provider_cfg(server.url, wait=1))
-        self.assertEqual(got, {'ok': False, 'started': True})
+        self.assertEqual(got, {'ok': False, 'started': True, 'checked': True})
         self.assertEqual(self.systemctl_calls(), ['--user start stub.service'])
 
     def test_provider_refusing_connections_is_not_ok(self):
@@ -803,14 +845,26 @@ class ProviderTests(Base):
     def test_provider_without_systemctl_is_not_ok_and_does_not_raise(self):
         server = self.server()
         with mock.patch.dict(os.environ, {'PATH': self.bin}):   # no systemctl stub on this PATH
-            self.assertEqual(P.check(self.provider_cfg(server.url)), {'ok': False, 'started': False})
+            self.assertEqual(P.check(self.provider_cfg(server.url)), {'ok': False, 'started': False, 'checked': True})
+        self.assertEqual(server.requests, ['/api/version'])
 
     def test_provider_check_without_start_never_touches_systemctl(self):
         server = self.server()
         self.systemctl_stub(touch_up=True)
         with mock.patch.dict(os.environ, {'PATH': self.bin}):
-            self.assertEqual(P.check(self.provider_cfg(server.url), start=False), {'ok': False, 'started': False})
+            self.assertEqual(P.check(self.provider_cfg(server.url), start=False),
+                             {'ok': False, 'started': False, 'checked': True})
         self.assertEqual(self.systemctl_calls(), [])
+
+    def test_provider_the_notice_names_a_start_attempt_only_with_a_service(self):
+        with_service, without = N.texts('provider-down', service=True), N.texts('provider-down', service=False)
+        self.assertIn('could not be started', with_service[1])
+        self.assertNotIn('start', without[1])
+        self.assertNotIn('start', N.texts('credit-out')[1])
+        for kind in ('provider-down', 'provider-up', 'credit-out', 'credit-back', 'unavailable'):
+            title, text = N.texts(kind, service=True)
+            self.assertTrue(title and text, kind)
+            self.assertNotIn('kimi', (title + text).lower())   # no provider name in a notice
 
     def test_provider_a_change_to_false_notices_once_per_episode(self):
         self.assertEqual(P.change(True, False, 3, None), 'down')
@@ -972,7 +1026,7 @@ class CliTests(CliBase):
         self.run_cli('tick', now=NOW + 120)
         state = self.state()
         self.assertEqual((state['mode'], state['provider_ok']), ('fallback', False))
-        down = [n for n in self.notices() if n.startswith('notify|Fallback provider is not answering')]
+        down = [n for n in self.notices() if n.startswith('notify|Reserve provider is not answering')]
         self.assertEqual(len(down), 1)
         self.assertIn('provider-down', slurp(S.flips_log()))
         self.assertIn('NOT answering', self.run_cli('status').stdout)
@@ -1144,6 +1198,21 @@ class CliTests(CliBase):
         out = self.doctor_of()
         self.assertEqual((out.returncode, out.stdout.count('FAIL')), (0, 0), out.stdout)
         self.assertIn('provider base URL configured', out.stdout)
+
+    def test_cli_doctor_without_a_health_url_passes_and_says_not_configured(self):
+        self.account(usage=usage_answer(five=10))
+        self.run_cli('tick')
+        self.install_launcher()
+        self.enable(provider=self.synthetic_provider(health_url='', service=''))
+        calls = len(self.server.requests) if self.server else 0
+        out = self.run_cli('doctor')
+        self.assertEqual((out.returncode, out.stdout.count('FAIL')), (0, 0), out.stdout)
+        self.assertIn('health URL not configured', out.stdout)
+        self.assertNotIn('health URL (', out.stdout)
+        out = self.run_cli('tick')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIsNone(json.loads(self.run_cli('status', '--json').stdout)['provider_ok'])
+        self.assertNotIn('provider', out.stdout)   # nothing was checked, so nothing is claimed
 
     def test_cli_doctor_the_token_is_never_in_the_configuration(self):
         out = self.doctor_of(auth_token='synthetic-leftover-value')
@@ -2531,6 +2600,27 @@ class GateNoNetworkTests(GateBase):
         self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'errors.log')))
 
 
+class GateLatchTests(GateBase):
+    def test_gate_a_latched_reserve_provider_keeps_the_gate_on_and_says_the_work_waits(self):
+        """With the provider latched, delegation is still refused and the reason says where the work waits."""
+        self.activate(provider_latch={'reason': 'credit_refused', 'since': NOW, 'until': NOW + 3600})
+        for tool in ('Agent', 'mcp__ccd_session__start_session'):
+            out = self.hook(event='PreToolUse', tool=tool, tool_input={})
+            reason = out['hookSpecificOutput']['permissionDecisionReason']
+            self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
+            self.assertIn('the work waits for the reserve provider', reason)
+            self.assertIn('nothing moves to another provider or to the plan', reason)
+            self.assertIn('fallback-mode run add', reason)
+        stored = json.loads(slurp(S.state_file()))
+        self.assertEqual(stored['mode'], 'fallback')   # a refusal changes neither the mode nor the latch
+        self.assertEqual(stored['provider_latch']['reason'], 'credit_refused')
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Read', tool_input={}))
+        self.activate()   # without a latch the reason does not speak of waiting
+        reason = self.hook(event='PreToolUse', tool='Agent', tool_input={})['hookSpecificOutput'][
+            'permissionDecisionReason']
+        self.assertNotIn('the work waits for the reserve provider', reason)
+
+
 class GateFailopenTests(GateBase):
     def test_gate_failopen_malformed_input_prints_nothing_and_logs(self):
         for raw in ('{not json', '[1,2]', '"text"', ''):
@@ -2928,7 +3018,7 @@ class RunAddTests(RunBase):
         self.assertEqual(self.row(run_id)['status'], 'done')
         state = self.state()
         self.assertEqual((state['mode'], state['episode']), ('anthropic', 0))
-        self.assertFalse(state['provider_credit_refused'])
+        self.assertIsNone(state['provider_latch'])
         self.assertIs(state['provider_ok'], True)
         self.assertFalse(os.path.exists(S.flag_file()))
 
@@ -2991,7 +3081,7 @@ print("RESULT: done")
         token = 'synthetic-reserve-token'
         self.enable()
         self.enable(provider=dict(C.load()['provider'], auth=self.credential()))
-        self.launcher('printf "provider error: HTTP 402 key=%s\\n" "$(cat "$RESERVE_TOKEN_FILE")" >&2\n'
+        self.launcher('printf "provider error: HTTP 500 key=%s\\n" "$(cat "$RESERVE_TOKEN_FILE")" >&2\n'
                       'printf "RESULT: done\\n"\n')
         self.account(usage=usage_answer(five=10))
         self.run_cli('tick')
@@ -3002,7 +3092,7 @@ print("RESULT: done")
         run_id = out.stdout.strip().splitlines()[0]
         self.assertEqual(self.result(run_id)['outcome'], 'failed')
         log = slurp(os.path.join(self.state_dir, 'runs', run_id, 'output.log'))
-        self.assertIn('provider error: HTTP 402 key=[credential]', log)
+        self.assertIn('provider error: HTTP 500 key=[credential]', log)
         self.assertIn('check saw [credential]', log)
         self.assertEqual(self.files_with(token, self.state_dir, self.tree, self.home), [])
 
@@ -3112,37 +3202,17 @@ fi
         self.assertEqual(self.row(run_id)['status'], 'done')
         self.assertNotIn('run --kind', slurp(os.path.join(self.tmp, 'heavy.log')))
 
-    def test_run_exec_credit_refusal_does_not_revive_stale_fallback_or_its_active_flag(self):
+    def test_run_exec_a_refusal_never_revives_a_stale_fallback_or_its_active_flag(self):
         stale = fallback_state(episode=9, provider_ok=True)
         S.write(stale, NOW - 30 * 60)
         S.sync_flag(stale, NOW - 30 * 60)
+        before = os.stat(S.state_file()).st_mtime_ns
         self.assertTrue(os.path.exists(S.flag_file()))
-        with mock.patch.object(RUN.N, 'announce'):
-            RUN.mark_credit_refused({'episode': 9}, NOW)
-        state = self.state()
-        self.assertEqual((state['mode'], state['episode']), ('anthropic', 0))
-        self.assertIs(state['provider_ok'], False)
-        self.assertIs(state['provider_credit_refused'], True)
-        self.assertFalse(os.path.exists(S.flag_file()))
-
-    def test_run_exec_credit_refusal_does_not_revive_stale_episode_between_reads(self):
-        stale = fallback_state(episode=9, provider_ok=True)
-        S.write(stale, NOW - 30 * 60)
-        S.sync_flag(stale, NOW - 30 * 60)
-        original_read = S.read
-
-        def write_fresh_state_before_second_read(now, max_age_s):
-            fresh = {'mode': 'anthropic', 'episode': 10, 'provider_ok': True}
-            S.write(fresh, now)
-            S.sync_flag(fresh, now)
-            return original_read(now, max_age_s)
-
-        with mock.patch.object(S, 'read', side_effect=write_fresh_state_before_second_read):
-            with mock.patch.object(RUN.N, 'announce'):
-                RUN.mark_credit_refused({'episode': 9}, NOW)
-        state = self.state()
-        self.assertEqual((state['mode'], state['episode']), ('anthropic', 0))
-        self.assertFalse(os.path.exists(S.flag_file()))
+        self.assertIsNone(RUN.record_end(True, 'credit_refused', NOW, cfg_of()))
+        self.assertIsNone(RUN.record_end(False, 'model_failed', NOW, cfg_of()))
+        self.assertEqual(os.stat(S.state_file()).st_mtime_ns, before)   # nothing was written
+        self.assertTrue(os.path.exists(S.flag_file()))                 # and the flag was not touched
+        self.assertIsNone(self.state()['provider_latch'])
 
     def test_run_exec_credit_refusal_ignores_http_status_in_model_output(self):
         self.assertFalse(RUN.credit_refused('handler returned HTTP 402 in the new test', cfg_of()))
@@ -3150,30 +3220,14 @@ fi
         run_id, _ = self.add_inline(body='printf "provider answered HTTP 402: credit exhausted\\nRESULT: done\\n"')
         self.assertEqual(self.result(run_id)['outcome'], 'done')
         self.assertIs(self.state()['provider_ok'], True)
-
-    def test_run_exec_credit_refusal_marks_the_provider_down_and_keeps_the_next_run_queued(self):
-        self.execute_inline()
-        second_tree = self.make_worktree(self.repo, 'tree-a2', 'feature/a2')
-        first = self.add()
-        second = self.add(cwd=second_tree)
-        self.launcher('printf "provider answered HTTP 402: credit exhausted\\n" >&2')
-        out = self.run_cli('tick', env={'SYSTEMD_STUB_EXECUTE': '1'})
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertEqual(self.row(first)['status'], 'failed')
-        self.assertEqual(self.row(first)['reason'], 'credit_refused')
-        self.assertEqual(self.row(second)['status'], 'pending')
-        self.assertIs(self.state()['provider_ok'], False)
-        calls = len(self.systemd_calls())
-        self.run_cli('tick', now=NOW + 60, env={'SYSTEMD_STUB_EXECUTE': '1'})
-        self.assertEqual(self.row(second)['status'], 'pending')
-        self.assertEqual(len(self.systemd_calls()), calls)
+        self.assertIsNone(self.state()['provider_latch'])
 
     def test_run_exec_structured_cli_credit_error_is_recognised(self):
         self.execute_inline()
         run_id, _ = self.add_inline(
             body="printf '%s\\n' '{\"error\":{\"status\":402,\"message\":\"credit exhausted\"}}' >&2")
-        self.assertEqual(self.result(run_id)['reason'], 'credit_refused')
-        self.assertFalse(self.state()['provider_ok'])
+        self.assertEqual((self.row(run_id)['status'], self.row(run_id)['reason']), ('pending', 'credit_refused'))
+        self.assertEqual(self.state()['provider_latch']['reason'], 'credit_refused')
 
     def test_run_exec_a_failed_unit_start_leaves_the_run_pending(self):
         self.enable()
@@ -3182,6 +3236,201 @@ fi
         run_id = self.add()
         self.run_cli('tick')
         self.assertEqual(self.row(run_id)['status'], 'pending')
+
+
+class RunLatchTests(RunBase):
+    """The unavailable latch of the reserve provider (design D5 and D6): out of credit, or known by its failed runs."""
+
+    REFUSAL = 'printf "provider answered HTTP 402: credit exhausted\\n" >&2'
+    FAILURE = 'printf "provider error: connection refused\\n" >&2\nexit 1'
+    ANSWER = 'printf "RESULT: done\\n"'
+    EXECUTE = {'SYSTEMD_STUB_EXECUTE': '1'}
+
+    def refuse(self):
+        self.launcher(self.REFUSAL)
+
+    def answer(self):
+        self.launcher(self.ANSWER)
+
+    def tick(self, at=NOW):
+        out = self.run_cli('tick', now=at, env=self.EXECUTE)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        return out
+
+    def queue(self, count):
+        """`count` pending runs, one per worktree, in queue order."""
+        return [self.add(cwd=self.make_worktree(self.repo, f'tree-{n}', f'feature/{n}')) for n in range(count)]
+
+    def latch(self):
+        return self.state()['provider_latch']
+
+    def test_run_latch_first_refusal_waits_and_one_probe_is_released_after_the_interval(self):
+        self.execute_inline()
+        first, second = self.queue(2)
+        self.refuse()
+        self.tick()
+        row = self.row(first)
+        self.assertEqual((row['status'], row['attempts'], row['reason']), ('pending', 1, 'credit_refused'))
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'runs', first, 'result.json')))
+        self.assertEqual(self.row(second)['status'], 'pending')
+        self.assertEqual((self.latch()['reason'], self.latch()['until']), ('credit_refused', NOW + 60 * 60))
+        self.assertEqual(self.state()['mode'], 'fallback')   # the gate stays on
+        self.assertEqual([n for n in self.notices() if 'out of credit' in n], ['notify|Reserve provider out of credit'])
+        self.assertIn('out of credit: the work waits', self.run_cli('status').stdout)
+        self.assertTrue(json.loads(self.run_cli('status', '--json').stdout)['provider_waiting'])
+        calls = len(self.systemd_calls())
+        for minute in (20, 40, 59):
+            self.tick(NOW + minute * 60)
+        self.assertEqual(len(self.systemd_calls()), calls)   # the work waits
+        self.assertEqual([(self.row(r)['status'], self.row(r)['attempts']) for r in (first, second)],
+                         [('pending', 1), ('pending', 0)])
+        # `--now` does not get around the wait either
+        out = self.run_cli('run', 'add', '--cwd', self.make_worktree(self.repo, 'tree-x', 'feature/x'),
+                           '--brief-file', self.brief(), '--check', 'exit 0', '--now', now=NOW + 59 * 60 + 30,
+                           env=self.EXECUTE)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        third = out.stdout.strip()
+        self.assertEqual((self.row(third)['status'], len(self.systemd_calls()) - calls), ('pending', 0),
+                         (self.row(third), out.stdout + out.stderr))
+        self.cancel(third)
+        # 61 minutes after the refusal: exactly one run, the oldest, is released as the probe
+        self.tick(NOW + 61 * 60)
+        self.assertEqual(len(self.systemd_calls()), calls + 1)
+        self.assertEqual(self.row(first)['attempts'], 2)
+        self.assertEqual(self.row(first)['status'], 'pending')
+        self.assertEqual(self.row(second)['attempts'], 0)
+        self.assertEqual(self.latch()['until'], NOW + 61 * 60 + 60 * 60)   # refused again: the latch starts again
+        self.assertEqual([n for n in self.notices() if 'out of credit' in n], ['notify|Reserve provider out of credit'])
+
+    def cancel(self, run_id):
+        out = self.run_cli('run', 'cancel', run_id)
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_run_latch_too_many_attempts_end_the_run_failed(self):
+        self.execute_inline()
+        self.patch_config({'runs': {'max_attempts': 2}})
+        (run_id,) = self.queue(1)
+        self.refuse()
+        self.tick()
+        self.assertEqual((self.row(run_id)['status'], self.row(run_id)['attempts']), ('pending', 1))
+        self.tick(NOW + 61 * 60)
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['attempts'], row['reason']), ('failed', 2, 'credit_refused'))
+        self.assertEqual(self.result(run_id)['outcome'], 'failed')
+        self.tick(NOW + 3 * 60 * 60)
+        self.assertEqual(self.row(run_id)['status'], 'failed')   # and it stays so
+        out = self.run_cli('run', 'wait', run_id, '--timeout', '1')
+        self.assertEqual((out.returncode, out.stdout.strip()), (1, f'{run_id} failed: credit_refused'))
+
+    def test_run_latch_the_quota_is_back_clears_the_latch_and_the_next_run_starts(self):
+        self.execute_inline()
+        first, second = self.queue(2)
+        self.refuse()
+        self.tick()
+        self.answer()
+        self.tick(NOW + 61 * 60)
+        self.assertEqual(self.row(first)['status'], 'done')
+        self.assertIsNone(self.latch())
+        self.assertEqual(self.state()['run_fail_streak'], 0)
+        self.assertEqual([n for n in self.notices() if 'answers again' in n], ['notify|Reserve provider answers again'])
+        self.tick(NOW + 62 * 60)   # the dispatcher runs again: the next pending run starts
+        self.assertEqual(self.row(second)['status'], 'done')
+        self.assertEqual(len([n for n in self.notices() if 'answers again' in n]), 1)
+        self.assertNotIn('work waits', self.run_cli('status').stdout)
+
+    def test_run_latch_the_retried_brief_says_a_previous_attempt_was_cut(self):
+        prompt = os.path.join(self.tmp, 'prompt')
+        self.execute_inline()
+        self.queue(1)
+        self.launcher(f'cat > "{prompt}"\n' + self.REFUSAL)
+        self.tick()
+        self.assertNotIn('previous attempt', slurp(prompt))
+        self.launcher(f'cat > "{prompt}"\n' + self.ANSWER)
+        self.tick(NOW + 61 * 60)
+        text = slurp(prompt)
+        self.assertIn('A previous attempt at this brief was cut', text)
+        self.assertLess(text.index('A previous attempt'), text.index('do X'))   # before the brief
+        self.assertTrue(text.endswith('do X\n'))
+
+    def test_run_latch_nothing_moves_to_another_provider(self):
+        self.execute_inline()
+        (run_id,) = self.queue(1)
+        self.refuse()
+        self.tick()
+        config = json.loads(slurp(os.path.join(self.config_dir, 'fallback-mode.json')))['provider']
+        for command in (['status'], ['doctor'], ['run', 'list'], ['tick']):
+            self.run_cli(*command, env=self.EXECUTE)
+        after = json.loads(slurp(os.path.join(self.config_dir, 'fallback-mode.json')))['provider']
+        self.assertEqual((after['base_url'], after['model']), (config['base_url'], config['model']))
+        self.assertEqual(len(C.load()['provider']['base_url']), len(config['base_url']) if config['base_url'] else 0)
+        self.assertEqual(self.state()['mode'], 'fallback')
+        self.assertEqual(self.row(run_id)['status'], 'pending')
+
+    def test_run_latch_a_provider_without_health_url_is_known_by_its_failed_runs(self):
+        self.enable()
+        self.patch_config({'provider': {'health_url': '', 'service': ''}, 'runs': {'max_parallel': 1}})
+        self.account(usage=usage_answer(five=90))
+        self.tick()
+        self.assertIs(self.state()['provider_ok'], True)   # nothing to ask: it counts as available
+        first, second, third = self.queue(3)
+        self.launcher(self.FAILURE)
+        for run_id, streak in ((first, 1), (second, 2)):
+            self.tick(NOW + streak * 60)
+            self.assertEqual((self.row(run_id)['status'], self.state()['run_fail_streak']), ('failed', streak))
+            self.assertIsNone(self.latch())
+        self.tick(NOW + 3 * 60)
+        self.assertEqual(self.state()['run_fail_streak'], 3)
+        self.assertEqual(self.latch()['reason'], 'failed_runs')
+        self.assertEqual([n for n in self.notices() if 'not answering' in n], ['notify|Reserve provider is not answering'])
+        fourth = self.add(cwd=self.make_worktree(self.repo, 'tree-9', 'feature/9'))
+        calls = len(self.systemd_calls())
+        self.tick(NOW + 30 * 60)
+        self.assertEqual((self.row(fourth)['status'], len(self.systemd_calls())), ('pending', calls))
+        self.answer()
+        self.tick(NOW + 64 * 60)   # the probe ends well: the count starts from zero and the next run starts
+        self.assertEqual(self.row(fourth)['status'], 'done')
+        self.assertIsNone(self.latch())
+        self.assertEqual(self.state()['run_fail_streak'], 0)
+        self.assertEqual(len([n for n in self.notices() if 'not answering' in n]), 1)   # told once
+        self.assertIn('provider-up', slurp(S.flips_log()))
+
+    def test_run_latch_a_run_that_ends_in_any_other_way_resets_the_count(self):
+        S.write(fallback_state(), NOW)
+        without_url = cfg_of(provider=dict(C.DEFAULTS['provider'], model='m:cloud', health_url=''))
+        with_url = cfg_of(provider=dict(C.DEFAULTS['provider'], model='m:cloud', health_url='http://synthetic.invalid'))
+        for reason in ('done', 'blocked', 'check_failed', 'timeout', 'missing_result', 'stopped'):
+            with self.subTest(reason=reason):
+                self.assertEqual([RUN.record_end(False, 'model_failed', NOW, without_url) for _ in range(3)],
+                                 [None, None, 'unavailable'])
+                self.assertEqual((self.state()['run_fail_streak'], self.latch()['reason']), (3, 'failed_runs'))
+                # a further failure under the latch restarts the interval and is not told again
+                self.assertIsNone(RUN.record_end(False, 'launcher_error', NOW + 60, without_url))
+                self.assertEqual(self.latch()['until'], NOW + 60 + 60 * 60)
+                self.assertEqual(RUN.record_end(False, reason, NOW, without_url), 'provider-up')
+                self.assertEqual((self.state()['run_fail_streak'], self.latch()), (0, None))
+        # with a health URL the tick's probe judges the provider: failed runs never latch it
+        self.assertEqual([RUN.record_end(False, 'model_failed', NOW, with_url) for _ in range(5)], [None] * 5)
+        self.assertEqual(self.state()['run_fail_streak'], 5)
+        self.assertIsNone(self.latch())
+
+    def test_run_latch_the_latch_is_gone_after_the_episode_ends(self):
+        self.execute_inline()
+        (run_id,) = self.queue(1)
+        self.refuse()
+        self.tick()
+        self.assertIsNotNone(self.latch())
+        # the episode ends more than `min_dwell_s` after it began (the dwell rule keeps a short episode in place)
+        self.account(usage=usage_answer(five=10, now=NOW + 11 * 60))
+        self.tick(NOW + 11 * 60)
+        state = self.state()
+        self.assertEqual((state['mode'], state['provider_latch'], state['run_fail_streak']), ('anthropic', None, 0))
+        self.assertEqual(self.row(run_id)['status'], 'cancelled')   # an ordinary run outside the reserve mode
+
+    def test_run_latch_a_state_of_the_previous_version_still_reads(self):
+        """The previous version stored `provider_credit_refused`; the new one ignores the unknown key."""
+        S.write(fallback_state(provider_credit_refused=True), NOW)
+        self.assertIsNone(S.latch(S.read(NOW, 600)))
+        self.assertNotIn('provider_credit_refused', self.state())
 
 
 class RunWaitTests(RunBase):
@@ -3325,7 +3574,8 @@ class ConfigTests(Base):
         self.assertEqual(cfg['provider']['model'], 'm:cloud')
         self.assertEqual(cfg['provider']['service'], 'x.service')
         self.assertEqual(cfg['provider']['base_url'], C.DEFAULTS['provider']['base_url'])   # untouched entry kept
-        self.assertEqual(cfg['runs'], {'max_parallel': 3, 'timeout_min': 240})
+        self.assertEqual(cfg['runs'], {'max_parallel': 3, 'timeout_min': 240, 'fail_streak': 3, 'max_attempts': 5,
+                                       'credit_retry_min': 60})
         self.assertTrue(C.active(cfg))
 
     def test_config_wrong_type_keeps_the_default(self):

@@ -79,23 +79,24 @@ Rules for every task:
 
 ## 4. Optional health and service (RP: optional health; known by its runs)
 
-- [ ] 4.1 `provider.check` with empty `health_url` or `service`; `doctor` and the notices accordingly (D5). Check:
+- [x] 4.1 `provider.check` with empty `health_url` or `service`; `doctor` and the notices accordingly (D5). Check:
   tests «a provider without health URL» (no socket, no `systemctl`), «a provider with health URL», «a local
   service», «the notice names a start attempt only with a unit».
-- [ ] 4.2 Failure streak (`runs.fail_streak`) and the unavailable latch (D5). Check: tests «three runs in a row with a
+- [x] 4.2 Failure streak (`runs.fail_streak`) and the unavailable latch (D5). Check: tests «three runs in a row with a
   provider error», «the provider answers again», «a run that ends in any other way resets the count».
+  *Done with section 5:* both need the same latch (`design.md`, «Tasks 4.1 to 5.4»).
 
 ## 5. Quota exhausted (RP: the work waits; nothing falls through)
 
-- [ ] 5.1 A run refused for credit returns to `pending` with `attempts` and `credit_refused` until
+- [x] 5.1 A run refused for credit returns to `pending` with `attempts` and `credit_refused` until
   `runs.max_attempts`; the added preamble line of a retried brief (D6). Check: tests «first refusal», «too many
   attempts», «the retried brief says a previous attempt was cut».
-- [ ] 5.2 The latch lasts `credit_retry_min`; the dispatcher releases one pending run, the oldest, as the probe (D6).
+- [x] 5.2 The latch lasts `credit_retry_min`; the dispatcher releases one pending run, the oldest, as the probe (D6).
   Check: tests «the work waits», «one probe per interval», «the quota is back».
-- [ ] 5.3 No path changes provider or mode on a refusal; notices «out of credit, work waits» and «answering again».
+- [x] 5.3 No path changes provider or mode on a refusal; notices «out of credit, work waits» and «answering again».
   Check: tests «nothing is moved to another provider», «the gate stays on», «the notices»; the test of the notices
   asserts that no provider name appears.
-- [ ] 5.4 This replaces the latch of F14. Check: the existing tests of the latch that assumed it never clears are
+- [x] 5.4 This replaces the latch of F14. Check: the existing tests of the latch that assumed it never clears are
   rewritten, and the test «the latch is gone after the episode ends» passes.
 
 ## 6. Gate (RP: delegation refused; verification let through; one review)
