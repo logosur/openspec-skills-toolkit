@@ -109,6 +109,29 @@ Choices taken where the tasks left room:
   a refused probe starts the interval again from its refusal.
 - **Task 5.4.** The latch and the failure count are cleared by the tick that ends the episode, together with the
   ordinary pending runs (D35). A `--now` run does not get around the wait.
+- **Task 6.1, the list.** `relay_denied_tools` names `Agent`, `Task`, `advisor`, `SendMessage`, and, with a leading
+  `*`, every tool whose name ends in `start_session`, `spawn_task`, `hand_off_to_session` or `send_message`: so the
+  list names no host. A refusal of these tools comes before the one-time notice and before any budget is counted,
+  and writes no session record.
+- **Task 6.1, the registration.** The hook is registered for PreToolUse with the matcher `.*`, which already covers
+  `advisor` and the messaging tools. Whether the client submits the advisor to the hook is not in the toolkit's
+  hands (F18); the refusal is there for when it does.
+- **Task 6.1, the log.** Every refusal of an episode writes one line to `denials.log` in the state directory: the
+  time, the session, the tool and a kind (`delegation`, `review`, `budget` or `held-prompt`). No prompt, no tool
+  input and no reason text: the held prompts stay in their own journal. With the module off nothing is refused and
+  the file is not written.
+- **Task 6.2.** The budget is counted in the session record, as before. A signal of the watcher that the gate
+  admits (`FALLBACK`, `FALLBACK_END` or `FALLBACK_RUN`) starts a turn and sets the count to zero, like a typed
+  prompt.
+- **Task 6.3.** A marked review is admitted only for a run of the current episode that has ended, with an explicit
+  model, and it is an ordinary call for the notice and the budget: one refused for the notice or the budget is not
+  counted. The reviews are counted in `relay-reviews.json` of the state directory, per episode, for the whole
+  machine: a second supervisor cannot review the same run again.
+- **Task 6.4.** The gate asks git for the main checkout of the session's directory (three seconds at most) and
+  applies the rule of `run add`. When the directory is not a repository, or git does not answer, the project is
+  unknown and the refusal keeps the command that queues a run.
+- **Task 6.5.** `FALLBACK_RUN <run id>` is admitted once per run id when the run's metadata says it belongs to the
+  current episode. A run of another episode, or an id the queue does not know, is held like any automated prompt.
 
 ## Goals / Non-Goals
 

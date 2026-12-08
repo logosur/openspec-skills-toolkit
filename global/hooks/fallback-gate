@@ -39,16 +39,15 @@ NOT_HUMAN_PREFIXES = (
     'Another Claude session sent a message', '<side-sessions-event', '<ci-monitor-event', '<cross-session-message',
     '[SYSTEM NOTIFICATION',
 )
-WATCH_MARKER = re.compile(r'\b(FALLBACK(?:_END)?)\s+(\d+)\b')
+# A watcher's signal in a prompt: `FALLBACK <episode>`, `FALLBACK_END <episode>` or `FALLBACK_RUN <run id>`.
+WATCH_MARKER = re.compile(r'\bFALLBACK(?:_END)?\s+(\d+)\b|\bFALLBACK_RUN\s+([0-9]{8}-[0-9]{6}-[0-9a-f]{6})\b')
+REVIEW_MARK = re.compile(r'\[relay-review ([0-9]{8}-[0-9]{6}-[0-9a-f]{6})\]')
 TYPED_CONTEXT = (
     'Fallback mode is active because the plan is nearly spent. Keep this turn short and put remaining work in '
     'fallback-model runs with `fallback-mode run add`; do not use the advisor or create new sessions.'
 )
-SESSION_TOOLS = {
-    'Agent', 'Task', 'mcp__ccd_session__start_session', 'mcp__ccd_session__spawn_task',
-    'mcp__ccd_session__hand_off_to_session',
-}
 NOTICE = 'Fallback mode is active.'   # the full text is built per episode from the state (notice_text)
+RUN_ADD = ('`fallback-mode run add --cwd <worktree> --brief-file <brief> --check <command>`')
 
 
 def extra_sentence(current) -> str:
@@ -78,17 +77,138 @@ def log_exception():
     log_text(traceback.format_exc())
 
 
+def log_denial(session, tool, kind):
+    """One line per refusal in the gate's own log: when, which session, which tool and why (never a prompt or a
+    tool input). The log stays absent while the module is off: nothing is refused then."""
+    try:
+        os.makedirs(paths.state_dir(), exist_ok=True)
+        with open(os.path.join(paths.state_dir(), 'denials.log'), 'a') as fh:
+            name = re.sub(r'[^A-Za-z0-9_.-]', '_', tool or '')
+            fh.write(f'{datetime.now(timezone.utc).isoformat(timespec="seconds")} session={session_name(session)} '
+                     f'tool={name or "-"} kind={kind}\n')
+    except OSError:
+        pass
+
+
 def emit(data):
     json.dump(data, sys.stdout, ensure_ascii=False)
 
 
-def deny(reason):
+def deny(reason, kind=None, session=None, tool=None):
+    if kind:
+        log_denial(session, tool, kind)
     emit({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
                                  'permissionDecisionReason': reason}})
 
 
-def block(reason):
+def block(reason, kind=None, session=None):
+    if kind:
+        log_denial(session, None, kind)
     emit({'decision': 'block', 'reason': reason})
+
+
+def denied_tool(tool, cfg):
+    """True for a tool the gate refuses from the first call of a turn in an episode, whatever the budget."""
+    for name in cfg['relay_denied_tools']:
+        if (name.startswith('*') and tool.endswith(name[1:])) or tool == name:
+            return True
+    return False
+
+
+def project_excluded(cwd, cfg):
+    """Whether the session's project never queues a reserve run. Any doubt answers False: the refusal then keeps the
+    command that queues a run, as before this change."""
+    try:
+        from fallback_mode import runs
+        done = subprocess.run(['git', '-C', cwd or os.getcwd(), 'rev-parse', '--path-format=absolute',
+                               '--git-common-dir'], capture_output=True, text=True, timeout=3)
+        if done.returncode:
+            return False
+        return runs.excluded(os.path.dirname(os.path.realpath(done.stdout.strip())), cfg)
+    except Exception:
+        return False
+
+
+def run_episode(run_id):
+    """The episode a reserve run belongs to, or None when no run of the queue has that id."""
+    try:
+        from fallback_mode import runs
+        return runs.load(run_id).get('episode')
+    except Exception:
+        return None
+
+
+def reviews_file():
+    return os.path.join(paths.state_dir(), 'relay-reviews.json')
+
+
+@contextmanager
+def review_count(episode, write=True):
+    """The reviews made in an episode, per run id, under a lock: one yield of the mutable map. The map is stored
+    again at exit only when `write` is true, so that looking does not create the file."""
+    os.makedirs(paths.state_dir(), exist_ok=True)
+    path = reviews_file()
+    with open(path + '.lock', 'a+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            try:
+                with open(path) as fh:
+                    data = json.load(fh)
+            except (OSError, ValueError):
+                data = None
+            counts = data.get('runs') if isinstance(data, dict) and data.get('episode') == episode else {}
+            if not isinstance(counts, dict):
+                counts = {}
+            yield counts
+            if not write:
+                return
+            temporary = path + '.tmp'
+            with open(temporary, 'w') as fh:
+                json.dump({'episode': episode, 'runs': counts}, fh, sort_keys=True)
+            os.chmod(temporary, 0o600)
+            os.replace(temporary, path)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def review_verdict(tool_input, episode, cfg):
+    """None when the call is no marked review; (True, run id) when the gate may admit it; else (False, reason).
+    Nothing is counted here: `review_commit` counts the review when the call is admitted."""
+    description = tool_input.get('description')
+    match = REVIEW_MARK.search(description) if isinstance(description, str) else None
+    if not match:
+        return None
+    run_id = match.group(1)
+    model = tool_input.get('model')
+    if not isinstance(model, str) or not model.strip():
+        return False, (f'The review marked [relay-review {run_id}] names no model. A review on the plan needs an '
+                       f'explicit cheap model; otherwise queue it as a reserve run on the small tier ({RUN_ADD} '
+                       'with --tier small).')
+    small = f'Queue the review as a reserve run on the small tier ({RUN_ADD} with --tier small).'
+    if not cfg['relay_reviews_per_run']:
+        return False, 'Reviews on the plan are off in this episode: ' + small
+    try:
+        from fallback_mode import runs
+        data = runs.load(run_id)
+    except Exception:
+        data = None
+    if not data or data.get('episode') != episode:
+        return False, (f'No reserve run of this episode has the id {run_id}: the review mark names a finished run '
+                       'of the queue.')
+    if data.get('status') not in runs.FINISHED:
+        return False, f'Reserve run {run_id} has not ended: review it when the watcher announces its outcome. ' + small
+    with review_count(episode, write=False) as counts:
+        used = counts.get(run_id) if isinstance(counts.get(run_id), int) else 0
+    if used >= cfg['relay_reviews_per_run']:
+        return False, (f'The review of reserve run {run_id} was already made in this episode '
+                       f'(relay_reviews_per_run is {cfg["relay_reviews_per_run"]}). Read the diff in this turn, or '
+                       + small)
+    return True, run_id
+
+
+def review_commit(run_id, episode):
+    with review_count(episode) as counts:
+        counts[run_id] = (counts.get(run_id) if isinstance(counts.get(run_id), int) else 0) + 1
 
 
 def account_marker():
@@ -173,21 +293,26 @@ def prompt_decision(payload, cfg, current, now):
         return
     watcher = WATCH_MARKER.search(prompt)
     if watcher:
-        marker = watcher.group(1)
-        try:
-            marker_episode = int(watcher.group(2))
-        except ValueError:
-            marker_episode = None
+        if watcher.group(1) is not None:
+            marker = 'FALLBACK_END' if prompt[watcher.start():].startswith('FALLBACK_END') else 'FALLBACK'
+            try:
+                marker_episode = int(watcher.group(1))
+            except ValueError:
+                marker_episode = None
+        else:
+            # The outcome of a reserve run reaches the supervisor's turn: once per run id, in the run's episode.
+            marker, marker_episode = 'FALLBACK_RUN ' + watcher.group(2), run_episode(watcher.group(2))
         if marker_episode == episode:
             with session_record(session, episode) as record:
                 markers = record.setdefault('markers', [])
                 if marker not in markers:
                     markers.append(marker)
+                    record['calls'] = 0   # a signal of the watcher starts a turn: the budget begins again
                     return
     if any(stripped.startswith(prefix) for prefix in cfg['held_prompt_prefixes']) or not is_human(payload, account):
         journal(payload, episode, now)
         block(f'Fallback mode is active (episode {episode}): this automated prompt is held; queue work with '
-              '`fallback-mode run add` and let the session end its turn.')
+              '`fallback-mode run add` and let the session end its turn.', 'held-prompt', session)
         return
     with session_record(session, episode) as record:
         record.update(noticed=True, calls=0)
@@ -327,33 +452,47 @@ def desktop_decision(payload, cfg, current):
         raise ValueError('PreToolUse tool_input is not an object')
     session = payload.get('session_id') or 'unknown'
     episode = current.get('episode', 0)
+
+    def refuse(text, kind):
+        deny(text, kind, session, tool)
+
+    # Delegation is refused from the first call of a turn, before any budget is counted. The one exception is a
+    # review subagent marked for a finished reserve run of this episode (counted below, when the call is admitted).
+    review = None
+    if denied_tool(tool, cfg):
+        review = review_verdict(tool_input, episode, cfg) if tool in ('Agent', 'Task') else None
+        if review is None or not review[0]:
+            if review is not None:
+                refuse(review[1], 'review')
+            elif project_excluded(payload.get('cwd'), cfg):
+                refuse('Fallback mode is active and this project is excluded from reserve runs: its work waits for '
+                       'the plan. Do not queue a run for it; end the turn.', 'delegation')
+            elif tool == 'advisor':
+                refuse('The advisor runs on a plan model: during an episode the work is decided with the documents, '
+                       'and the decision panel waits for after the episode.' + waiting_sentence(current), 'delegation')
+            elif tool == 'SendMessage' or tool.endswith('send_message'):
+                refuse('A message would wake another session for a turn on the plan, and that turn is held anyway: '
+                       'during an episode no message goes to another session.' + waiting_sentence(current), 'delegation')
+            else:
+                refuse(f'Fallback mode does not start subagents or app sessions on the plan; use {RUN_ADD} instead.'
+                       + waiting_sentence(current), 'delegation')
+            return
     if operation_in_progress(payload, cfg):
-        if tool in SESSION_TOOLS:
-            deny('Fallback mode still forbids new subagents and app sessions during an in-progress operation; use '
-                 '`fallback-mode run add` after the merge, rebase, cherry-pick or deploy safeguards finish.')
-        return
+        return   # nothing in progress is cut in halves; a delegation tool was already refused above
     with session_record(session, episode) as record:
         if not record.get('noticed'):
             record.update(noticed=True, calls=0)
-            reason = notice_text(current)
-            if tool in SESSION_TOOLS:
-                reason += ' Use `fallback-mode run add` instead of this subagent or session tool.' + waiting_sentence(current)
-            deny(reason)
+            deny(notice_text(current))
             return
         if record.get('calls', 0) >= cfg['handoff_max_calls']:
             if allowed_after_cap(tool, tool_input):
                 return
             reason = f'Fallback hand-off budget is spent ({cfg["handoff_max_calls"]} calls): end the turn.'
-            if tool in SESSION_TOOLS:
-                reason += ' Use `fallback-mode run add` for remaining work.' + waiting_sentence(current)
-            deny(reason)
+            refuse(reason, 'budget')
             return
         record['calls'] = record.get('calls', 0) + 1
-        if tool in SESSION_TOOLS:
-            deny('Fallback mode does not start subagents or app sessions on the plan; use '
-                 '`fallback-mode run add --cwd <worktree> --brief-file <brief> --check <command>` instead.'
-                 + waiting_sentence(current))
-            return
+        if review is not None:
+            review_commit(review[1], episode)
 
 
 def secret_values(tool, tool_input):

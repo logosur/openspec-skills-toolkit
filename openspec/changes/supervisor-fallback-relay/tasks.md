@@ -101,22 +101,22 @@ Rules for every task:
 
 ## 6. Gate (RP: delegation refused; verification let through; one review)
 
-- [ ] 6.1 `relay_denied_tools` with the default list, denied before any budget is counted; `advisor` in the PreToolUse
+- [x] 6.1 `relay_denied_tools` with the default list, denied before any budget is counted; `advisor` in the PreToolUse
   registration of the hook (D7); every denial written to the gate's log with time, session and tool (the gate logs
   only errors today). Check: tests «a subagent», «a message to another session», «the advisor»,
   «the developer types», «every denial is logged».
-- [ ] 6.2 Budget per turn: every admitted prompt sets `calls` to zero; default `handoff_max_calls` 40 (D8.2).
+- [x] 6.2 Budget per turn: every admitted prompt sets `calls` to zero; default `handoff_max_calls` 40 (D8.2).
   Check: tests «integration during an episode», «the budget is per turn», «the budget is spent», «the developer's
   prompt renews it».
-- [ ] 6.3 The review exception `[relay-review <run id>]`, `relay_reviews_per_run`, per run and episode (D8.3).
+- [x] 6.3 The review exception `[relay-review <run id>]`, `relay_reviews_per_run`, per run and episode (D8.3).
   Check: tests «the first review», «a second review of the same run», «a review that is not marked», «the limit set
   to zero».
-- [ ] 6.4 The exclusion reason: a refused delegation tool in an excluded project says that the work waits for the plan
+- [x] 6.4 The exclusion reason: a refused delegation tool in an excluded project says that the work waits for the plan
   (D8). Check: tests «an excluded project», «an unknown project gives the command of today»; the gate still answers
   within its timeout with the lookup failing.
-- [ ] 6.5 The prompt gate knows `FALLBACK_RUN` (SR: the run signal reaches the turn). Check: tests «the background
+- [x] 6.5 The prompt gate knows `FALLBACK_RUN` (SR: the run signal reaches the turn). Check: tests «the background
   completion of the watcher», «a marker of another episode is held».
-- [ ] 6.6 Fail open with the new code paths. Check: tests «malformed input», «no episode», «a state with no `usage`
+- [x] 6.6 Fail open with the new code paths. Check: tests «malformed input», «no episode», «a state with no `usage`
   field» (a state written by the previous version).
 
 ## 7. Watcher signals (SR: `FALLBACK` with its reading; `FALLBACK_RUN`; nothing else)
