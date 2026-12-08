@@ -67,7 +67,11 @@ DEFAULTS = {
     'held_prompt_prefixes': [],
     'handoff_max_calls': 25,
     'deploy_lock_paths': [],
-    'runs': {'max_parallel': 2, 'timeout_min': 240},
+    # `fail_streak`: consecutive runs that end with a provider or launcher error and no result line, after which a
+    # provider without a health URL is latched as unavailable. `credit_retry_min`: how long that latch, and the one
+    # set by a refusal for credit, keeps every run waiting; then one pending run is released as the probe.
+    # `max_attempts`: refusals for credit after which a run ends failed.
+    'runs': {'max_parallel': 2, 'timeout_min': 240, 'fail_streak': 3, 'max_attempts': 5, 'credit_retry_min': 60},
     'excluded_projects': [],   # machine list; a project declares `excluded` in its own toolkit-override instead
     'bin_dir': '~/.local/bin',
     'bin_links': [],
@@ -83,7 +87,8 @@ DEFAULTS = {
 # Keys whose value must be above zero: a zero would stop the timer, empty every window or cap nothing.
 POSITIVE = ('threshold_pct', 'min_dwell_s', 'tick_interval_s', 'state_max_age_s', 'refusal_lookback_s',
             'refusal_grace_s', 'app_usage_max_age_s', 'handoff_max_calls')
-NESTED_POSITIVE = {'provider': ('start_wait_s',), 'runs': ('max_parallel', 'timeout_min')}
+NESTED_POSITIVE = {'provider': ('start_wait_s',),
+                   'runs': ('max_parallel', 'timeout_min', 'fail_streak', 'max_attempts', 'credit_retry_min')}
 
 
 def _number(value) -> bool:

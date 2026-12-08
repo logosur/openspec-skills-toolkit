@@ -257,8 +257,35 @@ def cancel_ordinary_pending(now: float, reason: str = 'mode_not_fallback') -> li
     return cancelled
 
 
+def release_probe(cfg: dict, now: float, run_id: str) -> None:
+    """Name the pending run the dispatcher releases as the probe of an expired latch. Never revives stale state."""
+    with S.locked():
+        stored = S.fresh_raw(now, cfg['state_max_age_s'])
+        if stored is None or S.latch_phase(stored, now) != 'probe':
+            return
+        value = S.latch(stored)
+        if value.get('probe') != run_id:
+            value['probe'] = run_id
+            S.write(stored, now)
+            S.sync_flag(stored, now)
+
+
+def _probe_allows(stored, rows, row) -> bool:
+    """Under an expired latch exactly one pending run may start: the one already released while it is still active,
+    else the oldest pending run (`rows` is in queue order)."""
+    released = (S.latch(stored) or {}).get('probe')
+    if not released:
+        return row['id'] == next((other['id'] for other in rows if other.get('status') == 'pending'), None)
+    if released == row['id']:
+        return True
+    return not any(other['id'] == released and other.get('status') in ACTIVE for other in rows)
+
+
 def dispatch(cfg: dict, now: float, script: str) -> list[str]:
     """Start eligible pending runs in queue order, sequentially per project and within the machine-wide limit.
+
+    While the provider is latched (out of credit, or known as unavailable by its runs) nothing starts before the retry
+    interval has passed; then one pending run, the oldest, is released as the probe and nothing else until it ends.
 
     Metadata is marked running before systemd-run returns, which also makes synchronous test stubs safe. A unit-start
     error restores pending; a model's eventual exit status is never mistaken for systemd-run's startup status.
@@ -267,8 +294,8 @@ def dispatch(cfg: dict, now: float, script: str) -> list[str]:
     with locked():
         rows = all_runs()
         stored = S.read(now, cfg['state_max_age_s'])
+        phase = S.latch_phase(stored, now)
         provider_ok = stored.get('provider_ok')
-        credit = bool(stored.get('provider_credit_refused'))
         running = [row for row in rows if row.get('status') == 'running']
         busy_projects = {row.get('project') for row in running}
         busy_trees = {row.get('cwd') for row in running}
@@ -278,13 +305,26 @@ def dispatch(cfg: dict, now: float, script: str) -> list[str]:
             if not _provider_ready(cfg):
                 break   # no base URL: nothing starts, whatever the queue holds
             ordinary = S.in_fallback(stored, now) and provider_ok is True
-            if credit or provider_ok is not True or not (ordinary or row.get('immediate')):
+            if not (ordinary or row.get('immediate')):
+                continue
+            if phase == 'waiting':
+                continue   # the work waits: no run starts inside the retry interval
+            if phase == 'probe':
+                # The probe may have ended since this pass began (a synchronous stub, or a very short run): ask again.
+                latest = S.read(now, cfg['state_max_age_s'])
+                if S.latch_phase(latest, now) != 'probe':
+                    break
+                if not _probe_allows(latest, rows, row):
+                    continue
+            elif provider_ok is not True:
                 continue
             if len(running) >= cfg['runs']['max_parallel']:
                 break
             if row.get('project') in busy_projects or row.get('cwd') in busy_trees:
                 continue
             run_id = row['id']
+            if phase == 'probe':
+                release_probe(cfg, now, run_id)
             row.update(status='running', started_at=now, ended_at=None, reason=None)
             write_json(metadata_path(run_id), row)
             command = ['systemd-run', '--user', '--quiet', '--collect', f'--unit={row["unit"]}',

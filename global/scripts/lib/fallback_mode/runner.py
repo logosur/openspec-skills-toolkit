@@ -9,7 +9,7 @@ import subprocess
 
 from . import notify as N
 from . import config as C
-from . import paths, provider, redact as R, runs
+from . import paths, redact as R, runs
 from . import state as S
 
 PREAMBLE = """You are one detached fallback-model run. Work only in the supplied git worktree and only on its brief.
@@ -22,6 +22,15 @@ documented decision or a hard limit prevents completion.
 
 The brief follows below.
 """
+
+# Added to the brief of a run that was cut by a refusal for credit and is run again.
+RETRY_LINE = ('A previous attempt at this brief was cut before it ended. Look at the worktree first (git status, '
+              'git log, git diff): keep the work that is correct, finish or undo the rest, and do not repeat work '
+              'that is already committed.\n')
+
+# Endings that count against a provider without a health URL: the model or its launcher failed and no result line
+# was produced.
+PROVIDER_ERROR_REASONS = ('model_failed', 'launcher_error')
 
 
 def launcher_path() -> str:
@@ -120,21 +129,46 @@ def check_command(run_id: str, command: str) -> list[str]:
     return ['sh', '-c', command]
 
 
-def mark_credit_refused(run: dict, now: float, cfg: dict | None = None) -> None:
-    """Latch credit refusal without reviving stale state or its active flag."""
+def latch_seconds(cfg: dict) -> float:
+    return cfg['runs']['credit_retry_min'] * 60
+
+
+def record_end(refused: bool, reason, now: float, cfg: dict | None = None) -> str | None:
+    """Let the state learn from how a run ended, without reviving stale state or its active flag. Returns the notice
+    kind the ending calls for, or None: 'credit-out' when a refusal sets the latch, 'unavailable' when a provider
+    without a health URL is latched by its failed runs, 'credit-back' when a run answers again after a credit latch
+    and 'provider-up' (a log line only) after any other latch."""
     cfg = cfg or C.load()
+    notice = None
     with S.locked():
         stored = S.fresh_raw(now, cfg['state_max_age_s'])
-        previous = stored or {'mode': 'anthropic', 'episode': 0}
-        episode = previous.get('episode', 0)
-        change = provider.change(previous.get('provider_ok'), False, episode, previous.get('provider_notified_episode'))
-        previous.update(provider_ok=False, provider_credit_refused=True)
-        if change == 'down':
-            previous['provider_notified_episode'] = episode
-        S.write(previous, now)
-        S.sync_flag(previous, now)
-    if change == 'down':
-        N.announce('provider-down', now, episode)
+        if stored is None:
+            return None
+        previous = S.latch(stored)
+        streak = stored.get('run_fail_streak')
+        streak = streak if isinstance(streak, int) and not isinstance(streak, bool) and streak > 0 else 0
+        wait = {'since': now, 'until': now + latch_seconds(cfg)}
+        if refused:
+            # The latch is set at once and lasts the whole interval from this refusal.
+            stored['provider_latch'] = dict(wait, reason='credit_refused',
+                                            since=previous['since'] if previous else now)
+            stored['run_fail_streak'] = 0
+            notice = None if previous else 'credit-out'
+        elif reason in PROVIDER_ERROR_REASONS:
+            streak += 1
+            stored['run_fail_streak'] = streak
+            # A provider with a health URL is judged by the tick's probe; one without it is known by its runs only.
+            if not cfg['provider']['health_url'].strip() and streak >= cfg['runs']['fail_streak']:
+                stored['provider_latch'] = dict(wait, reason='failed_runs')
+                notice = None if previous else 'unavailable'
+        else:
+            stored['run_fail_streak'] = 0
+            if previous is not None:
+                notice = 'credit-back' if previous.get('reason') == 'credit_refused' else 'provider-up'
+                stored['provider_latch'] = None
+        S.write(stored, now)
+        S.sync_flag(stored, now)
+    return notice
 
 
 def execute(run_id: str, cfg: dict, now: float) -> dict:
@@ -146,8 +180,9 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
     base = runs.run_dir(run_id)
     data.update(status='running', started_at=data.get('started_at') or now, runner_pid=os.getpid(), reason=None)
     runs.write_json(runs.metadata_path(run_id), data)
+    attempts = data.get('attempts') if isinstance(data.get('attempts'), int) else 0
     with open(os.path.join(base, 'brief.md')) as fh:
-        prompt = PREAMBLE + fh.read()
+        prompt = PREAMBLE + (RETRY_LINE if attempts else '') + fh.read()
     model_output = ''
     provider_error = ''
     model_exit = 1
@@ -188,7 +223,10 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
 
     refused = credit_refused(provider_error, cfg)
     if refused:
-        outcome, reason = 'failed', 'credit_refused'
+        # The work waits: the run goes back to the queue until its attempts are used up (design D6).
+        attempts += 1
+        exhausted = attempts >= cfg['runs']['max_attempts']
+        outcome, reason = ('failed' if exhausted else 'pending'), 'credit_refused'
     elif reason == 'timeout':
         outcome = 'failed'
     elif line and line.startswith('blocked'):
@@ -211,9 +249,22 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
               'head_before': data['head_before'], 'head_after': head_after, 'new_commits': new_commits,
               'check_exit': check_exit, 'output': check_output[-2000:], 'model_output': model_output[-2000:],
               'started_at': data['started_at'], 'ended_at': now}
-    data.update(status=outcome, outcome=outcome, reason=reason, ended_at=now, runner_pid=None)
-    runs.write_json(os.path.join(base, 'result.json'), result)
+    data.update(status=outcome, outcome=outcome, reason=reason, attempts=attempts,
+                ended_at=now if outcome != 'pending' else None, runner_pid=None)
     runs.write_json(runs.metadata_path(run_id), data)
-    if refused:
-        mark_credit_refused(data, now, cfg)
+    result_path = os.path.join(base, 'result.json')
+    if outcome == 'pending':
+        # A queued run has no result: `run wait` must not read the refusal of an earlier attempt as its ending.
+        try:
+            os.unlink(result_path)
+        except FileNotFoundError:
+            pass
+    else:
+        runs.write_json(result_path, result)
+    notice = record_end(refused, reason, now, cfg)
+    episode = data.get('episode') or 0
+    if notice in ('credit-out', 'unavailable', 'credit-back'):
+        N.announce(notice, now, episode)
+    elif notice == 'provider-up':
+        S.log_flip(now, 'provider-up', episode, 'the provider answers again')
     return result

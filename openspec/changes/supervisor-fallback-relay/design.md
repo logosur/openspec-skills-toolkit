@@ -90,6 +90,25 @@ Choices taken where the tasks left room:
   launcher refuses on them, when a run starts.
 - **Task 3.5.** A run's tier is stored in its metadata (`tier`, `main` by default) and `run list` shows it. The
   runner passes `--fallback-tier small` to the launcher only for a small-tier run.
+- **Tasks 4.1 to 5.4, one latch for both cases.** Sections 4 and 5 were implemented and committed together: the
+  failure streak of D5 and the credit refusal of D6 need the same waiting state and the same probe. The state
+  keeps one latch, `provider_latch` = `{reason: credit_refused | failed_runs, since, until[, probe]}`; it replaces
+  `provider_credit_refused` (F14), which the next write drops as an unknown key.
+- **Task 4.1.** `provider.check()` answers «ok, not checked» without a health URL and starts nothing without a
+  service. `doctor` prints «health URL not configured» and passes. The notice of a provider that does not answer
+  mentions a start attempt only when a unit is configured. The notices say «reserve provider» and name no provider.
+- **Task 4.2.** A run counts against the provider when it ends `model_failed` or `launcher_error` (no result line
+  and the model or its launcher failed). `timeout`, `check_failed`, `missing_result`, `blocked` and `done` reset the
+  count. The streak latches the provider only when it has no health URL: with one, the tick's probe judges it, and a
+  provider that answers its health URL must not be stopped by three old failures. The count is kept in the state
+  (`run_fail_streak`), so it survives ticks and goes when the episode ends.
+- **Task 5.2, the probe.** While the latch lasts no run starts and the health URL is not probed (its answer would
+  say nothing about the credit). After `credit_retry_min` the dispatcher releases the oldest pending run and
+  records its id in the latch (`probe`): until that run ends nothing else starts. If its unit fails to start the run
+  goes back to `pending` and stays the probe. A run that ends in any other way than a refusal clears the latch;
+  a refused probe starts the interval again from its refusal.
+- **Task 5.4.** The latch and the failure count are cleared by the tick that ends the episode, together with the
+  ordinary pending runs (D35). A `--now` run does not get around the wait.
 
 ## Goals / Non-Goals
 

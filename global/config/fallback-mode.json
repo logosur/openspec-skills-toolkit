@@ -127,7 +127,10 @@
   "deploy_lock_paths": [],
   "runs": {
     "max_parallel": 2,
-    "timeout_min": 240
+    "timeout_min": 240,
+    "fail_streak": 3,
+    "max_attempts": 5,
+    "credit_retry_min": 60
   },
   "excluded_projects": [],
   "bin_dir": "~/.local/bin",
