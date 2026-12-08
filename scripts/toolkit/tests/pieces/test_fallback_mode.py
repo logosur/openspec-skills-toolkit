@@ -848,7 +848,8 @@ class CliBase(AccountBase):
         return self.server.url
 
     def enable(self, health_url=None, **extra):
-        provider = dict(C.load()['provider'], model='m:cloud', health_url=health_url or self.provider(),
+        url = health_url or self.provider()
+        provider = dict(C.load()['provider'], model='m:cloud', base_url=url.split('/api/version')[0], health_url=url,
                         service='stub.service', start_wait_s=1)
         self.set_config(dict({'enabled': True, 'provider': provider}, **extra))
 
@@ -1112,6 +1113,70 @@ class CliTests(CliBase):
         self.account(usage=usage_answer(five=90, now=NOW + 5))
         self.run_cli('tick', now=NOW + 5)
         self.assertEqual(self.run_cli('doctor', now=NOW + 5).returncode, 1)
+
+    def install_launcher(self):
+        launcher = os.path.join(self.home, '.claude', 'scripts', 'claude-fallback')
+        os.makedirs(os.path.dirname(launcher), exist_ok=True)
+        open(launcher, 'w').close()
+        return launcher
+
+    def synthetic_provider(self, **over):
+        """A provider entry with an unusable base URL: the health stub answers, so nothing else can fail doctor."""
+        return dict({'model': 'm:cloud', 'base_url': 'http://synthetic.invalid', 'health_url': self.provider(),
+                     'service': 'stub.service', 'start_wait_s': 1}, **over)
+
+    def doctor_of(self, **provider):
+        """Doctor's output for a provider entry built from `synthetic_provider`, with a fresh state and a timer tick."""
+        self.enable(provider=self.synthetic_provider(**provider))
+        self.account(usage=usage_answer(five=10))
+        self.run_cli('tick')
+        self.install_launcher()
+        out = self.run_cli('doctor')
+        self.assertNotIn('state is', out.stdout)   # a stale state would be the only other failure
+        return out
+
+    def test_cli_doctor_no_base_url_fails_and_nothing_else_does(self):
+        out = self.doctor_of(base_url='')
+        self.assertEqual(out.returncode, 1, out.stdout)
+        self.assertEqual(out.stdout.count('FAIL'), 1, out.stdout)
+        self.assertIn('no provider base URL is configured', out.stdout)
+        self.assertNotIn('no provider base URL', self.run_cli('status').stdout)   # status describes; doctor judges
+        out = self.doctor_of()
+        self.assertEqual((out.returncode, out.stdout.count('FAIL')), (0, 0), out.stdout)
+        self.assertIn('provider base URL configured', out.stdout)
+
+    def test_cli_doctor_the_token_is_never_in_the_configuration(self):
+        out = self.doctor_of(auth_token='synthetic-leftover-value')
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertIn('warn', out.stdout)
+        self.assertIn('auth_token is ignored', out.stdout)
+        self.assertNotIn('synthetic-leftover-value', out.stdout + out.stderr)
+        self.assertNotIn('auth_token', json.dumps(self.run_cli('status', '--json').stdout))
+
+    def test_cli_doctor_a_world_readable_credential_file_is_a_warning(self):
+        token_file = os.path.join(self.tmp, 'reserve-token')
+        self.account(usage=usage_answer(five=10))
+        self.run_cli('tick')
+        self.install_launcher()
+        for mode, expected in ((0o644, 'readable by other users'), (0o600, 'is private'), (0o640, 'readable by other users')):
+            with open(token_file, 'w') as fh:
+                fh.write('synthetic-reserve-token\n')
+            os.chmod(token_file, mode)
+            self.enable(provider=self.synthetic_provider(
+                auth={'token_file': token_file, 'token_env': 'RESERVE_TOKEN'}))
+            out = self.run_cli('doctor')
+            self.assertEqual(out.returncode, 0, out.stdout)
+            self.assertIn(expected, out.stdout)
+            self.assertNotIn('synthetic-reserve-token', out.stdout + out.stderr)
+        # a file named without its variable, or that does not exist, is reported and never fails the check
+        self.enable(provider=self.synthetic_provider(auth={'token_file': token_file}))
+        out = self.run_cli('doctor')
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertIn('token_env is empty', out.stdout)
+        os.unlink(token_file)
+        out = self.run_cli('doctor')
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertIn('warn  the credential file (reserve-token) does not exist', out.stdout)
 
     def test_cli_force_on_sets_the_flag_and_expires_by_itself(self):
         self.enable()
@@ -1378,14 +1443,34 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
     json.dump({{"argv": sys.argv[1:], "env": dict(os.environ)}}, fh)
 ''')
         os.chmod(self.fake, 0o700)
-        self.set_config({'enabled': True, 'provider': {
-            'base_url': f'http://127.0.0.1:{self.server.server.server_address[1]}', 'auth_token': 'placeholder',
-            'model': 'm:cloud', 'health_url': self.server.url, 'service': 'stub.service', 'start_wait_s': 1}})
+        self.token_file = os.path.join(self.tmp, 'reserve-token')
+        self.set_config({'enabled': True, 'provider': self.provider(service='stub.service', start_wait_s=1)})
         self.stub('systemctl', f'echo "$*" >> "{self.tmp}/systemctl.log"')
         self.stub('bwrap')
         self.stub('socat')
         self.work = os.path.join(self.tmp, 'work')
         os.makedirs(self.work)
+
+    def provider(self, **over):
+        """A provider on the loopback health stub; `over` replaces or adds entries."""
+        return dict({'base_url': f'http://127.0.0.1:{self.server.server.server_address[1]}', 'model': 'm:cloud',
+                     'health_url': self.server.url}, **over)
+
+    def write_token(self, text='synthetic-reserve-token\n', name='reserve-token'):
+        self.token_file = os.path.join(self.tmp, name)
+        with open(self.token_file, 'w') as fh:
+            fh.write(text)
+        os.chmod(self.token_file, 0o600)
+        return self.token_file
+
+    def token_config(self, text='synthetic-reserve-token\n', **provider):
+        self.write_token(text)
+        provider.setdefault('auth', {'token_file': self.token_file, 'token_env': 'RESERVE_TOKEN'})
+        self.set_config({'enabled': True, 'provider': self.provider(
+            service='stub.service', start_wait_s=1, **provider)})
+        self.stub('systemctl', f'echo "$*" >> "{self.tmp}/systemctl.log"')
+        self.stub('bwrap')
+        self.stub('socat')
 
     def run_launcher(self, *args, env=None):
         environ = self.env(FALLBACK_CLAUDE_BIN=self.fake, FALLBACK_MODE_FAKE_OUT=self.output,
@@ -1407,7 +1492,7 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
                     'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_SMALL_FAST_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL'):
             self.assertEqual(call['env'][key], 'm:cloud', key)
         self.assertEqual(call['env']['ANTHROPIC_BASE_URL'], f'http://127.0.0.1:{self.server.server.server_address[1]}')
-        self.assertEqual(call['env']['ANTHROPIC_AUTH_TOKEN'], 'placeholder')
+        self.assertNotIn('ANTHROPIC_AUTH_TOKEN', call['env'])   # no credential file: no credential variable
         self.assertEqual(call['env']['ANTHROPIC_API_KEY'], '')
         self.assertEqual(call['env']['CLAUDE_FALLBACK_RUN'], '1')
         launcher_settings = json.loads(call['argv'][call['argv'].index('--settings') + 1])
@@ -1454,11 +1539,110 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
             self.assertNotIn(key, env, key)
         self.assertEqual(env['FALLBACK_MODE_VISIBLE'], 'yes')
         self.assertEqual(env['LC_VISIBLE'], 'yes')
-        self.assertEqual(env['ANTHROPIC_AUTH_TOKEN'], 'placeholder', 'launcher-set variables remain authoritative')
+
+    def test_launcher_without_a_base_url_exits_3_and_starts_nothing(self):
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud', 'health_url': self.server.url}})
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 3)
+        self.assertIn('base URL', out.stderr)
+        self.assertFalse(os.path.exists(self.output))
+        self.assertEqual(self.server.requests, [])
+
+    def test_launcher_the_child_gets_the_token_from_the_file(self):
+        self.token_config()
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        call = self.fake_call()
+        self.assertEqual(call['env']['RESERVE_TOKEN'], 'synthetic-reserve-token')
+        self.assertFalse(call['env'].get('ANTHROPIC_API_KEY'))
+        self.assertNotIn('ANTHROPIC_AUTH_TOKEN', call['env'])
+        self.assertNotIn('synthetic-reserve-token', json.dumps(call['argv']))
+        self.assertNotIn('--fallback-tier', call['argv'])   # the main tier is the default
+
+    def test_launcher_a_callers_token_is_not_inherited(self):
+        self.set_config({'enabled': True, 'provider': self.provider()})
+        out = self.run_launcher('-p', 'hi', env={'RESERVE_TOKEN': 'synthetic-callers-token',
+                                                 'ANTHROPIC_AUTH_TOKEN': 'synthetic-callers-token',
+                                                 'ANTHROPIC_API_KEY': 'synthetic-callers-key',
+                                                 'ANTHROPIC_BASE_URL': 'http://synthetic-callers.invalid'})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        env = self.fake_call()['env']
+        for name in ('RESERVE_TOKEN', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'):
+            self.assertFalse(env.get(name), name)
+        self.assertEqual(env['ANTHROPIC_BASE_URL'], self.provider()['base_url'])   # the configured one, never the caller's
+        self.assertNotIn('synthetic-callers', json.dumps(self.fake_call()))
+        # the same with a credential file configured under another name
+        self.token_config(text='synthetic-reserve-token\n', auth={'token_file': self.token_file, 'token_env': 'OTHER_NAME'})
+        self.run_launcher('-p', 'hi', env={'OTHER_NAME': 'synthetic-callers-token'})
+        env = self.fake_call()['env']
+        self.assertEqual(env['OTHER_NAME'], 'synthetic-reserve-token')
+        self.assertNotIn('synthetic-callers-token', json.dumps(env))
+
+    def test_launcher_no_token_file_means_no_credential_variable(self):
+        self.set_config({'enabled': True, 'provider': self.provider(auth={'token_file': '', 'token_env': 'X_TOKEN'})})
+        out = self.run_launcher('-p', 'hi', env={'X_TOKEN': 'synthetic-callers-token'})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn('X_TOKEN', self.fake_call()['env'])
+
+    def test_launcher_refuses_a_missing_empty_or_multi_line_token_file(self):
+        cases = {'missing': None, 'empty': '', 'blank': '  \n', 'multi-line': 'synthetic-reserve-token\nsecond\n',
+                 'two-lines-no-final-newline': 'synthetic-reserve-token\nsynthetic-reserve-token'}
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                if text is not None:
+                    self.write_token(text)
+                self.set_config({'enabled': True, 'provider': self.provider(
+                    auth={'token_file': self.token_file, 'token_env': 'RESERVE_TOKEN'})})
+                out = self.run_launcher('-p', 'hi')
+                self.assertEqual(out.returncode, 3, out.stderr)
+                self.assertIn('token file', out.stderr)
+                self.assertNotIn('synthetic-reserve-token', out.stderr)
+                self.assertFalse(os.path.exists(self.output))
+        self.write_token('synthetic-reserve-token\nsecond\n')
+        self.set_config({'enabled': True, 'provider': self.provider(
+            auth={'token_file': self.token_file, 'token_env': 'RESERVE_TOKEN'})})
+        self.assertEqual(self.run_launcher('-p', 'hi').returncode, 3)
+
+    def test_launcher_a_token_file_without_a_variable_name_is_refused(self):
+        self.write_token()
+        self.set_config({'enabled': True, 'provider': self.provider(auth={'token_file': self.token_file,
+                                                                          'token_env': ''})})
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 3)
+        self.assertIn('token_env', out.stderr)
+        self.assertFalse(os.path.exists(self.output))
+
+    def test_launcher_the_reserve_process_cannot_read_the_token_file_back(self):
+        self.token_config()
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        call = self.fake_call()
+        settings = json.loads(call['argv'][call['argv'].index('--settings') + 1])
+        real = os.path.realpath(self.token_file)
+        self.assertIn(real, settings['sandbox']['filesystem']['denyRead'])
+        rules = set(settings['permissions']['deny'])
+        self.assertIn(f'Read(/{real})', rules)
+        self.assertIn(f'Edit(/{real})', rules)
+
+    def test_launcher_the_small_tier_sets_only_the_small_model_variables(self):
+        self.token_config(model_small='m:small')
+        out = self.run_launcher('-p', 'hi', '--fallback-tier', 'small')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        env = self.fake_call()['env']
+        self.assertEqual((env['ANTHROPIC_SMALL_FAST_MODEL'], env['ANTHROPIC_DEFAULT_HAIKU_MODEL']), ('m:small', 'm:small'))
+        self.assertEqual((env['ANTHROPIC_MODEL'], env['ANTHROPIC_DEFAULT_SONNET_MODEL']), ('m:cloud', 'm:cloud'))
+        # without a small model the main model serves the small tier too; an unknown tier is refused
+        self.set_config({'enabled': True, 'provider': self.provider(model_small='')})
+        out = self.run_launcher('-p', 'hi', '--fallback-tier', 'small')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        env = self.fake_call()['env']
+        self.assertEqual(env['ANTHROPIC_SMALL_FAST_MODEL'], 'm:cloud')
+        out = self.run_launcher('-p', 'hi', '--fallback-tier', 'huge')
+        self.assertEqual(out.returncode, 3)
+        self.assertIn('tier', out.stderr)
 
     def test_launcher_adds_configured_denies_to_the_callers_list(self):
-        self.set_config({'enabled': True, 'deny_tools': ['Read(**/.env*)'], 'provider': {
-            'model': 'm:cloud', 'health_url': self.server.url}})
+        self.set_config({'enabled': True, 'deny_tools': ['Read(**/.env*)'], 'provider': self.provider()})
         out = self.run_launcher('-p', 'hi', '--disallowedTools', 'Bash(rm:*)')
         self.assertEqual(out.returncode, 0, out.stderr)
         argv = self.fake_call()['argv']
@@ -1482,8 +1666,7 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         os.makedirs(denied)
         os.makedirs(other)
         self.set_config({'enabled': True, 'sandbox': {'deny_read': [denied], 'other_checkouts': [other]},
-                         'provider': {'base_url': f'http://127.0.0.1:{self.server.server.server_address[1]}',
-                                      'health_url': self.server.url, 'model': 'm:cloud'}})
+                         'provider': self.provider()})
         out = self.run_launcher('-p', 'hi')
         self.assertEqual(out.returncode, 0, out.stderr)
         call = self.fake_call()
@@ -1506,7 +1689,7 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         denied = os.path.join(self.tmp, 'denied-store')
         other = os.path.join(self.tmp, 'other-checkout')
         self.set_config({'enabled': True, 'sandbox': {'deny_read': [denied], 'other_checkouts': [other]},
-                         'provider': {'model': 'm:cloud', 'health_url': self.server.url}})
+                         'provider': self.provider()})
         out = self.run_launcher('-p', 'hi')
         self.assertEqual(out.returncode, 0, out.stderr)
         call = self.fake_call()
@@ -1601,6 +1784,14 @@ class LauncherAuthTests(Base):
     authorization is only the same limited evidence as that probe. CI skips the test when the real CLI is absent.
     """
 
+    def real_token(self, base):
+        """A synthetic one-line credential file for the real-CLI tests; its variable is the one the CLI reads."""
+        path = os.path.join(self.tmp, 'reserve-token')
+        with open(path, 'w') as fh:
+            fh.write('synthetic-reserve-key\n')
+        os.chmod(path, 0o600)
+        return {'token_file': path, 'token_env': 'ANTHROPIC_AUTH_TOKEN'}
+
     def test_launcher_auth_never_sends_the_synthetic_login_to_the_provider(self):
         real_cli = shutil.which('claude')
         if not real_cli:
@@ -1642,7 +1833,8 @@ class LauncherAuthTests(Base):
         self.addCleanup(server.shutdown)
         base = f'http://127.0.0.1:{server.server_address[1]}'
         self.set_config({'enabled': True, 'provider': {'base_url': base, 'health_url': base + '/api/version',
-                                                       'model': 'm:cloud', 'auth_token': 'placeholder'}})
+                                                       'model': 'm:cloud',
+                                                       'auth': self.real_token(base)}})
         token = 'synthetic-login-never-send'
         credentials = os.path.join(self.home, '.claude', '.credentials.json')
         os.makedirs(os.path.dirname(credentials))
@@ -1661,7 +1853,7 @@ class LauncherAuthTests(Base):
             self.assertNotIn('synthetic-refresh', recorded)
             authorization = request['headers'].get('Authorization')
             if authorization is not None:
-                self.assertEqual(authorization, 'Bearer placeholder')
+                self.assertEqual(authorization, 'Bearer synthetic-reserve-key')
 
     def test_launcher_real_sandbox_denies_a_read_outside_the_grants(self):
         executables = {name: shutil.which(name) for name in ('claude', 'bwrap', 'socat')}
@@ -1720,7 +1912,7 @@ class LauncherAuthTests(Base):
         base = f'http://127.0.0.1:{server.server_address[1]}'
         self.set_config({'enabled': True, 'sandbox': {'deny_read': [denied]},
                          'provider': {'base_url': base, 'health_url': base + '/api/version', 'model': 'm:cloud',
-                                      'auth_token': 'placeholder'}})
+                                      'auth': self.real_token(base)}})
         out = subprocess.run([sys.executable, str(REPO_ROOT / 'global/scripts/claude-fallback'), '-p', 'hi',
                               '--output-format', 'json', '--strict-mcp-config'], capture_output=True, text=True,
                              timeout=90, env=self.env(FALLBACK_CLAUDE_BIN=executables['claude'],
@@ -2273,6 +2465,28 @@ class GateNoNetworkTests(GateBase):
         loader.exec_module(module)
         return module
 
+    def test_gate_the_error_log_never_keeps_the_credential(self):
+        """A hook error may quote a tool input or a file's content: the credential becomes `[credential]`."""
+        token = 'synthetic-reserve-token'
+        path = os.path.join(self.tmp, 'reserve-token')
+        with open(path, 'w') as fh:
+            fh.write(token + '\n')
+        os.chmod(path, 0o600)
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud',
+                                                       'auth': {'token_file': path, 'token_env': 'RESERVE_TOKEN'}}})
+        gate = self.load_gate()
+        gate.log_text(f'tool input was: Authorization: Bearer {token}')
+        log = slurp(os.path.join(self.state_dir, 'errors.log'))
+        self.assertIn('Authorization: Bearer [credential]', log)
+        self.assertNotIn(token, log)
+        self.assertEqual(gate.R.redact(f'key={token}'), 'key=[credential]')
+        # a value too short to be a credential would match ordinary words: nothing is replaced and the launcher refuses it
+        with open(path, 'w') as fh:
+            fh.write('abc\n')
+        self.assertEqual(gate.R.read_token(path), (None, 'the token file has no credential of at least 8 characters'))
+        self.assertIsNone(gate.R.secret())
+        self.assertEqual(gate.R.redact(f'key={token}'), f'key={token}')
+
     def test_gate_handles_a_call_with_no_socket_and_no_usage_command(self):
         self.activate(extra={'enabled': True, 'utilization': 40.0})
         gate = self.load_gate()
@@ -2556,6 +2770,25 @@ exit 0
         os.chmod(path, 0o700)
         return path
 
+    def credential(self, text='synthetic-reserve-token\n'):
+        """A private synthetic credential file and a provider entry whose variable receives it."""
+        path = os.path.join(self.tmp, 'reserve-token')
+        with open(path, 'w') as fh:
+            fh.write(text)
+        os.chmod(path, 0o600)
+        return {'token_file': path, 'token_env': 'RESERVE_TOKEN'}
+
+    def files_with(self, text, *roots):
+        found = []
+        for root in roots:
+            for base, _dirs, names in os.walk(root):
+                for name in names:
+                    path = os.path.join(base, name)
+                    with open(path, errors='replace') as fh:
+                        if text in fh.read():
+                            found.append(os.path.relpath(path, self.tmp))
+        return found
+
     def add_inline(self, check='exit 0', body=None, now=True, cwd=None):
         stdin = os.path.join(self.tmp, f'launcher-{self.briefs + 1}.stdin')
         body = body or f'cat > "{stdin}"\nprintf "model output\\nRESULT: done\\n"'
@@ -2582,6 +2815,22 @@ class RunAddTests(RunBase):
         self.assertEqual(slurp(os.path.join(self.state_dir, 'runs', run_id, 'brief.md')), 'do X\n')
         self.assertFalse(os.path.exists(os.path.join(self.tree, 'brief.md')))
         self.assertNotIn(run_id, self.git(self.tree, 'status', '--porcelain'))
+
+    def test_run_add_without_a_tier_is_a_main_tier_run_and_an_unknown_tier_is_a_usage_error(self):
+        run_id = self.add()
+        self.assertEqual(self.row(run_id)['tier'], 'main')
+        self.assertEqual(self.row(run_id)['attempts'], 0)
+        self.assertEqual(self.run_cli('run', 'add', '--cwd', self.tree, '--brief-file', self.brief(), '--check', 'exit 0',
+                                      '--tier', 'huge').returncode, 2)
+        self.assertEqual(self.rows(), [self.row(run_id)])
+        self.assertNotIn('brief', json.dumps(self.row(run_id)))
+
+    def test_run_add_refuses_to_queue_when_no_provider_base_url_is_configured(self):
+        self.set_config({'enabled': True, 'provider': dict(C.load()['provider'], model='m:cloud', base_url='',
+                                                           health_url=self.provider(), service='stub.service')})
+        out = self.add(expect=2)
+        self.assertIn('base URL', out.stderr)
+        self.assertEqual(self.rows(), [])
 
     def test_run_add_accepts_a_subdirectory_and_normalises_to_the_worktree(self):
         nested = os.path.join(self.tree, 'nested')
@@ -2685,6 +2934,78 @@ class RunAddTests(RunBase):
 
 
 class RunExecTests(RunBase):
+    def launcher_arguments(self, *extra):
+        """Queue and start a run whose launcher stub records its arguments; returns them."""
+        args = os.path.join(self.tmp, 'launcher-args')
+        self.launcher(f'printf "%s\\n" "$@" > "{args}"\nprintf "RESULT: done\\n"')
+        out = self.run_cli('run', 'add', '--cwd', self.tree, '--brief-file', self.brief(), '--check', 'exit 0', '--now',
+                           *extra, env={'SYSTEMD_STUB_EXECUTE': '1'})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        return slurp(args).splitlines()
+
+    def test_run_exec_the_small_tier_reaches_the_launcher_and_the_main_tier_is_the_default(self):
+        self.enable()
+        self.assertEqual(self.launcher_arguments('--tier', 'small')[-2:], ['--fallback-tier', 'small'])
+        self.assertNotIn('--fallback-tier', self.launcher_arguments())
+        self.assertNotIn('--tier', self.launcher_arguments('--tier', 'main'))
+
+    def test_run_exec_a_whole_run_passes_no_credential_on_a_command_line(self):
+        """The real launcher, the fake CLI and the recording stub: the credential travels in the environment only."""
+        token = 'synthetic-reserve-token'
+        self.enable()
+        self.enable(provider=dict(C.load()['provider'], auth=self.credential()))
+        self.stub('bwrap')
+        self.stub('socat')
+        # the launcher as the installer lays it down: the script and its library under the user's scripts directory
+        shutil.copyfile(str(REPO_ROOT / 'global/scripts/claude-fallback'), self.launcher(''))
+        os.chmod(os.path.join(self.home, '.claude', 'scripts', 'claude-fallback'), 0o700)
+        os.symlink(str(REPO_ROOT / 'global/scripts/lib'), os.path.join(self.home, '.claude', 'scripts', 'lib'))
+        # the fake CLI records its arguments and environment outside every folder the run can write
+        record = os.path.join(self.tmp, 'fake-cli.json')
+        fake = os.path.join(self.bin, 'fake-cli')
+        with open(fake, 'w') as fh:
+            fh.write(f'''#!{sys.executable}
+import json, os, sys
+with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
+    json.dump({{"argv": sys.argv[1:], "env": dict(os.environ)}}, fh)
+print("model output")
+print("RESULT: done")
+''')
+        os.chmod(fake, 0o700)
+        out = self.run_cli('run', 'add', '--cwd', self.tree, '--brief-file', self.brief(), '--check', 'exit 0', '--now',
+                           env={'SYSTEMD_STUB_EXECUTE': '1', 'FALLBACK_CLAUDE_BIN': os.path.join(self.bin, 'fake-cli'),
+                                'FALLBACK_MODE_FAKE_OUT': record})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        run_id = out.stdout.strip().splitlines()[0]
+        self.assertEqual(self.result(run_id)['outcome'], 'done', self.result(run_id)['model_output'])
+        call = json.loads(slurp(record))
+        self.assertEqual(call['env']['RESERVE_TOKEN'], token)   # the one place it goes
+        for argument in call['argv']:
+            self.assertNotIn(token, argument)
+        self.assertNotIn(token, '\n'.join(self.systemd_calls()))
+        # nothing the module or the run wrote keeps it: run folder, state directory, the user's scripts and the worktree
+        self.assertEqual(self.files_with(token, self.state_dir, self.tree, self.home), [])
+
+    def test_run_exec_an_error_that_echoes_the_credential_keeps_it_out_of_every_file(self):
+        """The provider and the check may print the credential back: the run keeps `[credential]`, never the value."""
+        token = 'synthetic-reserve-token'
+        self.enable()
+        self.enable(provider=dict(C.load()['provider'], auth=self.credential()))
+        self.launcher('printf "provider error: HTTP 402 key=%s\\n" "$(cat "$RESERVE_TOKEN_FILE")" >&2\n'
+                      'printf "RESULT: done\\n"\n')
+        self.account(usage=usage_answer(five=10))
+        self.run_cli('tick')
+        out = self.run_cli('run', 'add', '--cwd', self.tree, '--brief-file', self.brief(),
+                           '--check', 'printf "check saw %s\\n" "$(cat "$RESERVE_TOKEN_FILE")"; exit 1', '--now',
+                           env={'SYSTEMD_STUB_EXECUTE': '1', 'RESERVE_TOKEN_FILE': self.credential()['token_file']})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        run_id = out.stdout.strip().splitlines()[0]
+        self.assertEqual(self.result(run_id)['outcome'], 'failed')
+        log = slurp(os.path.join(self.state_dir, 'runs', run_id, 'output.log'))
+        self.assertIn('provider error: HTTP 402 key=[credential]', log)
+        self.assertIn('check saw [credential]', log)
+        self.assertEqual(self.files_with(token, self.state_dir, self.tree, self.home), [])
+
     def test_run_exec_orders_projects_and_enforces_parallel_and_per_project_limits(self):
         self.enable()
         self.set_config({'enabled': True, 'provider': dict(C.load()['provider'], model='m:cloud',
@@ -3035,6 +3356,26 @@ class ConfigTests(Base):
         self.assertEqual(cfg['handoff_max_calls'], 25)
         self.assertEqual(cfg['windows'], ['five_hour', 'seven_day'])
         self.assertEqual(cfg['runs']['max_parallel'], 2)
+
+    def test_config_the_provider_defaults_are_empty_and_no_credential_is_a_value(self):
+        provider = C.load()['provider']
+        for key in ('base_url', 'health_url', 'service', 'model', 'model_small'):
+            self.assertEqual(provider[key], '', key)
+        self.assertEqual(provider['auth'], {'token_file': '', 'token_env': ''})
+        self.assertNotIn('auth_token', provider)
+        self.assertNotIn('auth_token', json.dumps(CONFIG_FILE.read_text()))
+        self.assertEqual(C.base_url(C.load()), '')
+
+    def test_config_a_provider_entry_of_the_wrong_shape_keeps_the_default(self):
+        default = C.DEFAULTS['provider']
+        for key, bad in (('base_url', 3), ('health_url', ['x']), ('model_small', None), ('service', True),
+                         ('auth', 'file'), ('auth', {'token_file': 1, 'token_env': ['X']})):
+            with self.subTest(key=key, bad=bad):
+                self.set_config({'enabled': True, 'provider': {key: bad}})
+                got = C.load()['provider']
+                self.assertEqual(got[key], default[key])
+        self.set_config({'provider': {'auth': {'token_file': '/synthetic/token', 'token_env': 'RESERVE_TOKEN'}}})
+        self.assertEqual(C.load()['provider']['auth'], {'token_file': '/synthetic/token', 'token_env': 'RESERVE_TOKEN'})
 
     def test_config_corrupt_or_missing_file_gives_the_defaults(self):
         self.assertEqual(C.load(), C.DEFAULTS)

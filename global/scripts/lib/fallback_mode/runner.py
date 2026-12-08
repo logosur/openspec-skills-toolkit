@@ -9,7 +9,7 @@ import subprocess
 
 from . import notify as N
 from . import config as C
-from . import paths, provider, runs
+from . import paths, provider, redact as R, runs
 from . import state as S
 
 PREAMBLE = """You are one detached fallback-model run. Work only in the supplied git worktree and only on its brief.
@@ -152,31 +152,34 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
     provider_error = ''
     model_exit = 1
     reason = None
+    redact = R.redact   # the provider may echo the credential in an error: no run file keeps it
+    launcher = [launcher_path(), '-p', '--permission-mode', 'bypassPermissions']
+    if data.get('tier') == 'small':
+        launcher += ['--fallback-tier', 'small']
     try:
-        completed = subprocess.run([launcher_path(), '-p', '--permission-mode', 'bypassPermissions'],
-                                   cwd=data['cwd'], input=prompt, capture_output=True, text=True,
+        completed = subprocess.run(launcher, cwd=data['cwd'], input=prompt, capture_output=True, text=True,
                                    timeout=timeout_seconds(cfg))
         model_exit = completed.returncode
-        provider_error = _text(completed.stderr)
-        model_output = _text(completed.stdout) + provider_error
+        provider_error = redact(_text(completed.stderr), cfg)
+        model_output = redact(_text(completed.stdout), cfg) + provider_error
     except subprocess.TimeoutExpired as exc:
         model_exit = 124
         reason = 'timeout'
-        provider_error = _text(exc.stderr)
-        model_output = _text(exc.stdout) + provider_error + '\nrunner: model timeout\n'
+        provider_error = redact(_text(exc.stderr), cfg)
+        model_output = redact(_text(exc.stdout), cfg) + provider_error + '\nrunner: model timeout\n'
     except OSError as exc:
         model_exit = 127
         reason = 'launcher_error'
-        model_output = f'runner: cannot execute the launcher: {exc}\n'
+        model_output = redact(f'runner: cannot execute the launcher: {exc}\n', cfg)
 
     line = result_line(model_output)
     try:
         checked = subprocess.run(check_command(run_id, data['check']), cwd=data['cwd'], capture_output=True, text=True)
         check_exit = checked.returncode
-        check_output = _text(checked.stdout) + _text(checked.stderr)
+        check_output = redact(_text(checked.stdout), cfg) + redact(_text(checked.stderr), cfg)
     except OSError as exc:
         check_exit = 127
-        check_output = f'runner: cannot execute the check: {exc}\n'
+        check_output = redact(f'runner: cannot execute the check: {exc}\n', cfg)
     with open(os.path.join(base, 'output.log'), 'w') as fh:
         fh.write(model_output)
         if check_output:

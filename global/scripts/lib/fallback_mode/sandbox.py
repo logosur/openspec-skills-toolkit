@@ -14,6 +14,7 @@ import tempfile
 from urllib.parse import urlparse
 
 from . import paths
+from .redact import redact
 
 DEPENDENCIES = (('bubblewrap', 'bwrap', '--version'), ('socat', 'socat', '-V'))
 
@@ -40,7 +41,7 @@ def record_error(message: str) -> None:
     fd, temporary = tempfile.mkstemp(dir=paths.state_dir(), prefix='launcher-error.', suffix='.tmp')
     try:
         with os.fdopen(fd, 'w') as fh:
-            json.dump({'message': message}, fh)
+            json.dump({'message': redact(message)}, fh)
             fh.write('\n')
         os.chmod(temporary, 0o600)
         os.replace(temporary, error_file())
@@ -111,10 +112,13 @@ def _host(url: str) -> str:
     return f'{host}:{port}'
 
 
-def settings(cfg: dict, cwd: str, temporary: str) -> dict:
-    """CLI settings whose containment keys are authoritative over every caller-supplied settings argument."""
+def settings(cfg: dict, cwd: str, temporary: str, extra_deny=()) -> dict:
+    """CLI settings whose containment keys are authoritative over every caller-supplied settings argument.
+    `extra_deny` names paths the caller adds to the read denials (the credential file of the provider)."""
     sandbox = cfg['sandbox']
-    denied = _real_paths([*sandbox['deny_read'], *sandbox['other_checkouts']])
+    # An empty entry (no credential file configured) denies nothing.
+    denied = _real_paths(value for value in (*sandbox['deny_read'], *sandbox['other_checkouts'], *extra_deny)
+                         if isinstance(value, str) and value.strip())
     file_denied = list(dict.fromkeys([*denied, *_inherited_additional_directories()]))
     work = os.path.realpath(cwd)
     temp = os.path.realpath(temporary)

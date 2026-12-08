@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(ENTRY)), 'script
 from fallback_mode import config as C  # noqa: E402
 from fallback_mode import decide as D  # noqa: E402
 from fallback_mode import paths  # noqa: E402
+from fallback_mode import redact as R  # noqa: E402
 from fallback_mode import state as S  # noqa: E402
 from toolkit_config import load_checked  # noqa: E402
 
@@ -63,7 +64,9 @@ def notice_text(current) -> str:
 
 
 def log_text(text):
+    """One line in the gate's error log; the provider's credential, if a text echoes it, never reaches the file."""
     try:
+        text = R.redact(text)
         os.makedirs(paths.state_dir(), exist_ok=True)
         with open(os.path.join(paths.state_dir(), 'errors.log'), 'a') as fh:
             fh.write(datetime.now(timezone.utc).isoformat(timespec='seconds') + ' ' + text.rstrip() + '\n')

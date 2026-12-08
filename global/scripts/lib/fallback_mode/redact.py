@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 
 _cache = {'key': None, 'secret': None}
+MIN_LENGTH = 8
 
 
 def token_file(cfg: dict | None):
@@ -41,15 +42,20 @@ def read_token(path: str):
     if len(lines) > 1:
         return None, 'the token file has more than one line'
     token = lines[0].strip()
-    if not token:
-        return None, 'the token file is empty'
+    if len(token) < MIN_LENGTH:
+        # A value this short would match ordinary words in every text the module redacts.
+        return None, f'the token file has no credential of at least {MIN_LENGTH} characters'
     return token, None
 
 
 def secret(cfg: dict | None = None) -> str | None:
     """The credential's value, or None. Read once per process and per token file; never raises."""
     path = token_file(cfg)
-    key = (path, os.environ.get('HOME'))
+    try:
+        changed = (os.stat(path).st_mtime_ns, os.stat(path).st_size) if path else None
+    except OSError:
+        changed = None
+    key = (path, os.environ.get('HOME'), changed)
     if _cache['key'] != key:
         _cache.update(key=key, secret=None)
         try:

@@ -22,6 +22,8 @@ Rules for every task:
   the token is in no environment; if no, D3 keeps the environment and its limit stays written.
 - [ ] 0.2 H2: read the shape of one live `get_usage` answer (field names only, no account data). Check: a written list
   of its fields; when it has extra-usage fields, task 2.2 keeps them in the capture, and `design.md` U1 is answered.
+  *Not done:* no `get_usage` answer could be read in this implementation; the endpoint's shape is known (`design.md`,
+  H2) and U1 stays unknown.
 - [ ] 0.3 **[prod-verify]** H3: on a reserve endpoint whose quota is spent, send one minimal request. Check: the HTTP
   status and a line of the body written in `design.md`; `credit_refusal_pattern` is set from it in the machine's
   private configuration, never in the defaults.
@@ -34,45 +36,45 @@ Rules for every task:
 
 ## 1. Detection per window (RP: threshold per window; paid extra usage reported)
 
-- [ ] 1.1 `threshold_pct_by_window` in `config.py` and `decide.entering` / `decide.recovered` (D1), default 90 for
+- [x] 1.1 `threshold_pct_by_window` in `config.py` and `decide.entering` / `decide.recovered` (D1), default 90 for
   both keys. Check: tests «the weekly window alone», «different thresholds», «an older override with one number»,
   «the shipped default», «exit»; the existing decide tests pass with the new default.
-- [ ] 1.2 Remove the capped-extra clause of `entering` (F4). Check: tests «a capped extra usage does not keep the mode
+- [x] 1.2 Remove the capped-extra clause of `entering` (F4). Check: tests «a capped extra usage does not keep the mode
   off» and the former test of that clause rewritten to the new rule.
-- [ ] 1.3 `usage` and `extra` in the state (`state.STATE_FIELDS`, `decide.decide`), the reading keeping the
+- [x] 1.3 `usage` and `extra` in the state (`state.STATE_FIELDS`, `decide.decide`), the reading keeping the
   extra-usage block (D2). Check: tests «the state carries each window», «each field null when absent»,
   «hooks read the state only» (a test double fails on any socket).
-- [ ] 1.4 `status` line and `--json`, the flip notice, the gate's notice and the typed-prompt context with the
+- [x] 1.4 `status` line and `--json`, the flip notice, the gate's notice and the typed-prompt context with the
   paid-extra sentence (D2). Check: tests «the figures are shown as read», «a reading without the block says
   unknown», «extra usage off», and that no text computes a price.
 
 ## 2. The reading sources (RP: paid extra usage is never hidden)
 
-- [ ] 2.1 `fallback-usage-capture` and `session_usage` keep the extra-usage summary of a `get_usage` answer when the
+- [x] 2.1 `fallback-usage-capture` and `session_usage` keep the extra-usage summary of a `get_usage` answer when the
   answer has one (depends on 0.2). Check: tests «an answer with extra usage keeps its summary», «an answer without it
   keeps none»; the existing probes of `global/contracts/fallback-usage-capture.yaml` pass.
-- [ ] 2.2 `app_history` reads `xu` as «extra usage used», when a sample has it, and marks `enabled` unknown. Check:
+- [x] 2.2 `app_history` reads `xu` as «extra usage used», when a sample has it, and marks `enabled` unknown. Check:
   test «a sample with `xu` gives the percentage and enabled unknown».
 
 ## 3. Provider and credential (RP: any endpoint; credential from a file; two tiers)
 
-- [ ] 3.1 New shape of `provider` in `config.py` and `global/config/fallback-mode.json`: `model_small`, `auth`
+- [x] 3.1 New shape of `provider` in `config.py` and `global/config/fallback-mode.json`: `model_small`, `auth`
   (`token_file`, `token_env`), empty defaults for `base_url`, `health_url`, `service`; no `auth_token` (D3). Check:
   tests «the defaults are empty», «a value of the wrong shape keeps the default», «no base URL fails doctor»; the
   existing tests that set the old keys are rewritten to the new ones.
-- [ ] 3.2 The launcher reads the token file, puts it under `token_env` in the child's environment only, refuses a
+- [x] 3.2 The launcher reads the token file, puts it under `token_env` in the child's environment only, refuses a
   missing, empty or multi-line file (D3; the form depends on 0.1). Check: tests «the child gets the token from the
   file», «a caller's token is not inherited», «an empty file», «a multi-line file», «no token file means no
   credential variable».
-- [ ] 3.3 `redact()` applied to every text the module writes (`runner`, `sandbox` error record, hook logs, notices),
+- [x] 3.3 `redact()` applied to every text the module writes (`runner`, `sandbox` error record, hook logs, notices),
   and the token file in the sandbox read denials. Check: tests «an error that echoes the credential», «the reserve
   process cannot read the file back», and a test that walks the run folder and the state directory after a refused
   run and finds the synthetic token in no file.
-- [ ] 3.4 `doctor`: warns on a leftover `auth_token`, on a token file readable by others, fails on an empty
+- [x] 3.4 `doctor`: warns on a leftover `auth_token`, on a token file readable by others, fails on an empty
   `base_url`. Check: tests «the token is not in the configuration», «a world-readable file», «no base URL».
-- [ ] 3.5 Model tiers: small-tier variables from `model_small`, `run add --tier`, the runner passing it to the
+- [x] 3.5 Model tiers: small-tier variables from `model_small`, `run add --tier`, the runner passing it to the
   launcher (D4). Check: tests «the small tier», «a run without a tier», «an unknown tier is a usage error».
-- [ ] 3.6 The launcher passes no credential on a command line. Check: a test over a whole run with the fake CLI
+- [x] 3.6 The launcher passes no credential on a command line. Check: a test over a whole run with the fake CLI
   asserting that no argument of the CLI process contains the synthetic token.
 
 ## 4. Optional health and service (RP: optional health; known by its runs)
