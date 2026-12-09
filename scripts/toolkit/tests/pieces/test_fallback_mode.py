@@ -2925,6 +2925,26 @@ class GateRelayTests(GateBase):
         held = self.hook(prompt=prompt, origin='task-notification')
         self.assertEqual(held['decision'], 'block')   # the same prompt again is held
 
+    def test_gate_relay_the_same_run_reaches_the_turn_once_per_outcome(self):
+        # the watcher delivers a run again when its outcome changes: back to the queue for credit, then ended
+        self.finished_run()
+        self.activate(episode=7)
+        for outcome in ('pending credit_refused', 'done'):
+            signal = f'<task-notification>FALLBACK_RUN {RUN_ID} {outcome}</task-notification>'
+            with self.subTest(outcome=outcome):
+                self.assertIsNone(self.hook(prompt=signal, origin='task-notification'))
+                self.assertEqual(self.hook(prompt=signal, origin='task-notification')['decision'], 'block')
+        unknown = f'<task-notification>FALLBACK_RUN {RUN_ID} still-running</task-notification>'
+        self.assertEqual(self.hook(prompt=unknown, origin='task-notification')['decision'], 'block')
+
+    def test_gate_relay_the_lines_the_watcher_prints_with_their_fields_pass(self):
+        self.activate(episode=7, usage={'five_hour': 95, 'seven_day': 40}, extra={'enabled': True})
+        for line in ('FALLBACK 7 five_hour=95% seven_day=40% paid=on extra=unknown',
+                     'FALLBACK_END 7 runs=none held=local_a,local_b'):
+            with self.subTest(line=line):
+                self.assertIsNone(self.hook(prompt=f'<task-notification>{line}</task-notification>',
+                                            origin='task-notification'))
+
     def test_gate_relay_a_run_signal_of_another_episode_or_an_unknown_run_is_held(self):
         self.finished_run(status='done', episode=6)
         self.activate(episode=7)

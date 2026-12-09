@@ -132,6 +132,24 @@ Choices taken where the tasks left room:
   unknown and the refusal keeps the command that queues a run.
 - **Task 6.5.** `FALLBACK_RUN <run id>` is admitted once per run id when the run's metadata says it belongs to the
   current episode. A run of another episode, or an id the queue does not know, is held like any automated prompt.
+  *Amended with task 7.2:* once per **signal**, not per run id. The watcher delivers a run again when its outcome
+  changes (back to the queue for credit, then ended), and each of those signals has to reach the turn; the same line
+  twice is still held.
+- **Task 7.1.** `FALLBACK` takes its figures from the state file (`usage` and `extra`) and reads no usage itself. A
+  window without a figure is `unknown`, never zero: a state written by the previous version has neither block.
+- **Task 7.2.** One signal per wake: the oldest run not yet delivered ends the wait, and the next watcher delivers
+  the following one. The marker of the lock keeps the lines delivered (`delivered`), reset at each new episode, so
+  a run that ended between two watchers is delivered by the next and never twice. A run is of the episode when its
+  metadata says so, or when it started or ended after the episode began (`since`): a run refused for credit and
+  queued again in a later episode may carry the number of the first. Only `run.json` and `result.json` are read,
+  and only those of the project's scope (a lock reports the runs of its own subproject scope, as `FALLBACK_END`
+  does). The outcome is that of `result.json` when the run ended, else the status of the metadata; a pending run
+  is a signal only with the reason `credit_refused`.
+- **Task 7.3.** While the watcher holds it loops inside `hold_while_fallback`, so no other signal is computed: a
+  session that ends its turn, an API error, a timeout. The two it computes itself are `FALLBACK_RUN` and, for a
+  watcher started with `--owner`, the skill-change line (only when the lock is the owner's, as in the main loop).
+  A paused project still holds in `hold_while_paused` before that and emits `RESUMED` alone when the pause ends.
+  Nothing is repeated after `RESUMED`: the same wait then announces the episode, as it would have without the pause.
 
 ## Goals / Non-Goals
 
