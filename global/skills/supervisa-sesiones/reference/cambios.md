@@ -16,6 +16,19 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-08: modo reserva con señales por ejecución
+
+1. Lee `modo-reserva.md` entero y las filas `FALLBACK`, `FALLBACK_RUN` y `FALLBACK_END` de `vigilancia.md`. El
+   proveedor de reserva ya no tiene nombre en la skill: se lee de la configuración del módulo, igual que sus umbrales.
+   Durante un episodio, cada ejecución terminada te despierta con su propia señal.
+2. Una sola vez: para el vigilante que tengas armado (por el identificador de su proceso) y rearma uno nuevo
+   (`supervisor-lock wait --owner <id>`), para que corra con el código que emite esas señales.
+3. No hagas nada más en este turno.
+
+**Proyecto en pausa:** solo recargas. Lee lo de arriba, marca la skill como leída
+(`supervisor-lock beat --session <id> --skill-seen`) y rearma tu vigilante. No reanudas el trabajo, no abres ni
+escribes a ninguna sesión y no tocas las rutinas.
+
 ## 2026-12-06: la tarea de reanimación ya no activa el Remote Control; lo activas tú
 
 1. Lee en `vigilancia.md` la fila `RCOFF`. La tarea `reanimar-supervisoras` solo observa el Remote Control y lo anota:
