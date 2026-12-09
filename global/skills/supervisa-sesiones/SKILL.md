@@ -102,16 +102,17 @@ lee al entrar en cada fase. `$L skill-lint` lo comprueba.
 | Alcance, permisos, §0, F0b registro, F0c encaje | `reference/arranque.md` |
 | F1 censo · F2 informes · F3 turnos · F4 convergencia | `reference/f1-f4.md` |
 | F4b verificación, cierre y archivado | `reference/f4b-cierre-de-sesiones.md` |
-| F5 decisiones, panel, sesión de preguntas, tanda | `reference/f5-decisiones.md` |
+| F5 decisiones, panel, preguntas, tanda | `reference/f5-decisiones.md` |
 | F6 ejecución · F7 integración · F8 despliegue · F9 fin de ciclo y guardia | `reference/f6-f9.md` |
 | §W vigilancia, señales, escalera, parte, guardia | `reference/vigilancia.md` |
 | Registro, parada, modo manual, presupuesto, informe | `reference/registro-y-cierre.md` |
+| Informes de las 3 franjas y su sesión | `reference/informes.md` |
 | Modo «publicar primero» | `reference/modo-publicar-primero.md` |
-| Piezas opcionales que el toolkit no incluye | `reference/piezas-opcionales.md` |
-| Subsupervisión del consumo (una sesión por máquina, módulo `usage`) | `reference/subsupervision-consumo.md` |
+| Piezas opcionales fuera del toolkit | `reference/piezas-opcionales.md` |
+| Subsupervisión del consumo (módulo `usage`) | `reference/subsupervision-consumo.md` |
 | Modo reserva: Kimi con un 15 % o menos del plan | `reference/modo-reserva.md` |
-| Varias supervisoras en un repositorio (subproyectos declarados en el override) | `reference/subproyectos.md` |
-| Qué hacer una vez al recargar tras un cambio | `reference/cambios.md` |
+| Varias supervisoras en un repositorio (subproyectos) | `reference/subproyectos.md` |
+| Pasos únicos al recargar tras un cambio | `reference/cambios.md` |
 | Anti-patrones | `reference/anti-patrones.md` |
 
 **Tras compactar no se vuelve a invocar la skill:** rearmas el vigilante, lees el registro y solo la referencia de la

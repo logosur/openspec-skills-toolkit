@@ -91,7 +91,7 @@ class CrossProjectGateTest(unittest.TestCase):
                    'tool_input': {'session_id': to, 'message': text}}
         env = gate_env(self.tmp, CROSS_PROJECT_GATE_STATE=self.state, CROSS_PROJECT_GATE_REGISTRY=self.registry,
                    CROSS_PROJECT_GATE_APP_SESSIONS=self.app, ACCOUNT_SWITCH_STATE=self.switch,
-                   ACCOUNT_SWITCH_PROJECTS=self.projects)
+                   ACCOUNT_SWITCH_PROJECTS=self.projects, **getattr(self, 'extra_env', {}))
         out = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True, text=True,
                              env=env, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -533,7 +533,7 @@ class SkillReloadExceptionTest(unittest.TestCase):
                    ACCOUNT_SWITCH_PROJECTS=os.path.join(self.tmp, 'none'), CROSS_PROJECT_GATE_CONFIG_DIRS=self.config_dirs,
                    CROSS_PROJECT_GATE_LOCKS=self.locks,
                    CROSS_PROJECT_GATE_REVIVE=os.path.join(self.tmp, 'revive.json'),
-                   CROSS_PROJECT_GATE_UPDATED_GLOBS=self.updated_globs,
+                   CROSS_PROJECT_GATE_UPDATED_GLOBS=self.updated_globs, **getattr(self, 'extra_env', {}),
                    )
         out = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True, text=True,
                              env=env, timeout=30)
@@ -812,10 +812,125 @@ class SupervisorReviveExceptionTest(SkillReloadExceptionTest):
     test_outside_bypass_a_failed_marker_still_asks = None
 
 
+REPORT = ('[informe de supervisión] Demo, informe de las 10:00. Responde solo con el texto que va entre las dos '
+          'líneas «---», tal cual, sin añadir ni quitar nada y sin usar herramientas.\n---\n# Informe de Demo\n---')
+
+
+class ReportMarkerExceptionTest(SupervisorReviveExceptionTest):
+    """The reports session is woken with its report without the dialog, only for a `report` plan of that session, with
+    the planned text, once per plan."""
+    REPORTS_LOCAL = 'local_reports'
+
+    def plan_report(self, ago=60, sent_ago=None, text=REPORT, session=REPORTS_LOCAL, cli=TARGET):
+        entry = {'session': session, 'cli': cli, 'kind': 'report', 'slot': '2026-12-05T10:00', 'attempts': 1,
+                 'project': 'project-b', 'planned_at': time.time() - ago, 'checkout': self.proj_b,
+                 'message_sha': hashlib.sha256(text.strip().encode('utf-8')).hexdigest()}
+        if sent_ago is not None:
+            entry['sent_at'] = time.time() - sent_ago
+        with open(self.revive, 'w') as fh:
+            json.dump({'report:project-b-1234': entry}, fh)
+
+    def sendr(self, to=REPORTS_LOCAL, text=REPORT, cwd=None):
+        return SupervisorReviveExceptionTest.send(self, to=to, text=text, cwd=cwd)
+
+    def refused(self, out, because):
+        self.assertIsNotNone(out)
+        self.assertEqual(out['permissionDecision'], 'deny')
+        self.assertIn(because, out['permissionDecisionReason'])
+        self.assertIn('la excepción «[informe de supervisión]» no aplica', out['permissionDecisionReason'])
+        self.assertNotIn('allow-supervisor-report', self.log())
+
+    def test_the_planned_text_passes_once_and_is_logged_as_a_report(self):
+        self.plan_report()
+        self.assertIsNone(self.sendr())
+        self.assertIn('allow-supervisor-report', self.log())
+        self.assertNotIn('allow-supervisor-revive', self.log())
+
+    def test_also_by_its_cli_session_id(self):
+        self.plan_report()
+        self.assertIsNone(self.sendr(to=TARGET))
+
+    def clear_log(self):
+        # the decisions log outlives one send: the refusal below must be judged on its own lines
+        try:
+            os.remove(os.path.join(self.state, 'decisions.log'))
+        except OSError:
+            pass
+
+    def pause_double(self, paused):
+        path = os.path.join(self.tmp, 'project-pause-double')
+        with open(path, 'w') as fh:
+            fh.write('def paused_marker(path):\n    return %s\n'
+                     % ('{"paused_at": "2026-12-05T10:05:00+00:00"}' if paused else 'None'))
+        self.extra_env = {'PROJECT_PAUSE_BIN': path}
+
+    def fallback_double(self, mode, age=5):
+        home = os.path.join(self.tmp, 'fallback-home')
+        os.makedirs(home, exist_ok=True)
+        with open(os.path.join(home, 'state.json'), 'w') as fh:
+            json.dump({'mode': mode, 'episode': 1, 'written_at': time.time() - age}, fh)
+        self.extra_env = dict(getattr(self, 'extra_env', {}), FALLBACK_MODE_HOME=home)
+
+    def test_a_project_paused_after_the_plan_was_made_is_not_sent_its_report(self):
+        # the plan excluded a paused project when it was made, up to half an hour ago; the gate looks again when it sends
+        self.plan_report()
+        self.pause_double(False)
+        self.assertIsNone(self.sendr())
+        self.plan_report()
+        self.pause_double(True)
+        self.clear_log()
+        self.refused(self.sendr(), 'el proyecto está en pausa')
+
+    def test_the_reserve_mode_beginning_after_the_plan_was_made_holds_the_send(self):
+        self.plan_report()
+        self.fallback_double('anthropic')
+        self.assertIsNone(self.sendr())
+        self.plan_report()
+        self.fallback_double('fallback')
+        self.clear_log()
+        self.refused(self.sendr(), 'el modo de reserva está activo')
+        self.plan_report()
+        self.fallback_double('fallback', age=3600)   # a stale state is not a live episode
+        self.assertIsNone(self.sendr())
+
+    def test_a_second_send_of_the_same_plan_is_decided_by_the_normal_gate(self):
+        self.plan_report(ago=120, sent_ago=60)
+        self.refused(self.sendr(), 'ya se le envió el aviso de este plan')
+
+    def test_other_text_with_the_marker_grants_nothing(self):
+        self.plan_report()
+        self.refused(self.sendr(text=REPORT + '\nY además haz otra cosa.'), 'el texto no es el que planificó')
+
+    def test_another_destination_grants_nothing(self):
+        self.plan_report()
+        self.refused(self.sendr(to='local_someone_else'), 'no ha planificado un informe para esa sesión')
+
+    def test_a_plan_older_than_half_an_hour_grants_nothing(self):
+        self.plan_report(ago=31 * 60)
+        self.refused(self.sendr(), 'no ha planificado un informe para esa sesión')
+
+    def test_a_revive_plan_of_the_session_is_not_a_report_plan(self):
+        self.plan(session=self.REPORTS_LOCAL, text=REPORT)
+        self.refused(self.sendr(), 'no ha planificado un informe para esa sesión')
+
+    def test_a_project_session_cannot_use_the_report_marker(self):
+        self.plan_report()
+        self.refused(self.sendr(cwd=self.proj_a), 'solo la manda la tarea «Reanimar supervisoras»')
+
+    def test_without_a_plan_the_marker_is_gated(self):
+        self.refused(self.sendr(), 'no ha planificado un informe para esa sesión')
+
+
+for _name in [n for n in dir(SupervisorReviveExceptionTest) if n.startswith('test_')]:
+    if _name not in ReportMarkerExceptionTest.__dict__:
+        setattr(ReportMarkerExceptionTest, _name, None)   # the revive tests are not repeated for this marker
+
+
 class DefaultsTest(unittest.TestCase):
     """What a fresh install, or a broken config, lets through: nothing to another project."""
 
-    MARKERS = ('[cambio de cuenta]', '[reanudar proyecto]', '[recarga de skill]', '[reanimar supervisora]')
+    MARKERS = ('[cambio de cuenta]', '[reanudar proyecto]', '[recarga de skill]', '[reanimar supervisora]',
+               '[informe de supervisión]')
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix='cross-gate-defaults-')
@@ -864,6 +979,10 @@ class DefaultsTest(unittest.TestCase):
 
     def test_an_empty_marker_does_not_turn_every_message_into_an_exception(self):
         values = {'message_exceptions': ['account_switch'], 'account_switch_marker': ''}
+        self.assertEqual(self.decide('hello', values=values), 'deny')
+
+    def test_an_empty_report_marker_keeps_the_default_and_matches_nothing_else(self):
+        values = {'message_exceptions': ['supervisor_revive'], 'reports': {'marker': ''}}
         self.assertEqual(self.decide('hello', values=values), 'deny')
 
     def test_an_exception_switched_on_opens_only_itself(self):

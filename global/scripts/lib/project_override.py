@@ -74,6 +74,8 @@ KEYS = {
                                                '[{"workflow": "<file name>", "why": "<reason>"}]'),
         'free_messages': (bool, GRANT, 'sessions of this project may write to any session without a dialog'),
         'subprojects': (dict, DECLARE, 'how this repository is divided among supervisors: {id: {...}}'),
+        'reports_sections': (dict, DECLARE, 'a section this project adds to the supervision reports: '
+                                            '{"heading": "<text>", "argv": ["<program>", "<arg>", ...]}'),
         'wait_max_bound_min': (int, GRANT, 'the longest bound, in minutes, a background wait of this project may have '
                                            '(longer than the machine allows)'),
         'wait_max_canonical_bound_min': (int, GRANT, 'the longest bound, in minutes, a background wait of this project '
@@ -240,6 +242,16 @@ def reason_problem(why) -> str:
     return ''
 
 
+def _section_problem(value) -> str:
+    """'' when a `reports_sections` object is well formed, else what is wrong with it."""
+    heading, argv = value.get('heading'), value.get('argv')
+    if not (isinstance(heading, str) and heading.strip() and len(heading) <= 80):
+        return 'needs a non-empty "heading" of at most 80 characters'
+    if not (isinstance(argv, list) and argv and all(isinstance(a, str) and a for a in argv)):
+        return 'needs "argv", a non-empty list of non-empty strings'
+    return ''
+
+
 def _entry_problem(entry) -> str:
     """'' when one entry of `actions_auto_allowed` is well formed, else what is wrong with it (it names the workflow)."""
     if not (isinstance(entry, dict) and isinstance(entry.get('workflow'), str) and entry['workflow'].strip()):
@@ -287,6 +299,11 @@ def parse(piece: str, raw: bytes):
         elif not _shape_ok(value, known[key][0]):
             kind = {bool: 'true or false', list: 'a list', int: 'a whole number'}.get(known[key][0], 'an object')
             problems.append(f'{key!r} must be {kind}')
+        elif key == 'reports_sections':
+            if _section_problem(value):
+                problems.append(f'{key!r}: {_section_problem(value)}')
+            else:
+                values[key] = value
         elif known[key][0] is list:
             good, bad = _entries(key, value)
             problems.extend(f'{key!r}: {problem}' for problem in bad)

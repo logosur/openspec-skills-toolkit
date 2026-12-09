@@ -9,8 +9,12 @@ import socket
 import sys
 import threading
 import time
+import traceback
 
-from . import census, lint, lock as lock_mod, memory_gate, projects, providers, settings, subprojects, transcripts, unattended, util
+from . import (
+    census, lint, lock as lock_mod, memory_gate, projects, providers, reports, settings, subprojects, transcripts,
+    unattended, util,
+)
 
 
 # ---------------------------------------------------------------- revive
@@ -310,6 +314,59 @@ def plan_skill(data, now, owners, excluded, lines, targets, after_s=None):
         data[key] = entry
     for key in [k for k in data if (data[k] or {}).get('kind') == 'skill' and k not in wanted]:
         del data[key]   # reloaded (or released): the next change is a new incident
+
+
+# ---------------------------------------------------------------- report
+# The reports session is woken with the report itself (status-report-session D7): one target per supervision whose
+# newest generated slot is neither published nor superseded, spaced `retry_min` apart, `max_attempts` times, then the
+# slot is `giveup` and the supervisor's own rung takes over. The attempt counter lives in the slot's state file; the
+# entry here (`report:<lock key>`) only lets the message gate recognise the planned text.
+REPORT_KEY = 'report:'
+
+
+def plan_report(data, now, live, skip, lines, targets):
+    """Plans the report wakes into `data` (revive.json), `targets` and `lines`. `skip` is the set of session ids another
+    reason already names this run. Entries of locks with nothing to deliver are forgotten. Never raises."""
+    wanted = set()
+    try:
+        cfg = settings.REPORTS
+        clock = reports.clock()
+        for _, owner in reports.locks_for(every=True):
+            sid = owner.get('reports')
+            if not reports.generating(owner) or not sid or sid in skip:
+                continue
+            record = reports.reports_record(owner)
+            if record is None:
+                continue
+            key = REPORT_KEY + owner['key']
+            plan = reports.plan_wake(owner, clock, (live.get(sid) or {}).get('status') == 'busy')
+            if plan is None:
+                continue
+            wanted.add(key)
+            slot = plan[1]
+            if plan[0] == 'busy':
+                lines.append(f'BUSY {sid} {owner["key"]}: working now, its report is not sent')
+            elif plan[0] == 'wait':
+                lines.append(f'WAIT-REPORT {sid} {owner["key"]} {slot} last_attempt_min={plan[2]}')
+            elif plan[0] == 'giveup':
+                lines.append(f'GIVEUP-REPORT {owner["key"]} {slot}: not answered {cfg["max_attempts"]} times; the '
+                             f'supervisor delivers it')
+                util.hook_log('revive.log', f'GIVEUP-REPORT {owner["key"]} {sid} {slot}')
+            else:
+                _, _, attempt, message = plan
+                entry = {'session': sid, 'cli': record.get('cliSessionId'), 'kind': 'report', 'slot': slot,
+                         'attempts': attempt, 'planned_at': time.time(), 'message_sha': message_sha(message),
+                         'project': subprojects.lock_project_name(owner, owner['key']),
+                         'checkout': owner.get('checkout')}   # the message gate looks at its pause again when it sends
+                data[key] = entry
+                targets.append({'session_id': sid, 'project': entry['project'], 'key': key, 'lock_key': owner['key'],
+                                'reason': 'report', 'slot': slot, 'attempt': attempt, 'message': message})
+                util.hook_log('revive.log', f'PLAN-REPORT {owner["key"]} {sid} {slot} attempt={attempt}')
+    except Exception:
+        reports.log_error('plan_report\n' + traceback.format_exc())
+        wanted = {k for k, e in data.items() if k.startswith(REPORT_KEY)}   # a failed run forgets nothing
+    for key in [k for k in data if k.startswith(REPORT_KEY) and k not in wanted]:
+        del data[key]   # published, superseded, given up, paused or released: the next slot is a new plan
 
 
 # ---------------------------------------------------------------- apierr
@@ -685,7 +742,7 @@ def cmd_revive(args):
             dead = dead_supervisors(args.dead_after)
             dead_keys = {k for k, _ in dead}
             for key in [k for k in data if k not in dead_keys
-                        and (data[k] or {}).get('kind') not in ('unattended', 'stalled', 'paused-limit', 'apierr', 'skill')]:
+                        and (data[k] or {}).get('kind') not in ('unattended', 'stalled', 'paused-limit', 'apierr', 'skill', 'report')]:
                 del data[key]  # alive again (or released): the next death is a new incident
             for key, owner in dead:
                 entry = data.get(key) or {}
@@ -833,6 +890,7 @@ def cmd_revive(args):
             skill_after = getattr(args, 'skill_after', None)
             plan_skill(data, now, skill_supervisors(None if skill_after is None else skill_after * 60, now),
                        dead_keys | stalled_keys | paused_keys | set(pending) | {t['key'] for t in targets}, lines, targets)
+            plan_report(data, now, live, set(api_handled), lines, targets)
             targets = memory_gate.trim(targets, data, before, lines, memory_held[1])   # at most revive_max_per_pass, the rest kept
             for t in targets:   # one plan, one text: the message gate lets through only this text, and only once
                 entry = data.get(t['key'])
@@ -859,6 +917,10 @@ def cmd_revive(args):
         if t.get('reason') == 'skill':
             print(f'SKILL {t["session_id"]} {t["key"]} {"paused" if t["paused"] else "active"} '
                   f'changed_at={t["changed_at"]} attempt={t["attempt"]}/{REVIVE_MAX_ATTEMPTS}')
+            continue
+        if t.get('reason') == 'report':
+            print(f'REPORT {t["session_id"]} {t["lock_key"]} {t["slot"]} attempt={t["attempt"]}/'
+                  f'{settings.REPORTS["max_attempts"]}')
             continue
         if t.get('reason') == 'unattended':
             print(f'UNATTENDED {t["session_id"]} {t["key"]} items={t["items"]} attempt={t["attempt"]}')

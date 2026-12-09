@@ -208,5 +208,20 @@ class PrivateLayer(unittest.TestCase):
         self.assertEqual(self.repo.run('--require-private')[0], 2)
 
 
+class DeclaredExceptions(unittest.TestCase):
+    """The exceptions this repository declares must name their fixture exactly, not a class of values."""
+
+    def test_a_home_path_exception_names_one_literal_path_and_lets_no_other_user_through(self):
+        import re
+        import yaml
+        entries = yaml.safe_load((HERE / 'privacy-allow.yaml').read_text(encoding='utf-8'))['allow']
+        home = [e for e in entries if e.get('pattern') == 'home-path' and e.get('match')]
+        self.assertTrue(home, 'a declared home-path exception with a match')
+        for entry in home:
+            self.assertRegex('/home/usuario', entry['match'])
+            for other in ('/home/abcdefg', '/home/someone', '/home/ana', '/home/usuarios'):
+                self.assertIsNone(re.search(entry['match'], other), f'{entry["match"]} lets {other} through')
+
+
 if __name__ == '__main__':
     unittest.main()
