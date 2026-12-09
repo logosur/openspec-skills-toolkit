@@ -18,8 +18,8 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
 
 ## 2026-12-09 (7): el reciclaje de sesiones tras su revisión independiente
 
-1. Lee en `vigilancia.md` las filas `RECYCLE`, `RECYCLE-EXPIRED`, `RECYCLE-ROLE` y `PICKUP-FAILED`. Nada cambia mientras
-   `recycle.enabled` esté apagada en la pieza `supervision`.
+1. Lee en `vigilancia.md` las filas `RECYCLE`, `RECYCLE-EXPIRED`, `RECYCLE-ROLE` y `PICKUP-FAILED`. Con la opción
+   `recycle.enabled` apagada el comportamiento es el de siempre.
 2. Lo que cambió desde la entrada anterior: el aviso para reciclar tu propia sesión empieza por reescribir el registro (sin
    eso el lint rechaza el testigo); el fin de turno solo te deja terminar sin vigilante cuando ya anotaste
    `recycle --done self --result queued`; un reciclaje que no llega a hacerse se da por fallido solo a los
