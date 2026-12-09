@@ -546,3 +546,23 @@ class BatonNotOverlookedTest(hk.HookBase):
         plain = self.start('startup')
         self.cleared(observed=False)                            # applied, but the record still shows the old CLI session
         self.assertEqual(self.start('startup'), plain)
+
+
+class OffOutputTest(det.Base):
+    """Defect 9: `recycle --json` with the option off says why (the `RECYCLE-OFF` line of the text output) and names the
+    ceiling in force; with the option on the ceiling is at the top of the document too (D13b)."""
+
+    def test_off_json_names_the_reason_and_the_ceiling(self):
+        self.write_config(enabled='yes')
+        r = self.recycle('--json')
+        self.assertEqual((r.returncode, r.stderr.split()[0]), (0, 'RECYCLE-OFF'))
+        self.assertEqual(json.loads(r.stdout), {'enabled': False, 'off': 'RECYCLE-OFF', 'max_context_tokens': 200000,
+                                                'sessions': []})
+
+    def test_on_json_carries_the_ceiling_at_the_top(self):
+        self.write_config(max_context_tokens=150000)
+        out = json.loads(self.recycle('--json').stdout)
+        self.assertEqual((out['enabled'], out['max_context_tokens']), (True, 150000))
+
+
+# SELF-RECYCLE-BLOCK-12-TESTS

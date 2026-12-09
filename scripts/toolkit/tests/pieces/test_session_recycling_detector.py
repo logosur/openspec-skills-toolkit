@@ -100,7 +100,8 @@ class OffTest(Base):
         r = self.recycle('--wait-timeout', '99999', '--usage-pct', '99')
         self.assertEqual((r.returncode, r.stdout.split()[0]), (0, 'RECYCLE-OFF'))
         rj = self.recycle('--json')
-        self.assertEqual((rj.returncode, json.loads(rj.stdout)), (0, {'enabled': False, 'sessions': []}))
+        self.assertEqual((rj.returncode, json.loads(rj.stdout)),
+                         (0, {'enabled': False, 'off': 'RECYCLE-OFF', 'max_context_tokens': 200000, 'sessions': []}))
         self.assertEqual(sorted(os.listdir(self.home)), before)
         self.assertFalse(os.path.exists(os.path.join(self.home, '.claude', 'supervisor', 'recycle-state.json')))
 

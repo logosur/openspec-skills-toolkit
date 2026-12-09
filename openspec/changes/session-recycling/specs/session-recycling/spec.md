@@ -13,7 +13,9 @@ fails.
 
 ### Requirement: Off restores today's behaviour
 With `recycle.enabled` not exactly `true`, or the `supervision` piece unreadable, no part of this capability SHALL act.
-`supervisor-lock recycle` SHALL print `RECYCLE-OFF` and exit 0; `--apply`, `--picked-up`, `--wake-text` and `baton --lint` SHALL exit 7
+`supervisor-lock recycle` SHALL print `RECYCLE-OFF` and exit 0 (`--json` prints the line on stderr and a document with
+`enabled` false, `off` `RECYCLE-OFF`, the `max_context_tokens` in force and an empty `sessions`); with the option on, the
+document of `--json` SHALL carry `max_context_tokens` at its top as well as in every row; `--apply`, `--picked-up`, `--wake-text` and `baton --lint` SHALL exit 7
 and write nothing. No `RECYCLE` or `PICKUP` line, Stop block, `recycled` revive target or new SessionStart text SHALL
 appear, even with a recycle marker on disk.
 
@@ -25,7 +27,7 @@ appear, even with a recycle marker on disk.
 #### Scenario: Wrong type
 - **GIVEN** `recycle.enabled` is the string `"yes"`
 - **WHEN** `supervisor-lock recycle --json` runs
-- **THEN** it prints `RECYCLE-OFF` and exits 0
+- **THEN** it prints `RECYCLE-OFF` on stderr, exits 0, and its document says `enabled` false and the `max_context_tokens` in force
 
 ### Requirement: Context size and compactions are read from the session's transcript
 The detector SHALL take a session's context as `input_tokens + cache_creation_input_tokens + cache_read_input_tokens` of
