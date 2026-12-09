@@ -1656,11 +1656,49 @@ class FakeHeavyJob(Base):
 
 
 class FallbackWatchTest(Base):
+    """FALLBACK with its reading, FALLBACK_RUN while the watcher holds, and FALLBACK_END (supervisor-fallback-relay, 7)."""
+
+    START = 'FALLBACK 4 five_hour=unknown seven_day=unknown paid=unknown extra=unknown'
+
     def setUp(self):
         super().setUp()
         self.repo_dir = self.repo('proj')
         self.script = os.path.join(self.home, '.claude', 'scripts', 'fallback-mode')
         self.state_dir = os.path.join(self.home, '.claude', 'state', 'fallback-mode')
+
+    def watch_args(self, owner=None):
+        args = ['wait', '--dir', self.repo_dir, '--interval', '0.05', '--timeout', '1', '--all-idle-after', '1000']
+        return args + (['--owner', owner] if owner else [])
+
+    def arm(self, owner=None, env=None):
+        """A watcher that should hold: it is read to its end by `finish` or `still_holding`."""
+        proc = subprocess.Popen([sys.executable, ENTRY, *self.watch_args(owner)], cwd=self.tmp,
+                                env=dict(self.env, **(env or {})), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True)
+        self.addCleanup(lambda: proc.poll() is None and (proc.terminate(), proc.wait(timeout=5)))
+        return proc
+
+    def still_holding(self, proc, seconds=0.3):
+        time.sleep(seconds)
+        self.assertIsNone(proc.poll(), f'the watcher ended with "{proc.stdout.read() if proc.poll() is not None else ""}"')
+
+    def finish(self, proc):
+        out, err = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 0, err)
+        return out.strip()
+
+    def write_run(self, run_id, status, reason=None, outcome=None, project=None, **extra):
+        folder = os.path.join(self.state_dir, 'runs', run_id)
+        os.makedirs(folder, exist_ok=True)
+        meta = {'id': run_id, 'status': status, 'project': project or self.repo_dir, 'episode': 4, **extra}
+        if reason:
+            meta['reason'] = reason
+        with open(os.path.join(folder, 'run.json'), 'w') as fh:
+            json.dump(meta, fh)
+        if outcome:
+            with open(os.path.join(folder, 'result.json'), 'w') as fh:
+                json.dump({'outcome': outcome}, fh)
+        return folder
 
     def write_fallback(self, mode='fallback', episode=4, **extra):
         os.makedirs(os.path.dirname(self.script), exist_ok=True)
@@ -1669,11 +1707,11 @@ class FallbackWatchTest(Base):
         os.makedirs(self.state_dir, exist_ok=True)
         import time
         with open(os.path.join(self.state_dir, 'state.json'), 'w') as fh:
-            json.dump({'mode': mode, 'episode': episode, 'written_at': time.time(), **extra}, fh)
+            json.dump({'mode': mode, 'episode': episode, 'since': time.time() - 60, 'written_at': time.time(),
+                       **extra}, fh)
 
-    def wait(self, timeout='1'):
-        return self.run_cli('wait', '--dir', self.repo_dir, '--interval', '0.05', '--timeout', timeout,
-                            '--all-idle-after', '1000', timeout=20)
+    def wait(self, owner=None, env=None):
+        return self.run_cli(*self.watch_args(owner), env=env, timeout=20)
 
     def test_fallback_watch_provider_is_presence_gated_and_ignores_scoped_or_stale_force(self):
         out = self.python(LOADER + '''
@@ -1703,76 +1741,195 @@ print(lock._module('providers').fallback_of())
         self.assertEqual(out.strip(), 'None')
 
     def test_fallback_watch_signals_once_holds_without_timeout_and_reports_the_end(self):
-        import time
         self.write_fallback()
         first = self.wait()
         self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertEqual(first.stdout.strip(), 'FALLBACK 4')
+        self.assertEqual(first.stdout.strip(), self.START)
 
         run_id = '20261129-010203-abcdef'
         pending_id = '20261129-010204-abcdef'
-        for rid, status in ((run_id, 'done'), (pending_id, 'pending')):
-            folder = os.path.join(self.state_dir, 'runs', rid)
-            os.makedirs(folder)
-            with open(os.path.join(folder, 'run.json'), 'w') as fh:
-                json.dump({'id': rid, 'status': status, 'project': self.repo_dir, 'episode': 4}, fh)
-        with open(os.path.join(self.state_dir, 'runs', run_id, 'result.json'), 'w') as fh:
-            json.dump({'outcome': 'done'}, fh)
+        second = self.arm()
+        self.still_holding(second, 0.35)   # the wait holds instead of timing out during fallback
+        self.write_run(run_id, 'done', outcome='done')
+        self.assertEqual(self.finish(second), f'FALLBACK_RUN {run_id} done')
+        self.write_run(pending_id, 'pending')
         with open(os.path.join(self.state_dir, 'held-4.jsonl'), 'w') as fh:
             fh.write(json.dumps({'session_id': 'local_held', 'text': 'synthetic'}) + '\n')
 
-        second = subprocess.Popen([sys.executable, ENTRY, 'wait', '--dir', self.repo_dir, '--interval', '0.05',
-                                   '--timeout', '1', '--all-idle-after', '1000'], cwd=self.tmp, env=self.env,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        try:
-            time.sleep(0.35)
-            self.assertIsNone(second.poll(), 'the wait timed out instead of holding during fallback')
-            self.write_fallback(mode='anthropic')
-            out, err = second.communicate(timeout=10)
-        finally:
-            if second.poll() is None:
-                second.terminate()
-                second.wait(timeout=5)
-        self.assertEqual(second.returncode, 0, err)
+        third = self.arm()
+        self.still_holding(third)   # the run was delivered: nothing is repeated and the pending run is no signal
+        self.write_fallback(mode='anthropic')
+        out = self.finish(third)
         self.assertTrue(out.startswith('FALLBACK_END 4 '), out)
         self.assertIn(run_id + ':done', out)
         self.assertIn(pending_id + ':pending', out)
         self.assertIn('local_held', out)
         self.assertNotIn('TIMEOUT', out)
-        third = self.wait()
-        self.assertEqual(third.stdout.split(), ['TIMEOUT', '1s'])
+        self.assertEqual(self.wait().stdout.split(), ['TIMEOUT', '1s'])
 
     def test_fallback_watch_stale_is_unknown_and_same_episode_does_not_restart(self):
-        import time
         self.write_fallback()
-        first = self.wait()
-        self.assertEqual(first.stdout.strip(), 'FALLBACK 4')
-        second = subprocess.Popen([sys.executable, ENTRY, 'wait', '--dir', self.repo_dir, '--interval', '0.05',
-                                   '--timeout', '1', '--all-idle-after', '1000'], cwd=self.tmp, env=self.env,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        try:
-            self.write_fallback(written_at=time.time() - 3600)
-            time.sleep(0.35)
-            self.assertIsNone(second.poll(), 'stale state must be unknown, not FALLBACK_END')
-            self.write_fallback()
-            time.sleep(0.35)
-            self.assertIsNone(second.poll(), 'fresh state for the same episode must keep holding without a new start')
-            self.write_fallback(mode='anthropic')
-            out, err = second.communicate(timeout=10)
-        finally:
-            if second.poll() is None:
-                second.terminate()
-                second.wait(timeout=5)
-        self.assertEqual(second.returncode, 0, err)
-        self.assertEqual(out.splitlines(), ['FALLBACK_END 4 runs=none held=none'], out)
+        self.assertEqual(self.wait().stdout.strip(), self.START)
+        second = self.arm()
+        self.write_fallback(written_at=time.time() - 3600)
+        self.still_holding(second)   # stale state is unknown, not FALLBACK_END
+        self.write_fallback()
+        self.still_holding(second)   # fresh state for the same episode: no new start
+        self.write_fallback(mode='anthropic')
+        self.assertEqual(self.finish(second), 'FALLBACK_END 4 runs=none held=none')
 
     def test_fallback_watch_events_pass_the_guard_filter(self):
         out = self.python(LOADER + '''
 lock = load('supervisor_lock')
 events = lock._module('watch').GUARD_EVENTS
-print('FALLBACK' in events, 'FALLBACK_END' in events)
+print('FALLBACK' in events, 'FALLBACK_RUN' in events, 'FALLBACK_END' in events)
 ''')
-        self.assertEqual(out.split(), ['True', 'True'])
+        self.assertEqual(out.split(), ['True', 'True', 'True'])
+
+    # 7.1: FALLBACK with its reading
+    def test_the_signal_carries_the_reading(self):
+        self.write_fallback(usage={'five_hour': 93, 'seven_day': 41.5}, extra={'enabled': True, 'utilization': 12})
+        self.assertEqual(self.wait().stdout.strip(), 'FALLBACK 4 five_hour=93% seven_day=41.5% paid=on extra=12%')
+
+    def test_the_reading_says_nothing_of_extra_usage(self):
+        # a reading without the extra-usage block, or with the switch off and no figure: unknown is never read as zero
+        self.write_fallback()
+        self.assertEqual(self.wait().stdout.strip(), self.START)
+        self.write_fallback(episode=5, usage={'five_hour': 96, 'seven_day': 60})
+        self.assertEqual(self.wait().stdout.strip(),
+                         'FALLBACK 5 five_hour=96% seven_day=60% paid=unknown extra=unknown')
+        self.write_fallback(episode=6, usage={'five_hour': 96, 'seven_day': 60}, extra={'enabled': False})
+        self.assertEqual(self.wait().stdout.strip(),
+                         'FALLBACK 6 five_hour=96% seven_day=60% paid=off extra=unknown')
+
+    def test_once_per_episode(self):
+        self.write_fallback()
+        self.assertEqual(self.wait().stdout.strip(), self.START)
+        run_id = '20261129-010205-abcdef'
+        self.write_run(run_id, 'done', outcome='done')
+        self.assertEqual(self.wait().stdout.strip(), f'FALLBACK_RUN {run_id} done')
+        again = self.arm()
+        self.still_holding(again)   # neither the start of the episode nor the run is announced twice
+        self.write_fallback(mode='anthropic')
+        self.assertEqual(self.finish(again), f'FALLBACK_END 4 runs={run_id}:done held=none')
+
+    # 7.2: FALLBACK_RUN while the watcher holds
+    def test_a_run_ends(self):
+        self.write_fallback()
+        self.assertEqual(self.wait().stdout.strip(), self.START)
+        for run_id, status, outcome in (('20261129-010203-abcdef', 'done', 'done'),
+                                        ('20261129-010204-abcdef', 'failed', None),
+                                        ('20261129-010205-abcdef', 'stopped', 'done')):
+            # ended while no watcher was armed: the next one delivers it
+            self.write_run(run_id, status, reason='provider_error' if status == 'failed' else None, outcome=outcome)
+            self.assertEqual(self.wait().stdout.strip(), f'FALLBACK_RUN {run_id} {outcome or status}'
+                             + (' provider_error' if status == 'failed' else ''))
+
+    def test_a_run_is_held_for_credit(self):
+        self.write_fallback()
+        self.assertEqual(self.wait().stdout.strip(), self.START)
+        run_id = '20261129-010203-abcdef'
+        watcher = self.arm()
+        self.write_run(run_id, 'pending')   # queued, or waiting for credit without the reason: no signal
+        self.still_holding(watcher)
+        self.write_run(run_id, 'pending', reason='credit_refused')
+        self.assertEqual(self.finish(watcher), f'FALLBACK_RUN {run_id} pending credit_refused')
+        self.write_run(run_id, 'pending', reason='credit_refused')
+        second = self.arm()
+        self.still_holding(second)   # not repeated
+        self.write_run(run_id, 'done', outcome='done')   # the same run ends: heard of once more
+        self.assertEqual(self.finish(second), f'FALLBACK_RUN {run_id} done')
+
+    def test_a_run_of_another_project_is_not_reported(self):
+        self.write_fallback()
+        self.assertEqual(self.wait().stdout.strip(), self.START)
+        self.write_run('20261129-010203-abcdef', 'done', outcome='done', project=self.repo('other'))
+        watcher = self.arm()
+        self.still_holding(watcher)
+        self.write_fallback(mode='anthropic')
+        self.assertEqual(self.finish(watcher), 'FALLBACK_END 4 runs=none held=none')
+
+    def test_a_run_that_ended_before_the_episode_is_not_a_signal_of_it(self):
+        self.write_fallback()
+        self.assertEqual(self.wait().stdout.strip(), self.START)
+        folder = self.write_run('20261129-010203-abcdef', 'done', episode=3, ended_at=1, started_at=1)
+        watcher = self.arm()
+        self.still_holding(watcher)
+        # the same run is of this episode once its metadata says so, or once it started in it
+        with open(os.path.join(folder, 'run.json'), 'w') as fh:
+            json.dump({'id': '20261129-010203-abcdef', 'status': 'done', 'project': self.repo_dir,
+                       'started_at': time.time()}, fh)
+        self.assertEqual(self.finish(watcher), 'FALLBACK_RUN 20261129-010203-abcdef done')
+
+    def test_no_brief_is_read(self):
+        run_id = '20261129-010203-abcdef'
+        self.write_run(run_id, 'done', outcome='done')
+        folder = os.path.join(self.state_dir, 'runs', run_id)
+        for name in ('brief.md', 'output.log', 'prompt.txt'):
+            with open(os.path.join(folder, name), 'w') as fh:
+                fh.write('synthetic content of ' + name)
+        self.write_fallback()
+        out = self.python(LOADER + '''
+import json
+import os
+lock = load('supervisor_lock')
+watch = lock._module('watch')
+util = lock._module('util')
+read = []
+real = util.read_json
+def spy(path, default=None):
+    read.append(os.path.relpath(path, os.environ['FALLBACK_MODE_HOME']))
+    return real(path, default)
+util.read_json = spy
+project = {'key': 'proj', 'checkout': os.environ['PROJ']}
+marker = os.path.join(os.environ['TMPDIR'], 'marker.json')
+print(watch.pending_run_signal(project, 4, {'episode': 4, 'since': 1}, {'active': True, 'episode': 4}, marker))
+print(sorted(read))
+print(json.load(open(marker))['delivered'])
+''', env={'FALLBACK_MODE_HOME': self.state_dir, 'PROJ': self.repo_dir})
+        self.assertEqual(out.splitlines(), [f'FALLBACK_RUN {run_id} done', f"['runs/{run_id}/result.json', "
+                                            f"'runs/{run_id}/run.json']",
+                                            "{'" + run_id + "': 'FALLBACK_RUN " + run_id + " done'}"])
+    # 7.3: no other signal during an episode, except the skill-change line
+    def test_the_skill_changes_during_an_episode(self):
+        skill = self.mkdir('skill')
+        skill_file = os.path.join(skill, 'SKILL.md')
+        with open(skill_file, 'w') as fh:
+            fh.write('# synthetic skill\n')
+        os.utime(skill_file, (time.time() - 500, time.time() - 500))
+        env = {'SUPERVISOR_SKILL_FILE': skill_file}
+        self.assertEqual(self.run_cli('acquire', '--dir', self.repo_dir, '--session', 'local_sup').returncode, 0)
+        # the owner read the skill before its change: the record of the lock says so
+        (name,) = os.listdir(os.path.join(self.home, '.claude', 'supervisor', 'locks'))
+        record_path = os.path.join(self.home, '.claude', 'supervisor', 'locks', name)
+        with open(record_path) as fh:
+            record = json.load(fh)
+        record['skill_seen'] = time.time()
+        with open(record_path, 'w') as fh:
+            json.dump(record, fh)
+        self.write_fallback()
+        self.assertEqual(self.wait(owner='local_sup', env=env).stdout.strip(), self.START)
+        watcher = self.arm('local_sup', env)
+        self.still_holding(watcher)
+        os.utime(skill_file, None)   # the skill changed while the episode lasts
+        out = self.finish(watcher)
+        self.assertTrue(out.startswith('SKILL_CHANGED '), out)
+        self.assertIn('--skill-seen', out)
+
+    def test_a_paused_project_emits_nothing_during_an_episode(self):
+        pause = self.mkdir('pause')
+        with open(os.path.join(pause, 'proj.json'), 'w') as fh:
+            json.dump({'key': 'proj', 'checkout': os.path.realpath(self.repo_dir)}, fh)
+        env = {'PROJECT_PAUSE_BIN': str(REPO_ROOT / 'global/scripts/project-pause'), 'PROJECT_PAUSE_HOME': pause}
+        self.write_fallback()
+        watcher = self.arm(env=env)
+        time.sleep(0.6)
+        self.still_holding(watcher)   # paused: the episode does not wake the supervisor
+        os.remove(os.path.join(pause, 'proj.json'))
+        out = self.finish(watcher)
+        self.assertTrue(out.startswith('RESUMED '), out)   # only the end of the pause wakes it
+        self.assertNotIn('FALLBACK', out)
+        self.assertEqual(self.wait(env=env).stdout.strip(), self.START)
 
 
 class QueuedJobSuppressesAllIdleTest(FakeHeavyJob):

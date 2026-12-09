@@ -41,6 +41,8 @@ NOT_HUMAN_PREFIXES = (
 )
 # A watcher's signal in a prompt: `FALLBACK <episode>`, `FALLBACK_END <episode>` or `FALLBACK_RUN <run id>`.
 WATCH_MARKER = re.compile(r'\bFALLBACK(?:_END)?\s+(\d+)\b|\bFALLBACK_RUN\s+([0-9]{8}-[0-9]{6}-[0-9a-f]{6})\b')
+# The outcome the watcher prints after the run id of a signal: an ended run, or one back in the queue for credit.
+RUN_OUTCOME = re.compile(r'\s+(done|failed|blocked|stopped|cancelled|pending\s+credit_refused)(?![a-z_])')
 REVIEW_MARK = re.compile(r'\[relay-review ([0-9]{8}-[0-9]{6}-[0-9a-f]{6})\]')
 TYPED_CONTEXT = (
     'Fallback mode is active because the plan is nearly spent. Keep this turn short and put remaining work in '
@@ -300,8 +302,12 @@ def prompt_decision(payload, cfg, current, now):
             except ValueError:
                 marker_episode = None
         else:
-            # The outcome of a reserve run reaches the supervisor's turn: once per run id, in the run's episode.
-            marker, marker_episode = 'FALLBACK_RUN ' + watcher.group(2), run_episode(watcher.group(2))
+            # The outcome of a reserve run reaches the supervisor's turn: once per signal, in the run's episode. The
+            # watcher delivers a run again when its outcome changes (back to the queue for credit, then ended). A run
+            # id with an outcome the watcher does not print is not a signal: it is held like any other prompt.
+            tail = RUN_OUTCOME.match(prompt, watcher.end())
+            marker_episode = run_episode(watcher.group(2)) if tail else None
+            marker = 'FALLBACK_RUN ' + watcher.group(2) + (' ' + ' '.join(tail.groups()) if tail else '')
         if marker_episode == episode:
             with session_record(session, episode) as record:
                 markers = record.setdefault('markers', [])
