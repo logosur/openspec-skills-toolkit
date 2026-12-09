@@ -24,7 +24,9 @@ rests on the text of the message alone:
                      owner of a lock) that has not read the latest change of a skill, a rule or supervisor-lock.
   supervisor_revive  the revive marker, from one of `config_session_dirs`, to a supervisor, or to any session cut by
                      an API error, that `supervisor-lock revive --plan` named in the last `supervisor_revive_valid_s`
-                     seconds.
+                     seconds. The same option covers the report marker (`reports.marker`, «[informe de supervisión]»):
+                     it passes only for a `report` entry of that plan for that destination, with the planned text
+                     (its `message_sha`) and once per plan.
 A marker whose exception is off is plain text. A missing, corrupt or wrongly typed config means the defaults below:
 no exception at all.
 
@@ -77,6 +79,7 @@ CONFIG = _load_config("supervision", {
     "account_switch_ttl_s": 21600,
     "account_switch_claim_window_s": 1800,
     "supervisor_revive_valid_s": 1800,
+    "reports": {"marker": "[informe de supervisión]"},
     "presence_min": 20,
     "dialog_presence_min": 0,
     "prior_approval_min": 0,
@@ -326,6 +329,39 @@ def skill_reload(to: str, inp: dict, cwd: str, sid: str = ""):
 
 REVIVE_MARKER = CONFIG["supervisor_revive_marker"]
 REVIVE_VALID_S = CONFIG["supervisor_revive_valid_s"]
+_REPORTS_CFG = CONFIG["reports"] if isinstance(CONFIG.get("reports"), dict) else {}
+REPORTS_MARKER = _REPORTS_CFG["marker"] if isinstance(_REPORTS_CFG.get("marker"), str) and _REPORTS_CFG["marker"].strip() \
+    else "[informe de supervisión]"
+
+
+def _report_held(entry: dict):
+    """Why a planned report must not be sent now, else None: its project was paused, or the provider-fallback mode began,
+    after the plan was made. A check that cannot be made lets the plan stand (the plan itself excluded both)."""
+    checkout = entry.get("checkout")
+    if isinstance(checkout, str) and checkout:
+        try:
+            import importlib.machinery, importlib.util
+            path = os.path.expanduser(os.environ.get("PROJECT_PAUSE_BIN", "~/.claude/scripts/project-pause"))
+            loader = importlib.machinery.SourceFileLoader("project_pause_for_report_gate", path)
+            spec = importlib.util.spec_from_loader(loader.name, loader)
+            module = importlib.util.module_from_spec(spec)
+            loader.exec_module(module)
+            if module.paused_marker(checkout):
+                return "el proyecto está en pausa: su informe espera a que lo reanude el desarrollador"
+        except Exception:
+            pass
+    try:
+        root = os.environ.get("FALLBACK_MODE_HOME") or os.path.expanduser("~/.claude/state/fallback-mode")
+        with open(os.path.join(root, "state.json")) as fh:
+            state = json.load(fh)
+        written = state.get("written_at") if isinstance(state, dict) else None
+        fresh_s = _load_config("fallback-mode", {"state_max_age_s": 600})["state_max_age_s"]
+        if isinstance(state, dict) and state.get("mode") == "fallback" and isinstance(written, (int, float)) \
+                and isinstance(fresh_s, (int, float)) and abs(time.time() - written) <= fresh_s:
+            return "el modo de reserva está activo: los avisos automáticos esperan a que vuelva el plan"
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def supervisor_revive(to: str, inp: dict, cwd: str, sid: str = ""):
@@ -337,10 +373,12 @@ def supervisor_revive(to: str, inp: dict, cwd: str, sid: str = ""):
     one send (an entry whose `sent_at` is not older than its `planned_at` was already delivered), and only the text
     planned for it (its `message_sha`)."""
     text = str(inp.get("message") or inp.get("content") or "")
-    if REVIVE_MARKER not in text:
+    is_report = REVIVE_MARKER not in text and REPORTS_MARKER in text
+    if REVIVE_MARKER not in text and not is_report:
         return None
     if not _config_sender(cwd, sid):
-        return "ignore", "solo la manda la tarea «Reanimar supervisoras» (configuración global)"
+        return ("ignore", "solo la manda la tarea «Reanimar supervisoras» (configuración global)") \
+            + (("report",) if is_report else ())
     path = os.environ.get("CROSS_PROJECT_GATE_REVIVE") or os.path.expanduser("~/.claude/supervisor/revive.json")
     try:
         with open(path) as fh:
@@ -366,6 +404,17 @@ def supervisor_revive(to: str, inp: dict, cwd: str, sid: str = ""):
                     "«message» del plan, sin cambiarlo")
         return None
 
+    if is_report:
+        # the reports session, woken with its report: only the text `revive` planned for it, once per plan, and only
+        # while its project is not paused and the machine is not in the reserve mode at the moment of sending (the plan
+        # excluded them when it was made, up to half an hour ago)
+        for entry in data.values():
+            if isinstance(entry, dict) and entry.get("kind") == "report" and to in (entry.get("session"), entry.get("cli")) \
+                    and fresh(entry):
+                why = spent(entry) or _report_held(entry)
+                return ("ignore", why, "report") if why else ("allow", str(entry.get("project") or to), "report")
+        return "ignore", ("`supervisor-lock revive` no ha planificado un informe para esa sesión en la última media "
+                          "hora"), "report"
     # a session cut by an API error: its own entry names it by its local_… id and its CLI id
     for entry in data.values():
         if isinstance(entry, dict) and entry.get("kind") == "apierr" and to in (entry.get("session"), entry.get("cli")) \
@@ -996,7 +1045,10 @@ def _main() -> int:
     revive = supervisor_revive(to, payload.get("tool_input") or {}, payload.get("cwd") or "", sid) \
         if enabled("supervisor_revive") else None
     if revive and revive[0] == "allow":
-        log(sid, "allow-supervisor-revive", to, "reanimar una sesión de " + revive[1])
+        if revive[2:] == ("report",):
+            log(sid, "allow-supervisor-report", to, "informe de estado de la supervisión de " + revive[1])
+        else:
+            log(sid, "allow-supervisor-revive", to, "reanimar una sesión de " + revive[1])
         return 0
 
     # Before the same-project shortcut: a stale resume to a sibling of the same project is just as wrong.
@@ -1103,7 +1155,8 @@ def _main() -> int:
     if reload:
         why = f"{why} (la excepción «{RELOAD_MARKER}» no aplica: {reload[1]})"
     if revive:
-        why = f"{why} (la excepción «{REVIVE_MARKER}» no aplica: {revive[1]})"
+        marker = REPORTS_MARKER if revive[2:] == ("report",) else REVIVE_MARKER
+        why = f"{why} (la excepción «{marker}» no aplica: {revive[1]})"
     reason = (
         f"cross-project-message-gate: {why}. Regla global "
         "(~/.claude/rules/mensajes-entre-sesiones-solo-mismo-proyecto.md): solo se escribe a "

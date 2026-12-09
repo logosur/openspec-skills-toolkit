@@ -38,10 +38,23 @@ def is_closer_row(row, owner):
             and session_roles.title_in_lock_scope(row.get('title') or '', owner or {}))
 
 
+def is_reports_row(row, owner):
+    """The lock's reports session (or a previous one): by the ids the lock registered first, then by a title that is
+    the configured one or the one the child rename leaves (`titles.is_reports_title`, the recogniser adoption uses),
+    never by a phrase inside a longer title: a child that only mentions the reports session stays in the census."""
+    if not settings.REPORTS_ON:
+        return False
+    if set(util.reports_ids(owner)) & {row['id'], row.get('cli')}:
+        return True
+    from . import titles   # lazily: titles imports modules that import this one
+    return titles.is_reports_title(row.get('title') or '', owner or {})
+
+
 def is_helper_row(row, owner):
-    """Rows that are never closed nor counted as a project's work: the supervisor's questions and closing sessions, and
-    the machine-wide usage role holder (usage-watch), wherever it runs."""
-    return is_mailbox_row(row, owner) or is_closer_row(row, owner) or usage_role.is_usage_row(row)
+    """Rows that are never closed nor counted as a project's work: the supervisor's questions, closing and reports
+    sessions, and the machine-wide usage role holder (usage-watch), wherever it runs."""
+    return (is_mailbox_row(row, owner) or is_closer_row(row, owner) or is_reports_row(row, owner)
+            or usage_role.is_usage_row(row))
 
 
 def acts_for(owner, session):

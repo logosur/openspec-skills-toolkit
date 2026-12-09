@@ -64,7 +64,8 @@ TOP_ROLES = ('supervisor', 'questions')   # never held back for another supervis
 PENDING_WINDOWS = 3                   # a supervision's note of a pending questions session holds others back this many windows
 
 ROLE_WORDS = {'supervisor': 'tu propia sesión (session_id "self")', 'questions': 'la sesión de preguntas',
-              'closer': 'la sesión de cierre', titles.CHILD_ROLE: 'una sesión hija'}
+              'closer': 'la sesión de cierre', 'reports': 'la sesión de informes',
+              titles.CHILD_ROLE: 'una sesión hija'}
 
 
 def state_path():

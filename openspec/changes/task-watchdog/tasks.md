@@ -230,10 +230,12 @@ Each point has a test that fails without its fix (checked once by undoing the fi
 
 ## 10. Checks before integration
 
-- [ ] 10.1 `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py` and
+- [x] 10.1 `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py` and
   `python3 scripts/privacy-check.py --range origin/develop..HEAD`. Check: all exit 0.
-- [ ] 10.2 The `full` cloud suite on the pushed branch (`cloud-tests request --suite full --ref <branch>`, then
+  Evidence: the validators and the privacy check exited 0 on `f97e171`.
+- [x] 10.2 The `full` cloud suite on the pushed branch (`cloud-tests request --suite full --ref <branch>`, then
   `cloud-tests wait <run> --timeout 7200`). Check: a green `cloud-tests result <run>` for the branch head.
+  Evidence: the `full` cloud suite, run `20261206-110436-7317`, 4026 tests, 0 failures, for the same commit `f97e171`.
 - [ ] 10.3 **[prod-verify]** After installation on a machine with supervised projects: `supervisor-lock waits` in each
   live supervision and `heavy-job status`. Check: every wait alive for more than 20 min appears with a class; no
   `LIVE` wait is reported dead; the holder line shows vitals; any `DEADWAIT`, `QUEUESTALL` or `SLOTHELD` decision is
