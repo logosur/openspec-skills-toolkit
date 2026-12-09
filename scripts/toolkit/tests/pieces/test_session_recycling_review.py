@@ -383,4 +383,72 @@ class ExpiredRecycleTest(CliProcessMixin, hk.HookBase):
         self.assertEqual(self.hook_log().count('recycle-exempt'), 1)
 
 
-# HELPER-ROLE-TEXT-TESTS
+class HelperRoleTextTest(hk.HookBase):
+    """Defect 4: a cleared helper always gets its role text, whatever SessionStart does: detector (`role_text_due`),
+    signal (`RECYCLE-ROLE` in `wait`, the order in `--apply`'s output) and gate (the supervisor's Stop, at most
+    `stop_blocks_max` times) until `--wake-text` delivers it after the clear."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_config(max_context_tokens=0)
+        self.set_context(100000)
+        self.set_context(140000, who='closer', idle_min=61)
+        self.applied = self.apply('local_closer')
+        self.assertEqual(self.applied.returncode, 0, self.applied.stderr)
+
+    def clear_closer(self):
+        self.record('local_closer', 'Cierre de sesiones de demo', titleSource='tool', cliSessionId='cli-closer-2')
+
+    def wake_text(self):
+        return self.recycle('--wake-text', 'local_closer')
+
+    def test_the_apply_output_tells_the_supervisor_to_start_with_the_wake_text(self):
+        self.assertIn('--wake-text local_closer', self.applied.stdout)
+
+    def test_the_detector_and_wait_name_a_cleared_helper_without_its_text_once(self):
+        self.clear_closer()
+        self.assertTrue(self.rows()['local_closer']['role_text_due'])
+        self.assertIn('ROLE-TEXT local_closer closer', self.recycle().stdout)
+        out = self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--timeout', '3', '--interval', '0.2')
+        self.assertIn('RECYCLE-ROLE local_closer closer', out.stdout)
+        again = self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--timeout', '2', '--interval', '0.2')
+        self.assertNotIn('RECYCLE-ROLE', again.stdout)
+
+    def test_the_supervisor_stop_blocks_at_most_stop_blocks_max_times(self):
+        self.clear_closer()
+        for _ in range(2):
+            self.assertIn('--wake-text local_closer', self.stop(armed=True))
+        self.assertEqual(self.stop(armed=True), '')
+
+    def test_the_text_delivered_after_the_clear_ends_the_gate(self):
+        self.clear_closer()
+        self.assertEqual(self.wake_text().returncode, 0)
+        self.assertEqual(self.stop(armed=True), '')
+        self.assertFalse(self.rows()['local_closer']['role_text_due'])
+
+    def test_a_text_printed_before_the_clear_is_printed_again_after_it(self):
+        self.assertEqual(self.wake_text().returncode, 0)
+        self.assertEqual(self.wake_text().returncode, 7)
+        self.clear_closer()
+        self.assertTrue(self.rows()['local_closer']['role_text_due'])
+        again = self.wake_text()
+        self.assertEqual(again.returncode, 0)
+        self.assertIn('wait-closer', again.stdout)
+        self.assertEqual(self.wake_text().returncode, 7)
+
+    def test_a_startup_or_resume_after_the_clear_gets_the_role_text(self):
+        self.clear_closer()
+        self.assertIn('wait-closer', self.start('startup', session='cli-closer-2'))
+        self.assertFalse(self.rows()['local_closer']['role_text_due'])
+
+    def test_a_guard_watcher_exits_with_the_role_text_line_too(self):
+        self.clear_closer()
+        out = self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--timeout', '3', '--interval', '0.2',
+                           '--guard')
+        self.assertIn('RECYCLE-ROLE local_closer closer', out.stdout)
+
+    def test_with_the_option_off_nothing_asks_for_the_text(self):
+        self.clear_closer()
+        self.write_config(enabled=False)
+        self.assertEqual(self.stop(armed=True), '')
+        self.assertNotIn('ROLE-TEXT', self.recycle().stdout)

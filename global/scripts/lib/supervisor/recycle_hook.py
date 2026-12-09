@@ -119,9 +119,13 @@ def session_start_context(lock, sid, payload, now=None):
 
 
 def helper_session_start(payload, locks, now=None):
-    """The role text for a SessionStart `clear` of a recycled helper (questions or closing session), else ''."""
+    """The role text for the SessionStart of a recycled helper (questions, closing session or child), else ''.
+
+    On `clear` with a fresh marker (the app's own word that it cleared the session; its record may lag). On any other
+    source (`startup`, `resume`: nobody has observed which one follows a clear, task 0.3) only when the helper's clear was
+    observed and its role text is still owed (review defect 4). Delivered once: the marker is then picked up."""
     try:
-        if not recycle.enabled() or payload.get('source') != 'clear':
+        if not recycle.enabled():
             return ''
         record = session_roles.app_record_of_cli(payload.get('session_id'))
         if record is None:
@@ -129,12 +133,17 @@ def helper_session_start(payload, locks, now=None):
         sid = record.get('sessionId')
         now = time.time() if now is None else now
         marker = _fresh_marker(sid, now)
-        if marker is None or util.num(marker.get('picked_up_at')) is not None or marker.get('declined_at') is not None:
+        if marker is None or util.num(marker.get('picked_up_at')) is not None or marker.get('declined_at') is not None \
+                or marker.get('error'):
             return ''
         lock = next((lk for lk in locks.values() if lk.get('key') == marker.get('lock')), None)
         role = marker.get('role')
-        if lock is None or role not in ('questions', 'closer'):
+        if lock is None or role not in recycle_apply.HELPER_ROLES:
             return ''
+        if payload.get('source') != 'clear':
+            marker = recycle_apply.observe(sid, record, now)
+            if not recycle_apply.role_text_due(role, marker, now):
+                return ''
         marker['picked_up_at'] = now
         recycle_apply.write_marker(sid, marker)
         return recycle_apply.helper_text(lock, sid, role)

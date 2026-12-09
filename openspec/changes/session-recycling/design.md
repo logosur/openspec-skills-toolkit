@@ -534,6 +534,19 @@ An independent read-only review found twelve defects; these are the decisions ta
     (reason `recycled`, plain line `RECYCLE-EXPIRED`), with the order to re-arm its watcher, until one runs. A clear
     observed after the expiry still counts: `expired_at` is dropped and the pick-up follows as usual.
 
+25. **A cleared helper is owed its role text until it is delivered after the clear** (defect 4). The requirement said the
+    supervisor SHALL start its next message with `--wake-text`'s text, but nothing detected, signalled or enforced it, and
+    the hook branch needed `source: "clear"`, which nobody has observed (0.3). The text is now a debt with a state: from
+    the observed clear until it is delivered after that clear. Delivered means printed by `--wake-text` or returned by the
+    SessionStart hook, which now also answers on `startup`, `resume` and `compact` while the debt stands (the helper's
+    record and marker say whether it was cleared; the hook source does not matter), and marks the marker picked up. A text
+    printed before the clear is not a delivery (it dies with the old context): it is printed once for that context and
+    once more after the clear. The debt has a detector field (`role_text_due`; such a helper is not due for a new recycle,
+    because what would be read is its old transcript), a signal (`ROLE-TEXT` in `recycle`, which exits 1; `RECYCLE-ROLE` in
+    `wait`, once per clear, also from a guard watcher), a gate (the owner's Stop, at most `stop_blocks_max` times per helper
+    and clear, before the recycle block) and the order in the output of `--apply --target <helper>`. The Stop block and
+    `wait` read app records and markers only, never a helper's transcript (D15.22).
+
 ## Risks / Trade-offs
 
 - **Lost context.** Something known only in the conversation is not in the baton or the registry.

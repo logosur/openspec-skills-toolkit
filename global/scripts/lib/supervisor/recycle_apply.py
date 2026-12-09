@@ -11,6 +11,9 @@ error, role, trigger, ctx_before, cli_before, transcript_before, baton_path, bat
 A recycle with neither a clear nor a pick-up `pickup_deadline_min` after `--apply` fails by itself (`expired_at`, review
 defect 3): its trigger episodes are re-armed, B11 lifts, the Stop hook demands the watcher again, `wait` prints
 `RECYCLE-EXPIRED` and the revival task names a supervisor left without a watcher. A clear observed later still counts.
+
+A helper that was cleared is owed its role text until the text is delivered after the clear (`role_text_due`, review
+defect 4): the clear dropped the brief the supervisor once sent it, and nothing else brings it back.
 """
 import hashlib
 import json
@@ -24,6 +27,7 @@ from . import baton, developer, lock as lock_mod, projects, recycle, settings, t
 EXIT_REFUSED = 7
 FRESH_S = 24 * 3600
 MESSAGE_MARKER = '[reciclar sesión]'
+HELPER_ROLES = ('questions', 'closer', titles.CHILD_ROLE)   # the roles whose recycle ends with a role text
 
 
 def log_line(lock, text):
@@ -94,6 +98,14 @@ def expired_unseen(marker, now):
     return util.num(marker.get('expired_at')) is not None and applied is not None and now - applied < FRESH_S \
         and util.num(marker.get('cleared_at')) is None and util.num(marker.get('picked_up_at')) is None \
         and marker.get('declined_at') is None and not marker.get('error')
+
+
+def role_text_due(role, marker, now):
+    """True for a helper whose clear was observed and whose role text has not been delivered after it (review defect 4).
+    The clear killed the conversation that held its brief; the next message of the supervisor has to start with the text."""
+    cleared = util.num(marker.get('cleared_at'))
+    return role in HELPER_ROLES and cleared is not None and now - cleared < FRESH_S \
+        and util.num(marker.get('picked_up_at')) is None and marker.get('declined_at') is None and not marker.get('error')
 
 
 def pickup_failed(marker, role, now):
@@ -227,6 +239,11 @@ def cmd_apply(args):
     log_line(lock, f'applied {target} role={role} trigger={row["trigger"]} ctx={row["ctx_now"]}')
     print(f'APPLIED {target} {role} {row["trigger"]} ctx={row["ctx_now"]}')
     print(self_instructions(target) if target == caller else target_message(lock, target, role))
+    if target != caller:
+        # review defect 4: the helper's next context does not know its job, and the hook may never fire for it
+        print(f'ROLE-TEXT {target}: cuando conste que esa sesión se vació, tu siguiente mensaje a ella tiene que empezar '
+              f'por el texto que imprime `~/.claude/scripts/supervisor-lock recycle --wake-text {target}`; el hook de fin '
+              f'de turno te lo exigirá hasta que lo entregues.')
     return 0
 
 
@@ -301,20 +318,30 @@ def helper_text(lock, sid, role):
 
 
 def cmd_wake_text(args):
-    """`recycle --wake-text TARGET --session S`: the role text of a helper with a fresh marker; exit 7 when none."""
+    """`recycle --wake-text TARGET --session S`: the role text of a helper with a fresh marker; exit 7 when none.
+
+    The text counts as delivered (the marker is picked up) only when it is printed after the helper's clear was observed:
+    printed before, it lives in the old context and dies with it, so it is printed once more after the clear."""
     if not recycle.enabled():
         return refuse(EXIT_REFUSED, 'RECYCLE-OFF session recycling is off (recycle.enabled)')
     lock, project = _lock_of(args)
     if lock is None:
         return refuse(EXIT_REFUSED, f'NO LOCK {project["key"]}')
     role = recycle.role_of(lock, args.wake_text)
-    marker = recycle.read_marker(args.wake_text)
+    record = titles.app_records([args.wake_text]).get(args.wake_text) or {}
     now = time.time()
+    marker = observe(args.wake_text, record, now)
     applied = util.num(marker.get('applied_at'))
+    cleared = util.num(marker.get('cleared_at'))
     if role is None or role == 'supervisor' or applied is None or now - applied >= FRESH_S \
             or marker.get('declined_at') is not None or marker.get('error') or util.num(marker.get('picked_up_at')) is not None:
         return EXIT_REFUSED
+    if cleared is None and util.num(marker.get('text_before_at')) is not None:
+        return EXIT_REFUSED   # already printed once for the old context
     print(helper_text(lock, args.wake_text, role))
-    marker['picked_up_at'] = now   # the text is delivered once: the next message to the helper starts normally
+    if cleared is None:
+        marker['text_before_at'] = now
+    else:
+        marker['picked_up_at'] = now   # delivered to the fresh context: the next message to the helper starts normally
     write_marker(args.wake_text, marker)
     return 0

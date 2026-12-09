@@ -488,6 +488,7 @@ def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=
             ctx = info['ctx_now'] if info else None
             marker = recycle_apply.observe(sid, record, now, data) if os.path.exists(marker_path(sid)) else {}
             failed = recycle_apply.pickup_failed(marker, role, now)
+            text_due = recycle_apply.role_text_due(role, marker, now)
             observe_ceiling(sess, ctx, c['max_context_tokens'])
             facts = {'sid': sid, 'info': info, 'marker': marker, 'ctx': ctx, 'path': path, 'cwd': record.get('cwd'),
                      'status': row_c.get('status'), 'idle_s': row_c.get('idle_s'),
@@ -497,7 +498,8 @@ def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=
                                    wait_timeout if sid == caller else None) if ctx is not None else {}
             saving = saving_of(role, ctx) if ctx is not None else None
             min_saving = c['min_saving_tokens'].get(role, c['min_saving_tokens']['child'])
-            due = bool(fired) and saving is not None and saving >= min_saving and not failed
+            # a helper that still owes nothing but its role text is not recycled again: what is read is its old transcript
+            due = bool(fired) and saving is not None and saving >= min_saving and not failed and not text_due
             trigger = next((t for t in TRIGGERS if t in fired), None) if due else None
             held = first_blocker(role, sid, lock, facts, record, now, caller) if due else None
             ceiling = c['max_context_tokens']
@@ -505,7 +507,8 @@ def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=
                    'tokens_to_ceiling': (max(0, ceiling - ctx) if ceiling and ctx is not None else None),
                    'due': due, 'trigger': trigger, 'triggers': sorted(fired), 'episodes': fired if due else {},
                    'saving': saving, 'min_saving': min_saving, 'held': held, 'runnable': bool(due and not held),
-                   'pickup_failed': failed, 'no_data': no_data, 'ctx_partial': bool(info and info.get('partial'))}
+                   'pickup_failed': failed, 'role_text_due': text_due, 'no_data': no_data,
+                   'ctx_partial': bool(info and info.get('partial'))}
             if only is None:   # what the Stop hook knows of the other sessions (D15.22)
                 sess[LAST_ROW_KEY] = dict(row, lock=lock.get('key'), at=now)
             out.append(row)
@@ -566,11 +569,27 @@ def events(project, wait_timeout=None):
         if not lock or not lock.get('session_id'):
             return []
         rows = runnable_rows(lock, caller=lock['session_id'], wait_timeout=wait_timeout, project=project)
-        items = [(episode_pair(r), line_of(r)) for r in rows] + expired_items(lock, time.time())
+        items = ([(episode_pair(r), line_of(r)) for r in rows] + expired_items(lock, time.time())
+                 + [(f'{sid}@role-text@{int(util.num(m.get("cleared_at")) or 0)}', f'RECYCLE-ROLE {sid} {role}')
+                    for role, sid, m in role_text_pending(lock, time.time())])
         return cloud.announce_once(project['key'], 'recycle', items, ANNOUNCE_S)
     except Exception:
         util.hook_log('wait-errors.log', 'recycle.events failed: ' + repr(sys.exc_info()[1])[:300])
         return []
+
+
+def role_text_pending(lock, now):
+    """[(role, local id, marker)] of the helpers of the lock whose clear was observed and whose role text was not delivered
+    after it (review defect 4). Reads app records and markers only, never a transcript: the Stop hook calls it."""
+    records = titles.app_records()
+    out = []
+    for role, sid in rc.sessions_of(lock, records):
+        if role not in recycle_apply.HELPER_ROLES or not os.path.exists(marker_path(sid)):
+            continue
+        marker = recycle_apply.observe(sid, records.get(sid), now)
+        if marker.get('lock') == lock.get('key') and recycle_apply.role_text_due(role, marker, now):
+            out.append((role, sid, marker))
+    return out
 
 
 def lock_markers(lock):
@@ -617,6 +636,43 @@ def stop_block(owner, local):
         return stop_text(owner, local, chosen)
     except Exception:
         util.hook_log('hook-errors.log', 'recycle.stop_block failed: ' + repr(sys.exc_info()[1])[:300])
+        return ''
+
+
+ROLE_TEXT_KEY = 'role-text'   # Stop blocks that asked for a helper's role text, per helper and clear
+
+
+def role_text_block(owner, local, now=None):
+    """Stop-hook reason when a helper of the lock was cleared and has not received its role text (review defect 4), at most
+    `stop_blocks_max` times per helper and clear, else ''. Never raises; reads no transcript."""
+    try:
+        if not enabled():
+            return ''
+        now = time.time() if now is None else now
+        pending = role_text_pending(owner, now)
+        if not pending:
+            return ''
+        limit = cfg()['stop_blocks_max']
+        with state_locked() as data:
+            for role, sid, marker in pending:
+                stops = data['sessions'].setdefault(sid, {}).setdefault(ROLE_TEXT_KEY, {})
+                pair = str(int(util.num(marker.get('cleared_at')) or 0))
+                if stops.get(pair, 0) >= limit:
+                    continue
+                stops[pair] = stops.get(pair, 0) + 1
+                chosen = (role, sid)
+                break
+            else:
+                util.hook_log('hook.log', f'{owner.get("key")} {local} role text block limit reached: not blocked again')
+                return ''
+        role, sid = chosen
+        return (f'La sesión {ROLE_NAMES.get(role, role)} ({sid}) se vació para reciclarse y su contexto nuevo todavía no '
+                f'tiene su texto de rol: sin él no sabe cuál es su encargo. Antes de terminar el turno: ejecuta '
+                f'`~/.claude/scripts/supervisor-lock recycle --wake-text {sid}` y envíale con send_message un mensaje que '
+                f'empiece exactamente por el texto que imprima (con lo que quieras encargarle detrás, o solo ese texto). '
+                f'Este aviso sale como mucho {limit} veces por sesión y vaciado.')
+    except Exception:
+        util.hook_log('hook-errors.log', 'recycle.role_text_block failed: ' + repr(sys.exc_info()[1])[:300])
         return ''
 
 
@@ -708,4 +764,8 @@ def cmd_recycle(args):
                 print(f'PICKUP-FAILED {row["session"]}')
             if row['due']:
                 print(line_of(row))
+            if row['role_text_due']:
+                print(f'ROLE-TEXT {row["session"]} {row["role"]}')
+    if any(r['role_text_due'] for r in rows):
+        return EXIT_RUNNABLE   # something for the supervisor to do: start its next message to that helper with the text
     return exit_code(rows)
