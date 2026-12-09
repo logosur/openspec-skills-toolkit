@@ -275,3 +275,8 @@ Each item: first a test that reproduces the finding and fails, then the fix, the
   and the document carries `off` and the `max_context_tokens` in force; with the option on the document carries
   `max_context_tokens` at its top (D13b, D15.28).
   Check: `OffOutputTest`, and the option-off test of the detector file.
+- [x] 10.10 **A held crossing is not signalled (defect 10).** The «One episode per crossing» scenario contradicted D14.15
+  and the code; the scenario is corrected and split (a held crossing does not exit `wait`; two runnable crossings exit
+  twice), and D3 agrees (D15.29). No code changed.
+  Check: `WaitTest.test_the_second_crossing_is_signalled_again` and `test_a_held_recycle_is_not_signalled_until_it_can_run`
+  (both already green).
