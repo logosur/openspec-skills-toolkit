@@ -167,8 +167,9 @@ queue for the questions session, `closable` and the registry's «Cierres» for t
   send. The message starts with the automatic marker `[reciclar sesión]`, so no reader takes it for the developer's input
   or an answer. The helper runs `recycle --done <its id> --result queued`, queues a clear of itself and ends its turn.
   No code path has the supervisor call the app's clear on a helper.
-- **The helper's applying turn ends without being reopened**: its first Stop after `applied_at` is exempt under the same
-  rules as the owner's (D7), so the closing session's own Stop check and the supervised gates cannot reopen it.
+- **The helper's applying turn ends without being reopened**: its first Stop after it queued its clear is exempt under
+  the same rules as the owner's (D7, D15.24), so the closing session's own Stop check and the supervised gates cannot
+  reopen it.
 - **No baton, no wake.** The next notice the helper gets lands in a small context. The hook cannot be relied on (H2 not
   observed), so the role text travels **at the start of the supervisor's next message** to that helper:
   `recycle --wake-text <helper>` prints it (and the hook returns the same text when it does fire). It says:
@@ -215,8 +216,8 @@ Order of one recycle (runs at a turn end; the clear happens once the turn ends, 
    count: it appears only when a message arrives (task 0.1), so waiting for it would never see a clear that nobody woke.
 
 **The applying turn must end on the old context without being reopened.** Exactly one Stop is exempt: the owner's first
-Stop after `applied_at`, and only if its transcript has no user record (typed message or answered dialog) after
-`applied_at`. For that Stop the hook returns `''` and logs one line. Otherwise any Stop block would reopen the turn on the
+Stop after it queued its own clear (`--done … --result queued`, D15.24), inside `pickup_deadline_min` of `applied_at`,
+and only if its transcript has no user record (typed message or answered dialog) after `applied_at`. For that Stop the hook returns `''` and logs one line. Otherwise any Stop block would reopen the turn on the
 big context, and the queued clear would be dropped or paid for: the report block at guard entry (which is when T1
 fires), titles, the language check, the missing watcher.
 
@@ -518,6 +519,21 @@ An independent read-only review found twelve defects; these are the decisions ta
     message or an answered dialog) is under `fresh_min` minutes old, the same threshold the ask gate uses for «he is
     driving this session». A message he left unanswered is B3, whatever its age, so no order is lost by the shorter B2.
 
+24. **The exemption needs the queued clear; a recycle that never happened fails by itself** (defects 3 and 11). The
+    review's case: `--apply` ran, but `clear_session` was never called, or failed without `--done error`; the exempt Stop
+    let the supervisor end its turn with no watcher, B11 held for 24 h and nothing woke it. Of the two ways the brief
+    allowed, the exemption is limited to what the clear needs, rather than demanding the watcher before `--apply`: a
+    watcher armed before the clear would be a background task of the old context that the clear may or may not kill,
+    which nobody has observed, while the queued clear is something the session itself records. So the one exempt Stop
+    is the first after `--done … --result queued` (written after the app accepted `clear_session`), inside
+    `pickup_deadline_min` of the apply; a Stop with no queued clear gets every gate, the missing watcher included, and so
+    does a helper whose recycle message has not arrived yet (defect 11). For the clear the app accepts and then drops in
+    silence: `pickup_deadline_min` after the apply with neither a clear nor a pick-up, the detector writes `expired_at`,
+    re-arms the trigger episodes and lifts B11; `wait` prints `RECYCLE-EXPIRED <id> <role> applied=<HH:MM>` once (a
+    helper's, to its supervisor), and the revival task names a supervisor with an expired recycle and no watcher running
+    (reason `recycled`, plain line `RECYCLE-EXPIRED`), with the order to re-arm its watcher, until one runs. A clear
+    observed after the expiry still counts: `expired_at` is dropped and the pick-up follows as usual.
+
 ## Risks / Trade-offs
 
 - **Lost context.** Something known only in the conversation is not in the baton or the registry.
@@ -525,8 +541,8 @@ An independent read-only review found twelve defects; these are the decisions ta
     fall-back (old transcript searchable, «Resume previous session»).
   - Residual: a subtle judgement held only in the conversation. Accepted; the registry is already the declared memory.
 - **A clear dropped by the app** (a message arrived first). The marker stays fresh with no clear observed. The detector
-  sees the app record's `cliSessionId` unchanged after `pickup_deadline_min`, treats the recycle as not done, clears the
-  marker and re-evaluates.
+  sees the app record's `cliSessionId` unchanged after `pickup_deadline_min`, treats the recycle as not done
+  (`expired_at`, D15.24) and re-evaluates; `wait` and the revival task say so.
   No double clear can happen, because B11 holds while the marker is fresh.
 - **Wake latency, branch B.** Up to 15 minutes of a sleeping supervisor. Accepted: the recycle only runs when nothing is
   in flight.

@@ -235,6 +235,13 @@ Each item: first a test that reproduces the finding and fails, then the fix, the
   Check: `BoundedReadTest`: a cold read of a 300 MB transcript takes under 0.5 s and reads under 8 MB, the next process
   reads under 64 KB, the budget gives `budget`, an unreadable file a `no_data` row, and the Stop block with twelve
   300 MB sessions opens only its own transcript in under 1 s.
+- [x] 10.3 **A recycle that never happened fails by itself; the exemption needs the queued clear (defect 3).** The one
+  exempt Stop is the first after `--done … --result queued`, inside `pickup_deadline_min` of the apply; past that
+  deadline with neither a clear nor a pick-up the marker gets `expired_at`, the episodes are re-armed, B11 lifts, `wait`
+  prints `RECYCLE-EXPIRED` once and `revive` names a supervisor of it with no watcher running (D15.24). The detector's
+  own state lock is no longer taken twice when a marker changes inside `evaluate`.
+  Check: `ExpiredRecycleTest`: no exemption without the queued clear, one with it, expiry lifts B11 and demands the
+  watcher, `wait` signals once, `revive` names the supervisor until a watcher runs.
 - [x] 10.5 **B2 is a fresh developer input only (defect 5).** B2 holds while the newest genuine developer input in the
   session is under `fresh_min` old; the presence window and dialog presence no longer hold it (D15.23). B3 is unchanged.
   Check: `FreshPresenceTest`: a message 2 minutes old holds B2, one 4 minutes old does not, a dialog answered an hour ago
@@ -243,3 +250,6 @@ Each item: first a test that reproduces the finding and fails, then the fix, the
   live CLI process whose `meta.json` has no `finished` (D15.21), besides the foreground call without its result.
   Check: `BackgroundSubagentTest`: a running one holds B6, the lint and `--apply`; a finished one, one of an older
   process and one of a session without a live process do not.
+- [x] 10.11 **A helper's exemption waits for its queued clear (defect 11).** Same rule as 10.3: a helper Stop before
+  `--done … --result queued` is not exempt.
+  Check: `ExpiredRecycleTest.test_a_helper_stop_before_its_clear_is_queued_is_not_exempt`.
