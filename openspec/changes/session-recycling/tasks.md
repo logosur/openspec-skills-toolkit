@@ -280,3 +280,6 @@ Each item: first a test that reproduces the finding and fails, then the fix, the
   twice), and D3 agrees (D15.29). No code changed.
   Check: `WaitTest.test_the_second_crossing_is_signalled_again` and `test_a_held_recycle_is_not_signalled_until_it_can_run`
   (both already green).
+- [x] 10.12 **The block for the owner starts with the registry (defect 12).** The Stop block lists the steps of D7 in
+  order: registry, baton and its lint, apply (D15.30). The skill's `RECYCLE` row says the same.
+  Check: `SelfRecycleBlockTest`: the block names the registry before the baton, and the lint before the apply.

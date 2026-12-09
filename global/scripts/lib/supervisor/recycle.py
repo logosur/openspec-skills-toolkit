@@ -701,12 +701,14 @@ def stop_text(owner, local, row):
     head = (f'Tienes un reciclaje de contexto pendiente en la supervisión de {owner.get("project")}: {line_of(row)}. Un '
             f'contexto nuevo cuesta menos que seguir releyendo este.')
     if sid == local:
-        # SELF-RECYCLE-BLOCK-12
-        return (f'{head} Antes de terminar el turno: 1) escribe tu testigo en la ruta de `~/.claude/scripts/supervisor-lock '
-                f'recycle --baton-path --session {local}` y comprueba `supervisor-lock baton --lint --session {local}`; '
-                f'2) ejecuta `~/.claude/scripts/supervisor-lock recycle --apply --session {local} --target self` y sigue lo que '
-                f'imprima (vaciar tu conversación con clear_session y terminar el turno). Si el comando se niega, dice por qué '
-                f'y sigues con tu trabajo. Este aviso sale como mucho {cfg()["stop_blocks_max"]} veces por sesión y causa.')
+        # the registry first (D7 step 2): the lint rejects a baton older than the registry and a stale registry
+        return (f'{head} Antes de terminar el turno: 1) reescribe las secciones de estado del registro, como en toda '
+                f'transición (no lo copies: el registro es el único sitio del estado); 2) escribe tu testigo en la ruta de '
+                f'`~/.claude/scripts/supervisor-lock recycle --baton-path --session {local}` y comprueba `supervisor-lock baton '
+                f'--lint --session {local}`; 3) ejecuta `~/.claude/scripts/supervisor-lock recycle --apply --session {local} '
+                f'--target self` y sigue lo que imprima (vaciar tu conversación con clear_session y terminar el turno). Si el '
+                f'comando se niega, dice por qué y sigues con tu trabajo. Este aviso sale como mucho {cfg()["stop_blocks_max"]} '
+                f'veces por sesión y causa.')
     return (f'{head} Antes de terminar el turno: ejecuta `~/.claude/scripts/supervisor-lock recycle --apply --session {local} '
             f'--target {sid}` y envía a esa sesión ({ROLE_NAMES.get(role, role)}) con send_message exactamente el texto que '
             f'imprima. Si el comando se niega, dice por qué y sigues con tu trabajo. Este aviso sale como mucho '

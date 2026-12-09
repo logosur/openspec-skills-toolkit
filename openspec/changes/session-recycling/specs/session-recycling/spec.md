@@ -545,8 +545,9 @@ Stop gate SHALL evaluate T1 and T3–T7 only; T2 needs `recycle --usage-pct`.
 
 ### Requirement: The Stop gate and the scheduled task enforce a runnable recycle
 The owner's Stop gate SHALL block the turn end while a recycle of its lock is runnable, at most `stop_blocks_max` times per
-session and trigger episode, naming the session, the trigger and the commands to run. The scheduled task SHALL deliver
-`recycled` targets as it delivers the other reasons.
+session and trigger episode, naming the session, the trigger and the commands to run; for the owner itself, in the order of
+`design.md` D7: rewrite the registry's state sections, write the baton and lint it, then `--apply`. The scheduled task SHALL
+deliver `recycled` targets as it delivers the other reasons.
 
 #### Scenario: Gate limit
 - **GIVEN** a runnable recycle of the questions session and `stop_blocks_max` 2

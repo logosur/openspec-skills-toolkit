@@ -16,6 +16,18 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-09 (7): el reciclaje de sesiones tras su revisión independiente
+
+1. Lee en `vigilancia.md` las filas `RECYCLE`, `RECYCLE-EXPIRED`, `RECYCLE-ROLE` y `PICKUP-FAILED`. Nada cambia mientras
+   `recycle.enabled` esté apagada en la pieza `supervision`.
+2. Lo que cambió desde la entrada anterior: el aviso para reciclar tu propia sesión empieza por reescribir el registro (sin
+   eso el lint rechaza el testigo); el fin de turno solo te deja terminar sin vigilante cuando ya anotaste
+   `recycle --done self --result queued`; un reciclaje que no llega a hacerse se da por fallido solo a los
+   `pickup_deadline_min` minutos y su causa vuelve a salir; y, cuando una sesión de preguntas o de cierre se vacía, tu
+   siguiente mensaje a ella empieza por su texto de rol (`recycle --wake-text <id>`), y el fin de turno te lo exige hasta
+   que se lo envías.
+3. No hay nada que hacer a mano por esta entrada.
+
 ## 2026-12-05 (6): reciclaje de sesiones con testigo (`recycle`, opción apagada por defecto)
 
 1. Lee en `vigilancia.md` las filas `RECYCLE` y `PICKUP-FAILED`, en `registro-y-cierre.md` «El testigo del reciclaje» y en
