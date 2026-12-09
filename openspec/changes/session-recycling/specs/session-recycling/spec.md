@@ -358,7 +358,9 @@ and `revive` naming a supervisor of it that has no watcher running. A clear obse
 `cleared_at` SHALL be set only when the app record of the session no longer shows the CLI session id the marker kept
 (`cliSessionId` is null or another id), or the SessionStart hook sees `source: "clear"` with a fresh marker, never from
 the session's own report and never from the appearance of a new transcript (it appears only with the first message). After `cleared_at`, the Stop gate's
-skill check SHALL treat a `skill_seen` older than `cleared_at` as missing.
+skill check SHALL treat a `skill_seen` older than `cleared_at` as missing. While a clear of the owner was observed in the last
+24 hours and the pick-up is not confirmed, every Stop block that asks it to load the skill SHALL also name the baton path
+and the `recycle --picked-up` command, so that a message of another session cannot make it skip the baton.
 
 #### Scenario: The fresh context must prove the skill
 - **GIVEN** `skill_seen` at 10:00, a clear observed at 10:05 and no `beat --skill-seen` since
@@ -368,8 +370,11 @@ skill check SHALL treat a `skill_seen` older than `cleared_at` as missing.
 ### Requirement: The SessionStart hook gives a recycled supervisor its pick-up text [HYPOTHESIS: task 0.3, not observed]
 This is an optimisation: the pick-up never depends on it, because the scheduled task delivers the same text (task 0.3 saw
 no trace of the hook). On `source: "clear"` with the option on and a fresh marker (applied less than `pickup_deadline_min` ago, not picked up)
-for the lock owner, the hook SHALL return the pick-up order of `design.md` D9 with the baton path and the lock. On
-`clear` without a fresh marker, and on `compact`, `startup` and `resume`, it SHALL return today's text.
+for the lock owner, the hook SHALL return the pick-up order of `design.md` D9 with the baton path and the lock. It SHALL
+return the same order on `compact`, `startup` and `resume` while the owner's clear was observed less than
+`pickup_deadline_min` ago and the pick-up is not confirmed (the hook observes the clear itself when no detector ran). On
+`clear` without a fresh marker, and on `compact`, `startup` and `resume` without an observed clear, it SHALL return today's
+text.
 
 #### Scenario: Owner after a recycle
 - **GIVEN** the option on and a fresh marker for the owner
@@ -381,6 +386,11 @@ for the lock owner, the hook SHALL return the pick-up order of `design.md` D9 wi
 - **GIVEN** the option on and no marker
 - **WHEN** SessionStart fires with `source: "clear"` for the owner
 - **THEN** the context is today's «new process» text
+
+#### Scenario: A new process after the clear
+- **GIVEN** the option on and a fresh marker for the owner whose clear was observed 2 minutes ago, with no `picked_up_at`
+- **WHEN** SessionStart fires with `source: "startup"` or `source: "resume"` for the owner
+- **THEN** the context is the pick-up order with the baton path; after `recycle --picked-up` it is today's «new process» text
 
 
 ### Requirement: A recycled helper gets its role text [HYPOTHESIS: task 0.3, not observed, for the hook path]
