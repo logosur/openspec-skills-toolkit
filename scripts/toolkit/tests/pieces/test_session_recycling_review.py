@@ -44,7 +44,7 @@ class CliProcessMixin:
         with open(script, 'w') as handle:
             handle.write('#!/bin/sh\nsleep 30\n')
         os.chmod(script, 0o755)
-        job = spawn(['/bin/sh', script, 'wait', '--owner', owner, '--timeout', '600'])
+        job = spawn(['/bin/sh', script, 'wait', '--owner', owner, '--timeout', '600'], env=self.env)
         self.addCleanup(reap, job)
         time.sleep(0.2)
         return job
@@ -284,3 +284,103 @@ class FreshPresenceTest(det.Base):
     def test_an_unanswered_message_still_holds_b3(self):
         self.transcript('cli-sup', self.call(260000, self.iso(3 * 3600)), self.said(2 * 3600))
         self.assertEqual(self.held(), 'B3')
+
+
+class ExpiredRecycleTest(CliProcessMixin, hk.HookBase):
+    """Defect 3 (and 11): an apply whose clear was never queued does not exempt the Stop, and a recycle with neither a clear
+    nor a pick-up after `pickup_deadline_min` fails by itself: B11 lifts, the watcher is demanded, `wait` signals it and
+    the revival task names a supervisor left without a watcher."""
+
+    def queued(self, target='self'):
+        self.assertEqual(self.recycle('--done', target, '--result', 'queued').returncode, 0)
+
+    def age_marker(self, sid='local_sup', minutes=21):
+        marker = self.marker(sid)
+        for field in ('applied_at', 'queued_at', 'exempt_at'):
+            if marker.get(field):
+                marker[field] -= minutes * 60
+        self.put_marker(sid, **marker)
+
+    def test_an_apply_whose_clear_was_never_queued_does_not_exempt_the_stop(self):
+        self.assertEqual(self.apply().returncode, 0)
+        self.assertIn('sin vigilante', self.stop())
+        self.assertNotIn('recycle-exempt', self.hook_log())
+
+    def test_a_queued_clear_exempts_exactly_one_stop(self):
+        self.assertEqual(self.apply().returncode, 0)
+        self.queued()
+        self.assertEqual(self.stop(), '')
+        self.assertIn('sin vigilante', self.stop())
+
+    def test_past_the_deadline_the_episode_fails_by_itself_and_b11_lifts(self):
+        self.assertEqual(self.apply().returncode, 0)
+        self.queued()
+        self.assertEqual(self.rows()['local_sup']['due'], False)   # its episode is served while the recycle runs
+        self.age_marker()
+        row = self.rows()['local_sup']
+        self.assertEqual((row['due'], row['held']), (True, None))
+        self.assertIn('expired_at', self.marker())
+        self.assertIn('expired local_sup', self.read(os.path.join(self.supervisor, 'recycle.log')))
+
+    def test_an_apply_whose_clear_was_never_queued_also_fails_by_itself(self):
+        self.assertEqual(self.apply().returncode, 0)
+        self.assertEqual((self.rows()['local_sup']['due'], self.marker().get('expired_at')), (False, None))   # not yet
+        self.age_marker()
+        row = self.rows()['local_sup']
+        self.assertEqual((row['due'], row['held']), (True, None))
+        self.assertIn('expired_at', self.marker())
+
+    def test_past_the_deadline_the_stop_demands_the_watcher(self):
+        self.assertEqual(self.apply().returncode, 0)
+        self.queued()
+        self.age_marker()
+        self.assertIn('sin vigilante', self.stop())
+
+    def test_wait_signals_an_expired_recycle_once(self):
+        self.set_context(100000)
+        self.write_config(max_context_tokens=0)
+        self.set_context(140000, who='closer', idle_min=61)
+        self.assertEqual(self.apply('local_closer').returncode, 0)
+        self.age_marker('local_closer')
+        out = self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--timeout', '3', '--interval', '0.2')
+        self.assertIn('RECYCLE-EXPIRED local_closer closer', out.stdout)
+        again = self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--timeout', '2', '--interval', '0.2')
+        self.assertNotIn('RECYCLE-EXPIRED', again.stdout)
+
+    def test_a_guard_watcher_exits_with_the_expired_line_too(self):
+        self.write_config(max_context_tokens=0)
+        self.set_context(140000, who='closer', idle_min=61)
+        self.assertEqual(self.apply('local_closer').returncode, 0)
+        self.age_marker('local_closer')
+        out = self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--timeout', '3', '--interval', '0.2',
+                           '--guard')
+        self.assertIn('RECYCLE-EXPIRED local_closer closer', out.stdout)
+
+    def test_the_revival_task_names_an_expired_supervisor_without_a_watcher(self):
+        self.assertEqual(self.apply().returncode, 0)
+        self.queued()
+        self.age_marker()
+        r = self.run_cli('revive', '--json')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        targets = [t for t in json.loads(r.stdout)['targets'] if t['reason'] == 'recycled']
+        self.assertEqual([t['session_id'] for t in targets], ['local_sup'])
+        self.assertIn('wait --owner local_sup', targets[0]['message'])
+        os.unlink(os.path.join(self.supervisor, 'revive.json'))           # a new run, past the retry window
+        self.assertIn('RECYCLE-EXPIRED local_sup', self.run_cli('revive').stdout)
+        os.unlink(os.path.join(self.supervisor, 'revive.json'))
+        self.watcher()                                                      # its watcher runs again: nobody to wake
+        self.assertEqual([t for t in json.loads(self.run_cli('revive', '--json').stdout)['targets']
+                          if t['reason'] == 'recycled'], [])
+
+    def test_a_helper_stop_before_its_clear_is_queued_is_not_exempt(self):
+        self.write_config(max_context_tokens=0)
+        self.set_context(140000, who='closer', idle_min=61)
+        self.assertEqual(self.apply('local_closer').returncode, 0)
+        self.hook('Stop', session='cli-closer', last_assistant_message='Listo.')
+        self.assertNotIn('recycle-exempt', self.hook_log())
+        self.queued('local_closer')
+        self.hook('Stop', session='cli-closer', last_assistant_message='Listo.')
+        self.assertEqual(self.hook_log().count('recycle-exempt'), 1)
+
+
+# HELPER-ROLE-TEXT-TESTS

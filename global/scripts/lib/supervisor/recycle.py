@@ -448,7 +448,7 @@ def first_blocker(role, sid, lock, facts, record, now, caller, project_dir=None)
     applied = util.num(marker.get('applied_at'))
     if applied is not None and now - applied < 24 * 3600 and util.num(marker.get('picked_up_at')) is None \
             and marker.get('declined_at') is None and not marker.get('error') \
-            and util.num(marker.get('not_cleared_at')) is None \
+            and util.num(marker.get('not_cleared_at')) is None and util.num(marker.get('expired_at')) is None \
             and not (role != 'supervisor' and util.num(marker.get('cleared_at')) is not None):
         return 'B11'
     if role == CHILD:
@@ -486,7 +486,7 @@ def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=
                 util.hook_log('wait-errors.log', 'recycle read failed: ' + repr(sys.exc_info()[1])[:300])
                 info, no_data = None, 'unreadable'
             ctx = info['ctx_now'] if info else None
-            marker = recycle_apply.observe(sid, record, now) if os.path.exists(marker_path(sid)) else {}
+            marker = recycle_apply.observe(sid, record, now, data) if os.path.exists(marker_path(sid)) else {}
             failed = recycle_apply.pickup_failed(marker, role, now)
             observe_ceiling(sess, ctx, c['max_context_tokens'])
             facts = {'sid': sid, 'info': info, 'marker': marker, 'ctx': ctx, 'path': path, 'cwd': record.get('cwd'),
@@ -566,10 +566,30 @@ def events(project, wait_timeout=None):
         if not lock or not lock.get('session_id'):
             return []
         rows = runnable_rows(lock, caller=lock['session_id'], wait_timeout=wait_timeout, project=project)
-        return cloud.announce_once(project['key'], 'recycle', [(episode_pair(r), line_of(r)) for r in rows], ANNOUNCE_S)
+        items = [(episode_pair(r), line_of(r)) for r in rows] + expired_items(lock, time.time())
+        return cloud.announce_once(project['key'], 'recycle', items, ANNOUNCE_S)
     except Exception:
         util.hook_log('wait-errors.log', 'recycle.events failed: ' + repr(sys.exc_info()[1])[:300])
         return []
+
+
+def lock_markers(lock):
+    """[(local id, marker)] of the recycle markers written for this lock (`--apply` stores the lock key in each)."""
+    out = []
+    for path in sorted(glob.glob(os.path.join(glob.escape(marker_dir()), '*.json'))):
+        marker = util.read_json(path, {})
+        if isinstance(marker, dict) and marker.get('lock') == lock.get('key'):
+            out.append((os.path.basename(path)[:-5], marker))
+    return out
+
+
+def expired_items(lock, now):
+    """[(pair, `RECYCLE-EXPIRED <id> <role> applied=<HH:MM>`)] for the recycles of the lock that failed by themselves
+    (review defect 3); `evaluate` has just observed every marker, so the expiry is already written."""
+    return [(f'{sid}@expired@{int(util.num(m.get("applied_at")) or 0)}',
+             f'RECYCLE-EXPIRED {sid} {m.get("role")} applied='
+             f'{time.strftime("%H:%M", time.localtime(util.num(m.get("applied_at")) or 0))}')
+            for sid, m in lock_markers(lock) if recycle_apply.expired_unseen(m, now)]
 
 
 def stop_block(owner, local):

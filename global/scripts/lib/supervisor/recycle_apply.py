@@ -5,8 +5,12 @@ what to do next: the app's clear on `"self"`, or the message that asks a helper 
 (a script cannot) and never touches the lock's `skill_seen`. A clear counts only when it is observed in the app record
 (`cliSessionId` null or another id than the marker kept), never on the session's word.
 
-Marker fields (epoch seconds): applied_at, queued_at, cleared_at, picked_up_at, declined_at, not_cleared_at, error,
-role, trigger, ctx_before, cli_before, transcript_before, baton_path, baton_sha, ctx_after.
+Marker fields (epoch seconds): applied_at, queued_at, cleared_at, picked_up_at, declined_at, not_cleared_at, expired_at,
+error, role, trigger, ctx_before, cli_before, transcript_before, baton_path, baton_sha, ctx_after.
+
+A recycle with neither a clear nor a pick-up `pickup_deadline_min` after `--apply` fails by itself (`expired_at`, review
+defect 3): its trigger episodes are re-armed, B11 lifts, the Stop hook demands the watcher again, `wait` prints
+`RECYCLE-EXPIRED` and the revival task names a supervisor left without a watcher. A clear observed later still counts.
 """
 import hashlib
 import json
@@ -37,34 +41,59 @@ def write_marker(sid, marker):
 def is_fresh(marker, now):
     applied = util.num(marker.get('applied_at'))
     return applied is not None and now - applied < FRESH_S and util.num(marker.get('picked_up_at')) is None \
-        and marker.get('declined_at') is None and not marker.get('error') and util.num(marker.get('not_cleared_at')) is None
+        and marker.get('declined_at') is None and not marker.get('error') \
+        and util.num(marker.get('not_cleared_at')) is None and util.num(marker.get('expired_at')) is None
 
 
-def observe(sid, record, now):
+def deadline_s():
+    return settings.RECYCLE['pickup_deadline_min'] * 60
+
+
+def observe(sid, record, now, data=None):
     """Update the marker of a session from what can be observed (the app record, the transcript) and return it.
 
     Sets `cleared_at` when the record no longer shows the CLI session id the marker kept; sets `not_cleared_at` when a
-    developer message arrived after `applied_at` while the clear never happened (the app dropped the queued clear)."""
+    developer message arrived after `applied_at` while the clear never happened (the app dropped the queued clear).
+    `data` is the detector's state when the caller already holds its lock (`evaluate`): flock is not re-entrant."""
     marker = recycle.read_marker(sid)
     applied = util.num(marker.get('applied_at'))
-    if applied is None or util.num(marker.get('cleared_at')) is not None or not is_fresh(marker, now):
+    expired = util.num(marker.get('expired_at')) is not None
+    if applied is None or util.num(marker.get('cleared_at')) is not None \
+            or not is_fresh(dict(marker, expired_at=None) if expired else marker, now):
         return marker
     changed = False
     cli = (record or {}).get('cliSessionId')
     cli = cli if isinstance(cli, str) and cli else None
     before = marker.get('cli_before')
-    if util.num(marker.get('cleared_at')) is None and before and cli != before and record is not None:
+    if before and cli != before and record is not None:
         marker['cleared_at'] = now
+        if expired:   # the clear came after all: the recycle runs again (B11, the pick-up), its episodes served again
+            del marker['expired_at']
+            serve(sid, marker, data)
         changed = True
-    elif util.num(marker.get('cleared_at')) is None and util.num(marker.get('not_cleared_at')) is None:
+    elif not expired:
         path = marker.get('transcript_before')
         if path and any(ts > applied for ts, _, _ in developer.developer_messages(path, now)):
             marker['not_cleared_at'] = now
             changed = True
-            unserve(sid, marker)
+            unserve(sid, marker, data)
+        elif now - applied > deadline_s():
+            marker['expired_at'] = now
+            changed = True
+            unserve(sid, marker, data)
+            util.hook_log('recycle.log', f'{marker.get("lock")} expired {sid} role={marker.get("role")} no clear and no '
+                                         f'pick-up {int((now - applied) // 60)} min after the apply')
     if changed:
         write_marker(sid, marker)
     return marker
+
+
+def expired_unseen(marker, now):
+    """True for a recycle that failed by itself in the last 24 h and was not followed by a clear, a pick-up or an answer."""
+    applied = util.num(marker.get('applied_at'))
+    return util.num(marker.get('expired_at')) is not None and applied is not None and now - applied < FRESH_S \
+        and util.num(marker.get('cleared_at')) is None and util.num(marker.get('picked_up_at')) is None \
+        and marker.get('declined_at') is None and not marker.get('error')
 
 
 def pickup_failed(marker, role, now):
@@ -106,21 +135,38 @@ def target_message(lock, sid, role):
 
 
 def self_instructions(sid):
-    return (f'CLEAR self: ahora llama a la herramienta de la app clear_session con session_id "self" y a continuación '
-            f'`~/.claude/scripts/supervisor-lock recycle --done {sid} --result queued`; no armes ningún vigilante y '
-            f'termina el turno: el vaciado ocurre al terminarlo y la tarea programada despierta el contexto nuevo.')
+    return (f'CLEAR self: ahora llama a la herramienta de la app clear_session con session_id "self" y, solo si la app lo '
+            f'aceptó, `~/.claude/scripts/supervisor-lock recycle --done {sid} --result queued`; no armes ningún vigilante y '
+            f'termina el turno: el vaciado ocurre al terminarlo y la tarea programada despierta el contexto nuevo. Si la app '
+            f'lo rechaza, `recycle --done {sid} --result declined --why <motivo>` y sigues como siempre, con tu vigilante. '
+            f'Sin ese `queued`, el fin de turno te exigirá el vigilante como cualquier otro.')
 
 
-def unserve(sid, marker):
-    """A recycle that did not happen (refused, errored, dropped) re-arms the trigger episodes it had answered."""
+def _served(sid, marker, data, change):
     episodes = marker.get('episodes')
     if not isinstance(episodes, dict) or not episodes:
         return
-    with recycle.state_locked() as data:
-        served = data['sessions'].setdefault(sid, {}).setdefault('served', {})
-        for trigger, episode in episodes.items():
-            if served.get(trigger) == episode:
-                del served[trigger]
+    if data is not None:
+        change(data['sessions'].setdefault(sid, {}).setdefault('served', {}), episodes)
+        return
+    with recycle.state_locked() as locked:
+        change(locked['sessions'].setdefault(sid, {}).setdefault('served', {}), episodes)
+
+
+def _unserve_into(served, episodes):
+    for trigger, episode in episodes.items():
+        if served.get(trigger) == episode:
+            del served[trigger]
+
+
+def serve(sid, marker, data=None):
+    """Mark the trigger episodes of a recycle as answered (they are not announced again)."""
+    _served(sid, marker, data, lambda served, episodes: served.update(episodes))
+
+
+def unserve(sid, marker, data=None):
+    """A recycle that did not happen (refused, errored, dropped, expired) re-arms the trigger episodes it had answered."""
+    _served(sid, marker, data, _unserve_into)
 
 
 def refuse(code, text):
@@ -176,9 +222,7 @@ def cmd_apply(args):
     marker = {'applied_at': now, 'role': role, 'trigger': row['trigger'], 'ctx_before': row['ctx_now'],
               'cli_before': cli, 'transcript_before': path, 'baton_path': baton_file, 'baton_sha': sha,
               'lock': lock.get('key'), 'target': target, 'episodes': row['episodes']}
-    with recycle.state_locked() as data:
-        served = data['sessions'].setdefault(target, {}).setdefault('served', {})
-        served.update(row['episodes'])
+    serve(target, marker)
     write_marker(target, marker)
     log_line(lock, f'applied {target} role={role} trigger={row["trigger"]} ctx={row["ctx_now"]}')
     print(f'APPLIED {target} {role} {row["trigger"]} ctx={row["ctx_now"]}')

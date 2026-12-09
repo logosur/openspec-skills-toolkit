@@ -10,10 +10,10 @@ from scripts.toolkit.tests.pieces import test_supervisor_lock as sl
 STAMP = '2026-12-05T10:00:00Z'
 
 
-def spawn(argv):
+def spawn(argv, env=None):
     """A test process that never holds the runner's output open (a CI step piped to `tee` waits for every writer)."""
     return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            start_new_session=True)
+                            start_new_session=True, env=env)
 
 
 def reap(job):
@@ -33,7 +33,9 @@ class Base(sl.TitlesBase):
         self.env.update(SUPERVISOR_SESSIONS_DIR=self.mkdir('cli-sessions'), SUPERVISOR_PROJECTS_DIR=self.projects,
                         SUPERVISOR_SELFTEST_NO_REPORT='1', SUPERVISOR_SELFTEST_NO_TITLES='1',
                         PROJECT_PAUSE_BIN=str(sl.REPO_ROOT / 'global/scripts/project-pause'),
-                        PROJECT_PAUSE_HOME=self.pause_home)
+                        PROJECT_PAUSE_HOME=self.pause_home,
+                        # a watcher counts only inside this test's sandbox: another run on the machine has its own
+                        SUPERVISOR_SELFTEST_SANDBOX=self.tmp)
         self.record('local_sup', 'Supervisora de demo', titleSource='tool', cliSessionId='cli-sup')
         self.record('local_box', 'Sesión de preguntas de demo', titleSource='tool', cliSessionId='cli-box')
         self.record('local_closer', 'Cierre de sesiones de demo', titleSource='tool', cliSessionId='cli-closer')

@@ -218,6 +218,8 @@ def paused_limit_text(owner):
 
 def recycled_text(owner, marker):
     from . import recycle_hook  # lazily: it imports the hooks' modules
+    if util.num(marker.get('expired_at')) is not None and util.num(marker.get('cleared_at')) is None:
+        return f'{REVIVE_MARKER} ' + recycle_hook.expired_text(owner, owner['session_id'])
     return f'{REVIVE_MARKER} ' + recycle_hook.pickup_text(owner, owner['session_id'])
 
 
@@ -226,7 +228,8 @@ def plan_recycled(data, now, recycled, lines, targets):
     and forgets the entries of locks that picked up (or expired)."""
     for key, (owner, marker) in sorted(recycled.items()):
         sid = owner['session_id']
-        incident = str(marker.get('cleared_at'))
+        expired = util.num(marker.get('cleared_at')) is None
+        incident = f'expired:{marker.get("applied_at")}' if expired else str(marker.get('cleared_at'))
         entry = data.get(key) or {}
         if entry.get('kind') != 'recycled' or entry.get('session') != sid or entry.get('incident') != incident:
             entry = {'session': sid, 'kind': 'recycled', 'incident': incident, 'attempts': 0}
@@ -240,7 +243,9 @@ def plan_recycled(data, now, recycled, lines, targets):
             entry['planned_at'] = now
             entry.pop('delivery', None)
             targets.append({'session_id': sid, 'project': subprojects.lock_project_name(owner, key), 'key': key,
-                            'reason': 'recycled', 'cleared_at': time.strftime('%H:%M', time.localtime(util.num(marker.get('cleared_at')) or 0)),
+                            'reason': 'recycled', 'expired': expired,
+                            'cleared_at': time.strftime('%H:%M', time.localtime(util.num(marker.get('cleared_at')) or 0)),
+                            'applied_at': time.strftime('%H:%M', time.localtime(util.num(marker.get('applied_at')) or 0)),
                             'attempt': entry['attempts'], 'message': recycled_text(owner, marker)})
             util.hook_log('revive.log', f'PLAN-RECYCLED {key} {sid} attempt={entry["attempts"]}')
         data[key] = entry
@@ -883,6 +888,10 @@ def cmd_revive(args):
         if t.get('reason') == 'skill':
             print(f'SKILL {t["session_id"]} {t["key"]} {"paused" if t["paused"] else "active"} '
                   f'changed_at={t["changed_at"]} attempt={t["attempt"]}/{REVIVE_MAX_ATTEMPTS}')
+            continue
+        if t.get('reason') == 'recycled' and t.get('expired'):
+            print(f'RECYCLE-EXPIRED {t["session_id"]} {t["key"]} applied_at={t["applied_at"]} attempt={t["attempt"]}/'
+                  f'{REVIVE_MAX_ATTEMPTS}')
             continue
         if t.get('reason') == 'recycled':
             print(f'RECYCLED {t["session_id"]} {t["key"]} cleared_at={t["cleared_at"]} attempt={t["attempt"]}/'

@@ -23,8 +23,11 @@ def _fresh_marker(sid, now):
 
 
 def exempt_stop(lock, sid, payload, now=None):
-    """True exactly once: the first Stop after `applied_at` of this session, when no user record follows it and the
-    recycle was not declined or errored. Logs one `recycle-exempt` line. Never raises."""
+    """True exactly once: the first Stop after the session queued its own clear (`--done … --result queued` after
+    `applied_at`), inside `pickup_deadline_min` of the apply, when no user record follows the apply and the recycle was
+    not declined, errored or expired. Only that Stop is needed for the queued clear to happen (review defects 3 and 11):
+    an apply whose clear was never queued, or a helper whose message has not arrived yet, gets the normal gates, the
+    watcher included. Logs one `recycle-exempt` line. Never raises."""
     try:
         if not recycle.enabled():
             return False
@@ -32,7 +35,7 @@ def exempt_stop(lock, sid, payload, now=None):
         marker = _fresh_marker(sid, now)
         if marker is None or marker.get('exempt_at') or marker.get('declined_at') is not None or marker.get('error') \
                 or util.num(marker.get('picked_up_at')) is not None or util.num(marker.get('cleared_at')) is not None \
-                or util.num(marker.get('not_cleared_at')) is not None:
+                or util.num(marker.get('not_cleared_at')) is not None or util.num(marker.get('expired_at')) is not None:
             return False
         applied = util.num(marker['applied_at'])
         path = ask_gate.session_transcript(payload, payload.get('session_id'))
@@ -47,6 +50,9 @@ def exempt_stop(lock, sid, payload, now=None):
             recycle_apply.write_marker(sid, marker)
             recycle_apply.unserve(sid, marker)
             return False
+        queued = util.num(marker.get('queued_at'))
+        if queued is None or queued < applied or now - applied > recycle_apply.deadline_s():
+            return False   # the clear was never queued (or too long ago): every gate applies, the watcher included
         marker['exempt_at'] = now
         recycle_apply.write_marker(sid, marker)
         util.hook_log('hook.log', f'{lock.get("key")} {sid} recycle-exempt')
@@ -155,10 +161,16 @@ def helper_exempt(payload, locks, now=None):
         return False
 
 
+def _watcher_alive(sid):
+    from . import hook  # lazily: the hook module imports most of the package
+    return hook.wait_armed_in_proc(sid)
+
+
 def recycled_supervisors(now=None):
     """[(key, owner, marker)] of every lock whose supervisor was recycled (its clear observed in the last 24 h) and has not
-    confirmed the pick-up: the scheduled task wakes it with the pick-up text (`revive`, reason `recycled`). Empty with the
-    option off. Never raises."""
+    confirmed the pick-up, or whose recycle failed by itself (`expired_at`) while no watcher of it runs: the scheduled
+    task wakes it with the pick-up text, or with the order to go on and re-arm its watcher (`revive`, reason
+    `recycled`). Empty with the option off. Never raises."""
     out = []
     try:
         if not recycle.enabled():
@@ -176,12 +188,23 @@ def recycled_supervisors(now=None):
             if record is None or record.get('isArchived'):
                 continue
             marker = recycle_apply.observe(sid, record, now)
-            if marker.get('role') == 'supervisor' and recycle_apply.is_fresh(marker, now) \
-                    and util.num(marker.get('cleared_at')) is not None:
+            if marker.get('role') != 'supervisor':
+                continue
+            if recycle_apply.is_fresh(marker, now) and util.num(marker.get('cleared_at')) is not None:
                 out.append((key, owner, marker))
+            elif recycle_apply.expired_unseen(marker, now) and not _watcher_alive(sid):
+                out.append((key, owner, marker))   # its recycle failed by itself and nothing wakes it (review defect 3)
     except Exception:
         util.hook_log('hook-errors.log', 'recycle.recycled_supervisors failed: ' + repr(sys.exc_info()[1])[:300])
     return out
+
+
+def expired_text(lock, sid):
+    """What a supervisor whose recycle failed by itself is told by the scheduled task: nothing was cleared, go on."""
+    return (f'Tu reciclaje de contexto en la supervisión de {lock.get("project")} (cerrojo {lock.get("key")}) no llegó a '
+            f'hacerse: no consta el vaciado en {settings.RECYCLE["pickup_deadline_min"]:g} min y se ha dado por fallido. '
+            f'Sigues con tu conversación de siempre. Ahora: rearma `~/.claude/scripts/supervisor-lock wait --owner {sid}` '
+            f'en segundo plano y haz un tick. El reciclaje se volverá a proponer cuando toque.')
 
 
 def additional_context(text):
