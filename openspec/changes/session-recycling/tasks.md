@@ -250,6 +250,13 @@ Each item: first a test that reproduces the finding and fails, then the fix, the
   live CLI process whose `meta.json` has no `finished` (D15.21), besides the foreground call without its result.
   Check: `BackgroundSubagentTest`: a running one holds B6, the lint and `--apply`; a finished one, one of an older
   process and one of a session without a live process do not.
+- [x] 10.4 **A cleared helper is owed its role text until it is delivered after the clear (defect 4).** Detector
+  (`role_text_due`, and such a helper is not due for a new recycle), signal (`ROLE-TEXT` in `recycle`, `RECYCLE-ROLE` in
+  `wait`, once per clear), gate (the owner's Stop, at most `stop_blocks_max` times per helper and clear) and the order in
+  the output of `--apply --target <helper>`. The SessionStart hook answers on any source while the text is due (D15.25).
+  Check: `HelperRoleTextTest`: the apply output names `--wake-text`, the detector and `wait` name a cleared helper once,
+  the Stop blocks up to the limit, the text delivered after the clear ends the gate, a text printed before the clear is
+  printed again after it, and a `startup` after the clear gets the text.
 - [x] 10.11 **A helper's exemption waits for its queued clear (defect 11).** Same rule as 10.3: a helper Stop before
   `--done … --result queued` is not exempt.
   Check: `ExpiredRecycleTest.test_a_helper_stop_before_its_clear_is_queued_is_not_exempt`.

@@ -386,7 +386,15 @@ for the lock owner, the hook SHALL return the pick-up order of `design.md` D9 wi
 ### Requirement: A recycled helper gets its role text [HYPOTHESIS: task 0.3, not observed, for the hook path]
 `recycle --wake-text <helper>` SHALL print the role text of a helper with a fresh marker, and the supervisor SHALL start its
 next message to that helper with it. The SessionStart hook SHALL return the same text when it fires on a clear with a
-fresh marker.
+fresh marker, and on any other source while the helper's role text is due.
+
+The role text is due from the moment the helper's clear is observed until the text is delivered after that clear: by
+`--wake-text`, or by the SessionStart hook, which then marks the marker picked up. A text printed before the clear does not
+count (it dies with the old context) and is printed once more after it. While the text is due the detector SHALL report
+`role_text_due` and SHALL NOT report that helper due for a new recycle; `recycle` SHALL print `ROLE-TEXT <id> <role>` and
+exit 1; `wait` SHALL print `RECYCLE-ROLE <id> <role>` once per clear; the owner's Stop gate SHALL block, at most
+`stop_blocks_max` times per helper and clear, naming `recycle --wake-text <id>`; and the output of `--apply --target
+<helper>` SHALL tell the supervisor to start its next message to that helper with that text.
 
 #### Scenario: Questions session after a recycle
 - **GIVEN** a fresh marker for the lock's `mailbox`
@@ -399,6 +407,24 @@ fresh marker.
 - **WHEN** `recycle --wake-text <closer>` runs (or SessionStart fires with `source: "clear"` for it)
 - **THEN** the text names the closing session's brief in the supervision skill and the `wait-closer` command to re-arm,
   and, with `remote_control_always` on, Remote Control to switch on again
+
+#### Scenario: A cleared helper whose text was not delivered
+- **GIVEN** the option on and a helper whose clear was observed, with no `picked_up_at`
+- **WHEN** the detector, `wait`, `--wake-text` and the owner's Stop hook run
+- **THEN** the row reads `role_text_due` true and `due` false, `recycle` prints `ROLE-TEXT <id> <role>`, `wait` prints
+  `RECYCLE-ROLE <id> <role>` once, the Stop hook blocks naming `recycle --wake-text <id>` until the limit, and once
+  `--wake-text` printed the text after the clear none of them asks again
+
+#### Scenario: A text printed before the clear
+- **GIVEN** a fresh marker for a helper whose clear was not observed
+- **WHEN** `recycle --wake-text <helper>` runs twice, the clear is observed, and it runs again
+- **THEN** the first call prints the text and the second exits 7; after the clear the text is due again, the third call
+  prints it and the fourth exits 7
+
+#### Scenario: A helper started again after its clear
+- **GIVEN** a helper whose clear was observed and whose role text was not delivered
+- **WHEN** SessionStart fires with `source: "startup"` for it
+- **THEN** the context holds the role text, and the role text is no longer due
 
 ### Requirement: A cleared supervisor is woken by the scheduled task
 The applying turn SHALL end under the single exempt Stop, and `revive --json` SHALL list a target with
