@@ -317,15 +317,31 @@ SHALL write nothing when it refuses.
 - **THEN** the marker keeps `declined_at`, B10 holds for `declined_wait_min`, and `applied_at` no longer counts as fresh
 
 ### Requirement: The applying turn ends without being reopened
-The owner's first Stop after `applied_at` SHALL return no block of any kind and SHALL log one `recycle-exempt` line,
-only if no user record (typed message or answered dialog) follows `applied_at` and the marker is not `declined` or
-`error`. Later Stops SHALL get the normal gates. A user record after `applied_at` with no `cleared_at` SHALL mark the
-recycle `not-cleared` at once, lift B11 and re-evaluate B2 and B3.
+The owner's first Stop after it queued its own clear (`--done … --result queued` after `applied_at`) SHALL return no
+block of any kind and SHALL log one `recycle-exempt` line, only within `pickup_deadline_min` of `applied_at`, if no user
+record (typed message or answered dialog) follows `applied_at` and the marker is not `declined`, `error` or `expired`. A
+Stop before the clear was queued, and every later Stop, SHALL get the normal gates, the missing-watcher block included.
+A user record after `applied_at` with no `cleared_at` SHALL mark the recycle `not-cleared` at once, lift B11 and
+re-evaluate B2 and B3. A recycle with neither a clear nor a pick-up `pickup_deadline_min` after `applied_at` SHALL fail
+by itself (`expired_at`): its trigger episodes re-armed, B11 lifted, `wait` printing `RECYCLE-EXPIRED <id> <role>` once,
+and `revive` naming a supervisor of it that has no watcher running. A clear observed later still counts.
 
 #### Scenario: Guard entry with a recycle applied
 - **GIVEN** an owner that entered guard (the report block would fire), applied a recycle and queued its self-clear
 - **WHEN** its Stop hook runs before the clear
 - **THEN** it returns no block and `hook.log` has one `recycle-exempt` line
+
+#### Scenario: An apply whose clear was never queued
+- **GIVEN** an applied marker for the owner and no `--done … --result queued`
+- **WHEN** its Stop hook runs
+- **THEN** the usual blocks apply, the missing-watcher block included, and nothing is logged as exempt
+
+#### Scenario: A recycle that never happened fails by itself
+- **GIVEN** an applied and queued marker, `pickup_deadline_min` 20, no clear observed and no pick-up 21 minutes later
+- **WHEN** the detector, `wait`, the Stop hook and `revive` run
+- **THEN** the marker has `expired_at`, the session is due again and not held by B11, `wait` prints
+  `RECYCLE-EXPIRED <id> supervisor` once, the Stop hook asks for the watcher, and `revive` names the supervisor with the
+  order to re-arm its watcher, until a watcher of it runs
 
 #### Scenario: Only one Stop is exempt
 - **GIVEN** an applied marker whose first Stop was already exempt, and no clear observed
@@ -433,6 +449,11 @@ for a helper, which may sleep after its clear.
 - **GIVEN** an applied helper marker and a helper that ran `recycle --done <id> --result queued`
 - **WHEN** its first Stop hook runs after `applied_at`
 - **THEN** it returns no block, and a refusal of the app is recorded with `--done … declined`
+
+#### Scenario: A helper Stop before the recycle message arrived
+- **GIVEN** an applied helper marker and a helper that has not run `--done … --result queued` yet
+- **WHEN** its Stop hook runs
+- **THEN** it is not exempt, and the exemption stays for the Stop after the queued clear
 
 #### Scenario: Idle closing session cleared
 - **GIVEN** a due, runnable closing session started by the supervisor

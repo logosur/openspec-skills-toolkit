@@ -96,6 +96,7 @@ class StopGateTest(SignalBase):
         self.write_config(max_context_tokens=0)
         self.set_context(100000)
         self.set_context(140000, who='closer', idle_min=61)
+        self.recycle('--json')   # the full evaluation (`wait`, `recycle`): the Stop hook reads no helper transcript (D15.22)
         reason = self.stop(armed=True)
         self.assertIn('--target local_closer', reason)
         self.assertIn('send_message', reason)

@@ -46,6 +46,7 @@ class HookBase(ap.ApplyBase):
 class ExemptStopTest(HookBase):
     def test_the_applying_turn_ends_without_a_block_and_only_once(self):
         self.assertEqual(self.apply().returncode, 0)
+        self.assertEqual(self.recycle('--done', 'self', '--result', 'queued').returncode, 0)   # the clear is queued
         self.assertEqual(self.stop(), '')                                    # no watcher armed and still no block
         self.assertEqual(self.hook_log().count('recycle-exempt'), 1)
         self.assertIn('sin vigilante', self.stop())                          # the second Stop gets the normal gates
@@ -77,6 +78,7 @@ class ExemptStopTest(HookBase):
         self.write_config(max_context_tokens=0)
         self.set_context(140000, who='closer', idle_min=61)
         self.assertEqual(self.apply('local_closer').returncode, 0)
+        self.assertEqual(self.recycle('--done', 'local_closer', '--result', 'queued').returncode, 0)
         before = self.hook_log().count('recycle-exempt')
         self.assertEqual(self.hook('Stop', session='cli-closer', last_assistant_message='Listo.'), {})
         self.assertEqual(self.hook_log().count('recycle-exempt'), before + 1)
