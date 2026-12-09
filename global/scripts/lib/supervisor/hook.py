@@ -225,6 +225,7 @@ def _hook_decide(raw):
                 reason = (developer.developer_block(owner, local, payload) or paused_limit_block(owner, local)
                           or interrupted.cut_block(owner, local)
                           or titles.stop_block(owner, local)
+                          or recycle.role_text_block(owner, local)
                           or recycle.stop_block(owner, local)
                           or actions.stop_block(owner, local)
                           or rc.stop_block(owner, local)
