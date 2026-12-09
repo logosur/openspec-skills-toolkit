@@ -13,35 +13,54 @@ fails.
 
 ### Requirement: Off restores today's behaviour
 With `recycle.enabled` not exactly `true`, or the `supervision` piece unreadable, no part of this capability SHALL act.
-`supervisor-lock recycle` SHALL print `RECYCLE-OFF` and exit 0 (`--json` prints the line on stderr and a document with
-`enabled` false, `off` `RECYCLE-OFF`, the `max_context_tokens` in force and an empty `sessions`); with the option on, the
-document of `--json` SHALL carry `max_context_tokens` at its top as well as in every row; `--apply`, `--picked-up`, `--wake-text` and `baton --lint` SHALL exit 7
-and write nothing. No `RECYCLE` or `PICKUP` line, Stop block, `recycled` revive target or new SessionStart text SHALL
-appear, even with a recycle marker on disk.
+`supervisor-lock recycle` SHALL print `RECYCLE-OFF` and exit 0; `--apply`, `--picked-up`, `--wake-text` and `baton --lint`
+SHALL exit 7 and write nothing. With the option off, no `RECYCLE`, `RECYCLE-ROLE`, `RECYCLE-EXPIRED` or `PICKUP` line, Stop
+block, `recycled` revive target or new SessionStart text SHALL appear, even with a recycle marker on disk.
 
 #### Scenario: A marker on disk with the option off
 - **GIVEN** `recycle.enabled` false and a fresh marker `recycle/<id>.json` for the lock owner
 - **WHEN** the SessionStart hook runs with `source: "clear"` for that session
 - **THEN** its additional context equals today's «new process» text, word for word
 
+### Requirement: The JSON output of `recycle` says whether the option is on and names the ceiling
+With the option off, `recycle --json` SHALL print `RECYCLE-OFF` on stderr and a document with `enabled` false, `off`
+`RECYCLE-OFF`, the `max_context_tokens` in force and an empty `sessions`. With the option on, the document SHALL carry
+`enabled` true, `lock`, `max_context_tokens` and `sessions`, and every row its own `max_context_tokens`.
+
 #### Scenario: Wrong type
 - **GIVEN** `recycle.enabled` is the string `"yes"`
 - **WHEN** `supervisor-lock recycle --json` runs
 - **THEN** it prints `RECYCLE-OFF` on stderr, exits 0, and its document says `enabled` false and the `max_context_tokens` in force
 
+#### Scenario: The ceiling with the option on
+- **GIVEN** `max_context_tokens` 150000 and the option on
+- **WHEN** `supervisor-lock recycle --json` runs
+- **THEN** the document says `enabled` true and `max_context_tokens` 150000 at its top
+
 ### Requirement: Context size and compactions are read from the session's transcript
 The detector SHALL take a session's context as `input_tokens + cache_creation_input_tokens + cache_read_input_tokens` of
 the newest main-chain assistant record in its transcript tail. It SHALL count a compaction as a record with
 `isCompactSummary` true, and SHALL take the context right after a compaction from the first assistant record after it.
-A transcript it cannot read, or a scan over its time budget, SHALL make the session «not due», never due, and its row
-SHALL say why in `no_data`. A read SHALL never scan a transcript from byte 0 when it is bigger than 4 MB: a cold read
-takes the last 4 MB, and the next read of any process takes only what was appended since (a cache on disk). The Stop
-hook's recycle block SHALL read no transcript but its own session's.
+
+#### Scenario: Context after a compaction
+- **GIVEN** a transcript with an assistant record of 287 000 context, a compact summary, then an assistant record of
+  165 000
+- **WHEN** the detector reads it
+- **THEN** the context now is 165 000, the post-compaction context is 165 000, and compactions since start is 1
+
+### Requirement: A transcript that cannot be read is never due
+A transcript the detector cannot read, or a scan over its time budget, SHALL make the session «not due», never due, and its
+row SHALL say why in `no_data`.
 
 #### Scenario: Unreadable transcript
 - **GIVEN** a lock owner whose transcript path does not exist
 - **WHEN** `recycle --json` runs
 - **THEN** that session is not reported as due, its `no_data` is `no-transcript`, and the exit code is 0
+
+### Requirement: A transcript is read from its end, within a byte cap
+A read SHALL never scan a transcript from byte 0 when it is bigger than 4 MB: a cold read takes the last 4 MB, and the
+next read of any process takes only what was appended since (a cache on disk). The Stop hook's recycle block SHALL read no
+transcript but its own session's.
 
 #### Scenario: A 300 MB transcript
 - **GIVEN** a session whose transcript is 300 MB and was never read before
@@ -52,12 +71,6 @@ hook's recycle block SHALL read no transcript but its own session's.
 - **GIVEN** a lock with twelve sessions of 300 MB transcripts each
 - **WHEN** the supervisor's Stop hook evaluates its recycle block
 - **THEN** it opens only the supervisor's own transcript and takes under 1 s
-
-#### Scenario: Context after a compaction
-- **GIVEN** a transcript with an assistant record of 287 000 context, a compact summary, then an assistant record of
-  165 000
-- **WHEN** the detector reads it
-- **THEN** the context now is 165 000, the post-compaction context is 165 000, and compactions since start is 1
 
 ### Requirement: A recycle is due only when a trigger fired and the saving reaches the role's minimum
 A session SHALL be reported due when at least one enabled trigger of T1–T7 fired in its current episode **and**
@@ -328,10 +341,6 @@ The owner's first Stop after it queued its own clear (`--done … --result queue
 block of any kind and SHALL log one `recycle-exempt` line, only within `pickup_deadline_min` of `applied_at`, if no user
 record (typed message or answered dialog) follows `applied_at` and the marker is not `declined`, `error` or `expired`. A
 Stop before the clear was queued, and every later Stop, SHALL get the normal gates, the missing-watcher block included.
-A user record after `applied_at` with no `cleared_at` SHALL mark the recycle `not-cleared` at once, lift B11 and
-re-evaluate B2 and B3. A recycle with neither a clear nor a pick-up `pickup_deadline_min` after `applied_at` SHALL fail
-by itself (`expired_at`): its trigger episodes re-armed, B11 lifted, `wait` printing `RECYCLE-EXPIRED <id> <role>` once,
-and `revive` naming a supervisor of it that has no watcher running. A clear observed later still counts.
 
 #### Scenario: Guard entry with a recycle applied
 - **GIVEN** an owner that entered guard (the report block would fire), applied a recycle and queued its self-clear
@@ -343,6 +352,25 @@ and `revive` naming a supervisor of it that has no watcher running. A clear obse
 - **WHEN** its Stop hook runs
 - **THEN** the usual blocks apply, the missing-watcher block included, and nothing is logged as exempt
 
+#### Scenario: Only one Stop is exempt
+- **GIVEN** an applied marker whose first Stop was already exempt, and no clear observed
+- **WHEN** the owner's Stop hook runs again
+- **THEN** the usual blocks apply, the missing-watcher block included
+
+### Requirement: A dropped clear is marked at once
+A user record (typed message or answered dialog) after `applied_at` with no `cleared_at` SHALL mark the recycle
+`not-cleared` at once, lift B11 and re-evaluate B2 and B3.
+
+#### Scenario: The developer writes during the recycle
+- **GIVEN** an applied marker, a developer message in the transcript after `applied_at`, and no clear observed
+- **WHEN** the owner's Stop hook runs
+- **THEN** the developer block fires as today, and the marker is `not-cleared`
+
+### Requirement: A recycle that never happened fails by itself
+A recycle with neither a clear nor a pick-up `pickup_deadline_min` after `applied_at` SHALL fail by itself (`expired_at`):
+its trigger episodes re-armed, B11 lifted, `wait` printing `RECYCLE-EXPIRED <id> <role>` once, and `revive` naming a
+supervisor of it that has no watcher running. A clear observed later still counts.
+
 #### Scenario: A recycle that never happened fails by itself
 - **GIVEN** an applied and queued marker, `pickup_deadline_min` 20, no clear observed and no pick-up 21 minutes later
 - **WHEN** the detector, `wait`, the Stop hook and `revive` run
@@ -350,38 +378,40 @@ and `revive` naming a supervisor of it that has no watcher running. A clear obse
   `RECYCLE-EXPIRED <id> supervisor` once, the Stop hook asks for the watcher, and `revive` names the supervisor with the
   order to re-arm its watcher, until a watcher of it runs
 
-#### Scenario: Only one Stop is exempt
-- **GIVEN** an applied marker whose first Stop was already exempt, and no clear observed
-- **WHEN** the owner's Stop hook runs again
-- **THEN** the usual blocks apply, the missing-watcher block included
 
-#### Scenario: The developer writes during the recycle
-- **GIVEN** an applied marker, a developer message in the transcript after `applied_at`, and no clear observed
-- **WHEN** the owner's Stop hook runs
-- **THEN** the developer block fires as today, and the marker is `not-cleared`
-
-
-### Requirement: A clear counts only when observed, and the fresh context must prove the skill
+### Requirement: A clear counts only when observed
 `cleared_at` SHALL be set only when the app record of the session no longer shows the CLI session id the marker kept
 (`cliSessionId` is null or another id), or the SessionStart hook sees `source: "clear"` with a fresh marker, never from
-the session's own report and never from the appearance of a new transcript (it appears only with the first message). After `cleared_at`, the Stop gate's
-skill check SHALL treat a `skill_seen` older than `cleared_at` as missing. While a clear of the owner was observed in the last
-24 hours and the pick-up is not confirmed, every Stop block that asks it to load the skill SHALL also name the baton path
-and the `recycle --picked-up` command, so that a message of another session cannot make it skip the baton.
+the session's own report and never from the appearance of a new transcript (it appears only with the first message).
+
+#### Scenario: Observed in the app record only
+- **GIVEN** a marker that keeps the CLI session id of the session
+- **WHEN** the app record still shows that id, and later shows none or another one
+- **THEN** the marker has no `cleared_at` at first and gets it once the record changes
+
+### Requirement: The fresh context must prove the skill
+After `cleared_at`, the Stop gate's skill check SHALL treat a `skill_seen` older than `cleared_at` as missing.
 
 #### Scenario: The fresh context must prove the skill
 - **GIVEN** `skill_seen` at 10:00, a clear observed at 10:05 and no `beat --skill-seen` since
 - **WHEN** the fresh context ends a turn
 - **THEN** the Stop gate blocks it with today's «load the skill» text
 
+### Requirement: Every re-entry block after a clear names the baton
+While a clear of the owner was observed in the last 24 hours and the pick-up is not confirmed, every Stop block that asks
+it to load the skill SHALL also name the baton path and the `recycle --picked-up` command, so that a message of another
+session cannot make it skip the baton.
+
+#### Scenario: A re-entry block names the baton
+- **GIVEN** a clear of the owner observed 2 minutes ago and no `picked_up_at`
+- **WHEN** the Stop hook blocks the owner because it has not read the skill since
+- **THEN** the block names the baton path and the `recycle --picked-up` command
+
 ### Requirement: The SessionStart hook gives a recycled supervisor its pick-up text [HYPOTHESIS: task 0.3, not observed]
 This is an optimisation: the pick-up never depends on it, because the scheduled task delivers the same text (task 0.3 saw
-no trace of the hook). On `source: "clear"` with the option on and a fresh marker (applied less than `pickup_deadline_min` ago, not picked up)
-for the lock owner, the hook SHALL return the pick-up order of `design.md` D9 with the baton path and the lock. It SHALL
-return the same order on `compact`, `startup` and `resume` while the owner's clear was observed less than
-`pickup_deadline_min` ago and the pick-up is not confirmed (the hook observes the clear itself when no detector ran). On
-`clear` without a fresh marker, and on `compact`, `startup` and `resume` without an observed clear, it SHALL return today's
-text.
+no trace of the hook). On `source: "clear"` with the option on and a fresh marker (applied less than
+`pickup_deadline_min` ago, not picked up) for the lock owner, the hook SHALL return the pick-up order of `design.md` D9
+with the baton path and the lock. On `clear` without a fresh marker it SHALL return today's text.
 
 #### Scenario: Owner after a recycle
 - **GIVEN** the option on and a fresh marker for the owner
@@ -394,24 +424,26 @@ text.
 - **WHEN** SessionStart fires with `source: "clear"` for the owner
 - **THEN** the context is today's «new process» text
 
+### Requirement: The pick-up text follows an observed clear, whatever starts the process [HYPOTHESIS: task 0.3, not observed]
+On `compact`, `startup` and `resume`, while the owner's clear was observed less than `pickup_deadline_min` ago and the
+pick-up is not confirmed, the hook SHALL return the same pick-up order (it observes the clear itself when no detector
+ran). Without an observed clear it SHALL return today's text.
+
 #### Scenario: A new process after the clear
 - **GIVEN** the option on and a fresh marker for the owner whose clear was observed 2 minutes ago, with no `picked_up_at`
 - **WHEN** SessionStart fires with `source: "startup"` or `source: "resume"` for the owner
 - **THEN** the context is the pick-up order with the baton path; after `recycle --picked-up` it is today's «new process» text
+
+#### Scenario: A new process without a clear
+- **GIVEN** the option on, a fresh marker for the owner and an app record that still shows the CLI session id of the marker
+- **WHEN** SessionStart fires with `source: "startup"` for the owner
+- **THEN** the context is today's «new process» text
 
 
 ### Requirement: A recycled helper gets its role text [HYPOTHESIS: task 0.3, not observed, for the hook path]
 `recycle --wake-text <helper>` SHALL print the role text of a helper with a fresh marker, and the supervisor SHALL start its
 next message to that helper with it. The SessionStart hook SHALL return the same text when it fires on a clear with a
 fresh marker, and on any other source while the helper's role text is due.
-
-The role text is due from the moment the helper's clear is observed until the text is delivered after that clear: by
-`--wake-text`, or by the SessionStart hook, which then marks the marker picked up. A text printed before the clear does not
-count (it dies with the old context) and is printed once more after it. While the text is due the detector SHALL report
-`role_text_due` and SHALL NOT report that helper due for a new recycle; `recycle` SHALL print `ROLE-TEXT <id> <role>` and
-exit 1; `wait` SHALL print `RECYCLE-ROLE <id> <role>` once per clear; the owner's Stop gate SHALL block, at most
-`stop_blocks_max` times per helper and clear, naming `recycle --wake-text <id>`; and the output of `--apply --target
-<helper>` SHALL tell the supervisor to start its next message to that helper with that text.
 
 #### Scenario: Questions session after a recycle
 - **GIVEN** a fresh marker for the lock's `mailbox`
@@ -425,12 +457,15 @@ exit 1; `wait` SHALL print `RECYCLE-ROLE <id> <role>` once per clear; the owner'
 - **THEN** the text names the closing session's brief in the supervision skill and the `wait-closer` command to re-arm,
   and, with `remote_control_always` on, Remote Control to switch on again
 
-#### Scenario: A cleared helper whose text was not delivered
-- **GIVEN** the option on and a helper whose clear was observed, with no `picked_up_at`
-- **WHEN** the detector, `wait`, `--wake-text` and the owner's Stop hook run
-- **THEN** the row reads `role_text_due` true and `due` false, `recycle` prints `ROLE-TEXT <id> <role>`, `wait` prints
-  `RECYCLE-ROLE <id> <role>` once, the Stop hook blocks naming `recycle --wake-text <id>` until the limit, and once
-  `--wake-text` printed the text after the clear none of them asks again
+#### Scenario: A helper started again after its clear
+- **GIVEN** a helper whose clear was observed and whose role text was not delivered
+- **WHEN** SessionStart fires with `source: "startup"` for it
+- **THEN** the context holds the role text, and the role text is no longer due
+
+### Requirement: A cleared helper is owed its role text until it is delivered after the clear
+The role text SHALL be due from the moment the helper's clear is observed until the text is delivered after that clear:
+by `--wake-text`, or by the SessionStart hook, which then marks the marker picked up. A text printed before the clear SHALL
+NOT count as delivered (it dies with the old context) and SHALL be printed once more after it.
 
 #### Scenario: A text printed before the clear
 - **GIVEN** a fresh marker for a helper whose clear was not observed
@@ -438,10 +473,19 @@ exit 1; `wait` SHALL print `RECYCLE-ROLE <id> <role>` once per clear; the owner'
 - **THEN** the first call prints the text and the second exits 7; after the clear the text is due again, the third call
   prints it and the fourth exits 7
 
-#### Scenario: A helper started again after its clear
-- **GIVEN** a helper whose clear was observed and whose role text was not delivered
-- **WHEN** SessionStart fires with `source: "startup"` for it
-- **THEN** the context holds the role text, and the role text is no longer due
+### Requirement: The supervisor is told, and made, to deliver the role text
+While the text is due the detector SHALL report `role_text_due` and SHALL NOT report that helper due for a new recycle;
+`recycle` SHALL print `ROLE-TEXT <id> <role>` and exit 1; `wait` SHALL print `RECYCLE-ROLE <id> <role>` once per clear;
+the owner's Stop gate SHALL block, at most `stop_blocks_max` times per helper and clear, naming `recycle --wake-text
+<id>`; and the output of `--apply --target <helper>` SHALL tell the supervisor to start its next message to that helper
+with that text.
+
+#### Scenario: A cleared helper whose text was not delivered
+- **GIVEN** the option on and a helper whose clear was observed, with no `picked_up_at`
+- **WHEN** the detector, `wait`, `--wake-text` and the owner's Stop hook run
+- **THEN** the row reads `role_text_due` true and `due` false, `recycle` prints `ROLE-TEXT <id> <role>`, `wait` prints
+  `RECYCLE-ROLE <id> <role>` once, the Stop hook blocks naming `recycle --wake-text <id>` until the limit, and once
+  `--wake-text` printed the text after the clear none of them asks again
 
 ### Requirement: A cleared supervisor is woken by the scheduled task
 The applying turn SHALL end under the single exempt Stop, and `revive --json` SHALL list a target with
