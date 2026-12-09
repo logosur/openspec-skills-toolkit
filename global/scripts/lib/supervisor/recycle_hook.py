@@ -176,8 +176,9 @@ def _watcher_alive(sid):
 
 
 def recycled_supervisors(now=None):
-    """[(key, owner, marker)] of every lock whose supervisor was recycled (its clear observed in the last 24 h) and has not
-    confirmed the pick-up, or whose recycle failed by itself (`expired_at`) while no watcher of it runs: the scheduled
+    """[(key, owner, marker)] of every lock whose supervisor was recycled (its clear observed in the last 24 h, no process
+    of the session since: the wake has not reached it) and has not confirmed the pick-up, or whose recycle failed by
+    itself (`expired_at`) while no watcher of it runs: the scheduled
     task wakes it with the pick-up text, or with the order to go on and re-arm its watcher (`revive`, reason
     `recycled`). Empty with the option off. Never raises."""
     out = []
@@ -199,7 +200,10 @@ def recycled_supervisors(now=None):
             marker = recycle_apply.observe(sid, record, now)
             if marker.get('role') != 'supervisor':
                 continue
-            if recycle_apply.is_fresh(marker, now) and util.num(marker.get('cleared_at')) is not None:
+            woken = isinstance(record.get('cliSessionId'), str) and bool(record['cliSessionId'])
+            if recycle_apply.is_fresh(marker, now) and util.num(marker.get('cleared_at')) is not None and not woken:
+                # only a session nobody woke (no process of it): once the wake reached it, the pick-up text is not sent
+                # again every 15 minutes while `--picked-up` is pending (review defect 7, «Already woken»)
                 out.append((key, owner, marker))
             elif recycle_apply.expired_unseen(marker, now) and not _watcher_alive(sid):
                 out.append((key, owner, marker))   # its recycle failed by itself and nothing wakes it (review defect 3)
