@@ -2,9 +2,13 @@
 import glob
 import os
 import time
+import traceback
 from datetime import datetime
 
-from . import census, cloud, lock as lock_mod, memory_gate, providers, revival, settings, subprojects, titles, transcripts, util
+from . import (
+    census, cloud, lock as lock_mod, memory_gate, providers, reports, revival, settings, subprojects, titles, transcripts,
+    util,
+)
 
 
 def release_every():
@@ -110,6 +114,27 @@ def warn_no_mailbox(flagged, every):
             locked.write(key, current)
 
 
+def warn_unseen_reports(unseen):
+    """The last rung of the reports ladder: one desktop notice per report turn for the whole machine (`report-notice.json`),
+    naming every project whose report of that turn he has not seen and those without a reports session. A notice is
+    not a delivery: the slots stay unpublished (`notified_at` in each). Never raises."""
+    try:
+        if not unseen:
+            return
+        turn = max(slot for _, slot, _ in unseen)
+        if reports.noticed_turn() == turn:
+            return
+        items = [(owner, slot, why) for owner, slot, why in unseen if slot == turn]
+        title, text = reports.turn_notice(turn, items)
+        if providers.notify(title, text):
+            now = reports.clock()
+            reports.record_noticed(turn, now)
+            for owner, slot, _ in items:
+                reports.mark_notified(owner['key'], slot, now)
+    except Exception:
+        reports.log_error('warn_unseen_reports\n' + traceback.format_exc())
+
+
 def cmd_watchdog(args, pushed=frozenset()):
     """Report supervisor locks whose owner is gone (DEAD) or silent (STALE, with the reason); --notify tells the developer once.
 
@@ -118,7 +143,7 @@ def cmd_watchdog(args, pushed=frozenset()):
     for rec in census.read_json_files(os.path.join(census.cli_dir(), '*.json')):
         if census.pid_alive(rec.get('pid')) and rec.get('hostSessionId'):
             live[rec['hostSessionId']] = rec
-    incidents, no_mailbox = [], []
+    incidents, no_mailbox, unseen = [], [], []
     store = lock_mod.Store()  # reads need no lock: writes are atomic replaces
     now = time.time()
     for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
@@ -126,6 +151,8 @@ def cmd_watchdog(args, pushed=frozenset()):
         owner = store.read(key)
         if not owner:
             continue
+        owner.setdefault('key', key)
+        reports.ensure_for(owner)   # its own pause and standby checks; silent, never raises, never changes this output
         if (providers.pause_of(owner.get('checkout')) or providers.fallback_of()):
             continue  # a project the developer paused is quiet on purpose: no alert, no incident
         if os.environ.get('SUPERVISOR_WATCHDOG_CLOUD', '1') != '0' and owner.get('checkout'):
@@ -150,10 +177,20 @@ def cmd_watchdog(args, pushed=frozenset()):
             # a healthy supervisor with no questions session has nowhere to present the final batch
             print(f'NOMAILBOX {key} {owner.get("title") or "-"} since {owner.get("started")}')
             no_mailbox.append((key, owner))
+        if lock_mod.lacks_reports(owner):
+            adopted = reports.adopt_one(owner)   # the most recent session with the reports title: registered, no open
+            for line in reports.adoption_lines(key, adopted):
+                print(line)
+            if not adopted and owner.get('started'):
+                print(f'NOREPORTS {key} {owner.get("title") or "-"} since {owner.get("started")}')
+        for slot, why in reports.unseen_slots(owner, reports.clock()):
+            print(f'REPORTUNSEEN {key} {slot}')
+            unseen.append((owner, slot, why))
         incidents.append((key, owner, kind, reason, ts, detail, (live.get(owner.get('session_id')) or {}).get('sessionId') in pushed))
     if not args.notify:
         return 0
     warn_no_mailbox(no_mailbox, [(k, o) for k, o, *_ in incidents])
+    warn_unseen_reports(unseen)
     for key, owner, kind, reason, ts, detail, was_pushed in incidents:
         stamp = datetime.fromtimestamp(ts).strftime('%H:%M') if ts else util.clock(owner.get('heartbeat'))
         title, project = owner.get('title') or owner.get('session_id'), subprojects.lock_project_name(owner, key)
