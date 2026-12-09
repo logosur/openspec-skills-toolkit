@@ -207,14 +207,14 @@ def _hook_decide(raw):
                       f'arranque (incluido abrir la sesión de preguntas y registrarla con beat --mailbox) y confirma con '
                       f'supervisor-lock beat --session {local} --skill-seen. Si no vas a supervisar, libera el cerrojo '
                       f'con supervisor-lock release.')
-            return json.dumps({'decision': 'block', 'reason': reason})
+            return json.dumps({'decision': 'block', 'reason': reason + recycle_hook.baton_after_clear(owner, local)})
         if mtime is not None:
             reason = (f'La skill supervisa-sesiones cambió en disco ({datetime.fromtimestamp(mtime).strftime("%H:%M")}) '
                       f'después de que la cargaras. Antes de terminar el turno: vuelve a invocarla, vuelve a leer las '
                       f'referencias que estés usando, aplica lo nuevo a tu supervisión y confirma con '
                       f'supervisor-lock beat --session {local} --skill-seen. Rearma también '
                       f'el vigilante: el que tienes arrancó con el código anterior.')
-            return json.dumps({'decision': 'block', 'reason': reason})
+            return json.dumps({'decision': 'block', 'reason': reason + recycle_hook.baton_after_clear(owner, local)})
     if event != 'Stop':
         return ''
     if wait_armed(payload, local):
