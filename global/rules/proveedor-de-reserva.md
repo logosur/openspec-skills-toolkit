@@ -10,6 +10,11 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
 - **Los avisos automáticos se retienen:** despertares, mensajes, notificaciones y nudges no abren turnos del plan.
 - **El turno de entrega es corto:** tras el aviso hay un presupuesto de llamadas para dejar cada trabajo abierto en un
   run con su brief, su worktree y su comprobación, rearmar el vigilante de la supervisora y terminar el turno.
+- **El presupuesto es por turno:** cada señal del vigilante que abre un turno lo pone a cero (`handoff_max_calls` en la
+  configuración del módulo).
+- **Uso extra pagado:** cuando la lectura dice que está activado, se informa tal cual, con sus cifras; nunca se
+  oculta y nunca decide el modo.
+- **Sin crédito en el proveedor de reserva** no se vuelve al plan ni se cambia de proveedor: el trabajo espera.
 - **Nada se corta a medias:** un merge, rebase, cherry-pick o despliegue en curso termina con sus salvaguardas antes
   del límite; las sesiones ocupadas solo se paran si no están en una de esas operaciones.
 - **Siguen en el plan:** los prompts escritos por el desarrollador, el final de los turnos ya abiertos, los turnos de
@@ -20,6 +25,10 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
 ## Runs del proveedor de reserva
 - Se encolan con `fallback-mode run add`; el lanzador los ejecuta desacoplados y `run wait`, `logs` y `result` permiten
   seguirlos. Son secuenciales por proyecto y no comparten worktree; los pendientes esperan al terminar el modo.
+- **La credencial sale de un fichero** (configuración del módulo, `provider.auth.token_file`): el lanzador la entrega
+  al proceso en su variable y nunca en una orden, un registro ni un texto.
+- **Lo que un run envía al proveedor:** su brief, los ficheros de su worktree que lee (con las reglas de su proyecto) y
+  la salida de las órdenes permitidas. No envía las reglas ni la memoria de la máquina ni otras copias del código.
 - **Un run no puede** leer secretos ni el almacén de cuentas de prueba, hacer push o merge a ramas protegidas,
   desplegar, usar `ask-queue` o su almacenamiento directo, ni pausar proyectos. Sí puede commitear y publicar su rama.
 - Los proyectos excluidos por privacidad no encolan runs y los límites duros siguen siendo duros. Nadie recarga crédito.
