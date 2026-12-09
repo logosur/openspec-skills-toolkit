@@ -565,4 +565,11 @@ class OffOutputTest(det.Base):
         self.assertEqual((out['enabled'], out['max_context_tokens']), (True, 150000))
 
 
-# SELF-RECYCLE-BLOCK-12-TESTS
+class SelfRecycleBlockTest(hk.HookBase):
+    """Defect 12: the block that asks the owner to recycle itself starts with the rewrite of the registry's state
+    sections, so the baton lint does not reject the baton as older than the registry or the registry as stale."""
+
+    def test_the_block_starts_with_the_registry_and_then_the_baton(self):
+        reason = self.stop(armed=True)
+        self.assertLess(reason.index('secciones de estado del registro'), reason.index('recycle --baton-path'))
+        self.assertLess(reason.index('baton --lint'), reason.index('recycle --apply'))
