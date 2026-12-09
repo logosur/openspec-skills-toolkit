@@ -8,7 +8,7 @@ import traceback
 from . import (
     actions, askdue, backlog, census, closable, cloud, human_turns, interrupted,
     lint, lock as lock_mod, machine_queue, projects, providers, questions_wake,
-    rc, revival, subprojects, transcripts, settings, util, verdicts, wakes,
+    rc, reports, revival, subprojects, transcripts, settings, util, verdicts, wakes,
 )
 
 
@@ -191,14 +191,16 @@ def hold_while_fallback(project, interval):
 # it hundreds of times a day.
 GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', 'MODELSTALL', 'HANDOFF', 'IDLE',
                 'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'QUEUESTALL', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
-                'ANSWERED', 'FALLBACK', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'DEADWAIT')
+                'ANSWERED', 'FALLBACK', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'REPORTDUE', 'DEADWAIT')
+REPORTS_ADOPT_EVERY_S = 600   # the watcher tries to adopt a reports session at most this often
+REPORTDUE_REANNOUNCE_S = 10 ** 9   # a slot is announced once: the Stop hook asks for it at most twice
 
 # Every first word the supervision code can print as a signal: the guard events, the ones that never wake a guard, and the
 # ones of `titles`, `beat` and the skill check. `skill-lint` compares this list with the first column of the signal table
 # of `reference/vigilancia.md` both ways, so a signal cannot be emitted without a documented remedy nor documented
 # without code that emits it.
 SIGNALS = GUARD_EVENTS + ('TURN', 'STATUS', 'ALLIDLE', 'USAGE', 'RESUMED', 'TIMEOUT', 'SKILL_CHANGED', 'RENAME', 'PENDING',
-                          'DETACH')
+                          'DETACH', 'REPORTLINT', 'REPORTCMD', 'REPORTFULL', 'REPORTUNSEEN', 'SIN')
 
 
 # A turn a transient API error cut (a network drop) ends with no process exit and no message the app lets through, but
@@ -332,6 +334,19 @@ def wait_events(args):
         excluded.add(args.owner)
     refs = [x.strip() for x in (args.refs or '').split(',') if x.strip()]
     started = time.time()
+
+    def hide_reports_session():
+        """The lock's reports session (and the previous ones) is a helper: never a subject of TURN, STATUS, ALLIDLE,
+        NOWAKE, IDLE, HUNG, HANDOFF or CLOSABLE, with or without --exclude. Read again on every poll, because the
+        supervisor registers it while this watcher runs."""
+        if not settings.REPORTS_ON:
+            return
+        try:
+            current = lock_mod.Store().read(project['key']) or {}
+            excluded.update(util.reports_ids(current))
+        except Exception:
+            util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
+    hide_reports_session()
 
     def everyone():
         return {r['id']: r for r in census.collect_sessions(project, False, cache, activity=True)}
@@ -482,7 +497,7 @@ def wait_events(args):
     quiet_levels = set(levels(first, time.time())) | set(due)
     heads_before = heads()
     last_beat = time.monotonic()
-    polled = {'cloud': -1e9, 'heavy': -1e9, 'backlog': -1e9, 'askdue': -1e9, 'actions': -1e9, 'rc': -1e9,
+    polled = {'cloud': -1e9, 'heavy': -1e9, 'backlog': -1e9, 'askdue': -1e9, 'actions': -1e9, 'rc': -1e9, 'reports': -1e9,
               'waits': -1e9}
 
     def machine_events(rows=None):
@@ -524,6 +539,30 @@ def wait_events(args):
             # a session of the supervision that stays without Remote Control (option remote_control_always), once per set
             polled['rc'] = time.monotonic()
             out += rc.events(project)
+        if settings.REPORTS_ON and time.monotonic() - polled['reports'] >= settings.REPORTS['poll_s']:
+            # the report slot that is due, written by the machine: silent, it never changes what `wait` reports
+            polled['reports'] = time.monotonic()
+            try:
+                current = lock_mod.Store().read(project['key']) or {}
+                if current.get('session_id') == args.owner:
+                    reports.ensure_for(current)
+                    # rung 2: a slot the reports session cannot deliver is the supervisor's own to show (also on guard)
+                    current.setdefault('key', project['key'])
+                    due = reports.due_slots(current, reports.clock())
+                    if any(why == 'no-session' for _, why in due) \
+                            and time.monotonic() - polled.get('reports_adopt', -1e9) >= REPORTS_ADOPT_EVERY_S:
+                        # a session with the reports title is adopted before anyone is told there is none (it reads
+                        # every app record, so at most once every REPORTS_ADOPT_EVERY_S, and only while one is missing)
+                        polled['reports_adopt'] = time.monotonic()
+                        if reports.adopt_one(current):
+                            due = reports.due_slots(current, reports.clock())
+                    # no usable reports session: nobody wakes a resting supervisor only to paste a report, its Stop
+                    # gate hands the report over in its next natural turn and the next slot replaces what is left
+                    due = reports.waking_slots(due)
+                    out += cloud.announce_once(project['key'], 'reportdue',
+                                               [(slot, f'REPORTDUE {slot} {why}') for slot, why in due], REPORTDUE_REANNOUNCE_S)
+            except Exception:
+                util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
         if rows is not None and time.monotonic() - polled['waits'] >= settings.WAITS_POLL_S:
             # waits that cannot end well in any session of the project (own subtree of each CLI process), once per
             # (wait, step) and again, a step higher, while the wait outlives its announcement
@@ -631,6 +670,7 @@ def wait_events(args):
             emit(line)
             return 0
         reach['last'], reach['ok'] = bool(reach['ok']), None
+        hide_reports_session()
         rows = everyone()
         due = closable_cache(rows) if args.owner else {}
         after = visible(rows)
