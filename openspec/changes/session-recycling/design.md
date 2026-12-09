@@ -547,6 +547,13 @@ An independent read-only review found twelve defects; these are the decisions ta
     and clear, before the recycle block) and the order in the output of `--apply --target <helper>`. The Stop block and
     `wait` read app records and markers only, never a helper's transcript (D15.22).
 
+26. **The pick-up notice is for a supervisor nobody woke** (defect 7). `recycled_supervisors` listed every cleared
+    supervisor without a confirmed pick-up, so a session that the wake had already reached (its record shows a CLI session
+    again) and that had not yet run `--picked-up` got the pick-up text again every 15 minutes, up to three times, in a
+    context that was already awake. It now lists only a cleared supervisor whose app record shows no CLI session id, which
+    is what the requirement's «Already woken» scenario says. A session that is woken and later loses its process is named
+    again. An expired recycle keeps its own rule (D15.24: no watcher of it runs), because there the old CLI session stays.
+
 ## Risks / Trade-offs
 
 - **Lost context.** Something known only in the conversation is not in the baton or the registry.

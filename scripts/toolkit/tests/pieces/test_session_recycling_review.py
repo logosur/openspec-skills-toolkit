@@ -452,3 +452,33 @@ class HelperRoleTextTest(hk.HookBase):
         self.write_config(enabled=False)
         self.assertEqual(self.stop(armed=True), '')
         self.assertNotIn('ROLE-TEXT', self.recycle().stdout)
+
+
+class WokenSupervisorTest(ap.ApplyBase):
+    """Defect 7: once the wake reached a recycled supervisor (its app record shows a CLI session again), the scheduled task
+    does not send it the pick-up text again while the pick-up is not confirmed."""
+
+    def cleared(self, cli=None):
+        self.put_marker(applied_at=time.time() - 300, cleared_at=time.time() - 60, role='supervisor', trigger='T7',
+                        ctx_before=260000, cli_before='cli-sup', transcript_before=None,
+                        baton_path=os.path.join(self.folder, 'BATON-supervisor.md'))
+        self.record('local_sup', 'Supervisora de demo', titleSource='tool', cliSessionId=cli)
+
+    def targets(self):
+        r = self.run_cli('revive', '--json')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return [t for t in json.loads(r.stdout)['targets'] if t['reason'] == 'recycled']
+
+    def test_a_cleared_supervisor_nobody_woke_is_named(self):
+        self.cleared()
+        self.assertEqual([t['session_id'] for t in self.targets()], ['local_sup'])
+
+    def test_a_woken_supervisor_is_not_named_again_before_its_pickup(self):
+        self.cleared(cli='cli-new')            # the wake reached it: a process of the session exists, pick-up pending
+        self.assertEqual(self.targets(), [])
+
+    def test_a_session_whose_process_left_after_the_wake_is_named_again(self):
+        self.cleared(cli='cli-new')
+        self.assertEqual(self.targets(), [])
+        self.cleared()                         # no process of the session: nobody would wake it but the task
+        self.assertEqual(len(self.targets()), 1)
