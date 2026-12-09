@@ -271,3 +271,7 @@ Each item: first a test that reproduces the finding and fails, then the fix, the
   Check: `BatonNotOverlookedTest`: the skill block after a clear names the baton, without a clear it names none, a
   `startup` after the clear gets the pick-up order and today's text after `--picked-up`, the hook observes the clear
   itself, and a `startup` without a clear keeps today's text.
+- [x] 10.9 **`--json` off says why and names the ceiling (defect 9).** With the option off, `RECYCLE-OFF` goes to stderr
+  and the document carries `off` and the `max_context_tokens` in force; with the option on the document carries
+  `max_context_tokens` at its top (D13b, D15.28).
+  Check: `OffOutputTest`, and the option-off test of the detector file.

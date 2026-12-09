@@ -701,6 +701,7 @@ def stop_text(owner, local, row):
     head = (f'Tienes un reciclaje de contexto pendiente en la supervisión de {owner.get("project")}: {line_of(row)}. Un '
             f'contexto nuevo cuesta menos que seguir releyendo este.')
     if sid == local:
+        # SELF-RECYCLE-BLOCK-12
         return (f'{head} Antes de terminar el turno: 1) escribe tu testigo en la ruta de `~/.claude/scripts/supervisor-lock '
                 f'recycle --baton-path --session {local}` y comprueba `supervisor-lock baton --lint --session {local}`; '
                 f'2) ejecuta `~/.claude/scripts/supervisor-lock recycle --apply --session {local} --target self` y sigue lo que '
@@ -726,8 +727,10 @@ def cmd_recycle(args):
             print('RECYCLE-OFF session recycling is off (recycle.enabled)', file=sys.stderr)
             return 7
         if args.json:
-            print(json.dumps({'enabled': False, 'sessions': []}))
-        else:
+            print(json.dumps({'enabled': False, 'off': 'RECYCLE-OFF', 'max_context_tokens': cfg()['max_context_tokens'],
+                              'sessions': []}))
+        print('RECYCLE-OFF session recycling is off (recycle.enabled)', file=sys.stderr)   # the reason of `--json`, on stderr
+        if not args.json:
             print('RECYCLE-OFF session recycling is off (recycle.enabled)')
         return 0
     project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
@@ -755,7 +758,8 @@ def cmd_recycle(args):
     rows = evaluate(lock, time.time(), caller=args.session, usage_pct=args.usage_pct, wait_timeout=args.wait_timeout,
                     project=project)
     if args.json:
-        print(json.dumps({'enabled': True, 'lock': lock.get('key'), 'sessions': rows}, indent=2, sort_keys=True))
+        print(json.dumps({'enabled': True, 'lock': lock.get('key'), 'max_context_tokens': cfg()['max_context_tokens'],
+                          'sessions': rows}, indent=2, sort_keys=True))
     else:
         for row in rows:
             if row['no_data'] in NO_DATA_SHOWN:

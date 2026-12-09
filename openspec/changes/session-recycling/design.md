@@ -564,6 +564,12 @@ An independent read-only review found twelve defects; these are the decisions ta
     `pickup_deadline_min` ago, not only on `clear` (the source nobody has observed after a clear, 0.3), and observes the
     clear itself when no detector ran since. The pick-up order already begins with the skill, so nothing is asked twice.
 
+28. **`--json` off says why, and the ceiling is at the top** (defect 9). With the option off `--json` printed
+    `{"enabled": false, "sessions": []}`: neither the `RECYCLE-OFF` line of the «Wrong type» scenario nor the ceiling. It
+    now prints that line on stderr (stdout stays a document) and the document carries `off: "RECYCLE-OFF"` and the
+    `max_context_tokens` in force; with the option on the document carries `max_context_tokens` at its top too (D13b),
+    besides in every row.
+
 ## Risks / Trade-offs
 
 - **Lost context.** Something known only in the conversation is not in the baton or the registry.
