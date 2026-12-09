@@ -482,3 +482,67 @@ class WokenSupervisorTest(ap.ApplyBase):
         self.assertEqual(self.targets(), [])
         self.cleared()                         # no process of the session: nobody would wake it but the task
         self.assertEqual(len(self.targets()), 1)
+
+
+class BatonNotOverlookedTest(hk.HookBase):
+    """Defect 8: after a clear, every re-entry text of the owner names the baton (the Stop block that asks for the skill,
+    and a SessionStart that is not a `clear`), so a message of another session cannot make it skip the open orders."""
+
+    BATON = 'BATON-supervisor.md'
+
+    def skill_unread(self):
+        skill = self.skill_file()
+        path = os.path.join(self.supervisor, 'locks', self.key + '.json')
+        with open(path) as handle:
+            lock = json.load(handle)
+        lock.update(skill_seen=os.path.getmtime(skill), skill_seen_at=time.time() - 3600)
+        with open(path, 'w') as handle:
+            json.dump(lock, handle)
+
+    def cleared(self, observed=True):
+        """A recycle applied 5 minutes ago whose clear happened 2 minutes ago; `observed` False leaves it for the hook to see."""
+        fields = {'applied_at': time.time() - 300, 'role': 'supervisor', 'trigger': 'T7', 'cli_before': 'cli-sup',
+                  'baton_path': os.path.join(self.folder, self.BATON), 'exempt_at': time.time() - 200}
+        if observed:
+            fields['cleared_at'] = time.time() - 120
+        self.put_marker(**fields)
+
+    def test_the_skill_block_after_a_clear_names_the_baton(self):
+        self.skill_unread()
+        self.cleared()
+        reason = self.stop(armed=True)
+        self.assertIn('no consta que hayas cargado la skill', reason)
+        self.assertIn(self.BATON, reason)
+        self.assertIn('recycle --picked-up --session local_sup', reason)
+
+    def test_the_skill_block_without_a_clear_names_no_baton(self):
+        self.skill_file()
+        path = os.path.join(self.supervisor, 'locks', self.key + '.json')
+        with open(path) as handle:
+            lock = json.load(handle)
+        lock.pop('skill_seen', None)                           # the skill was never read in this lock: the same block
+        with open(path, 'w') as handle:
+            json.dump(lock, handle)
+        reason = self.stop(armed=True)
+        self.assertIn('no consta que hayas cargado la skill', reason)
+        self.assertNotIn(self.BATON, reason)
+
+    def test_a_startup_after_the_clear_gets_the_pickup_text(self):
+        self.cleared()
+        text = self.start('startup')
+        self.assertIn(self.BATON, text)
+        self.assertIn('recycle --picked-up', text)
+        self.assertEqual(self.recycle('--picked-up').returncode, 0)
+        self.assertNotIn(self.BATON, self.start('resume'))     # picked up: today's text
+
+    def test_the_hook_sees_the_clear_itself_when_no_detector_ran(self):
+        self.cleared(observed=False)
+        self.assertNotIn(self.BATON, self.start('startup'))    # the record still shows the old CLI session
+        self.record('local_sup', 'Supervisora de demo', titleSource='tool', cliSessionId='cli-new')
+        self.assertIn(self.BATON, self.start('resume', session='cli-new'))
+        self.assertIn('cleared_at', self.marker())
+
+    def test_a_startup_without_a_clear_keeps_todays_text(self):
+        plain = self.start('startup')
+        self.cleared(observed=False)                            # applied, but the record still shows the old CLI session
+        self.assertEqual(self.start('startup'), plain)

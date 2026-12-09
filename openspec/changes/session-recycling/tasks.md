@@ -265,3 +265,9 @@ Each item: first a test that reproduces the finding and fails, then the fix, the
   session woken and later left without a process is named again.
   Check: `WokenSupervisorTest`: a cleared supervisor nobody woke is named, a woken one is not, and one that lost its
   process after the wake is named again.
+- [x] 10.8 **The baton is named at every re-entry of a cleared owner (defect 8).** The Stop block that asks for the skill
+  ends with the baton path and the `--picked-up` command while the pick-up is pending, and the owner's SessionStart gives
+  the pick-up order on `startup`, `resume` and `compact` too while the clear was observed inside the deadline (D15.27).
+  Check: `BatonNotOverlookedTest`: the skill block after a clear names the baton, without a clear it names none, a
+  `startup` after the clear gets the pick-up order and today's text after `--picked-up`, the hook observes the clear
+  itself, and a `startup` without a clear keeps today's text.

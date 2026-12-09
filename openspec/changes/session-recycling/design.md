@@ -554,6 +554,16 @@ An independent read-only review found twelve defects; these are the decisions ta
     is what the requirement's «Already woken» scenario says. A session that is woken and later loses its process is named
     again. An expired recycle keeps its own rule (D15.24: no watcher of it runs), because there the old CLI session stays.
 
+27. **The baton is named at every re-entry of a cleared owner** (defect 8). After a clear the Stop block that asks for the
+    skill said nothing about the baton, so a supervisor woken first by a message of another session followed the plain
+    re-entry and ignored its open orders until the scheduled task's notice arrived (up to 15 minutes, and it stops once the
+    wake reached it, D15.26). Two changes, both read from the marker and the app record only: (a) while the clear was
+    observed in the last 24 hours and the pick-up is not confirmed, each Stop block that asks the owner to load the skill
+    ends with the baton path, the order to read it before going on and the `--picked-up` command; (b) the owner's
+    SessionStart returns the pick-up order on `startup`, `resume` and `compact` too while the clear was observed less than
+    `pickup_deadline_min` ago, not only on `clear` (the source nobody has observed after a clear, 0.3), and observes the
+    clear itself when no detector ran since. The pick-up order already begins with the skill, so nothing is asked twice.
+
 ## Risks / Trade-offs
 
 - **Lost context.** Something known only in the conversation is not in the baton or the registry.

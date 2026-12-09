@@ -9,7 +9,7 @@ import os
 import sys
 import time
 
-from . import ask_gate, human_turns, recycle, recycle_apply, session_roles, settings, util
+from . import ask_gate, human_turns, recycle, recycle_apply, session_roles, settings, titles, util
 
 FRESH_S = recycle_apply.FRESH_S
 
@@ -103,18 +103,52 @@ def pickup_text(lock, sid):
 
 
 def session_start_context(lock, sid, payload, now=None):
-    """The pick-up text for a SessionStart with `source: "clear"` of a lock owner with a fresh marker, else ''."""
+    """The pick-up text for the SessionStart of a lock owner with a fresh marker: on `source: "clear"` (the app's own word;
+    its record may lag), and on any other source while the clear was observed and the pick-up was not confirmed (review
+    defect 8: nobody has observed which source follows a clear, task 0.3). Else ''."""
     try:
-        if not recycle.enabled() or payload.get('source') != 'clear':
+        if not recycle.enabled():
             return ''
         now = time.time() if now is None else now
         marker = _fresh_marker(sid, now)
         if marker is None or util.num(marker.get('picked_up_at')) is not None or marker.get('declined_at') is not None \
-                or marker.get('error') or now - util.num(marker['applied_at']) >= settings.RECYCLE['pickup_deadline_min'] * 60:
+                or marker.get('error'):
+            return ''
+        deadline = settings.RECYCLE['pickup_deadline_min'] * 60
+        if payload.get('source') != 'clear':
+            record = titles.app_records([sid]).get(sid)
+            marker = recycle_apply.observe(sid, record, now)
+            cleared = util.num(marker.get('cleared_at'))
+            if cleared is None or now - cleared >= deadline:
+                return ''
+        elif now - util.num(marker['applied_at']) >= deadline:
             return ''
         return pickup_text(lock, sid)
     except Exception:
         util.hook_log('hook-errors.log', 'recycle.session_start_context failed: ' + repr(sys.exc_info()[1])[:300])
+        return ''
+
+
+def baton_after_clear(lock, sid, now=None):
+    """The sentence that names the baton of a recycle whose clear was observed in the last day and whose pick-up was not
+    confirmed (review defect 8): it closes the Stop blocks that ask the owner to load the skill again. Else ''."""
+    try:
+        if not recycle.enabled():
+            return ''
+        now = time.time() if now is None else now
+        marker = recycle.read_marker(sid)
+        cleared = util.num(marker.get('cleared_at'))
+        if cleared is None or now - cleared >= FRESH_S or util.num(marker.get('picked_up_at')) is not None \
+                or marker.get('declined_at') is not None or marker.get('error'):
+            return ''
+        from . import baton  # lazily: baton imports recycle
+        path = marker.get('baton_path') or baton.baton_path(lock, 'supervisor')
+        return (f' Tu conversación se vació para reciclarse: lo que tenías en la cabeza está en el testigo {path}. En '
+                f'cuanto cargues la skill, léelo antes de seguir con nada y confirma con '
+                f'`~/.claude/scripts/supervisor-lock recycle --picked-up --session {sid}`. Si falta o no pasa '
+                f'`supervisor-lock baton --lint --session {sid}`, sigue el reingreso de siempre.')
+    except Exception:
+        util.hook_log('hook-errors.log', 'recycle.baton_after_clear failed: ' + repr(sys.exc_info()[1])[:300])
         return ''
 
 
