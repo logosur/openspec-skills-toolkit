@@ -142,8 +142,13 @@ SHALL turn it off; any other invalid value SHALL keep 200 000.
 - **THEN** every case reads `max_context_tokens` 200 000, as with the default
 
 #### Scenario: One episode per crossing
-- **GIVEN** a supervisor above the ceiling whose recycle is held by B2, whose context then falls below the ceiling after
-  a compaction and rises above it again
+- **GIVEN** a supervisor above the ceiling whose recycle is held by B2
+- **WHEN** `wait` evaluates the recycle on each poll
+- **THEN** it does not exit: a held recycle is not signalled (`design.md` D14.15)
+
+#### Scenario: The second crossing is signalled again
+- **GIVEN** a supervisor above the ceiling with no blocker, whose context then falls below the ceiling after a compaction
+  and rises above it again
 - **WHEN** `wait` evaluates the recycle on each poll
 - **THEN** it exits once with a `RECYCLE … T7` line for the first crossing, not again while it stays above, and once more
   for the second crossing

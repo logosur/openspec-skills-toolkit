@@ -97,7 +97,7 @@ pick-up). Rules:
 - **One episode per crossing from below.** The detector keeps, per session, whether the last reading was above the
   ceiling. A reading below the ceiling re-arms it, which a recycle or a compaction causes. The first reading of a session
   already above the ceiling counts as a crossing, so a session that was above when the option was switched on is not
-  ignored. Between two crossings a held recycle stays due but is signalled once.
+  ignored. Between two crossings a held recycle stays due but is not signalled (D14.15).
 
 **T2 needs a usage reading.** `wait`, `beat` and the Stop hook cannot ask the app for the account's usage, so until task
 0.7 finds a reading the supervision package can use, T2 fires only when the supervisor itself runs
@@ -569,6 +569,18 @@ An independent read-only review found twelve defects; these are the decisions ta
     now prints that line on stderr (stdout stays a document) and the document carries `off: "RECYCLE-OFF"` and the
     `max_context_tokens` in force; with the option on the document carries `max_context_tokens` at its top too (D13b),
     besides in every row.
+
+29. **A held crossing is not signalled; the scenario was wrong, not the code** (defect 10). The «One episode per
+    crossing» scenario had `wait` exit with a `RECYCLE … T7` line for a crossing held by B2, while D14.15 and the code
+    signal a recycle only when it is runnable, and D3 said both things. The decision kept is D14.15, the later and reasoned
+    one: a held recycle wakes the supervisor for nothing it can do, on the big context the recycle wants to get rid of, and
+    the Stop gate never blocks for a held recycle either. The scenario now says that `wait` does not exit while the
+    crossing is held, a second one covers the two runnable crossings, and D3 agrees.
+
+30. **The block for the owner starts with the registry** (defect 12). The Stop block told the supervisor to write the
+    baton, lint it and apply, without the first step of D7 (rewrite the registry's state sections), so a supervisor that
+    followed only the block met `baton-older-than-registry` or `registry-stale` in the lint and lost one of its
+    `stop_blocks_max` blocks. The block now lists the three steps in the order of D7: registry, baton and its lint, apply.
 
 ## Risks / Trade-offs
 
