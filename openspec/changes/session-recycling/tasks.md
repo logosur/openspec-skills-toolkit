@@ -260,3 +260,8 @@ Each item: first a test that reproduces the finding and fails, then the fix, the
 - [x] 10.11 **A helper's exemption waits for its queued clear (defect 11).** Same rule as 10.3: a helper Stop before
   `--done … --result queued` is not exempt.
   Check: `ExpiredRecycleTest.test_a_helper_stop_before_its_clear_is_queued_is_not_exempt`.
+- [x] 10.7 **The pick-up notice is not repeated once the wake reached the supervisor (defect 7).** `revive` names a cleared
+  supervisor only while its app record shows no CLI session id (the «Already woken» scenario of the spec, D15.26); a
+  session woken and later left without a process is named again.
+  Check: `WokenSupervisorTest`: a cleared supervisor nobody woke is named, a woken one is not, and one that lost its
+  process after the wake is named again.
