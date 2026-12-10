@@ -145,6 +145,30 @@ def _vault_dir() -> str:
     return value.strip() if isinstance(value, str) else ''
 
 
+CLAUDE_TEMP_LABEL = 'Claude temporary files of every session'
+
+
+def claude_temp_roots() -> list[str]:
+    """The per-user temporary roots of Claude Code on this machine (real paths): `<base>/claude-<uid>` for the base
+    the CLI would use (`CLAUDE_CODE_TMPDIR`, else `TMPDIR`) and for `/tmp`, its default. They hold the tool output,
+    task logs and scratchpads of every other session, so a reserve run may never read them; its own CLI keeps its
+    temporary files in the run's temporary directory instead."""
+    name = f'claude-{os.getuid()}'
+    bases = [os.environ.get('CLAUDE_CODE_TMPDIR'), os.environ.get('TMPDIR'), '/tmp']
+    return list(dict.fromkeys(os.path.realpath(os.path.join(base, name)) for base in bases if base))
+
+
+def temporary_base() -> str:
+    """A directory for the temporary directory of a run that lies in no Claude temporary root (a caller started
+    from a session may have its `TMPDIR` inside one)."""
+    roots = claude_temp_roots()
+    for base in (tempfile.gettempdir(), '/tmp', '/var/tmp'):
+        real = os.path.realpath(base)
+        if os.path.isdir(real) and not any(_covers(root, real) for root in roots):
+            return real
+    raise ValueError('no temporary directory outside the Claude temporary roots')
+
+
 def mandatory_denials() -> list[tuple[str, str]]:
     """(label, real path) of what no reserve run may read of this machine, whatever its piece says (design D12).
 
@@ -193,6 +217,7 @@ def mandatory_denials() -> list[tuple[str, str]]:
     vault = _vault_dir()
     if vault:
         entries.append(('notes vault', vault))
+    entries += [(CLAUDE_TEMP_LABEL, root) for root in claude_temp_roots()]
     return [(label, os.path.realpath(os.path.expanduser(path))) for label, path in entries]
 
 

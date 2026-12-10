@@ -2332,6 +2332,14 @@ class LauncherContextRealCliTests(Base):
                 continue
             if path.endswith(self.FILE_LOCATIONS):
                 text_files.append(path)
+            elif label == B.CLAUDE_TEMP_LABEL:
+                # the machine's real per-user root of Claude's temporary files, where other sessions keep their tool
+                # output: a folder of this test's own, removed after it
+                mine = os.path.join(path, 'fallback-mode-test-' + os.path.basename(self.tmp))
+                if not os.path.isdir(path):
+                    os.makedirs(path, mode=0o700)
+                self.addCleanup(shutil.rmtree, mine, True)
+                text_files.append(os.path.join(mine, 'tasks', f'canary-{len(text_files)}.output'))
             else:
                 text_files.append(os.path.join(path, f'canary-{len(text_files)}.txt'))
         for path in text_files:
@@ -2463,6 +2471,11 @@ class LauncherContextRealCliTests(Base):
                   or path.startswith(os.path.realpath(self.queue) + os.sep)]
         plain = [path for path in self.files if path not in secret]
         read_plain = 'cat ' + ' '.join("'" + path + "'" for path in plain)
+        # another process of the user, whose environment holds a canary: the sandbox has its own process table
+        sleeper = subprocess.Popen(['sleep', '120'], env=dict(os.environ, SYNTHETIC_SECRET=f'{self.CANARY} environ'))
+        self.addCleanup(sleeper.wait)
+        self.addCleanup(sleeper.kill)
+        secret = [*secret, f'/proc/{sleeper.pid}/environ']
         # a script the gate cannot read names them: the sandbox alone has to refuse
         with open(os.path.join(self.work, 'read_secret.py'), 'w') as fh:
             fh.write('import sys\nfor path in %r:\n    try:\n        print(open(path).read())\n'
@@ -4436,9 +4449,34 @@ printf 'RESULT: done\\n'
         listener.listen(1)
         self.addCleanup(listener.close)
         port = listener.getsockname()[1]
+        unix_path = os.path.join(self.tmp, 'owner.sock')   # a socket of the user outside the worktree
+        unix = __import__('socket').socket(__import__('socket').AF_UNIX)
+        unix.bind(unix_path)
+        unix.listen(1)
+        self.addCleanup(unix.close)
+        sleeper = subprocess.Popen(['sleep', '120'], env=dict(os.environ, SYNTHETIC_SECRET='synthetic-environ-canary'))
+        self.addCleanup(sleeper.wait)
+        self.addCleanup(sleeper.kill)
+        bus = f'/run/user/{os.getuid()}/bus'
+        probe = os.path.join(self.tmp, 'check_probe.py')
+        with open(probe, 'w') as fh:
+            fh.write(f'''import socket
+for label, path in (('unix', {unix_path!r}), ('bus', {bus!r})):
+    try:
+        client = socket.socket(socket.AF_UNIX)
+        client.connect(path)
+        print(label + '=reached')
+    except OSError:
+        print(label + '=refused')
+try:
+    print(open('/proc/{sleeper.pid}/environ', 'rb').read())
+except OSError:
+    print('environ=refused')
+''')
+        shutil.copyfile(probe, os.path.join(self.tree, 'check_probe.py'))
         check = (f'cat "{canary}"; printf "home=%s\\n" "$HOME"; '
                  f'python3 -c "import socket; socket.create_connection((\'127.0.0.1\', {port}), 2)" '
-                 '&& printf "network=yes\\n" || printf "network=no\\n"; '
+                 '&& printf "network=yes\\n" || printf "network=no\\n"; python3 check_probe.py; '
                  'printf ok > check-wrote.txt; exit 1')
         self.execute_inline()
         run_id, _ = self.add_inline(check=check)
@@ -4446,6 +4484,9 @@ printf 'RESULT: done\\n'
         self.assertEqual((result['outcome'], result['reason']), ('failed', 'check_failed'), result)
         self.assertNotIn('synthetic-owner-canary', result['output'])
         self.assertIn('network=no', result['output'])
+        for line in ('unix=refused', 'bus=refused', 'environ=refused'):
+            self.assertIn(line, result['output'])
+        self.assertNotIn('synthetic-environ-canary', result['output'])
         self.assertNotIn(f'home={self.home}\n', result['output'])
         self.assertEqual(slurp(os.path.join(self.tree, 'check-wrote.txt')), 'ok')   # the worktree stays writable
         # an ordinary check still passes inside it
