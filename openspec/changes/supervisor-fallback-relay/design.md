@@ -595,7 +595,10 @@ back only the run's own branch, through checks that compute every object name th
    `GIT_AUTHOR_EMAIL` of the runner's environment when both are set (the cloud environments export the owner's
    identity that way, and those variables win over any configuration), else `user.name` and `user.email` of the
    queued worktree with its global configuration. The launcher hands that same pair down as author and committer, and
-   the authorship check compares against the recorded pair, never against a value read back from the clone. The
+   the authorship check compares against the recorded pair, never against a value read back from the clone. No
+   other `GIT_*` variable of the runner's environment reaches any git the runner, the export or the push runs
+   (`GIT_DIR`, `GIT_CONFIG_*`, `GIT_COMMITTER_*` and the rest are stripped), and the tests strip them too before
+   each test, so a suite run in such an environment gives the same result. The
    runner checks that the clone's branch is the branch's current tip and records `isolation.json` in the run's state directory: the developer's
    common directory, worktree and branch, the starting commit, the identity, the object format, the clone and its
    directory. The run's starting commit is the branch tip at that moment (a retried run starts from what the earlier
@@ -634,8 +637,8 @@ back only the run's own branch, through checks that compute every object name th
    (compare-and-swap). A branch the developer moved meanwhile is not touched: the import fails, the pack stays in the
    run's directory. The quarantine is removed whatever happens. Failing reasons: `isolation` (no clone, the model did
    not start), `import` (export or integrity) and `authorship`; `refs` and `git_state` are gone. A run that ends
-   `failed`, `blocked` or by a timeout is imported too when it passes the checks (its commits were kept before D15
-   as well); a refused one is not.
+   `failed`, `blocked`, `refused` or by a timeout is imported too when it passes the checks (its commits were kept
+   before D15 as well, and a retry starts from what the earlier attempt left on the branch).
 6. **Push, by the runner.** The gate denies every `git push` in a reserve process (the clone has no remote anyway),
    and `push_boundary`, `push_authorship` and `push_refs` are gone. After an import whose run ended `done`, the runner
    pushes `refs/heads/<branch>:refs/heads/<branch>` to the branch's configured remote (else `origin`, else nothing)
@@ -644,15 +647,19 @@ back only the run's own branch, through checks that compute every object name th
    result goes to `result.json` (`push`); a failed push does not change the outcome. Pushing a run that ended
    otherwise is the supervisor's decision.
 7. **Destruction.** In a `finally`, the clone's directory is removed with `rmtree` (which never follows a symlink)
-   and an error handler that makes a directory writable through a descriptor opened with `O_NOFOLLOW`, so a
-   `chmod 000` of the run cannot keep it and a planted symlink cannot redirect the `chmod`. `result.json` records
+   and an error handler that opens the directory with `O_PATH | O_DIRECTORY | O_NOFOLLOW` (which needs no
+   permission on it) and makes it 0700 through `/proc/self/fd/<n>`, so a `chmod 000` of the run cannot keep it and a
+   planted symlink cannot redirect the `chmod`; three attempts. Only a directory whose parent is the run
+   temporaries' root and whose name starts with `fallback-repo-` is ever removed. `result.json` records
    whether it is gone. `runs.recover_lost` and `runs.stop` call the same settle: export, import with every check, no
    push, destroy.
 8. **m3: the launcher outside a run's clone.** `claude-fallback` refuses to start (exit 3) when its directory is
    inside a git repository, unless `FALLBACK_MODE_RUN_ID` names a run whose recorded clone is that directory, under
    the run temporaries' root. It also refuses a directory that holds a repository within three levels below it. A
    reserve session the developer opens by hand therefore runs outside every repository; work on a repository goes
-   through `fallback-mode run add`. *Residual:* a hand-opened session in a folder whose repositories lie deeper than
+   through `fallback-mode run add`. Inside a run the launcher takes the identity it hands down from the run's
+   record, never from git in the clone (the run could have rewritten the clone's configuration); outside a run it
+   hands none down. *Residual:* a hand-opened session in a folder whose repositories lie deeper than
    three levels can write them; the gate's protected-branch denials remain its only git limit.
 9. **The check.** It runs, after the export, in the clone with the sandbox of D13.1. Its git directories are not
    discovered (no git runs in the clone to build its settings), and a `.git` that the run turned into a symlink is
