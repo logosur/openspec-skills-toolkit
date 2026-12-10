@@ -16,17 +16,28 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
-## 2026-12-09 (7): el reciclaje de sesiones tras su revisión independiente
+## 2026-12-10 (2): el reciclaje de sesiones tras su revisión independiente
 
 1. Lee en `vigilancia.md` las filas `RECYCLE`, `RECYCLE-EXPIRED`, `RECYCLE-ROLE` y `PICKUP-FAILED`. Con la opción
    `recycle.enabled` apagada el comportamiento es el de siempre.
-2. Lo que cambió desde la entrada anterior: el aviso para reciclar tu propia sesión empieza por reescribir el registro (sin
+2. Lo que cambió desde la entrada (1) de esta misma fecha: el aviso para reciclar tu propia sesión empieza por reescribir el registro (sin
    eso el lint rechaza el testigo); el fin de turno solo te deja terminar sin vigilante cuando ya anotaste
    `recycle --done self --result queued`; un reciclaje que no llega a hacerse se da por fallido solo a los
    `pickup_deadline_min` minutos y su causa vuelve a salir; y, cuando una sesión de preguntas o de cierre se vacía, tu
    siguiente mensaje a ella empieza por su texto de rol (`recycle --wake-text <id>`), y el fin de turno te lo exige hasta
    que se lo envías.
 3. Esta entrada no lleva ningún paso manual.
+
+## 2026-12-10 (1): reciclaje de sesiones con testigo (`recycle`, opción apagada por defecto)
+
+1. Lee en `vigilancia.md` las filas `RECYCLE` y `PICKUP-FAILED`, en `registro-y-cierre.md` «El testigo del reciclaje» y en
+   `arranque.md` el párrafo del reingreso tras un reciclaje. Nada cambia mientras `recycle.enabled` esté apagada en la pieza
+   `supervision`; la enciende el dueño de la máquina, primero solo para `roles: ["questions", "closer"]`.
+2. Una vez ahora, solo si la opción está activa: `$L recycle --json` y comprueba que cada sesión de tu supervisión sale con su
+   contexto, el techo (`max_context_tokens`) y los tokens que le faltan. No apliques nada por esta entrada.
+3. Después, `RECYCLE` te avisa cuando una sesión merece un contexto nuevo y nada lo impide, y el hook de fin de turno te lo
+   exige como mucho `stop_blocks_max` veces por sesión y causa. Tras vaciarte, la tarea de reanimación te manda la orden
+   de reingreso (motivo `recycled`). `$L recycle --report` mide cada reciclaje (contexto antes y después, retraso del reingreso).
 
 ## 2026-12-06 (4): Informes de estado con su propia sesión
 
@@ -84,17 +95,6 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
    (30; 0 = sin tope) retenida por memoria, se deja pasar como mucho a una supervisora cada `revive_memory_release_window_min` minutos (10; `RELEASE-MEMORY`, y `DEFER` para el resto),
    salvo que la presión supere `admission_psi_some_max_pct`; y el aviso del watchdog dice «retenida porque la memoria no
    está libre, se despertará sola»: no hay que abrir la app. Este cambio no pide ningún paso al recargar.
-
-## 2026-12-05 (6): reciclaje de sesiones con testigo (`recycle`, opción apagada por defecto)
-
-1. Lee en `vigilancia.md` las filas `RECYCLE` y `PICKUP-FAILED`, en `registro-y-cierre.md` «El testigo del reciclaje» y en
-   `arranque.md` el párrafo del reingreso tras un reciclaje. Nada cambia mientras `recycle.enabled` esté apagada en la pieza
-   `supervision`; la enciende el dueño de la máquina, primero solo para `roles: ["questions", "closer"]`.
-2. Una vez ahora, solo si la opción está activa: `$L recycle --json` y comprueba que cada sesión de tu supervisión sale con su
-   contexto, el techo (`max_context_tokens`) y los tokens que le faltan. No apliques nada por esta entrada.
-3. Después, `RECYCLE` te avisa cuando una sesión merece un contexto nuevo y nada lo impide, y el hook de fin de turno te lo
-   exige como mucho `stop_blocks_max` veces por sesión y causa. Tras vaciarte, la tarea de reanimación te manda la orden
-   de reingreso (motivo `recycled`). `$L recycle --report` mide cada reciclaje (contexto antes y después, retraso del reingreso).
 
 ## 2026-12-05 (5): los workflows automáticos los decides tú, no el desarrollador
 

@@ -118,6 +118,18 @@ class StopGateTest(SignalBase):
         self.write_config(enabled=False)
         self.assertNotIn('recycle', self.stop(armed=True))
 
+    def test_a_recycle_and_a_reports_notice_in_the_same_stop_come_in_one_block_recycle_first(self):
+        # reports on: the demo registry has no objectives table, so the reports lint link has something to say in this Stop
+        self.config_values['reports'] = {'enabled': True}
+        self.write_config()
+        reason = self.stop(armed=True)
+        recycle = reason.find('recycle --apply --session local_sup --target self')
+        reports = reason.find('no hay tabla de objetivos')
+        self.assertGreaterEqual(recycle, 0, reason)
+        self.assertGreater(reports, recycle, reason)                       # the recycle text first, the reports one after
+        self.assertIn('\n\n', reason[recycle:reports])                    # joined as paragraphs of one reason
+        self.assertEqual(reason.count('no hay tabla de objetivos'), 1)
+
     def test_the_developers_message_comes_first(self):
         # a developer block, when there is one, takes the turn before the recycle one (the order of the chain)
         with open(os.path.join(os.path.dirname(__file__), '../../../../global/scripts/lib/supervisor/hook.py')) as handle:
