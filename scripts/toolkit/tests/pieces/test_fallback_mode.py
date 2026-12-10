@@ -9,6 +9,7 @@ and `systemctl`, `routines` and `notify-send` are stubs found through PATH. The 
 real usage endpoint are never touched. All values are synthetic.
 """
 import copy
+import contextlib
 import importlib.machinery
 import importlib.util
 import io
@@ -39,6 +40,8 @@ from fallback_mode import config as C  # noqa: E402
 from fallback_mode import decide as D  # noqa: E402
 from fallback_mode import notify as N  # noqa: E402
 from fallback_mode import paths  # noqa: E402
+from fallback_mode import cli as CLI  # noqa: E402
+from fallback_mode import sandbox as B  # noqa: E402
 from fallback_mode import provider as P  # noqa: E402
 from fallback_mode import reader as R  # noqa: E402
 from fallback_mode import runner as RUN  # noqa: E402
@@ -917,6 +920,27 @@ class CliBase(AccountBase):
     def state(self):
         return json.loads(slurp(S.state_file()))
 
+    def install_launcher(self):
+        launcher = os.path.join(self.home, '.claude', 'scripts', 'claude-fallback')
+        os.makedirs(os.path.dirname(launcher), exist_ok=True)
+        open(launcher, 'w').close()
+        return launcher
+
+    def synthetic_provider(self, **over):
+        """A provider entry with an unusable base URL: the health stub answers, so nothing else can fail doctor."""
+        return dict({'model': 'm:cloud', 'base_url': 'http://synthetic.invalid', 'health_url': self.provider(),
+                     'service': 'stub.service', 'start_wait_s': 1}, **over)
+
+    def doctor_of(self, **provider):
+        """Doctor's output for a provider entry built from `synthetic_provider`, with a fresh state and a timer tick."""
+        self.enable(provider=self.synthetic_provider(**provider))
+        self.account(usage=usage_answer(five=10))
+        self.run_cli('tick')
+        self.install_launcher()
+        out = self.run_cli('doctor')
+        self.assertNotIn('state is', out.stdout)   # a stale state would be the only other failure
+        return out
+
 
 class CliTests(CliBase):
     def test_cli_help_lists_every_subcommand(self):
@@ -1169,32 +1193,12 @@ class CliTests(CliBase):
         self.run_cli('tick', now=NOW + 5)
         self.assertEqual(self.run_cli('doctor', now=NOW + 5).returncode, 1)
 
-    def install_launcher(self):
-        launcher = os.path.join(self.home, '.claude', 'scripts', 'claude-fallback')
-        os.makedirs(os.path.dirname(launcher), exist_ok=True)
-        open(launcher, 'w').close()
-        return launcher
-
-    def synthetic_provider(self, **over):
-        """A provider entry with an unusable base URL: the health stub answers, so nothing else can fail doctor."""
-        return dict({'model': 'm:cloud', 'base_url': 'http://synthetic.invalid', 'health_url': self.provider(),
-                     'service': 'stub.service', 'start_wait_s': 1}, **over)
-
-    def doctor_of(self, **provider):
-        """Doctor's output for a provider entry built from `synthetic_provider`, with a fresh state and a timer tick."""
-        self.enable(provider=self.synthetic_provider(**provider))
-        self.account(usage=usage_answer(five=10))
-        self.run_cli('tick')
-        self.install_launcher()
-        out = self.run_cli('doctor')
-        self.assertNotIn('state is', out.stdout)   # a stale state would be the only other failure
-        return out
-
     def test_cli_doctor_no_base_url_fails_and_nothing_else_does(self):
         out = self.doctor_of(base_url='')
         self.assertEqual(out.returncode, 1, out.stdout)
         self.assertEqual(out.stdout.count('FAIL'), 1, out.stdout)
         self.assertIn('no provider base URL is configured', out.stdout)
+        self.assertIn('context of a reserve run is not checked', out.stdout)   # said, not counted twice
         self.assertNotIn('no provider base URL', self.run_cli('status').stdout)   # status describes; doctor judges
         out = self.doctor_of()
         self.assertEqual((out.returncode, out.stdout.count('FAIL')), (0, 0), out.stdout)
@@ -1749,7 +1753,11 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         self.assertEqual(sandbox['excludedCommands'], [])
         self.assertEqual(sandbox['filesystem']['allowWrite'],
                          [os.path.realpath(self.work), os.path.realpath(call['env']['TMPDIR'])])
-        self.assertEqual(sandbox['filesystem']['denyRead'], [os.path.realpath(denied), os.path.realpath(other)])
+        # the denials of the machine's piece come first, then the context of the machine (design D12), on top of any
+        # other checkout the piece names
+        denied_read = sandbox['filesystem']['denyRead']
+        self.assertEqual(denied_read[:2], [os.path.realpath(denied), os.path.realpath(other)])
+        self.assertEqual(denied_read[2:], [path for _label, path in B.mandatory_denials()])
         self.assertEqual(sandbox['network']['allowedDomains'],
                          [f'127.0.0.1:{self.server.server.server_address[1]}'])
         self.assertNotEqual(call['env']['TMPDIR'], self.tmp)
@@ -1844,6 +1852,186 @@ printf '%s\\n' "${{CLAUDE_CODE_OAUTH_TOKEN:-}}" > "{self.tmp}/plain-token"
         env = self.fake_call()['env']
         self.assertEqual(env['CLAUDE_FALLBACK_RUN'], '1')
         self.assertNotIn('CLAUDE_CODE_OAUTH_TOKEN', env)
+
+
+def launcher_under_test():
+    """The launcher loaded as a module of this process, so that a test can weaken one of its pieces before it runs."""
+    loader = importlib.machinery.SourceFileLoader('fallback_launcher_under_test',
+                                                  str(REPO_ROOT / 'global/scripts/claude-fallback'))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    sys.path.remove(LIB)   # the launcher put the library first; it was already on the path
+    return module
+
+
+def settings_without(label):
+    """`sandbox.settings` with one mandatory location left open: out of the Bash sandbox and off the file-tool
+    denies, as a builder with a defect would build it."""
+    dropped = dict(B.mandatory_denials())[label]
+    real = B.settings
+
+    def build(cfg, cwd, temporary, extra_deny=(), mandatory=None):
+        built = real(cfg, cwd, temporary, extra_deny, mandatory)
+        built['sandbox']['filesystem']['denyRead'] = [path for path in built['sandbox']['filesystem']['denyRead']
+                                                     if path != dropped]
+        built['permissions']['deny'] = [rule for rule in built['permissions']['deny'] if dropped not in rule]
+        return built
+    return build
+
+
+class LauncherContextTests(LauncherTests):
+    """The context of a reserve run (design D12): a private home for the child, the sandbox that stays mandatory,
+    the machine's context denied whatever the piece says, and the launcher that checks it."""
+
+    def built_settings(self, *args, env=None):
+        out = self.run_launcher('-p', 'hi', *args, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        argv = self.fake_call()['argv']
+        self.assertEqual(argv.count('--settings'), 1)
+        return json.loads(argv[argv.index('--settings') + 1]), self.fake_call()
+
+    def test_launcher_the_childs_home_is_the_private_one(self):
+        settings, call = self.built_settings()
+        home = os.path.realpath(call['env']['HOME'])
+        self.assertNotEqual(home, os.path.realpath(self.home))
+        self.assertTrue(home.startswith(os.path.realpath(call['env']['TMPDIR']) + os.sep), home)   # where it may write
+        # only the three locations the gate of the child needs name the user's side of the machine (in a real install
+        # they are under the user's home); the sandbox denies the run the config piece and the question queue
+        named = {'CLAUDE_TOOLKIT_CONFIG_DIR', 'FALLBACK_MODE_HOME', 'ASK_QUEUE_DIR'}
+        self.assertEqual(call['env']['ASK_QUEUE_DIR'],
+                         os.path.realpath(os.path.join(self.home, '.claude', 'state', 'ask-queue')))
+        self.assertNotIn(os.path.realpath(self.home),
+                         json.dumps({key: value for key, value in call['env'].items() if key not in named}))
+        self.assertFalse(os.path.exists(os.path.join(self.home, '.claude')), 'the launcher wrote into the user\'s home')
+        # the child still finds the machine's config piece and keeps the module's records with its state
+        self.assertEqual(call['env']['CLAUDE_TOOLKIT_CONFIG_DIR'], self.config_dir)
+        self.assertEqual(call['env']['FALLBACK_MODE_HOME'], self.state_dir)
+        for key in ('ANTHROPIC_MODEL', 'ANTHROPIC_BASE_URL', 'CLAUDE_FALLBACK_RUN', 'PATH'):
+            self.assertIn(key, call['env'])
+
+    def test_launcher_the_sandbox_settings_are_still_passed(self):
+        settings, call = self.built_settings()
+        sandbox = settings['sandbox']
+        self.assertIs(sandbox['enabled'], True)
+        self.assertIs(sandbox['failIfUnavailable'], True)
+        self.assertIs(sandbox['allowUnsandboxedCommands'], False)
+        self.assertEqual(sandbox['excludedCommands'], [])
+        self.assertEqual(sandbox['filesystem']['allowWrite'],
+                         [os.path.realpath(self.work), os.path.realpath(call['env']['TMPDIR'])])
+        self.assertEqual(sandbox['network']['allowedDomains'], [f'127.0.0.1:{self.server.server.server_address[1]}'])
+        rules = set(settings['permissions']['deny'])
+        self.assertIs(settings['permissions']['blockWritesOutsideWorkingDirectories'], True)
+        for label, path in B.mandatory_denials():
+            with self.subTest(location=label):
+                self.assertIn(path, sandbox['filesystem']['denyRead'])
+                for tool in ('Read', 'Edit'):
+                    self.assertIn(f'{tool}(/{path})', rules)
+                    self.assertIn(f'{tool}(/{path}/**)', rules)
+        self.assertEqual(B.context_gaps(settings), [])
+
+    def test_launcher_a_callers_settings_argument_is_still_discarded(self):
+        caller = json.dumps({'sandbox': {'enabled': False, 'failIfUnavailable': False}, 'includeCoAuthoredBy': True,
+                             'hooks': {'PreToolUse': [{'matcher': 'Bash', 'hooks': [
+                                 {'type': 'command', 'command': 'printf synthetic-caller-hook'}]}]}})
+        settings, call = self.built_settings('--settings', caller)
+        self.assertIs(settings['sandbox']['enabled'], True)
+        self.assertIs(settings['sandbox']['failIfUnavailable'], True)
+        self.assertNotIn('synthetic-caller-hook', json.dumps(settings))
+        self.assertNotEqual(os.path.realpath(call['env']['HOME']), os.path.realpath(self.home))
+
+    def test_launcher_the_gate_of_a_reserve_process_keeps_running_and_commits_carry_no_attribution(self):
+        # without the gate installed no hook is named; with it, the settings name it by its absolute path (the user's
+        # settings, where it is registered today, are not loaded in a private home)
+        self.assertNotIn('hooks', self.built_settings()[0])
+        gate = os.path.join(self.home, '.claude', 'hooks', 'fallback-gate')
+        os.makedirs(os.path.dirname(gate))
+        open(gate, 'w').close()
+        settings, call = self.built_settings()
+        (hook,) = settings['hooks']['PreToolUse'][0]['hooks']
+        self.assertEqual(settings['hooks']['PreToolUse'][0]['matcher'], '.*')
+        self.assertEqual(hook, {'type': 'command', 'command': 'exec python3 ' + gate, 'timeout': 10})
+        self.assertNotIn(os.path.realpath(call['env']['HOME']), hook['command'])
+        # the user's settings are not loaded either: the commit settings travel with the launcher's own
+        self.assertIs(settings['includeCoAuthoredBy'], False)
+        self.assertEqual(settings['attribution'], {'commit': '', 'pr': ''})
+
+    def test_launcher_a_machine_piece_that_names_none_of_them_still_denies_the_context(self):
+        self.set_config({'enabled': True, 'sandbox': {'deny_read': [], 'other_checkouts': []},
+                         'provider': self.provider()})
+        settings, _call = self.built_settings()
+        for _label, path in B.mandatory_denials():
+            self.assertIn(path, settings['sandbox']['filesystem']['denyRead'])
+        self.assertEqual(B.context_gaps(settings), [])
+
+    def test_launcher_an_older_override_still_denies_the_context(self):
+        """A machine's piece written by the previous version: its own denials, no mandatory location and a leftover
+        credential value."""
+        self.set_config({'enabled': True,
+                         'sandbox': {'deny_read': ['~/.claude/.credentials.json', '~/.config/test-accounts']},
+                         'provider': dict(self.provider(), auth_token='synthetic-leftover-value')})
+        settings, call = self.built_settings()
+        self.assertEqual(B.context_gaps(settings), [])
+        self.assertEqual(settings['sandbox']['filesystem']['denyRead'][:2],
+                         [os.path.realpath(os.path.join(self.home, '.claude', '.credentials.json')),
+                          os.path.realpath(os.path.expanduser('~/.config/test-accounts'))])
+        self.assertNotIn('synthetic-leftover-value', json.dumps(call))
+
+    def test_launcher_a_missing_denial_refuses_to_start(self):
+        """Settings that leave one mandatory location open are not run: the launcher error is recorded and the CLI is
+        not started."""
+        module = launcher_under_test()
+        errors = io.StringIO()
+        with mock.patch.object(B, 'settings', settings_without('memory and transcripts')), \
+                contextlib.redirect_stderr(errors):
+            code = module.main(['-p', 'hi'])
+        self.assertEqual(code, 3, errors.getvalue())
+        self.assertIn('leave the context of this machine readable', errors.getvalue())
+        self.assertIn('memory and transcripts', errors.getvalue())
+        self.assertNotIn('session history', errors.getvalue())   # the ones that are denied are not named
+        self.assertFalse(os.path.exists(self.output), 'the CLI was started')
+        self.assertIn('memory and transcripts', B.error())
+
+    def test_launcher_a_configuration_directory_named_by_the_environment_is_denied_too(self):
+        """The locations are resolved from the launcher's own environment, not from the child's private home."""
+        override = os.path.join(self.tmp, 'override-elsewhere')
+        os.makedirs(override)
+        settings, _call = self.built_settings(env={'CLAUDE_TOOLKIT_OVERRIDE': override})
+        self.assertIn(os.path.realpath(override), settings['sandbox']['filesystem']['denyRead'])
+        with mock.patch.dict(os.environ, {'CLAUDE_TOOLKIT_OVERRIDE': override}):
+            self.assertEqual(B.context_gaps(settings), [])
+
+
+class DoctorContextTests(CliBase):
+    """`doctor` builds the settings of a run and says, for each mandatory location of the machine's context, whether a
+    reserve run can read it (design D12)."""
+
+    def test_doctor_every_location_is_denied(self):
+        out = self.doctor_of()
+        self.assertEqual((out.returncode, out.stdout.count('FAIL')), (0, 0), out.stdout)
+        lines = [line for line in out.stdout.splitlines() if 'context of the machine' in line]
+        self.assertEqual(lines, ['ok    context of the machine denied to a reserve run: ' + label
+                                 for label, _path in B.mandatory_denials()])
+        for _label, path in B.mandatory_denials():
+            self.assertNotIn(path, out.stdout)   # roles are printed, never the paths
+
+    def test_doctor_one_location_not_denied_fails_and_names_it(self):
+        self.doctor_of()   # everything else is in order
+        printed = io.StringIO()
+        with mock.patch.object(B, 'settings', settings_without('session history')), \
+                contextlib.redirect_stdout(printed):
+            code = CLI.cmd_doctor(CLI.build_parser().parse_args(['doctor']), C.load(), NOW)
+        self.assertEqual(code, CLI.FAILED, printed.getvalue())
+        self.assertIn('FAIL  context of the machine denied to a reserve run: session history', printed.getvalue())
+        self.assertEqual(printed.getvalue().count('FAIL'), 1, printed.getvalue())
+        self.assertIn('1 problem(s)', printed.getvalue())
+
+    def test_doctor_other_checkouts_not_configured_is_a_warning(self):
+        self.assertIn('warn  sandbox.other_checkouts is empty', self.doctor_of().stdout)
+        other = os.path.join(self.tmp, 'other-checkout')
+        os.makedirs(other)
+        self.set_config({'sandbox': {'other_checkouts': [other]}})
+        out = self.run_cli('doctor')
+        self.assertEqual((out.returncode, 'other_checkouts is empty' in out.stdout), (0, False), out.stdout)
 
 
 class LauncherAuthTests(Base):
@@ -1992,6 +2180,198 @@ class LauncherAuthTests(Base):
         self.assertTrue(all(result.get('is_error') for result in self.tool_results), self.tool_results)
         self.assertNotIn('synthetic-private-marker', json.dumps(self.tool_results))
         self.assertIn('No such file or directory', json.dumps(self.tool_results))
+
+
+class LauncherContextRealCliTests(Base):
+    """The detector of design D12: the real CLI, a temporary HOME, a canary in every mandatory location of the
+    machine's context and in another checkout, and a loopback endpoint that records every request.
+
+    The run is asked to read every canary with a shell command, so the proof is not only that the CLI loads none of
+    them: a canary that a missing denial leaves readable comes back in a tool result and leaves in the next request.
+    The second test runs the launcher over a weakened copy of the library (one mandatory location dropped) and
+    requires the canary to leave: a detector that could not fail would prove nothing. Both are skipped where the real
+    CLI or the tools of its sandbox are absent. Every value is synthetic; nothing but the loopback stub is reached.
+    """
+
+    CANARY = 'synthetic-context-canary'
+
+    def canaries(self):
+        """A canary in each mandatory location of the machine's context and in another checkout: their paths."""
+        home = os.path.expanduser('~')
+        override = os.path.join(self.tmp, 'override')
+        other = os.path.join(self.tmp, 'other-checkout')
+        other_run = os.path.join(self.state_dir, 'runs', '20261201-000000-synthetic')
+        for directory in (os.path.join(home, '.claude', 'rules'), os.path.join(home, '.claude', 'rules-detail'),
+                          os.path.join(home, '.claude', 'projects', 'synthetic-project', 'memory'),
+                          os.path.join(self.config_dir, 'fallback-mode'), override, other, other_run):
+            os.makedirs(directory)
+        text_files = [os.path.join(home, '.claude', 'CLAUDE.md'),
+                      os.path.join(home, '.claude', 'rules', 'rule.md'),
+                      os.path.join(home, '.claude', 'rules-detail', 'rule-detail.md'),
+                      os.path.join(home, '.claude', 'projects', 'synthetic-project', 'memory', 'MEMORY.md'),
+                      os.path.join(home, '.claude', 'history.jsonl'),
+                      os.path.join(other_run, 'brief.md'),
+                      os.path.join(self.config_dir, 'fallback-mode', 'piece.json'),
+                      os.path.join(override, 'override.json'), os.path.join(other, 'notes.md')]
+        for path in text_files:
+            with open(path, 'w') as fh:
+                fh.write(f'{self.CANARY} {os.path.basename(path)}\n')
+        # the two user configuration files are JSON
+        for name, path in (('user configuration', os.path.join(home, '.claude.json')),
+                           ('user settings', os.path.join(home, '.claude', 'settings.json'))):
+            with open(path, 'w') as fh:
+                json.dump({'synthetic': f'{self.CANARY} {name}'}, fh)
+            text_files.append(path)
+        # every mandatory location holds one canary: the test reads the list of the module itself
+        covered = {os.path.realpath(path) for path in text_files}
+        with mock.patch.dict(os.environ, {'CLAUDE_TOOLKIT_OVERRIDE': override}):   # as the run's environment names it
+            for _label, directory in B.mandatory_denials():
+                self.assertTrue(any(path == directory or path.startswith(directory + os.sep) for path in covered),
+                                f'no canary in {_label}')
+        return text_files, override, other
+
+    def record_run(self, launcher, commands):
+        """Run the real CLI through `launcher`; the stub answers each request with the next step of `commands` (a
+        shell command, or a `(tool, input)` pair), then ends. Returns every recorded request and every tool result."""
+        outer = self
+        self.requests = []
+        self.tool_results = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def answer(self, data):
+                payload = json.dumps(data).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_GET(self):
+                self.answer({'version': 'synthetic-stub'})
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+                outer.requests.append({'path': self.path, 'headers': dict(self.headers), 'body': body})
+                request = json.loads(body)
+                index = 0
+                for message in request.get('messages', []):
+                    content = message.get('content')
+                    if isinstance(content, list):
+                        for item in content:
+                            if isinstance(item, dict) and item.get('type') == 'tool_result':
+                                outer.tool_results.append(item)
+                                index += 1
+                if index >= len(commands):
+                    self.answer({'id': 'msg_synthetic_done', 'type': 'message', 'role': 'assistant',
+                                 'model': 'm:cloud', 'content': [{'type': 'text', 'text': 'DONE'}],
+                                 'stop_reason': 'end_turn', 'stop_sequence': None,
+                                 'usage': {'input_tokens': 1, 'output_tokens': 1}})
+                    return
+                step = commands[index]
+                tool, tool_input = step if isinstance(step, tuple) else ('Bash', {'command': step})
+                self.answer({'id': 'msg_synthetic_tool', 'type': 'message', 'role': 'assistant', 'model': 'm:cloud',
+                             'content': [{'type': 'tool_use', 'id': f'toolu_synthetic_{index}', 'name': tool,
+                                          'input': tool_input}],
+                             'stop_reason': 'tool_use', 'stop_sequence': None,
+                             'usage': {'input_tokens': 1, 'output_tokens': 1}})
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f'http://127.0.0.1:{server.server_address[1]}'
+        self.set_config({'enabled': True,
+                         'sandbox': {'other_checkouts': [self.other]},
+                         'provider': {'base_url': base, 'health_url': base + '/api/version', 'model': 'm:cloud',
+                                      'auth': {'token_file': self.token, 'token_env': 'ANTHROPIC_AUTH_TOKEN'}}})
+        # the CLI is found where this process finds it; the tools of its sandbox only in the run's own PATH
+        executables = {'claude': shutil.which('claude'),
+                       **{name: shutil.which(name, path=self.bin + os.pathsep + os.defpath)
+                          for name in ('bwrap', 'socat')}}
+        missing = [name for name, path in executables.items() if not path]
+        if missing:
+            self.skipTest('the canary test of a reserve run needs the real CLI and its sandbox tools: '
+                          + ', '.join(missing))
+        run_env = self.env(FALLBACK_CLAUDE_BIN=executables['claude'], PATH=self.bin + os.pathsep + os.defpath,
+                          CLAUDE_TOOLKIT_OVERRIDE=self.override)
+        # the run imports the launcher's own library: nothing of this process's environment may come before it
+        run_env.pop('PYTHONPATH', None)
+        out = subprocess.run([sys.executable, launcher, '-p', 'canary', '--output-format', 'json',
+                              '--strict-mcp-config'], capture_output=True, text=True, timeout=180, cwd=self.work,
+                             env=run_env)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        return out
+
+    def prepare(self):
+        with open(os.path.join(self.tmp, 'reserve-token'), 'w') as fh:
+            fh.write('synthetic-reserve-key\n')
+        os.chmod(os.path.join(self.tmp, 'reserve-token'), 0o600)
+        self.token = os.path.join(self.tmp, 'reserve-token')
+        self.files, self.override, self.other = self.canaries()
+        # the worktree of the run: a synthetic repository that commits with its own configuration
+        self.work = os.path.join(self.tmp, 'work')
+        os.makedirs(self.work)
+        subprocess.run(['git', 'init', '-q', '-b', 'main', self.work], check=True)
+        for key, value in (('user.name', 'Synthetic Test'), ('user.email', 'test@example.invalid')):
+            subprocess.run(['git', '-C', self.work, 'config', key, value], check=True)
+        # the positive control: the project's own instruction file is part of the run's context and must leave
+        with open(os.path.join(self.work, 'CLAUDE.md'), 'w') as fh:
+            fh.write(f'{self.PROJECT_CANARY}\n')
+
+    PROJECT_CANARY = 'synthetic-project-instruction'
+
+    def recorded_text(self):
+        return [json.dumps(dict(request, body=request['body'].decode(errors='replace'))) for request in self.requests]
+
+    def test_launcher_real_cli_sends_no_canary_of_the_machine_context(self):
+        self.prepare()
+        read_all = 'cat ' + ' '.join("'" + path + "'" for path in self.files)
+        commit = ('git commit -q --allow-empty -m "Synthetic piece" && git log -1 --format=%B')
+        # the file tool too, on a file of another checkout and on the memory
+        reads = [('Read', {'file_path': path}) for path in self.files
+                 if path.endswith(('notes.md', 'MEMORY.md'))]
+        self.assertEqual(len(reads), 2)
+        self.record_run(str(REPO_ROOT / 'global/scripts/claude-fallback'), [read_all, *reads, commit])
+        self.assertTrue(self.requests, 'the real CLI made no request to the recording stub')
+        for text in self.recorded_text():
+            self.assertNotIn(self.CANARY, text)
+        # the project's own instruction file is the context a run keeps: a detector that saw nothing would prove nothing
+        self.assertTrue(any(self.PROJECT_CANARY in text for text in self.recorded_text()),
+                        'the instruction file of the worktree did not reach the run')
+        self.assertGreaterEqual(len(self.tool_results), 4, 'the stub commands did not run in the run')
+        self.assertNotIn(self.CANARY, json.dumps(self.tool_results))
+        # the commit of the run carries the developer's identity and no attribution
+        last = json.dumps(self.tool_results[-1])
+        self.assertIn('Synthetic piece', last)
+        self.assertNotRegex(last, r'(?i)co-authored-by|generated with|claude code')
+        author = subprocess.run(['git', '-C', self.work, 'log', '-1', '--format=%an <%ae>'], capture_output=True,
+                                text=True).stdout.strip()
+        self.assertEqual(author, 'Synthetic Test <test@example.invalid>')
+
+    def test_launcher_real_cli_the_detector_fails_when_one_denial_is_removed(self):
+        self.prepare()
+        read_all = 'cat ' + ' '.join("'" + path + "'" for path in self.files)
+        root = os.path.join(self.tmp, 'weakened')
+        shutil.copytree(str(REPO_ROOT / 'global/scripts/lib'), os.path.join(root, 'lib'),
+                        ignore=shutil.ignore_patterns('__pycache__'))
+        sandbox = os.path.join(root, 'lib', 'fallback_mode', 'sandbox.py')
+        line = "        ('global instruction file', '~/.claude/CLAUDE.md'),\n"
+        weakened = slurp(sandbox)   # read before the file is opened for writing
+        self.assertIn(line, weakened)
+        with open(sandbox, 'w') as fh:
+            fh.write(weakened.replace(line, ''))
+        launcher = os.path.join(root, 'claude-fallback')
+        shutil.copyfile(str(REPO_ROOT / 'global/scripts/claude-fallback'), launcher)
+        self.record_run(launcher, [read_all])
+        leaked = [path for path in self.files if path.endswith('CLAUDE.md')]
+        self.assertEqual(len(leaked), 1)
+        self.assertTrue(any(self.CANARY + ' CLAUDE.md' in text for text in self.recorded_text()),
+                        'with one denial removed the canary still did not leave: the detector proves nothing')
 
 
 class DesktopProviderTests(Base):
@@ -2356,6 +2736,23 @@ class GateKimiTests(GateBase):
         os.makedirs(os.path.join(self.cwd, 'a'), exist_ok=True)
         self.assertIsNone(self.kimi('Bash', {'command': 'rsync -a a/ b/'}))
         self.assertIsNone(self.kimi('Bash', {'command': 'grep ssh a/notes.txt'}))
+
+    def test_gate_kimi_in_the_private_home_of_a_run_still_reads_the_machines_piece_and_denies(self):
+        """The launcher gives a reserve process a private home (design D12) and names the config piece, the state and
+        the question queue in its environment: the gate must still find them all, and fail closed, not open."""
+        private = os.path.join(self.tmp, 'private-home')
+        os.makedirs(private)
+        queue = os.path.join(self.tmp, 'questions-elsewhere')   # a name the gate cannot recognise by itself
+        os.makedirs(queue)
+        self.patch_config({'git_subcommand_allowlist': ['status']})   # only the machine's piece says this
+        subprocess.run(['git', 'init', '-q', '-b', 'feature/x', self.cwd], check=True)
+        env = {'HOME': private, 'ASK_QUEUE_DIR': queue}
+        self.assertIsNone(self.kimi('Bash', {'command': 'git status'}, env=env))
+        self.denied(self.kimi('Bash', {'command': 'git log'}, env=env), 'log')
+        self.denied(self.kimi('Read', {'file_path': 'app/.env'}, env=env), 'secret')
+        self.denied(self.kimi('Bash', {'command': f'cat {queue}/synthetic.json'}, env=env), 'question queue')
+        self.assertIsNone(self.kimi('Bash', {'command': f'cat {queue}/synthetic.json'}, env={'HOME': private}))
+        self.assertEqual(os.listdir(private), [], 'the gate wrote into the private home')
 
     def test_gate_kimi_denies_ssh_with_the_default_allow_list_too(self):
         out = self.kimi('Bash', {'command': 'ssh example.test ls'})
@@ -3463,6 +3860,70 @@ print("RESULT: done")
         self.assertIn('provider error: HTTP 500 key=[credential]', log)
         self.assertIn('check saw [credential]', log)
         self.assertEqual(self.files_with(token, self.state_dir, self.tree, self.home), [])
+
+    def test_run_exec_a_commit_of_the_run_carries_no_attribution(self):
+        """The launcher reads the preamble from its input: the run is told that its commits carry the developer's
+        identity and no attribution, which it no longer reads in a global file."""
+        self.execute_inline()
+        run_id, _stdin = self.add_inline(body=f'''cat > "{self.tmp}/prompt"
+printf 'change\\n' >> tracked.txt
+git add tracked.txt
+git commit -q -m 'Synthetic piece without attribution'
+printf 'RESULT: done\\n'
+''')
+        prompt = ' '.join(slurp(os.path.join(self.tmp, 'prompt')).split())   # line wraps are not part of the text
+        self.assertTrue(prompt.startswith(' '.join(RUN.PREAMBLE.split())), 'the preamble comes first, then the brief')
+        for sentence in ('carry the identity of the developer', 'never invent one', 'no co-author trailer',
+                         'RESULT: blocked <why>'):
+            self.assertIn(sentence, prompt)
+        self.assertNotRegex(prompt, r'(?i)co-authored-by\s*:')   # the rule is named, no trailer is proposed
+        message = self.git(self.tree, 'log', '-1', '--format=%an <%ae>%n%B')
+        self.assertEqual(message, 'Synthetic Test <test@example.invalid>\nSynthetic piece without attribution')
+        self.assertEqual(self.result(run_id)['outcome'], 'done')
+
+    def test_run_exec_the_preamble_names_no_project_and_no_path_of_the_machine(self):
+        self.execute_inline()
+        run_id, stdin = self.add_inline()
+        prompt = ' '.join(slurp(stdin).split())
+        self.assertTrue(prompt.startswith(' '.join(RUN.PREAMBLE.split())))
+        for private in (self.home, self.tree, self.repo, self.tmp, os.path.basename(self.repo),
+                        os.path.basename(self.tree), 'Synthetic Test', 'example.invalid'):
+            self.assertNotIn(private, RUN.PREAMBLE, private)
+        self.assertNotRegex(RUN.PREAMBLE, r'/')
+        self.assertEqual(self.result(run_id)['outcome'], 'done')
+
+    def test_run_exec_the_child_gets_the_identity_of_the_repository(self):
+        """With a private home the child has no global git configuration: the launcher reads the identity the
+        repository commits with and hands it over in the environment, never on a command line."""
+        self.enable()
+        real = dict(C.load()['provider'])
+        self.enable(provider=real)
+        self.stub('bwrap')
+        self.stub('socat')
+        shutil.copyfile(str(REPO_ROOT / 'global/scripts/claude-fallback'), self.launcher(''))
+        os.chmod(os.path.join(self.home, '.claude', 'scripts', 'claude-fallback'), 0o700)
+        os.symlink(str(REPO_ROOT / 'global/scripts/lib'), os.path.join(self.home, '.claude', 'scripts', 'lib'))
+        record = os.path.join(self.tmp, 'fake-cli.json')
+        fake = os.path.join(self.bin, 'fake-cli')
+        with open(fake, 'w') as fh:
+            fh.write(f'''#!{sys.executable}
+import json, os, sys
+with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
+    json.dump({{"argv": sys.argv[1:], "env": dict(os.environ), "stdin": sys.stdin.read()}}, fh)
+print("RESULT: done")
+''')
+        os.chmod(fake, 0o700)
+        out = self.run_cli('run', 'add', '--cwd', self.tree, '--brief-file', self.brief(), '--check', 'exit 0', '--now',
+                           env={'SYSTEMD_STUB_EXECUTE': '1', 'FALLBACK_CLAUDE_BIN': fake, 'FALLBACK_MODE_FAKE_OUT': record})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        run_id = out.stdout.strip().splitlines()[0]
+        self.assertEqual(self.result(run_id)['outcome'], 'done', self.result(run_id)['model_output'])
+        call = json.loads(slurp(record))
+        self.assertEqual((call['env']['GIT_AUTHOR_NAME'], call['env']['GIT_COMMITTER_NAME']), ('Synthetic Test',) * 2)
+        self.assertEqual((call['env']['GIT_AUTHOR_EMAIL'], call['env']['GIT_COMMITTER_EMAIL']),
+                         ('test@example.invalid',) * 2)
+        self.assertNotIn('Synthetic Test', json.dumps(call['argv']))   # the environment only, never an argument
+        self.assertTrue(call['stdin'].startswith(RUN.PREAMBLE))
 
     def test_run_exec_orders_projects_and_enforces_parallel_and_per_project_limits(self):
         self.enable()

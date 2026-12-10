@@ -20,6 +20,12 @@ guessing. Run no integration or deployment after your check.
 End your answer with exactly RESULT: done when the brief and its check are complete, or RESULT: blocked <why> when a
 documented decision or a hard limit prevents completion.
 
+You load none of the instructions, rules or memory of this machine outside the worktree: the brief and the files of
+the worktree are your context, and the instruction files of the worktree are the ones you follow. Your commits carry the
+identity of the developer of the repository, which the launcher provides; never invent one, and if git refuses to
+commit because none is configured, end with RESULT: blocked <why>. Add no co-author trailer and no line, emoji or
+mention that credits a tool or an AI.
+
 The brief follows below.
 """
 

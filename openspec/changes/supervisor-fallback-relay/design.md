@@ -58,10 +58,33 @@ The probe lives in the piece tests as the canary test of D12; its canaries are s
 | # | Answer | Label | Evidence |
 |---|---|---|---|
 | H1 | **No.** With `ANTHROPIC_BASE_URL` set and the credential given only through `apiKeyHelper` (in the `--settings` JSON and in the user settings file), the CLI sends no request and ends «Not logged in». With the credential in the environment it authenticates (`Authorization: Bearer …`). D3 keeps the environment and its limit stays written. | FACT | task 0.1 |
-| H2 | The usage endpoint's answer carries `extra_usage` (`is_enabled`, `monthly_limit`, `utilization`, `spend_limit_reached`). The shape of a desktop `get_usage` answer was **not read**: no session of this implementation could call that tool. The capture reads the block tolerantly (a few known key names, see task 2.1) and keeps `null` for what it lacks. | FACT for the endpoint (`kimi-fallback`, E1); UNKNOWN for `get_usage` | task 0.2 |
+| H2 | **Two shapes, field names only.** A desktop `get_usage` answer is `plan{status, plan, windows[{label, percentUsed, resetsAt, resetsIn}], extraUsage{enabled, percentUsed, spent, monthlyLimit, currency}}` plus a `context{…}` block. The usage endpoint that `account-switch` reads (`usage()`) answers an object whose window keys are `five_hour`, `seven_day`, `seven_day_oauth_apps`, `seven_day_opus`, `seven_day_sonnet` and `seven_day_cowork`; no extra-usage block was among the keys of the reading available to this implementation, and the code that reads one (`usage_limit`, `decide.extra_summary`) reads it as optional (`extra_usage` with `is_enabled`, `spend_limit_reached`, `utilization`, `monthly_limit`). | FACT (2026-12-10, from the developer's tools; no account data copied) | task 0.2 |
 | H3 | Not measured: no reserve endpoint was available to this implementation. | UNKNOWN | task 0.3, `[prod-verify]` |
-| H4 | **Confirmed.** The launch of today sends the global instruction file, the global rules, the agent memory and the project's own instruction file, and runs the hooks of the user's settings. | FACT | task 0.4 |
-| H5 | **A private home for the child.** With `HOME` pointing to a private directory the run sends only the project's file and runs no hook of the user's settings. `--setting-sources project` exists in the CLI but keeps the memory in the context, so it is not enough on its own. | FACT | task 0.4 |
+| H4 | **Confirmed.** The launch of today (`HOME` kept) sends the global instruction file, the global rules, the memory of the run's directory and the project's own instruction file, and runs the hooks of the user's settings. | FACT | task 0.4, probe of 2026-12-10 |
+| H5 | **A private home for the child.** With `HOME` pointing to a private directory the run sends only the project's instruction file and runs no hook of the user's settings. `--setting-sources project` exists in the CLI but keeps the memory in the context, so it is not enough on its own. | FACT | task 0.4, probe of 2026-12-10 |
+
+**Task 0.4, the measurement.** The real CLI, a temporary `HOME`, the loopback stub that records every request, and a
+synthetic canary in the global instruction file, a global rule, a rule detail, the memory of the run's directory, a
+memory of another directory, the session history, the user configuration and settings, the installed and the private
+configuration of the toolkit, the folder of another reserve run, another checkout and the worktree's own instruction
+file; a hook in the user's settings that leaves a marker. The model of the stub makes no tool call, so only the
+context the CLI loads by itself is recorded.
+
+- *What the run of today sends:* the global instruction file, the global rules, the memory of the run's directory and
+  the project's instruction file; the hook of the user's settings runs. The other canaries are not in the context,
+  but nothing stops a command of the run from reading them (the denials named only the credential file, the
+  test-account store and the question queue: F32).
+- *The mechanism D12 uses:* the private home of H5, inside the run's temporary directory, plus the mandatory read
+  denials of the sandbox and the file tools. With it the run sends the project's instruction file only, and no hook of
+  the user's settings runs; the launcher names the gate of a reserve process in the settings it builds, so that one
+  keeps running.
+- *What the preamble gains:* the run follows the instruction files of its worktree and loads nothing else of the
+  machine; its commits carry the identity of the developer, which the launcher provides; it invents none and ends
+  `blocked` when git has none; no co-author trailer and no line that credits a tool or an AI. The settings the
+  launcher builds also set `includeCoAuthoredBy` off and the attribution texts empty, which the user's settings did
+  before.
+- The canary test of task 12.5 repeats the measurement with a command and a file-tool read of every canary, and
+  checks that the project's instruction file does leave (a detector that saw nothing would prove nothing).
 
 Choices taken where the tasks left room:
 
@@ -153,6 +176,17 @@ Choices taken where the tasks left room:
   watcher started with `--owner`, the skill-change line (only when the lock is the owner's, as in the main loop).
   A paused project still holds in `hold_while_paused` before that and emits `RESUMED` alone when the pause ends.
   Nothing is repeated after `RESUMED`: the same wait then announces the episode, as it would have without the pause.
+
+- **Task 12.1, the gate of the child.** The private home would hide from the gate of a reserve process the machine's
+  config piece, the module's state and the question queue: the launcher resolves the three in its own environment and
+  passes them (`CLAUDE_TOOLKIT_CONFIG_DIR`, `FALLBACK_MODE_HOME`, `ASK_QUEUE_DIR`), and names the installed gate by its
+  path in the settings it builds. The identity git commits with is read by the launcher in the worktree and handed to
+  the child in the environment (`GIT_AUTHOR_*`, `GIT_COMMITTER_*`), since the private home has no global git
+  configuration.
+- **Task 12.2, the list.** The mandatory locations are a list of the module (`sandbox.mandatory_denials()`), not a key
+  of the piece, so no machine can empty it. Beyond the locations D12 names it holds the rule details of the global
+  rules and the folders of every reserve run (`<state>/runs`): those hold the briefs and logs of other projects, which
+  a run of one project must not send.
 
 ## Goals / Non-Goals
 
