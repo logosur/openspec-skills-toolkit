@@ -131,8 +131,25 @@ def iter_lines_reverse(path, chunk=1 << 20):
 # before it (a skill load, the developer's last message). So a scan ends only after STALE_RUN_STOP stale-stamped records
 # in a row, never at the summary, and any record inside the window starts the count again. The longest run seen after a
 # compaction was 8 records; 64 leaves a wide margin and costs at most 63 more timestamped lines in the ordinary case.
+# The run is also capped in bytes: a transcript whose old records are huge (tool outputs of a megabyte or more) would
+# otherwise be read 64 lines deep, which is hundreds of megabytes and a scan over its budget instead of a plain None.
+# 8 MB of stale records in a row is far more than the stale block of the compactions surveyed (the summary is 15-26 KB) and degrades to the
+# old behaviour (stop at the old record) when a single record is that large.
 STALE_RUN_STOP = 64
+STALE_RUN_MAX_BYTES = 8 << 20
 _RE_COMPACT_SUMMARY = re.compile(rb'"isCompactSummary"\s*:\s*true')
+_SUMMARY_KEY = b'"isCompactSummary"'
+_SUMMARY_EDGE = 2048   # the flag sits after the (long) summary text, 0.5 KB from the end of the record in every one seen
+
+
+def is_compact_summary(line):
+    """True for the user record the app writes with the summary of a compaction. The flag is a short key at the edge of
+    the record, so only its first and last 2 KB are searched: searching a whole megabyte-long line costs a pass over it
+    for each of up to STALE_RUN_STOP lines."""
+    for edge in (line[-_SUMMARY_EDGE:], line[:_SUMMARY_EDGE]):
+        if _SUMMARY_KEY in edge and _RE_COMPACT_SUMMARY.search(edge):
+            return True
+    return False
 
 
 class Horizon:
@@ -140,23 +157,26 @@ class Horizon:
 
     `reads(line, ts)` says what to do with a raw line stamped `ts` (None when it has no stamp, which never ends a scan):
     'keep' it (inside the window, or unstamped), 'skip' it (older than the window but not yet proof that the scan left
-    it, so it cannot be what the scan looks for) or 'stop' (STALE_RUN_STOP stale records in a row: the window is over).
+    it, so it cannot be what the scan looks for) or 'stop' (STALE_RUN_STOP stale records, or STALE_RUN_MAX_BYTES of them,
+    in a row: the window is over).
     """
 
     def __init__(self, limit):
         self.limit = limit
         self.run = 0
+        self.run_bytes = 0
 
     def reads(self, line, ts):
         if ts is None:
             return 'keep'
         if ts >= self.limit:
-            self.run = 0
+            self.run = self.run_bytes = 0
             return 'keep'
-        if _RE_COMPACT_SUMMARY.search(line):
+        if is_compact_summary(line):
             return 'skip'   # stamped with the time of what it summarizes, not with the time it was written
         self.run += 1
-        return 'stop' if self.run >= STALE_RUN_STOP else 'skip'
+        self.run_bytes += len(line)
+        return 'stop' if self.run >= STALE_RUN_STOP or self.run_bytes >= STALE_RUN_MAX_BYTES else 'skip'
 
 
 def last_human_input(path, cutoff, with_text=False):

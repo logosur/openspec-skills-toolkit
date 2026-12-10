@@ -31,8 +31,21 @@ synthetic transcripts; at most 5 test files per command and no full suite (the c
       `python3 scripts/privacy-check.py`, `openspec validate fix-skill-seen-after-compaction --strict`.
       Evidence: `evidence/before-after.txt`.
 
-## 4. Not done here
+## 4. Review follow-ups (2026-12-10)
 
-- [ ] 4.1 `ctxread` counts a compaction at its summary's stale stamp (design D6). Own change; it alters when sessions are
+- [x] 4.1 The message gate finds a yes written before a compaction (`prior_dialog` uses a copy of `Horizon`, design D7).
+      Check: `PriorApprovalAfterCompactionTest` fails 4 of 6 on the hook of 8da12c9 (the 4 that need the scan to cross
+      the summary; the 2 guards pass) and passes on the fix. Evidence: `evidence/review-followups.txt`.
+- [x] 4.2 The copy cannot drift. Check: `HorizonParityTest` (3 tests) fails when any of the count, the reset, the summary
+      exemption, the byte cap or the head edge of the hook's copy is changed. Evidence: `evidence/review-followups.txt`.
+- [x] 4.3 The run is capped at 8 MB and the summary test searches the edges of the line. Check: the 2 MB case no longer
+      raises, and 20 stale 1 MB records are read at most 10 lines deep. Evidence: `evidence/review-followups.txt`.
+- [x] 4.4 The edges of the run have tests that fail when what they protect is broken (`StaleRunTest`, 9 tests): 63 stale
+      read past, 64 stop, restart by a recent record, summary not counted and not restarting, summary of 1 MB, 7 MB read
+      past, 9 MB stop, no raise on 2 MB records. Evidence: `evidence/review-followups.txt` (mutations).
+
+## 5. Not done here
+
+- [ ] 5.1 `ctxread` counts a compaction at its summary's stale stamp (design D6). Own change; it alters when sessions are
       recycled.
-- [ ] 4.2 Run in the cloud and integration into the main branch: the supervisor's.
+- [ ] 5.2 Run in the cloud and integration into the main branch: the supervisor's.
