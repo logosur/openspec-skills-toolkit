@@ -216,6 +216,11 @@ increased and the reason `credit_refused`, instead of ending it, until `runs.max
 - **THEN** the run is `pending` with `attempts` 1 and the reason `credit_refused`, the state says the provider is out
   of credit, one notice says that the work waits, and the other pending runs are not dispatched
 
+#### Scenario: A refusal printed on standard output
+- **GIVEN** a CLI that prints its API error with the credit-refusal status on standard output and no `RESULT` line
+- **WHEN** the runner records the run
+- **THEN** the run is `pending` with the reason `credit_refused`
+
 #### Scenario: Too many attempts
 - **GIVEN** a run refused `runs.max_attempts` times
 - **WHEN** the last refusal is recorded
@@ -285,11 +290,11 @@ through the runner's preamble or through the settings the launcher builds, never
 - **THEN** the commit is on the run's own feature branch and carries no attribution, as the preamble requires
 
 ### Requirement: The sandbox denies the machine's context to the reserve process
-The settings the launcher builds SHALL deny the reads of the global instruction files and rules, of the memory and
-session-transcript directory, of the session history, of the private configuration directory of the toolkit and of
-every path of `sandbox.other_checkouts`, for the shell sandbox and for the file tools. These denials SHALL be added
-even when the machine's `sandbox.deny_read` does not name them. The launcher SHALL refuse to start when one of them is
-missing from the settings it built.
+The launcher's settings SHALL deny reads of the whole home except an allow-list (the worktree, its git
+directories, the temporary directory, the allow-listed tools and `sandbox.allow_read`), for the shell and the
+file tools. The module's mandatory locations (design D12) and `sandbox.other_checkouts` SHALL be denied
+whatever the machine's piece says, and no allow-list entry SHALL re-open one. The launcher SHALL refuse to
+start when one is missing or re-opened.
 
 #### Scenario: A file of another checkout
 - **GIVEN** `sandbox.other_checkouts` naming another checkout that holds a file
@@ -311,6 +316,92 @@ missing from the settings it built.
 - **GIVEN** settings built without the denial of the memory directory
 - **WHEN** the launcher starts
 - **THEN** it exits with the launcher error code, records the reason and starts no CLI
+
+#### Scenario: The machine's piece cannot weaken the denials
+- **GIVEN** a machine piece with an empty `sandbox.deny_read` and a `sandbox.allow_read` that names the home, the
+  Claude configuration directory and the question queue
+- **WHEN** the settings of a run are built
+- **THEN** every mandatory location is still denied and none of them is re-opened
+
+#### Scenario: A file of the home that no rule names
+- **GIVEN** a file directly under the home, outside the worktree
+- **WHEN** the reserve process reads it with the shell and with the file-reading tool
+- **THEN** both reads are refused
+
+### Requirement: The check of a run runs in the run's sandbox
+The runner SHALL run the check of a run inside a sandbox built from the run's settings: the denied locations hidden,
+writes only to the worktree and a temporary directory, no network, a private home and an environment without the
+credential. Without the sandbox tool the check SHALL NOT run and the run SHALL end `failed`.
+
+#### Scenario: A check that reads the owner's data
+- **GIVEN** a check that reads a file of the home and connects to a loopback port
+- **WHEN** the run ends
+- **THEN** the check output holds neither the file's content nor a connection, and the worktree stays writable
+
+#### Scenario: No sandbox tool
+- **GIVEN** a machine without bubblewrap
+- **WHEN** the check would run
+- **THEN** it is not run and the run is `failed` with the reason `check_failed`
+
+### Requirement: The gate refuses a branch rewrite in a reserve process
+The gate SHALL deny, in a reserve process, a `git branch` that forces, deletes, moves, copies or sets an upstream,
+any `git branch` that names a protected branch, and a commit or cherry-pick on a protected branch.
+
+#### Scenario: The gate refuses a branch rewrite
+- **WHEN** a reserve process calls `git branch -f main HEAD` or `git branch -D develop`
+- **THEN** the gate denies the call
+
+### Requirement: A reserve run moves no ref but its own branch
+Before the model starts, the runner SHALL record every ref of the repository except the run's own branch and the
+remote-tracking refs, and the `HEAD` of every worktree. At the end it SHALL restore every ref and `HEAD` that
+changed and end the run `failed` with the reason `refs`, listing the refs with their values before and after.
+
+#### Scenario: A script that moves refs
+- **GIVEN** a run whose model, through a script, moves `main`, deletes `develop`, moves a tag, creates a tag and
+  switches the main checkout's `HEAD`
+- **WHEN** the run ends
+- **THEN** every one of them is back as before, the run's own commit stays on its branch, and the run is `failed`
+  with the reason `refs`
+
+#### Scenario: No snapshot
+- **GIVEN** the refs of the repository cannot be read
+- **WHEN** the runner starts the run
+- **THEN** the model is not started and the run is `failed` with the reason `refs`
+
+### Requirement: The commits of a reserve run carry the repository identity and no attribution
+At the end of a run, the runner SHALL check every new commit of the run's branch: author and committer SHALL be the
+identity the repository commits with, and the message SHALL NOT match the attribution pattern of the machine's
+authorship gate. A violation SHALL end the run `failed` with the reason `authorship`. The gate SHALL deny a push from
+a reserve process whose unpublished commits break the same rule.
+
+#### Scenario: Another author
+- **WHEN** the model commits with `--author` naming someone else
+- **THEN** the run is `failed` with the reason `authorship`
+
+#### Scenario: A co-author trailer
+- **WHEN** the model commits with a co-author trailer
+- **THEN** the run is `failed` with the reason `authorship`
+
+#### Scenario: A push of such a commit
+- **GIVEN** an unpublished commit with another author on the run's branch
+- **WHEN** the reserve process pushes the branch
+- **THEN** the gate denies the push
+
+### Requirement: A run is never left running
+A timeout SHALL end the whole process group of the model. A run that has been `running` for more than five minutes
+while its runner process and unit are both gone SHALL be recovered at the next dispatch: its refs restored and its
+commits checked as at a normal end, the run `failed` with the reason `runner_lost`, and the probe it held released.
+
+#### Scenario: A child of the model outlives the timeout
+- **GIVEN** a model that starts a background process and then sleeps past the timeout
+- **WHEN** the timeout fires
+- **THEN** the run is `failed` with the reason `timeout` and the background process is gone
+
+#### Scenario: A dead runner
+- **GIVEN** a run `running` for ten minutes, whose runner process is gone and whose unit is inactive, and which is
+  the probe of an expired latch
+- **WHEN** the next tick dispatches
+- **THEN** the run is `failed` with the reason `runner_lost`, a ref it moved is back, and the latch has no probe
 
 ### Requirement: The context of a reserve run has a detector
 `fallback-mode doctor` SHALL build the settings of a run, report each mandatory location as denied or not denied,
@@ -394,8 +485,9 @@ the gate SHALL let through only plain `fallback-mode` and `supervisor-lock` comm
 
 ### Requirement: The gate lets through one independent review per finished run
 The gate SHALL allow a read-only subagent for the review of a finished run when its description carries
-`[relay-review <run id>]` and its model is given, at most `relay_reviews_per_run` (default 1) times per run id and
-episode. Any other `Agent` call SHALL be denied.
+`[relay-review <run id>]`, its model names a family of `relay_review_models` (default `haiku`, `sonnet`) and its
+`subagent_type` is one of `relay_review_agent_types` (default `Explore`, `Plan`), at most `relay_reviews_per_run`
+(default 1) times per run id and episode. Any other `Agent` call SHALL be denied.
 
 #### Scenario: The first review
 - **GIVEN** an open episode and a finished run with id R
@@ -406,6 +498,10 @@ episode. Any other `Agent` call SHALL be denied.
 - **GIVEN** the call above was allowed
 - **WHEN** the supervisor calls `Agent` again with `[relay-review R]`
 - **THEN** the gate denies it
+
+#### Scenario: A review on an expensive model or a writing agent
+- **WHEN** the supervisor calls the marked review with the model `opus`, or with the agent type `general-purpose`
+- **THEN** the gate denies it and counts nothing
 
 #### Scenario: A review that is not marked
 - **GIVEN** the same supervisor
@@ -419,7 +515,9 @@ episode. Any other `Agent` call SHALL be denied.
 
 ### Requirement: The gate never breaks a session
 The gate SHALL let a call through and log the error when its input, its configuration or its own code fails, and
-SHALL do nothing when the state is missing, corrupt or stale, as today.
+SHALL do nothing when the state is missing, corrupt or stale, as today. In a reserve process
+(`CLAUDE_FALLBACK_RUN=1`) the gate SHALL fail closed instead: every such error SHALL deny the call, and a gate that
+cannot load its own library SHALL block it. The launcher SHALL refuse to start when the gate is not installed.
 
 #### Scenario: Malformed input
 - **WHEN** the hook receives `{not json`
@@ -429,6 +527,16 @@ SHALL do nothing when the state is missing, corrupt or stale, as today.
 - **GIVEN** no state file
 - **WHEN** a session calls `Agent`
 - **THEN** the hook prints nothing
+
+#### Scenario: An error in a reserve process
+- **GIVEN** a reserve process
+- **WHEN** the hook receives `{not json`, or a `git -C / merge` whose branch it cannot read
+- **THEN** it denies the call
+
+#### Scenario: No gate installed
+- **GIVEN** no `fallback-gate` in the hooks directory
+- **WHEN** the launcher starts
+- **THEN** it exits 3 and starts no CLI
 
 ### Requirement: A session stays on its own model and provider
 No piece of the module or of the supervision SHALL change the model or the provider of a running session, and none
