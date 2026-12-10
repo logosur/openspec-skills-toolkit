@@ -148,7 +148,8 @@
     "check_memory_max_mib": 8192,
     "tasks_max": 1024,
     "memory_swap_max_mib": 2048,
-    "tmpfs_max_mib": 256
+    "tmpfs_max_mib": 256,
+    "disk_foreign_margin_mib": 1024
   },
   "excluded_projects": [],
   "bin_dir": "~/.local/bin",

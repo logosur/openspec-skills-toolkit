@@ -99,11 +99,14 @@ DEFAULTS = {
     # `tasks_max` and `memory_swap_max_mib`: the processes and threads, and the swap, of a run's unit (`TasksMax`,
     # `MemorySwapMax`, design D18.9). `tmpfs_max_mib`: the largest size of each private temporary file system of the
     # run's sandboxes (`/tmp`, `/var/tmp`, `/dev/shm`), at most an eighth of `disk_max_mib`; the cap counts them.
+    # `disk_foreign_margin_mib` (a whole number, 0 or more): what other processes may write to a run's disks while it
+    # runs before the net loss of free space stops the run for its cap; what no walk sees of the run may use the same
+    # room, and what it is seen to write stays within `disk_max_mib` (design D18.10). 0 leaves no margin.
     'runs': {'max_parallel': 2, 'timeout_min': 240, 'fail_streak': 3, 'max_attempts': 5, 'credit_retry_min': 60,
              'import_max_blob_mib': 64, 'import_max_growth_mib': 256, 'import_max_growth_entries': 20000,
              'checkout_max_mib': 8192, 'checkout_max_entries': 1000000, 'disk_max_mib': 4096,
              'disk_min_free_mib': 2048, 'check_timeout_min': 30, 'check_memory_max_mib': 8192,
-             'tasks_max': 1024, 'memory_swap_max_mib': 2048, 'tmpfs_max_mib': 256},
+             'tasks_max': 1024, 'memory_swap_max_mib': 2048, 'tmpfs_max_mib': 256, 'disk_foreign_margin_mib': 1024},
     'excluded_projects': [],   # machine list; a project declares `excluded` in its own toolkit-override instead
     'bin_dir': '~/.local/bin',
     'bin_links': [],
@@ -124,6 +127,8 @@ NESTED_POSITIVE = {'provider': ('start_wait_s',),
                             'import_max_blob_mib', 'import_max_growth_mib', 'import_max_growth_entries',
                             'checkout_max_mib', 'checkout_max_entries', 'disk_max_mib', 'disk_min_free_mib',
                             'check_timeout_min', 'check_memory_max_mib', 'tasks_max', 'tmpfs_max_mib')}
+# Keys whose value must be a whole number: a fraction of a MiB there is a mistake, not a setting.
+NESTED_INTEGER = {'runs': ('disk_foreign_margin_mib',)}
 
 
 def _number(value) -> bool:
@@ -144,7 +149,7 @@ def _entry_ok(value, default) -> bool:
     return False
 
 
-def _nested(value, default: dict, positive=()) -> dict:
+def _nested(value, default: dict, positive=(), integer=()) -> dict:
     """`value` merged over `default` entry by entry: an entry of the wrong shape keeps the default."""
     if not isinstance(value, dict):
         return _copy(default)
@@ -153,7 +158,8 @@ def _nested(value, default: dict, positive=()) -> dict:
         got = value.get(key, dflt)
         if isinstance(dflt, dict):
             out[key] = _nested(got, dflt)
-        elif _entry_ok(got, dflt) and not (key in positive and not got):
+        elif _entry_ok(got, dflt) and not (key in positive and not got) \
+                and not (key in integer and not isinstance(got, int)):
             out[key] = list(got) if isinstance(got, list) else got
         else:
             out[key] = _copy(dflt)
@@ -192,7 +198,7 @@ def load() -> dict:
         if key == 'threshold_pct_by_window':
             cfg[key] = _percent_map(nested.get(key), default)
         elif isinstance(default, dict):
-            cfg[key] = _nested(nested.get(key), default, NESTED_POSITIVE.get(key, ()))
+            cfg[key] = _nested(nested.get(key), default, NESTED_POSITIVE.get(key, ()), NESTED_INTEGER.get(key, ()))
     cfg['windows'] = cfg['windows'] or list(DEFAULTS['windows'])
     return {key: _copy(cfg[key]) for key in DEFAULTS}
 

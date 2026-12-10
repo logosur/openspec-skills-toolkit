@@ -7299,7 +7299,8 @@ class DiskWatchdogPollTests(Base):
             patch.start()
             self.addCleanup(patch.stop)
         cfg = C.load()
-        cfg['runs'] = dict(cfg['runs'], disk_max_mib=1, disk_min_free_mib=0)
+        # no margin for others' writes: what these tests lose stands for what the run holds unseen
+        cfg['runs'] = dict(cfg['runs'], disk_max_mib=1, disk_min_free_mib=0, disk_foreign_margin_mib=0)
         self.watchdog = RUN.disk_watchdog(self.clone, cfg)
         self.assertIsNone(self.watchdog.poll(None, True))   # the first walk: the run's room is known from here
         walk = mock.patch.object(RUN, '_disk_use', wraps=RUN._disk_use)
@@ -7382,9 +7383,9 @@ class DiskWatchdogNetLossTests(Base):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def watchdog(self, cap_mib, **runs_over):
+    def watchdog(self, cap_mib, margin_mib=0):
         cfg = C.load()
-        cfg['runs'] = dict(cfg['runs'], **dict({'disk_max_mib': cap_mib, 'disk_min_free_mib': 1}, **runs_over))
+        cfg['runs'] = dict(cfg['runs'], disk_max_mib=cap_mib, disk_min_free_mib=1, disk_foreign_margin_mib=margin_mib)
         return RUN.disk_watchdog(self.clone, cfg)
 
     def write(self, name, mib):
@@ -7431,6 +7432,42 @@ class DiskWatchdogNetLossTests(Base):
         self.in_flight(20)
         self.assertIsNone(self.polls(watchdog))
         self.assertEqual(watchdog.streak, 0)
+
+    def test_the_margin_for_others_writes_is_shared_with_what_no_walk_sees(self):
+        """Design D18.10 (panel, option D): `runs.disk_foreign_margin_mib` leaves room for what other processes
+        write to the run's disks while it runs. The default is 1024 MiB; what the run is seen to write stays within
+        the cap; what it holds unseen and what others write share the margin, and past the cap and the margin
+        together at two polls in a row the run is stopped. The reason gives what the walk measured, the net loss and
+        the part no walk explains. The disk's free space is a fake here, the files and the walk are real."""
+        self.assertEqual(C.DEFAULTS['runs']['disk_foreign_margin_mib'], 1024)
+        free = {'others': 0}   # what other processes wrote to the tmpfs, as its free space shows it
+        real = I.free_bytes
+        patch = mock.patch.object(RUN.I, 'free_bytes', side_effect=lambda path: real(path) - free['others'])
+        patch.start()
+        self.addCleanup(patch.stop)
+        with self.subTest('others write 900 MiB while the run writes 30 MiB: not stopped'):
+            watchdog = self.watchdog(64, 1024)
+            self.write('visible.bin', 30)
+            free['others'] = 900 * RUN.MIB
+            self.assertIsNone(self.polls(watchdog))
+            self.assertEqual(watchdog.streak, 0)
+        with self.subTest('the same with a margin of 0: stopped, as with the cap alone'):
+            free['others'] = 0
+            watchdog = self.watchdog(64, 0)
+            self.write('visible-2.bin', 30)
+            free['others'] = 900 * RUN.MIB
+            self.assertEqual(self.polls(watchdog), 'disk_cap')
+            self.assertRegex(watchdog.why, r'lost 930 MiB since it started, 900 MiB more than the walk measured it '
+                             r'wrote \(30 MiB\), past the 64 MiB')
+        with self.subTest('unseen and others past the cap and the margin: stopped at the second poll'):
+            watchdog = self.watchdog(64, 1024)   # made now: what others wrote so far is part of its start
+            self.in_flight(62)
+            free['others'] += 1030 * RUN.MIB
+            self.assertIsNone(watchdog.poll(None, True))
+            self.assertEqual(watchdog.streak, 1)
+            self.assertEqual(watchdog.poll(None, False), 'disk_cap')
+            self.assertRegex(watchdog.why, r'lost 1092 MiB since it started, 1092 MiB more than the walk measured it '
+                             r'wrote \(0 MiB\), past the 1088 MiB')
 
 
 class RunDiskBoundTests(RunBase):
@@ -7652,7 +7689,7 @@ class RunDiskBoundTests(RunBase):
             fh.write(b'\1' * (3 * RUN.MIB))
             os.fsync(fh.fileno())
         cfg = C.load()
-        cfg['runs'] = dict(cfg['runs'], disk_max_mib=1, disk_min_free_mib=0)
+        cfg['runs'] = dict(cfg['runs'], disk_max_mib=1, disk_min_free_mib=0, disk_foreign_margin_mib=0)
         watchdog = RUN.disk_watchdog(clone, cfg)
         # a walk every 2 seconds instead of 30: the deletion is only seen by a walk, as in a real run
         with mock.patch.object(RUN, 'DISK_POLL_S', 2):
@@ -8554,8 +8591,19 @@ class ConfigTests(Base):
                                        'checkout_max_mib': 8192, 'checkout_max_entries': 1000000,
                                        'disk_max_mib': 4096, 'disk_min_free_mib': 2048, 'check_timeout_min': 30,
                                        'check_memory_max_mib': 8192, 'tasks_max': 1024,
-                                       'memory_swap_max_mib': 2048, 'tmpfs_max_mib': 256})
+                                       'memory_swap_max_mib': 2048, 'tmpfs_max_mib': 256,
+                                       'disk_foreign_margin_mib': 1024})
         self.assertTrue(C.active(cfg))
+
+    def test_config_the_margin_for_others_writes_is_a_whole_number_of_zero_or_more(self):
+        """Design D18.10: `runs.disk_foreign_margin_mib` takes 0 (no margin) or any whole number above it; a
+        negative number, a fraction, a string or a boolean keeps the default."""
+        for good in (0, 1, 2048):
+            self.set_config({'runs': {'disk_foreign_margin_mib': good}})
+            self.assertEqual(C.load()['runs']['disk_foreign_margin_mib'], good, good)
+        for bad in (-1, 1.5, 512.0, '1024', True, None, [1]):
+            self.set_config({'runs': {'disk_foreign_margin_mib': bad}})
+            self.assertEqual(C.load()['runs']['disk_foreign_margin_mib'], 1024, bad)
 
     def test_config_wrong_type_keeps_the_default(self):
         self.set_config({'enabled': 'yes', 'threshold_pct': '85', 'tick_interval_s': -5, 'windows': 'five_hour',
