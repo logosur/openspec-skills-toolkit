@@ -13,6 +13,8 @@ Usage
       --live also exchanges the token and asks the service whether each configured app is readable.
       One more line says the fastlane version, or that it is absent; fastlane is optional and never changes the code.
   stores url PROVIDER [APP] [PAGE]       console address (browser) of the account, an app or a page of an app
+      Google Play pages for its quality requirements: vitals (Android vitals: memory and stability) and
+      bundle-explorer (DEX size of each app bundle).
   stores public APP [--json]             is the public store page up (no key needed); exit 4 when it is not
   stores tracks APP [--limit N] [--json]    Google Play: tracks and releases, rollout fraction
   stores reviews APP [--limit N] [--json]   Google Play: recent reviews (the service gives only the last week)
