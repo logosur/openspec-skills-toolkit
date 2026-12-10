@@ -565,6 +565,60 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
   `InstallTests.test_install_every_entry_point_the_module_installs_executable_is_executable_in_git`,
   `RunOutputTests.test_run_output_the_export_keeps_a_bounded_tail_of_its_gits_output` (544 MB peak before, bounded
   after).
+- [x] 19.15 The eighth review, major 1: a directory a run hides by its mode is widened through its own descriptor
+  and measured, and whatever the walk cannot open or list counts as past the cap; directory blocks count, a file
+  with several links once (D18.9). Check:
+  `RunDiskBoundTests.test_disk_a_directory_hidden_with_chmod_is_measured_or_counts_as_past_the_cap`,
+  `RunDiskBoundTests.test_disk_the_walk_counts_directories_once_per_hard_link_and_blocks_of_sparse_files` (each
+  fails against the runner of 4b5a7d4). Evidence: the reviewer's `hide` scenario (200 MiB in a mode-000 directory,
+  cap 64 MiB), before `done` after 57 s, after `disk_cap` with model exit 143, 8 s into the runner; its check
+  variant, before check exit 0, after the check stopped (exit -15, `check_failed`), 14 s into the runner.
+- [x] 19.16 The eighth review, major 2: every removal of the launcher, the check and the runner restores modes and
+  retries; the runner removes the launcher's directory once the model's group is gone and the check's after it;
+  the queue sweeps the tagged directories of its own ended runs that no living process holds (D18.9). Check:
+  `LauncherTests.test_launcher_removes_its_temporary_directory_whatever_modes_the_cli_left`,
+  `RunDiskBoundTests.test_disk_the_runner_removes_what_the_launcher_and_the_check_left_whatever_their_modes`,
+  `RunDiskBoundTests.test_disk_the_queue_sweeps_temporaries_no_living_process_holds`. Evidence: the reviewer's
+  `kill` scenario with a one-minute timeout, before 89 MiB of the launcher's directory left at the end, after the
+  directory gone a minute into the run; a SIGKILL of the launcher, its directory removed by the runner; the `hide`
+  scenario's mode-000 directories removed with their runs.
+- [x] 19.17 The eighth review, minor 1: the free space of the run's file systems read every second, a walk at once
+  when they lost more than the room left; files held open after deletion count (D18.9). Check:
+  `RunDiskBoundTests.test_disk_a_burst_is_seen_within_seconds_not_at_the_next_walk` (its bound, `taken < 20`,
+  separates the poll of each second, about 3 s here, from the 30-second walk; on a loaded machine it can fail, and
+  it is not loosened), `RunDiskBoundTests.test_disk_files_held_open_after_deletion_count_toward_the_cap`. Evidence:
+  the reviewer's `burst` scenario (cap 64 MiB), before the free space down at least 770 MiB and the stop at the
+  30-second walk, after (400 MiB attempted) its worst sample 174 MiB down, 139 MiB in the run's directories, and
+  `disk_cap` 9 s into the runner, the space back once the run ended.
+- [x] 19.18 The eighth review, minor 2: every tmpfs of the launcher's, the check's and the export's sandboxes sized
+  (`runs.tmpfs_max_mib`, at most an eighth of the cap), their root, `/dev` and hidden directories read-only, the
+  check without user namespaces (`--disable-userns`, or not run), and in the run's own cgroup the memory-backed
+  files counted every second (D18.9). Check:
+  `RunDiskBoundTests.test_disk_every_tmpfs_of_the_launchers_the_checks_and_the_exports_sandbox_is_sized_and_the_rest_read_only`,
+  `RunDiskBoundTests.test_disk_a_check_whose_user_namespaces_cannot_be_forbidden_is_not_run`,
+  `RunDiskBoundTests.test_disk_without_its_own_cgroup_the_sized_tmpfs_take_their_size_off_the_cap`,
+  `RunDiskBoundTests.test_disk_in_the_runs_own_cgroup_files_in_memory_count_toward_the_cap`,
+  `RunDiskBoundTests.test_disk_a_runner_in_its_own_cgroup_counts_a_tmpfs_no_walk_sees` (real kernel, a transient
+  scope), `LauncherTests.test_launcher_the_outer_sandbox_has_temporary_directories_of_the_configured_size_and_a_read_only_root`
+  (each fails with its change undone) and `LauncherContextRealCliTests` (11 tests, the real CLI on the read-only
+  root). Evidence: the reviewer's probe, before the check's `/tmp`, `/var/tmp` and `/dev/shm` at 7816 MiB and
+  `unshare -Urm … mount -t tmpfs` mounted, after 8 MiB each with ENOSPC, `/`, `/dev`, `/etc` and `/var` read-only
+  and `unshare` refused; a run that keeps 96 MiB in the CLI's own `/dev/shm`, `disk_cap` 2 s into a runner in its
+  own scope, `done` with 16 MiB in the same scope, and `done` outside a scope (the residual of D18.9).
+- [x] 19.19 The eighth review, minor 3: the run's unit carries `TasksMax` and `MemorySwapMax` (D18.9). Check:
+  `RunDiskBoundTests.test_disk_the_runs_unit_bounds_its_tasks_and_its_swap`. Evidence: a real `systemd-run --user`
+  unit with the dispatcher's properties reads `TasksMax=1024` and `MemorySwapMax=2147483648`, and its cgroup's
+  `pids.max` and `memory.swap.max` say the same.
+- [x] 19.20 The eighth review, minor 4: the gate of a run refuses with one text every path outside its reach and
+  every inline interpreter source, the question queue's path included (D18.9). Check:
+  `GateKimiTests.test_gate_kimi_a_run_gets_one_refusal_for_every_path_outside_what_it_reaches` (15 failures against
+  the previous gate: the wrong guess passed while the queue's path got the queue's own text).
+- [x] 19.21 Follow-up of 19.17: the deleted files a non-dumpable process of a user namespace holds (the CLI's
+  `apply-seccomp`) are measured by copying its descriptors with `pidfd_getfd`, every thread's table read, and a
+  deleted file that is only mapped counts as unmeasurable (D18.9). Check:
+  `RunDiskBoundTests.test_disk_a_process_not_dumpable_in_a_user_namespace_is_measured_through_its_descriptors`.
+  Evidence: before, every run with the real CLI stopped as `disk_cap` because that process's descriptor list could
+  not be read; after, the real-CLI tests and the scenarios above end as they should.
 
 ## 13. On the context, on a real reserve provider
 
