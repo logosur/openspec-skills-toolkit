@@ -1228,5 +1228,45 @@ and removed outside it, and ended under it again. While its settler lives no tic
 that finds a `settling` run whose settler died takes it over and ends it as it was to end, so the removal is never
 lost and the queue never waits. A settling run still holds its project, its worktree and its place in the queue.
 
+**Each step of settling is recorded before the next (the eleventh review, major A).** Taking a run over used to
+settle its clone again from the start: a settler SIGKILLed while it removed the clone (the loose files at the top go
+first) left `.git` whole and the tree half gone, and the next tick exported that tree as a second quarantine ref that
+deleted the project's files, recorded as the run's result while the good ref was named nowhere; when the removal had
+reached `.git`, the run ended `imported: false` with the good ref in place. `isolation.settle` now writes
+`settled.json` in the run's directory, flushed to the disk with its directory, for the clone `prepare` made (its
+`root`): `exported` with the commit and the pack once the export is done, then `removing` with what the import found
+(or the error that stopped it) before the first file of the clone goes. Whoever settles the run again, a tick, `run
+stop` or the runner, reads it first: with `removing` it only removes what is left and returns what was found before
+(the import is never repeated and no clone is read); with `exported` it imports the exported commit and does not read
+the clone again (a check or a settler killed after the export may have changed it); without a mark for that clone it
+does everything. A run the queue starts again gets a new clone, so the mark of the old one is ignored; an export's
+scratch directory left by a dead settler is removed before the next export. A settler that ended but was not reaped
+(a zombie, state `Z` or `X` in `/proc/<pid>/stat`) counts as dead. Checked with real SIGKILLs at each point
+(`RunGuardTests`, the reviewer's `killmid.py`).
+
+**The stop reason names the growth in memory (minor D).** When the growth of the run's files in memory counted
+toward the net loss rule, the reason says *plus N MiB its files in memory grew* after the figures of the disks;
+without it, a run could read as stopped below its cap. In the poll of each second, the space the disks lost since the
+last walk never counts below 0 (minor C): before, space another process freed hid the growth in memory from that poll,
+and with it the walk that compares the growth with the cap.
+
+**Known limits, not fixed (minor D).**
+- *A settler alive but hung* keeps its run `settling`, and the run its project, its worktree and its place, with no
+  deadline: taking the run over while its settler lives would run two settlements of one clone against each other
+  (one removing what the other exports), which is the failure the claim exists to prevent. A settler is a tick or a
+  `run stop`: its git commands have their time limits, its removal has none. One that hangs has to be stopped by its
+  pid; the next tick then takes the run over.
+- *A run root on a tmpfs inside the run's unit* counts what it writes there twice: the free space of that tmpfs
+  (`lost`) and the cgroup's `shmem` (`growth`). It fails on the safe side (a stop that may come at half the cap); no
+  queued run's root is on a tmpfs on the machines measured, where the temporary directory is a disk.
+- *A settler killed inside the import*, after the new ref was written and before `removing` was, leaves a second
+  settlement to import the same exported commit again: a second ref with the same commit, never another tree.
+
+**Tests that do not depend on the rest of the machine (minor C).** The tests of the disk watchdog's rules read the
+free space and the entries of a disk only the run uses (`QuietDisk`: the real files under the clone plus what the
+test holds in flight), or hold them still where the rule under test is another; the test of a file in flight hides 32
+new MiB beside the clone, on `/dev/shm` where it has room (a file the clone held from the start and then hid took no
+new space and is the control that does not stop: major B).
+
 **Rejected.** A margin for others' writes on the entries; moving the clone to a tmpfs (memory for disk, throttled by
 `MemoryHigh`); any rule that tries to tell the run's hidden bytes from others' frees (no signal attributes them).
