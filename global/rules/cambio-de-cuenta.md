@@ -24,6 +24,13 @@ tener que reanudarlas una a una.
   en su transcripción. El registro de la app (`main.log`) dice qué sesiones cerró con tareas vivas; `account-switch` las
   anota como «tasks» al servir la lista (puede ser después de detectar el cambio) y les envía un aviso propio. Todo aviso
   dice que el proceso y lo que tenía en segundo plano murieron: la sesión comprueba qué estaba en vuelo antes de seguir.
+- **Todos los proyectos, también los que están en pausa.** De un proyecto en pausa solo trabaja lo que pidió el
+  desarrollador (el freno de la pausa para cualquier otro aviso), así que sus sesiones cortadas a media respuesta, las
+  que perdieron tareas en segundo plano y su sesión de preguntas entran en la lista como las demás, marcadas «proyecto
+  en pausa». Su texto añade que el proyecto sigue en pausa: terminar solo lo que él pidió en esa sesión, sin empezar
+  nada más ni reanudarlo. El freno de la pausa deja pasar exactamente ese aviso a las sesiones de la lista. La
+  supervisora de un proyecto en pausa que solo esperaba en su vigilante no entra: durante la pausa ese vigilante solo
+  duerme, y la reanudación del proyecto ya la despierta.
 - Si la cuenta nueva tampoco tiene uso, el cambio espera a que vuelva (`not_before`) y nadie lo reclama antes.
 
 ## Lo que hace el agente

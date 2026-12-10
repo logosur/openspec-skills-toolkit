@@ -29,6 +29,11 @@ mecánica la lleva `~/.claude/scripts/project-pause`.
   y el freno de la pausa deja pasar exactamente ese texto. Solo sirve para recargar la skill (`beat --skill-seen`): no
   reanuda el proyecto, no retoma trabajo, no lanza ni escribe a sesiones y no toca las rutinas. Vigilar las sesiones de
   su proyecto es responsabilidad de la supervisora, esté en pausa o no.
+- **Un cambio de cuenta sí llega:** si el cambio corta una sesión del proyecto que hacía algo pedido por el
+  desarrollador (a media respuesta, con tareas en segundo plano o con un diálogo de preguntas abierto), recibe el aviso
+  de reanudación como las de cualquier proyecto, con una frase que recuerda la pausa, y el freno de la pausa deja pasar
+  exactamente ese aviso. Termina solo lo que él pidió en esa sesión y no reanuda el proyecto. La supervisora que solo
+  dormía en su vigilante no recibe nada (ver `cambio-de-cuenta.md`).
 - Las rutinas globales del proyecto quedan desactivadas.
 - En `heavy-job`, sus trabajos esperan detrás de los de los proyectos activos.
 - **Lo que el desarrollador escribe en una sesión pasa y es una orden:** la sesión hace su primer paso en ese mismo
