@@ -615,7 +615,11 @@ back only the run's own branch, through checks that compute every object name th
 4. **Export, inside a sandbox.** When the model ends, the runner reads the clone through git only inside bubblewrap
    (`isolation.export_command`): `--unshare-all`, `/` read-only, the home, `/tmp`, `/var/tmp`, `/run` and `/dev/shm`
    empty, the mandatory denials hidden, the clone bound read-only, its `objects/info` (alternates, commit-graph) under
-   an empty tmpfs, a stripped environment with the hardened git variables and `GIT_DIR` named. First
+   an empty tmpfs, a stripped environment with the hardened git variables and `GIT_DIR` named. The clone's `.git`,
+   its `objects` and its `objects/info` must be real directories (checked with `lstat` before bubblewrap starts):
+   git follows a `gitdir:` file named by `GIT_DIR` and bubblewrap follows a symbolic link, so either would read a git
+   directory of the run's choosing past the emptied `objects/info`; the run fails `import` instead (found by the
+   re-run of the review's probe test_c against D15, which the export refused only by accident). First
    `rev-parse --verify refs/heads/<branch>^{commit}`; then `pack-objects --stdout --revs --thin <tip> ^<start>`,
    whose standard output goes to a file the runner opened in the run's state directory, with a timeout and a file
    size limit. The export runs before the check, so the check's code cannot change what is imported. Without

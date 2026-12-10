@@ -197,7 +197,7 @@ Rules for every task:
 
 ## 14. The independent security review (D13; 2026-12-10)
 
-Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.py`, run with
+Where D15 deleted a test named here, the check names the test that replaced it. Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.py`, run with
 `python3 -m unittest scripts.toolkit.tests.pieces.test_fallback_mode.<Class>[.<test>]`.
 
 - [x] 14.1 The check runs in the run's sandbox (`guard.check_command`, bubblewrap from the run's settings), and is not
@@ -211,8 +211,8 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
   ref and `HEAD` and fails the run with reason `refs` (D13.2). Check:
   `GateKimiTests.test_gate_kimi_branch_rewrites_and_protected_branch_names_are_denied`,
   `GateKimiTests.test_gate_kimi_a_commit_or_cherry_pick_on_a_protected_branch_is_denied`,
-  `RunGuardTests.test_run_guard_refs_outside_the_runs_branch_are_put_back_and_the_run_fails`,
-  `LauncherContextRealCliTests.test_launcher_real_cli_a_linked_worktree_commits_and_the_runner_undoes_its_other_refs`
+  `RunGuardTests.test_run_guard_refs_the_run_moves_stay_in_its_private_clone`,
+  `LauncherContextRealCliTests.test_launcher_real_cli_the_developers_repository_is_out_of_the_runs_reach`
   (the real CLI on a linked worktree: the refs of the common directory are writable in its sandbox, so the
   snapshot is the guarantee).
   *Superseded by D15 (section 16): the run works in a private clone; the snapshot, the restore and the linked
@@ -231,7 +231,7 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
   `RunGuardTests.test_run_guard_a_commit_with_another_identity_fails_the_run`,
   `RunGuardTests.test_run_guard_a_commit_with_another_committer_fails_the_run`,
   `RunGuardTests.test_run_guard_a_commit_message_with_attribution_fails_the_run`,
-  `GateKimiTests.test_gate_kimi_a_push_of_commits_with_another_identity_or_attribution_is_denied`.
+  `GateKimiTests.test_gate_kimi_every_push_is_denied_the_runner_publishes`.
   *The gate's push check is superseded by D15.6 (the gate denies every push; the runner pushes): 16.5.*
 - [x] 14.5 The gate fails closed in a reserve process; the launcher exits 3 without the gate (D13.5). Check:
   `GateKimiTests.test_gate_kimi_any_error_of_the_gate_denies_in_a_reserve_process`,
@@ -269,32 +269,32 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
 
 ## 15. The second security review (D14; 2026-12-10)
 
-Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.py`, run with
+Where D15 deleted a test named here, the check names the test that replaced it. Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.py`, run with
 `python3 -m unittest scripts.toolkit.tests.pieces.test_fallback_mode.<Class>[.<test>]`; each reproduces a probe of
 the review and now defeats it.
 
 - [x] 15.1 Git outside the sandbox runs nothing a repository file names: hardened calls in the guard, the runner, the
   queue and the gate, with the directories and identity recorded before the model started; the check mounts `.git`
   read-only, refuses without it and gets private temporary directories (D14.1). Check:
-  `RunGuardHardeningTests.test_run_guard_hardened_git_runs_no_program_a_planted_git_dir_names` (probe test_d, with a
+  `RunIsolationTests.test_isolation_hardened_git_runs_no_program_a_planted_git_dir_names` (probe test_d, with a
   control that the plant runs a program for ordinary git),
-  `RunGuardHardeningTests.test_run_guard_the_check_cannot_rewrite_the_worktrees_git_pointer` (probe test_c end to
-  end), `RunGuardHardeningTests.test_run_guard_the_check_needs_a_git_pointer_and_gets_private_temporary_directories`,
-  `RunGuardHardeningTests.test_run_guard_a_snapshot_without_the_recorded_directories_fails_closed` (a record of the
+  `RunIsolationTests.test_isolation_the_check_cannot_write_the_git_directory_of_the_clone` (probe test_c end to
+  end), `RunIsolationTests.test_isolation_the_check_needs_a_real_git_pointer_and_gets_private_temporary_directories`,
+  `RunIsolationTests.test_isolation_without_its_own_repository_the_model_never_starts` (a record of the
   older format: refs put back, remote-tracking refs left alone, commits not trusted).
   *The record of git directories is superseded by D15.1 (the isolation record); the hardening stays: 16.2.*
 - [x] 15.2 The common git directory is written only where a run works (`denyWrite`), and files planted there are
   moved aside with reason `git_state` (D14.2). Check:
-  `LauncherContextRealCliTests.test_launcher_real_cli_the_common_git_directory_is_written_only_where_a_run_works`
+  `LauncherContextRealCliTests.test_launcher_real_cli_the_developers_repository_is_out_of_the_runs_reach`
   (the real CLI: commit, log, status, diff, stash, rebase, worktree list and push work; fifteen plants refused by
   the sandbox and the other two moved aside; the main checkout's next commit has one parent),
-  `RunGuardHardeningTests.test_run_guard_files_planted_in_the_common_git_directory_are_moved_aside`,
+  `RunIsolationTests.test_isolation_merge_head_locks_and_state_files_of_the_run_never_reach_the_developer`,
   `LauncherContextRealCliTests.test_launcher_real_cli_the_main_checkout_stays_usable_while_a_run_works` (no mask
   that makes git report a merge, bisect or rebase under way appears on the disk during a run; the developer's
   `status`, `log`, `fsck` and `rebase` are clean after it).
   *Superseded by D15 (no `denyWrite`, no `git_state`): 16.4.*
 - [x] 15.3 The authorship check walks the history the objects hold and hashes every commit again (D14.3). Check:
-  `RunGuardHardeningTests.test_run_guard_authorship_sees_the_history_the_objects_hold` (one subtest each for grafts,
+  `RunIsolationTests.test_isolation_authorship_sees_the_history_the_objects_hold` (one subtest each for grafts,
   a shallow file and a replace ref, each with a control that the plant hides the commit from ordinary git).
 - [x] 15.4 A run never reads another run's temporary files nor the system temporary directories (D14.4). Check:
   `LauncherContextRealCliTests.test_launcher_real_cli_a_run_never_reads_another_runs_temporary_files` (probe test_f),
@@ -303,8 +303,8 @@ the review and now defeats it.
   parent and in each system temporary directory).
 - [x] 15.5 Remote-tracking refs are recorded and put back without failing the run; a queued run's push is checked
   from its recorded boundary (D14.5). Check:
-  `RunGuardHardeningTests.test_run_guard_remote_tracking_refs_are_put_back_without_failing_the_run`,
-  `GatePushBoundaryTests.test_gate_a_queued_runs_push_is_checked_from_its_recorded_boundary` (with a control that a
+  `RunIsolationTests.test_isolation_the_runner_pushes_a_done_run_and_nothing_else`,
+  `GateKimiTests.test_gate_kimi_every_push_is_denied_the_runner_publishes` (with a control that a
   forged remote-tracking ref hides the commit outside a run).
   *Superseded by D15.6: 16.5.*
 - [x] 15.6 A gate that does not decide in time blocks the call (D14.6). Check:
@@ -313,7 +313,7 @@ the review and now defeats it.
   `GateDeadlineTests.test_gate_with_a_hanging_git_the_call_is_denied_within_the_bound`,
   `LauncherContextTests.test_launcher_the_gate_of_a_reserve_process_keeps_running_and_commits_carry_no_attribution`.
 - [x] 15.7 The restore is compare-and-swap against the record taken when the model ended (D14.7). Check:
-  `RunGuardHardeningTests.test_run_guard_the_restore_leaves_a_ref_moved_after_the_run_ended`,
+  `RunIsolationTests.test_isolation_a_branch_the_developer_moved_during_the_run_is_not_touched`,
   `RunGuardTests.test_run_guard_a_run_whose_runner_died_ends_runner_lost_and_frees_the_probe`.
   *Superseded by D15.5 (the import moves only the run's branch, compare-and-swap or fast-forward): 16.3.*
 - [x] 15.8 The review's probes re-run against the final head: `probe2` test_c (the check's plant of `.git` is
@@ -366,7 +366,15 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
   failed in the cloud, run under a fake `GIT_AUTHOR_*`, `GIT_COMMITTER_*` and `GIT_CONFIG_*`).
 - [x] 16.8 Every probe of the three reviews (`probe_review`, `gate_probe`, `probe2` and `probe2b` a-f, the graft
   probe, `probe3` 1-7, the hardened, symbolic-ref and packed probes) re-run against D15 with the real CLI, bubblewrap
-  and a loopback endpoint: each attack fails (the per-finding lines are in the change's verification note).
+  and a loopback endpoint: each attack fails. The probes were throwaway scripts; their per-finding results are in
+  the project's `Estado.md` entry of 2026-12-10 in the vault, and the tests of 16.1-16.7 and 16.9 are their
+  regression tests in this repository.
+- [x] 16.9 The export reads only a real `.git` directory with real `objects` and `objects/info` directories: a
+  `gitdir:` file or a symbolic link in their place (which made git or bubblewrap read a git directory of the run's
+  choosing) fails the run `import` and imports nothing (D15.4). Check:
+  `RunIsolationTests.test_isolation_a_git_file_or_link_in_place_of_the_clones_git_directory_is_never_read` (with a
+  control: without the check, the symbolic links were followed and the run was imported),
+  `RunExecTests.test_run_exec_git_variables_of_the_runners_environment_never_reach_the_child`.
 
 ## 13. On the context, on a real reserve provider
 
