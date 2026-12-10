@@ -6140,6 +6140,7 @@ except OSError:
         self.account(usage=usage_answer(five=90))
         self.stub('systemctl', 'printf "inactive\\n"; exit 3')
         lost, record = self.lost_run()
+        self.addCleanup(B.remove_tree, record['root'])
         write_file(os.path.join(record['clone'], 'own.txt'), 'own\n')
         write_file(os.path.join(record['clone'], I.MESSAGE_FILE), 'Own piece\n')
         with mock.patch.dict(os.environ, {'PATH': self.bin + os.pathsep + os.defpath}):
@@ -6210,6 +6211,7 @@ except OSError:
         mark `removing`."""
         self.enable()
         lost, record = self.lost_run()
+        self.addCleanup(B.remove_tree, record['root'])
         write_file(os.path.join(record['clone'], 'own.txt'), 'own\n')
         write_file(os.path.join(record['clone'], I.MESSAGE_FILE), 'Own piece\n')
         events, real_fsync, real_git = [], os.fsync, G.git_output
@@ -6258,6 +6260,7 @@ except OSError:
         another run's, git's own and a link stay."""
         self.enable()
         lost, record = self.lost_run()
+        self.addCleanup(B.remove_tree, record['root'])
         write_file(os.path.join(record['clone'], 'own.txt'), 'own\n')
         write_file(os.path.join(record['clone'], I.MESSAGE_FILE), 'Own piece\n')
         objects = os.path.join(self.repo, '.git', 'objects')
@@ -6310,6 +6313,7 @@ except OSError:
         import (the reviewer's `stale.sh`, which marks the run `running` again by hand)."""
         self.enable()
         lost, record = self.lost_run()
+        self.addCleanup(B.remove_tree, record['root'])
         self.assertEqual(record['attempt'], 0)
         write_file(os.path.join(record['clone'], 'own.txt'), 'own\n')
         write_file(os.path.join(record['clone'], I.MESSAGE_FILE), 'Own piece\n')
