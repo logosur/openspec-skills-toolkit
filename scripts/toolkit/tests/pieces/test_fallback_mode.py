@@ -6605,6 +6605,80 @@ printf 'model {escape} said\\nRESULT: done\\n'
         cfg['runs'] = dict(cfg['runs'], disk_max_mib=1024, disk_min_free_mib=10 ** 9)
         self.assertEqual(RUN.disk_watchdog(clone, cfg)(), 'disk_full')
 
+    CHECK_LIMITS = ('import json, os, resource\n'
+                    'print("LIMITS " + json.dumps([resource.getrlimit(resource.RLIMIT_FSIZE)[0], '
+                    'resource.getrlimit(resource.RLIMIT_AS)[0]]), flush=True)\n')
+
+    def bounded_check(self, script, **runs_over):
+        """The runner's check of a private clone, run in process with a short watchdog poll: (exit, output)."""
+        if not shutil.which('bwrap'):
+            self.skipTest('bubblewrap is not installed')
+        self.enable()
+        run_id = '20261210-000000-0c4ec7'
+        clone = self.private_clone(run_id)
+        write_file(os.path.join(clone, 'check.py'), self.CHECK_LIMITS + script)
+        cfg = C.load()
+        cfg['runs'] = dict(cfg['runs'], **runs_over)
+        with mock.patch.object(RUN, 'DISK_POLL_S', 0.2):
+            return RUN.run_check(run_id, {'check': 'python3 check.py'}, cfg, clone)
+
+    def test_run_output_the_check_writes_no_file_past_the_cap_and_has_a_memory_bound(self):
+        """Review seven, major 1: the check is bounded like the model. No file it writes passes `disk_max_mib`
+        (`RLIMIT_FSIZE`) and each of its processes has `check_memory_max_mib` of address space (`RLIMIT_AS`)."""
+        code, output = self.bounded_check(
+            'try:\n'
+            '    with open("big.bin", "wb") as fh:\n'
+            '        fh.write(b"\\0" * (3 * 1024 * 1024))\n'
+            '    print("WROTE-PAST-THE-CAP")\n'
+            'except OSError as exc:\n'
+            '    print("REFUSED", exc.errno)\n'
+            '    raise SystemExit(1)\n',
+            disk_max_mib=1, disk_min_free_mib=0, check_memory_max_mib=2048)
+        self.assertIn(f'LIMITS [{1024 * 1024}, {2048 * 1024 * 1024}]', output)
+        self.assertNotIn('WROTE-PAST-THE-CAP', output)
+        self.assertIn('REFUSED 27', output)   # EFBIG
+        self.assertNotEqual(code, 0, output)
+
+    def test_run_output_a_check_that_fills_the_disk_is_stopped(self):
+        """Review seven, major 1: many files under the file cap still meet the disk watchdog, which counts the clone
+        and the check's own temporary directory (here the check writes only there): the check is stopped with its
+        whole group and fails."""
+        started = time.monotonic()
+        code, output = self.bounded_check(
+            'import tempfile, time\n'
+            'for index in range(6):\n'
+            '    with open(os.path.join(tempfile.gettempdir(), f"part-{index}.bin"), "wb") as fh:\n'
+            '        fh.write(b"\\0" * (512 * 1024))\n'
+            'time.sleep(60)\n'
+            'print("NOT-STOPPED")\n',
+            disk_max_mib=1, disk_min_free_mib=0)
+        self.assertLess(time.monotonic() - started, 45)
+        self.assertNotIn('NOT-STOPPED', output)
+        self.assertIn('it wrote more than runs.disk_max_mib', output)
+        self.assertNotEqual(code, 0, output)
+
+    def test_run_output_a_run_stopped_for_disk_is_not_checked_exported_or_imported(self):
+        """Review seven, major 1: after the watchdog stops the model (`disk_cap`), the check does not run, nothing of
+        the clone is exported or imported, the clone is removed and the run keeps `disk_cap` as its reason."""
+        if not shutil.which('bwrap'):
+            self.skipTest('bubblewrap is not installed')
+        self.enable()
+        self.launcher('for i in 1 2 3 4 5 6; do head -c 524288 /dev/zero > "part-$i.bin"; done\n'
+                      'printf "Fill\\n" > .fallback-commit-message\n'
+                      'printf "model output\\nRESULT: done\\n"\nsleep 60')
+        run_id = self.add(check='echo CHECK-RAN')
+        self.patch_config({'runs': {'disk_max_mib': 1, 'disk_min_free_mib': 1}})
+        cfg = C.load()
+        with mock.patch.object(RUN, 'DISK_POLL_S', 0.2):
+            result = RUN.execute(run_id, cfg, NOW)
+        self.assertEqual((result['outcome'], result['reason']), ('failed', 'disk_cap'), result)
+        self.assertNotIn('CHECK-RAN', result['output'])
+        self.assertIn('the model was stopped (disk_cap)', result['output'])
+        self.assertEqual((result['imported'], result['import_error'], result['new_commits']), (False, None, []))
+        self.assertTrue(result['clone_removed'])
+        self.assertEqual(self.git(self.repo, 'for-each-ref', 'refs/fallback'), '')
+        self.assertFalse(os.path.exists(os.path.join(runs.run_dir(run_id), I.TIP)))
+
     def test_run_output_logs_prints_a_bounded_regular_file_only(self):
         run_id = self.add()
         log = os.path.join(self.state_dir, 'runs', run_id, 'output.log')
@@ -7062,7 +7136,8 @@ class ConfigTests(Base):
                                        'credit_retry_min': 60, 'import_max_blob_mib': 64,
                                        'import_max_growth_mib': 256, 'import_max_growth_entries': 20000,
                                        'checkout_max_mib': 8192, 'checkout_max_entries': 1000000,
-                                       'disk_max_mib': 4096, 'disk_min_free_mib': 2048, 'check_timeout_min': 30})
+                                       'disk_max_mib': 4096, 'disk_min_free_mib': 2048, 'check_timeout_min': 30,
+                                       'check_memory_max_mib': 8192})
         self.assertTrue(C.active(cfg))
 
     def test_config_wrong_type_keeps_the_default(self):
