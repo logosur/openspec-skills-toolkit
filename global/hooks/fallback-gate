@@ -3,8 +3,8 @@
 
 A fallback process is recognised only by CLAUDE_FALLBACK_RUN=1, never by the inherited entrypoint. Automated prompts
 to desktop sessions are held and journaled; typed prompts pass with a short hand-off note and a fresh tool budget.
-Errors, malformed input and unusable state fail open with no stdout and a line in the gate's error log. No network is
-used. Secret-path matching is best effort, not a security boundary.
+Errors, malformed input and unusable state fail open with no stdout and a line in the gate's error log, except in a
+reserve process: there any error denies the call (design D12). No network is used. Secret-path matching is best effort, not a security boundary.
 """
 from __future__ import annotations
 
@@ -26,12 +26,23 @@ from datetime import datetime, timezone
 ENTRY = os.path.realpath(__file__)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(ENTRY)), 'scripts', 'lib'))
 
-from fallback_mode import config as C  # noqa: E402
-from fallback_mode import decide as D  # noqa: E402
-from fallback_mode import paths  # noqa: E402
-from fallback_mode import redact as R  # noqa: E402
-from fallback_mode import state as S  # noqa: E402
-from toolkit_config import load_checked  # noqa: E402
+RESERVE_PROCESS = os.environ.get('CLAUDE_FALLBACK_RUN') == '1'
+
+try:
+    from fallback_mode import config as C  # noqa: E402
+    from fallback_mode import decide as D  # noqa: E402
+    from fallback_mode import paths  # noqa: E402
+    from fallback_mode import redact as R  # noqa: E402
+    from fallback_mode import state as S  # noqa: E402
+    from toolkit_config import load_checked  # noqa: E402
+except Exception:
+    # In a reserve process the gate is a boundary: a gate that cannot load refuses the call (exit 2 blocks it and
+    # shows the reason). Elsewhere it stays out of the way, as every other failure of this hook.
+    if RESERVE_PROCESS:
+        print('fallback-gate: the gate cannot load its module; a reserve process may not act without it.',
+              file=sys.stderr)
+        raise SystemExit(2)
+    raise SystemExit(0)
 
 NOT_HUMAN_PREFIXES = (
     'This session is being continued from a previous conversation', 'Background (from the session',
@@ -173,6 +184,13 @@ def review_count(episode, write=True):
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
+def cheap_model(model, families):
+    """Whether `model` (an alias such as `haiku` or an id such as `claude-haiku-4-5`) belongs to one of `families`."""
+    name = model.strip().lower()
+    return any(re.search(r'(^|[-_/.])' + re.escape(family.lower()) + r'($|[-_/.@\[\d])', name)
+               for family in families if isinstance(family, str) and family.strip())
+
+
 def review_verdict(tool_input, episode, cfg):
     """None when the call is no marked review; (True, run id) when the gate may admit it; else (False, reason).
     Nothing is counted here: `review_commit` counts the review when the call is admitted."""
@@ -182,13 +200,21 @@ def review_verdict(tool_input, episode, cfg):
         return None
     run_id = match.group(1)
     model = tool_input.get('model')
+    small = f'Queue the review as a reserve run on the small tier ({RUN_ADD} with --tier small).'
     if not isinstance(model, str) or not model.strip():
         return False, (f'The review marked [relay-review {run_id}] names no model. A review on the plan needs an '
                        f'explicit cheap model; otherwise queue it as a reserve run on the small tier ({RUN_ADD} '
                        'with --tier small).')
-    small = f'Queue the review as a reserve run on the small tier ({RUN_ADD} with --tier small).'
     if not cfg['relay_reviews_per_run']:
         return False, 'Reviews on the plan are off in this episode: ' + small
+    if not cheap_model(model, cfg['relay_review_models']):
+        return False, (f'The review marked [relay-review {run_id}] names model {model.strip()!r}; a review on the '
+                       f'plan runs on a cheap model ({", ".join(cfg["relay_review_models"]) or "none allowed"}). '
+                       + small)
+    agent_type = tool_input.get('subagent_type')
+    if not isinstance(agent_type, str) or agent_type not in cfg['relay_review_agent_types']:
+        return False, (f'The review marked [relay-review {run_id}] must be a read-only subagent (subagent_type '
+                       f'{" or ".join(cfg["relay_review_agent_types"]) or "none allowed"}). ' + small)
     try:
         from fallback_mode import runs
         data = runs.load(run_id)
@@ -618,6 +644,59 @@ def current_branch(cwd):
     return done.stdout.strip()
 
 
+BRANCH_REWRITE_LONG = ('--force', '--delete', '--move', '--copy', '--set-upstream-to', '--unset-upstream',
+                       '--edit-description', '--track', '--no-track')
+
+
+def names_protected(word, cfg):
+    """Whether one argument names a protected branch: `main`, `refs/heads/main`, `heads/main` or `x:main`."""
+    for part in word.split(':'):
+        part = part.lstrip('+')
+        for prefix in ('refs/heads/', 'heads/'):
+            if part.startswith(prefix):
+                part = part[len(prefix):]
+        if part in cfg['protected_branches']:
+            return True
+    return False
+
+
+def branch_rewrite(words, cfg):
+    """Why a `git branch` call may move, delete, copy, rename or reconfigure a branch, or None. Listing branches and
+    creating a new, unprotected one stay allowed."""
+    for word in words:
+        if word == '--':
+            continue
+        if word.startswith('--'):
+            if word.split('=', 1)[0] in BRANCH_REWRITE_LONG:
+                return f'{word.split("=", 1)[0]} rewrites a branch'
+        elif word.startswith('-') and any(letter in word[1:] for letter in 'fdDmMcCtu'):
+            return f'{word} forces, deletes, renames, copies or re-tracks a branch'
+        elif names_protected(word, cfg):
+            return f'names protected branch {word!r}'
+    return None
+
+
+def push_authorship(branches, cwd):
+    """Problems of the commits a push would publish (HEAD and each pushed local branch, less what any remote has):
+    author or committer other than the identity the launcher gave the process, or attribution in the message."""
+    from fallback_mode import guard
+    expected = (os.environ.get('GIT_AUTHOR_NAME', ''), os.environ.get('GIT_AUTHOR_EMAIL', ''))
+    if not all(expected):   # the launcher hands it down; without it, the identity the repository commits with
+        expected = guard.identity(cwd)
+    problems = []
+    for tip in ['HEAD', *(f'refs/heads/{branch}' for branch in branches)]:
+        done = subprocess.run(['git', '-C', cwd, 'rev-parse', '--verify', '--quiet', tip + '^{commit}'],
+                              capture_output=True, text=True, timeout=5)
+        if done.returncode:
+            continue
+        sha = done.stdout.strip()
+        try:
+            problems += guard.authorship_of(cwd, [sha, '--not', '--remotes'], expected)
+        except guard.GuardError as exc:
+            raise GitTargetUnknown(f'cannot read the commits of the push ({exc})') from None
+    return list(dict.fromkeys(problems))
+
+
 def normal_branch(ref):
     return ref[len('refs/heads/'):] if ref.startswith('refs/heads/') else ref
 
@@ -928,10 +1007,19 @@ def fallback_process_decision(payload, cfg):
                 deny(f'fallback-gate: git {operation} can change the effective checkout; fallback runs stay in their '
                      'own worktree and on their own branch.')
                 return
-            if operation in ('merge', 'rebase', 'push') and command_cwd is None:
+            if operation == 'branch':
+                problem = branch_rewrite(words, cfg)
+                if problem:
+                    deny(f'fallback-gate: git branch {problem}; a fallback run only creates and moves its own branch '
+                         'by committing on it.')
+                    return
+            if operation in ('merge', 'rebase', 'push', 'cherry-pick', 'commit') and command_cwd is None:
                 raise GitTargetUnknown('an earlier cd did not resolve to a usable directory')
-            if operation == 'merge' or operation == 'rebase':
-                branch = current_branch(command_cwd)
+            if operation in ('merge', 'rebase', 'cherry-pick', 'commit'):
+                try:
+                    branch = current_branch(command_cwd)
+                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                    raise GitTargetUnknown(str(exc)) from None
                 if branch in cfg['protected_branches']:
                     deny(f'fallback-gate: git {operation} is forbidden while protected branch {branch!r} is current; '
                          'integration waits for the supervisor.')
@@ -942,6 +1030,12 @@ def fallback_process_decision(payload, cfg):
                 if protected:
                     deny(f'fallback-gate: pushing protected branch {protected[0]!r} is forbidden; push only the '
                          'run\'s own feature branch.')
+                    return
+                problems = push_authorship(branches, command_cwd)
+                if problems:
+                    deny('fallback-gate: these commits may not be published from a fallback process: '
+                         + '; '.join(problems[:5]) + '. Every commit carries the repository identity and no '
+                         'attribution.')
                     return
         except GitTargetUnknown as exc:
             deny(f'fallback-gate: cannot determine which protected branch this git command touches ({exc}); '
@@ -972,7 +1066,7 @@ def main():
         event = payload.get('hook_event_name')
         if event not in ('UserPromptSubmit', 'PreToolUse'):
             return
-        if event == 'PreToolUse' and os.environ.get('CLAUDE_FALLBACK_RUN') == '1':
+        if event == 'PreToolUse' and RESERVE_PROCESS:
             fallback_process_decision(payload, C.load())
             return
         cfg = C.load()
@@ -987,6 +1081,10 @@ def main():
             desktop_decision(payload, cfg, current)
     except Exception:
         log_exception()
+        if RESERVE_PROCESS:
+            # A reserve process never acts on a call the gate could not judge (design D12).
+            deny('fallback-gate: the gate could not judge this call; in a reserve process an unjudged call is '
+                 'forbidden.')
     return 0
 
 
