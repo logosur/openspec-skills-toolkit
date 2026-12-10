@@ -122,28 +122,78 @@ def _mandatory_directories() -> tuple[str, str]:
         return os.path.expanduser('~/.claude/toolkit/config'), os.path.expanduser('~/.config/claude-toolkit')
 
 
+HOME_LABEL = "the user's home"
+
+
+def _queue_dir() -> str:
+    """The question queue as the toolkit's own scripts find it: ASK_QUEUE_DIR, else the default store."""
+    return os.environ.get('ASK_QUEUE_DIR') or '~/.claude/state/ask-queue'
+
+
+def _accounts_dir() -> str:
+    """The test-account store as `test-account` finds it: TEST_ACCOUNTS_DIR, else the default store."""
+    return os.environ.get('TEST_ACCOUNTS_DIR') or '~/.config/test-accounts'
+
+
+def _vault_dir() -> str:
+    """The notes vault the machine names (the `routines` piece), or '' when it names none."""
+    try:
+        from toolkit_config import load_checked
+        value = load_checked('routines', {'vault_dir': ''}).get('vault_dir')
+    except Exception:
+        return ''
+    return value.strip() if isinstance(value, str) else ''
+
+
 def mandatory_denials() -> list[tuple[str, str]]:
     """(label, real path) of what no reserve run may read of this machine, whatever its piece says (design D12).
 
     A reserve run is a worker of one brief: it sends the brief, the files of its worktree and the output of the
-    commands the allow-list admits, and nothing else of the machine. So the global instruction file, rules and rule
-    details, the memory and the transcripts, the session history, the user's configuration and settings, the
-    installed and the private configuration of the toolkit, and the folders of every reserve run (the briefs and logs
-    of other projects) are denied to its Bash sandbox and to its file tools. The labels are roles, never paths: they
-    are what `doctor` and the launcher print."""
+    commands the allow-list admits, and nothing else of the machine. The whole home of the user is denied to its
+    Bash sandbox (an allow-list: `settings` re-opens only the worktree, its git directory, the private temporary
+    directory and the tools the commands need); the locations below stay denied whatever is re-opened, and the file
+    tools are denied them too. The labels are roles, never paths: they are what `doctor` and the launcher print.
+    The list is the module's: no key of the machine's piece removes an entry."""
     installed, override = _mandatory_directories()
-    return [(label, os.path.realpath(os.path.expanduser(path))) for label, path in (
+    entries = [
+        (HOME_LABEL, '~'),
+        ('Claude configuration directory', '~/.claude'),
         ('global instruction file', '~/.claude/CLAUDE.md'),
         ('global rules', '~/.claude/rules'),
         ('global rule details', '~/.claude/rules-detail'),
         ('memory and transcripts', '~/.claude/projects'),
         ('session history', '~/.claude/history.jsonl'),
+        ('Claude login', '~/.claude/.credentials.json'),
+        ('state of the machine\'s tools', '~/.claude/state'),
         ('user configuration', '~/.claude.json'),
         ('user settings', '~/.claude/settings.json'),
+        ('configuration directory', '~/.config'),
+        ('SSH keys', '~/.ssh'),
+        ('git credentials', '~/.git-credentials'),
+        ('network credentials', '~/.netrc'),
+        ('package registry credentials', '~/.npmrc'),
+        ('Python registry credentials', '~/.pypirc'),
+        ('Rust registry credentials', '~/.cargo/credentials.toml'),
+        ('old Rust registry credentials', '~/.cargo/credentials'),
+        ('container registry credentials', '~/.docker'),
+        ('cloud credentials', '~/.aws'),
+        ('cluster credentials', '~/.kube'),
+        ('signing keys', '~/.gnupg'),
+        ('desktop keyrings', '~/.local/share/keyrings'),
+        ('shell history', '~/.bash_history'),
+        ('other shell history', '~/.zsh_history'),
+        ('Python history', '~/.python_history'),
         ('installed toolkit configuration', installed),
         ('private toolkit configuration', override),
+        ('fallback-mode state', paths.state_dir()),
         ('reserve runs of every project', os.path.join(paths.state_dir(), 'runs')),
-    )]
+        ('question queue', _queue_dir()),
+        ('test-account store', _accounts_dir()),
+    ]
+    vault = _vault_dir()
+    if vault:
+        entries.append(('notes vault', vault))
+    return [(label, os.path.realpath(os.path.expanduser(path))) for label, path in entries]
 
 
 def _covers(denied: str, path: str) -> bool:
@@ -161,35 +211,142 @@ def _tool_closes(rules, tool: str, path: str) -> bool:
     return False
 
 
+def _reopens(entry: str, path: str, home: bool) -> bool:
+    """Whether an entry of `allowRead` re-opens the denied `path`: the home is re-opened only by the home itself or a
+    directory above it (the worktree below it is what the allow-list is for); any other denied location by the same
+    path, a path below it or a directory above it."""
+    if home:
+        return _covers(entry, path)
+    return _covers(path, entry) or _covers(entry, path)
+
+
 def context_gaps(settings: dict, mandatory=None) -> list[str]:
-    """The mandatory locations that `settings`, as built for a run, leaves readable: not closed in the Bash sandbox
-    or open to `Read` or `Edit`. Empty means the context of the machine cannot be read by the run. `mandatory` is the
-    list of locations the settings were built with (`mandatory_denials()`), for a caller whose environment changed
-    in between."""
-    denied = settings['sandbox']['filesystem']['denyRead']
-    rules = settings['permissions']['deny']
+    """The mandatory locations that `settings`, as built for a run, leaves readable: not closed in the Bash sandbox,
+    re-opened by its `allowRead`, or open to the file tools. Empty means the context of the machine cannot be read by
+    the run. `mandatory` is the list of locations the settings were built with (`mandatory_denials()`), for a caller
+    whose environment changed in between. The home cannot be a file-tool rule (the worktree is below it): the file
+    tools are kept to the working directories instead (`blockFileToolReadsOutsideWorkingDirectories`)."""
+    filesystem = settings['sandbox']['filesystem']
+    denied = filesystem['denyRead']
+    readable = filesystem.get('allowRead') or []
+    permissions = settings['permissions']
+    rules = permissions['deny']
+    kept_in = permissions.get('blockFileToolReadsOutsideWorkingDirectories') is True
     gaps = []
     for label, path in (mandatory if mandatory is not None else mandatory_denials()):
-        if not any(_covers(entry, path) for entry in denied) \
-                or not all(_tool_closes(rules, tool, path) for tool in ('Read', 'Edit')):
+        home = label == HOME_LABEL
+        closed = any(_covers(entry, path) for entry in denied) \
+            and not any(_reopens(entry, path, home) for entry in readable)
+        tools = kept_in if home else kept_in and all(_tool_closes(rules, tool, path) for tool in ('Read', 'Edit'))
+        if not (closed and tools):
             gaps.append(label)
     return gaps
 
 
-def settings(cfg: dict, cwd: str, temporary: str, extra_deny=(), mandatory=None) -> dict:
+def _git_directories(work: str) -> list[str]:
+    """The git directory and the common git directory of a worktree (a linked worktree keeps its objects and refs in
+    the main checkout's), or nothing outside a repository."""
+    found = []
+    for option in ('--absolute-git-dir', '--git-common-dir'):
+        try:
+            done = subprocess.run(['git', 'rev-parse', '--path-format=absolute', option], cwd=work,
+                                  capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return []
+        if done.returncode or not done.stdout.strip():
+            return []
+        found.append(os.path.realpath(done.stdout.strip()))
+    return found
+
+
+def _shebang(path: str) -> str | None:
+    """The interpreter a script names on its first line (`#!/usr/bin/env node` gives `node`), or None."""
+    try:
+        with open(path, 'rb') as fh:
+            first = fh.read(256).split(b'\n', 1)[0]
+    except OSError:
+        return None
+    if not first.startswith(b'#!'):
+        return None
+    words = first[2:].decode(errors='replace').split()
+    if not words:
+        return None
+    if os.path.basename(words[0]) == 'env':
+        rest = [word for word in words[1:] if not word.startswith('-')]
+        return rest[0] if rest else None
+    return words[0]
+
+
+def _tool_paths(names, home: str, search_path: str) -> list[str]:
+    """What the allowed commands need of the home to start: the command as PATH finds it, its real file and, for a
+    file in the `bin` directory of an installation (a package, a runtime), that installation; then the same for the
+    interpreter a script names. A `bin` directory of the home itself (`~/bin`, `~/.local/bin`) is never opened whole:
+    other files there may hold credentials."""
+    found, seen, queue = [], set(), list(names)
+    bare = {home, os.path.join(home, '.local')}
+    while queue:
+        name = queue.pop(0)
+        if name in seen:
+            continue
+        seen.add(name)
+        where = shutil.which(name, path=search_path)
+        if not where:
+            continue
+        real = os.path.realpath(where)
+        for candidate in (os.path.abspath(where), real):
+            if candidate != home and _covers(home, candidate):
+                found.append(candidate)
+        if not _covers(home, real):
+            continue
+        folder = os.path.dirname(real)
+        if os.path.basename(folder) == 'bin' and os.path.dirname(folder) not in bare:
+            found.append(os.path.dirname(folder))
+        interpreter = _shebang(real)
+        if interpreter:
+            queue.append(interpreter)
+    return found
+
+
+def settings(cfg: dict, cwd: str, temporary: str, extra_deny=(), mandatory=None, search_path=None) -> dict:
     """CLI settings whose containment keys are authoritative over every caller-supplied settings argument.
     `extra_deny` names paths the caller adds to the read denials (the credential file of the provider). `mandatory`
-    is the list of locations of the machine's context to deny (`mandatory_denials()` by default)."""
+    is the list of locations of the machine's context to deny (`mandatory_denials()` by default). `search_path` is
+    the PATH of the run, where its commands are found (the caller's own by default).
+
+    The Bash sandbox works on an allow-list: the whole home is denied, and only the worktree, its git directories,
+    the private temporary directory, the tools the allowed commands need and `sandbox.allow_read` are re-opened. No
+    re-opened path may cover or lie in another denied location; the worktree, its git directories or the temporary
+    directory in one raise ValueError (the launcher then refuses to start), any other entry is dropped."""
     sandbox = cfg['sandbox']
+    mandatory = mandatory if mandatory is not None else mandatory_denials()
+    home = dict(mandatory).get(HOME_LABEL) or os.path.realpath(os.path.expanduser('~'))
+    if home == os.sep:
+        raise ValueError('the home directory is the root of the filesystem; no allow-list can be built')
     # An empty entry (no credential file configured) denies nothing. The mandatory locations of the machine's context
     # are denied whatever the piece says.
-    denied = _real_paths(value for value in (*sandbox['deny_read'], *sandbox['other_checkouts'], *extra_deny,
-                                            *(path for _label, path in (mandatory if mandatory is not None
-                                                                       else mandatory_denials())))
-                         if isinstance(value, str) and value.strip())
-    file_denied = list(dict.fromkeys([*denied, *_inherited_additional_directories()]))
+    denied = list(dict.fromkeys(_real_paths(
+        value for value in (*sandbox['deny_read'], *sandbox['other_checkouts'], *extra_deny,
+                            *(path for _label, path in mandatory))
+        if isinstance(value, str) and value.strip())))
+    others = [path for path in denied if path != home]
+
+    def reopening(path):
+        return path == home or _covers(path, home) or any(_reopens(path, entry, False) for entry in others)
+
     work = os.path.realpath(cwd)
     temp = os.path.realpath(temporary)
+    required = [(work, 'worktree'), *((path, 'git directory') for path in _git_directories(work)),
+                (temp, 'temporary directory')]
+    for path, role in required:
+        if reopening(path):
+            raise ValueError(f'the {role} of the run lies in, or holds, a location denied to reserve runs')
+    optional = [*_tool_paths(cfg['command_allowlist'], home, search_path or os.environ.get('PATH', os.defpath)),
+                *_real_paths(value for value in sandbox.get('allow_read', []) if isinstance(value, str) and value.strip())]
+    readable = list(dict.fromkeys([*(path for path, _role in required),
+                                   *(path for path in optional if not reopening(path))]))
+    # The home cannot be a file-tool deny rule: the worktree lies below it. The file tools are kept to the working
+    # directories instead, and every other location keeps its own rules.
+    file_denied = list(dict.fromkeys([*others, *_inherited_additional_directories()]))
     providers = [_host(cfg['provider']['base_url'])]
     health = cfg['provider'].get('health_url', '')
     if health:
@@ -201,6 +358,7 @@ def settings(cfg: dict, cwd: str, temporary: str, extra_deny=(), mandatory=None)
         'permissions': {
             'additionalDirectories': [temp],
             'blockWritesOutsideWorkingDirectories': True,
+            'blockFileToolReadsOutsideWorkingDirectories': True,
             'deny': _file_tool_denies(file_denied),
         },
         'sandbox': {
@@ -212,6 +370,7 @@ def settings(cfg: dict, cwd: str, temporary: str, extra_deny=(), mandatory=None)
             'filesystem': {
                 'allowWrite': [work, temp],
                 'denyRead': denied,
+                'allowRead': readable,
             },
             'network': {'allowedDomains': [*providers, *sandbox['network_allowed_domains']]},
         },

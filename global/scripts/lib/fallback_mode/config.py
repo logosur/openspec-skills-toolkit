@@ -51,8 +51,15 @@ DEFAULTS = {
                  'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS',
                  'HEAVY_JOB_ID', 'CLAUDE_TOOLKIT_CONFIG_DIR', 'FALLBACK_MODE_*'],
     'sandbox': {
-        'deny_read': ['~/.claude/.credentials.json', '~/.config/test-accounts', '~/.claude/state/ask-queue'],
+        # Added to the module's own denials (sandbox.mandatory_denials), never in place of them: the whole home, the
+        # Claude configuration, the credential stores, the question queue and the test-account store are denied
+        # whatever these lists say.
+        'deny_read': [],
+        # Checkouts outside the home (the home is denied whole); a checkout under the home needs no entry.
         'other_checkouts': [],
+        # Paths under the home a run's commands may read beside the worktree (a tool installed there that the
+        # module does not find by itself). An entry that holds or lies in a denied location is dropped.
+        'allow_read': [],
         'network_allowed_domains': [],
     },
     'deny_tools': ['Read(**/.env)', 'Read(**/.env.*)', 'Read(**/*.pem)', 'Read(**/*.key)', 'Read(**/.ssh/**)',
@@ -73,6 +80,10 @@ DEFAULTS = {
                            'SendMessage', '*send_message'],
     # Read-only review subagents on the plan allowed per finished reserve run and episode; 0 allows none.
     'relay_reviews_per_run': 1,
+    # A marked review is a cheap, read-only subagent: its `model` must name one of these families (alias or id) and
+    # its `subagent_type` one of these read-only agent types.
+    'relay_review_models': ['haiku', 'sonnet'],
+    'relay_review_agent_types': ['Explore', 'Plan'],
     'deploy_lock_paths': [],
     # `fail_streak`: consecutive runs that end with a provider or launcher error and no result line, after which a
     # provider without a health URL is latched as unavailable. `credit_retry_min`: how long that latch, and the one
