@@ -116,14 +116,16 @@ def preflight(env: dict) -> str | None:
     return dependency_problem(env) or nesting_problem(env)
 
 
-def outer_command(command: list[str], cwd: str, writable, readable, bwrap: str, interactive: bool = False,
-                  share_net: bool = True) -> list[str]:
+def outer_command(command: list[str], cwd: str, writable, readable, bwrap: str,
+                  interactive: bool = False) -> list[str]:
     """The launcher's own sandbox around the whole process tree of the CLI, its hooks included (design D18, lever 2):
     the run's view of the system on an empty root (`system_view_args`), fresh `/proc`, `/dev` and temporary
-    directories, every namespace but the network unshared, and of the rest of the machine only `readable`
+    directories, every namespace unshared, the network too, and of the rest of the machine only `readable`
     (read-only) and `writable` (read-write), by their real paths. Nothing the CLI or a hook starts reaches the home,
-    the developer's repositories or another run; the network stays the host's, so the CLI reaches its provider."""
-    argv = [bwrap, '--die-with-parent', '--unshare-all', *(['--share-net'] if share_net else []),
+    the developer's repositories, another run or a service of the host: the sandbox's network is a loopback of its
+    own (no abstract socket of the desktop, no local daemon). The CLI reaches its provider through the socket the
+    launcher serves in a writable directory (`netrelay`)."""
+    argv = [bwrap, '--die-with-parent', '--unshare-all',
             *system_view_args(), '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/var/tmp',
             '--tmpfs', '/dev/shm']
     if not interactive:

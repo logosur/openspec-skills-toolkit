@@ -26,6 +26,7 @@ import signal
 import stat
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
 ENTRY = os.path.realpath(__file__)
 sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
@@ -36,6 +37,7 @@ from fallback_mode import provider as P  # noqa: E402
 from fallback_mode import redact as R  # noqa: E402
 from fallback_mode import state as S  # noqa: E402
 from fallback_mode import sandbox as B  # noqa: E402
+from fallback_mode import netrelay as NR  # noqa: E402
 
 TIER_MODEL_VARS = (
     'ANTHROPIC_MODEL',
@@ -430,18 +432,32 @@ def main(argv: list[str]) -> int:
         outer_bwrap = B.bwrap_path(clean)
         if not outer_bwrap:
             return refuse_sandbox('bubblewrap is not installed or not in PATH')
+        # The launcher's sandbox has no network of its own (design D18, lever 2): the CLI reaches its provider, and
+        # only its provider, through the relay the launcher serves on a socket in its temporary directory. Inside, the
+        # relay's other half listens on the sandbox's own loopback and points the CLI's proxy variables at it.
+        interpreter = os.path.realpath(sys.executable)
+        relay_half = os.path.realpath(NR.__file__)
+        relay_socket = os.path.join(temporary, 'provider.sock')
+        provider = urlsplit(base_url)
+        command = [interpreter, '-I', relay_half, relay_socket, *command]
         readable = [executable, outer_bwrap, shutil.which('socat', path=B.absolute_path(clean)) or '', gate_real,
                     os.path.join(os.path.dirname(os.path.dirname(gate_real)), 'scripts', 'lib'), bound,
                     os.path.join(config_dir, 'fallback-mode.json'), token_path,
-                    authorship if os.path.isfile(authorship) else '',
+                    authorship if os.path.isfile(authorship) else '', interpreter, relay_half,
                     *[path for path in settings['sandbox']['filesystem'].get('allowRead') or []
                       if path not in (os.path.realpath(os.getcwd()), os.path.realpath(run_tmp))]]
         command = B.outer_command(command, os.getcwd(), [temporary, os.getcwd()], readable, outer_bwrap,
                                   interactive=sys.stdin.isatty())
+        try:
+            relay = NR.Relay(relay_socket, [NR.authority(provider.hostname or '',
+                                                         provider.port or (443 if provider.scheme == 'https' else 80))])
+        except (OSError, ValueError) as exc:
+            return refuse_sandbox(f'cannot serve the provider to the sandbox: {exc}')
         B.clear_error()
         try:
             return subprocess.run(command, env=child_env).returncode
         finally:
+            relay.close()
             relay_gate_log(gate_log, state_dir)
     finally:
         shutil.rmtree(temporary, ignore_errors=True)
