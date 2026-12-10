@@ -619,6 +619,27 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
   `RunDiskBoundTests.test_disk_a_process_not_dumpable_in_a_user_namespace_is_measured_through_its_descriptors`.
   Evidence: before, every run with the real CLI stopped as `disk_cap` because that process's descriptor list could
   not be read; after, the real-CLI tests and the scenarios above end as they should.
+- [x] 19.22 The ninth review and the cloud failure of the held-open test (D18.9, item 10). Measured in the cloud with
+  the `disk-probe` suite (run 20261210-182808-3da0): real root, one ext4, the held file seen and stopped; root reads
+  the table of a non-dumpable process, which made the second part of the test expect a stop for a process that holds
+  nothing (run 20261210-172934-7544). Major A: what the run's disks lost beyond what the walk measures counts against
+  the cap at two polls in a row, with its own reason; the poll of each second reads the free entries (minor B).
+  Major B and minor A: iterative removal with one descriptor, every cleanup path and the tick catch any exception,
+  the sweep widens a root left mode 000, the runner leaves through `SystemExit` on SIGTERM. Check:
+  `DiskWatchdogPollTests` (5, no clock),
+  `RunDiskBoundTests.test_disk_a_file_living_only_in_a_message_in_flight_counts_toward_the_cap`,
+  `RunDiskBoundTests.test_disk_files_held_open_after_deletion_count_toward_the_cap` (also inside an overlay of a tmpfs
+  over an ext4, where the held count alone let 3 MiB through a 1 MiB cap),
+  `RunDiskBoundTests.test_disk_removal_goes_to_any_depth_through_any_modes_with_few_descriptors`,
+  `RunDiskBoundTests.test_disk_the_sweep_removes_a_temporary_directory_left_mode_000`,
+  `RunDiskBoundTests.test_disk_a_runner_stopped_with_sigterm_removes_its_check_s_temporary_directory`,
+  `RunGuardTests.test_run_guard_a_lost_run_with_a_chain_deeper_than_the_stack_ends_and_the_queue_goes_on`,
+  `RunGuardTests.test_run_guard_a_lost_run_whose_settling_fails_still_ends` and
+  `RunOutputTests.test_run_output_a_chain_deeper_than_the_stack_does_not_keep_the_run_from_ending`. Each fails
+  against 62439fb (timeout instead of `disk_cap`, `RecursionError`, a run left running, the queue's tick exiting 1, the
+  check's temporary directory left after SIGTERM); of the poll tests, run against the old watchdog with only
+  `free_entries` added, four fail and the fifth (a loss within the room is not walked) is a guard. In the overlay, the
+  held-open test fails at 62439fb (`timeout`) and passes now.
 
 ## 13. On the context, on a real reserve provider
 
