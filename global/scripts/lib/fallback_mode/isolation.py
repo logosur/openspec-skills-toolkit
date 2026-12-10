@@ -1,13 +1,18 @@
-"""A repository of its own for each reserve run (design D15, D17).
+"""A repository of its own for each reserve run (design D15, D17, D18).
 
 A run never sees the developer's repository. Before the model starts, the runner clones the run's branch (what the
 developer or the supervisor published there, never a run's unreviewed output) into a private directory under the run
 temporaries' root without a checkout, measures its tree and checks it out only inside bubblewrap (`prepare`); the
-model works there. Afterwards the clone is read only inside bubblewrap (`export`): its tip and a pack of its new
-objects. The pack enters the developer's repository through `index-pack --strict` in a quarantine, the new objects
-are measured and the new commits checked from their raw objects, and only then do the objects join the store under
-one quarantine ref, `refs/fallback/<run>/<n>` (`import_pack`); the clone is removed (`destroy`). No branch moves, no
-checkout is written and nothing is pushed: the supervisor reviews the quarantine ref and publishes it (design D17).
+model edits its work tree there, and the clone's git directory is read-only to it (design D18). Afterwards the runner
+builds, inside bubblewrap and in a scratch git directory of its own, exactly one commit from the final work tree: the
+reviewed base as its only parent, the repository's identity recorded before the model started and the message the run
+wrote (`export`). Nothing of the clone's own refs, objects, hooks or configuration is used, so no git state a run
+could plant is ever read on the host. The pack of that one commit enters the developer's repository through
+`index-pack --strict` in a quarantine, its object set must equal exactly what the commit adds to the base, the new
+objects are measured and the commit checked from its raw objects, and only then do the objects join the store under
+one quarantine ref, `refs/fallback/<run>/<n>` (`import_pack`); the pack and the clone are removed (`settle`,
+`destroy`). No branch moves, no checkout is written and nothing is pushed: the supervisor reviews the quarantine ref
+and publishes it (design D17).
 """
 from __future__ import annotations
 
@@ -59,6 +64,13 @@ REVIEW_PATTERNS = ('lefthook*.yml', 'lefthook*.yaml', '.lefthook*', 'lefthook*.j
 REVIEW_DIRECTORIES = ('.githooks', '.husky', 'hooks', '.claude', '.cursor', '.vscode', '.devcontainer', '.lefthook')
 PACK = 'export.pack'
 TIP = 'export.tip'
+# A run does not commit (design D18): it writes the message of its one commit to this file at the top of its work
+# tree, and the export builds the commit from the final work tree with the file left out.
+MESSAGE_FILE = '.fallback-commit-message'
+MESSAGE_MAX_BYTES = 16 * 1024
+# The export's own git state, beside the clone in the run's private directory: an index and an object directory
+# that the run never could write (the clone's objects are its alternate).
+SCRATCH = 'export'
 # The commands of the export run with this PATH only: a tool under the home would be hidden in its sandbox.
 EXPORT_PATH = '/usr/local/bin:/usr/bin:/bin'
 
@@ -95,7 +107,22 @@ def _caps(cfg: dict | None) -> dict:
     defaults = C.DEFAULTS['runs']
     return {key: int(runs_cfg.get(key) or defaults[key]) for key in
             ('import_max_blob_mib', 'import_max_growth_mib', 'import_max_growth_entries', 'checkout_max_mib',
-             'checkout_max_entries')}
+             'checkout_max_entries', 'disk_max_mib', 'disk_min_free_mib')}
+
+
+def free_bytes(path: str) -> int:
+    """The bytes an unprivileged process may still write on the file system of `path`."""
+    info = os.statvfs(path)
+    return info.f_bavail * info.f_frsize
+
+
+def need_space(path: str, wanted: int, caps: dict, what: str) -> None:
+    """Refuse `what` unless the file system of `path` keeps `runs.disk_min_free_mib` free after `wanted` more bytes
+    (design D18: no quota exists without root, so every step that writes checks first)."""
+    floor = caps['disk_min_free_mib'] * MIB
+    free = free_bytes(path)
+    if free < wanted + floor:
+        raise IsolationError(f'{what} needs {(wanted + floor) // MIB} MiB free and {free // MIB} MiB are left')
 
 
 def prepare(run_id: str, data: dict, cfg: dict | None = None) -> dict:
@@ -114,9 +141,11 @@ def prepare(run_id: str, data: dict, cfg: dict | None = None) -> dict:
     except G.GuardError as exc:
         raise IsolationError(f'cannot read the repository of the run: {exc}') from None
     with TreeReader(common, {}) as reader:
-        reader.measure(f'{base}^{{tree}}', caps['checkout_max_mib'] * MIB, caps['checkout_max_entries'],
-                       'the tree of the branch')
+        tree_bytes, _entries = reader.measure(f'{base}^{{tree}}', caps['checkout_max_mib'] * MIB,
+                                              caps['checkout_max_entries'], 'the tree of the branch')
     identity = G.identity(work)
+    # the clone's objects and its checkout, and what the run may still write there (design D18)
+    need_space(B.temporary_base(), 2 * tree_bytes + caps['disk_max_mib'] * MIB, caps, 'the private clone of the run')
     try:
         root = B.run_temporary('fallback-repo-')
     except (ValueError, OSError) as exc:
@@ -170,11 +199,13 @@ def _hide(path: str) -> list[str]:
 
 
 def export_command(record: dict, git_args: list[str], bwrap: str | None = None,
-                   writable: bool = False) -> tuple[list[str], dict]:
+                   writable: bool = False, scratch: str | None = None) -> tuple[list[str], dict]:
     """(argv, environment) of one git command on the run's clone inside bubblewrap (design D15.4): no network, `/`
     read-only, the home, the temporary directories and every mandatory denial hidden, the clone read-only with its
     `objects/info` (alternates, commit-graph) emptied, and only the hardened git variables in the environment.
-    `writable` binds the clone read-write and names its work tree: `prepare`'s checkout (design D17.4)."""
+    `writable` binds the clone read-write and names its work tree: `prepare`'s checkout (design D17.4). `scratch`
+    names the export's own directory (design D18): bound read-write, it holds the index and the object directory git
+    writes, the clone's objects are its alternate and the clone's work tree is read, never written."""
     # bubblewrap from the system directories only: the export must not run a program the caller's PATH names.
     bwrap = bwrap or shutil.which('bwrap', path=EXPORT_PATH)
     if not bwrap:
@@ -211,7 +242,15 @@ def export_command(record: dict, git_args: list[str], bwrap: str | None = None,
     env.update(PATH=EXPORT_PATH, HOME='/tmp', LC_ALL='C')
     if writable:
         env['GIT_WORK_TREE'] = clone
-    argv += ['--chdir', clone if writable else '/', '--', *G.git_argv(git_args)]
+    if scratch:
+        real = os.path.realpath(scratch)
+        if not _inside(real, os.path.realpath(record['root'])) or _inside(real, os.path.realpath(clone)):
+            raise IsolationError('the export\'s own directory is not beside the clone')
+        argv += ['--bind', real, real]
+        env.update(GIT_WORK_TREE=clone, GIT_INDEX_FILE=os.path.join(real, 'index'),
+                   GIT_OBJECT_DIRECTORY=os.path.join(real, 'objects'),
+                   GIT_ALTERNATE_OBJECT_DIRECTORIES=os.path.join(inner, 'objects'))
+    argv += ['--chdir', clone if (writable or scratch) else '/', '--', *G.git_argv(git_args)]
     return argv, env
 
 
@@ -234,23 +273,124 @@ def _limit_size():
     resource.setrlimit(resource.RLIMIT_FSIZE, (EXPORT_MAX_BYTES, EXPORT_MAX_BYTES))
 
 
-def export(record: dict, out_dir: str) -> dict:
-    """The tip of the run's branch and, when it moved, a pack of the objects it added, written by git inside the
-    export sandbox into files of `out_dir` that this process opens. {'tip', 'pack', 'error'}."""
+def _printable(text: str, limit: int = 80) -> str:
+    """A name the run chose, safe for a log line: only plain characters, cut to `limit`."""
+    return re.sub(r'[^A-Za-z0-9._/+-]', '?', text)[:limit]
+
+
+def read_message(clone: str, run_id: str) -> str:
+    """The message of the run's one commit (design D18): `MESSAGE_FILE` at the top of the work tree, opened without
+    following a link, a regular file of at most `MESSAGE_MAX_BYTES`, strict UTF-8 with no control character but a
+    newline or a tab. Without the file, a message that names the run. Anything else refuses the export."""
+    try:
+        fd = os.open(os.path.join(clone, MESSAGE_FILE), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return f'Fallback run {run_id}\n'
+    except OSError:
+        raise IsolationError(f'{MESSAGE_FILE} is not a regular file') from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise IsolationError(f'{MESSAGE_FILE} is not a regular file')
+        data = os.read(fd, MESSAGE_MAX_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(data) > MESSAGE_MAX_BYTES:
+        raise IsolationError(f'{MESSAGE_FILE} is larger than {MESSAGE_MAX_BYTES} bytes')
+    try:
+        text = data.decode('utf-8').replace('\r\n', '\n')
+    except UnicodeDecodeError:
+        raise IsolationError(f'{MESSAGE_FILE} is not UTF-8') from None
+    if re.search(r'[\x00-\x08\x0b-\x1f\x7f\u0080-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]', text):
+        raise IsolationError(f'{MESSAGE_FILE} holds a control character')
+    text = '\n'.join(line.rstrip() for line in text.strip().splitlines())
+    return (text or f'Fallback run {run_id}') + '\n'
+
+
+def _work_tree_size(clone: str, caps: dict) -> int:
+    """Walk the run's work tree before git reads it (design D18), never through a link: refuse a nested git
+    directory or git file of any kind, a special file, a file larger than `runs.import_max_blob_mib`, and a tree past
+    the checkout bound plus the allowed growth. Returns its bytes."""
+    blob_cap = caps['import_max_blob_mib'] * MIB
+    bytes_cap = (caps['checkout_max_mib'] + caps['import_max_growth_mib']) * MIB
+    entries_cap = caps['checkout_max_entries'] + caps['import_max_growth_entries']
+    total = entries = 0
+    pending = ['']
+    while pending:
+        relative = pending.pop()
+        with os.scandir(os.path.join(clone, relative)) as listing:
+            for entry in listing:
+                path = os.path.join(relative, entry.name)
+                if not relative and entry.name == '.git':
+                    continue
+                if entry.name.rstrip(' .').casefold() == '.git' or entry.name.casefold() == 'git~1':
+                    raise IsolationError(f'the work tree holds a git directory or file of its own: {_printable(path)}')
+                entries += 1
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(path)
+                elif stat.S_ISREG(info.st_mode):
+                    if info.st_size > blob_cap:
+                        raise IsolationError(f'the run wrote a file of {info.st_size // MIB} MiB; the limit is '
+                                             f'{caps["import_max_blob_mib"]} MiB')
+                    total += info.st_size
+                elif not stat.S_ISLNK(info.st_mode):
+                    raise IsolationError(f'the work tree holds a special file: {_printable(path)}')
+                if total > bytes_cap or entries > entries_cap:
+                    raise IsolationError(f'the work tree expands past {bytes_cap // MIB} MiB or {entries_cap} entries')
+    return total
+
+
+def _export_git(record: dict, scratch: str, git_args: list[str], timeout: int = EXPORT_TIMEOUT_S,
+                stdin=None, stdout=None) -> str:
+    argv, env = export_command(record, git_args, scratch=scratch)
+    done = subprocess.run(argv, env=env, input=stdin, stdout=stdout or subprocess.PIPE, stderr=subprocess.PIPE,
+                          timeout=timeout, preexec_fn=_limit_size)
+    if done.returncode:
+        raise IsolationError(f'git {git_args[0] if git_args[0] != "-c" else "pack-objects"} failed in the export '
+                             f'sandbox ({_exit_reason(done.returncode)}): '
+                             + done.stderr.decode(errors='replace').strip()[-200:])
+    return (done.stdout or b'').decode(errors='replace').strip() if stdout is None else ''
+
+
+def export(record: dict, out_dir: str, cfg: dict | None = None) -> dict:
+    """The one commit of the run and a pack of its objects (design D18). The run never commits: inside the export
+    sandbox git reads the clone's final work tree into an index of the export's own, starting from the reviewed base,
+    writes its tree and one commit whose only parent is the base, with the identity the runner recorded in the clone
+    and the run's message file, and packs the objects that commit adds. Nothing of the clone's refs, history or
+    packs is read: a commit, a ref, a pack or a bitmap the run could have planted never reaches the export.
+    {'tip', 'pack', 'error'}: `tip` is the base when the work tree did not change."""
     found = {'tip': None, 'pack': None, 'error': None}
     hexlen = 64 if record.get('object_format') == 'sha256' else 40
+    caps = _caps(cfg)
+    base = record['base']
     try:
-        argv, env = export_command(record, ['rev-parse', '--verify', '--quiet',
-                                            f'refs/heads/{record["branch"]}^{{commit}}'])
-        done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
-        tip = done.stdout.strip()
-        if done.returncode or not re.fullmatch(rf'[0-9a-f]{{{hexlen}}}', tip):
-            raise IsolationError('the run\'s branch has no readable tip in its repository'
-                                 + (f' ({done.stderr.strip()[:160]})' if done.stderr.strip() else ''))
+        export_command(record, ['version'])   # the clone is where it was made, its git directory a real one
+        clone = record['clone']
+        message = read_message(clone, record.get('run') or '')
+        size = _work_tree_size(clone, caps)
+        need_space(out_dir, 2 * size, caps, 'the export of the run')
+        scratch = os.path.join(record['root'], SCRATCH)
+        os.mkdir(scratch, 0o700)
+        os.mkdir(os.path.join(scratch, 'objects'), 0o700)
+        fd = os.open(os.path.join(scratch, 'message'), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            fh.write(message)
+        _export_git(record, scratch, ['read-tree', base])
+        _export_git(record, scratch, ['add', '--all', '--', '.', f':(top,exclude){MESSAGE_FILE}'])
+        tree = _export_git(record, scratch, ['write-tree'])
+        if not re.fullmatch(rf'[0-9a-f]{{{hexlen}}}', tree):
+            raise IsolationError('the export wrote no tree')
+        if tree == _export_git(record, scratch, ['rev-parse', '--verify', '--quiet', f'{base}^{{tree}}']):
+            tip = base
+        else:
+            tip = _export_git(record, scratch, ['commit-tree', tree, '-p', base, '-F',
+                                                os.path.join(scratch, 'message')])
+            if not re.fullmatch(rf'[0-9a-f]{{{hexlen}}}', tip):
+                raise IsolationError('the export wrote no commit')
         found['tip'] = tip
         with open(os.path.join(out_dir, TIP), 'w') as fh:
             fh.write(tip + '\n')
-        if tip == record['base']:
+        if tip == base:
             return found
         path = os.path.join(out_dir, PACK)
         try:
@@ -259,16 +399,13 @@ def export(record: dict, out_dir: str) -> dict:
             pass
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         try:
-            argv, env = export_command(record, ['pack-objects', '--stdout', '--revs', '--thin', '--delta-base-offset',
-                                                '-q'])
-            done = subprocess.run(argv, env=env, input=f'{tip}\n^{record["base"]}\n'.encode(), stdout=fd,
-                                  stderr=subprocess.PIPE, timeout=EXPORT_TIMEOUT_S, preexec_fn=_limit_size)
+            # no thin pack, no bitmap and no multi-pack index: exactly the objects the one commit adds (design D18)
+            _export_git(record, scratch, ['-c', 'pack.useBitmaps=false', '-c', 'core.multiPackIndex=false',
+                                          '-c', 'pack.writeBitmapHashCache=false', 'pack-objects', '--stdout',
+                                          '--revs', '--delta-base-offset', '-q'],
+                        stdin=f'{tip}\n^{base}\n'.encode(), stdout=fd)
         finally:
             os.close(fd)
-        if done.returncode:
-            raise IsolationError('the run\'s new objects cannot be packed (' + _exit_reason(done.returncode) + ')'
-                                 + (': ' + done.stderr.decode(errors='replace').strip()[:200]
-                                    if done.stderr.strip() else ''))
         found['pack'] = path
     except (IsolationError, OSError, subprocess.SubprocessError) as exc:
         found['error'] = str(exc)[:300]
@@ -294,7 +431,7 @@ def index_pack_argv() -> list[str]:
     options = []
     for value in INDEX_PACK_CONFIG:
         options += ['-c', value]
-    return G.git_argv([*options, 'index-pack', '--stdin', '--fix-thin', '--strict', '--threads=1',
+    return G.git_argv([*options, 'index-pack', '--stdin', '--strict', '--threads=1',
                        f'--max-input-size={EXPORT_MAX_BYTES}'])
 
 
@@ -569,6 +706,41 @@ def measure_new_objects(common: str, base: str, tip: str, commits: list[str], ex
         raise IsolationError('the run\'s new objects cannot be listed')
 
 
+def _pack_names(quarantine: str, algorithm: str) -> set[str]:
+    """Every object the one pack in quarantine holds, from its index."""
+    indexes = [name for name in os.listdir(os.path.join(quarantine, 'pack')) if name.endswith('.idx')]
+    if len(indexes) != 1:
+        raise IsolationError('the run\'s objects did not arrive as one pack')
+    with open(os.path.join(quarantine, 'pack', indexes[0]), 'rb') as fh:
+        done = subprocess.run(G.git_argv(['show-index', f'--object-format={algorithm}']), stdin=fh,
+                              capture_output=True, env=G.git_environment(), timeout=IMPORT_TIMEOUT_S,
+                              preexec_fn=_bounded)
+    if done.returncode:
+        raise IsolationError('the index of the run\'s pack cannot be read')
+    return {line.split()[1] for line in done.stdout.decode(errors='replace').splitlines() if len(line.split()) > 1}
+
+
+def exact_objects(common: str, record: dict, tip: str, quarantine: str, extra: dict) -> None:
+    """Refuse the run's pack unless it is exactly one commit whose only parent is the reviewed base and the objects
+    that commit adds, nothing more (design D18): no other commit, no object unreachable from it, no object the
+    developer's store already reaches from the base."""
+    base = record['base']
+    env = dict(G.git_environment(common, common), **extra)
+    parents = subprocess.run(G.git_argv(['rev-list', '--parents', '-n', '1', tip]), capture_output=True, env=env,
+                             timeout=IMPORT_TIMEOUT_S, preexec_fn=_bounded)
+    if parents.returncode or parents.stdout.decode(errors='replace').split() != [tip, base]:
+        raise IsolationError('the run\'s commit does not have the reviewed base as its only parent')
+    listing = subprocess.run(G.git_argv(['rev-list', '--objects', '--no-object-names', tip, f'^{base}']),
+                             capture_output=True, env=env, timeout=IMPORT_TIMEOUT_S, preexec_fn=_bounded)
+    if listing.returncode:
+        raise IsolationError('the run\'s new objects cannot be listed')
+    reachable = set(listing.stdout.decode(errors='replace').split())
+    packed = _pack_names(quarantine, record.get('object_format') or 'sha1')
+    if packed != reachable:
+        raise IsolationError(f'the run\'s pack holds {len(packed - reachable)} object(s) its commit does not add '
+                             f'and lacks {len(reachable - packed)}')
+
+
 def _quarantine_ref(common: str, run_id: str) -> str:
     """The next free quarantine ref of the run: `refs/fallback/<run>/<n>` (design D17.1)."""
     if not re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z._-]{0,79}', run_id or '') or '..' in run_id \
@@ -601,6 +773,8 @@ def import_pack(record: dict, exported: dict, cfg: dict | None = None) -> dict:
         return found
     quarantine = None
     try:
+        need_space(os.path.join(common, 'objects'), 2 * os.path.getsize(exported['pack']), _caps(cfg),
+                   'the import of the run')
         quarantine, extra = _quarantine(common)
         _index_pack(common, exported['pack'], extra)
         if G.rev_parse(common, tip, extra=extra) != tip:
@@ -611,6 +785,9 @@ def import_pack(record: dict, exported: dict, cfg: dict | None = None) -> dict:
         if ancestor.returncode:
             raise IsolationError('the run rewrote the history its branch started from')
         found['new_commits'] = G.rev_list(common, [tip], [base], timeout=IMPORT_TIMEOUT_S, extra=extra)
+        if found['new_commits'] != [tip]:
+            raise IsolationError('the run\'s export is not one commit')
+        exact_objects(common, record, tip, quarantine, extra)
         measure_new_objects(common, base, tip, found['new_commits'], extra, _caps(cfg))
         found['authorship'] = G.authorship_of(None, [tip], [base], tuple(record.get('identity') or ('', '')),
                                               git_dir=common, timeout=IMPORT_TIMEOUT_S, extra=extra)
@@ -752,13 +929,18 @@ def settle(run_id: str, between=None, cfg: dict | None = None) -> dict:
             cfg = C.load()
         except Exception:
             cfg = None
+    pack = os.path.join(runs.run_dir(run_id), PACK)
     try:
-        exported = export(record, runs.run_dir(run_id))
+        exported = export(record, runs.run_dir(run_id), cfg)
         if between is not None:
             between(record)
         found = import_pack(record, exported, cfg)
     finally:
         removed = destroy(record)
+        try:   # the pack was copied into the store, or refused: it never stays (design D18)
+            os.unlink(pack)
+        except FileNotFoundError:
+            pass
     found['clone_removed'] = removed
     return found
 
