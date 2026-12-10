@@ -210,17 +210,20 @@ def skill_load_after(path, name, floor):
 
     A load is a `Skill` tool call for `name` whose result came back without error, or the `/name` slash command that
     started or resumed the session. Records of subagents (sidechain) do not count: they do not load the skill into the
-    session. The file is read backwards and the scan stops at the first record older than the floor (with slack), so it
-    costs only what was written since the newest update. Raises OSError when the file cannot be read and
-    TimeoutError past the budget."""
+    session. The file is read backwards and the scan stops once it is past the floor (with slack), so it costs only
+    what was written since the newest update. Records a compaction stamps out of order (its summary) do not end it:
+    see `human_turns.Horizon`. Raises OSError when the file cannot be read and TimeoutError past the budget."""
     deadline = time.monotonic() + LOAD_SCAN_BUDGET_S
     results = {}   # tool_use_id -> is_error, from the records after the call (read first, backwards)
+    horizon = human_turns.Horizon(floor - LOAD_SCAN_SLACK_S)
     for line in human_turns.iter_lines_reverse(path):
         if time.monotonic() > deadline:
             raise TimeoutError('transcript scan over budget')
-        ts = _line_ts(line)
-        if ts is not None and ts < floor - LOAD_SCAN_SLACK_S:
+        verdict = horizon.reads(line, _line_ts(line))
+        if verdict == 'stop':
             break
+        if verdict == 'skip':
+            continue
         # only the lines that can matter are parsed; a Skill result is short, so long tool outputs are skipped unread
         if b'"Skill"' not in line and b'<command-name>' not in line \
                 and not (b'"tool_result"' in line and len(line) < RESULT_MAX_BYTES):
