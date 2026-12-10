@@ -6,9 +6,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import resource
 import shutil
 import signal
+import stat
 import subprocess
+import threading
 import time
 
 from . import notify as N
@@ -22,28 +25,30 @@ from . import state as S
 PREAMBLE = """You are one detached fallback-model run. Work only in the supplied git repository and only on its brief.
 You must not merge or integrate branches, deploy, answer queued questions, pause projects, change their priorities,
 read credentials or secret files, or use a test-account store. The repository is a private copy of one feature
-branch of the developer: commit your work on its current branch and nowhere else. Never push, and never create, move,
-rename or delete any other branch or ref; when you end, the runner checks every new commit of this branch and keeps
-only those commits, unpublished, for the supervisor to review; everything else of the copy, uncommitted work included,
-is thrown away. Do not add, change or delete anything under a .claude directory, a .mcp.json or a CLAUDE.local.md:
-a commit that touches one is never kept. Stop and report a decision that the available documents do not settle
-instead of guessing. Run no integration or deployment after your check.
+branch of the developer, and its git directory is read-only to you: git status, diff, log and show work, but you do
+not commit, stage, stash, reset, merge, rebase or create a repository, and you never push. Edit the files of the work
+tree. Before you end, write the message of your work (a short subject line, a blank line, then what you changed and
+why) to the file .fallback-commit-message at the top of the work tree. When you end, the runner makes one commit of
+the final work tree on top of the branch you started from, with that message and the developer's identity, checks
+it, and keeps it unpublished for the supervisor to review; nothing else of the copy is kept. Do not add a nested git
+repository, and do not add, change or delete anything under a .claude directory, a .mcp.json or a CLAUDE.local.md:
+such work is never kept. Stop and report a decision that the available documents do not settle instead of guessing.
+Run no integration or deployment after your check.
 End your answer with exactly RESULT: done when the brief and its check are complete, or RESULT: blocked <why> when a
 documented decision or a hard limit prevents completion.
 
 You load none of the instructions, rules or memory of this machine: the brief, the files of the repository and the
 project's own instructions (its CLAUDE.md and rules as the reviewed branch held them when this run started, appended
-to your system prompt) are your context. Your commits carry the identity of the developer of the repository, which
-the launcher provides; never invent one, and if git refuses to commit because none is configured, end with RESULT:
-blocked <why>. Add no co-author trailer and no line, emoji or mention that credits a tool or an AI.
+to your system prompt) are your context. Add no co-author trailer to the message, and no line, emoji or mention that
+credits a tool or an AI.
 
 The brief follows below.
 """
 
 # Added to the brief of a run that was cut by a refusal for credit and is run again (design D17.2).
-RETRY_LINE = ('A previous attempt at this brief was cut before it ended. Its commits are not on this branch: they '
-              'wait, unreviewed, for the supervisor, and this attempt starts again from the branch as it was '
-              'published. Do the brief from the start.\n')
+RETRY_LINE = ('A previous attempt at this brief was cut before it ended. Its work is not on this branch: it waits, '
+              'unreviewed, for the supervisor, and this attempt starts again from the branch as it was published. Do '
+              'the brief from the start.\n')
 
 # Endings that count against a provider without a health URL: the model or its launcher failed and no result line
 # was produced.
@@ -136,6 +141,126 @@ def check_command(run_id: str, command: str, sandboxed: list[str] | None = None)
     return inner
 
 
+# What the runner keeps of each output stream of the model and of the check (design D18): their head, decoded with
+# replacement characters; the rest is read and dropped so that a process never blocks on a full pipe.
+OUTPUT_MAX_BYTES = 4 * 1024 * 1024
+# How often the runner measures what a working run has written.
+DISK_POLL_S = 30
+MIB = 1024 * 1024
+
+
+class _Head:
+    """The first `cap` bytes of a stream, read to its end by a thread of its own."""
+
+    def __init__(self, stream, cap: int):
+        self.parts, self.size, self.dropped, self.cap = [], 0, 0, cap
+        self.thread = threading.Thread(target=self._read, args=(stream,), daemon=True)
+        self.thread.start()
+
+    def _read(self, stream):
+        try:
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                room = max(self.cap - self.size, 0)
+                if room:
+                    self.parts.append(chunk[:room])
+                    self.size += min(room, len(chunk))
+                self.dropped += max(len(chunk) - room, 0)
+        except (OSError, ValueError):
+            pass
+
+    def text(self) -> str:
+        self.thread.join(5)
+        text = b''.join(self.parts).decode('utf-8', errors='replace')
+        if self.dropped:
+            text += f'\n[runner: {self.dropped} more bytes of output dropped]\n'
+        return text
+
+
+def bounded_run(argv: list[str], timeout: float, cwd: str | None = None, env: dict | None = None,
+                stdin_text: str | None = None, cap: int = OUTPUT_MAX_BYTES, watchdog=None, preexec_fn=None
+                ) -> tuple[int, str, str, str | None]:
+    """(exit status, stdout, stderr, why it was stopped) of a process in a group of its own (design D18): each
+    stream bounded to its first `cap` bytes, the whole group stopped at `timeout` seconds or when `watchdog()`, polled
+    every `DISK_POLL_S` seconds, names a reason. Nothing of the group outlives the call."""
+    process = subprocess.Popen(argv, cwd=cwd, env=env,
+                               stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                               preexec_fn=preexec_fn)
+    out, err = _Head(process.stdout, cap), _Head(process.stderr, cap)
+    if stdin_text is not None:
+        def feed():
+            try:
+                process.stdin.write(stdin_text.encode())
+                process.stdin.close()
+            except (OSError, ValueError):
+                pass
+        threading.Thread(target=feed, daemon=True).start()
+    deadline = time.monotonic() + timeout
+    next_poll = time.monotonic() + DISK_POLL_S
+    stopped = None
+    while process.poll() is None:
+        now = time.monotonic()
+        if now >= deadline:
+            stopped = 'timeout'
+        elif watchdog is not None and now >= next_poll:
+            next_poll = now + DISK_POLL_S
+            stopped = watchdog()
+        if stopped:
+            _kill_group(process)
+            break
+        time.sleep(0.2)
+    process.wait()
+    _kill_group(process, grace=2.0)   # whatever the process left behind in its group goes with it
+    code = 124 if stopped == 'timeout' else process.returncode
+    return code, out.text(), err.text(), stopped
+
+
+def disk_watchdog(clone: str, cfg: dict):
+    """A watchdog for `bounded_run`: the reason to stop a run that has written more than `runs.disk_max_mib` beyond
+    the size of its checkout into its clone, or after which the disk keeps less than `runs.disk_min_free_mib` free
+    (design D18). The clone is walked without following a link and no further than its bound."""
+    runs_cfg = cfg['runs']
+    entries_cap = runs_cfg['checkout_max_entries'] + runs_cfg['import_max_growth_entries']
+    start = _disk_use(clone, None, entries_cap)
+    limit = (start or 0) + runs_cfg['disk_max_mib'] * MIB
+
+    def check():
+        try:
+            if I.free_bytes(clone) < runs_cfg['disk_min_free_mib'] * MIB:
+                return 'disk_full'
+        except OSError:
+            return None
+        return 'disk_cap' if _disk_use(clone, limit, entries_cap) is None else None
+    return check
+
+
+def _disk_use(root: str, limit: int | None, entries_cap: int) -> int | None:
+    """The bytes the files under `root` occupy, or None past `limit` or `entries_cap` entries."""
+    total = entries = 0
+    pending = [root]
+    while pending:
+        try:
+            listing = list(os.scandir(pending.pop()))
+        except OSError:
+            continue
+        for entry in listing:
+            entries += 1
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                pending.append(entry.path)
+            else:
+                total += info.st_blocks * 512
+            if (limit is not None and total > limit) or entries > entries_cap:
+                return None
+    return total
+
+
 def run_check(run_id: str, data: dict, cfg: dict, work: str) -> tuple[int, str]:
     """(exit status, output) of the run's check, run in the sandbox of the run (design D12) in the run's private
     clone `work` (design D15.9). A check that cannot be sandboxed is not run and fails."""
@@ -151,11 +276,12 @@ def run_check(run_id: str, data: dict, cfg: dict, work: str) -> tuple[int, str]:
         except (ValueError, G.GuardError, OSError) as exc:
             return 126, f'runner: the check was not run: it cannot be sandboxed ({exc})\n'
         try:
-            checked = subprocess.run(check_command(run_id, data['check'], argv), cwd=temporary, capture_output=True,
-                                     text=True)
+            code, out, err, stopped = bounded_run(check_command(run_id, data['check'], argv),
+                                                  cfg['runs']['check_timeout_min'] * 60, cwd=temporary)
         except OSError as exc:
             return 127, f'runner: cannot execute the check: {exc}\n'
-        return checked.returncode, _text(checked.stdout) + _text(checked.stderr)
+        note = '\nrunner: the check was stopped at its time limit\n' if stopped == 'timeout' else ''
+        return code, out + err + note
     finally:
         shutil.rmtree(temporary, ignore_errors=True)
 
@@ -176,22 +302,15 @@ def _kill_group(process: subprocess.Popen, grace: float = 10.0) -> None:
             time.sleep(0.1)
 
 
-def run_model(launcher: list[str], cwd: str, prompt: str, timeout: float, env: dict | None = None
-              ) -> tuple[int, str, str, bool]:
-    """(exit status, stdout, stderr, timed out) of the launcher, started in a process group of its own so that a
-    timeout stops the CLI and everything it started, not only the launcher."""
-    process = subprocess.Popen(launcher, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, text=True, start_new_session=True, env=env)
-    try:
-        out, err = process.communicate(prompt, timeout=timeout)
-        timed_out = False
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        _kill_group(process)
-        out, err = process.communicate()
-    # Whatever the CLI left behind in the group goes with it.
-    _kill_group(process, grace=2.0)
-    return (124 if timed_out else process.returncode), _text(out), _text(err), timed_out
+def run_model(launcher: list[str], cwd: str, prompt: str, timeout: float, env: dict | None = None,
+              watchdog=None, file_cap: int | None = None) -> tuple[int, str, str, str | None]:
+    """(exit status, stdout, stderr, why it was stopped) of the launcher, started in a process group of its own so
+    that a timeout or the disk watchdog stops the CLI and everything it started, not only the launcher. Its output is
+    bounded (`bounded_run`) and no file it writes may be larger than `file_cap` bytes."""
+    def limits():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (file_cap, file_cap))
+    return bounded_run(launcher, timeout, cwd=cwd, env=env, stdin_text=prompt, watchdog=watchdog,
+                       preexec_fn=limits if file_cap else None)
 
 
 def latch_seconds(cfg: dict) -> float:
@@ -276,9 +395,13 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
         runs.write_json(runs.metadata_path(run_id), data)
         try:
             # The launcher checks by this id that it starts in the run's own clone (design D15.8).
-            model_exit, stdout_text, stderr_text, timed_out = run_model(
+            model_exit, stdout_text, stderr_text, stopped = run_model(
                 launcher, record['clone'], prompt, timeout_seconds(cfg),
-                env=dict(os.environ, FALLBACK_MODE_RUN_ID=run_id))
+                env=dict(os.environ, FALLBACK_MODE_RUN_ID=run_id), watchdog=disk_watchdog(record['clone'], cfg),
+                file_cap=cfg['runs']['disk_max_mib'] * MIB)
+            timed_out = stopped == 'timeout'
+            if stopped in ('disk_cap', 'disk_full'):
+                reason = stopped
             provider_error = redact(stderr_text, cfg)
             structured = cli_result(stdout_text)
             stdout_text = redact(model_text(stdout_text, structured), cfg)

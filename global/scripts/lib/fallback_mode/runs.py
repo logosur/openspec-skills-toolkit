@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -516,14 +517,33 @@ def result(run_id: str) -> dict:
     return {'id': run_id, 'outcome': data.get('status'), 'reason': data.get('reason')}
 
 
+# What `run logs` prints of a run's output log at most (design D18): the runner writes less, so only a log changed
+# by hand is ever cut.
+LOGS_MAX_BYTES = 16 * 1024 * 1024
+
+
 def logs(run_id: str) -> str:
     try:
-        with open(os.path.join(run_dir(run_id), 'output.log'), errors='replace') as fh:
-            return fh.read()
+        fd = os.open(os.path.join(run_dir(run_id), 'output.log'), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return ''
     except OSError as exc:
         raise RunError(f'fallback-mode: cannot read logs of {run_id}: {exc}', 1)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise RunError(f'fallback-mode: the log of {run_id} is not a regular file', 1)
+        data = b''
+        while len(data) <= LOGS_MAX_BYTES:
+            chunk = os.read(fd, 1024 * 1024)
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        os.close(fd)
+    text = data[:LOGS_MAX_BYTES].decode(errors='replace')
+    if len(data) > LOGS_MAX_BYTES:
+        text += f'\n[log cut at {LOGS_MAX_BYTES // (1024 * 1024)} MiB]\n'
+    return text
 
 
 def stop(run_id: str, now: float) -> dict:
