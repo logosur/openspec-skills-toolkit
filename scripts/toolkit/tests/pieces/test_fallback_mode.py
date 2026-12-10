@@ -6328,6 +6328,29 @@ except OSError:
                          (False, None, [], I.NO_RECORD), again)
         self.assertEqual(list(self.refs_of(lost)), [f'refs/fallback/{lost}/1'])
 
+    def test_run_guard_a_run_whose_metadata_cannot_be_read_still_settles_its_own_clone(self):
+        """Review twelve, minor 1 (a regression of its fix): `settle` read the run's metadata to compare the attempt
+        and raised when they were missing or corrupt. Metadata that cannot be read give the attempt `prepare` recorded
+        for a run without them (0), so a clone `prepare` made is still this attempt's and is imported as usual."""
+        for name, damage in (('missing', None), ('corrupt', '{not json')):
+            with self.subTest(metadata=name):
+                self.enable()
+                lost, record = self.lost_run()
+                self.addCleanup(B.remove_tree, record['root'])
+                self.assertEqual(record['attempt'], 0)
+                write_file(os.path.join(record['clone'], 'own.txt'), 'own\n')
+                write_file(os.path.join(record['clone'], I.MESSAGE_FILE), 'Own piece\n')
+                path = runs.metadata_path(lost)
+                if damage is None:
+                    os.unlink(path)
+                else:
+                    write_file(path, damage)
+                with mock.patch.dict(os.environ, {'PATH': self.bin + os.pathsep + os.defpath}):
+                    found = I.settle(lost)
+                self.assertTrue(found['imported'], found)
+                self.assertEqual((found['quarantine_ref'], found['error']), (f'refs/fallback/{lost}/1', None))
+                self.assertEqual(list(self.refs_of(lost)), [f'refs/fallback/{lost}/1'])
+
     def test_run_guard_the_runner_forgets_the_earlier_attempt_before_it_makes_its_clone(self):
         """Review twelve, minor 1: the runner forgets an earlier attempt's record and settling mark before
         `prepare`, so a run it starts outside the queue's own start (an older tick) cannot inherit them either."""
