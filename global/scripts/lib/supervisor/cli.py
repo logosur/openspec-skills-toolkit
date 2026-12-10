@@ -3,9 +3,9 @@ import argparse
 import sys
 
 from . import (
-    actions, backlog, baton, census, closable, closing, cloud, hook as hook_mod, integration,
-    lint, lock as lock_mod, projects, rc, recycle, revival, settings, subprojects, titles, usage_role, watch,
-    watchdog, workmode,
+    actions, backlog, baton, census, closable, closing, cloud, fairness, hook as hook_mod, integration,
+    lint, lock as lock_mod, projects, rc, recycle, reports, revival, settings, subprojects, titles, usage_role, watch,
+    waits, watchdog, workmode,
 )
 
 
@@ -48,6 +48,10 @@ def build_parser():
     p.add_argument('--skill-seen', action='store_true', help='record that the current skill file has been read; refused (exit 8) unless the session\'s own '
                    'transcript shows a load of the skill (Skill tool or slash command) after the newest update')
     p.add_argument('--closer', metavar='LOCAL_ID', help='local id of the closing session (verifies, closes and archives)')
+    p.add_argument('--reports', metavar='LOCAL_ID', help='local id of the reports session (it replaces the one registered, '
+                   'which moves to reports_previous)')
+    p.add_argument('--reports-declined', metavar='WHY', help='what the app answered when the reports session could not be '
+                   'opened; a claim, kept in the lock for the report, never taken for the refusal itself')
     p.add_argument('--title', help="change the lock's title (the owner's); refused when it looks like supervisor-lock output")
     p.add_argument('--no-work', metavar='WHY', help="on guard: a message of the developer's neither asks for nor implies work, and why")
     p = add('release', lock_mod.cmd_release, session=True, scoped=True)
@@ -60,6 +64,22 @@ def build_parser():
     p.add_argument('--session', help='the session that asks, as `status` takes it; the list is the same, because '
                    'the supervisor, its questions session and its closing session are always left out')
     add('closable', closable.cmd_closable, json_out=True, scoped=True)
+    p = add('waits', waits.cmd_waits, json_out=True, scoped=True)
+    p.add_argument('--session', help='only the waits of this session (its local id)')
+    p.add_argument('--text', metavar='ID', help='print the message to send to this session about its dead waits')
+    p.add_argument('--sent', metavar='ID', help='record that the message about a dead wait of this session was sent')
+    p.add_argument('--pid', type=int, help='with --sent: the pid of the wait the message named')
+    p.add_argument('--delivery', help='with --sent: delivered, queued or error (what the send returned)')
+    p = add('queue-exit', fairness.cmd_queue_exit, session=True, scoped=True)
+    p.add_argument('--job', required=True, metavar='PID_OR_ID', help='the queued job: its pid or detached id')
+    p.add_argument('--exit', required=True, metavar='WAY', help=f'one of {", ".join(fairness.QUEUE_EXITS)}')
+    p.add_argument('--run', help='with cloud: the cloud-tests run id the suite was requested under')
+    p.add_argument('--reason', help=f'what is done meanwhile, or why it is parked (at least {fairness.MIN_REASON} characters)')
+    p = add('slot-decision', fairness.cmd_slot_decision, session=True, scoped=True)
+    p.add_argument('--job', required=True, metavar='PID_OR_ID', help='the job of this project that holds the slot')
+    p.add_argument('--decision', required=True, metavar='WHAT', help=f'one of {", ".join(fairness.DECISIONS)}')
+    p.add_argument('--run', help='with cloud: the cloud-tests run id the suite was requested under')
+    p.add_argument('--reason', required=True, help=f'why (at least {fairness.MIN_REASON} characters)')
     p = add('hold', closable.cmd_hold, session=True, scoped=True)
     p.add_argument('--target', required=True, metavar='LOCAL_ID', help='the finished session to leave open for now')
     p.add_argument('--reason', help='the written rule or fact that forbids closing it now')
@@ -154,9 +174,10 @@ def build_parser():
                    'leaves it out for 24 h (the Stop gate of its supervisor still applies)')
     add('workflows', actions.cmd_workflows, json_out=True)
     p = add('rc', rc.cmd_rc, json_out=True, directory=False)
-    p.add_argument('--report', metavar='LOCAL_ID', help='record what the app reported about the Remote Control of this '
-                   'session (with --state)')
-    p.add_argument('--state', choices=('on', 'off'), help='with --report: the state the app showed')
+    p.add_argument('--report', metavar='LOCAL_ID[=on|off]', nargs='+',
+                   help='record what the app reported about the Remote Control of these sessions, in one call: '
+                        'ID=on|off each, or bare ids with --state')
+    p.add_argument('--state', choices=('on', 'off'), help='with --report: the state the app showed for the bare ids')
     p.add_argument('--wake', action='store_true', help='with --report --state off: the app answered that the session '
                    'needs an active process first')
     p.add_argument('--declined', metavar='LOCAL_ID', help='record that the app refused to turn it on: nobody insists for 24 h')
@@ -193,6 +214,20 @@ def build_parser():
     p.add_argument('--skill-after', type=float, default=None, metavar='MIN',
                    help='tell every supervisor (a paused project too) that has not reloaded the skill this long after a '
                         'change (default: skill_reload_after_min of the config piece supervision)')
+    p = add('report', reports.cmd_report, json_out=True)
+    p.add_argument('--session', metavar='LOCAL_ID', help='the supervision this session belongs to (supervisor, questions, '
+                   'closing or reports session)')
+    p.add_argument('--all', action='store_true', help='every supervision of the machine (the default of --ensure and --status)')
+    p.add_argument('--ensure', action='store_true', help='write the slot that is due, if it is missing: GENERATED <key> <slot>')
+    p.add_argument('--status', action='store_true', help='per supervision: OK | DUE | MISSED | NOREPORTS | FULL | PAUSED; OFF; '
+                   'exit 1 when a report is late')
+    p.add_argument('--show', metavar='SLOT', help='print a stored report (a slot id, its file stem or `latest`) and '
+                   'record that it was shown; exit 3 when unknown')
+    p.add_argument('--verify', metavar='SLOT', help='render the stored snapshot again and compare it with the stored '
+                   'text: VERIFY-OK, or VERIFY-DIFF <first differing line> (exit 1)')
+    p.add_argument('--lint', action='store_true', help='check the registry cells the report prints: REPORTLINT-OK or '
+                   'REPORTLINT lines (exit 1)')
+    p.add_argument('--now', metavar='ISO', help='tests only: the instant to use instead of the clock')
     add('hook', hook_mod.cmd_hook, directory=False)
     add('self-test', run_self_test)
     return parser

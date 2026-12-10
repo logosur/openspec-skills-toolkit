@@ -2,9 +2,19 @@
 import glob
 import os
 import time
+import traceback
 from datetime import datetime
 
-from . import census, cloud, lock as lock_mod, providers, revival, settings, subprojects, titles, transcripts, util
+from . import (
+    census, cloud, lock as lock_mod, memory_gate, providers, reports, revival, settings, subprojects, titles, transcripts,
+    util,
+)
+
+
+def release_every():
+    """How often the memory cap lets one supervisor through, in words for a notice: a time window, or each pass."""
+    window = memory_gate.release_window_min()
+    return f'cada {window:g} min' if window > 0 else 'por pasada'
 
 
 def stale_reason(rec, now, window):
@@ -104,6 +114,27 @@ def warn_no_mailbox(flagged, every):
             locked.write(key, current)
 
 
+def warn_unseen_reports(unseen):
+    """The last rung of the reports ladder: one desktop notice per report turn for the whole machine (`report-notice.json`),
+    naming every project whose report of that turn he has not seen and those without a reports session. A notice is
+    not a delivery: the slots stay unpublished (`notified_at` in each). Never raises."""
+    try:
+        if not unseen:
+            return
+        turn = max(slot for _, slot, _ in unseen)
+        if reports.noticed_turn() == turn:
+            return
+        items = [(owner, slot, why) for owner, slot, why in unseen if slot == turn]
+        title, text = reports.turn_notice(turn, items)
+        if providers.notify(title, text):
+            now = reports.clock()
+            reports.record_noticed(turn, now)
+            for owner, slot, _ in items:
+                reports.mark_notified(owner['key'], slot, now)
+    except Exception:
+        reports.log_error('warn_unseen_reports\n' + traceback.format_exc())
+
+
 def cmd_watchdog(args, pushed=frozenset()):
     """Report supervisor locks whose owner is gone (DEAD) or silent (STALE, with the reason); --notify tells the developer once.
 
@@ -112,7 +143,7 @@ def cmd_watchdog(args, pushed=frozenset()):
     for rec in census.read_json_files(os.path.join(census.cli_dir(), '*.json')):
         if census.pid_alive(rec.get('pid')) and rec.get('hostSessionId'):
             live[rec['hostSessionId']] = rec
-    incidents, no_mailbox = [], []
+    incidents, no_mailbox, unseen = [], [], []
     store = lock_mod.Store()  # reads need no lock: writes are atomic replaces
     now = time.time()
     for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
@@ -120,6 +151,8 @@ def cmd_watchdog(args, pushed=frozenset()):
         owner = store.read(key)
         if not owner:
             continue
+        owner.setdefault('key', key)
+        reports.ensure_for(owner)   # its own pause and standby checks; silent, never raises, never changes this output
         if (providers.pause_of(owner.get('checkout')) or providers.fallback_of()):
             continue  # a project the developer paused is quiet on purpose: no alert, no incident
         if os.environ.get('SUPERVISOR_WATCHDOG_CLOUD', '1') != '0' and owner.get('checkout'):
@@ -144,10 +177,20 @@ def cmd_watchdog(args, pushed=frozenset()):
             # a healthy supervisor with no questions session has nowhere to present the final batch
             print(f'NOMAILBOX {key} {owner.get("title") or "-"} since {owner.get("started")}')
             no_mailbox.append((key, owner))
+        if lock_mod.lacks_reports(owner):
+            adopted = reports.adopt_one(owner)   # the most recent session with the reports title: registered, no open
+            for line in reports.adoption_lines(key, adopted):
+                print(line)
+            if not adopted and owner.get('started'):
+                print(f'NOREPORTS {key} {owner.get("title") or "-"} since {owner.get("started")}')
+        for slot, why in reports.unseen_slots(owner, reports.clock()):
+            print(f'REPORTUNSEEN {key} {slot}')
+            unseen.append((owner, slot, why))
         incidents.append((key, owner, kind, reason, ts, detail, (live.get(owner.get('session_id')) or {}).get('sessionId') in pushed))
     if not args.notify:
         return 0
     warn_no_mailbox(no_mailbox, [(k, o) for k, o, *_ in incidents])
+    warn_unseen_reports(unseen)
     for key, owner, kind, reason, ts, detail, was_pushed in incidents:
         stamp = datetime.fromtimestamp(ts).strftime('%H:%M') if ts else util.clock(owner.get('heartbeat'))
         title, project = owner.get('title') or owner.get('session_id'), subprojects.lock_project_name(owner, key)
@@ -156,9 +199,21 @@ def cmd_watchdog(args, pushed=frozenset()):
                 and not revival.revive_exhausted(key, owner):
             continue  # the scheduled revive task wakes it; the developer hears of it only if that fails
         if alert_due(owner, kind, reason, args.realert_after):
-            text = (f'La sesión «{title}» no tiene proceso desde las {stamp} y la tarea programada de reanimación no la ha '
-                    f'podido despertar (¿está abierta la app?). Ábrela y escribe «reanuda».' if kind == 'DEAD'
-                    else stale_text(reason, title, stamp, detail, pushed=was_pushed))
+            held = memory_gate.held_state() if kind == 'DEAD' and not revival.revive_exhausted(key, owner) else None
+            if held is not None and held['verdict'] == 'UNKNOWN':   # the memory cannot be read: not "nothing to do"
+                since = datetime.fromtimestamp(held['unknown_since']).strftime('%H:%M') if held['unknown_since'] else stamp
+                text = (f'La sesión «{title}» no tiene proceso desde las {stamp}. No se pudo leer la memoria del equipo '
+                        f'desde las {since} (`heavy-job memory` no contesta) y la reanimación lleva {int(held["minutes"])} '
+                        f'min retenida; pasado el tope despierta una sesión {release_every()} aunque no se lea. Si la '
+                        'lectura sigue fallando, hay que mirar `heavy-job memory`.')
+            elif held is not None:   # the reviver is waiting for memory, not failing: say so and ask for nothing
+                text = (f'La sesión «{title}» no tiene proceso desde las {stamp}. La reanimación lleva {int(held["minutes"])} min '
+                        'retenida porque la memoria del equipo no está libre; se despertará sola en cuanto lo esté. '
+                        'No hace falta hacer nada.')
+            else:
+                text = (f'La sesión «{title}» no tiene proceso desde las {stamp} y la tarea programada de reanimación no la '
+                        f'ha podido despertar (¿está abierta la app?). Ábrela y escribe «reanuda».' if kind == 'DEAD'
+                        else stale_text(reason, title, stamp, detail, pushed=was_pushed))
             delivered = providers.notify(f'Supervisión parada: {project}', text)
         if not delivered and not (kind is None and ('alerted_at' in owner or 'alert_kind' in owner)):
             continue

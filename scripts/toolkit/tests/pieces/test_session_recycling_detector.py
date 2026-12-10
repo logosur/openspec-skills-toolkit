@@ -42,7 +42,9 @@ class Base(sl.TitlesBase):
         self.record('local_child', 'demo · tarea', titleSource='tool', cliSessionId='cli-child',
                     spawnedFrom={'sessionId': 'local_sup'})
         self.take_lock()
-        self.config_values = {'recycle': {'enabled': True}}
+        # the scheduled status reports are not under test here: their Stop block would answer a registry that has no
+        # objectives table and hide the recycling blocks these tests compare exactly
+        self.config_values = {'recycle': {'enabled': True}, 'reports': {'enabled': False}}
         self.write_config()
 
     def write_config(self, **recycle):
