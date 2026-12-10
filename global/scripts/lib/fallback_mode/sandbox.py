@@ -525,63 +525,82 @@ def _widen_entry(name: str, parent: int) -> None:
         os.close(fd)
 
 
+def _unlink_files(current: int, skip: set) -> list[str]:
+    """One pass over the directory open as `current`: every entry that is not a directory is removed, and the names
+    of its subdirectories are returned to be emptied in turn. What cannot be removed joins `skip`."""
+    subdirectories = []
+    with os.scandir(current) as listing:
+        for entry in listing:
+            if entry.name in skip:
+                continue
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    subdirectories.append(entry.name)
+                else:
+                    os.unlink(entry.name, dir_fd=current)
+            except OSError:
+                skip.add(entry.name)
+    return subdirectories
+
+
 def _empty_directory(top: int) -> bool:
     """Remove everything below the directory open as `top`, at any depth and whatever modes the run left, without
     recursion (review nine, major B: a chain of a thousand directories overflowed `rmtree`'s stack) and with one
     descriptor open at a time (a deep chain would pass the descriptor limit): a link is never followed and another
     file system is never entered (a mount point stays, as with `rm --one-file-system`). The way back up goes through
     `..`, checked against the directory it left. What cannot be removed is skipped once, never retried in a loop.
-    True when the directory is empty."""
+    Each directory is listed once for its subdirectories, which are kept by name, and once more when they are done
+    (review ten, minor 2: listing it again after each one made a wide directory take quadratic time). True when the
+    directory is empty."""
     device = os.fstat(top).st_dev
-    current, skip = os.dup(top), set()
-    path = []   # for each directory below `top` we are in: its name, its parent's skipped names and its parent's id
+    current, skip, pending = os.dup(top), set(), None
+    # for each directory below `top` we are in: its name, its parent's skipped names, its parent's subdirectories
+    # still to empty (when none is left, the parent is listed again) and its parent's id
+    path = []
     try:
         while True:
-            sub = None
-            with os.scandir(current) as listing:
-                for entry in listing:
-                    if entry.name in skip:
-                        continue
-                    try:
-                        if entry.is_dir(follow_symlinks=False):
-                            sub = entry.name
-                            break
-                        os.unlink(entry.name, dir_fd=current)
-                    except OSError:
-                        skip.add(entry.name)
-            if sub is not None:
-                _widen_entry(sub, current)
-                try:
-                    child = os.open(sub, _DIRECTORY_FLAGS, dir_fd=current)
-                except OSError:
-                    skip.add(sub)
+            if not pending:
+                # first listing, or the last one once its subdirectories are done: anything new is emptied as well
+                pending = _unlink_files(current, skip)
+                if pending:
                     continue
-                if os.fstat(child).st_dev != device:
-                    os.close(child)
-                    skip.add(sub)
-                    continue
-                here = os.fstat(current)
-                path.append((sub, skip, (here.st_dev, here.st_ino)))
+                if not path:
+                    return not skip
+                name, parent_skip, parent_pending, parent_id = path.pop()
+                left = bool(skip)
+                parent = os.open('..', _DIRECTORY_FLAGS, dir_fd=current)
                 os.close(current)
-                current, skip = child, set()
+                current, skip, pending = parent, parent_skip, parent_pending
+                here = os.fstat(current)
+                if (here.st_dev, here.st_ino) != parent_id:
+                    return False   # moved while it was being removed: nothing more is touched
+                if left:
+                    skip.add(name)
+                    continue
+                try:
+                    os.rmdir(name, dir_fd=current)
+                except OSError:
+                    skip.add(name)
                 continue
-            if not path:
-                return not skip
-            name, parent_skip, parent_id = path.pop()
-            left = bool(skip)
-            parent = os.open('..', _DIRECTORY_FLAGS, dir_fd=current)
-            os.close(current)
-            current, skip = parent, parent_skip
-            here = os.fstat(current)
-            if (here.st_dev, here.st_ino) != parent_id:
-                return False   # moved while it was being removed: nothing more is touched
-            if left:
-                skip.add(name)
+            sub = pending.pop()
+            if sub in skip:
                 continue
+            _widen_entry(sub, current)
             try:
-                os.rmdir(name, dir_fd=current)
+                child = os.open(sub, _DIRECTORY_FLAGS, dir_fd=current)
+            except FileNotFoundError:
+                continue   # gone since it was listed: nothing left to remove
             except OSError:
-                skip.add(name)
+                skip.add(sub)
+                continue
+            if os.fstat(child).st_dev != device:
+                os.close(child)
+                skip.add(sub)
+                continue
+            here = os.fstat(current)
+            path.append((sub, skip, pending, (here.st_dev, here.st_ino)))
+            os.close(current)
+            current, skip, pending = child, set(), None
     finally:
         os.close(current)
 
