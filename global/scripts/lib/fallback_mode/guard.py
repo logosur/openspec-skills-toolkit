@@ -19,6 +19,7 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 
@@ -249,6 +250,62 @@ def carries_attribution(pattern, raw: bytes) -> bool:
                (text, unicodedata.normalize('NFKC', text), raw.decode('latin-1')))
 
 
+# The relay's own attribution check (design D17.7), on top of the installed gate's pattern: what a look-alike, an
+# invisible character, a different dash or a run of spaces would hide from a plain pattern.
+_CONFUSABLES = {
+    # Cyrillic
+    'а': 'a', 'в': 'b', 'е': 'e', 'ё': 'e', 'к': 'k', 'м': 'm', 'н': 'h', 'о': 'o', 'р': 'p', 'с': 'c', 'т': 't',
+    'у': 'y', 'х': 'x', 'ѕ': 's', 'і': 'i', 'ї': 'i', 'ј': 'j', 'ԁ': 'd', 'һ': 'h', 'ӏ': 'l', 'ԛ': 'q', 'ԝ': 'w',
+    'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O', 'Р': 'P', 'С': 'C', 'Т': 'T', 'Х': 'X',
+    'У': 'Y', 'Ѕ': 'S', 'І': 'I', 'Ј': 'J', 'Ԁ': 'D', 'Ӏ': 'l', 'Ԛ': 'Q', 'Ԝ': 'W',
+    # Greek
+    'α': 'a', 'ε': 'e', 'ι': 'i', 'κ': 'k', 'ν': 'v', 'ο': 'o', 'ρ': 'p', 'τ': 't', 'υ': 'u', 'χ': 'x', 'γ': 'y',
+    'Α': 'A', 'Β': 'B', 'Ε': 'E', 'Ζ': 'Z', 'Η': 'H', 'Ι': 'I', 'Κ': 'K', 'Μ': 'M', 'Ν': 'N', 'Ο': 'O', 'Ρ': 'P',
+    'Τ': 'T', 'Υ': 'Y', 'Χ': 'X',
+    # Latin look-alikes and dashes
+    'ı': 'i', 'ɑ': 'a', 'ℓ': 'l', 'ꞵ': 'b',
+    '\u2010': '-', '\u2011': '-', '\u2012': '-', '\u2013': '-', '\u2014': '-', '\u2015': '-', '\u2212': '-',
+    '\ufe58': '-', '\ufe63': '-', '\uff0d': '-', '\u00ad': '',
+}
+_CONFUSABLE_TABLE = str.maketrans(_CONFUSABLES)
+RELAY_ATTRIBUTION = re.compile(
+    r'co-?authored-?by\b[^\n]{0,300}?(claude|anthropic)'
+    r'|signed-?off-?by\b[^\n]{0,300}?(claude|anthropic)'
+    r'|(written|authored|made|created|generated|produced)( by| with| using)[^\n]{0,80}?\bclaude\b'
+    r'|noreply@anthropic\.com'
+    r'|\bclaude[ -]code\b[^\n]{0,20}(generated|co-?author|attribution)'
+    r'|generated[^\n]{0,40}\bwith\b[^\n]{0,40}\b(claude|anthropic)\b',
+    re.IGNORECASE)
+_TRAILER = re.compile(r'^([^\s:]+)[ \t]*:')
+
+
+def skeleton(text: str) -> str:
+    """`text` as a reader sees it: NFKC, without format characters (zero-width spaces and joiners, …), look-alike
+    letters and dashes folded to ASCII, CRLF read as LF, and every run of horizontal whitespace one space."""
+    import unicodedata
+    text = unicodedata.normalize('NFKC', text.replace('\r\n', '\n').replace('\r', '\n'))
+    text = ''.join(ch for ch in text if unicodedata.category(ch) != 'Cf')
+    text = text.translate(_CONFUSABLE_TABLE)
+    return re.sub(r'[^\S\n]+', ' ', text)
+
+
+def relay_attribution(raw: bytes) -> str | None:
+    """Why the relay's own check refuses the commit `raw`, or None (design D17.7): an attribution its skeleton shows
+    anywhere in the object, or a trailer key of the last paragraph written with look-alike or invisible characters.
+    A trailer's value is never restricted: it keeps the owner's own accented name."""
+    text = raw.decode('utf-8', errors='replace')
+    folded = skeleton(text)
+    if RELAY_ATTRIBUTION.search(folded):
+        return 'the message carries attribution'
+    _header, _, message = text.replace('\r\n', '\n').partition('\n\n')
+    paragraphs = [part for part in message.strip('\n').split('\n\n') if part.strip()]
+    for line in (paragraphs[-1].split('\n') if paragraphs else []):
+        match = _TRAILER.match(line)
+        if match and not match.group(1).isascii() and skeleton(match.group(1)) != match.group(1):
+            return 'a trailer key is written with look-alike or invisible characters'
+    return None
+
+
 def authorship_of(cwd, include: list[str], exclude: list[str], expected: tuple[str, str], git_dir=None,
                   timeout=30, extra=None) -> list[str]:
     """One line per commit reachable from `include` and from no `exclude` whose author or committer is not
@@ -290,6 +347,10 @@ def authorship_of(cwd, include: list[str], exclude: list[str], expected: tuple[s
             problems.append(f'{short}: the authorship gate cannot be loaded to check the message')
         elif carries_attribution(pattern, content):
             problems.append(f'{short}: the message carries attribution')
+            continue
+        relay = relay_attribution(content)
+        if relay:
+            problems.append(f'{short}: {relay}')
     return problems
 
 
@@ -348,5 +409,7 @@ def check_command(settings: dict, cwd: str, temporary: str, command: str, bwrap:
     for name in os.environ:
         if name not in KEPT_ENVIRONMENT and not name.startswith('LC_'):
             argv += ['--unsetenv', name]
-    argv += ['--setenv', 'HOME', home, '--setenv', 'TMPDIR', temp, '--chdir', work, '--', 'sh', '-c', command]
+    # git stops when a system configuration file exists and cannot be read; none is read here (design D17.9).
+    argv += ['--setenv', 'HOME', home, '--setenv', 'TMPDIR', temp, '--setenv', 'GIT_CONFIG_NOSYSTEM', '1',
+             '--chdir', work, '--', 'sh', '-c', command]
     return argv
