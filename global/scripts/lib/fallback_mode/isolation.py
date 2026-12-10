@@ -24,7 +24,6 @@ import signal
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -903,40 +902,9 @@ def base_instructions(record: dict, out_path: str) -> str | None:
 
 # ------------------------------------------------------------------ destruction
 
-def _writable_directory(path: str) -> bool:
-    """Make the directory `path` itself (never a link's target) readable, writable and searchable by its owner: a
-    descriptor opened with `O_PATH | O_NOFOLLOW | O_DIRECTORY` names that directory only (it opens even when the
-    run left it mode 000), and the change goes through that descriptor's `/proc/self/fd` entry."""
-    try:
-        fd = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError:
-        return False
-    try:
-        os.chmod(f'/proc/self/fd/{fd}', 0o700)
-        return True
-    except OSError:
-        return False
-    finally:
-        os.close(fd)
-
-
-def _retry(function, path, _info):
-    """`rmtree`'s error handler: a run may have taken the permissions away from any directory of its clone; the
-    directory that holds `path` and `path` itself are made usable again, without following a link, and the step is
-    repeated once."""
-    for directory in (os.path.dirname(path), path):
-        if os.path.isdir(directory) and not os.path.islink(directory):
-            _writable_directory(directory)
-    try:
-        if function in (os.rmdir, os.unlink) or getattr(function, '__name__', '') in ('rmdir', 'unlink'):
-            function(path)
-        elif os.path.isdir(path) and not os.path.islink(path):
-            shutil.rmtree(path, **_HANDLER)
-    except OSError:
-        pass
-
-
-_HANDLER = {'onexc': _retry} if sys.version_info >= (3, 12) else {'onerror': _retry}
+# The removal of what a run wrote, whatever modes it left (design D15.7, D18.9), lives with the run temporaries.
+_writable_directory = B.writable_directory
+_HANDLER = B.REMOVAL_HANDLER
 
 
 def destroy(record: dict) -> bool:
@@ -951,12 +919,7 @@ def destroy(record: dict) -> bool:
     if not root or os.path.dirname(os.path.normpath(root)) != parent \
             or not os.path.basename(root).startswith('fallback-repo-'):
         return not os.path.lexists(root) if root else True
-    for _attempt in range(3):
-        if not os.path.lexists(root):
-            return True
-        _writable_directory(root)
-        shutil.rmtree(root, **_HANDLER)
-    return not os.path.lexists(root)
+    return B.remove_tree(root)
 
 
 NO_RECORD = 'no private repository was recorded for the run'
