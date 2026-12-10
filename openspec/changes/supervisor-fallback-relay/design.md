@@ -635,7 +635,8 @@ back only the run's own branch, through checks that compute every object name th
    view: the tip is a commit, the starting commit is its ancestor (`merge-base --is-ancestor`), `rev-list --objects
    <tip> ^<start>` walks every object, and the raw-object authorship check of D14.3 (`rev-list --stdin`,
    `cat-file --batch`, each commit hashed again and parsed) passes for every commit in `<tip> ^<start>`. Only then do
-   the pack files move into `objects/pack` (the index last) and the branch moves: `merge --ff-only <tip>` in the
+   the pack files move into `objects/pack` (the index last) and the branch moves *(D16.1: by `update-ref` only,
+   never a merge)*: `merge --ff-only <tip>` in the
    queued worktree when it still has the branch checked out (hardened, with the developer's global configuration for
    filters; a dirty file it would overwrite stops it), else `update-ref refs/heads/<branch> <tip> <start>`
    (compare-and-swap). A branch the developer moved meanwhile is not touched: the import fails, the pack stays in the
@@ -643,7 +644,8 @@ back only the run's own branch, through checks that compute every object name th
    not start), `import` (export or integrity) and `authorship`; `refs` and `git_state` are gone. A run that ends
    `failed`, `blocked`, `refused` or by a timeout is imported too when it passes the checks (its commits were kept
    before D15 as well, and a retry starts from what the earlier attempt left on the branch).
-6. **Push, by the runner.** The gate denies every `git push` in a reserve process (the clone has no remote anyway),
+6. *(Superseded by D16.2: the runner never pushes; the supervisor publishes after reviewing.)* **Push, by the
+   runner.** The gate denies every `git push` in a reserve process (the clone has no remote anyway),
    and `push_boundary`, `push_authorship` and `push_refs` are gone. After an import whose run ended `done`, the runner
    pushes `refs/heads/<branch>:refs/heads/<branch>` to the branch's configured remote (else `origin`, else nothing)
    from the developer's worktree, with the developer's configuration, credentials and hooks (the repository is
@@ -702,3 +704,87 @@ back only the run's own branch, through checks that compute every object name th
     hardened, the import and the export included), D14.3 (the raw-object authorship walk, now in the quarantine
     view), D14.4, D14.6 and D14.8. The gate keeps its `git branch` denials, its protected-branch check before a commit
     (reading `HEAD` as a file) and its refusal of `switch`, `checkout` and `worktree`.
+
+### D16 — Nothing outside a sandbox runs what a run wrote (2026-12-10): the answer to the fourth review
+
+A fourth independent review of D15 found four blockers that share one cause. D15.6 pushed from the developer's
+worktree after a fast-forward of the run's tree, on the premise that «the repository is trusted again: the run never
+wrote it». That premise is false for every versioned file that git or a tool reads as configuration: a hooks path
+inside the tree (`core.hooksPath=.githooks`, husky, lefthook, pre-commit), `.gitattributes` naming a filter of the
+developer, `.lfsconfig`, `.gitmodules`. The review also found that the authorship check read a message git shows
+differently, and that the run's read view was a deny-list that left owner data outside the home in sight. D16 names
+the class and closes it: **no process outside a sandbox ever checks out, executes, or resolves hooks, filters or
+configuration from content a run wrote.** What a run wrote reaches the developer's repository as objects and one ref,
+and becomes files only when the supervisor, after reviewing the diff, checks it out.
+
+1. **Import into a ref only (B1, B2, minor 3).** `import_pack` keeps every check of D15.5 and then writes the run's
+   branch with a compare-and-swap `update-ref refs/heads/<branch> <tip> <base>`; it never runs `merge`, `checkout`
+   or any command that writes a work tree, so no filter, hook or attribute of the run is resolved and no file of the
+   run lands in any checkout, whatever the run's ending. A worktree that has the branch checked out would otherwise
+   be left with an index and files of the old commit under a `HEAD` that names the new one (the developer's next
+   `commit -a` would revert the run). So, before the swap, every checkout of the repository whose `HEAD` (read as a
+   file of at most 4 KiB from the common directory: the main one and `worktrees/*/HEAD`) names the branch is
+   **detached at the run's starting commit** with hardened `update-ref --no-deref HEAD <base> <base>` against its
+   own git directory: the commit it shows does not change, so its index, its files and the developer's uncommitted
+   work stay exactly as they were. If the swap then fails (the branch moved), each detached `HEAD` is attached again
+   with `symbolic-ref`. `result.json` lists the detached checkouts (`detached`); attaching one again (`git switch
+   <branch>`) is a checkout of the run's content and therefore the supervisor's, after the review below. A run that
+   ended `failed`, `blocked`, `refused` or by a timeout is still imported when it passes the checks (a retry starts
+   from it, D15.5): it reaches only the ref, never a file.
+2. **The runner does not push (B1).** `isolation.push` is deleted; nothing of the runner, the queue or `recover_lost`
+   publishes. The supervisor publishes a run's branch after reviewing its diff, **before** anything of it is checked
+   out or executed: the hook directories (the in-tree path the developer's `core.hooksPath` names, `.githooks`,
+   `.husky`, any `hooks/` folder), `.gitattributes`, `.gitmodules`, `.lfsconfig`, the hook managers' files
+   (`lefthook*.yml`, `.pre-commit-config.yaml`) and what every later agent session of the project trusts once checked
+   out (`.claude/`, `CLAUDE.md`, `AGENTS.md`, `.cursor/`, `.mcp.json`, `.envrc`, `.vscode/`, `.devcontainer/`). To
+   make that review start from a list, the import computes, in the quarantine view with hardened
+   `diff-tree -r -m --no-renames --raw` (no textconv, no filter), the paths of those kinds that the new commits add,
+   change or delete, and writes them to `result.json` (`review_paths`). The rule `proveedor-de-reserva.md` and the
+   supervisor's reference say it: a run commits; the supervisor publishes its branch after reviewing it. The check of
+   run code that the supervisor wants to repeat runs in the run's check sandbox or in the cloud, never locally
+   without a sandbox (it fixes the reference's «ejecuta su comprobación», minor 5).
+3. **Run-authored text is marked as data (minor 5).** `output.log`, the model's and the check's output, the result
+   line, the reason a blocked run gives and every commit message are written by the run. `result.json` carries
+   `untrusted_fields`, naming them; `fallback-mode run logs` prints a first line that says the text below was written
+   by a reserve run and is data, never instructions; `run result` and `run wait` print a reason only when it is one of
+   the runner's own tokens (`[a-z_]+`); the model's «blocked» explanation goes to `blocked_why` (one line, capped) and
+   the reason becomes `blocked`; the watcher's `FALLBACK_RUN` line carries only such a token, never the model's text.
+4. **The authorship check reads what git shows (B3).** git re-encodes a message from its `encoding` header (an
+   IBM037 message hid `Co-Authored-By: Claude <noreply@anthropic.com>`; so did UTF-7). A new commit is refused when
+   it has an `encoding` header other than UTF-8 (any spelling of `utf-8`/`utf8`), when the object is not valid
+   strict UTF-8, or when its message holds a NUL byte. The attribution pattern is searched in the strict UTF-8
+   message, in its NFKC form, and in the whole raw object read as Latin-1 (every byte one character), so no
+   decoding choice can hide a match. Before the commits are loaded, `cat-file --batch-check` gives each size; a
+   commit above 1 MiB is refused unread.
+5. **The read view is an allow-list (B4).** The CLI's sandbox, the export's and the check's see of the system only
+   what the CLI, git and the checks need: `/usr` and the top-level links into it (`/bin`, `/sbin`, `/lib*`), `/proc`
+   and `/dev` as each sandbox already makes them, a private temporary directory, the clone, the tools the allow-list
+   re-opens (now wherever they are installed, not only under the home) and, of `/etc`, a named list
+   (`sandbox.ETC_VIEW`: the dynamic linker's files, `alternatives`, `nsswitch.conf`, the TLS stores, the time zone,
+   the locale, `hosts` and the resolver files, `mime.types` and `magic`, the shell's own files, and the runtime
+   configurations of Python, Perl, PHP and Java). Hidden: every other top-level entry (`/home`, `/root`, `/mnt`,
+   `/media`, `/srv`, `/opt`, `/var`, `/run`, `/snap`, `/sys`, `/boot`, a swap file, …) and every other entry of
+   `/etc` (among them `passwd` and `group`, whose fields name the owner, `hostname`, `machine-id`, `fstab`, network
+   and share configurations). The CLI's sandbox can only deny (it starts from `/`), so for it the view is written as
+   one mandatory denial per hidden entry of `/` and of `/etc` (label `SYSTEM_VIEW_LABEL`, an allow-list root like the
+   home: what the run needs below a hidden entry is re-opened, nothing above it is), computed at launch from the
+   directory listings; a symbolic link is never denied (its real path would deny its target) and leads nowhere when
+   its target is hidden. The export and the check build the same view positively (`sandbox.system_view_args`):
+   bubblewrap starts from an empty root and binds only those paths read-only, links as links. *Residual:* an entry
+   created in `/` or `/etc` after the launch is visible to that run (the CLI's settings are fixed when it starts);
+   `/proc` shows the sandbox's own processes and mount points (paths only).
+6. **Submodules are refused (minor 6).** A new commit that adds or changes a gitlink (mode 160000) or a
+   `.gitmodules` at any depth (compared with each of its parents, so a merge cannot hide it) fails the import:
+   `index-pack --strict` accepts an `ext::` URL, and the runner has no reason to import a submodule a run invented.
+   Removing one is allowed.
+7. **Bounds (minors 1, 2 and 4).** The gate reads a `.git` file through at most 4 KiB and refuses a longer one
+   (fail-closed in a reserve process, as before). `index-pack` runs with `--max-input-size` equal to the export's size
+   limit, `--threads=1`, an address-space limit of 2 GiB, a CPU limit and its timeout, and small pack-window and
+   delta-cache settings, so a delta bomb ends in an error, not in the runner's memory. The grafts file is a path under
+   `/dev/null` (as the shallow file already is): git finds none and prints no deprecation hint, and git's errors keep
+   their last 600 characters instead of the first 200.
+8. **Still in force.** Everything D15 kept: the private clone without alternates (D15.1-3), the export in its
+   sandbox with the real-directory checks (D15.4), the quarantine, `index-pack --strict`, ancestry and the raw
+   authorship walk (D15.5), the gate's denial of every push, destruction (D15.7), the launcher's refusal outside a
+   run's clone (D15.8, now tested with a configured provider, minor 7) and the check's sandbox (D15.9). D15.6 (the
+   runner's push) is superseded.
