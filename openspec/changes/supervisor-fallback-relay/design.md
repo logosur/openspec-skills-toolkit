@@ -717,7 +717,7 @@ the class and closes it: **no process outside a sandbox ever checks out, execute
 configuration from content a run wrote.** What a run wrote reaches the developer's repository as objects and one ref,
 and becomes files only when the supervisor, after reviewing the diff, checks it out.
 
-1. **Import into a ref only (B1, B2, minor 3).** `import_pack` keeps every check of D15.5 and then writes the run's
+1. **Import into a ref only (B1, B2, minor 3).** *Superseded by D17.1-2: the import writes a quarantine ref, never the branch; nothing is detached and the next brief no longer goes on a detached checkout.* `import_pack` keeps every check of D15.5 and then writes the run's
    branch with a compare-and-swap `update-ref refs/heads/<branch> <tip> <base>`; it never runs `merge`, `checkout`
    or any command that writes a work tree, so no filter, hook or attribute of the run is resolved and no file of the
    run lands in any checkout, whatever the run's ending. A worktree that has the branch checked out would otherwise
@@ -792,3 +792,124 @@ and becomes files only when the supervisor, after reviewing the diff, checks it 
    authorship walk (D15.5), the gate's denial of every push, destruction (D15.7), the launcher's refusal outside a
    run's clone (D15.8, now tested with a configured provider, minor 7) and the check's sandbox (D15.9). D15.6 (the
    runner's push) is superseded.
+
+### D17 — Unreviewed run output never feeds anything automatic, the next run included (2026-12-10): the answer to the fifth review
+
+A fifth review found that D16 closed the developer's checkouts but not the next consumer of a run's output: the
+next run. The import moved the run's branch, so the next `prepare` cloned and checked out (outside a sandbox, with
+no bound) a tree nobody had reviewed; the CLI of that run, started without `--setting-sources`, loaded the
+project's and the local settings of that tree and ran their hooks, a skill's frontmatter hooks and an imported
+`{"disableAllHooks": true}` that switched the gate off (B1, B2); a retry forced by a model that printed «API Error:
+402» did the same; and the checkout expanded a 3 KB pack into 300 MiB (B3). D17 states the invariant every consumer
+below is checked against: **a run's output is never read, parsed, executed or loaded as configuration by anything
+automatic, the next run included, until the supervisor has reviewed it and published it.** It supersedes D16.1
+(the import moves the branch, a checkout on it is detached, the next brief goes on that detached checkout) and the
+D16.2 premise that the ref the run reached is the branch.
+
+1. **A quarantine namespace (B1, B3, minor 1).** The import writes one ref per imported attempt,
+   `refs/fallback/<run-id>/<n>` (`n` = 1, 2, … in the order of the imports of that run; always with a number, so the
+   names never collide as a file and a directory), with a create-only compare-and-swap (`update-ref <ref> <tip>
+   <zero id>`). It is outside `refs/heads` and `refs/tags`: nothing checks it out, `clone --single-branch`, `push
+   --all` and `push --tags` do not carry it, and the supervisor can still diff it and push it. The run's branch is
+   never moved by the runner, so no checkout is ever detached: `_detach`, `_attach`, the «branch moved» refusal and
+   D16's «next brief on a detached checkout» are deleted, and `run add` refuses every detached checkout again. After
+   the review the supervisor fast-forwards the branch itself (`merge --ff-only` in a checkout that has it, otherwise
+   `update-ref refs/heads/<b> <tip> <old>`), pushes it, and deletes the quarantine ref (the exact commands are in
+   `reference/modo-reserva.md`). `result.json` names the ref (`quarantine_ref`) and the tip (`head_after`).
+2. **Every run starts from a reviewed ref.** `prepare` clones `refs/heads/<branch>` of the developer's repository:
+   what the developer or the supervisor put there, never a quarantine ref. A retry after a refusal for credit starts
+   again from that branch; the commits of the earlier attempt wait in their own quarantine ref, and the preamble and
+   the retry line say so. The next brief of a piece is queued once the supervisor has published the previous one.
+3. **The CLI loads no configuration from the project, and none from its own home that a run could write (B1, B2,
+   P8b).** The launcher passes `--setting-sources ''` (no user, project or local source; the brief asked for `user`,
+   but a measurement with the real CLI 2.1.339 showed that a hook a run writes into `$HOME/.claude/settings.json`
+   during the run is hot-reloaded under `user` and runs outside the sandbox, twice in two tries, and never under
+   the empty list). Measured under the empty list, with a private home: no `CLAUDE.md`, `CLAUDE.local.md`,
+   `AGENTS.md`, nested instruction file, `.claude/rules`, skill (a skill's frontmatter hooks included), agent,
+   command, output style, project or local settings hook or `env`, and no `.mcp.json` server (`--strict-mcp-config`)
+   is loaded; the `--settings` the launcher builds (the sandbox and the gate) still applies. Project skills and agents
+   are therefore **dropped**, not copied: it is the simplest option with nothing to strip. The project's own rules
+   still reach the run: the launcher reads `CLAUDE.md` and `.claude/rules/**/*.md` of the **reviewed base commit**
+   (the record's `base`) with hardened git from the developer's object store, blobs only, each at most 256 KiB and
+   1 MiB in all, never from the clone, and passes them with `--append-system-prompt-file` (raw text: no `@import` is
+   expanded). The caller's own `--setting-sources` and `--append-system-prompt*` options are dropped. The private
+   home is split: `home/` (the CLI's own configuration and transcripts) is outside what the run's shell and file
+   tools may write or read, and `tmp/` is the run's only writable temporary directory (`TMPDIR`,
+   `CLAUDE_CODE_TMPDIR`, `permissions.additionalDirectories`, the sandbox's `allowWrite`). The two hooks run with
+   `python3 -I`, so no `.pth` file or `PYTHON*` variable can add code to them either. Defense in depth: the import
+   refuses a new commit that adds, changes or deletes a path with a `.claude` component at any depth, a `.mcp.json`
+   or a `CLAUDE.local.md` (names compared case-insensitively, trailing dots and spaces ignored). A run therefore
+   cannot change `.claude/`, this repository's own skills included; `CLAUDE.md` and `AGENTS.md` stay reviewable
+   paths, because they reach a model only from a reviewed base.
+4. **Bounds on prepare and import (B3).** `prepare` clones with `--no-checkout` outside the sandbox (objects and refs
+   of a reviewed branch, no file written), measures the base tree (below) and checks it out only inside bubblewrap
+   (`read-tree --reset -u HEAD` with hardened git, the clone the only writable place, a per-file size limit and a
+   timeout). Before the quarantine ref is written, the import measures, in the quarantine view and with the bounds of
+   D16.7: every new object's type and size with `cat-file --batch-check` (a blob above `runs.import_max_blob_mib`, 64
+   MiB by default, is refused unread), and the expanded size of every new commit's tree, counted with multiplicity
+   (one blob named 25 000 times counts 25 000 times; each tree object is read once, memoised, at most 4 MiB and 64
+   levels deep): its growth over the base tree may not exceed `runs.import_max_growth_mib` (256 MiB) in blob bytes
+   nor `runs.import_max_growth_entries` (20 000) in entries. The same walk bounds `prepare`'s checkout by
+   `runs.checkout_max_mib` and `runs.checkout_max_entries`. A refused pack never leaves the quarantine. The
+   supervisor's diff of a quarantine ref is therefore bounded by these caps.
+5. **Credit is read from the CLI's structured result only (minor 3).** The runner starts the CLI with
+   `--output-format json`; a refusal for credit is the last line of standard output parsed as the CLI's result object
+   (`type` `result`) with `is_error` true and `api_error_status` in `provider.credit_refusal_pattern.statuses`
+   (measured: a real 402 gives `is_error: true`, `api_error_status: 402`, `api_error_type: "billing_error"`; a
+   model that writes «API Error: 402» gives `api_error_status: null`). `body_regex`, when set, is matched against
+   `api_error_type` only. No text the model wrote (the `result` field, the log, standard error) is read for a status:
+   a forged refusal neither re-queues the run nor latches the module. The `RESULT:` line is read from the `result`
+   field.
+6. **The review procedure (minors 5, 6).** `reference/modo-reserva.md` gives the order (review, then fast-forward
+   and push, then cloud-tests, then delete the quarantine ref) and data-only commands: `git -c core.pager=cat
+   -c diff.external= diff --no-ext-diff --no-textconv --stat` and then the full diff on `<base>..refs/fallback/…`,
+   `review_paths` first. `fallback-mode run logs` and `run result` remove terminal escapes and control characters
+   (everything but newline and tab) from what they print, `run result --json` writes ASCII only, and the new
+   `fallback-mode run commits <id>` shows the quarantine ref's commits (hash, author, filtered subject and body) the
+   same way. A rerun of the check in cloud-tests happens only after the review and the push.
+7. **Attribution, in the relay's own check (q_author).** Besides the installed gate's pattern (D16.4), the relay
+   matches its own: Unicode format characters (category Cf: zero-width spaces and joiners, …) are removed, a small
+   confusables map folds Cyrillic and Greek look-alikes, non-breaking hyphens and dashes, and fullwidth forms to
+   ASCII, whitespace runs become one space, and then `Co-Authored-By` naming Claude, Anthropic or
+   `noreply@anthropic.com`, `Signed-off-by` naming Claude or Anthropic, `Written by Claude`, `Generated … with …
+   Claude` and «Claude Code» attributions are refused, case-insensitively and across CRLF. A trailer line (a
+   `Key: value` line of the last paragraph) must have an ASCII key: its value keeps the owner's accented name.
+   *For the owner, separately:* the global `commit-authorship-gate` has the same gaps (zero-width characters, U+2011,
+   homoglyphs, `Signed-off-by`, double spaces, «Written by»); D17 does not edit it.
+8. **Hosts (minor 4).** The export's and the check's sandboxes bind a synthetic `/etc/hosts` (`localhost` only,
+   `sandbox.synthetic_hosts`). The CLI's sandbox can only deny, and denying `hosts` there was measured to break the
+   run's own `localhost` (on a machine without `nss-myhostname`, `getent hosts localhost` exits 2 and Python's
+   `getaddrinfo('localhost')` fails), which a project's tests need; so the CLI's sandbox keeps showing it. *Residual:*
+   a run sees the machine's `/etc/hosts` (local names such as development hosts), the names (not the content) of the
+   entries of `/` and `/etc`, and, in `/proc/self/mountinfo`, the host paths of its mounts.
+9. **Git works whatever the system's git configuration is.** A machine with an `/etc/gitconfig` saw the run's git
+   fail (the file is outside the view, and git stops when the system file exists but cannot be read). The run's
+   environment, the check's and the export's carry `GIT_CONFIG_NOSYSTEM=1`; the user-level files are inside the
+   private home, which git may fail to read without stopping.
+
+**Consumers of a run's output and how each is neutralised.** Every place that reads, parses, executes or loads
+anything a run wrote:
+
+| Consumer | What of the run it meets | Neutralised by |
+|---|---|---|
+| Export (`isolation.export`) | the clone: `.git`, objects, refs, config | bubblewrap on an empty root, clone read-only, real-directory checks, hardened git (D15.4, D16.5) |
+| Import (`isolation.import_pack`) | the pack, commit messages, trees | quarantine object directory, bounded `index-pack --strict`, sizes and tree growth capped, raw authorship walk with the relay's own pattern, config paths and submodules refused, create-only quarantine ref (D17.1, .3, .4, .7) |
+| The developer's object store and refs | objects and one ref | objects inert under `refs/fallback/*`; no `refs/heads` or `HEAD` moves, no work tree is written (D17.1) |
+| Next run's `prepare` | nothing: it clones `refs/heads/<branch>` only | the branch is what the supervisor published; checkout inside bubblewrap with caps (D17.2, .4) |
+| Retry after a refusal | the earlier attempt's commits | retry starts from the branch; earlier commits stay in quarantine (D17.2) |
+| `run add` of the next brief | the developer's checkout `HEAD` | never written by a run; a detached checkout is refused (D17.1) |
+| CLI settings, hooks, `env`, skills, agents, commands, output styles, `CLAUDE.md`, rules, `.mcp.json` in the clone | files the run writes during the run or left by an earlier one | `--setting-sources ''`, `--strict-mcp-config`; instructions only from the reviewed base; import refuses `.claude/**`, `.mcp.json`, `CLAUDE.local.md` (D17.3) |
+| CLI's own home (user settings, hot reload, memory, plugins) | files the run could write into `$HOME` | home outside the run's writable and readable places; empty setting sources (D17.3) |
+| The gate and the authorship hook (unsandboxed Python) | `$HOME`, `PYTHON*`, the tool input, the clone's `.git` file and `HEAD` | `python3 -I`; home not writable; tool input parsed as data; `.git` and `HEAD` read as files through 4 KiB (D16.7); no git runs in the clone from the gate in a run |
+| The authorship hook's `git log` of a reused message | the clone's config and objects | runs with `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL=/dev/null` and the relay's safe settings as `GIT_CONFIG_*` overrides (no signature program, no fsmonitor, no hooks) |
+| The check (`run_check`) | the run's tree, its scripts | its own bubblewrap sandbox (D15.9); its output is data |
+| Credit detection and the latch | the CLI's output | structured result fields only (D17.5) |
+| Failure streak (D5) | whether the run ended `failed` | a run can always fail itself; *residual:* with no health URL, `fail_streak` failures in a row latch the provider for `credit_retry_min` (availability only, no code or data crosses) |
+| Result line, `blocked_why`, reasons | the model's text | tokens or capped data, `untrusted_fields` (D16.3) |
+| `run logs`, `run result`, `run wait`, `run commits` | log, result fields, commit messages, `review_paths`, import errors | terminal escapes and control characters removed, ASCII JSON, first line marks the text as data (D17.6) |
+| Watcher `FALLBACK_RUN` notification | `result.json` | outcome and reason tokens `[a-z_]{1,40}` only (D16.3) |
+| Supervisor's review (diff) | the quarantine ref | data-only diff commands, size bounded by the import caps (D17.4, .6) |
+| cloud-tests preflight and rerun | the tree | only after review and push; the recipe under `.claude/` cannot be changed by a run (D17.3, .6) |
+| Supervisor's registry, vault and decisions | reasons and text the run wrote | only tokens and filtered, quoted text are copied; the reference says so (D17.6) |
+| `recover_lost`, `stop` | the clone | the same `settle` path: export, bounded import, quarantine ref |
+| The developer's own git (`fetch`, `log --all`, an IDE) | the quarantine refs | data only; *residual:* `push --mirror` would publish them, and the reference forbids it |
