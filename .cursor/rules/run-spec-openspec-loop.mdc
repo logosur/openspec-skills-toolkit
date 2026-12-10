@@ -1,5 +1,5 @@
 ---
-description: "OpenSpec top-level loop — /run-spec drives idea → deploy unattended (prepara → repasa → gap-closure loop → confirm → tests → regression → deploy). Triggers: build spec, construye la spec entera, de la idea al deploy, loop openspec completo, bucle openspec hasta deploy."
+description: "OpenSpec top-level loop — /run-spec drives idea → pre-production unattended (prepara → repasa → gap-closure loop → confirm → tests → regression → deploy to pre-production). Triggers: build spec, construye la spec entera, de la idea al deploy, loop openspec completo, bucle openspec hasta deploy."
 globs: openspec/changes/**/*
 alwaysApply: false
 ---
@@ -45,7 +45,7 @@ Loads on `/run-spec [<slug>]` or the trigger phrases below.
 | P5 feature tests | `ejecuta-tests-reporte` (+ fix-forward) | Yes |
 | P6 regression | project full tests + E2E | Yes |
 | P7 publish | `git commit` + `git push -u origin <branch>` | Git only |
-| P8 deploy gate | approval dialog → the project's deploy command (override `## Deploy`) | Deploy only, after explicit approval |
+| P8 deploy (pre-production) | the project's deploy command (override `## Deploy`), no dialog | Deploy only, under the developer's standing order |
 
 ### Pipeline override
 
@@ -53,7 +53,7 @@ The delegated skills normally **stop** and tell the user to run the next command
 
 ### Delegation
 
-Each phase runs in a **fresh-context subagent** (`Task`) with a ≤15-line structured report (`phase_status`, `evidence`, `gaps_pending`, `tasks_unchecked`, `tasks_prod_verify`, `blocker`). **Exception:** P7 and P8 run in the main agent — they mutate git and open the approval dialog, which must reach the developer.
+Each phase runs in a **fresh-context subagent** (`Task`) with a ≤15-line structured report (`phase_status`, `evidence`, `gaps_pending`, `tasks_unchecked`, `tasks_prod_verify`, `blocker`). **Exception:** P7 and P8 run in the main agent — they mutate git and run the project deploy command, which must stay under the main agent.
 
 **Prohibited:** running two phases at once; trusting a subagent's gate claim without re-reading the file; implementing product code directly in the orchestrator.
 
@@ -71,10 +71,10 @@ tasks_prod_verify=$(grep -E '^[[:space:]]*- \[ \]' openspec/changes/<slug>/tasks
 
 Literal token in a `tasks.md` line marking a task verifiable only against a production host, provider or dataset. Excluded from `tasks_unchecked`, never auto-checked, always listed verbatim under Residual. Other commands ignore it — for `/finaliza-spec` and `/archiva-tarea` it is still an unchecked task.
 
-## Publish and deploy gate
+## Publish and deploy
 
-- **P7 publish:** commit all pending work + `git push -u origin <current-branch>`, in the main agent. The `/run-spec` invocation authorizes this and nothing else. Clean synced tree → `skipped`. Production branch → **no git mutation**, `blocked (on production branch)`, stated first in the P8 dialog. Runs even with `--no-deploy`.
-- **P8 deploy gate:** one mandatory `AskUserQuestion` — *deploy now, unattended* / *stop here* — after presenting the pushed commit, P5/P6 results, residual `[prod-verify]` tasks and what the project deploy command does. Up to three extra questions for genuine doubts. Never pre-answered, never inferred, silence is never approval. Approval → the project's deploy command (override `## Deploy`) in the main agent → `DEPLOYED`.
+- **P7 publish:** commit all pending work + `git push -u origin <current-branch>`, in the main agent. The `/run-spec` invocation authorizes this and nothing else. Clean synced tree → `skipped`. Production branch → **no git mutation**, `blocked (on production branch)`, stated first in the P8 record. Runs even with `--no-deploy`.
+- **P8 deploy to pre-production:** opens **no dialog** and asks nothing. A project's "deploy to production" is, by the developer's standing order (the developer's global rules or the project's docs, never this toolkit), a deploy to pre-production, and that order is the approval. Supervised session (a supervisor owns the deploy), project excluded from unattended deploys, no standing order, or `--no-deploy` → `READY TO DEPLOY`. Otherwise the project's deploy command (override `## Deploy`) runs in the main agent with its own safeguards (backup, dry run, runbook, shared-host lock) and is verified from outside → `DEPLOYED (pre-production)`; on failure it reverts to the last deployed commit → `BLOCKED (deploy failed, reverted)`.
 
 ## Budget and stop conditions
 
@@ -86,14 +86,14 @@ Literal token in a `tasks.md` line marking a task verifiable only against a prod
 | Ambiguous test failure | `BLOCKED (ambiguous test failure)` |
 | No regression signal documented | P6 `skipped`, P8 downgraded → `READY TO DEPLOY` |
 | Test command documented but the environment cannot run it | `BLOCKED (test environment unavailable)` — never a silent skip |
-| P6 failure that also fails at the base commit, in untouched code | Pre-existing: report verbatim, P7 publishes, **P8 never offered** |
+| P6 failure that also fails at the base commit, in untouched code | Pre-existing: report verbatim, P7 publishes, **P8 does not run** |
 | P6 failure introduced by this run | Blocks P7 and P8: fix forward or `BLOCKED` |
-| No project deploy command | `BLOCKED (no deploy command)` |
-| Deploy approval dialog cannot be shown | `AWAITING DEPLOY APPROVAL` — never deploy instead |
+| No project deploy command | `READY TO DEPLOY (no deploy command)` |
+| Deploy fails | Revert to the last deployed commit → `BLOCKED (deploy failed, reverted)` |
 | OpenSpec CLI unavailable in the target project | `BLOCKED (openspec CLI unavailable)` |
 | Missing credentials / human-only access / ambiguous product decision | `BLOCKED (<reason>)` |
 | git commit/push outside P7, or any merge/rebase/tag/force-push/other-branch push | **Never** |
-| Deploying without an explicit *deploy now* answer in the P8 dialog | **Never** — approval is not inferred from the invocation |
+| Deploying a supervised session or an excluded project, or skipping a safeguard of the deploy runbook | **Never** |
 | Subagents inside a phase | No agent for a short lookup; one agent per piece with all its questions; a follow-up to the same agent. The fresh-context phases stay |
 
 Ordinary fixable failures are not stop conditions — fix forward within the budget, never by weakening assertions.
@@ -103,7 +103,7 @@ Ordinary fixable failures are not stop conditions — fix forward within the bud
 - `openspec/changes/<slug>/RUN-LOOP.md` — updated after every transition
 - Hydrated artefacts + implemented tasks + test evidence (via the delegated phases)
 - Chat: `## Run loop — <slug>` · `## Verification` · `## Residual` · `## Resumen`
-- **Last line, verbatim:** `Run-spec verdict: DEPLOYED | READY TO DEPLOY | AWAITING DEPLOY APPROVAL | BLOCKED (<reason>) | NO PROGRESS`
+- **Last line, verbatim:** `Run-spec verdict: DEPLOYED (pre-production) | READY TO DEPLOY | BLOCKED (<reason>) | NO PROGRESS`
 
 ## Relation
 
