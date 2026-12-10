@@ -46,6 +46,10 @@ TIER_MODEL_VARS = (
     'CLAUDE_CODE_SUBAGENT_MODEL',
 )
 SENSITIVE_SUFFIXES = ('_TOKEN', '_KEY', '_SECRET', '_PASSWORD')
+# What never reaches the CLI, whatever `env_keep` says (design D18): the desktop session (its X server, its Wayland
+# and D-Bus sockets, the runtime directory they live in) and the user's XDG locations, which the private home
+# replaces. The launcher itself keeps `XDG_RUNTIME_DIR` for `systemctl --user`, which starts the provider.
+NEVER_IN_CHILD = ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_*', 'XDG_*')
 SMALL_TIER_MODEL_VARS = ('ANTHROPIC_SMALL_FAST_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL')
 
 
@@ -338,7 +342,9 @@ def main(argv: list[str]) -> int:
             except Exception as exc:
                 return refuse_sandbox(f'cannot read the project\'s instructions from the reviewed branch: '
                                       f'{R.redact(str(exc), cfg)[:200]}')
-        child_env = dict(clean, **model_env, **{
+        child_env = dict({key: value for key, value in clean.items()
+                          if not any(fnmatch.fnmatchcase(key, pattern) for pattern in NEVER_IN_CHILD)},
+                         **model_env, **{
             'ANTHROPIC_BASE_URL': base_url,
             'ANTHROPIC_API_KEY': '',
             'CLAUDE_FALLBACK_RUN': '1',
