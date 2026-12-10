@@ -2573,6 +2573,32 @@ def cmd_self_test(args):
     forget()
     check('skill-seen proof: the /supervisa-sesiones slash command that started the session counts as a load',
           pf_beat([command_rec(100), text_rec(90)]).returncode == 0 and load().get('skill_seen') == t0)
+    # a real incident: the supervisor invoked the skill, the app compacted the conversation seconds later and
+    # appended the summary stamped with the time of what it summarizes, far before the floor. The backwards scan used
+    # to stop at that record and never reached the Skill call written before it, so the beat was refused.
+    def compaction_rec(ago, summarized_ago, stale=0, stale_ago=None):
+        def attachment(when):
+            return {'type': 'attachment', 'timestamp': iso(when), 'attachment': {'type': 'skill_listing'}}
+        return ([{'type': 'system', 'subtype': 'compact_boundary', 'timestamp': iso(ago), 'compactMetadata': {'trigger': 'auto'}},
+                 attachment(ago),
+                 {'type': 'user', 'timestamp': iso(summarized_ago), 'isCompactSummary': True, 'isVisibleInTranscriptOnly': True,
+                  'message': {'role': 'user', 'content': 'This session is being continued from a previous conversation.'}}]
+                + [attachment(ago if stale_ago is None else stale_ago) for _ in range(stale)] + [attachment(ago)])
+
+    forget()
+    r = pf_beat([text_rec(4000), skill_use(100, 'c1'), skill_result(99, 'c1'), *compaction_rec(98, 5400), text_rec(60)])
+    check('skill-seen proof: a load made seconds before a compaction is found though the summary is stamped before the floor',
+          r.returncode == 0 and 'SKILL SEEN REFUSED' not in r.stderr and load().get('skill_seen') == t0
+          and abs((util.parse_ts(load().get('skill_seen_proof')) or 0) - (time.time() - 100)) < 5)
+    forget()
+    check('skill-seen proof: stale attachments re-sent after the summary do not hide the load either',
+          pf_beat([skill_use(100, 'c2'), skill_result(99, 'c2'), *compaction_rec(98, 5400, stale=7, stale_ago=5350),
+                   text_rec(40)]).returncode == 0 and load().get('skill_seen') == t0)
+    forget()
+    check('skill-seen proof: a compaction does not open the gate: a load older than the newest update is still refused',
+          refused(pf_beat([skill_use(6000, 'c3'), skill_result(5999, 'c3'), *compaction_rec(98, 7000), text_rec(60)])))
+    check('skill-seen proof: a compaction with no Skill call at all is still refused',
+          refused(pf_beat([text_rec(4000), *compaction_rec(98, 7000), text_rec(60)])))
     # the incident this closes: the supervisor loaded the skill, the supervisor-lock code (or a rule) changed later and
     # a reload order came; answering it with the beat alone must not mark the update as read
     forget()
