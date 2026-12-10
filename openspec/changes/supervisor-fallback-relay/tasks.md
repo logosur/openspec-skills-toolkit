@@ -453,7 +453,8 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
   `LauncherContextRealCliTests.test_launcher_real_cli_the_home_detector_fails_with_the_home_writable_and_user_settings_loaded`
   (hot reload and `.pth` through the CLI's home).
 - [x] 18.4 Bounds: `prepare` measures the base tree and clones with `--no-checkout`, then checks out inside bubblewrap;
-  the import caps blob size and tree growth in bytes and entries, counted with multiplicity (B3; D17.4). Check:
+  the import caps blob size and tree growth in bytes and entries, counted with multiplicity; an export stopped by
+  its size or time limit names the exit and the signal (B3; D17.4). Check:
   `RunIsolationTests.test_isolation_the_import_bounds_what_the_runs_objects_expand_to`,
   `RunIsolationTests.test_isolation_a_base_larger_than_the_checkout_allows_never_reaches_a_checkout`.
 - [x] 18.5 Credit is read only from the CLI's structured result (`--output-format json`, `is_error`,
