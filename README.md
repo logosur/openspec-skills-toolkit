@@ -522,6 +522,7 @@ python3 -m unittest discover -s scripts/toolkit/tests -t .
 | `full` | `scripts/cloud/full-suite.sh`: the validator and its tests, the privacy check and its tests, the `discover -s scripts/toolkit/tests -t .` suite above, and `bash examples/override-full/try.sh`. Every step runs even when an earlier one failed, and the last line sums up tests, failures and errors |
 | `stress` | `scripts/stress-selftest.sh 6 4`: the `supervisor-lock` self-test, several copies at once next to busy loops. It refuses to run outside a cloud session, so it never runs on a laptop |
 | `android-probe`, `network-probe` | Measurements of what a cloud session can build and reach (`scripts/cloud/README.md`). Not gates |
+| `disk-probe` | `scripts/cloud/disk-probe.py`: what the fallback runner's disk watchdog relies on in a cloud session, then its `RunDiskBoundTests`. Not a gate |
 
 ```bash
 ~/.claude/scripts/cloud-tests request --suite full --ref <pushed branch>   # queue the run; it prints a run id
