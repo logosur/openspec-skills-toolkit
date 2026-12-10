@@ -1259,8 +1259,14 @@ and with it the walk that compares the growth with the cap.
 - *A run root on a tmpfs inside the run's unit* counts what it writes there twice: the free space of that tmpfs
   (`lost`) and the cgroup's `shmem` (`growth`). It fails on the safe side (a stop that may come at half the cap); no
   queued run's root is on a tmpfs on the machines measured, where the temporary directory is a disk.
-- *A settler killed inside the import*, after the new ref was written and before `removing` was, leaves a second
-  settlement to import the same exported commit again: a second ref with the same commit, never another tree.
+- *A settler killed inside the import*, after the new ref was written and before `removing` was, leaves the next
+  settlement to import the same exported commit again: one more ref with the same commit for each settler killed in
+  that window (two killed in a row leave `/1`, `/2` and the run's result in `/3`), never another tree. The ref the
+  result names is the last one; the others are harmless and the supervisor may delete them. Each settler killed
+  inside the import also left its quarantine directory (`tmp_objdir-fallback-<run>+…`, with the pack once
+  `index-pack` ran) in the developer's object store; the next import of the same run removes them first (the twelfth
+  review, minor 4). Only that run's: one process at a time settles a run, so they are no living process's; another
+  run's, git's own and a link stay.
 
 **Tests that do not depend on the rest of the machine (minor C).** The tests of the disk watchdog's rules read the
 free space and the entries of a disk only the run uses (`QuietDisk`: the real files under the clone plus what the

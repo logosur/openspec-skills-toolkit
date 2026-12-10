@@ -6215,6 +6215,39 @@ except OSError:
         self.assertEqual(len(ref_dirs), 2, events)
         self.assertTrue(max(ref_dirs) < marks[1], events)
 
+    def test_run_guard_the_quarantines_a_dead_settler_of_the_run_left_are_swept_by_its_next_import(self):
+        """Review twelve, minor 4: each settler killed during the import left its quarantine directory (with the
+        pack, once `index-pack` ran) in the developer's object store. The next import of the same run removes them;
+        another run's, git's own and a link stay."""
+        self.enable()
+        lost, record = self.lost_run()
+        write_file(os.path.join(record['clone'], 'own.txt'), 'own\n')
+        write_file(os.path.join(record['clone'], I.MESSAGE_FILE), 'Own piece\n')
+        objects = os.path.join(self.repo, '.git', 'objects')
+        outside = os.path.join(self.tmp, 'outside')
+        os.makedirs(os.path.join(outside, 'pack'))
+        write_file(os.path.join(outside, 'pack', 'keep.pack'), 'keep\n')
+        dead = os.path.join(objects, f'{I.QUARANTINE_DIR_PREFIX}{lost}+dead01')
+        os.makedirs(os.path.join(dead, 'pack'))
+        write_file(os.path.join(dead, 'pack', 'pack-1.pack'), 'half\n')
+        kept = [os.path.join(objects, f'{I.QUARANTINE_DIR_PREFIX}{lost}-2+dead02'),   # another run, same prefix
+                os.path.join(objects, f'{I.QUARANTINE_DIR_PREFIX}dead03'),
+                os.path.join(objects, 'tmp_objdir-incoming-dead04')]
+        for path in kept:
+            os.makedirs(path)
+        link = os.path.join(objects, f'{I.QUARANTINE_DIR_PREFIX}{lost}+link05')
+        os.symlink(outside, link)
+        with mock.patch.dict(os.environ, {'PATH': self.bin + os.pathsep + os.defpath}):
+            found = I.settle(lost)
+        self.assertEqual((found['imported'], found['quarantine_ref']), (True, f'refs/fallback/{lost}/1'), found)
+        self.assertFalse(os.path.lexists(dead))
+        for path in kept:
+            self.assertTrue(os.path.isdir(path), path)
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual(slurp(os.path.join(outside, 'pack', 'keep.pack')), 'keep\n')
+        self.assertEqual(sorted(name for name in os.listdir(objects) if name.startswith('tmp_objdir')),
+                         sorted([os.path.basename(path) for path in kept] + [os.path.basename(link)]))
+
     def test_run_guard_an_error_after_the_export_still_ends_the_settling(self):
         """Review twelve, minor 2: only a signal leaves the export to another settler. An error in the check is the
         settling's own end: the mark says `removing` with it and the pack goes, as before."""
