@@ -913,16 +913,20 @@ def destroy(record: dict) -> bool:
 NO_RECORD = 'no private repository was recorded for the run'
 
 
-def settle(run_id: str, between=None, cfg: dict | None = None) -> dict:
+def settle(run_id: str, between=None, cfg: dict | None = None, export_work: bool = True) -> dict:
     """Export, import with every check into a quarantine ref and remove the clone of a run that has ended, however it
     ended. `between`, when given, runs after the export and before the import with the record (the runner's check:
-    what it does to the clone cannot change what is imported). The runner calls it, and so do `recover_lost` and
-    `stop`; none of them moves a branch or pushes (design D17.1). {'imported', 'head_after', 'quarantine_ref',
-    'new_commits', 'authorship', 'error', 'review_paths', 'clone_removed'}."""
+    what it does to the clone cannot change what is imported). Without `export_work` (a run stopped for disk,
+    design D18) the clone is only removed: nothing of it is read, checked or imported. The runner calls it, and so do
+    `recover_lost` and `stop`; none of them moves a branch or pushes (design D17.1). {'imported', 'head_after',
+    'quarantine_ref', 'new_commits', 'authorship', 'error', 'review_paths', 'clone_removed'}."""
     record = load(run_id)
     if record is None:
         return {'imported': False, 'head_after': None, 'quarantine_ref': None, 'new_commits': [], 'authorship': [],
                 'error': NO_RECORD, 'review_paths': [], 'clone_removed': True}
+    if not export_work:
+        return {'imported': False, 'head_after': None, 'quarantine_ref': None, 'new_commits': [], 'authorship': [],
+                'error': None, 'review_paths': [], 'clone_removed': destroy(record)}
     if cfg is None:
         try:
             from . import config as C

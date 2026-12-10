@@ -148,7 +148,8 @@
     "checkout_max_entries": 1000000,
     "disk_max_mib": 4096,
     "disk_min_free_mib": 2048,
-    "check_timeout_min": 30
+    "check_timeout_min": 30,
+    "check_memory_max_mib": 8192
   },
   "excluded_projects": [],
   "bin_dir": "~/.local/bin",
