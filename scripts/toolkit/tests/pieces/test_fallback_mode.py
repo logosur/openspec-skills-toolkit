@@ -2000,6 +2000,30 @@ class LauncherContextTests(LauncherTests):
         self.assertIn('gate hook is not installed', out.stderr)
         self.assertFalse(os.path.exists(self.output), 'the CLI was started')
 
+    def test_launcher_refuses_to_start_in_a_repository_outside_its_runs_clone(self):
+        """Review three, m3 (design D15.8): the launcher started in a main checkout wrote the developer's git
+        directory with no record at all. It now starts only outside every repository, or in the private clone that
+        the run id it is given names."""
+        repo = os.path.join(self.tmp, 'holder', 'deep', 'repo')
+        os.makedirs(repo)
+        subprocess.run(['git', 'init', '-q', '-b', 'main', repo], check=True)
+        cases = (('the main checkout', repo, {}),
+                 ('a folder of the checkout', os.path.join(repo, 'sub'), {}),
+                 ('a folder above it', os.path.join(self.tmp, 'holder'), {}),
+                 ('a run id with no private repository there', self.work,
+                  {'FALLBACK_MODE_RUN_ID': '20261210-000000-abcdef'}))
+        os.makedirs(os.path.join(repo, 'sub'))
+        for label, cwd, env in cases:
+            with self.subTest(label):
+                environ = self.env(FALLBACK_CLAUDE_BIN=self.fake, FALLBACK_MODE_FAKE_OUT=self.output, **env)
+                out = subprocess.run([sys.executable, str(REPO_ROOT / 'global/scripts/claude-fallback'), '-p', 'hi'],
+                                     capture_output=True, text=True, env=environ, timeout=30, cwd=cwd)
+                self.assertEqual(out.returncode, 3, out.stderr)
+                self.assertIn('refusing to start', out.stderr)
+                self.assertFalse(os.path.exists(self.output), 'the CLI was started')
+        # control: outside every repository it starts
+        self.assertEqual(self.run_launcher('-p', 'hi').returncode, 0)
+
     def test_launcher_the_gate_of_a_reserve_process_keeps_running_and_commits_carry_no_attribution(self):
         # the settings name the gate by its absolute path (the user's settings, where it is registered today, are
         # not loaded in a private home)
