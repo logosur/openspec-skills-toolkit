@@ -50,8 +50,12 @@ TIER_MODEL_VARS = (
 SENSITIVE_SUFFIXES = ('_TOKEN', '_KEY', '_SECRET', '_PASSWORD')
 # What never reaches the CLI, whatever `env_keep` says (design D18): the desktop session (its X server, its Wayland
 # and D-Bus sockets, the runtime directory they live in) and the user's XDG locations, which the private home
-# replaces. The launcher itself keeps `XDG_RUNTIME_DIR` for `systemctl --user`, which starts the provider.
-NEVER_IN_CHILD = ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_*', 'XDG_*')
+# replaces; and the locations of the machine only the gate needs (the config piece, the module's state, the question
+# queue, its own records, the credential file it redacts, the run's clone and id), which its hook command alone gets
+# (`gate_command`). The launcher itself keeps `XDG_RUNTIME_DIR` for `systemctl --user`, which starts the provider.
+GATE_ONLY = ('CLAUDE_TOOLKIT_CONFIG_DIR', 'FALLBACK_MODE_HOME', 'ASK_QUEUE_DIR', 'FALLBACK_MODE_GATE_LOG',
+             'FALLBACK_MODE_TOKEN_FILE', 'FALLBACK_MODE_WORK_ROOT', 'FALLBACK_MODE_RUN_ID')
+NEVER_IN_CHILD = ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_*', 'XDG_*', *GATE_ONLY)
 SMALL_TIER_MODEL_VARS = ('ANTHROPIC_SMALL_FAST_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL')
 
 
@@ -71,19 +75,22 @@ def gate_deadline() -> int:
     return max(1, min(wanted, GATE_DEADLINE_S))
 
 
-def unset_prefix(hidden=()) -> str:
-    """`env -u NAME … ` for the variables a hook must not inherit: the provider's credential (design D18), which only
-    the CLI needs; the gate redacts it through the file the launcher names."""
-    names = [name for name in hidden if name]
-    return ('env ' + ' '.join(f'-u {shlex.quote(name)}' for name in names) + ' ') if names else ''
+def unset_prefix(hidden=(), assignments=None) -> str:
+    """`env -u NAME … NAME=value … ` for a hook: it does not inherit the provider's credential (design D18), which only
+    the CLI needs (the gate redacts it through the file the launcher names), and it gets the variables `assignments`
+    names, which the CLI itself never has."""
+    words = [f'-u {shlex.quote(name)}' for name in hidden if name]
+    words += [shlex.quote(f'{name}={value}') for name, value in (assignments or {}).items()]
+    return ('env ' + ' '.join(words) + ' ') if words else ''
 
 
-def gate_command(gate: str, bound: str = 'timeout', deadline: int = GATE_DEADLINE_S, hidden=()) -> str:
+def gate_command(gate: str, bound: str = 'timeout', deadline: int = GATE_DEADLINE_S, hidden=(),
+                 assignments=None) -> str:
     # `-I`: no user site, no PYTHON* variable and no script directory on the path, so nothing a run could leave in
     # its home adds code to the gate (design D17.3).
     refusal = (f'fallback-gate: the gate did not decide within {deadline}s or failed; in a reserve process '
                'an unjudged call is forbidden.')
-    return (f'{unset_prefix(hidden)}{shlex.quote(bound)} -k 5 {deadline} python3 -I {shlex.quote(gate)} '
+    return (f'{unset_prefix(hidden, assignments)}{shlex.quote(bound)} -k 5 {deadline} python3 -I {shlex.quote(gate)} '
             f'|| {{ echo {shlex.quote(refusal)} >&2; exit 2; }}')
 
 
@@ -364,25 +371,23 @@ def main(argv: list[str]) -> int:
             # git stops when a system configuration file exists and cannot be read, as one outside the run's view
             # is (design D17.9); none is read.
             'GIT_CONFIG_NOSYSTEM': '1',
-            # The private home would hide these from the gate that runs in the child: it still reads the machine's
-            # config piece, keeps its records with the module's state and knows where the question queue lives. The
-            # sandbox denies the config piece and the queue to the run itself.
-            'CLAUDE_TOOLKIT_CONFIG_DIR': config_dir,
-            'FALLBACK_MODE_HOME': state_dir,
-            'ASK_QUEUE_DIR': queue_dir,
-            # Resolved in the user's home, so the gate's redaction finds the file from the private one.
-            R.TOKEN_FILE_VAR: token_path,
         })
+        # The private home would hide these from the gate that runs in the child: it still reads the machine's config
+        # piece, keeps its records with the module's state, knows where the question queue lives and redacts the
+        # credential file, resolved in the user's home. Only the gate's hook command gets them, never the CLI or the
+        # commands of the run (design D18); the sandbox denies the config piece and the queue to the run itself.
+        gate_env = {'CLAUDE_TOOLKIT_CONFIG_DIR': config_dir, 'FALLBACK_MODE_HOME': state_dir,
+                    'ASK_QUEUE_DIR': queue_dir, R.TOKEN_FILE_VAR: token_path}
         # No git identity reaches the child: a run does not commit (design D18). The runner's export writes the one
         # commit of the run from its final work tree, with the identity it recorded before the model started.
         gate_log = os.path.join(temporary, 'gate-log')
         os.makedirs(gate_log, 0o700)
         # The gate's own records of this process (errors, refusals), in a place of the launcher's sandbox the run
         # cannot reach; the launcher appends them to the module's logs once the CLI has ended (design D18).
-        child_env['FALLBACK_MODE_GATE_LOG'] = gate_log
+        gate_env['FALLBACK_MODE_GATE_LOG'] = gate_log
         if isolated:
             # A run's clone: the gate keeps its git read-only and inside this work tree (design D18).
-            child_env['FALLBACK_MODE_WORK_ROOT'] = os.path.realpath(isolated['clone'])
+            gate_env['FALLBACK_MODE_WORK_ROOT'] = os.path.realpath(isolated['clone'])
         if token:
             child_env[token_env] = token   # the only place the credential goes: the child's environment
         try:
@@ -405,7 +410,7 @@ def main(argv: list[str]) -> int:
         # The hooks are named by their real paths: those are what the launcher's sandbox shows (design D18).
         gate_real = os.path.realpath(gate)
         hidden = [token_env] if token else []
-        hooks = [{'type': 'command', 'command': gate_command(gate_real, bound, gate_deadline(), hidden),
+        hooks = [{'type': 'command', 'command': gate_command(gate_real, bound, gate_deadline(), hidden, gate_env),
                   'timeout': GATE_HOOK_TIMEOUT_S}]
         authorship = os.path.realpath(os.path.join(paths.claude_dir(), 'hooks', 'commit-authorship-gate'))
         clone_git = os.path.join(os.path.realpath(isolated['clone']), '.git') if isolated else None
