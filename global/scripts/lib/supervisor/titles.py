@@ -38,7 +38,9 @@ ROLES = (
     ('session_id', 'supervisor', settings.supervisor_title),
     ('mailbox', 'questions', settings.questions_title),
     ('closer', 'closer', settings.closer_title),
+    ('reports', 'reports', settings.reports_title),
 )
+PREVIOUS_REPORTS_ROLE = 'reports-previous'   # the earlier reports sessions of a lock (`reports_previous`), titled with a suffix
 CHILD_ROLE = 'child'            # any other session the supervisor opened: `worker_session_title`
 PENDING_STUCK_S = 45 * 60       # a rename pending this long means no actor is applying it: `titles` exits 1
 DECLINED_WAIT_S = 24 * 3600     # after the app refused a rename, the scheduled task leaves it alone this long
@@ -72,8 +74,13 @@ def expected_titles(lock):
     if not project:
         return []
     label = subprojects.lock_label(lock)
-    return [(role, lock[field], title(project, label)) for field, role, title in ROLES
-            if isinstance(lock.get(field), str) and lock.get(field)]
+    found = [(role, lock[field], title(project, label)) for field, role, title in ROLES
+             if isinstance(lock.get(field), str) and lock.get(field)
+             and (field != 'reports' or settings.REPORTS_ON)]
+    if settings.REPORTS_ON and isinstance(lock.get('reports_previous'), list):
+        old = settings.reports_title(project, label) + settings.REPORTS['previous_suffix']
+        found += [(PREVIOUS_REPORTS_ROLE, sid, old) for sid in lock['reports_previous'] if isinstance(sid, str) and sid]
+    return found
 
 
 def same_title(a, b):
@@ -113,16 +120,17 @@ def adopt_lines(lock, records=None):
 
 def detach_lines(lock, records=None):
     """`DETACH <local id> questions (cuelga de <parent id>)` when the lock's questions session hangs from any session in
-    the app's sidebar, the lock owner included (session_roles.hangs_from). A session that hangs shows its dialogs in its
-    parent's window, so it belongs at the top level. No record, or a top-level record, prints nothing."""
-    wanted = [sid for role, sid, _ in expected_titles(lock) if role == 'questions']
+    the app's sidebar, the lock owner included (session_roles.hangs_from); the same for the reports session (`DETACH <id>
+    reports (…)`). A session that hangs shows its dialogs and turns in its parent's window, so it belongs at the top
+    level. No record, or a top-level record, prints nothing."""
+    wanted = [(role, sid) for role, sid, _ in expected_titles(lock) if role in ('questions', 'reports')]
     if records is None:
-        records = app_records(wanted)
+        records = app_records([sid for _, sid in wanted])
     lines = []
-    for sid in wanted:
+    for role, sid in wanted:
         parent = session_roles.hangs_from(records.get(sid))
         if parent is not None:
-            lines.append(f'DETACH {sid} questions (cuelga de {parent})')
+            lines.append(f'DETACH {sid} {role} (cuelga de {parent})')
     return lines
 
 
@@ -146,6 +154,7 @@ def named_sessions(locks=None):
     subproject's supervisor is a child of the main one) and the usage role holder. None of them is a `child`."""
     locks = lock_mod.all_lock_files() if locks is None else locks
     named = {lock.get(field) for lock in locks for field, _, _ in ROLES if isinstance(lock.get(field), str)}
+    named |= {sid for lock in locks for sid in util.reports_ids(lock)}
     try:
         from . import usage_role   # lazily, and never fatal: the usage module is optional
         named |= usage_role.ids()
@@ -173,7 +182,8 @@ def _fixed_role_title(title, project, label):
     «Preguntas del formulario» or «Cierre del sprint» still gets the worker title."""
     text = _norm(title)
     return any(text == _norm(make(project, scope)) for make in (settings.supervisor_title, settings.questions_title,
-                                                                 settings.closer_title) for scope in {None, label})
+                                                                 settings.closer_title, settings.reports_title)
+               for scope in {None, label})
 
 
 def child_task(title, project, label=None):
@@ -186,6 +196,21 @@ def child_task(title, project, label=None):
         if found:
             return found.group(1).strip()
     return title
+
+
+def is_reports_title(title, lock):
+    """True when `title` is the lock's reports-session title: the configured one (`reports_title`), alone or as the child
+    rename of this module would have left it (`worker_session_title` around it, the same `worker_title` and `child_task`
+    rule), case, accents and spaces folded. The one recogniser of the reports session by title: adoption
+    (`reports.candidates`), the child rename and the census of helpers (`closing.is_reports_row`) all call it."""
+    lock = lock or {}
+    project = lock.get('project') or lock.get('key')
+    text = _norm(title)
+    if not project or not text:
+        return False
+    label = subprojects.lock_label(lock)
+    want = settings.reports_title(project, label)
+    return text in (_norm(want), _norm(settings.worker_title(project, child_task(want, project, label), label)))
 
 
 def child_rename(lock, sid, rec, named):
@@ -201,7 +226,7 @@ def child_rename(lock, sid, rec, named):
     current = ' '.join(str(rec.get('title') or '').split())
     label = subprojects.lock_label(lock)
     if not current or util.title_refusal(current) or fits_worker_title(current, project, label) \
-            or _fixed_role_title(current, project, label):
+            or _fixed_role_title(current, project, label) or (settings.REPORTS_ON and is_reports_title(current, lock)):
         return None
     return current, settings.worker_title(project, child_task(current, project, label), label)
 
@@ -370,7 +395,8 @@ def beat_lines(lock):
 
 
 ROLE_WORDS = {'supervisor': 'tu propia sesión (session_id "self")', 'questions': 'la sesión de preguntas',
-              'closer': 'la sesión de cierre', CHILD_ROLE: 'una sesión hija'}
+              'closer': 'la sesión de cierre', 'reports': 'la sesión de informes',
+              PREVIOUS_REPORTS_ROLE: 'una sesión de informes anterior', CHILD_ROLE: 'una sesión hija'}
 
 
 def stop_block(owner, local):
@@ -507,7 +533,8 @@ def sync(fix, emit=print, session=None, remote=True, collected=None):
     every = lock_mod.all_lock_files()
     locks, only = every, None
     if session:
-        locks = [lock for lock in every if session in (lock.get('session_id'), lock.get('mailbox'), lock.get('closer'))]
+        locks = [lock for lock in every
+                 if session in (lock.get('session_id'), lock.get('mailbox'), lock.get('closer'), *util.reports_ids(lock))]
         if not locks:
             return 2
         only = locks[0]

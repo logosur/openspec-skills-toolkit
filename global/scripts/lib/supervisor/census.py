@@ -16,6 +16,7 @@ def open_sessions(project, owner, rows=None):
     if rows is None:
         rows = collect_sessions(project, False, {})
     mine = {i for i in ((owner or {}).get('session_id'), (owner or {}).get('mailbox'), (owner or {}).get('closer')) if i}
+    mine |= set(util.reports_ids(owner))   # the reports session and its previous ones are helpers, not project work
     mine |= usage_role.ids()
     return [r for r in rows if r['id'] not in mine and r.get('cli') not in mine]
 
