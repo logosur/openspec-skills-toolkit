@@ -12,7 +12,7 @@
 | iteration | `<n>` |
 | started | `<YYYY-MM-DDTHH:MM:SS>` |
 | updated | `<YYYY-MM-DDTHH:MM:SS>` |
-| verdict | `RUNNING` \| `DEPLOYED` \| `READY TO DEPLOY` \| `AWAITING DEPLOY APPROVAL` \| `BLOCKED (<reason>)` \| `NO PROGRESS` |
+| verdict | `RUNNING` \| `DEPLOYED (pre-production)` \| `READY TO DEPLOY` \| `BLOCKED (<reason>)` \| `NO PROGRESS` |
 
 ## Phases
 
@@ -28,7 +28,7 @@ Status ∈ `pending` · `running` · `done` · `skipped` · `blocked`.
 | P5 feature tests | `ejecuta-tests-reporte` | pending | | |
 | P6 regression | project tests + E2E | pending | | |
 | P7 publish | `git commit` + `git push` | pending | | |
-| P8 deploy gate | dialog → the project's deploy command (override `## Deploy`) | pending | | |
+| P8 deploy (pre-production) | the project's deploy command (override `## Deploy`; no dialog) | pending | | |
 
 ## Gate (last reading)
 
@@ -57,17 +57,17 @@ tasks_prod_verify=$(grep -E '^[[:space:]]*- \[ \]' "$C/tasks.md" | grep -c '\[pr
 
 Notes worth logging: `gate mismatch (report N / file M)`, `no progress — same counts as previous iteration`, `confirm review returned to P3`, `max-iter clamped 7 → 5`, `fix-forward after failing test`.
 
-## Deploy gate
+## Deploy (pre-production)
 
 | Item | Value |
 |------|-------|
 | Published | `<branch>` @ `<commit>` — `<subject>` (or `skipped` / `blocked (on production branch)`) |
-| Asked | `<YYYY-MM-DDTHH:MM:SS>` (or `not asked — <reason>`) |
-| Questions | `<the doubts raised, if any>` |
-| Developer answer | `deploy now` \| `stop here` \| `<other>` |
-| Deploy command | `<the project command invoked, if approved>` |
+| Decision | `deployed` \| `not deployed — <supervised \| excluded \| no standing order \| --no-deploy \| no deploy command>` |
+| Deploy command | `<the project command run, if deployed>` |
+| Safeguards | `<backup / dry run / lock on a shared host, as the runbook requires>` |
+| Verified from outside | `<URL, HTTP code or function touched>` (or `reverted to <commit>`) |
 
-The deploy is **never** unattended: without an explicit *deploy now* answer the run ends at `READY TO DEPLOY` or `AWAITING DEPLOY APPROVAL`.
+P8 opens no dialog: the developer's standing order is the approval. A supervised session, an excluded project, a project no standing order covers or `--no-deploy` ends at `READY TO DEPLOY`.
 
 ## Residual (production)
 
