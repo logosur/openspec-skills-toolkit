@@ -1384,6 +1384,17 @@ class InstallTests(CliBase):
     def links(self, *names):
         self.set_config({'bin_dir': self.bin_dir, 'bin_links': list(names)})
 
+    def test_install_every_entry_point_the_module_installs_executable_is_executable_in_git(self):
+        """Review seven, minor 4: what the module installs with mode 0755 is committed executable too, so a copy that
+        does not go through the installer (a checkout run in place, a test) can start it."""
+        manifest = slurp(str(REPO_ROOT / 'global/modules/provider-fallback.yaml'))
+        executable = re.findall(r'\{src: (\S+), dest: \S+, mode: "0755"\}', manifest)
+        self.assertIn('global/scripts/claude-fallback', executable)
+        listed = subprocess.run(['git', 'ls-files', '-s', '--', *executable], cwd=str(REPO_ROOT),
+                                capture_output=True, text=True, check=True).stdout.splitlines()
+        modes = {line.split('\t', 1)[1]: line.split()[0] for line in listed}
+        self.assertEqual(modes, {path: '100755' for path in executable})
+
     def tree(self):
         out = {}
         for base, _, files in os.walk(self.tmp):
@@ -6849,6 +6860,27 @@ printf 'model {escape} said\\nRESULT: done\\n'
         self.assertEqual(check(), 'disk_cap')
         cfg['runs'] = dict(cfg['runs'], disk_max_mib=1024, disk_min_free_mib=10 ** 9)
         self.assertEqual(RUN.disk_watchdog(clone, cfg)(), 'disk_full')
+
+    def test_run_output_the_export_keeps_a_bounded_tail_of_its_gits_output(self):
+        """Review seven, minor 4: an export git that writes without end costs the runner no memory past the tail it
+        keeps (the last bytes of each stream, read as they come); the error still carries the stream's last words."""
+        script = ('import os, sys\n'
+                  f'sys.path.insert(0, {LIB!r})\n'
+                  'from fallback_mode import isolation as I\n'
+                  'I.export_command = lambda record, args, scratch=None: (["sh", "-c", "head -c 134217728 /dev/zero '
+                  '>&2; echo last-words >&2; exit 3"], dict(os.environ))\n'
+                  'try:\n'
+                  '    I._export_git({}, "/nonexistent", ["add"])\n'
+                  'except I.IsolationError as exc:\n'
+                  '    print("ERROR", "last-words" if str(exc).endswith("\\0last-words") else repr(str(exc)[-30:]))\n'
+                  # the peak of this process's own memory (`ru_maxrss` would carry the forking test process's)
+                  'print("PEAK_KIB", [line.split()[1] for line in open("/proc/self/status")\n'
+                  '                   if line.startswith("VmHWM:")][0])\n')
+        out = subprocess.run([sys.executable, '-I', '-c', script], capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('ERROR last-words', out.stdout)
+        (peak,) = re.findall(r'PEAK_KIB (\d+)', out.stdout)
+        self.assertLess(int(peak), 64 * 1024, out.stdout)   # 128 MiB of stderr were written
 
     def swap_tree(self, name):
         """A walked tree `<name>/sub/small`, a 4 MiB directory outside it, and the swap a hostile run would race:

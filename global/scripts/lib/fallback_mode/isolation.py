@@ -26,6 +26,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from . import guard as G
@@ -340,16 +341,64 @@ def _work_tree_size(clone: str, caps: dict) -> int:
     return total
 
 
+# What the runner keeps of the output of an export git (design D18): the last bytes of each stream, read as they come,
+# so a git that writes without end costs no memory past them.
+EXPORT_STREAM_MAX_BYTES = 64 * 1024
+
+
+def _drain(stream, kept: list, cap: int) -> None:
+    """Read `stream` to its end, keeping its last `cap` bytes in `kept`."""
+    tail = b''
+    for chunk in iter(lambda: stream.read(65536), b''):
+        tail = (tail + chunk)[-cap:]
+    kept.append(tail)
+
+
+def _feed(stream, data: bytes) -> None:
+    try:
+        stream.write(data)
+    except BrokenPipeError:
+        pass
+    finally:
+        try:
+            stream.close()
+        except BrokenPipeError:
+            pass
+
+
 def _export_git(record: dict, scratch: str, git_args: list[str], timeout: int = EXPORT_TIMEOUT_S,
                 stdin=None, stdout=None) -> str:
     argv, env = export_command(record, git_args, scratch=scratch)
-    done = subprocess.run(argv, env=env, input=stdin, stdout=stdout or subprocess.PIPE, stderr=subprocess.PIPE,
-                          timeout=timeout, preexec_fn=_limit_size)
-    if done.returncode:
+    process = subprocess.Popen(argv, env=env, stdin=subprocess.PIPE if stdin is not None else None,
+                               stdout=stdout if stdout is not None else subprocess.PIPE, stderr=subprocess.PIPE,
+                               preexec_fn=_limit_size)
+    out, err = [], []
+    threads = [threading.Thread(target=_drain, args=(process.stderr, err, EXPORT_STREAM_MAX_BYTES), daemon=True)]
+    if stdout is None:
+        threads.append(threading.Thread(target=_drain, args=(process.stdout, out, EXPORT_STREAM_MAX_BYTES),
+                                        daemon=True))
+    if stdin is not None:
+        threads.append(threading.Thread(target=_feed, args=(process.stdin, stdin), daemon=True))
+    for thread in threads:
+        thread.start()
+    try:
+        code = process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        raise
+    finally:
+        for thread in threads:
+            thread.join(timeout=10)
+        if not any(thread.is_alive() for thread in threads):
+            for stream in (process.stdout, process.stderr):
+                if stream is not None:
+                    stream.close()
+    if code:
         raise IsolationError(f'git {git_args[0] if git_args[0] != "-c" else "pack-objects"} failed in the export '
-                             f'sandbox ({_exit_reason(done.returncode)}): '
-                             + done.stderr.decode(errors='replace').strip()[-200:])
-    return (done.stdout or b'').decode(errors='replace').strip() if stdout is None else ''
+                             f'sandbox ({_exit_reason(code)}): '
+                             + b''.join(err).decode(errors='replace').strip()[-200:])
+    return b''.join(out).decode(errors='replace').strip() if stdout is None else ''
 
 
 def export(record: dict, out_dir: str, cfg: dict | None = None) -> dict:
