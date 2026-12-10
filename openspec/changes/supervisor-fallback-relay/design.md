@@ -306,7 +306,10 @@ The list is `relay_denied_tools` in the configuration, so a host that names a to
    `supervisor-lock`, the turn tools and `stop_session`. *Why per turn and not per episode (F16):* with a wake per
    finished run (D9) the first turn would eat the budget of the episode.
 3. **One independent review per finished run.** A read-only subagent on a plan model, with an explicit cheap model,
-   whose description carries `[relay-review <run id>]`; at most `relay_reviews_per_run` (default 1) per run. *Why let
+   whose description carries `[relay-review <run id>]`; at most `relay_reviews_per_run` (default 1) per run. The
+   gate checks both conditions, not only the marker (D13.10): the model must name a family of
+   `relay_review_models` (default `haiku`, `sonnet`) and `subagent_type` must be one of `relay_review_agent_types`
+   (default `Explore`, `Plan`: the agent types without write tools). *Why let
    it through:* the supervisor integrates into the project's branch work it did not write. Its own reading of the diff
    costs a turn of the largest context on the machine; a subagent with a clean context that reads only the diff is
    the cheapest reading on the plan. A review on the reserve provider (`--tier small`) comes first when the piece
@@ -381,12 +384,22 @@ reserve run is a worker of one brief, not a session of the developer.
 - **Gate 1, the launch.** The launcher starts the child so that it loads none of them. The mechanism comes from task
   0.4 (H5): a private home for the child, a choice of the settings sources, or both. The sandbox stays mandatory and
   the hooks the launcher names keep running.
-- **Gate 2, the sandbox.** `sandbox.mandatory_deny_read` is a list of the module, not a setting a machine can empty:
-  the global instruction files and rules, the memory and transcript directory, the session history and the private
-  configuration directory. It is added to `deny_read` and `other_checkouts` in the sandbox and in the file-tool
-  denies. The launcher checks the settings it built against that list and refuses to start (the launcher error code)
-  when one is missing. `other_checkouts` stays a value of the machine: the toolkit cannot know its layout, and
-  `doctor` warns when it is empty.
+- **Gate 2, the sandbox.** The mandatory denials are a list of the module (`sandbox.mandatory_denials()`), not a
+  setting a machine can empty, and since the security review (D13.3) the list starts with **the whole home**: what a
+  run may read there is an allow-list, its worktree, its git directories, its temporary directory, the install roots
+  of the allow-listed tools and the optional `sandbox.allow_read`; everything else under the home is denied without
+  being named. The list also names, so that an `allowRead` entry can never re-open them, the Claude configuration
+  directory and its state, credentials, settings, memory and transcripts; `~/.config`, SSH, git, npm, PyPI, cargo,
+  Docker, cloud and keyring credentials; shell histories; the installed and private toolkit configuration; the
+  module's own state and every project's runs; the question queue, the test-account store and the notes vault
+  (each at the path its own piece configures, so a location outside the home is denied too). `deny_read`,
+  `other_checkouts` and the credential file are added to it, never subtracted. The launcher refuses to start when a
+  mandatory location is missing from `denyRead`, is re-opened by an `allowRead` entry or lacks its file-tool deny
+  rule, and when the worktree, its git directories or the temporary directory lie in or hold a denied location.
+  `permissions.blockFileToolReadsOutsideWorkingDirectories` closes the file tools outside the working directories.
+  `other_checkouts` stays a value of the machine for checkouts **outside** the home: those under it are denied with
+  it, so an empty list is no longer a gap and `doctor` prints an `ok` line that counts the entries outside the home
+  instead of the old warning.
 - **The limits travel with the run.** A line a run needs that today reaches it only through a global file goes into
   the preamble, among them the authorship of its commits. Task 0.4 lists them from the answer of H4.
 - **Detector.** `doctor` builds the settings of a run and prints one line per mandatory location, `denied` or not,
@@ -401,3 +414,64 @@ would still leave through the context of a run queued for another project.
 
 *Not covered:* what the brief itself contains. The supervisor writes it, and the rule `orquestacion-de-subagentes`
 of the machine asks for the minimum; a detector for the text of a brief is not in this change.
+
+### D13 — The independent security review (2026-12-10): ten findings and their answers
+
+An independent review of this branch found that a run could leave its worktree in ten ways. Each answer below has
+a regression test in `test_fallback_mode.py` (named in `tasks.md`, section 14) and, where it was an attack, was
+re-run with the review's probes against a loopback endpoint.
+
+1. **The check ran outside the sandbox.** The runner ran `--check` with the user's environment and filesystem, after
+   the model had written the worktree: a model could plant a script that the check executed. *Decision:* the check
+   runs in its own bubblewrap sandbox built from the same settings as the run (`guard.check_command`): every
+   `denyRead` entry hidden (a directory under an empty tmpfs, a file under `/dev/null`), the `allowRead` entries
+   read-only, writes only to the worktree and a fresh temporary directory, no network (`--unshare-all`), a private
+   `HOME` and an environment stripped to `PATH`, the locale and `HEAVY_JOB_ID`. A heavy check still goes through
+   `heavy-job`, wrapped around the sandbox. *Why not drop the check:* the supervisor's turn reads the run's verdict
+   from `result.json`, and a check that has to run anyway is safer inside the run's limits than on the plan's turn.
+   Without bubblewrap the check is not run (exit 126, `check_failed`), never run bare.
+2. **A run could move or delete protected branches.** The gate denied `merge`, `rebase` and `push` to a protected
+   branch but let `git branch -f main HEAD` and `git branch -D develop` through, and a script can call
+   `git update-ref` where no gate sees it. *Decision:* two layers. The gate denies, in a reserve process, every
+   `git branch` with a force, delete, move, copy or upstream flag, any `git branch` word that names a protected
+   branch, and `commit` or `cherry-pick` on a protected branch. The runner is the guarantee: before the model starts
+   it snapshots every ref of the common git directory except the run's own branch and the remote-tracking refs,
+   plus the `HEAD` of every worktree; at the end it restores every created, moved or deleted ref and every moved
+   `HEAD`, and the run ends `failed` with reason `refs`, listing before and after in `result.json`. If the snapshot
+   cannot be taken the model does not start. *Trade-off:* a legitimate change to another branch made by the
+   developer's own session during a run is also put back; runs are sequential per project and, during an episode,
+   only typed sessions write, so this is rare, and `result.json` keeps both shas so it can be re-applied.
+3. **Owner data was readable.** The deny list named some locations and a machine could empty `deny_read`. *Decision:*
+   D12 Gate 2 above: the home is denied whole, the mandatory list is fixed by the module and checked after the
+   settings are built, config can only add to it. The test that blessed an empty `deny_read` is replaced by one that
+   proves the machine's piece cannot weaken the mandatory denials. `doctor` fails on a missing mandatory denial;
+   it no longer warns about an empty `other_checkouts` (see D12).
+4. **Authorship was not enforced.** Only the preamble asked for it. *Decision:* at the end of a run the runner
+   checks every new commit of its branch: author and committer must be the repository identity the launcher handed
+   down, and the message must not match the `FORBIDDEN` pattern of the machine's `commit-authorship-gate` (loaded
+   from the installed hook, else from the toolkit copy; when neither loads, every commit is a problem). A violation
+   ends the run `failed` with reason `authorship`. The launcher also wires `commit-authorship-gate` into the child's
+   hooks when it is installed, and the gate denies a push whose unpublished commits break the same rule.
+5. **The gate failed open in a reserve process.** An exception (no repository, an import failure) let the call
+   through. *Decision:* with `CLAUDE_FALLBACK_RUN=1` every error of the gate is a denial (exit 2 when its own
+   library cannot load), and the launcher refuses to start (exit 3) when the gate is not installed. Outside a reserve
+   process the gate still fails open, as a hook of the developer's sessions must.
+6. **A run whose runner died stayed `running` forever** and, as the probe of an expired latch, held the queue.
+   *Decision:* every dispatch first recovers runs that have been `running` for more than `LOST_GRACE_S` (300 s)
+   whose runner process and unit are both gone: the refs are restored and the authorship checked as at a normal end,
+   the run ends `failed` with reason `runner_lost`, and its probe is released. When the service manager cannot be
+   asked, nothing is recovered.
+7. **A timeout killed only the launcher.** *Decision:* the model runs in its own session (`start_new_session`) and a
+   timeout, or the end of the run, kills the whole process group (TERM, then KILL); the unit's `KillMode` stays the
+   last line.
+8. **A credit refusal printed on standard output was missed.** The CLI prints its API errors there. *Decision:* the
+   refusal is looked for in standard error and, when the model printed no `RESULT` line, in standard output; the
+   model's ordinary output with a result line is never read as a refusal.
+9. **A `~` token path broke in the child.** *Decision:* the launcher resolves the credential path and hands the
+   absolute path to the child in `FALLBACK_MODE_TOKEN_FILE`, which only a reserve process reads; the same path is
+   denied to the run's sandbox.
+10. **Spec conformance.** The launcher always adds `--strict-mcp-config` and drops the caller's MCP flags, so no
+    test passes it any more. The real-CLI canary test runs on a linked worktree (the layout `run add` uses). A
+    marked review needs a cheap model and a read-only agent type (D8.3). The cloud suite installs the CLI best-effort
+    (`scripts/cloud/setup.sh`, pinned to the validated version); when it cannot, the real-CLI tests skip and the
+    setup prints `claude absent`: a measured gap, not a pass.
