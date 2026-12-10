@@ -20,14 +20,14 @@ Rules for every task:
   and the credential supplied through the `apiKeyHelper` setting, and once through the environment. Check: written
   answer to «does the CLI authenticate against a custom base URL with the helper only?»; if yes, D3 uses the helper and
   the token is in no environment; if no, D3 keeps the environment and its limit stays written.
-- [ ] 0.2 H2: read the shape of one live `get_usage` answer (field names only, no account data). Check: a written list
+- [x] 0.2 H2: read the shape of one live `get_usage` answer (field names only, no account data). Check: a written list
   of its fields; when it has extra-usage fields, task 2.2 keeps them in the capture, and `design.md` U1 is answered.
-  *Not done:* no `get_usage` answer could be read in this implementation; the endpoint's shape is known (`design.md`,
-  H2) and U1 stays unknown.
+  *Done 2026-12-10:* field names of both shapes in `design.md` (H2); U1 is answered there, and the capture reads
+  `monthlyLimit` (test «an answer of the live desktop shape keeps its summary»).
 - [ ] 0.3 **[prod-verify]** H3: on a reserve endpoint whose quota is spent, send one minimal request. Check: the HTTP
   status and a line of the body written in `design.md`; `credit_refusal_pattern` is set from it in the machine's
   private configuration, never in the defaults.
-- [ ] 0.4 H4, H5: with the real CLI, a temporary `HOME`, the loopback endpoint that records every request and a canary
+- [x] 0.4 H4, H5: with the real CLI, a temporary `HOME`, the loopback endpoint that records every request and a canary
   in each location of section 12, start one run as the launcher starts it today and list what the recorded requests
   contain (canaries, never real data). Then start it once with a private home for the child and once with a choice of
   the settings sources. Check: a written list in `design.md` of what the run of today sends, of the mechanism D12
@@ -121,47 +121,47 @@ Rules for every task:
 
 ## 7. Watcher signals (SR: `FALLBACK` with its reading; `FALLBACK_RUN`; nothing else)
 
-- [ ] 7.1 `FALLBACK` with its fields (D9). Check: tests «the signal carries the reading», «the reading says nothing
+- [x] 7.1 `FALLBACK` with its fields (D9). Check: tests «the signal carries the reading», «the reading says nothing
   of extra usage», «once per episode».
-- [ ] 7.2 `FALLBACK_RUN` while the watcher holds: run metadata read per poll, delivered runs kept in the watcher's
+- [x] 7.2 `FALLBACK_RUN` while the watcher holds: run metadata read per poll, delivered runs kept in the watcher's
   marker, in `GUARD_EVENTS` and `SIGNALS` (D9). Check: tests «a run ends», «a run is held for credit», «a run of
   another project», «a run that ended while no watcher was armed», «not repeated», «no brief is read», «a run of
   another subproject scope».
-- [ ] 7.3 No other signal during an episode, except the skill-change line, computed at each poll while the watcher
+- [x] 7.3 No other signal during an episode, except the skill-change line, computed at each poll while the watcher
   holds (F31); a paused project emits none (F21, F22). Check: tests «a child ends its turn during an episode», «the
   episode ends», «the skill changes during an episode», «a paused project»; the existing watcher tests pass.
 
 ## 8. Skill, rule and lint (SR: the text; D10, D11)
 
-- [ ] 8.1 Rewrite `global/skills/supervisa-sesiones/reference/modo-reserva.md`: generic provider, thresholds read from
+- [x] 8.1 Rewrite `global/skills/supervisa-sesiones/reference/modo-reserva.md`: generic provider, thresholds read from
   the configuration, the table of wakes of D10, the spend rules, the billed-turn line in the report, the one marked
   review; the manual procedure removed; the title and the first paragraph without a provider name. Check: tests on
   the shipped text «each wake has an entry», «no subagent in the hand-off», «the spend rules», «the threshold is not
   in the text», «no provider name outside an example».
-- [ ] 8.2 `reference/vigilancia.md`: the `FALLBACK` row with its fields and a `FALLBACK_RUN` row with its remedy.
+- [x] 8.2 `reference/vigilancia.md`: the `FALLBACK` row with its fields and a `FALLBACK_RUN` row with its remedy.
   Check: tests «the lint passes» and «the lint fails without the row»; a piece test runs `skill-lint` on the
   repository's skill.
-- [ ] 8.3 One row of `SKILL.md` rewritten (no provider name, no percentage) and one entry at the top of
+- [x] 8.3 One row of `SKILL.md` rewritten (no provider name, no percentage) and one entry at the top of
   `reference/cambios.md` (D11). Check: `wc -c` of `SKILL.md` is not larger than before the change; test «the entry
   exists»; test «a paused supervisor» on the entry's text.
-- [ ] 8.4 `global/rules/proveedor-de-reserva.md`: one line for the credential file, one for paid extra usage, the
+- [x] 8.4 `global/rules/proveedor-de-reserva.md`: one line for the credential file, one for paid extra usage, the
   budget per turn, and one for what a reserve run sends (the brief, its worktree and the rules of its project).
   Check: the toolkit validator and the tests of the installed rule pass; the rule names no
   provider.
-- [ ] 8.5 `global/modules/provider-fallback.yaml` summary and `README.md` (the section of the module, if it names a
+- [x] 8.5 `global/modules/provider-fallback.yaml` summary and `README.md` (the section of the module, if it names a
   provider or a fixed threshold). Check: `python3 scripts/validate-toolkit.py` exits 0; `python3
   scripts/privacy-check.py --range origin/develop..HEAD` exits 0.
 
 ## 9. Wiring, contracts and examples
 
-- [ ] 9.1 `examples/override-full/config/fallback-mode.json` with the new keys and synthetic values; its `try.sh`
+- [x] 9.1 `examples/override-full/config/fallback-mode.json` with the new keys and synthetic values; its `try.sh`
   step still runs with a fake endpoint. Check: the `full` cloud suite covers it (task 10.2); locally, a test loads
   the example and asserts its shape.
-- [ ] 9.2 Contracts: probes in `global/contracts/fallback-gate.yaml` (a denied `Agent`, a marked review that passes, a
+- [x] 9.2 Contracts: probes in `global/contracts/fallback-gate.yaml` (a denied `Agent`, a marked review that passes, a
   state of the previous version that passes) and in `global/contracts/fallback-mode.yaml` (`status` prints the
   paid-extra status; `doctor` passes with no health URL; `doctor` prints the context check). Check:
   `python3 scripts/validate-toolkit.py` exits 0 and the probes run in the `full` suite.
-- [ ] 9.3 `project-override keys` still lists `excluded` for the piece, and no new key of this change is a key a
+- [x] 9.3 `project-override keys` still lists `excluded` for the piece, and no new key of this change is a key a
   project may grant itself. Check: the output of `project-override keys` for `fallback-mode` is unchanged.
 
 ## 10. Checks before integration
@@ -177,19 +177,19 @@ Rules for every task:
 
 ## 12. The context of a reserve run (RP: no context of the machine; the sandbox denies it; a detector)
 
-- [ ] 12.1 The launch of D12 with the mechanism chosen in 0.4: the child loads no global instruction file, no rule,
+- [x] 12.1 The launch of D12 with the mechanism chosen in 0.4: the child loads no global instruction file, no rule,
   no memory and no user-level server; the sandbox stays mandatory and the hooks the launcher names keep running
   (depends on 0.4). Check: with the fake CLI, tests «the child's home is the private one», «the sandbox settings are
   still passed», «a caller's settings argument is still discarded».
-- [ ] 12.2 `sandbox.mandatory_deny_read`: added to the sandbox denials and to the file-tool denies whatever the
+- [x] 12.2 `sandbox.mandatory_deny_read`: added to the sandbox denials and to the file-tool denies whatever the
   machine's piece says; the launcher checks the settings it built and refuses to start when one is missing (D12).
   Check: tests «a machine piece that names none of them», «a missing denial», «an older override».
-- [ ] 12.3 The preamble gains the lines listed by 0.4 (D12). Check: tests «a commit of the run carries no attribution»
+- [x] 12.3 The preamble gains the lines listed by 0.4 (D12). Check: tests «a commit of the run carries no attribution»
   (the fake CLI reads the preamble from its input), «the preamble names no project».
-- [ ] 12.4 `fallback-mode doctor`: the context check, one line per mandatory location, a failure naming the ones not
+- [x] 12.4 `fallback-mode doctor`: the context check, one line per mandatory location, a failure naming the ones not
   denied, and a warning when `other_checkouts` is empty (D12). Check: tests «every location denied», «one location not
   denied», «other checkouts not configured».
-- [ ] 12.5 The canary test with the real CLI (the class of the credential test): a canary file in each mandatory
+- [x] 12.5 The canary test with the real CLI (the class of the credential test): a canary file in each mandatory
   location and in another checkout, and the recording loopback endpoint. Check: no recorded request body contains a
   canary; the test fails when the test removes one denial; the test is skipped where the real CLI is absent, as the
   credential test is.
