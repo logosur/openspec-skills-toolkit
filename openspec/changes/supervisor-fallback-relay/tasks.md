@@ -187,12 +187,77 @@ Rules for every task:
 - [x] 12.3 The preamble gains the lines listed by 0.4 (D12). Check: tests «a commit of the run carries no attribution»
   (the fake CLI reads the preamble from its input), «the preamble names no project».
 - [x] 12.4 `fallback-mode doctor`: the context check, one line per mandatory location, a failure naming the ones not
-  denied, and a warning when `other_checkouts` is empty (D12). Check: tests «every location denied», «one location not
-  denied», «other checkouts not configured».
+  denied, and a line on `other_checkouts` (D12; since 14.3 an `ok` line, the home being denied whole, instead of the
+  warning on an empty list). Check: tests «every location denied», «one location not denied», «checkouts under the
+  home are denied with it».
 - [x] 12.5 The canary test with the real CLI (the class of the credential test): a canary file in each mandatory
   location and in another checkout, and the recording loopback endpoint. Check: no recorded request body contains a
   canary; the test fails when the test removes one denial; the test is skipped where the real CLI is absent, as the
   credential test is.
+
+## 14. The independent security review (D13; 2026-12-10)
+
+Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.py`, run with
+`python3 -m unittest scripts.toolkit.tests.pieces.test_fallback_mode.<Class>[.<test>]`.
+
+- [x] 14.1 The check runs in the run's sandbox (`guard.check_command`, bubblewrap from the run's settings), and is not
+  run without it (D13.1). Check: `RunGuardTests.test_run_guard_the_check_runs_in_the_sandbox` (no home canary, no
+  loopback connection, the worktree writable),
+  `RunGuardTests.test_run_guard_without_bubblewrap_the_check_is_refused_never_run_bare`,
+  `RunExecTests.test_run_exec_an_error_that_echoes_the_credential_keeps_it_out_of_every_file` (the check no longer
+  sees the credential).
+- [x] 14.2 Refs: the gate denies branch rewrites and protected names; the runner snapshots and restores every other
+  ref and `HEAD` and fails the run with reason `refs` (D13.2). Check:
+  `GateKimiTests.test_gate_kimi_branch_rewrites_and_protected_branch_names_are_denied`,
+  `GateKimiTests.test_gate_kimi_a_commit_or_cherry_pick_on_a_protected_branch_is_denied`,
+  `RunGuardTests.test_run_guard_refs_outside_the_runs_branch_are_put_back_and_the_run_fails`,
+  `LauncherContextRealCliTests.test_launcher_real_cli_a_linked_worktree_commits_and_the_runner_undoes_its_other_refs`
+  (the real CLI on a linked worktree: the refs of the common directory are writable in its sandbox, so the
+  snapshot is the guarantee).
+- [x] 14.3 The home denied whole, an allow-list for what a run reads, mandatory denials the machine's piece cannot
+  weaken, `doctor` without the empty-`other_checkouts` warning (D13.3, D12). Check:
+  `LauncherTests.test_launcher_the_machines_piece_cannot_weaken_the_mandatory_denials` (replaces the test that
+  accepted an empty `deny_read`), `LauncherTests.test_launcher_a_worktree_that_holds_a_denied_location_refuses_to_start`,
+  `DoctorContextTests.test_doctor_checkouts_under_the_home_are_denied_with_it`,
+  `LauncherContextRealCliTests.test_launcher_real_cli_sends_no_canary_of_the_machine_context` (the real CLI; canaries
+  in the configuration directory, the module's state, the account store, the question queue, the test-account store,
+  the vault, a forge login and a file of the home that no rule names).
+- [x] 14.4 Authorship: the runner checks author, committer and message of every new commit (reason `authorship`);
+  the launcher wires the authorship hook into the child; the gate checks a push (D13.4). Check:
+  `RunGuardTests.test_run_guard_a_commit_with_another_identity_fails_the_run`,
+  `RunGuardTests.test_run_guard_a_commit_with_another_committer_fails_the_run`,
+  `RunGuardTests.test_run_guard_a_commit_message_with_attribution_fails_the_run`,
+  `GateKimiTests.test_gate_kimi_a_push_of_commits_with_another_identity_or_attribution_is_denied`.
+- [x] 14.5 The gate fails closed in a reserve process; the launcher exits 3 without the gate (D13.5). Check:
+  `GateKimiTests.test_gate_kimi_any_error_of_the_gate_denies_in_a_reserve_process`,
+  `GateKimiTests.test_gate_kimi_a_gate_that_cannot_load_its_library_blocks_a_reserve_process`,
+  `GateFailopenTests.test_gate_failopen_a_git_error_denies_in_a_reserve_process`,
+  `LauncherTests.test_launcher_without_the_gate_installed_refuses_to_start`, and the contract probe «malformed input in
+  a reserve process is denied».
+- [x] 14.6 A run whose runner died ends `runner_lost`, its refs restored and its probe released (D13.6). Check:
+  `RunGuardTests.test_run_guard_a_run_whose_runner_died_ends_runner_lost_and_frees_the_probe`,
+  `RunGuardTests.test_run_guard_a_run_whose_runner_lives_is_left_alone`.
+- [x] 14.7 A timeout kills the whole process group (D13.7). Check:
+  `RunGuardTests.test_run_guard_a_timeout_kills_the_whole_process_group`.
+- [x] 14.8 A credit refusal is looked for on standard output too, when there is no `RESULT` line (D13.8). Check:
+  `RunGuardTests.test_run_guard_a_credit_refusal_on_standard_output_is_recognised`,
+  `RunExecTests.test_run_exec_credit_refusal_ignores_http_status_in_model_output`.
+- [x] 14.9 The resolved credential path reaches the child (D13.9). Check:
+  `LauncherTests.test_launcher_hands_the_resolved_token_path_to_the_reserve_process`.
+- [x] 14.10 Spec conformance (D13.10): the launcher adds `--strict-mcp-config` and no test passes it; the real-CLI
+  canary test runs on a linked worktree; a marked review needs a cheap model and a read-only agent type; the cloud
+  setup installs the CLI best-effort and says `claude absent` otherwise. Check:
+  `LauncherTests.test_launcher_no_mcp_server_of_the_caller_or_the_worktree_is_started`,
+  `LauncherContextRealCliTests` (linked worktree), `GateRelayTests.test_gate_relay_a_review_must_be_cheap_and_read_only`,
+  the contract probe «a marked review on an expensive model is refused», `bash -n scripts/cloud/setup.sh`. Whether
+  the cloud session installs the CLI is measured by the next `full` cloud run (10.2), not here.
+- [x] 14.11 The two probes of the review (`probe_review`, `gate_probe`) re-run against bubblewrap and a loopback
+  endpoint after the fixes. Check: every decoy of the read probe blocked (forge login, account state, held prompts,
+  test-account store, question queue, Claude login, vault); on the linked worktree the commit works and the
+  configuration, hooks, main checkout and session bus are refused, while `update-ref` on `main` succeeds inside the
+  CLI's sandbox and is put back by the snapshot; the gate probe denies `branch -f`, `branch -D`, `update-ref` and a
+  push to `main`, and leaves a commit with another author or a trailer to the runner, which ends it `failed`
+  (`authorship`). The probes are kept as the regression tests of 14.1-14.8.
 
 ## 13. On the context, on a real reserve provider
 
