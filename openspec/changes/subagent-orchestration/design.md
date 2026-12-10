@@ -175,6 +175,44 @@ keeps the default): `short_agent_max_tools` 5 (int ≥ 0), `relaunch_similarity`
 `churn_relaunch_min` 3 (int ≥ 1), `churn_short_min` 3 (int ≥ 1), and `proposals` entries `subagent-churn` and
 `subagent-churn-group`. No project name, path or title in code or defaults.
 
+### D9 — Result of the field measurement of window B (2026-12-10)
+
+**Decision.** The change stays open and is not archived: the four success criteria fail in window B, so task 7.3's
+condition for archiving is not met. The rule and the pointers stay installed, `usage-watch agents` and `subagent-churn`
+stay, and D6 (no deny hook) is unchanged, because nothing in the measurement shows that a hook would catch the cases
+that fail.
+
+**Why.** Window B (2026-11-30 to 2026-12-07 local time, `active_session_days` 47, so not extended) is in
+`evidence/measurement.md`:
+
+- SC1: re-launch share 4.37 % against a limit of 2.53 % (A stored 5.06 %).
+- SC2: short-agent share 2.32 % against 2.05 % (A 4.1 %).
+- SC3: 15.57 launches per active session-day against 9.38 (A stored 10.42): the count went up by half instead of down.
+- SC4: 12 of 49 advisor session-days above the cap (24.5 %) against 15.4 % (A stored 21 of 68, 30.9 %), and against
+  5.9 % with A-post.
+
+The verdict holds against the recomputed A as well (the store has pruned part of A since). The three projects with most
+launches hold 74 % of B's non-panel launches, and the concentration of A is still there. FACT: the rule was installed
+on 2026-11-29 (task 6.1) and 7 `subagent-churn` findings exist, all in state `minor`.
+
+**What is not known.** Why the counts did not fall. HYPOTHESIS 1: the rule is read but a text rule alone does not change
+how a long-running supervisor or a working session launches agents; its follow-up rows (D2, points 4 and 5) have no
+counter that the session sees. HYPOTHESIS 2: SC3 mixes packing with workload; B carried more work per day, and a
+per-session-day count rises with it. HYPOTHESIS 3: the sessions that launch most do not load the texts that were edited
+(a machine override can replace a skill). None of these is tested.
+
+**Proposed next step** (the supervisor decides; nothing here changes code):
+
+1. Before changing any text, take the 7 `subagent-churn` findings and the re-launched and short agents of the two
+   projects with most launches in B, and classify each one: packed wrongly, a legitimate re-launch (D6 lists them), or a
+   session that never loaded the rule. This answers hypotheses 1 and 3 with transcripts.
+2. If most are packed wrongly by sessions that did load the rule, add a measured nudge instead of a deny: let
+   `subagent-churn` surface in the supervisor's own round, with the count of the session, and re-measure. If most are
+   legitimate, relax SC1 and SC2 in `proposal.md` with the reason written here.
+3. Replace SC3 by a count that does not grow with workload (for example non-panel launches per 1,000 main-session
+   responses), keeping the old figure as information, and re-measure on a window C of seven full days after step 2.
+4. Archive only when the criteria, as re-stated, pass in window C or the developer accepts the figures as they are.
+
 ## Success criteria and how to measure them
 
 The criteria are in `proposal.md` (SC1 to SC4). Procedure:

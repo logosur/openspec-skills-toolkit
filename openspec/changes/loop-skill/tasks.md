@@ -64,3 +64,5 @@
       Attempted 2026-09-08 in a sandbox consumer project (`scratchpad/consumer`): the smoke-test subagent stalled (watchdog, no progress 600 s) and was not relaunched — cost was not worth it. Run it manually: `/run-spec <slug> --no-deploy` in a real project.
 - [x] 5.8 Gate-model checks: `grep` proves both skills, both commands and the Cursor rule contain the P7 publish rules, the P8 `AskUserQuestion` requirement and `AWAITING DEPLOY APPROVAL`; no file still claims the invocation is a deploy order; parity diff still shows only the expected deltas (REQ-RS-PUBLISH-01, REQ-RS-DEPLOY-01, REQ-RS-DOCS-01)
 - [ ] 5.7 Deploy path on a consumer project with a `/deploy` command, first real feature: the P8 dialog appears, approving it yields verdict `DEPLOYED` with the deploy evidence line, and the only loop-made git mutation is the P7 commit + push of the current branch [prod-verify] (REQ-RS-PUBLISH-01, REQ-RS-DEPLOY-01)
+  *Superseded 2026-12-10, left open:* P8 no longer opens a dialog (see the note at the top of `design.md`), so the dialog this task
+  asks to observe no longer exists. It is not ticked.

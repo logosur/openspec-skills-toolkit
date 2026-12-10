@@ -5,7 +5,7 @@ import sys
 import time
 import traceback
 
-from . import census, closable, cloud, lock as lock_mod, projects, providers, session_roles, settings, usage_role, util
+from . import census, closable, cloud, lock as lock_mod, projects, providers, session_roles, settings, subprojects, usage_role, util
 
 
 def is_mailbox_row(row, owner):
@@ -55,6 +55,32 @@ def is_helper_row(row, owner):
     sessions, and the machine-wide usage role holder (usage-watch), wherever it runs."""
     return (is_mailbox_row(row, owner) or is_closer_row(row, owner) or is_reports_row(row, owner)
             or usage_role.is_usage_row(row))
+
+
+def other_supervision(project):
+    """What marks a session as supervision of another scope, for a repository with declared scopes: (ids, titles).
+
+    `ids`: sessions that own or ever owned a lock of another scope, with their helpers (a supervisor opened at the
+    repository root reads as main by directory, but its lock says whose it is). `titles`: the folded supervisor titles
+    of every OTHER scope of the repository (main and each declared label, never the caller's own): a session titled so
+    that no lock registers cannot have its scope resolved, and the scope it is titled for is the one that may close it.
+    A superseded supervisor of the caller's own scope stays a close candidate, or `release` would count it as open for
+    ever. Both empty without declared scopes."""
+    if 'subproject' not in project:
+        return set(), set()
+    own = project['subproject']
+    scopes = {None: None, **{key: spec['label'] for key, spec in subprojects.declarations(project).items()}}
+    titles = {util.fold_text(' '.join(settings.supervisor_title(project['name'], label).split()))
+              for key, label in scopes.items() if key != own}
+    return subprojects.sibling_session_ids(project), titles
+
+
+def is_other_supervision_row(row, found):
+    """True for a census row that `other_supervision` (its result `found`) marks as supervision, never project work."""
+    ids, titles = found
+    if row['id'] in ids or row.get('cli') in ids:
+        return True
+    return util.fold_text(' '.join((row.get('title') or '').split())) in titles
 
 
 def acts_for(owner, session):
