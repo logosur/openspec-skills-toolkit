@@ -7192,6 +7192,27 @@ class RunDiskBoundTests(RunBase):
         self.assertGreater(used, RUN.MIB + os.lstat(many).st_blocks * 512 - 1)
         self.assertLess(used, 2 * RUN.MIB + os.lstat(many).st_blocks * 512)
 
+    def test_disk_the_runs_unit_bounds_its_tasks_and_its_swap(self):
+        """Review eight, minor 3: the run's unit carries an explicit `TasksMax` and `MemorySwapMax` from the
+        configuration (a fork bomb or a thread leak stops at the first, what `MemoryHigh` pushes out of memory at the
+        second), besides `MemoryHigh` and never `MemoryMax`."""
+        self.execute_inline()
+        self.account(usage=usage_answer(five=1))
+        for runs_over, tasks, swap in (({}, 1024, '2048M'), ({'tasks_max': 77, 'memory_swap_max_mib': 0}, 77, '0M')):
+            with self.subTest(runs_over=runs_over):
+                self.patch_config({'runs': runs_over})
+                before = len(self.systemd_calls())
+                out = self.run_cli('run', 'add', '--cwd', self.tree, '--brief-file', self.brief(), '--check', 'exit 0',
+                                   '--now', env={'SYSTEMD_STUB_EXECUTE': '1'})
+                self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+                call = self.systemd_calls()[before]
+                self.assertIn(f'--property=TasksMax={tasks} ', call)
+                self.assertIn(f'--property=MemorySwapMax={swap} ', call)
+                self.assertIn('--property=MemoryHigh=', call)
+                self.assertNotIn('MemoryMax', call)
+        cfg = C.load()
+        self.assertEqual(runs.unit_bounds(cfg), ['--property=TasksMax=77', '--property=MemorySwapMax=0M'])
+
 class HermeticGitTests(unittest.TestCase):
     """A cloud environment exports the owner's identity in `GIT_AUTHOR_*` and `GIT_COMMITTER_*` (and may name a
     configuration or a repository): the tests that failed there run here under such an environment, and pass."""
@@ -7626,7 +7647,8 @@ class ConfigTests(Base):
                                        'import_max_growth_mib': 256, 'import_max_growth_entries': 20000,
                                        'checkout_max_mib': 8192, 'checkout_max_entries': 1000000,
                                        'disk_max_mib': 4096, 'disk_min_free_mib': 2048, 'check_timeout_min': 30,
-                                       'check_memory_max_mib': 8192})
+                                       'check_memory_max_mib': 8192, 'tasks_max': 1024,
+                                       'memory_swap_max_mib': 2048})
         self.assertTrue(C.active(cfg))
 
     def test_config_wrong_type_keeps_the_default(self):
