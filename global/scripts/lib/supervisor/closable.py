@@ -84,6 +84,7 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
     mine = {i for i in ((owner or {}).get('session_id'),) if i}
     candidates, held, working, cut = [], [], [], []
     scan = {}
+    other = closing.other_supervision(project)
 
     def stuck_on(cli_pid):
         """The dead waits when every command alive under the CLI process is one (design D10), else None. One /proc pass
@@ -95,7 +96,8 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
         return waits.stuck_waits(cli_pid, scan['snap'], scan['env'])
 
     for r in rows:
-        if r['id'] in mine or r.get('cli') in mine or closing.is_helper_row(r, owner):
+        if (r['id'] in mine or r.get('cli') in mine or closing.is_helper_row(r, owner)
+                or closing.is_other_supervision_row(r, other)):
             continue
         if r['live'] and (r.get('status') not in (None, 'idle') or r.get('awaiting')):
             continue
