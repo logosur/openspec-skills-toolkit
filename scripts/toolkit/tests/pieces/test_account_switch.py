@@ -930,14 +930,15 @@ class AccountSwitchTest(unittest.TestCase):
         self.lock(session_id='local_boss', ago=120)
         self.assertEqual(self.selected(folder), {'local_boss': 'watcher'})
 
-    def test_a_stale_heartbeat_a_paused_project_an_archived_or_own_session_are_left_out(self):
+    def test_a_stale_heartbeat_an_archived_or_own_session_are_left_out_but_a_paused_watcher_is_not(self):
         self.idle('boss')
         folder = self.record('boss')
         self.lock(session_id='local_boss', ago=7 * 3600)
         self.assertEqual(self.selected(folder), {})
         self.lock(session_id='local_boss', ago=60)
         self.assertEqual(self.selected(folder), {'local_boss': 'watcher'})
-        self.assertEqual(self.selected(folder, paused=('/work/demo',)), {})
+        # 2026-12-10: a paused supervisor keeps its watcher armed (sleeping), and the switch killed it
+        self.assertEqual(self.selected(folder, paused=('/work/demo',)), {'local_boss': 'watcher'})
         self.assertEqual(self.selected(folder, own='local_boss'), {})
         folder = self.record('boss', isArchived=True)
         self.assertEqual(self.selected(folder), {})
@@ -959,6 +960,49 @@ class AccountSwitchTest(unittest.TestCase):
         folder = self.record('closer')
         self.lock(session_id='local_boss', closer='local_closer')
         self.assertEqual(self.selected(folder), {'local_boss': 'hard', 'local_closer': 'soft'})
+
+    def test_a_paused_project_keeps_its_cut_sessions_and_its_watcher_marked(self):
+        # 2026-12-10, his order: every project, every session. A paused project only runs his own orders, so a session
+        # of it cut mid-turn is listed (marked paused), and so is its supervisor idle on the watcher the switch killed.
+        self.idle('boss')
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.transcript('soft1', [user('x'), answer('Lanzo los tests.'), user('[tool_result]')])
+        self.record('boss')
+        self.record('hard1')
+        folder = self.record('soft1')
+        self.lock(session_id='local_boss')
+        rows = {s['sessionId']: s for s in self.module_rows(folder, paused=('/work/demo',))}
+        self.assertEqual({k: (v['kind'], v.get('paused')) for k, v in rows.items()},
+                         {'local_boss': ('watcher', True), 'local_hard1': ('hard', True), 'local_soft1': ('soft', True)})
+        rows = {s['sessionId']: s for s in self.module_rows(folder)}
+        self.assertEqual({k: (v['kind'], v.get('paused')) for k, v in rows.items()},
+                         {'local_boss': ('watcher', None), 'local_hard1': ('hard', None), 'local_soft1': ('soft', None)})
+
+    def module_rows(self, folder, paused=()):
+        loader = importlib.machinery.SourceFileLoader('account_switch_paused_rows', SCRIPT)
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        with mock.patch.dict(os.environ, self.env()):
+            loader.exec_module(mod)
+            with mock.patch.object(mod, 'paused_project', lambda cwd: cwd in paused):
+                return mod.stopped_sessions(folder)
+
+    def test_a_paused_session_gets_its_own_text_with_the_pause_note(self):
+        mod = self.module()
+        rows = [{'sessionId': 'local_a', 'cliSessionId': 'a', 'title': 'a', 'kind': 'soft'},
+                {'sessionId': 'local_b', 'cliSessionId': 'b', 'title': 'b', 'kind': 'hard', 'paused': True},
+                {'sessionId': 'local_c', 'cliSessionId': 'c', 'title': 'c', 'kind': 'tasks', 'paused': True},
+                {'sessionId': 'local_d', 'cliSessionId': 'd', 'title': 'd', 'kind': 'watcher'},
+                {'sessionId': 'local_e', 'cliSessionId': 'e', 'title': 'e', 'kind': 'watcher', 'paused': True}]
+        lines = mod.send_blocks(rows)
+        self.assertEqual(self.sent_text(lines, 'local_d'), mod.watcher_text())
+        self.assertEqual(self.sent_text(lines, 'local_e'), mod.watcher_text() + mod.PAUSED_WATCHER_NOTE)
+        self.assertEqual(self.sent_text(lines, 'local_a'), mod.resume_text())
+        self.assertEqual(self.sent_text(lines, 'local_b'), mod.resume_text() + mod.PAUSED_NOTE)
+        self.assertEqual(self.sent_text(lines, 'local_c'), mod.tasks_text() + mod.PAUSED_NOTE)
+        self.assertIn('(proyecto en pausa)', next(l for l in lines if l.startswith('   - local_b')))
+        only_paused = mod.send_blocks(rows[1:2])   # the first block is introduced as the main one whatever its kind
+        self.assertTrue(only_paused[0].startswith('   Envía a estas, exactamente este texto: «'), only_paused)
+        self.assertIn('sigue en pausa', only_paused[0])
 
     def test_without_a_locks_folder_nothing_changes(self):
         self.idle('boss')
@@ -1119,10 +1163,14 @@ class AccountSwitchTest(unittest.TestCase):
         self.app_log_lines(('local_rep', 100, 1))   # detect ran 40 s after the app closed the session
         self.assertEqual(self.refreshed(), {'local_rep': 'tasks'})
 
-    def test_tasks_leave_out_paused_archived_resume_task_and_own_sessions(self):
+    def test_tasks_keep_a_paused_session_marked_and_leave_out_archived_resume_task_and_own_sessions(self):
         folder = self.tasks_scene()
         self.app_log_lines(('local_rep', 55, 2))
-        self.assertEqual(self.refreshed(paused=('/work/demo',)), {})
+        mod, event = self.module(), self.saved_event()
+        with mock.patch.object(mod, 'paused_project', lambda cwd: cwd == '/work/demo'):
+            mod.refresh_tasks(event)
+        self.assertEqual([(s['sessionId'], s['kind'], s.get('paused')) for s in event['sessions']],
+                         [('local_rep', 'tasks', True)])   # 2026-12-10: what died ran on his order
         self.record('rep', isArchived=True)
         self.assertEqual(self.refreshed(), {})
         self.record('rep', scheduledTaskId='account-switch-resume')
@@ -1377,7 +1425,8 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertEqual(self.rows(folder), {})
         self.demo_lock(ago=20 * 3600)
         self.assertEqual(self.rows(folder)['local_box']['kind'], 'questions')
-        self.assertEqual(self.rows(folder, paused=('/work/demo',)), {})
+        paused = self.rows(folder, paused=('/work/demo',))['local_box']   # 2026-12-10: its lost dialog comes back too
+        self.assertEqual((paused['kind'], paused.get('paused')), ('questions', True))
         self.assertEqual(self.rows(folder, own='local_box'), {})
         self.assertEqual(self.rows(self.record('box', isArchived=True)), {})
         self.assertEqual(self.rows(self.record('box', scheduledTaskId='account-switch-resume')), {})
