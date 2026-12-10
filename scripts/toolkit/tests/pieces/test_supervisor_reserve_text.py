@@ -60,7 +60,12 @@ class ReserveReferenceTest(unittest.TestCase):
         self.assertIn('fallback-mode run result <id> --json', done)
         self.assertRegex(done, r'(?i)encola el brief siguiente de esa pieza')   # the next brief of the piece
         self.assertLess(lower.index('comprueba en el disco'), lower.index('integra lo que pasó'))
-        self.assertRegex(done, r'Nada se integra sin esa\s+comprobación')
+        self.assertRegex(done, r'Nada se integra ni se\s+publica sin esa revisión')
+        # design D16.2: the diff is read without a checkout, the paths to review first, and the supervisor pushes
+        self.assertIn('nunca un checkout', done)
+        self.assertIn('review_paths', done)
+        self.assertRegex(done, r'el lanzador nunca publica')
+        self.assertRegex(done, r'nunca en local sin sandbox')
         self.assertIn('[relay-review <id>]', done)   # the one marked review
 
     def test_the_failed_run_and_the_run_held_for_credit(self):
