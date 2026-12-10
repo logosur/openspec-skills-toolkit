@@ -1,5 +1,6 @@
-"""Execution of one detached fallback run (design D9, D15, D16). This code never merges, integrates, checks out,
-pushes or deploys; the only ref it moves is the run's own branch, and the supervisor publishes it after review."""
+"""Execution of one detached fallback run (design D9, D15, D16, D17). This code never merges, integrates, checks out,
+pushes or deploys, and moves no branch: a run's verified commits reach only a quarantine ref, and the supervisor
+publishes them after review."""
 from __future__ import annotations
 
 import json
@@ -22,26 +23,27 @@ PREAMBLE = """You are one detached fallback-model run. Work only in the supplied
 You must not merge or integrate branches, deploy, answer queued questions, pause projects, change their priorities,
 read credentials or secret files, or use a test-account store. The repository is a private copy of one feature
 branch of the developer: commit your work on its current branch and nowhere else. Never push, and never create, move,
-rename or delete any other branch or ref; when you end, the runner checks every new commit of this branch and brings
-only those commits back, and everything else of the copy, uncommitted work included, is thrown away. Stop and report a
-decision that the available documents do not settle instead of guessing. Run no integration or deployment after your
-check.
+rename or delete any other branch or ref; when you end, the runner checks every new commit of this branch and keeps
+only those commits, unpublished, for the supervisor to review; everything else of the copy, uncommitted work included,
+is thrown away. Do not add, change or delete anything under a .claude directory, a .mcp.json or a CLAUDE.local.md:
+a commit that touches one is never kept. Stop and report a decision that the available documents do not settle
+instead of guessing. Run no integration or deployment after your check.
 End your answer with exactly RESULT: done when the brief and its check are complete, or RESULT: blocked <why> when a
 documented decision or a hard limit prevents completion.
 
-You load none of the instructions, rules or memory of this machine outside the repository: the brief and the files of
-the repository are your context, and the instruction files of the repository are the ones you follow. Your commits
-carry the identity of the developer of the repository, which the launcher provides; never invent one, and if git
-refuses to commit because none is configured, end with RESULT: blocked <why>. Add no co-author trailer and no line,
-emoji or mention that credits a tool or an AI.
+You load none of the instructions, rules or memory of this machine: the brief, the files of the repository and the
+project's own instructions (its CLAUDE.md and rules as the reviewed branch held them when this run started, appended
+to your system prompt) are your context. Your commits carry the identity of the developer of the repository, which
+the launcher provides; never invent one, and if git refuses to commit because none is configured, end with RESULT:
+blocked <why>. Add no co-author trailer and no line, emoji or mention that credits a tool or an AI.
 
 The brief follows below.
 """
 
-# Added to the brief of a run that was cut by a refusal for credit and is run again.
-RETRY_LINE = ('A previous attempt at this brief was cut before it ended. Look at the branch first (git log, '
-              'git show): the commits of that attempt are on it; keep the work that is correct, finish or undo the '
-              'rest, and do not repeat work that is already committed.\n')
+# Added to the brief of a run that was cut by a refusal for credit and is run again (design D17.2).
+RETRY_LINE = ('A previous attempt at this brief was cut before it ended. Its commits are not on this branch: they '
+              'wait, unreviewed, for the supervisor, and this attempt starts again from the branch as it was '
+              'published. Do the brief from the start.\n')
 
 # Endings that count against a provider without a health URL: the model or its launcher failed and no result line
 # was produced.
@@ -63,59 +65,48 @@ def result_line(output: str) -> str | None:
     return matches[-1] if matches else None
 
 
-def structured_errors(text: str) -> list[dict]:
-    """Structured CLI error objects, never arbitrary JSON snippets embedded in prose."""
-    try:
-        documents = [json.loads(text)]
-    except (ValueError, TypeError):
-        documents = []
-        for line in text.splitlines():
-            try:
-                documents.append(json.loads(line))
-            except ValueError:
-                pass
-    errors = []
-    for document in documents:
-        if not isinstance(document, dict):
+def cli_result(stdout: str) -> dict | None:
+    """The CLI's own result object (`--output-format json`): the whole standard output, or its last non-empty line,
+    parsed as one JSON object whose `type` is `result`. None when the output is not that (design D17.5)."""
+    text = (stdout or '').strip()
+    candidates = [text, *reversed([line for line in text.splitlines() if line.strip()][-1:])]
+    for candidate in candidates:
+        try:
+            document = json.loads(candidate)
+        except (ValueError, TypeError):
             continue
-        error = document.get('error')
-        if isinstance(error, dict):
-            errors.append(error)
-        elif isinstance(error, str):
-            errors.append({'message': error})
-        elif document.get('is_error') is True or document.get('type') == 'error':
-            errors.append(document)
-    return errors
+        if isinstance(document, dict) and document.get('type') == 'result':
+            return document
+    return None
 
 
-def credit_refused(error_output: str, cfg: dict) -> bool:
-    """Match a configured status only in provider/CLI error text, never in the model's ordinary output."""
+def model_text(stdout: str, result: dict | None) -> str:
+    """What the model wrote: the `result` field of the CLI's result object, or the plain output without one."""
+    if result is None:
+        return stdout or ''
+    text = result.get('result')
+    return text if isinstance(text, str) else ''
+
+
+def credit_refused(result: dict | None, cfg: dict) -> bool:
+    """A refusal for credit, read from the CLI's structured result only (design D17.5): `is_error` true and an
+    `api_error_status` among the configured statuses; `body_regex`, when set, must match `api_error_type`. No text
+    the model wrote (the `result` field, the log, standard error) is ever read for a status."""
+    if not isinstance(result, dict) or result.get('is_error') is not True:
+        return False
     pattern = cfg['provider']['credit_refusal_pattern']
     statuses = {str(code) for code in pattern['statuses']}
-    if not statuses:
+    status = result.get('api_error_status')
+    if isinstance(status, bool) or not isinstance(status, (int, str)) or str(status) not in statuses:
         return False
-    codes = '|'.join(re.escape(code) for code in sorted(statuses))
-    status = re.compile(rf'(?<![\w])(?:HTTP(?:/\d+(?:\.\d+)?)?\s+(?:status\s+)?|'
-                        rf'status(?:\s+code)?["\']?\s*[:=]?\s*)(?:{codes})(?!\d)', re.IGNORECASE)
-    api_error = re.compile(rf'\bAPI\s+Error\s*:\s*(?:{codes})(?!\d)', re.IGNORECASE)
-    matched = []
-    for line in error_output.splitlines():
-        provider_error = re.search(r'\bprovider\b|\bAPI\s+Error\b|^\s*Error\b', line, re.IGNORECASE)
-        if provider_error and (status.search(line) or api_error.search(line)):
-            matched.append(line)
-    for error in structured_errors(error_output):
-        text = json.dumps(error, ensure_ascii=False)
-        field_seen = any(str(error.get(key)) in statuses for key in ('status', 'status_code', 'statusCode', 'code'))
-        if field_seen or status.search(text) or api_error.search(text):
-            matched.append(text)
     body = pattern.get('body_regex') or ''
-    for text in matched:
-        try:
-            if not body or re.search(body, text, re.IGNORECASE):
-                return True
-        except re.error:
-            return True
-    return False
+    if not body:
+        return True
+    kind = result.get('api_error_type')
+    try:
+        return isinstance(kind, str) and bool(re.search(body, kind, re.IGNORECASE))
+    except re.error:
+        return True
 
 
 def timeout_seconds(cfg: dict) -> float:
@@ -246,9 +237,9 @@ def record_end(refused: bool, reason, now: float, cfg: dict | None = None) -> st
 
 
 def execute(run_id: str, cfg: dict, now: float) -> dict:
-    """Run the model in a private clone of its branch, export and check what it left, import its verified commits,
-    push them when the run is done, and atomically record the end (design D9, D15). The only writes to the
-    developer's repository are the import of the run's own branch and the runner's push of it."""
+    """Run the model in a private clone of its branch, export and check what it left, import its verified commits
+    into a quarantine ref, and atomically record the end (design D9, D15, D17). The only writes to the developer's
+    repository are the run's verified objects and that one new ref."""
     data = runs.load(run_id)
     if data.get('status') not in ('pending', 'running'):
         return data
@@ -263,12 +254,13 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
     model_exit = 1
     reason = None
     redact = R.redact   # the provider may echo the credential in an error: no run file keeps it
-    launcher = [launcher_path(), '-p', '--permission-mode', 'bypassPermissions']
+    launcher = [launcher_path(), '-p', '--permission-mode', 'bypassPermissions', '--output-format', 'json']
     if data.get('tier') == 'small':
         launcher += ['--fallback-tier', 'small']
     stdout_text = ''
+    structured = None
     try:
-        record = I.prepare(run_id, data)
+        record = I.prepare(run_id, data, cfg)
         prepare_error = None
     except I.IsolationError as exc:
         record, prepare_error = None, str(exc)[:300]
@@ -277,8 +269,8 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
         # Without its own repository the model does not start: it never works in the developer's.
         model_exit, reason = 127, 'isolation'
         model_output = redact(f'runner: {prepare_error}\n', cfg)
-        found = {'imported': False, 'head_after': None, 'new_commits': [], 'authorship': [], 'error': None,
-                 'detached': [], 'review_paths': [], 'clone_removed': True}
+        found = {'imported': False, 'head_after': None, 'quarantine_ref': None, 'new_commits': [],
+                 'authorship': [], 'error': None, 'review_paths': [], 'clone_removed': True}
     else:
         data['head_before'] = record['base']
         runs.write_json(runs.metadata_path(run_id), data)
@@ -288,8 +280,10 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
                 launcher, record['clone'], prompt, timeout_seconds(cfg),
                 env=dict(os.environ, FALLBACK_MODE_RUN_ID=run_id))
             provider_error = redact(stderr_text, cfg)
-            stdout_text = redact(stdout_text, cfg)
-            model_output = stdout_text + provider_error
+            structured = cli_result(stdout_text)
+            stdout_text = redact(model_text(stdout_text, structured), cfg)
+            model_output = stdout_text + ('\n' if stdout_text and not stdout_text.endswith('\n') else '') \
+                + provider_error
             if timed_out:
                 reason = 'timeout'
                 model_output += '\nrunner: model timeout\n'
@@ -301,14 +295,14 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
 
         def check(rec):
             checked['result'] = run_check(run_id, data, cfg, rec['clone'])
-        found = I.settle(run_id, between=check)
+        found = I.settle(run_id, between=check, cfg=cfg)
         if 'result' in checked:
             check_exit, check_output = checked['result']
             check_output = redact(check_output, cfg)
-    line = result_line(model_output)
-
-    # A refusal for credit may reach stdout in print mode; it counts there only when no result line was produced.
-    refused = credit_refused(provider_error, cfg) or (line is None and credit_refused(stdout_text, cfg))
+    # The result line is read from what the model wrote; a refusal for credit only from the CLI's structured
+    # result, never from that text (design D17.5).
+    line = result_line(stdout_text)
+    refused = credit_refused(structured, cfg)
     if prepare_error:
         outcome = 'failed'
     elif found['authorship']:
@@ -331,7 +325,7 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
         outcome = 'failed'
         if reason is None:
             reason = 'check_failed' if check_exit else 'model_failed' if model_exit else 'missing_result'
-    # Nothing is published here: the supervisor pushes the branch after reviewing its diff (design D16.2).
+    # Nothing is published here: the supervisor reviews the quarantine ref, then publishes it (design D17.1).
     blocked_why = None
     if line and line.startswith('blocked'):
         blocked_why = ' '.join(line[len('blocked'):].split())[:200] or None
