@@ -168,12 +168,18 @@ Rules for every task:
 
 - [x] 10.1 `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py` and
   `python3 scripts/privacy-check.py --range origin/develop..HEAD`. Check: all exit 0.
-- [ ] 10.2 The `full` cloud suite on the pushed branch (`cloud-tests request --suite full --ref <branch>`, then
+- [x] 10.2 The `full` cloud suite on the pushed branch (`cloud-tests request --suite full --ref <branch>`, then
   `cloud-tests wait <run> --timeout 7200`). Check: a green `cloud-tests result <run>` for the branch head.
-- [ ] 10.3 After installation, with the module disabled: one supervised project runs a full cycle. Check:
+  Evidence: cloud suite `20261210-235230-909d` on the branch head `27a8899` (tree `fd850cb`): 4801 tests,
+  0 failures, 0 errors. The same tree was merged unchanged into develop (#184) and main (#185).
+- [x] 10.3 After installation, with the module disabled: one supervised project runs a full cycle. Check:
   `fallback-mode status` says disabled, the gate's state directory gained no `active` flag and no session record in
   the period (the gate logs no denial: add that line to the hook in task 6.1), and the supervisor's cycle is the
-  ordinary one.
+  ordinary one. Evidence: installed from main `a42fa4d` on 2026-12-11 at 00:30, with the module disabled.
+  `fallback-mode status` says `anthropic, disabled`. The gate's state directory (`~/.claude/state/fallback-mode/`)
+  has no `denials.log`, no new file in `sessions/` since the install and no `active` flag; `state.json` says mode
+  `anthropic`, problem `disabled`. The supervisor's cycle went on as usual: the subagents launched after the install
+  passed the gate.
 
 ## 12. The context of a reserve run (RP: no context of the machine; the sandbox denies it; a detector)
 
