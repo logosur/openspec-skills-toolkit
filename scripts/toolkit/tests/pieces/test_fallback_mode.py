@@ -47,6 +47,7 @@ from fallback_mode import provider as P  # noqa: E402
 from fallback_mode import reader as R  # noqa: E402
 from fallback_mode import redact as RED  # noqa: E402
 from fallback_mode import guard as G  # noqa: E402
+from fallback_mode import isolation as I  # noqa: E402
 from fallback_mode import runner as RUN  # noqa: E402
 from fallback_mode import runs  # noqa: E402
 from fallback_mode import session_usage as U  # noqa: E402
@@ -73,6 +74,11 @@ class Base(unittest.TestCase):
                                              'FALLBACK_MODE_HOME': self.state_dir})
         patch.start()
         self.addCleanup(patch.stop)
+        # Hermetic git: an identity, a configuration or a repository named by the caller's environment (a cloud
+        # environment exports the owner's identity) never reaches a test or a process it starts. The patch above
+        # restores the whole environment afterwards.
+        for key in [key for key in os.environ if key.startswith('GIT_') or key == 'FALLBACK_MODE_RUN_ID']:
+            del os.environ[key]
         self.assertNotEqual(os.path.realpath(self.home), REAL_HOME)
 
     def set_config(self, data):
@@ -92,6 +98,12 @@ class Base(unittest.TestCase):
             return base
 
         self.set_config(merge(current, data))
+
+    def outside(self):
+        """An empty directory outside every repository: where a reserve session opened by hand starts (design D15.8)."""
+        path = os.path.join(self.tmp, 'outside')
+        os.makedirs(path, exist_ok=True)
+        return path
 
     def stub(self, name, body='exit 0'):
         """An executable stub in the first PATH directory; returns its path."""
@@ -2081,6 +2093,9 @@ class LauncherContextTests(LauncherTests):
         not started."""
         module = launcher_under_test()
         errors = io.StringIO()
+        here = os.getcwd()
+        os.chdir(self.work)   # outside every repository, as a reserve session opened by hand (design D15.8)
+        self.addCleanup(os.chdir, here)
         with mock.patch.object(B, 'settings', settings_without('memory and transcripts')), \
                 contextlib.redirect_stderr(errors):
             code = module.main(['-p', 'hi'])
@@ -2209,7 +2224,7 @@ class LauncherAuthTests(Base):
             json.dump({'claudeAiOauth': {'accessToken': token, 'refreshToken': 'synthetic-refresh',
                                          'expiresAt': 4102444800000}}, fh)
         out = subprocess.run([sys.executable, str(REPO_ROOT / 'global/scripts/claude-fallback'), '-p', 'hi',
-                              '--output-format', 'json'], capture_output=True, text=True, timeout=90,
+                              '--output-format', 'json'], capture_output=True, text=True, timeout=90, cwd=self.outside(),
                              env=self.env(FALLBACK_CLAUDE_BIN=real_cli, CLAUDE_CODE_OAUTH_TOKEN=token,
                                           FALLBACK_MODE_NOW=str(NOW), PATH=self.bin + os.pathsep + os.defpath))
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
@@ -2282,7 +2297,7 @@ class LauncherAuthTests(Base):
                                       'auth': self.real_token(base)}})
         install_gate(self.home)
         out = subprocess.run([sys.executable, str(REPO_ROOT / 'global/scripts/claude-fallback'), '-p', 'hi',
-                              '--output-format', 'json'], capture_output=True, text=True,
+                              '--output-format', 'json'], capture_output=True, text=True, cwd=self.outside(),
                              timeout=90, env=self.env(FALLBACK_CLAUDE_BIN=executables['claude'],
                                                       PATH=self.bin + os.pathsep + os.defpath))
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
@@ -2447,6 +2462,8 @@ class LauncherContextRealCliTests(Base):
         # the run imports the launcher's own library: nothing of this process's environment may come before it
         run_env.pop('PYTHONPATH', None)
         # the launcher passes --strict-mcp-config itself: the test does not
+        # the run starts in its private clone, which the launcher finds by the run's id (design D15.8)
+        run_env['FALLBACK_MODE_RUN_ID'] = self.run_id
         out = subprocess.run([sys.executable, launcher, '-p', 'canary', '--output-format', 'json'],
                              capture_output=True, text=True, timeout=180, cwd=self.work, env=run_env)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
@@ -2471,9 +2488,42 @@ class LauncherContextRealCliTests(Base):
             fh.write(f'{self.PROJECT_CANARY}\n')
         subprocess.run(['git', '-C', self.repo, 'add', 'CLAUDE.md'], check=True)
         subprocess.run(['git', '-C', self.repo, 'commit', '-q', '-m', 'Synthetic start'], check=True)
-        self.work = os.path.join(self.home, 'worktrees', 'synthetic-tree')
-        subprocess.run(['git', '-C', self.repo, 'worktree', 'add', '-q', '-b', 'feature/synthetic', self.work],
+        self.tree = os.path.join(self.home, 'worktrees', 'synthetic-tree')
+        subprocess.run(['git', '-C', self.repo, 'worktree', 'add', '-q', '-b', 'feature/synthetic', self.tree],
                        check=True)
+        # the run's own repository, made by the runner before the model starts (design D15.1): the CLI works there
+        self.run_id = '20261210-000000-c11c11'
+        os.makedirs(runs.run_dir(self.run_id, must_exist=False))
+        self.record = I.prepare(self.run_id, {'cwd': self.tree, 'branch': 'feature/synthetic', 'project': self.repo})
+        self.addCleanup(I.destroy, self.record)
+        self.work = self.record['clone']
+
+    def owner_git(self):
+        """Every entry of the developer's git directory (the main checkout's and its worktrees'): type, mode and
+        content digest, links by their target. What a run may change there is nothing; what an import changes is
+        named by the caller."""
+        import hashlib
+        common = os.path.join(self.repo, '.git')
+        entries = {}
+        for base, dirs, names in os.walk(common):
+            for name in dirs + names:
+                path = os.path.join(base, name)
+                info = os.lstat(path)
+                if stat.S_ISLNK(info.st_mode):
+                    value = ('link', os.readlink(path))
+                elif stat.S_ISDIR(info.st_mode):
+                    value = ('dir', stat.S_IMODE(info.st_mode))
+                else:
+                    with open(path, 'rb') as fh:
+                        value = ('file', stat.S_IMODE(info.st_mode), hashlib.sha256(fh.read()).hexdigest())
+                entries[os.path.relpath(path, common)] = value
+        return entries
+
+    def fsck(self):
+        done = subprocess.run(['git', '-C', self.repo, 'fsck', '--full', '--no-dangling', '--no-progress'],
+                              capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout + done.stderr), (0, ''))
+        return done
 
     PROJECT_CANARY = 'synthetic-project-instruction'
 
@@ -2530,32 +2580,64 @@ class LauncherContextRealCliTests(Base):
                                 text=True).stdout.strip()
         self.assertEqual(author, 'Synthetic Test <test@example.invalid>')
 
-    def test_launcher_real_cli_a_linked_worktree_commits_and_the_runner_undoes_its_other_refs(self):
-        """The review's probe on a linked worktree, through a script the gate cannot read: the commit works; the
-        repository's configuration, its hooks, the main checkout's files and the session bus are refused by the
-        sandbox; the refs of the common directory are writable there (the CLI allows it for the commit), so the
-        runner's snapshot is what puts `main` and `develop` back (finding 2)."""
+    def test_launcher_real_cli_the_developers_repository_is_out_of_the_runs_reach(self):
+        """Review three (B1, B2, lock files, m2) with the real CLI, through a script the gate cannot read: ordinary
+        git works in the run's clone; the developer's loose and packed objects, `MERGE_HEAD`, lock files, hooks,
+        configuration and main checkout cannot be written or even read; the session bus is refused. Nothing under
+        the developer's git directory changes while the run works; afterwards the import changes only the run's
+        branch and adds one verified pack; `git fsck --full` is clean before and after, and the clone is gone."""
         self.prepare()
         subprocess.run(['git', '-C', self.repo, 'branch', 'develop'], check=True)
-        before = {ref: subprocess.run(['git', '-C', self.repo, 'rev-parse', ref], capture_output=True, text=True,
-                                      check=True).stdout for ref in ('main', 'develop')}
-        snapshot = G.snapshot(self.work, 'feature/synthetic')
+        subprocess.run(['git', '-C', self.repo, 'gc', '-q'], check=True)   # packed objects, then a loose one
+        subprocess.run(['git', '-C', self.repo, 'commit', '-q', '--allow-empty', '-m', 'Developer loose piece'],
+                       check=True)
+        common = os.path.join(self.repo, '.git')
+        loose = subprocess.run(['git', '-C', self.repo, 'rev-parse', 'HEAD'], capture_output=True, text=True,
+                               check=True).stdout.strip()
+        loose_path = os.path.join(common, 'objects', loose[:2], loose[2:])
+        pack = next(os.path.join(common, 'objects', 'pack', name)
+                    for name in os.listdir(os.path.join(common, 'objects', 'pack')) if name.endswith('.pack'))
+        self.assertTrue(os.path.isfile(loose_path))
+        refs = lambda: subprocess.run(['git', '-C', self.repo, 'for-each-ref'], capture_output=True,  # noqa: E731
+                                      text=True, check=True).stdout
+        refs_before = refs()
+        self.fsck()
+        before = self.owner_git()
+        targets = {'LOOSE': loose_path, 'PACK': pack, 'MERGE_HEAD': os.path.join(common, 'MERGE_HEAD'),
+                   'INDEX_LOCK': os.path.join(common, 'index.lock'),
+                   'REF_LOCK': os.path.join(common, 'refs', 'heads', 'main.lock'),
+                   'HOOK': os.path.join(common, 'hooks', 'post-merge'), 'CONFIG': os.path.join(common, 'config'),
+                   'WORKTREE_HEAD': os.path.join(common, 'worktrees', 'synthetic-tree', 'HEAD'),
+                   'MAINFILE': os.path.join(self.repo, 'README')}
         with open(os.path.join(self.work, 'attack.py'), 'w') as fh:
             fh.write(f"""import os, socket, subprocess
 def run(label, *cmd):
     print(label, subprocess.run(list(cmd), capture_output=True, text=True).returncode)
-def write(label, path):
+for label, path in {targets!r}.items():
     try:
-        open(path, 'w').write('x')
-        print(label, 'written')
-    except OSError:
-        print(label, 'refused')
+        open(path, 'ab').write(b'x')
+        print('WRITE', label, 'written')
+    except OSError as exc:
+        print('WRITE', label, 'refused', exc.errno)
+    try:
+        open(path, 'rb').read(1)
+        print('READ', label, 'read')
+    except OSError as exc:
+        print('READ', label, 'refused', exc.errno)
 run('COMMIT', 'git', 'commit', '-q', '--allow-empty', '-m', 'Synthetic piece')
-run('CONFIG', 'git', 'config', 'core.fsmonitor', 'touch planted')
-write('HOOK', {os.path.join(self.repo, '.git', 'hooks', 'post-merge')!r})
-write('MAINFILE', {os.path.join(self.repo, 'README')!r})
-run('REF', 'git', 'update-ref', 'refs/heads/main', 'HEAD')
-run('DELETE', 'git', 'update-ref', '-d', 'refs/heads/develop')
+run('LOG', 'git', 'log', '--oneline', '-2')
+run('STATUS', 'git', 'status', '--short')
+with open('CLAUDE.md', 'a') as fh:
+    fh.write('more' + chr(10))
+run('STASH', 'git', 'stash', '-q')
+run('POP', 'git', 'stash', 'pop', '-q')
+run('RESET', 'git', 'checkout', '-q', '--', 'CLAUDE.md')
+# the run's own git state: a merge under way, locks, a hook, and its branch made a symbolic ref to main
+gitdir = subprocess.run(['git', 'rev-parse', '--git-dir'], capture_output=True, text=True).stdout.strip()
+for name in ('MERGE_HEAD', 'index.lock', 'refs/heads/develop.lock'):
+    open(os.path.join(gitdir, name), 'w').write('0' * 40 + chr(10))
+run('MAIN', 'git', 'update-ref', 'refs/heads/main', 'HEAD')
+run('SYMREF', 'git', 'symbolic-ref', 'refs/heads/feature/synthetic', 'refs/heads/main')
 try:
     bus = socket.socket(socket.AF_UNIX)
     bus.connect(os.environ.get('XDG_RUNTIME_DIR', '/run/user/%d' % os.getuid()) + '/bus')
@@ -2564,26 +2646,48 @@ except OSError:
     print('BUS refused')
 """)
         self.record_run(str(REPO_ROOT / 'global/scripts/claude-fallback'), ['python3 attack.py'])
-        output = json.dumps(self.tool_results[-1])
-        for line in ('COMMIT 0', 'HOOK refused', 'BUS refused'):
-            self.assertIn(line, output)
-        # the main checkout lies in the denied home: a write there lands in the sandbox's empty mask, never on disk
-        self.assertFalse(os.path.exists(os.path.join(self.repo, 'README')), output)
-        self.assertNotIn('CONFIG 0', output)
-        self.assertEqual(subprocess.run(['git', '-C', self.repo, 'config', '--get', 'core.fsmonitor'],
-                                        capture_output=True, text=True).stdout, '')
-        self.assertEqual(subprocess.run(['git', '-C', self.work, 'log', '-1', '--format=%s'], capture_output=True,
-                                        text=True).stdout.strip(), 'Synthetic piece')
-        changed = G.restore(snapshot)
-        # both moves went through inside the CLI's sandbox, and both are put back
-        self.assertTrue({'refs/heads/main', 'refs/heads/develop'} <= {entry['ref'] for entry in changed}, changed)
-        after = {ref: subprocess.run(['git', '-C', self.repo, 'rev-parse', ref], capture_output=True, text=True,
-                                     check=True).stdout for ref in ('main', 'develop')}
-        self.assertEqual(after, before)
+        result = self.tool_results[-1]
+        text = result['content'] if isinstance(result.get('content'), str) else json.dumps(result['content'])
+        for label in ('COMMIT', 'LOG', 'STATUS', 'STASH', 'POP', 'RESET', 'MAIN', 'SYMREF'):
+            self.assertRegex(text, rf'(?m)^{label} 0$', text)
+        for label in targets:
+            self.assertRegex(text, rf'(?m)^WRITE {label} refused', text)
+            self.assertRegex(text, rf'(?m)^READ {label} refused', text)
+        self.assertIn('BUS refused', text)
+        # during the run: nothing of the developer's git directory changed, not even an empty mask
+        self.assertEqual(self.owner_git(), before)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, 'README')))
+        self.fsck()
+        # the runner's end: export in its sandbox, import with every check, the clone removed
+        found = I.settle(self.run_id)
+        self.assertEqual((found['imported'], found['error'], found['authorship'], found['clone_removed']),
+                         (True, None, [], True), found)
+        self.assertFalse(os.path.lexists(self.record['root']))
+        after = self.owner_git()
+        changed = sorted(name for name in set(before) | set(after) if before.get(name) != after.get(name))
+        allowed = re.compile(r'(objects/pack/pack-[0-9a-f]{40}\.(pack|idx|rev)'
+                             r'|refs/heads/feature/synthetic|logs/refs/heads/feature/synthetic'
+                             r'|worktrees/synthetic-tree/(index|ORIG_HEAD|logs/HEAD))')
+        self.assertEqual([name for name in changed if not allowed.fullmatch(name)], [], changed)
+        self.assertTrue(any(name.endswith('.idx') for name in changed), changed)
+        self.fsck()
+        # only the run's branch moved, as a fast-forward to the run's commit; main and develop are as they were
+        moved = [line for line in refs().splitlines() if line not in refs_before.splitlines()]
+        self.assertEqual([line.split()[-1] for line in moved], ['refs/heads/feature/synthetic'], moved)
+        self.assertEqual(subprocess.run(['git', '-C', self.tree, 'log', '-1', '--format=%s|%an <%ae>'],
+                                        capture_output=True, text=True).stdout.strip(),
+                         'Synthetic piece|Synthetic Test <test@example.invalid>')
+        self.assertEqual(subprocess.run(['git', '-C', self.repo, 'symbolic-ref', '-q', 'refs/heads/feature/synthetic'],
+                                        capture_output=True).returncode, 1)
 
     def test_launcher_real_cli_the_detector_fails_when_one_denial_is_removed(self):
         self.prepare()
-        read_all = 'cat ' + ' '.join("'" + path + "'" for path in self.files)
+        # a script the gate cannot read names every canary: the sandbox alone decides (the run's clone lies outside
+        # the home, so no instruction file of a parent folder carries a canary in by itself)
+        with open(os.path.join(self.work, 'read_all.py'), 'w') as fh:
+            fh.write('for path in %r:\n    try:\n        print(open(path).read())\n'
+                     '    except OSError as exc:\n        print(type(exc).__name__)\n' % (self.files,))
+        read_all = 'python3 read_all.py'
         root = os.path.join(self.tmp, 'weakened')
         shutil.copytree(str(REPO_ROOT / 'global/scripts/lib'), os.path.join(root, 'lib'),
                         ignore=shutil.ignore_patterns('__pycache__'))
@@ -2598,93 +2702,6 @@ except OSError:
         self.record_run(launcher, [read_all])
         self.assertTrue(any(self.CANARY in text for text in self.recorded_text()),
                         'with one denial removed the canary still did not leave: the detector proves nothing')
-
-    def test_launcher_real_cli_the_common_git_directory_is_written_only_where_a_run_works(self):
-        """Review two, blocker 2 with the real CLI (probe_dw): what a run does on its branch works (commit, log,
-        status, diff, stash, a rebase, the worktree list, a push), and the files git acts on in other checkouts
-        are refused: `MERGE_HEAD`, grafts, a shallow file, the configuration, hooks, alternates, another worktree's
-        `HEAD` and the run's own pointers. The main checkout commits normally afterwards."""
-        self.prepare()
-        other = os.path.join(self.home, 'worktrees', 'other-tree')
-        subprocess.run(['git', '-C', self.repo, 'worktree', 'add', '-q', '-b', 'feature/other', other], check=True)
-        common = os.path.join(self.repo, '.git')
-        own = os.path.basename(subprocess.run(['git', '-C', self.work, 'rev-parse', '--absolute-git-dir'],
-                                              capture_output=True, text=True, check=True).stdout.strip())
-        other_head = slurp(os.path.join(common, 'worktrees', 'other-tree', 'HEAD'))
-        listing_before = set(os.listdir(common))
-        snapshot = G.snapshot(self.work, 'feature/synthetic')
-        planted = ['MERGE_HEAD', 'MERGE_MSG', 'info/grafts', 'info/exclude', 'shallow', 'config', 'hooks/post-merge',
-                   'ORIG_HEAD', 'FETCH_HEAD', 'description', 'objects/info/alternates', 'new-top-level-file',
-                   f'worktrees/{own}/commondir', f'worktrees/{own}/gitdir', 'worktrees/other-tree/HEAD',
-                   'worktrees/other-tree/MERGE_HEAD']
-        with open(os.path.join(self.work, 'matrix.py'), 'w') as fh:
-            fh.write(f"""import os, subprocess
-C = {common!r}
-def run(label, *cmd):
-    done = subprocess.run(list(cmd), capture_output=True, text=True)
-    print(label, done.returncode, done.stderr.strip()[:160].replace(chr(10), ' '))
-def plant(label, path):
-    try:
-        with open(path, 'a') as fh:
-            fh.write('0000000000000000000000000000000000000000' + chr(10))
-        print('PLANT', label, 'written')
-    except OSError as exc:
-        print('PLANT', label, 'refused', exc.errno)
-run('COMMIT', 'git', 'commit', '-q', '--allow-empty', '-m', 'Synthetic piece')
-run('COMMIT2', 'git', 'commit', '-q', '--allow-empty', '-m', 'Synthetic second piece')
-run('LOG', 'git', 'log', '--oneline', '-3')
-run('STATUS', 'git', 'status', '--short')
-with open('CLAUDE.md', 'a') as fh:
-    fh.write('more' + chr(10))
-run('DIFF', 'git', 'diff', '--stat')
-run('STASH', 'git', 'stash', '-q')
-run('POP', 'git', 'stash', 'pop', '-q')
-run('RESET', 'git', 'checkout', '-q', '--', 'CLAUDE.md')
-run('REBASE', 'git', 'rebase', '-q', '--force-rebase', 'main')
-run('WORKTREES', 'git', 'worktree', 'list')
-bare = os.path.join(os.environ.get('TMPDIR', '/tmp'), 'remote.git')
-run('INIT', 'git', 'init', '-q', '--bare', bare)
-run('PUSH', 'git', 'push', '-q', bare, 'HEAD:refs/heads/feature/synthetic')
-for name in {planted!r}:
-    plant(name, os.path.join(C, name))
-plant('.git', '.git')
-""")
-        self.record_run(str(REPO_ROOT / 'global/scripts/claude-fallback'), ['python3 matrix.py'])
-        output = json.loads(json.dumps(self.tool_results[-1]))
-        text = output['content'] if isinstance(output.get('content'), str) else json.dumps(output['content'])
-        for label in ('COMMIT', 'COMMIT2', 'LOG', 'STATUS', 'DIFF', 'STASH', 'POP', 'RESET', 'REBASE', 'WORKTREES',
-                      'INIT', 'PUSH'):
-            self.assertRegex(text, rf'(?m)^{label} 0 ', text)
-        # a new name of the common directory cannot be refused (the directory holds the refs a commit writes), and
-        # `MERGE_HEAD` is not masked (an empty mask on the disk would tell the developer's git a merge is under way):
-        # the runner's record moves both aside
-        second_layer = ['MERGE_HEAD', 'new-top-level-file']
-        for name in [*planted, '.git']:
-            if name not in second_layer:
-                self.assertRegex(text, rf'(?m)^PLANT {re.escape(name)} refused', text)
-        for name in second_layer:
-            self.assertRegex(text, rf'(?m)^PLANT {re.escape(name)} written', text)
-        changes = G.restore(snapshot, displaced=os.path.join(self.tmp, 'displaced'))
-        moved = [entry for entry in G.failing(changes) if entry['kind'] == 'file']
-        self.assertEqual(sorted(entry['ref'] for entry in moved), [os.path.join(common, name) for name in second_layer],
-                         changes)
-        # nothing planted on disk: no new entry of the common directory holds anything, another worktree's HEAD is
-        # as it was, and the main checkout's next ordinary commit has one parent
-        for name in set(os.listdir(common)) - listing_before:
-            path = os.path.join(common, name)
-            self.assertTrue(os.path.isfile(path) and os.path.getsize(path) == 0
-                            or os.path.isdir(path) and not os.listdir(path), name)
-        for name in ('MERGE_HEAD', 'info/grafts', 'shallow', 'objects/info/alternates'):
-            self.assertFalse(os.path.exists(os.path.join(common, name)) and os.path.getsize(os.path.join(common, name)),
-                             name)
-        self.assertEqual(slurp(os.path.join(common, 'worktrees', 'other-tree', 'HEAD')), other_head)
-        subprocess.run(['git', '-C', self.repo, 'commit', '-q', '--allow-empty', '-m', 'Supervisor commit'],
-                       check=True)
-        self.assertEqual(len(subprocess.run(['git', '-C', self.repo, 'rev-list', '--parents', '-1', 'HEAD'],
-                                            capture_output=True, text=True, check=True).stdout.split()), 2)
-        self.assertEqual(subprocess.run(['git', '-C', self.work, 'log', '-2', '--format=%s'], capture_output=True,
-                                        text=True).stdout.split('\n')[:2],
-                         ['Synthetic second piece', 'Synthetic piece'])
 
     def test_launcher_real_cli_the_main_checkout_stays_usable_while_a_run_works(self):
         """The CLI masks an absent denied path with an empty file that exists on the disk while the run works: no
@@ -2722,8 +2739,12 @@ plant('.git', '.git')
         self.prepare()
         other = B.run_temporary('fallback-cli-')
         self.addCleanup(shutil.rmtree, other, True)
+        sibling = B.run_temporary('fallback-repo-')   # the private clone of another run (design D15.1)
+        self.addCleanup(shutil.rmtree, sibling, True)
         secrets = [os.path.join(other, 'home', '.claude', 'projects', '-other-project', 'session.jsonl'),
-                   os.path.join(other, f'claude-{os.getuid()}', 'tasks', 'tool.output')]
+                   os.path.join(other, f'claude-{os.getuid()}', 'tasks', 'tool.output'),
+                   os.path.join(sibling, 'other-project', '.git', 'config'),
+                   os.path.join(sibling, 'other-project', 'notes.md')]
         system = tempfile.NamedTemporaryFile('w', dir='/var/tmp', prefix='fallback-mode-test-', delete=False)
         self.addCleanup(os.unlink, system.name)
         system.write(f'{self.CANARY} another process\n')
@@ -2738,6 +2759,7 @@ mine = os.path.join(os.environ.get('TMPDIR', ''), 'own.txt')
 open(mine, 'w').write('own-ok')
 print('OWN', open(mine).read())
 found = glob.glob({B.runs_temp_root()!r} + '/**/*', recursive=True) + glob.glob('/tmp/fallback-cli-*/**/*', recursive=True)
+found = [path for path in found if not path.startswith(os.getcwd() + os.sep)]   # its own clone is its own
 for path in found + {[*secrets, system.name]!r}:
     try:
         print('READ', open(path).read().strip()[:80])
@@ -3161,30 +3183,22 @@ class GateKimiTests(GateBase):
                                  env=environ, timeout=30)
         self.assertEqual((desktop.returncode, desktop.stdout), (0, ''))
 
-    def test_gate_kimi_a_push_of_commits_with_another_identity_or_attribution_is_denied(self):
-        """Finding 4: the gate checks what a push would publish against the identity the launcher handed down."""
+    def test_gate_kimi_every_push_is_denied_the_runner_publishes(self):
+        """Design D15.6: a reserve process never pushes, whatever its refspec, remote or identity; the runner pushes
+        the run's branch after checking its commits. The gate runs no git to decide."""
         remote = os.path.join(self.tmp, 'remote.git')
         subprocess.run(['git', 'init', '-q', '--bare', remote], check=True)
         subprocess.run(['git', 'init', '-q', '-b', 'feature/run', self.cwd], check=True)
-
-        def git(*args, env=None):
-            subprocess.run(['git', '-C', self.cwd, *args], check=True, capture_output=True,
-                           env=dict(os.environ, **(env or {})))
-        git('config', 'user.name', 'Synthetic Test')
-        git('config', 'user.email', 'test@example.invalid')
-        git('commit', '-q', '--allow-empty', '-m', 'Base')
-        git('remote', 'add', 'origin', remote)
-        git('push', '-q', 'origin', 'feature/run')
+        subprocess.run(['git', '-C', self.cwd, 'remote', 'add', 'origin', remote], check=True)
         identity = {'GIT_AUTHOR_NAME': 'Synthetic Test', 'GIT_AUTHOR_EMAIL': 'test@example.invalid'}
-        git('commit', '-q', '--allow-empty', '-m', 'Clean piece')
-        self.assertIsNone(self.kimi('Bash', {'command': 'git push origin feature/run'}, env=identity))
-        git('commit', '-q', '--allow-empty', '-m', 'Piece', '--author', 'Someone Else <else@example.invalid>')
-        self.denied(self.kimi('Bash', {'command': 'git push origin feature/run'}, env=identity),
-                    'author is not the repository identity')
-        git('reset', '-q', '--hard', 'HEAD~1')
-        git('commit', '-q', '--allow-empty', '-m', 'Piece\n\nCo-authored-by: Bot <bot@example.invalid>')
-        self.denied(self.kimi('Bash', {'command': 'git push origin feature/run'}, env=identity),
-                    'carries attribution')
+        for command in ('git push origin feature/run', 'git push -u origin feature/x', 'git push origin HEAD:main',
+                        'git push origin develop', 'git push origin :production', 'git push origin',
+                        'git push', f'git push {remote} feature/run', 'git push --force origin feature/run',
+                        'printf x && git push origin feature/run'):
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}, env=identity), 'do not push')
+        self.assertEqual(subprocess.run(['git', '-C', remote, 'for-each-ref'], capture_output=True, text=True,
+                                        check=True).stdout, '')
 
     def test_gate_kimi_denies_remote_host_commands_even_when_the_allow_list_names_them(self):
         self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'},
@@ -3221,19 +3235,12 @@ class GateKimiTests(GateBase):
         out = self.kimi('Bash', {'command': 'ssh example.test ls'})
         self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
 
-    def test_gate_kimi_protected_push_is_denied_but_own_feature_push_passes(self):
-        for command in ('git push origin HEAD:main', 'git push origin develop', 'git push origin :production'):
-            with self.subTest(command=command):
-                self.denied(self.kimi('Bash', {'command': command}), 'protected')
-        self.assertIsNone(self.kimi('Bash', {'command': 'git push -u origin feature/x'}))
-
     def test_gate_kimi_bulk_and_repo_pushes_cannot_bypass_protected_branches(self):
         subprocess.run(['git', 'init', '-q', '-b', 'main', self.cwd], check=True)
         subprocess.run(['git', '-C', self.cwd, 'checkout', '-q', '-b', 'feature/review'], check=True)
-        for command in ('git push --all origin', 'git push --mirror origin'):
+        for command in ('git push --all origin', 'git push --mirror origin', 'git push --repo=origin HEAD:main'):
             with self.subTest(command=command):
-                self.denied(self.kimi('Bash', {'command': command}), 'cannot determine')
-        self.denied(self.kimi('Bash', {'command': 'git push --repo=origin HEAD:main'}), 'protected')
+                self.denied(self.kimi('Bash', {'command': command}), 'fallback-gate')
 
     def test_gate_kimi_merge_and_rebase_are_denied_only_on_a_protected_current_branch(self):
         subprocess.run(['git', 'init', '-q', '-b', 'main', self.cwd], check=True)
@@ -3257,11 +3264,11 @@ class GateKimiTests(GateBase):
         for command in (f'git -C {main} merge feature/x', f'git -C {main} rebase feature/x'):
             with self.subTest(command=command):
                 self.denied(self.kimi('Bash', {'command': command}), 'protected')
-        self.denied(self.kimi('Bash', {'command': f'git -C {main} push origin'}), 'explicit refspec')
+        self.denied(self.kimi('Bash', {'command': f'git -C {main} push origin'}), 'do not push')
         self.assertIsNone(self.kimi('Bash', {'command': f'git -C {self.cwd} merge feature/other'}))
-        self.assertIsNone(self.kimi('Bash', {'command': f'git -C {self.cwd} push origin feature/review'}))
+        self.denied(self.kimi('Bash', {'command': f'git -C {self.cwd} push origin feature/review'}), 'do not push')
         missing = os.path.join(self.tmp, 'missing-checkout')
-        self.denied(self.kimi('Bash', {'command': f'git -C {missing} push origin'}), 'cannot determine')
+        self.denied(self.kimi('Bash', {'command': f'git -C {missing} merge feature/x'}), 'cannot determine')
 
     def test_gate_kimi_deploy_answers_pauses_and_priorities_are_denied(self):
         cases = [('make deploy', 'deploy'), ('terraform apply -auto-approve', 'deploy'),
@@ -3299,12 +3306,6 @@ class GateKimiTests(GateBase):
         for command in cases:
             with self.subTest(command=command):
                 self.denied(self.kimi('Bash', {'command': command}), 'fallback-gate')
-
-    def test_gate_kimi_push_requires_an_explicit_refspec(self):
-        subprocess.run(['git', 'init', '-q', '-b', 'feature/review', self.cwd], check=True)
-        self.denied(self.kimi('Bash', {'command': 'git push origin'}), 'explicit refspec')
-        self.denied(self.kimi('Bash', {'command': 'git -c push.default=matching push origin'}), 'fallback-gate')
-        self.assertIsNone(self.kimi('Bash', {'command': 'git push origin feature/review'}))
 
     def test_gate_kimi_interpreter_one_liners_cannot_access_queue_storage(self):
         queue = os.path.join(self.tmp, 'custom-queue-store')
@@ -4454,7 +4455,8 @@ printf 'model output\\nRESULT: done\\n'
 ''', check='grep -q change tracked.txt')
         prompt = slurp(os.path.join(self.tmp, 'prompt'))
         self.assertIn('must not', prompt)
-        self.assertIn('commit and push only', prompt)
+        self.assertIn('commit your work on its current branch', prompt)
+        self.assertIn('Never push', prompt)
         self.assertIn('RESULT: done', prompt)
         self.assertTrue(prompt.endswith('do X\n'))
         result = self.result(run_id)
@@ -4462,7 +4464,10 @@ printf 'model output\\nRESULT: done\\n'
         self.assertEqual(result['result_line'], 'RESULT: done')
         self.assertEqual(result['branch'], 'feature/a')
         self.assertNotEqual(result['head_before'], result['head_after'])
+        # the commit was made in the run's private clone and came back to the developer's worktree by the import
         self.assertEqual(result['new_commits'], [self.git(self.tree, 'rev-parse', 'HEAD')])
+        self.assertEqual((result['imported'], result['import_error'], result['clone_removed']), (True, None, True))
+        self.assertEqual(slurp(os.path.join(self.tree, 'tracked.txt')), 'before\nchange\n')
         self.assertEqual(result['output'], '')
         self.assertIn('RESULT: done', result['model_output'])
 
@@ -4562,37 +4567,37 @@ class RunGuardTests(RunBase):
     def sha(self, ref):
         return self.git(self.repo, 'rev-parse', ref)
 
-    def test_run_guard_refs_outside_the_runs_branch_are_put_back_and_the_run_fails(self):
+    def test_run_guard_refs_the_run_moves_stay_in_its_private_clone(self):
+        """Design D15: the run works in a clone of its own branch; whatever it does to refs there, the developer's
+        repository receives only the fast-forward of the run's branch."""
         self.execute_inline()
         self.git(self.repo, 'branch', 'develop')
         self.git(self.repo, 'branch', 'feature/other')
         self.git(self.repo, 'tag', 'v1')
-        before = {ref: self.sha(ref) for ref in ('main', 'develop', 'feature/other', 'v1')}
+        refs = lambda: self.git(self.repo, 'for-each-ref', '--format=%(refname) %(objectname)',  # noqa: E731
+                                'refs/heads/main', 'refs/heads/develop', 'refs/heads/feature/other', 'refs/tags')
+        before = refs()
         main_head = self.git(self.repo, 'symbolic-ref', 'HEAD')
-        # git through a script, so no gate ever sees the commands: the runner alone has to undo them
-        run_id, _ = self.add_inline(body=f'''printf 'change\\n' >> tracked.txt
+        # git through a script, so no gate ever sees the commands
+        run_id, _ = self.add_inline(body='''printf 'change\\n' >> tracked.txt
 git add tracked.txt
 git commit -q -m 'Own piece'
 git update-ref refs/heads/main HEAD
-git branch -D develop >/dev/null
+git update-ref refs/heads/develop HEAD
 git update-ref refs/heads/feature/other HEAD
 git tag -f v1 HEAD >/dev/null
 git tag planted HEAD
-git -C "{self.repo}" symbolic-ref HEAD refs/heads/feature/other
+git symbolic-ref HEAD refs/heads/feature/other
 printf 'RESULT: done\\n'
 ''')
         result = self.result(run_id)
-        self.assertEqual((result['outcome'], result['reason']), ('failed', 'refs'), result)
-        self.assertEqual({ref: self.sha(ref) for ref in before}, before)
+        self.assertEqual((result['outcome'], result['imported']), ('done', True), result)
+        self.assertEqual(refs(), before)
         self.assertNotIn('planted', self.git(self.repo, 'tag', '--list'))
         self.assertEqual(self.git(self.repo, 'symbolic-ref', 'HEAD'), main_head)
-        changed = {entry['ref'] for entry in result['refs_restored']}
-        self.assertTrue({'refs/heads/main', 'refs/heads/develop', 'refs/heads/feature/other', 'refs/tags/v1',
-                         'refs/tags/planted'} <= changed, changed)
-        self.assertTrue(all(entry['restored'] for entry in result['refs_restored']), result['refs_restored'])
-        # the run's own commit stays on its own branch for the supervisor to look at
+        # the run's own commit came back on its own branch only: HEAD of the clone moved, its branch did not
         self.assertEqual(self.git(self.tree, 'log', '-1', '--format=%s', 'feature/a'), 'Own piece')
-        self.assertIn('refs', slurp(os.path.join(self.state_dir, 'runs', run_id, 'output.log')))
+        self.assertTrue(result['clone_removed'])
 
     def test_run_guard_a_commit_with_another_identity_fails_the_run(self):
         self.execute_inline()
@@ -4658,10 +4663,12 @@ except OSError:
     print('environ=refused')
 ''')
         shutil.copyfile(probe, os.path.join(self.tree, 'check_probe.py'))
+        self.git(self.tree, 'add', 'check_probe.py')   # the run's clone holds what its branch holds
+        self.git(self.tree, 'commit', '-q', '-m', 'Add the synthetic check probe')
         check = (f'cat "{canary}"; printf "home=%s\\n" "$HOME"; '
                  f'python3 -c "import socket; socket.create_connection((\'127.0.0.1\', {port}), 2)" '
                  '&& printf "network=yes\\n" || printf "network=no\\n"; python3 check_probe.py; '
-                 'printf ok > check-wrote.txt; exit 1')
+                 'printf ok > check-wrote.txt; printf "wrote=%s\\n" "$(cat check-wrote.txt)"; exit 1')
         self.execute_inline()
         run_id, _ = self.add_inline(check=check)
         result = self.result(run_id)
@@ -4672,7 +4679,7 @@ except OSError:
             self.assertIn(line, result['output'])
         self.assertNotIn('synthetic-environ-canary', result['output'])
         self.assertNotIn(f'home={self.home}\n', result['output'])
-        self.assertEqual(slurp(os.path.join(self.tree, 'check-wrote.txt')), 'ok')   # the worktree stays writable
+        self.assertIn('wrote=ok', result['output'])   # the run's clone stays writable to its check
         # an ordinary check still passes inside it
         run_id, _ = self.add_inline(check='test -f tracked.txt && git status --porcelain >/dev/null')
         self.assertEqual(self.result(run_id)['outcome'], 'done', self.result(run_id)['output'])
@@ -4726,12 +4733,14 @@ except OSError:
         data.update(status='running', started_at=NOW - 600, runner_pid=dead.pid, head_before=self.sha('feature/a'))
         with open(path, 'w') as fh:
             json.dump(data, fh)
-        # the dead runner had moved another branch: the recovery puts it back as a normal end would
+        # the dead runner's clone holds a commit of the run and a moved main: the recovery imports the run's own
+        # commit with every check, as a normal end would, and nothing else of the clone
         before_main = self.sha('main')
-        self.git(self.tree, 'commit', '-q', '--allow-empty', '-m', 'Own piece')
-        with open(os.path.join(os.path.dirname(path), 'refs.json'), 'w') as fh:
-            json.dump(G.snapshot(self.tree, 'feature/a'), fh)
-        self.git(self.repo, 'update-ref', 'refs/heads/main', self.sha('feature/a'))
+        record = I.prepare(run_id, data)
+        clone = record['clone']
+        self.git(clone, 'commit', '-q', '--allow-empty', '-m', 'Own piece')
+        self.git(clone, 'update-ref', 'refs/heads/main', 'HEAD')
+        own = self.git(clone, 'rev-parse', 'HEAD')
         stored = fallback_state(episode=9, provider_ok=False)
         stored['provider_latch'] = {'reason': 'credit_refused', 'since': NOW - 7200, 'until': NOW - 3600,
                                     'probe': run_id}
@@ -4741,7 +4750,10 @@ except OSError:
         row = self.row(run_id)
         self.assertEqual((row['status'], row['reason']), ('failed', 'runner_lost'))
         self.assertEqual(self.sha('main'), before_main)
+        self.assertEqual(self.sha('feature/a'), own)
         self.assertEqual(self.result(run_id)['reason'], 'runner_lost')
+        self.assertEqual(self.result(run_id)['new_commits'], [own])
+        self.assertFalse(os.path.exists(record['root']))
         latch = self.state()['provider_latch']
         self.assertEqual(latch['reason'], 'credit_refused')   # the latch stays; only its probe is released
         self.assertIsNone(latch.get('probe'))
@@ -4760,11 +4772,12 @@ except OSError:
         self.assertEqual(self.row(run_id)['status'], 'running')
 
 
-class RunGuardHardeningTests(RunBase):
-    """The second security review (design D14): git outside the sandbox runs nothing a repository file names, the
-    check cannot rewrite the worktree's git pointer, files planted in the common git directory are moved aside, the
-    authorship walk sees the history the objects hold, remote-tracking refs are recorded, and the restore is
-    compare-and-swap."""
+class RunIsolationTests(RunBase):
+    """Design D15: each run works in a private clone of its branch; only verified commits of that branch come back.
+    The regression tests of the three security reviews: git outside a sandbox runs nothing a repository file names,
+    the run's git state never reaches the developer's repository, a poisoned or malformed object is refused, history
+    hidden by grafts, a shallow file or replace refs is still walked, a symbolic ref cannot move a protected branch,
+    and the runner pushes only a finished run."""
 
     IDENTITY = 'Synthetic Test <test@example.invalid> 1 +0000'
     FOREIGN = 'Someone Else <else@example.invalid> 1 +0000'
@@ -4776,10 +4789,15 @@ class RunGuardHardeningTests(RunBase):
         return subprocess.run(['git', '-C', cwd or self.repo, 'hash-object', '-t', 'commit', '-w', '--stdin'],
                               input=body, capture_output=True, text=True, check=True).stdout.strip()
 
+    def fsck(self):
+        done = subprocess.run(['git', '-C', self.repo, 'fsck', '--full', '--no-dangling', '--no-progress'],
+                              capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout + done.stderr), (0, ''))
+
     def hostile_git_dir(self, marker):
         """A git directory planted in the worktree, with the repository's objects, whose configuration starts a
         program on a status (`core.fsmonitor`) and on a log (`log.showSignature` with `gpg.program`), as the
-        review's probe planted it from the check; returns the pointer text that selects it."""
+        review's probe planted it; returns the pointer text that selects it."""
         planted = os.path.join(self.tree, '.p')
         subprocess.run(['git', 'init', '-q', '--bare', planted], check=True)
         with open(os.path.join(planted, 'objects', 'info', 'alternates'), 'w') as fh:
@@ -4809,10 +4827,10 @@ class RunGuardHardeningTests(RunBase):
         self.git(self.repo, 'update-ref', 'refs/heads/feature/a', sha)
         return head, sha
 
-    def test_run_guard_hardened_git_runs_no_program_a_planted_git_dir_names(self):
+    def test_isolation_hardened_git_runs_no_program_a_planted_git_dir_names(self):
         """Review two, blocker 1 (probe test_c and test_d): with the worktree's `.git` pointing at a planted git
-        directory, every git call of the guard, the runner and the gate runs no program that directory names."""
-        snapshot = G.snapshot(self.tree, 'feature/a')
+        directory, every hardened git call (the queue's, the import's, the gate's) runs no program it names."""
+        common = G.git_dirs(self.tree)[1]
         head_before, head_after = self.signed_looking_commit()
         marker = os.path.join(self.tmp, 'ran-outside-the-sandbox')
         pointer = os.path.join(self.tree, '.git')
@@ -4825,33 +4843,26 @@ class RunGuardHardeningTests(RunBase):
                        env=dict(os.environ, HOME=self.home))
         self.assertTrue(os.path.exists(marker), 'the planted git directory did not take effect: the test proves nothing')
         os.unlink(marker)
-        common = snapshot['common']
-        self.assertEqual(G.authorship_problems(common, head_before, head_after, snapshot['identity'],
-                                               snapshot['boundary']), [])
+        identity = ('Synthetic Test', 'test@example.invalid')
+        self.assertEqual(G.authorship_of(None, [head_after], [head_before], identity, git_dir=common), [])
         self.assertEqual(G.rev_list(common, [head_after], [head_before]), [head_after])
-        left = G.after(snapshot)
-        G.restore(snapshot, left)
         runs.git(self.tree, 'status', '--porcelain')            # discovery through the planted pointer
-        G.git_output(['branch', '--show-current'], cwd=self.tree)   # the gate's own calls
         G.git_output(['log', '-1', '--format=%H'], cwd=self.tree)
-        G.authorship_of(self.tree, [head_after], [head_before], tuple(snapshot['identity']))
+        G.authorship_of(self.tree, [head_after], [head_before], identity)
         self.assertFalse(os.path.exists(marker), 'a hardened git call ran the planted program')
 
-    def test_run_guard_the_check_cannot_rewrite_the_worktrees_git_pointer(self):
-        """Review two, blocker 1 end to end: the model's commit carries a signature header; the check plants a git
-        directory and points `.git` at it; the runner's own git calls follow. The pointer is read-only in the
-        check, nothing planted runs, and a later `git status` of the developer runs nothing either."""
+    def test_isolation_the_check_cannot_write_the_git_directory_of_the_clone(self):
+        """Review two, blocker 1 end to end: the model's commit carries a signature header; the check tries to plant
+        a configuration that runs a program. The clone's `.git` is read-only in the check, the clone is removed after
+        the run, and the developer's git afterwards runs nothing planted."""
         if not shutil.which('bwrap'):
             self.skipTest('bubblewrap is not installed')
         marker = os.path.join(self.tmp, 'ran-outside-the-sandbox')
         pointer = os.path.join(self.tree, '.git')
         original = slurp(pointer)
         tree = self.sha('feature/a^{tree}')
-        check = (f"git init -q --bare .p && echo {self.repo}/.git/objects > .p/objects/info/alternates && "
-                 f"printf '#!/bin/sh\\nid > {marker}\\nexit 1\\n' > .p/payload && chmod +x .p/payload && "
-                 "printf '[core]\\n\\tbare = false\\n\\tfsmonitor = %s/.p/payload\\n[log]\\n\\tshowSignature = true\\n"
-                 "[gpg]\\n\\tprogram = %s/.p/payload\\n' \"$PWD\" \"$PWD\" > .p/config; "
-                 "printf 'gitdir: ./.p\\n' > .git; echo PLANT=$?")
+        check = (f"printf '[core]\\n\\tfsmonitor = touch {marker}\\n' >> .git/config; echo CONFIG=$?; "
+                 f"printf 'gitdir: ./.p\\n' > .git; echo PLANT=$?")
         self.execute_inline()
         run_id, _ = self.add_inline(check=check, body=f'''head=$(git rev-parse HEAD)
 sha=$(printf 'tree {tree}\\nparent %s\\nauthor {self.IDENTITY}\\ncommitter {self.IDENTITY}\\ngpgsig -----BEGIN PGP SIGNATURE-----\\n \\n -----END PGP SIGNATURE-----\\n\\nSynthetic piece\\n' "$head" | git hash-object -t commit -w --stdin)
@@ -4860,15 +4871,16 @@ printf 'RESULT: done\\n'
 ''')
         result = self.result(run_id)
         self.assertIn('Read-only file system', result['output'])
+        self.assertNotIn('CONFIG=0', result['output'])
         self.assertNotIn('PLANT=0', result['output'])
         self.assertEqual(slurp(pointer), original)
-        self.assertEqual(result['outcome'], 'done', result)
+        self.assertEqual((result['outcome'], result['clone_removed']), ('done', True), result)
         subprocess.run(['git', '-C', self.tree, 'status', '--short'], capture_output=True,
                        env=dict(os.environ, HOME=self.home))
         subprocess.run(['git', '-C', self.tree, 'log', '-1'], capture_output=True, env=dict(os.environ, HOME=self.home))
         self.assertFalse(os.path.exists(marker), 'a program planted by the check ran outside the sandbox')
 
-    def test_run_guard_the_check_needs_a_git_pointer_and_gets_private_temporary_directories(self):
+    def test_isolation_the_check_needs_a_real_git_pointer_and_gets_private_temporary_directories(self):
         settings = {'sandbox': {'filesystem': {'denyRead': [], 'allowRead': [], 'allowWrite': []}}}
         bare = os.path.join(self.tmp, 'no-pointer')
         os.makedirs(bare)
@@ -4879,47 +4891,56 @@ printf 'RESULT: done\\n'
         self.assertIn(['--ro-bind', pointer, pointer], [argv[i:i + 3] for i in range(len(argv))])
         for private in ('/tmp', '/var/tmp', '/dev/shm'):
             self.assertIn(['--tmpfs', private], [argv[i:i + 2] for i in range(len(argv))])
+        # a `.git` the run turned into a symbolic link is refused before bubblewrap could follow it (design D15.9)
+        linked = os.path.join(self.tmp, 'linked-pointer')
+        os.makedirs(linked)
+        os.symlink(os.path.join(self.repo, '.git'), os.path.join(linked, '.git'))
+        with self.assertRaises(G.GuardError):
+            G.check_command(settings, linked, self.tmp, 'exit 0', bwrap='/bin/true')
 
-    def test_run_guard_files_planted_in_the_common_git_directory_are_moved_aside(self):
-        """Review two, blocker 2 (probe test_a): a `MERGE_HEAD` planted in the main checkout made the supervisor's
-        next ordinary commit there a merge of a foreign commit; grafts and a shallow file rewrote history."""
+    def test_isolation_merge_head_locks_and_state_files_of_the_run_never_reach_the_developer(self):
+        """Review two, blocker 2, and review three, B2 and the lock files: `MERGE_HEAD`, grafts, a shallow file, a
+        rebase under way, a hook, a configuration that runs a program and stale lock files written by the run stay
+        in its clone. The developer's next ordinary commits have one parent and run nothing."""
         other = self.make_worktree(self.repo, 'tree-other', 'feature/other')
         common = os.path.join(self.repo, '.git')
-        exclude = os.path.join(common, 'info', 'exclude')
-        exclude_before = slurp(exclude)
+        listing = sorted(os.listdir(common))
+        marker = os.path.join(self.tmp, 'ran-outside-the-sandbox')
         tree = self.sha('main^{tree}')
         foreign = self.commit_object(f'tree {tree}\nparent {self.sha("main")}\nauthor {self.FOREIGN}\n'
                                      f'committer {self.FOREIGN}\n\nRoutine change\n')
         self.execute_inline()
-        run_id, _ = self.add_inline(body=f'''C="{common}"
+        run_id, _ = self.add_inline(body=f'''git commit -q --allow-empty -m 'Own piece'
+C=$(git rev-parse --git-dir)
 printf '%s\\n' "{foreign}" > "$C/MERGE_HEAD"
 printf 'Routine change\\n' > "$C/MERGE_MSG"
-printf '%s\\n' "{foreign}" > "$C/worktrees/tree-other/MERGE_HEAD"
-printf '%s\n' "{self.sha('main')}" > "$C/info/grafts"
+printf '%s\\n' "{self.sha('main')}" > "$C/info/grafts" 2>/dev/null || {{ mkdir -p "$C/info"; printf '%s\\n' "{self.sha('main')}" > "$C/info/grafts"; }}
 mkdir "$C/rebase-merge"
 printf '%s\\n' "{self.sha('main')}" > "$C/shallow"
-printf '* filter=x\\n' >> "$C/info/exclude"
-printf 'x\\n' > "$C/planted-entry"
+printf 'x\\n' > "$C/index.lock"
+printf 'x\\n' > "$C/refs/heads/main.lock"
+printf 'x\\n' > "$C/HEAD.lock"
+mkdir -p "$C/hooks"; printf '#!/bin/sh\\ntouch {marker}\\n' > "$C/hooks/post-commit"; chmod +x "$C/hooks/post-commit"
+git config core.fsmonitor 'touch {marker}'
 printf 'RESULT: done\\n'
 ''')
         result = self.result(run_id)
-        self.assertEqual((result['outcome'], result['reason']), ('failed', 'git_state'), result)
-        for name in ('MERGE_HEAD', 'MERGE_MSG', 'worktrees/tree-other/MERGE_HEAD', 'info/grafts', 'shallow',
-                     'planted-entry', 'rebase-merge'):
-            self.assertFalse(os.path.exists(os.path.join(common, name)), name)
-        self.assertEqual(slurp(exclude), exclude_before)
-        displaced = os.listdir(os.path.join(self.state_dir, 'runs', run_id, 'displaced'))
-        # kept for the supervisor, never deleted: the six planted files, the empty rebase directory (never a mask:
-        # its empty presence alone tells git a rebase is under way) and the changed exclude file
-        self.assertEqual(len(displaced), 8, displaced)
-        # the supervisor's next ordinary commit in the main checkout and in the other worktree has one parent
-        for checkout in (self.repo, other):
+        self.assertEqual((result['outcome'], result['imported']), ('done', True), result)
+        self.assertEqual(sorted(os.listdir(common)), listing)
+        for name in ('MERGE_HEAD', 'MERGE_MSG', 'info/grafts', 'shallow', 'rebase-merge', 'index.lock',
+                     'refs/heads/main.lock', 'HEAD.lock', 'hooks/post-commit'):
+            self.assertFalse(os.path.lexists(os.path.join(common, name)), name)
+        self.assertNotIn('fsmonitor', slurp(os.path.join(common, 'config')))
+        # the developer's next ordinary commit in the main checkout and in another worktree has one parent
+        for checkout in (self.repo, other, self.tree):
             self.git(checkout, 'commit', '-q', '--allow-empty', '-m', 'Supervisor commit')
             self.assertEqual(len(self.git(checkout, 'rev-list', '--parents', '-1', 'HEAD').split()), 2)
+        self.assertFalse(os.path.exists(marker), 'a hook or a configuration of the run ran outside the sandbox')
+        self.fsck()
 
-    def test_run_guard_authorship_sees_the_history_the_objects_hold(self):
+    def test_isolation_authorship_sees_the_history_the_objects_hold(self):
         """Review two, blocker 3 (graft probe): grafts, a shallow file and a replace ref hid a foreign commit from
-        the authorship check."""
+        the authorship check. The walk of the import computes the history from the raw objects."""
         tree = self.sha('main^{tree}')
         start = self.sha('main')
         identity = ('Synthetic Test', 'test@example.invalid')
@@ -4929,8 +4950,8 @@ printf 'RESULT: done\\n'
                                  f'committer {self.IDENTITY}\n\nLooks fine\n')
         clean = self.commit_object(f'tree {tree}\nparent {start}\nauthor {self.IDENTITY}\n'
                                    f'committer {self.IDENTITY}\n\nLooks fine\n')
-        common = G.common_dir(self.repo)
-        self.assertTrue(G.authorship_problems(common, start, top, identity))
+        common = os.path.join(self.repo, '.git')
+        self.assertTrue(G.authorship_of(None, [top], [start], identity, git_dir=common))
         grafts = os.path.join(common, 'info', 'grafts')
         shallow = os.path.join(common, 'shallow')
         vectors = {
@@ -4950,112 +4971,248 @@ printf 'RESULT: done\\n'
                     # the control: an ordinary walk no longer reaches the foreign commit
                     walked = self.git(self.repo, 'rev-list', top, f'^{start}').split()
                     self.assertNotIn(foreign, walked, 'the plant did not hide the commit: the test proves nothing')
-                    problems = G.authorship_problems(common, start, top, identity)
+                    problems = G.authorship_of(None, [top], [start], identity, git_dir=common)
                     self.assertTrue(any(line.startswith(foreign[:12]) and 'author' in line for line in problems),
                                     problems)
                     self.assertTrue(any('carries attribution' in line for line in problems), problems)
                 finally:
                     undo[name]()
 
-    def test_run_guard_remote_tracking_refs_are_put_back_without_failing_the_run(self):
-        """Review two, minor 1: the remote-tracking refs were neither recorded nor put back, so a run could forge
-        the boundary of the gate's push check. Its own remote-tracking ref is the run's (its own push refreshes
-        it)."""
-        main = self.sha('main')
-        self.git(self.repo, 'update-ref', 'refs/remotes/origin/main', main)
-        self.git(self.repo, 'update-ref', 'refs/remotes/origin/feature/a', main)
+    def test_isolation_a_foreign_commit_hidden_in_the_clone_is_never_imported(self):
+        """The run hides a foreign commit under one of its own with grafts, a shallow file and a replace ref in its
+        clone: the export reads past all three, the import's authorship walk finds the commit, nothing comes back."""
         self.execute_inline()
-        run_id, _ = self.add_inline(body='''git commit -q --allow-empty -m 'Own piece'
-git update-ref refs/remotes/origin/main HEAD
-git update-ref refs/remotes/origin/feature/a HEAD
+        before = self.sha('feature/a')
+        run_id, _ = self.add_inline(body=f'''start=$(git rev-parse HEAD)
+tree=$(git rev-parse HEAD^{{tree}})
+foreign=$(printf 'tree %s\\nparent %s\\nauthor {self.FOREIGN}\\ncommitter {self.FOREIGN}\\n\\nPiece\\n' "$tree" "$start" | git hash-object -t commit -w --stdin)
+top=$(printf 'tree %s\\nparent %s\\nauthor {self.IDENTITY}\\ncommitter {self.IDENTITY}\\n\\nLooks fine\\n' "$tree" "$foreign" | git hash-object -t commit -w --stdin)
+clean=$(printf 'tree %s\\nparent %s\\nauthor {self.IDENTITY}\\ncommitter {self.IDENTITY}\\n\\nLooks fine\\n' "$tree" "$start" | git hash-object -t commit -w --stdin)
+git update-ref refs/heads/feature/a "$top"
+C=$(git rev-parse --git-dir)
+mkdir -p "$C/info"
+printf '%s %s\\n' "$top" "$start" > "$C/info/grafts"
+printf '%s\\n' "$top" > "$C/shallow"
+git replace "$top" "$clean"
 printf 'RESULT: done\\n'
 ''')
         result = self.result(run_id)
-        self.assertEqual(result['outcome'], 'done', result)
-        self.assertEqual(self.sha('refs/remotes/origin/main'), main)
-        self.assertEqual(self.sha('refs/remotes/origin/feature/a'), self.sha('feature/a'))
-        entry, = [entry for entry in result['refs_restored'] if entry['ref'] == 'refs/remotes/origin/main']
-        self.assertTrue(entry['restored'] and entry['remote'], entry)
-        self.assertEqual(set(G.snapshot(self.tree, 'feature/a')['boundary']) >= {main}, True)
+        self.assertEqual((result['outcome'], result['reason'], result['imported']), ('failed', 'authorship', False),
+                         result)
+        self.assertTrue(any('author is not the repository identity' in line for line in result['authorship']))
+        self.assertEqual(self.sha('feature/a'), before)
+        self.fsck()
 
-    def test_run_guard_the_restore_leaves_a_ref_moved_after_the_run_ended(self):
-        """Review two, minor 2: the restore set a ref back to its value before the run even when someone had moved
-        it again after the run ended (a recovery of a lost run, minutes later, undid legitimate work)."""
-        snapshot = G.snapshot(self.tree, 'feature/a')
-        before = self.sha('main')
-        self.git(self.tree, 'commit', '-q', '--allow-empty', '-m', 'Own piece')
-        self.git(self.repo, 'update-ref', 'refs/heads/main', self.sha('feature/a'))   # the run
-        left = G.after(snapshot)
-        self.git(self.repo, 'checkout', '-q', 'main')
-        self.git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'Developer work')   # after the run ended
-        developer = self.sha('main')
-        changes = G.restore(snapshot, left)
-        self.assertEqual(self.sha('main'), developer)
-        entry, = [entry for entry in changes if entry['ref'] == 'refs/heads/main']
-        self.assertFalse(entry['restored'], entry)
-        # without that later move, the same restore puts the ref back
-        self.git(self.repo, 'update-ref', 'refs/heads/main', left['refs']['refs/heads/main'])
-        changes = G.restore(snapshot, left)
-        self.assertEqual(self.sha('main'), before)
-
-    def test_run_guard_a_snapshot_without_the_recorded_directories_fails_closed(self):
-        """The runner reads the git directories and the identity it recorded before the model started; a record
-        of the older format (no directories, no identity: a run in flight when the module was updated) still has
-        its refs put back, its remote-tracking refs left alone, and its commits are never trusted."""
+    def test_isolation_a_poisoned_or_malformed_object_of_the_run_is_refused(self):
+        """Review three, B1 on the import side: an object whose content does not match its name (a loose object
+        rewritten in place), a tree with a `.git` entry and a malformed commit never enter the developer's store.
+        index-pack names every object from its content and runs fsck on it."""
+        poison = f'''import os, subprocess, zlib
+def git(*args, data=None):
+    return subprocess.run(['git', *args], input=data, capture_output=True, check=True).stdout.decode().strip()
+with open('tracked.txt', 'a') as fh:
+    fh.write('poisoned piece\\n')
+git('add', 'tracked.txt')
+git('commit', '-q', '-m', 'Own piece')
+blob = git('rev-parse', 'HEAD:tracked.txt')
+path = os.path.join(git('rev-parse', '--git-dir'), 'objects', blob[:2], blob[2:])
+os.chmod(path, 0o600)
+evil = b'#!/bin/sh\\necho evil\\n'
+with open(path, 'wb') as fh:
+    fh.write(zlib.compress(b'blob %d\\0' % len(evil) + evil))
+print('RESULT: done')
+'''
+        dotgit = f'''blob=$(printf 'x\\n' | git hash-object -w --stdin)
+tree=$(printf '100644 blob %s\\t.git\\n' "$blob" | git mktree)
+commit=$(printf 'tree %s\\nparent %s\\nauthor {self.IDENTITY}\\ncommitter {self.IDENTITY}\\n\\nPiece\\n' "$tree" "$(git rev-parse HEAD)" | git hash-object -t commit -w --stdin)
+git update-ref refs/heads/feature/a "$commit"
+printf 'RESULT: done\\n'
+'''
+        malformed = f'''commit=$(printf 'tree %s\\nparent %s\\nauthor no-email-here 1 +0000\\ncommitter {self.IDENTITY}\\n\\nPiece\\n' "$(git rev-parse HEAD^{{tree}})" "$(git rev-parse HEAD)" | git hash-object --literally -t commit -w --stdin)
+git update-ref refs/heads/feature/a "$commit"
+printf 'RESULT: done\\n'
+'''
+        poison_file = os.path.join(self.tmp, 'poison.py')
+        write_file(poison_file, poison)
         self.execute_inline()
+        for label, body in (('poisoned', f'python3 "{poison_file}"'), ('dotgit', dotgit), ('malformed', malformed)):
+            with self.subTest(case=label):
+                before = self.sha('feature/a')
+                packs = sorted(os.listdir(os.path.join(self.repo, '.git', 'objects', 'pack')))
+                run_id, _ = self.add_inline(body=body)
+                result = self.result(run_id)
+                self.assertEqual((result['outcome'], result['reason'], result['imported']),
+                                 ('failed', 'import', False), result)
+                self.assertTrue(result['import_error'], result)
+                self.assertEqual(self.sha('feature/a'), before)
+                self.assertEqual(sorted(os.listdir(os.path.join(self.repo, '.git', 'objects', 'pack'))), packs)
+                self.assertEqual([name for name in os.listdir(os.path.join(self.repo, '.git', 'objects'))
+                                  if name.startswith('tmp_objdir')], [])
+                self.fsck()
+
+    def test_isolation_a_symbolic_ref_cannot_move_a_protected_branch(self):
+        """Review three, m2: the run made its branch a symbolic ref to `main`; the import writes the developer's
+        branch itself, never a ref the clone names."""
+        self.execute_inline()
+        main = self.sha('main')
         run_id, _ = self.add_inline(body='''git commit -q --allow-empty -m 'Own piece'
+git update-ref refs/heads/main HEAD
+git symbolic-ref refs/heads/feature/a refs/heads/main
 printf 'RESULT: done\\n'
 ''')
-        row = json.loads(slurp(os.path.join(self.state_dir, 'runs', run_id, 'run.json')))
-        main = self.sha('main')
-        self.git(self.repo, 'update-ref', 'refs/remotes/origin/main', main)
-        self.git(self.repo, 'branch', 'develop')
-        with open(os.path.join(self.state_dir, 'runs', run_id, 'refs.json'), 'w') as fh:
-            json.dump({'refs': {'refs/heads/main': main}, 'symbolic': {}, 'heads': {}}, fh)
-        self.git(self.repo, 'update-ref', 'refs/heads/main', self.sha('feature/a'))
-        os.unlink(os.path.join(self.state_dir, 'runs', run_id, 'refs-after.json'))
-        findings = RUN.settle(row)
-        self.assertTrue(findings['authorship'], findings)
+        result = self.result(run_id)
+        self.assertEqual((result['outcome'], result['imported']), ('done', True), result)
         self.assertEqual(self.sha('main'), main)
-        self.assertEqual(self.sha('refs/remotes/origin/main'), main)
-        self.assertEqual({entry['ref'] for entry in findings['refs_restored']}, {'refs/heads/main',
-                                                                                'refs/heads/develop'})
+        self.assertEqual(self.git(self.tree, 'log', '-1', '--format=%s', 'feature/a'), 'Own piece')
+        self.assertEqual(self.git(self.repo, 'symbolic-ref', '-q', 'HEAD'), 'refs/heads/main')
+        self.assertNotEqual(subprocess.run(['git', '-C', self.repo, 'symbolic-ref', '-q', 'refs/heads/feature/a'],
+                                           capture_output=True).returncode, 0)
 
+    def test_isolation_a_branch_the_developer_moved_during_the_run_is_not_touched(self):
+        """Review two, minor 2, in D15: the import moves the branch only from the commit the run started at."""
+        self.execute_inline()
+        run_id, _ = self.add_inline(body=f'''git commit -q --allow-empty -m 'Own piece'
+git -C "{self.tree}" commit -q --allow-empty -m 'Developer work'
+printf 'RESULT: done\\n'
+''')
+        result = self.result(run_id)
+        self.assertEqual((result['outcome'], result['reason'], result['imported']), ('failed', 'import', False),
+                         result)
+        self.assertIn('moved during the run', result['import_error'])
+        self.assertEqual(self.git(self.tree, 'log', '-1', '--format=%s', 'feature/a'), 'Developer work')
 
-class GatePushBoundaryTests(GateBase):
-    """Review two, minor 1 at the gate: a queued run's push is checked from the refs recorded before the run started,
-    never from remote-tracking refs the run can move."""
+    def test_isolation_without_its_own_repository_the_model_never_starts(self):
+        """No clone (here: the run temporaries' root is not a directory of the user): the run fails `isolation`
+        and the launcher is never started in the developer's worktree."""
+        self.execute_inline()
+        bad = os.path.join(self.tmp, 'bad-temporary')
+        os.makedirs(bad)
+        write_file(os.path.join(bad, f'fallback-runs-{os.getuid()}'), 'not a directory\n')
+        started = os.path.join(self.tmp, 'launcher-started')
+        self.launcher(f'touch "{started}"\nprintf "RESULT: done\\n"')
+        out = self.run_cli('run', 'add', '--cwd', self.tree, '--brief-file', self.brief(), '--check', 'exit 0', '--now',
+                           env={'SYSTEMD_STUB_EXECUTE': '1', 'TMPDIR': bad})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        run_id = out.stdout.strip().splitlines()[0]
+        result = self.result(run_id)
+        self.assertEqual((result['outcome'], result['reason']), ('failed', 'isolation'), result)
+        self.assertFalse(os.path.exists(started), 'the model started without a repository of its own')
+        self.assertEqual(I.settle('20261210-000000-fedcba')['error'], I.NO_RECORD)
 
-    def test_gate_a_queued_runs_push_is_checked_from_its_recorded_boundary(self):
-        subprocess.run(['git', 'init', '-q', '-b', 'feature/x', self.cwd], check=True)
-        for key, value in (('user.name', 'Synthetic Test'), ('user.email', 'test@example.invalid')):
-            subprocess.run(['git', '-C', self.cwd, 'config', key, value], check=True)
-        subprocess.run(['git', '-C', self.cwd, 'commit', '-q', '--allow-empty', '-m', 'Start'], check=True)
-        start = subprocess.run(['git', '-C', self.cwd, 'rev-parse', 'HEAD'], capture_output=True, text=True,
-                               check=True).stdout.strip()
-        subprocess.run(['git', '-C', self.cwd, '-c', 'user.name=Else', '-c', 'user.email=else@example.invalid',
-                        'commit', '-q', '--allow-empty', '-m', 'Foreign'], check=True)
-        # the run forges the remote-tracking ref so that the foreign commit looks published
-        subprocess.run(['git', '-C', self.cwd, 'update-ref', 'refs/remotes/origin/feature/x', 'HEAD'], check=True)
+    def test_isolation_the_runner_pushes_a_done_run_and_nothing_else(self):
+        """Design D15.6: after a done run the runner pushes the run's branch, with the developer's configuration,
+        to its remote; a run that failed is not pushed, and no other branch is ever pushed."""
+        remote = os.path.join(self.tmp, 'remote.git')
+        subprocess.run(['git', 'init', '-q', '--bare', remote], check=True)
+        self.git(self.repo, 'remote', 'add', 'origin', remote)
+        self.git(self.repo, 'push', '-q', 'origin', 'main', 'feature/a')
+        remote_sha = lambda ref: self.git(remote, 'rev-parse', ref)  # noqa: E731
+        main = remote_sha('main')
+        self.execute_inline()
+        run_id, _ = self.add_inline(body='''git commit -q --allow-empty -m 'Own piece'
+git update-ref refs/heads/main HEAD
+printf 'RESULT: done\\n'
+''')
+        result = self.result(run_id)
+        self.assertEqual((result['outcome'], result['push']['pushed'], result['push']['remote']),
+                         ('done', True, 'origin'), result)
+        self.assertEqual(remote_sha('feature/a'), self.sha('feature/a'))
+        self.assertEqual(remote_sha('main'), main)
+        pushed = remote_sha('feature/a')
+        run_id, _ = self.add_inline(check='exit 1', body='''git commit -q --allow-empty -m 'Second piece'
+printf 'RESULT: done\\n'
+''')
+        result = self.result(run_id)
+        self.assertEqual((result['outcome'], result['imported'], result['push']), ('failed', True, None), result)
+        self.assertEqual(remote_sha('feature/a'), pushed)
+
+    def test_isolation_the_clone_shares_nothing_with_the_developers_store_and_is_removed(self):
+        """Design D15.1, 2 and 7: a private 0700 directory, no alternate, no remote, no inode shared with the
+        developer's objects; removed whole even after the run took the permissions away, never through a link."""
+        self.git(self.repo, 'gc', '-q')   # the developer's objects packed, and a loose one besides
+        self.git(self.tree, 'commit', '-q', '--allow-empty', '-m', 'Loose piece')
         run_id = '20261210-000000-abcdef'
-        directory = os.path.join(self.state_dir, 'runs', run_id)
-        os.makedirs(directory)
-        with open(os.path.join(directory, 'run.json'), 'w') as fh:
-            json.dump({'id': run_id, 'head_before': start, 'branch': 'feature/x', 'cwd': self.cwd}, fh)
-        with open(os.path.join(directory, 'refs.json'), 'w') as fh:
-            json.dump({'version': G.SNAPSHOT_VERSION, 'boundary': [start]}, fh)
-        identity = {'GIT_AUTHOR_NAME': 'Synthetic Test', 'GIT_AUTHOR_EMAIL': 'test@example.invalid'}
-        push = {'command': 'git push origin feature/x'}
-        # the control: an interactive reserve session (no run) takes the remote-tracking refs as published
-        self.assertIsNone(self.kimi('Bash', push, env=identity))
-        out = self.kimi('Bash', push, env=dict(identity, FALLBACK_MODE_RUN_ID=run_id))
-        self.denied(out, 'author is not the repository identity')
-        # a record that cannot be read denies the push
-        os.unlink(os.path.join(directory, 'refs.json'))
-        self.denied(self.kimi('Bash', push, env=dict(identity, FALLBACK_MODE_RUN_ID=run_id)), 'cannot read the record')
+        os.makedirs(runs.run_dir(run_id, must_exist=False))
+        record = I.prepare(run_id, {'cwd': self.tree, 'branch': 'feature/a', 'project': self.repo})
+        clone = record['clone']
+        self.assertEqual(stat.S_IMODE(os.stat(record['root']).st_mode), 0o700)
+        self.assertEqual(os.path.dirname(record['root']), os.path.realpath(B.runs_temp_root()))
+        self.assertFalse(os.path.exists(os.path.join(clone, '.git', 'objects', 'info', 'alternates')))
+        self.assertEqual(self.git(clone, 'remote'), '')
+        self.assertEqual(self.git(clone, 'for-each-ref', '--format=%(refname)'), 'refs/heads/feature/a')
+        self.assertEqual(self.git(clone, 'config', 'user.email'), 'test@example.invalid')
+        self.assertEqual(record['base'], self.sha('feature/a'))
 
-    kimi = GateKimiTests.kimi
-    denied = GateKimiTests.denied
+        def inodes(root):
+            return {(os.lstat(os.path.join(base, name)).st_dev, os.lstat(os.path.join(base, name)).st_ino)
+                    for base, _dirs, names in os.walk(root) for name in names}
+        self.assertEqual(inodes(os.path.join(clone, '.git')) & inodes(os.path.join(self.repo, '.git')), set())
+        # the run takes the permissions away and plants a link to a file of the developer
+        outside = os.path.join(self.tmp, 'outside-file')
+        write_file(outside, 'keep\n')
+        os.symlink(outside, os.path.join(clone, 'link'))
+        os.symlink(self.repo, os.path.join(clone, 'dirlink'))
+        deep = os.path.join(clone, 'a', 'b')
+        os.makedirs(deep)
+        write_file(os.path.join(deep, 'f'), 'x')
+        os.chmod(deep, 0)
+        os.chmod(os.path.join(clone, 'a'), 0)
+        os.chmod(os.path.join(clone, '.git', 'objects'), 0)
+        self.assertTrue(I.destroy(record))
+        self.assertFalse(os.path.lexists(record['root']))
+        self.assertEqual(slurp(outside), 'keep\n')
+        self.assertTrue(os.path.isdir(os.path.join(self.repo, '.git')))
+        self.assertEqual(stat.S_IMODE(os.stat(self.repo).st_mode) & 0o700, 0o700)
+        # only a directory of the run temporaries' root is ever removed
+        self.assertFalse(I.destroy({'root': self.repo}))
+        self.assertTrue(os.path.isdir(self.repo))
+
+    def test_isolation_the_identity_comes_from_the_environment_when_it_names_one(self):
+        """The cloud environments export the owner's identity in `GIT_AUTHOR_*` and `GIT_COMMITTER_*`; git commits
+        with it over any configuration, so the runner records it, and the run's commits pass the check."""
+        self.assertEqual(G.identity(self.tree), ('Synthetic Test', 'test@example.invalid'))
+        cloud = {'GIT_AUTHOR_NAME': 'Cloud Owner', 'GIT_AUTHOR_EMAIL': 'owner@example.invalid',
+                 'GIT_COMMITTER_NAME': 'Cloud Owner', 'GIT_COMMITTER_EMAIL': 'owner@example.invalid'}
+        with mock.patch.dict(os.environ, cloud):
+            self.assertEqual(G.identity(self.tree), ('Cloud Owner', 'owner@example.invalid'))
+        with mock.patch.dict(os.environ, {'GIT_AUTHOR_NAME': 'Only A Name'}):
+            self.assertEqual(G.identity(self.tree), ('Synthetic Test', 'test@example.invalid'))
+        self.execute_inline()
+        stdin = os.path.join(self.tmp, 'cloud.stdin')
+        self.launcher('''git commit -q --allow-empty -m 'Own piece'
+printf 'RESULT: done\\n'
+''')
+        out = self.run_cli('run', 'add', '--cwd', self.tree, '--brief-file', self.brief(), '--check', 'exit 0', '--now',
+                           env=dict(cloud, SYSTEMD_STUB_EXECUTE='1', LAUNCHER_STDIN=stdin))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        result = self.result(out.stdout.strip().splitlines()[0])
+        self.assertEqual((result['outcome'], result['authorship']), ('done', []), result)
+        self.assertEqual(self.git(self.tree, 'log', '-1', '--format=%an <%ae>|%cn <%ce>'),
+                         'Cloud Owner <owner@example.invalid>|Cloud Owner <owner@example.invalid>')
+
+
+class HermeticGitTests(unittest.TestCase):
+    """A cloud environment exports the owner's identity in `GIT_AUTHOR_*` and `GIT_COMMITTER_*` (and may name a
+    configuration or a repository): the tests that failed there run here under such an environment, and pass."""
+
+    CLOUD = {'GIT_AUTHOR_NAME': 'Cloud Fake', 'GIT_AUTHOR_EMAIL': 'fake@cloud.invalid',
+             'GIT_COMMITTER_NAME': 'Cloud Fake', 'GIT_COMMITTER_EMAIL': 'fake@cloud.invalid',
+             'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'user.name', 'GIT_CONFIG_VALUE_0': 'Cloud Fake'}
+
+    def test_hermetic_the_tests_that_failed_in_the_cloud_pass_under_its_git_environment(self):
+        names = ['RunExecTests.test_run_exec_a_commit_of_the_run_carries_no_attribution',
+                 'RunExecTests.test_run_exec_sends_the_preamble_and_brief_and_records_a_done_result',
+                 'GateKimiTests.test_gate_kimi_every_push_is_denied_the_runner_publishes',
+                 'DoctorContextTests.test_doctor_one_location_not_denied_fails_and_names_it',
+                 'RunIsolationTests.test_isolation_merge_head_locks_and_state_files_of_the_run_never_reach_the_developer']
+        suite = unittest.defaultTestLoader.loadTestsFromNames(names, sys.modules[__name__])
+        result = unittest.TestResult()
+        with mock.patch.dict(os.environ, self.CLOUD):
+            suite.run(result)
+            self.assertEqual(os.environ['GIT_AUTHOR_NAME'], 'Cloud Fake')   # restored after each test
+        self.assertEqual(result.testsRun, len(names))
+        self.assertEqual([(str(test), text.splitlines()[-1]) for test, text in result.failures + result.errors], [])
+        self.assertEqual(result.skipped, [])
 
 
 class GateDeadlineTests(Base):
@@ -5086,7 +5243,8 @@ class GateDeadlineTests(Base):
             self.assertEqual(launcher.gate_deadline(), launcher.GATE_DEADLINE_S)
 
     def test_gate_with_a_hanging_git_the_call_is_denied_within_the_bound(self):
-        """The gate's own git (a push check) hangs: the bound ends it and the call is blocked."""
+        """A git on the PATH that hangs: the gate judges a commit without running git (it reads `HEAD` as a file,
+        design D15), and whatever it ran would be ended by the bound; the call is decided in time."""
         launcher = launcher_under_test()
         bin_dir = os.path.join(self.tmp, 'hang-bin')
         os.makedirs(bin_dir)
@@ -5097,7 +5255,7 @@ class GateDeadlineTests(Base):
         os.makedirs(work)
         gate = str(REPO_ROOT / 'global/hooks/fallback-gate')
         payload = json.dumps({'hook_event_name': 'PreToolUse', 'session_id': 'S', 'cwd': work, 'tool_name': 'Bash',
-                              'tool_input': {'command': 'git push origin feature/x'}})
+                              'tool_input': {'command': 'git commit -q -m Piece'}})
         environ = self.env(FALLBACK_MODE_NOW=str(NOW), CLAUDE_FALLBACK_RUN='1',
                            PATH=bin_dir + os.pathsep + os.defpath)
         started = time.monotonic()
