@@ -192,8 +192,12 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
 - [x] 8.2 Validators and privacy check.
   Check: `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py` and
   `python3 scripts/privacy-check.py --staged --require-private` exit 0.
-- [ ] 8.3 Full suite in the cloud (`cloud-tests request --suite full --ref <branch>`); its green is cited with
+- [x] 8.3 Full suite in the cloud (`cloud-tests request --suite full --ref <branch>`); its green is cited with
   `cloud-tests result <run>`.
+  Evidence: cloud run `20261210-022345-535c`, suite `full`, ref `feature/session-recycling`, sha `badaa1c`:
+  `full-suite: tests=4456 failures=0 errors=0 steps_failed=0` (unittest discover 4323 OK, 13 skipped; the from-zero
+  install try passed). Re-checked 2026-12-10 with `cloud-tests result 20261210-022345-535c` (state `done`, exit 0) and
+  `git merge-base --is-ancestor badaa1c origin/develop` (yes: merged by PR 154).
 
 ## 9. Production verification (after install, with the option on in the private override)
 
