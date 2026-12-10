@@ -228,8 +228,8 @@ Where D15 deleted a test named here, the check names the test that replaced it. 
   the environment of another process).
 - [x] 14.4 Authorship: the runner checks author, committer and message of every new commit (reason `authorship`);
   the launcher wires the authorship hook into the child; the gate checks a push (D13.4). Check:
-  `RunGuardTests.test_run_guard_a_commit_with_another_identity_fails_the_run`,
-  `RunGuardTests.test_run_guard_a_commit_with_another_committer_fails_the_run`,
+  `RunGuardTests.test_run_guard_a_commit_with_another_identity_never_reaches_the_store` (since D18 the runner writes
+  the one commit with the repository identity; the import still refuses another author or committer),
   `RunGuardTests.test_run_guard_a_commit_message_with_attribution_fails_the_run`,
   `GateKimiTests.test_gate_kimi_every_push_is_denied_the_runner_publishes`.
   *The gate's push check is superseded by D15.6 (the gate denies every push; the runner pushes): 16.5.*
@@ -478,6 +478,40 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
   `LauncherContextRealCliTests.test_launcher_real_cli_the_developers_repository_is_out_of_the_runs_reach`.
 - [x] 18.10 Every probe of rounds 1 to 5 fails against the new code; probes written for removed APIs are adapted to
   the new ones. Check: the probe runs listed in the report of this round.
+
+## 19. The sixth security review: the run never writes git, and the CLI runs inside the launcher's sandbox (D18; 2026-12-10)
+
+- [x] 19.1 Lever 1: the CLI's sandbox denies writing the clone's `.git`; the run edits the work tree and writes
+  `.fallback-commit-message`; the preamble says so (P4; D18.1). Check:
+  `LauncherContextRealCliTests.test_launcher_real_cli_the_developers_repository_is_out_of_the_runs_reach` (every
+  write to `.git` refused, `HEAD` unchanged, the quarantine commit carries the message and the identity).
+- [x] 19.2 The export builds one commit of the final tree in a scratch git directory, parent the base; the import
+  requires that one commit and exactly the objects it adds; `export.pack` is removed (P3, P5; D18.2, D18.3). Check:
+  `RunIsolationTests.test_isolation_a_hostile_run_plants_every_vector_and_only_the_reviewed_tree_comes_back`. The
+  import's own checks stay as the second layer and are fed crafted packs (`RunBase.import_crafted`): the tests of
+  message encodings, import bounds, submodules, poisoned objects and a hidden foreign commit check both layers.
+- [x] 19.3 Free space and a disk cap per run: checks before prepare, export and import, a watchdog while the model
+  works, `RLIMIT_FSIZE` (P3; D18.4). Check: `RunOutputTests.test_run_output_a_run_that_fills_its_clone_is_stopped`.
+- [x] 19.4 Lever 2: the whole CLI inside the launcher's bubblewrap with the network shared; the nested probe refuses
+  with exit 3 where nesting fails; the gate's records relayed bounded (P4; D18.5). Check:
+  `LauncherTests.test_launcher_runs_the_whole_cli_inside_an_outer_sandbox_with_the_network_shared`,
+  `LauncherTests.test_launcher_refuses_with_exit_3_where_a_sandbox_cannot_start_inside_another`,
+  `LauncherTests.test_launcher_relays_the_gates_records_to_the_module_bounded`,
+  `LauncherContextRealCliTests.test_launcher_real_cli_sends_no_canary_of_the_machine_context` (both layers) and
+  `LauncherContextRealCliTests.test_launcher_real_cli_the_inner_sandbox_alone_sends_no_canary` (lever 1 alone); the
+  detector, clone-configuration and home controls are contained with the outer sandbox and succeed without it.
+- [x] 19.5 The model and the check run bounded: time limit with the whole group stopped, the head of each stream,
+  replacement decoding; `run logs` bounded (P2; D18.6). Check:
+  `RunOutputTests.test_run_output_a_process_is_stopped_at_its_limit_with_its_whole_group`,
+  `RunOutputTests.test_run_output_is_bounded_and_decoded_with_replacement`,
+  `RunOutputTests.test_run_output_logs_prints_a_bounded_regular_file_only`.
+- [x] 19.6 The gate: in a run git only reads, inside the clone; `GIT_*=`, `--git-dir`, `--work-tree`, `-C` and `cd`
+  outside it refused; `.git` and `HEAD` opened without following links; no path or branch in a refusal (P1;
+  D18.7). Check: part 3 of the hostile-run test and
+  `GateKimiTests.test_gate_kimi_an_isolated_run_only_reads_git_inside_its_clone`.
+- [x] 19.7 The probes of rounds 1 to 6 fail against the new code, each in its two-layer form (refused through the
+  real run path; planted from outside and contained; succeeding on the previous head). Check: the probe runs listed
+  in the report of this round.
 
 ## 13. On the context, on a real reserve provider
 

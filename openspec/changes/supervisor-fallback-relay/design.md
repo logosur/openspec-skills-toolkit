@@ -892,17 +892,18 @@ anything a run wrote:
 
 | Consumer | What of the run it meets | Neutralised by |
 |---|---|---|
-| Export (`isolation.export`) | the clone: `.git`, objects, refs, config | bubblewrap on an empty root, clone read-only, real-directory checks, hardened git (D15.4, D16.5) |
-| Import (`isolation.import_pack`) | the pack, commit messages, trees | quarantine object directory, bounded `index-pack --strict`, sizes and tree growth capped, raw authorship walk with the relay's own pattern, config paths and submodules refused, create-only quarantine ref (D17.1, .3, .4, .7) |
+| Export (`isolation.export`) | the clone's final work tree and message file; since D18 none of its refs, history or packs | the run cannot write `.git` (D18.1); one commit of the final tree built in a scratch git directory inside bubblewrap on an empty root, clone read-only, nested repositories and special files refused, no thin pack, bitmap or multi-pack index (D15.4, D16.5, D18.2) |
+| Import (`isolation.import_pack`) | the pack, the commit message, trees | quarantine object directory, bounded `index-pack --strict`, object set equal to what the one commit adds, one parent equal to the base, sizes and tree growth capped, raw authorship walk with the relay's own pattern, config paths and submodules refused, create-only quarantine ref, `export.pack` removed (D17.1, .3, .4, .7, D18.3) |
 | The developer's object store and refs | objects and one ref | objects inert under `refs/fallback/*`; no `refs/heads` or `HEAD` moves, no work tree is written (D17.1) |
 | Next run's `prepare` | nothing: it clones `refs/heads/<branch>` only | the branch is what the supervisor published; checkout inside bubblewrap with caps (D17.2, .4) |
 | Retry after a refusal | the earlier attempt's commits | retry starts from the branch; earlier commits stay in quarantine (D17.2) |
 | `run add` of the next brief | the developer's checkout `HEAD` | never written by a run; a detached checkout is refused (D17.1) |
 | CLI settings, hooks, `env`, skills, agents, commands, output styles, `CLAUDE.md`, rules, `.mcp.json` in the clone | files the run writes during the run or left by an earlier one | `--setting-sources ''`, `--strict-mcp-config`; instructions only from the reviewed base; import refuses `.claude/**`, `.mcp.json`, `CLAUDE.local.md` (D17.3) |
 | CLI's own home (user settings, hot reload, memory, plugins) | files the run could write into `$HOME` | home outside the run's writable and readable places; empty setting sources (D17.3) |
-| The gate and the authorship hook (unsandboxed Python) | `$HOME`, `PYTHON*`, the tool input, the clone's `.git` file and `HEAD` | `python3 -I`; home not writable; tool input parsed as data; `.git` and `HEAD` read as files through 4 KiB (D16.7); no git runs in the clone from the gate in a run |
-| The authorship hook's `git log` of a reused message | the clone's config and objects | runs with `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL=/dev/null` and the relay's safe settings as `GIT_CONFIG_*` overrides (no signature program, no fsmonitor, no hooks) |
-| The check (`run_check`) | the run's tree, its scripts | its own bubblewrap sandbox (D15.9); its output is data |
+| The gate and the authorship hook | `$HOME`, `PYTHON*`, the tool input, the clone's `.git` file and `HEAD` | inside the launcher's outer bubblewrap (D18.5); `python3 -I`; home not writable; tool input parsed as data; `.git` and `HEAD` opened without following a link, as regular files, through 4 KiB (D16.7, D18.7); git in a run only reads, inside the clone; refusals name no path or branch (D18.7); records relayed bounded by the launcher (D18.5) |
+| The authorship hook's `git log` of a reused message | the clone's config and objects | inside the outer sandbox, the credential variable unset, `GIT_DIR` pinned to the clone, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL=/dev/null` and the relay's safe settings as `GIT_CONFIG_*` overrides; the clone's config cannot be written by the run (D18.1) |
+| The check (`run_check`) | the run's tree, its scripts | its own bubblewrap sandbox (D15.9); time limit and bounded output with its whole process group stopped (D18.6); its output is data |
+| The model's output and the disk it fills (`run_model`) | stdout, stderr, files in the clone | bounded streams decoded with replacement; disk watchdog and `RLIMIT_FSIZE`; free-space checks before prepare, export and import (D18.4, D18.6) |
 | Credit detection and the latch | the CLI's output | structured result fields only (D17.5) |
 | Failure streak (D5) | whether the run ended `failed` | a run can always fail itself; *residual:* with no health URL, `fail_streak` failures in a row latch the provider for `credit_retry_min` (availability only, no code or data crosses) |
 | Result line, `blocked_why`, reasons | the model's text | tokens or capped data, `untrusted_fields` (D16.3) |
@@ -913,3 +914,77 @@ anything a run wrote:
 | Supervisor's registry, vault and decisions | reasons and text the run wrote | only tokens and filtered, quoted text are copied; the reference says so (D17.6) |
 | `recover_lost`, `stop` | the clone | the same `settle` path: export, bounded import, quarantine ref |
 | The developer's own git (`fetch`, `log --all`, an IDE) | the quarantine refs | data only; *residual:* `push --mirror` would publish them, and the reference forbids it |
+
+### D18 — The run never writes git, and the CLI runs inside a sandbox of the launcher's (2026-12-10): the answer to the sixth review
+
+The sixth review found that the host still ran git in a repository the run had written: the authorship hook's
+`git log` of a reused message, the export's reads of the clone and the check read the clone's `.git`, where a run
+could plant a promisor remote with an `uploadpack` program, `core.fsmonitor`, `core.sshCommand`, `diff.external`, a
+pager, a filter process, hooks, a nested repository or a `GIT_DIR=` of its own (P4, blocker); a secret committed and
+then deleted travelled in the history the end-state diff does not show (P5); a forged bitmap shipped objects the
+commits did not reach, and `export.pack` was never removed (P3); the check had no time or output bound (P2); and the
+gate's refusals echoed paths and branch names (P1). Six rounds of patching one vector at a time had left the
+boundary itself open: the run could write the git state the host later read. D18 closes the boundary with two levers,
+each of which alone contains the vectors, so that one can fail without the other.
+
+1. **Lever 1: the clone's `.git` is never writable by the run.** The CLI's sandbox denies writing the clone's `.git`
+   (filesystem `denyWrite` and `Edit` rules on it, `sandbox.settings(..., clone=True)`), so `git commit`, `git
+   config`, a hook or a planted file fail with a read-only file system. The run edits the work tree only and writes
+   the message of its work to `.fallback-commit-message` at the top of the work tree. The preamble says so.
+2. **One commit, built by the runner from the final tree.** `isolation.export` no longer reads the clone's refs,
+   history or packs. Inside the export's bubblewrap and in a scratch directory of its own beside the clone (its own
+   index and object directory, the clone's objects as a read-only alternate) it runs `read-tree <base>`, `add --all`
+   of the work tree without the message file, `write-tree` and `commit-tree <tree> -p <base>` with the identity the
+   runner recorded in the clone before the model started and the message file (opened without following a link, a
+   regular file of at most 16 KiB, strict UTF-8, no control character but newline and tab). A tree equal to the
+   base's is no commit at all. The pack is not thin and is written without bitmaps or a multi-pack index. A nested
+   git directory or git file anywhere in the work tree, a special file or a file past the blob cap refuses the export
+   before git reads the tree. A secret the run committed and deleted never reaches the export: only the final tree
+   does (P5).
+3. **The import takes exactly that commit.** After `index-pack --strict` in the quarantine, the pack's object set
+   (read from its index) must equal `rev-list --objects <tip> ^<base>`, the new commits must be exactly `[tip]` and
+   its parents exactly `[base]`; the authorship, size and path checks of D16 and D17 follow. `export.pack` is removed
+   in `settle`'s `finally` whatever the outcome (P3).
+4. **Disk.** `prepare` refuses to start below twice the base tree plus `runs.disk_max_mib` (4096) free, the export and
+   the import check free space before writing, and while the model works a watchdog walks the clone every 30 s
+   without following links: past `disk_max_mib` written, or below `runs.disk_min_free_mib` (2048) free, the whole
+   process group is stopped (`disk_cap`, `disk_full`). No file the CLI writes may pass `disk_max_mib`
+   (`RLIMIT_FSIZE`).
+5. **Lever 2: the whole CLI runs inside an outer bubblewrap of the launcher's.** `claude-fallback` starts the CLI, its
+   hooks and its own sandbox inside `sandbox.outer_command`: the system view on an empty root, the network shared
+   (the CLI talks to the provider), private `/tmp`, `/var/tmp` and `/dev/shm`, read-only binds of exactly the
+   programs and files the CLI needs (its executable, `bwrap`, `socat`, the gate and its library, `timeout`, the config
+   piece, the credential file, the authorship hook) and read-write binds of the launcher's temporary directory and the
+   working directory only. A program a run plants and some host process later runs can only see what that sandbox
+   shows: the home, the developer's repository and the module's state are not there. The gate writes its records to
+   a directory of the launcher's temporary one; the launcher appends them to the module's logs when the CLI ends, at
+   most 256 KiB each, regular files only. The authorship hook runs with the credential variable unset and its git
+   pinned to the clone (`GIT_DIR`, `GIT_CEILING_DIRECTORIES`). Nesting was measured to work (bubblewrap 0.9.0, the CLI
+   2.1.339). `sandbox.preflight` starts a nested bubblewrap before anything else; where it cannot, the launcher exits
+   3 («bubblewrap cannot start a sandbox inside another here») and starts nothing: it never drops either layer.
+6. **Bounds on everything a run makes the runner read (P2).** The model and the check run through
+   `runner.bounded_run`: a process group of their own, the head of each stream kept (4 MiB), the rest drained,
+   UTF-8 decoded with replacement characters, and the whole group stopped at its limit (`runs.timeout_min` for the
+   model, `runs.check_timeout_min`, 30, for the check). `run logs` reads at most 16 MiB of a regular file, never
+   through a link.
+7. **The gate (P1).** In a run (the launcher names the clone in `FALLBACK_MODE_WORK_ROOT`), git only reads: `status`,
+   `diff`, `log`, `show` and the other read commands pass; `commit`, `add`, `stash`, `reset`, `merge`, `rebase`,
+   `init`, `clone`, `update-ref`, a `branch` or `restore` or `apply` that writes, and every unknown subcommand are
+   refused with a pointer to the message file. `GIT_*=` assignments, `--git-dir`, `--work-tree` and `-C` or `cd`
+   outside the clone are refused. A reserve session the developer opens on his own checkout keeps the earlier rules
+   (commit on its branch, never integrate). `.git` and `HEAD` are opened without following a link, as regular files,
+   without blocking. No refusal names a path, a directory or a branch.
+
+**Two layers, measured both ways.** Each vector is refused by lever 1 through the real run path (the CLI cannot write
+`.git`), and, planted from outside as a broken first layer would leave it, contained by the second: the export, the
+check and the CLI's hooks read it only inside a sandbox, and the import takes one commit of the reviewed tree. The
+test `RunIsolationTests.test_isolation_a_hostile_run_plants_every_vector_and_only_the_reviewed_tree_comes_back`
+plants every vector at once and checks the control (the same git directory, copied aside, does run the payload on an
+ordinary `git status`).
+
+**Residuals.** A filter or `fsmonitor` program planted in the clone's configuration from outside runs inside the
+export's or the check's sandbox (no network, no home, nothing writable but the scratch directory): contained, not
+prevented. The outer sandbox shares the network, as the CLI must; what crosses it is D12's. `--attr-source` is not
+used, so the work tree's `.gitattributes` still applies built-in conversions (end of line); filter drivers exist
+only in the clone's configuration, which the run cannot write. The `export.pack` of a runner killed between export
+and import is left until the next `recover_lost` settles that run.
