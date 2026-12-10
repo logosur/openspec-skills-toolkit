@@ -28,17 +28,18 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
   seguirlos. Son secuenciales por proyecto y no comparten worktree; los pendientes esperan al terminar el modo.
 - **La credencial sale de un fichero** (configuración del módulo, `provider.auth.token_file`): el lanzador la entrega
   al proceso en su variable y nunca en una orden, un registro ni un texto.
-- **Cada run trabaja en una copia privada de su rama publicada** (un clon en un directorio temporal suyo) y nunca ve
-  el repositorio del desarrollador. Al terminar, el lanzador importa sus commits, tras comprobar los objetos, su
-  tamaño, la identidad del desarrollador y la ausencia de atribución, a una **referencia de cuarentena**
-  (`refs/fallback/<id>/<n>`), y borra la copia. Ninguna rama se mueve y nada del run se extrae a una carpeta de trabajo,
+- **Cada run trabaja en una copia privada de su rama publicada** (un clon en un directorio temporal suyo), dentro de
+  un sandbox del lanzador que envuelve toda la CLI, y nunca ve el repositorio del desarrollador. **No escribe git:**
+  edita los ficheros y deja su mensaje en `.fallback-commit-message`. Al terminar, el runner hace un solo commit del
+  árbol final sobre la base, con la identidad del desarrollador, y lo importa, tras comprobar sus objetos exactos, su
+  tamaño y la ausencia de atribución, a una **referencia de cuarentena** (`refs/fallback/<id>/<n>`), y borra la copia. Ninguna rama se mueve y nada del run se extrae a una carpeta de trabajo,
   se ejecuta fuera de un sandbox ni alimenta el run siguiente, que también parte de la rama publicada.
 - **Lo que un run envía al proveedor:** su brief, las instrucciones de su proyecto (`CLAUDE.md` y `.claude/rules`) tal
   como están en el commit revisado del que parte, los ficheros de su copia que lee y la salida de las órdenes
   permitidas. No envía las reglas ni la memoria de la máquina ni otras copias del código, y no carga ninguna
   configuración de su copia: un commit que toca `.claude/`, `.mcp.json` o `CLAUDE.local.md` no se importa.
 - **Un run no puede** leer secretos ni el almacén de cuentas de prueba, hacer push, hacer merge a ramas protegidas,
-  desplegar, usar `ask-queue` o su almacenamiento directo, ni pausar proyectos. Commitea en su copia; la supervisora
+  desplegar, usar `ask-queue` o su almacenamiento directo, ni pausar proyectos. Su trabajo es un commit; la supervisora
   revisa la cuarentena solo como datos (`run commits`, el diff sin programas externos, y antes que nada lo que lista
   `review_paths`), y después adelanta la rama, la publica y, si hace falta, repite la comprobación en la nube, por ese
   orden. Su comprobación corre en el sandbox de comprobación o en la nube, nunca en local sin sandbox.
