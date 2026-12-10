@@ -514,6 +514,15 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
 - [x] 19.7 The probes of rounds 1 to 6 fail against the new code, each in its two-layer form (refused through the
   real run path; planted from outside and contained; succeeding on the previous head). Check: the probe runs listed
   in the report of this round.
+- [x] 19.8 Hosts that cannot nest bubblewrap (the cloud test runner): the nested probe is split out of `preflight`
+  (`sandbox.nesting_problem`) and runs after the configuration refusals and before the provider is touched; the tests
+  that need both layers for real skip by that same check with the cause in the reason, and the fail-closed exit 3 is
+  checked on every host (D18.5). Check: `LauncherAuthTests` (both tests skip where nesting is unavailable),
+  `LauncherContextTests.test_launcher_a_missing_denial_refuses_to_start` (passes with nesting forced off; fails
+  without the reordering), `LauncherTests.test_launcher_refuses_with_exit_3_where_a_sandbox_cannot_start_inside_another`
+  (stub, forced check, no provider request) and
+  `LauncherTests.test_launcher_with_the_hosts_own_bubblewrap_refuses_with_exit_3_where_it_cannot_nest` (real
+  bubblewrap, skipped where it can nest). Evidence: the three failures of the cloud run 20261210-121135-6f3e.
 
 ## 13. On the context, on a real reserve provider
 

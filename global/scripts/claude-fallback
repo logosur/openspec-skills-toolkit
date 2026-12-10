@@ -281,10 +281,9 @@ def main(argv: list[str]) -> int:
         return 3
     os.environ.clear()
     os.environ.update(clean)
-    unavailable = B.preflight(clean)
+    unavailable = B.dependency_problem(clean)
     if unavailable:
         return refuse_sandbox(unavailable)
-    P.check(cfg)
 
     args, tiers = option_values(args, '--fallback-tier')
     tier = tiers[-1] if tiers else 'main'
@@ -383,6 +382,13 @@ def main(argv: list[str]) -> int:
         if gaps:
             return refuse_sandbox('the sandbox settings leave the context of this machine readable to a reserve '
                                   'run: ' + ', '.join(gaps))
+        # Last of the refusals that need no sandbox: a rejection of this configuration is then the same on every
+        # machine, and only a machine that passes them all is asked whether bubblewrap can nest (design D18.5). The
+        # provider is not touched before it.
+        unavailable = B.nesting_problem(clean)
+        if unavailable:
+            return refuse_sandbox(unavailable)
+        P.check(cfg)
         # The user's settings are not loaded in a private home, so the gate of a reserve process is named here.
         # The hooks are named by their real paths: those are what the launcher's sandbox shows (design D18).
         gate_real = os.path.realpath(gate)
