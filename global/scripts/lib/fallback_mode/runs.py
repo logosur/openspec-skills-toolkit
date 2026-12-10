@@ -98,8 +98,12 @@ def locked():
 
 
 def git(cwd: str, *args: str) -> str:
+    """git in a worktree, found from `cwd`, before any model runs there (queueing, describing a worktree). Hardened as
+    the guard's calls are: no configuration of the repository can start a program (design D14.1)."""
+    from . import guard
     try:
-        out = subprocess.run(['git', '-C', cwd, *args], capture_output=True, text=True, timeout=30)
+        out = subprocess.run(guard.git_argv(['-C', cwd, *args]), capture_output=True, text=True, timeout=30,
+                             env=guard.git_environment(global_config=True))
     except (OSError, subprocess.SubprocessError) as exc:
         raise RunError(f'fallback-mode: {cwd} is not a usable git worktree: {exc}')
     if out.returncode:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 from urllib.parse import urlparse
@@ -169,6 +170,36 @@ def temporary_base() -> str:
     raise ValueError('no temporary directory outside the Claude temporary roots')
 
 
+RUNS_TEMP_LABEL = 'temporary files of every reserve run'
+SYSTEM_TEMP_LABEL = 'system temporary directory'
+SYSTEM_TEMP_DIRS = ('/tmp', '/var/tmp', '/dev/shm')
+# Denied whole, with the run's own places below them re-opened (an allow-list), like the home (design D14.5).
+ALLOW_LIST_ROOTS = (HOME_LABEL, RUNS_TEMP_LABEL, SYSTEM_TEMP_LABEL)
+
+
+def runs_temp_root() -> str:
+    """The one parent of every reserve run's temporary directory (its private home, its CLI's temporary files, its
+    check's): `<base>/fallback-runs-<uid>`. It is denied whole to every run, and each run's sandbox re-opens its own
+    directory only, so a run never reads the brief, home or tool output of another run, of this project or another."""
+    return os.path.join(temporary_base(), f'fallback-runs-{os.getuid()}')
+
+
+def run_temporary(prefix: str) -> str:
+    """A new private directory for one run (or its check) under `runs_temp_root()`, created 0700 in a 0700 parent
+    owned by the user; ValueError when the parent is not one."""
+    root = runs_temp_root()
+    try:
+        os.mkdir(root, 0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(root)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise ValueError(f'the temporary root of reserve runs is not a directory of this user: {root}')
+    if stat.S_IMODE(info.st_mode) != 0o700:
+        os.chmod(root, 0o700)
+    return os.path.realpath(tempfile.mkdtemp(prefix=prefix, dir=root))
+
+
 def mandatory_denials() -> list[tuple[str, str]]:
     """(label, real path) of what no reserve run may read of this machine, whatever its piece says (design D12).
 
@@ -218,6 +249,11 @@ def mandatory_denials() -> list[tuple[str, str]]:
     if vault:
         entries.append(('notes vault', vault))
     entries += [(CLAUDE_TEMP_LABEL, root) for root in claude_temp_roots()]
+    try:
+        entries.append((RUNS_TEMP_LABEL, runs_temp_root()))
+    except ValueError:
+        pass   # no temporary base at all: the launcher refuses to start before it needs one
+    entries += [(SYSTEM_TEMP_LABEL, path) for path in SYSTEM_TEMP_DIRS if os.path.isdir(path)]
     return [(label, os.path.realpath(os.path.expanduser(path))) for label, path in entries]
 
 
@@ -259,7 +295,7 @@ def context_gaps(settings: dict, mandatory=None) -> list[str]:
     kept_in = permissions.get('blockFileToolReadsOutsideWorkingDirectories') is True
     gaps = []
     for label, path in (mandatory if mandatory is not None else mandatory_denials()):
-        home = label == HOME_LABEL
+        home = label in ALLOW_LIST_ROOTS
         closed = any(_covers(entry, path) for entry in denied) \
             and not any(_reopens(entry, path, home) for entry in readable)
         tools = kept_in if home else kept_in and all(_tool_closes(rules, tool, path) for tool in ('Read', 'Edit'))
@@ -271,17 +307,64 @@ def context_gaps(settings: dict, mandatory=None) -> list[str]:
 def _git_directories(work: str) -> list[str]:
     """The git directory and the common git directory of a worktree (a linked worktree keeps its objects and refs in
     the main checkout's), or nothing outside a repository."""
+    from . import guard
     found = []
     for option in ('--absolute-git-dir', '--git-common-dir'):
         try:
-            done = subprocess.run(['git', 'rev-parse', '--path-format=absolute', option], cwd=work,
-                                  capture_output=True, text=True, timeout=10)
+            done = subprocess.run(guard.git_argv(['rev-parse', '--path-format=absolute', option]), cwd=work,
+                                  capture_output=True, text=True, timeout=10, env=guard.git_environment())
         except (OSError, subprocess.SubprocessError):
             return []
         if done.returncode or not done.stdout.strip():
             return []
         found.append(os.path.realpath(done.stdout.strip()))
     return found
+
+
+# Top-level entries of the common git directory a run writes legitimately: its objects, its branch, the reflogs, its own
+# worktree's directory, and `packed-refs` (masking it absent makes every ref operation fatal; the refs it holds are
+# recorded and put back by the runner).
+GIT_WRITABLE = ('objects', 'refs', 'logs', 'worktrees', 'packed-refs')
+# Denied even when absent (the CLI masks an absent path): what git acts on in another checkout or in every one.
+# `commondir` and `gitdir` of the common directory are left to the runner's record: a mask there breaks `git fsck`.
+GIT_ABSENT_DENIALS = (
+    'MERGE_HEAD', 'MERGE_MSG', 'MERGE_MODE', 'MERGE_RR', 'MERGE_AUTOSTASH', 'ORIG_HEAD', 'FETCH_HEAD',
+    'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD', 'AUTO_MERGE', 'SQUASH_MSG', 'BISECT_LOG', 'BISECT_START',
+    'BISECT_TERMS', 'BISECT_HEAD', 'BISECT_EXPECTED_REV', 'shallow', 'index', 'info', 'hooks', 'config',
+    'config.worktree', 'modules', 'rebase-merge', 'rebase-apply', 'sequencer', 'rr-cache', 'description',
+    'objects/info/alternates', 'objects/info/http-alternates', 'objects/info/commit-graph',
+    'objects/info/commit-graphs')
+# Of the run's own worktree directory: the pointers that say where its common directory and checkout are, and its
+# own configuration.
+GIT_OWN_DENIALS = ('commondir', 'gitdir', 'config.worktree')
+
+
+def git_write_denials(work: str) -> list[str]:
+    """What a run may not write of its repository although the CLI lets it write the common git directory (design
+    D14.2): every top-level entry of the common directory but `GIT_WRITABLE`, the names of `GIT_ABSENT_DENIALS`
+    whether or not they exist, the directory of every other worktree whole, the pointers of its own worktree
+    directory and the worktree's `.git` pointer. Nothing for a main checkout (no reserve run works there) or outside a
+    repository."""
+    found = _git_directories(work)
+    if len(found) != 2 or found[0] == found[1]:
+        return []
+    own, common = found
+    denied = [os.path.join(work, '.git')]
+    try:
+        names = os.listdir(common)
+    except OSError:
+        names = []
+    denied += [os.path.join(common, name) for name in sorted(names) if name not in GIT_WRITABLE]
+    denied += [os.path.join(common, name) for name in GIT_ABSENT_DENIALS]
+    worktrees = os.path.join(common, 'worktrees')
+    try:
+        others = sorted(os.listdir(worktrees))
+    except OSError:
+        others = []
+    denied += [os.path.join(worktrees, name) for name in others
+               if os.path.realpath(os.path.join(worktrees, name)) != own]
+    denied += [os.path.join(own, name) for name in GIT_OWN_DENIALS]
+    return list(dict.fromkeys(os.path.realpath(path) if os.path.lexists(path) else path for path in denied))
 
 
 def _shebang(path: str) -> str | None:
@@ -347,16 +430,19 @@ def settings(cfg: dict, cwd: str, temporary: str, extra_deny=(), mandatory=None,
     home = dict(mandatory).get(HOME_LABEL) or os.path.realpath(os.path.expanduser('~'))
     if home == os.sep:
         raise ValueError('the home directory is the root of the filesystem; no allow-list can be built')
+    roots = list(dict.fromkeys([home, *(path for label, path in mandatory if label in ALLOW_LIST_ROOTS)]))
+    if os.sep in roots:
+        raise ValueError('a location denied whole is the root of the filesystem; no allow-list can be built')
     # An empty entry (no credential file configured) denies nothing. The mandatory locations of the machine's context
     # are denied whatever the piece says.
     denied = list(dict.fromkeys(_real_paths(
         value for value in (*sandbox['deny_read'], *sandbox['other_checkouts'], *extra_deny,
                             *(path for _label, path in mandatory))
         if isinstance(value, str) and value.strip())))
-    others = [path for path in denied if path != home]
+    others = [path for path in denied if path not in roots]
 
     def reopening(path):
-        return path == home or _covers(path, home) or any(_reopens(path, entry, False) for entry in others)
+        return any(_covers(path, root) for root in roots) or any(_reopens(path, entry, False) for entry in others)
 
     work = os.path.realpath(cwd)
     temp = os.path.realpath(temporary)
@@ -369,8 +455,9 @@ def settings(cfg: dict, cwd: str, temporary: str, extra_deny=(), mandatory=None,
                 *_real_paths(value for value in sandbox.get('allow_read', []) if isinstance(value, str) and value.strip())]
     readable = list(dict.fromkeys([*(path for path, _role in required),
                                    *(path for path in optional if not reopening(path))]))
-    # The home cannot be a file-tool deny rule: the worktree lies below it. The file tools are kept to the working
-    # directories instead, and every other location keeps its own rules.
+    # The home and the temporary directories cannot be file-tool deny rules: the worktree and the run's temporary
+    # directory lie below them. The file tools are kept to the working directories instead, and every other location
+    # keeps its own rules.
     file_denied = list(dict.fromkeys([*others, *_inherited_additional_directories()]))
     providers = [_host(cfg['provider']['base_url'])]
     health = cfg['provider'].get('health_url', '')
@@ -394,6 +481,7 @@ def settings(cfg: dict, cwd: str, temporary: str, extra_deny=(), mandatory=None,
             'excludedCommands': [],
             'filesystem': {
                 'allowWrite': [work, temp],
+                'denyWrite': git_write_denials(work),
                 'denyRead': denied,
                 'allowRead': readable,
             },

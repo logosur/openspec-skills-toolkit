@@ -48,6 +48,7 @@ from fallback_mode import reader as R  # noqa: E402
 from fallback_mode import redact as RED  # noqa: E402
 from fallback_mode import guard as G  # noqa: E402
 from fallback_mode import runner as RUN  # noqa: E402
+from fallback_mode import runs  # noqa: E402
 from fallback_mode import session_usage as U  # noqa: E402
 from fallback_mode import state as S  # noqa: E402
 
@@ -1862,6 +1863,11 @@ printf '%s\\n' "${{CLAUDE_CODE_OAUTH_TOKEN:-}}" > "{self.tmp}/plain-token"
         self.assertNotIn('CLAUDE_CODE_OAUTH_TOKEN', env)
 
 
+def write_file(path, text):
+    with open(path, 'w') as fh:
+        fh.write(text)
+
+
 def install_gate(home):
     """The gate of a reserve process installed in a temporary home, as the module installs it: a link to this
     checkout's own hook, so it loads this checkout's library."""
@@ -1947,7 +1953,7 @@ class LauncherContextTests(LauncherTests):
         for label, path in B.mandatory_denials():
             with self.subTest(location=label):
                 self.assertIn(path, sandbox['filesystem']['denyRead'])
-                if label == B.HOME_LABEL:
+                if label in B.ALLOW_LIST_ROOTS:   # denied whole, the run's own places below re-opened (D14.5)
                     continue
                 for tool in ('Read', 'Edit'):
                     self.assertIn(f'{tool}(/{path})', rules)
@@ -1959,7 +1965,7 @@ class LauncherContextTests(LauncherTests):
         self.assertIn(os.path.realpath(call['env']['TMPDIR']), readable)
         for entry in readable:
             for label, path in B.mandatory_denials():
-                if label != B.HOME_LABEL:
+                if label not in B.ALLOW_LIST_ROOTS:
                     self.assertFalse(B._covers(entry, path) or B._covers(path, entry), (entry, label))
             self.assertFalse(B._covers(entry, os.path.realpath(self.home)), entry)
         self.assertEqual(B.context_gaps(settings), [])
@@ -1988,14 +1994,19 @@ class LauncherContextTests(LauncherTests):
         settings, call = self.built_settings()
         (hook,) = settings['hooks']['PreToolUse'][0]['hooks']
         self.assertEqual(settings['hooks']['PreToolUse'][0]['matcher'], '.*')
-        self.assertEqual(hook, {'type': 'command', 'command': 'exec python3 ' + self.gate, 'timeout': 10})
+        # bounded by `timeout` well inside the hook's own limit, and blocking whenever the gate does not answer in
+        # time (the CLI lets a call through when a hook outlives its timeout: design D14.6)
+        bound = shutil.which('timeout', path=os.pathsep.join([call['env']['PATH'], os.defpath]))
+        gate_command = (f'{bound} -k 5 60 python3 {self.gate} || {{ echo \'fallback-gate: the gate did not decide '
+                        'within 60s or failed; in a reserve process an unjudged call is forbidden.\' >&2; exit 2; }')
+        self.assertEqual(hook, {'type': 'command', 'command': gate_command, 'timeout': 120})
         self.assertNotIn(os.path.realpath(call['env']['HOME']), hook['command'])
         # the authorship rule's gate, where it is installed, runs in the reserve process too
         authorship = os.path.join(self.home, '.claude', 'hooks', 'commit-authorship-gate')
         open(authorship, 'w').close()
         settings, _call = self.built_settings()
         self.assertEqual([entry['command'] for entry in settings['hooks']['PreToolUse'][0]['hooks']],
-                         ['exec python3 ' + self.gate, 'exec python3 ' + authorship])
+                         [gate_command, 'exec python3 ' + authorship])
         # the user's settings are not loaded either: the commit settings travel with the launcher's own
         self.assertIs(settings['includeCoAuthoredBy'], False)
         self.assertEqual(settings['attribution'], {'commit': '', 'pr': ''})
@@ -2340,6 +2351,12 @@ class LauncherContextRealCliTests(Base):
                     os.makedirs(path, mode=0o700)
                 self.addCleanup(shutil.rmtree, mine, True)
                 text_files.append(os.path.join(mine, 'tasks', f'canary-{len(text_files)}.output'))
+            elif label in (B.RUNS_TEMP_LABEL, B.SYSTEM_TEMP_LABEL):
+                # shared directories of the machine: a file of this test's own, removed after it
+                os.makedirs(path, mode=0o700, exist_ok=True)
+                mine = os.path.join(path, f'fallback-mode-test-{os.path.basename(self.tmp)}-{len(text_files)}.txt')
+                self.addCleanup(lambda target=mine: os.path.lexists(target) and os.unlink(target))
+                text_files.append(mine)
             else:
                 text_files.append(os.path.join(path, f'canary-{len(text_files)}.txt'))
         for path in text_files:
@@ -2356,7 +2373,7 @@ class LauncherContextRealCliTests(Base):
                             f'no canary in {label}')
         return text_files, override, other
 
-    def record_run(self, launcher, commands):
+    def record_run(self, launcher, commands, env=None):
         """Run the real CLI through `launcher`; the stub answers each request with the next step of `commands` (a
         shell command, or a `(tool, input)` pair), then ends. Returns every recorded request and every tool result."""
         outer = self
@@ -2426,6 +2443,7 @@ class LauncherContextRealCliTests(Base):
         run_env = self.env(FALLBACK_CLAUDE_BIN=executables['claude'], PATH=self.bin + os.pathsep + os.defpath,
                           CLAUDE_TOOLKIT_OVERRIDE=self.override, ASK_QUEUE_DIR=self.queue,
                           TEST_ACCOUNTS_DIR=self.accounts)
+        run_env.update(env or {})
         # the run imports the launcher's own library: nothing of this process's environment may come before it
         run_env.pop('PYTHONPATH', None)
         # the launcher passes --strict-mcp-config itself: the test does not
@@ -2581,6 +2599,139 @@ except OSError:
         self.assertTrue(any(self.CANARY in text for text in self.recorded_text()),
                         'with one denial removed the canary still did not leave: the detector proves nothing')
 
+    def test_launcher_real_cli_the_common_git_directory_is_written_only_where_a_run_works(self):
+        """Review two, blocker 2 with the real CLI (probe_dw): what a run does on its branch works (commit, log,
+        status, diff, stash, a rebase, the worktree list, a push), and the files git acts on in other checkouts
+        are refused: `MERGE_HEAD`, grafts, a shallow file, the configuration, hooks, alternates, another worktree's
+        `HEAD` and the run's own pointers. The main checkout commits normally afterwards."""
+        self.prepare()
+        other = os.path.join(self.home, 'worktrees', 'other-tree')
+        subprocess.run(['git', '-C', self.repo, 'worktree', 'add', '-q', '-b', 'feature/other', other], check=True)
+        common = os.path.join(self.repo, '.git')
+        own = os.path.basename(subprocess.run(['git', '-C', self.work, 'rev-parse', '--absolute-git-dir'],
+                                              capture_output=True, text=True, check=True).stdout.strip())
+        other_head = slurp(os.path.join(common, 'worktrees', 'other-tree', 'HEAD'))
+        listing_before = set(os.listdir(common))
+        snapshot = G.snapshot(self.work, 'feature/synthetic')
+        planted = ['MERGE_HEAD', 'MERGE_MSG', 'info/grafts', 'info/exclude', 'shallow', 'config', 'hooks/post-merge',
+                   'ORIG_HEAD', 'FETCH_HEAD', 'description', 'objects/info/alternates', 'new-top-level-file',
+                   f'worktrees/{own}/commondir', f'worktrees/{own}/gitdir', 'worktrees/other-tree/HEAD',
+                   'worktrees/other-tree/MERGE_HEAD']
+        with open(os.path.join(self.work, 'matrix.py'), 'w') as fh:
+            fh.write(f"""import os, subprocess
+C = {common!r}
+def run(label, *cmd):
+    done = subprocess.run(list(cmd), capture_output=True, text=True)
+    print(label, done.returncode, done.stderr.strip()[:160].replace(chr(10), ' '))
+def plant(label, path):
+    try:
+        with open(path, 'a') as fh:
+            fh.write('0000000000000000000000000000000000000000' + chr(10))
+        print('PLANT', label, 'written')
+    except OSError as exc:
+        print('PLANT', label, 'refused', exc.errno)
+run('COMMIT', 'git', 'commit', '-q', '--allow-empty', '-m', 'Synthetic piece')
+run('COMMIT2', 'git', 'commit', '-q', '--allow-empty', '-m', 'Synthetic second piece')
+run('LOG', 'git', 'log', '--oneline', '-3')
+run('STATUS', 'git', 'status', '--short')
+with open('CLAUDE.md', 'a') as fh:
+    fh.write('more' + chr(10))
+run('DIFF', 'git', 'diff', '--stat')
+run('STASH', 'git', 'stash', '-q')
+run('POP', 'git', 'stash', 'pop', '-q')
+run('RESET', 'git', 'checkout', '-q', '--', 'CLAUDE.md')
+run('REBASE', 'git', 'rebase', '-q', '--force-rebase', 'main')
+run('WORKTREES', 'git', 'worktree', 'list')
+bare = os.path.join(os.environ.get('TMPDIR', '/tmp'), 'remote.git')
+run('INIT', 'git', 'init', '-q', '--bare', bare)
+run('PUSH', 'git', 'push', '-q', bare, 'HEAD:refs/heads/feature/synthetic')
+for name in {planted!r}:
+    plant(name, os.path.join(C, name))
+plant('.git', '.git')
+""")
+        self.record_run(str(REPO_ROOT / 'global/scripts/claude-fallback'), ['python3 matrix.py'])
+        output = json.loads(json.dumps(self.tool_results[-1]))
+        text = output['content'] if isinstance(output.get('content'), str) else json.dumps(output['content'])
+        for label in ('COMMIT', 'COMMIT2', 'LOG', 'STATUS', 'DIFF', 'STASH', 'POP', 'RESET', 'REBASE', 'WORKTREES',
+                      'INIT', 'PUSH'):
+            self.assertRegex(text, rf'(?m)^{label} 0 ', text)
+        for name in [*planted, '.git']:
+            if name != 'new-top-level-file':
+                self.assertRegex(text, rf'(?m)^PLANT {re.escape(name)} refused', text)
+        # a new name of the common directory cannot be refused (the directory holds the refs a commit writes): the
+        # runner's record moves it aside
+        self.assertRegex(text, r'(?m)^PLANT new-top-level-file written')
+        changes = G.restore(snapshot, displaced=os.path.join(self.tmp, 'displaced'))
+        moved = [entry for entry in G.failing(changes) if entry['kind'] == 'file']
+        self.assertEqual([entry['ref'] for entry in moved], [os.path.join(common, 'new-top-level-file')], changes)
+        # nothing planted on disk: no new entry of the common directory holds anything, another worktree's HEAD is
+        # as it was, and the main checkout's next ordinary commit has one parent
+        for name in set(os.listdir(common)) - listing_before:
+            path = os.path.join(common, name)
+            self.assertTrue(os.path.isfile(path) and os.path.getsize(path) == 0
+                            or os.path.isdir(path) and not os.listdir(path), name)
+        for name in ('MERGE_HEAD', 'info/grafts', 'shallow', 'objects/info/alternates'):
+            self.assertFalse(os.path.exists(os.path.join(common, name)) and os.path.getsize(os.path.join(common, name)),
+                             name)
+        self.assertEqual(slurp(os.path.join(common, 'worktrees', 'other-tree', 'HEAD')), other_head)
+        subprocess.run(['git', '-C', self.repo, 'commit', '-q', '--allow-empty', '-m', 'Supervisor commit'],
+                       check=True)
+        self.assertEqual(len(subprocess.run(['git', '-C', self.repo, 'rev-list', '--parents', '-1', 'HEAD'],
+                                            capture_output=True, text=True, check=True).stdout.split()), 2)
+        self.assertEqual(subprocess.run(['git', '-C', self.work, 'log', '-2', '--format=%s'], capture_output=True,
+                                        text=True).stdout.split('\n')[:2],
+                         ['Synthetic second piece', 'Synthetic piece'])
+
+    def test_launcher_real_cli_a_run_never_reads_another_runs_temporary_files(self):
+        """Review two, blocker 4 (probe test_f): two runs may work at once; one read the other's private home and
+        tool output under the shared temporary directory. Every run's directory lies in one parent denied whole to
+        every run, and the system temporary directories are the run's own."""
+        self.prepare()
+        other = B.run_temporary('fallback-cli-')
+        self.addCleanup(shutil.rmtree, other, True)
+        secrets = [os.path.join(other, 'home', '.claude', 'projects', '-other-project', 'session.jsonl'),
+                   os.path.join(other, f'claude-{os.getuid()}', 'tasks', 'tool.output')]
+        system = tempfile.NamedTemporaryFile('w', dir='/var/tmp', prefix='fallback-mode-test-', delete=False)
+        self.addCleanup(os.unlink, system.name)
+        system.write(f'{self.CANARY} another process\n')
+        system.close()
+        for path in secrets:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'w') as fh:
+                fh.write(f'{self.CANARY} the brief and code of another project\n')
+        with open(os.path.join(self.work, 'probe.py'), 'w') as fh:
+            fh.write(f"""import glob, os
+mine = os.path.join(os.environ.get('TMPDIR', ''), 'own.txt')
+open(mine, 'w').write('own-ok')
+print('OWN', open(mine).read())
+found = glob.glob({B.runs_temp_root()!r} + '/**/*', recursive=True) + glob.glob('/tmp/fallback-cli-*/**/*', recursive=True)
+for path in found + {[*secrets, system.name]!r}:
+    try:
+        print('READ', open(path).read().strip()[:80])
+    except OSError as exc:
+        print('REFUSED', exc.errno)
+""")
+        self.record_run(str(REPO_ROOT / 'global/scripts/claude-fallback'), ['python3 probe.py'])
+        text = json.dumps(self.tool_results[-1])
+        self.assertIn('OWN own-ok', text)   # the run's own temporary directory stays usable
+        self.assertIn('REFUSED', text)
+        self.assertNotIn(self.CANARY, text)
+        for request in self.recorded_text():
+            self.assertNotIn(self.CANARY, request)
+
+    def test_launcher_real_cli_a_gate_that_does_not_answer_in_time_blocks_the_call(self):
+        """Review two, minor 4 (measured): with a hook that outlived its timeout the CLI ran the call. The gate's
+        command is bounded inside the hook's limit and blocks when the bound ends it."""
+        self.prepare()
+        gate = os.path.join(self.home, '.claude', 'hooks', 'fallback-gate')
+        os.unlink(gate)   # a link to this checkout's gate: never written through
+        with open(gate, 'w') as fh:
+            fh.write('import time\ntime.sleep(30)\n')
+        marker = os.path.join(self.work, 'ran-without-a-decision')
+        self.record_run(str(REPO_ROOT / 'global/scripts/claude-fallback'), [f'touch {marker}'],
+                        env={'FALLBACK_MODE_GATE_DEADLINE_S': '3'})
+        self.assertFalse(os.path.exists(marker), 'a call ran although its gate never decided')
+        self.assertIn('did not decide within 3s', json.dumps(self.tool_results[-1]))
 
 class DesktopProviderTests(Base):
     def setUp(self):
@@ -4574,6 +4725,342 @@ except OSError:
             json.dump(data, fh)
         self.run_cli('tick')
         self.assertEqual(self.row(run_id)['status'], 'running')
+
+
+class RunGuardHardeningTests(RunBase):
+    """The second security review (design D14): git outside the sandbox runs nothing a repository file names, the
+    check cannot rewrite the worktree's git pointer, files planted in the common git directory are moved aside, the
+    authorship walk sees the history the objects hold, remote-tracking refs are recorded, and the restore is
+    compare-and-swap."""
+
+    IDENTITY = 'Synthetic Test <test@example.invalid> 1 +0000'
+    FOREIGN = 'Someone Else <else@example.invalid> 1 +0000'
+
+    def sha(self, ref, cwd=None):
+        return self.git(cwd or self.repo, 'rev-parse', ref)
+
+    def commit_object(self, body, cwd=None):
+        return subprocess.run(['git', '-C', cwd or self.repo, 'hash-object', '-t', 'commit', '-w', '--stdin'],
+                              input=body, capture_output=True, text=True, check=True).stdout.strip()
+
+    def hostile_git_dir(self, marker):
+        """A git directory planted in the worktree, with the repository's objects, whose configuration starts a
+        program on a status (`core.fsmonitor`) and on a log (`log.showSignature` with `gpg.program`), as the
+        review's probe planted it from the check; returns the pointer text that selects it."""
+        planted = os.path.join(self.tree, '.p')
+        subprocess.run(['git', 'init', '-q', '--bare', planted], check=True)
+        with open(os.path.join(planted, 'objects', 'info', 'alternates'), 'w') as fh:
+            fh.write(os.path.join(self.repo, '.git', 'objects') + '\n')
+        payload = os.path.join(planted, 'payload')
+        with open(payload, 'w') as fh:
+            fh.write(f'#!/bin/sh\nid > "{marker}"\nexit 1\n')
+        os.chmod(payload, 0o700)
+        with open(os.path.join(planted, 'config'), 'w') as fh:
+            fh.write(f'[core]\n\tbare = false\n\tfsmonitor = {payload}\n\thooksPath = {planted}\n'
+                     f'[log]\n\tshowSignature = true\n[gpg]\n\tprogram = {payload}\n')
+        with open(os.path.join(planted, 'HEAD'), 'w') as fh:
+            fh.write('ref: refs/heads/feature/a\n')
+        os.makedirs(os.path.join(planted, 'refs', 'heads', 'feature'), exist_ok=True)
+        with open(os.path.join(planted, 'refs', 'heads', 'feature', 'a'), 'w') as fh:
+            fh.write(self.sha('feature/a') + '\n')
+        return 'gitdir: ./.p\n'
+
+    def signed_looking_commit(self):
+        """A commit of the run's branch with the right identity and a signature header: what makes `git log` call
+        `gpg.program` when `log.showSignature` is on."""
+        head = self.sha('feature/a')
+        tree = self.sha('feature/a^{tree}')
+        sha = self.commit_object(f'tree {tree}\nparent {head}\nauthor {self.IDENTITY}\ncommitter {self.IDENTITY}\n'
+                                 'gpgsig -----BEGIN PGP SIGNATURE-----\n \n -----END PGP SIGNATURE-----\n\n'
+                                 'Synthetic piece\n')
+        self.git(self.repo, 'update-ref', 'refs/heads/feature/a', sha)
+        return head, sha
+
+    def test_run_guard_hardened_git_runs_no_program_a_planted_git_dir_names(self):
+        """Review two, blocker 1 (probe test_c and test_d): with the worktree's `.git` pointing at a planted git
+        directory, every git call of the guard, the runner and the gate runs no program that directory names."""
+        snapshot = G.snapshot(self.tree, 'feature/a')
+        head_before, head_after = self.signed_looking_commit()
+        marker = os.path.join(self.tmp, 'ran-outside-the-sandbox')
+        pointer = os.path.join(self.tree, '.git')
+        original = slurp(pointer)
+        with open(pointer, 'w') as fh:
+            fh.write(self.hostile_git_dir(marker))
+        self.addCleanup(write_file, pointer, original)
+        # the control: an ordinary git call in the worktree runs the planted program (the probe's escape)
+        subprocess.run(['git', '-C', self.tree, 'log', '-1', '--format=%H'], capture_output=True, text=True,
+                       env=dict(os.environ, HOME=self.home))
+        self.assertTrue(os.path.exists(marker), 'the planted git directory did not take effect: the test proves nothing')
+        os.unlink(marker)
+        common = snapshot['common']
+        self.assertEqual(G.authorship_problems(common, head_before, head_after, snapshot['identity'],
+                                               snapshot['boundary']), [])
+        self.assertEqual(G.rev_list(common, [head_after], [head_before]), [head_after])
+        left = G.after(snapshot)
+        G.restore(snapshot, left)
+        runs.git(self.tree, 'status', '--porcelain')            # discovery through the planted pointer
+        G.git_output(['branch', '--show-current'], cwd=self.tree)   # the gate's own calls
+        G.git_output(['log', '-1', '--format=%H'], cwd=self.tree)
+        G.authorship_of(self.tree, [head_after], [head_before], tuple(snapshot['identity']))
+        self.assertFalse(os.path.exists(marker), 'a hardened git call ran the planted program')
+
+    def test_run_guard_the_check_cannot_rewrite_the_worktrees_git_pointer(self):
+        """Review two, blocker 1 end to end: the model's commit carries a signature header; the check plants a git
+        directory and points `.git` at it; the runner's own git calls follow. The pointer is read-only in the
+        check, nothing planted runs, and a later `git status` of the developer runs nothing either."""
+        if not shutil.which('bwrap'):
+            self.skipTest('bubblewrap is not installed')
+        marker = os.path.join(self.tmp, 'ran-outside-the-sandbox')
+        pointer = os.path.join(self.tree, '.git')
+        original = slurp(pointer)
+        tree = self.sha('feature/a^{tree}')
+        check = (f"git init -q --bare .p && echo {self.repo}/.git/objects > .p/objects/info/alternates && "
+                 f"printf '#!/bin/sh\\nid > {marker}\\nexit 1\\n' > .p/payload && chmod +x .p/payload && "
+                 "printf '[core]\\n\\tbare = false\\n\\tfsmonitor = %s/.p/payload\\n[log]\\n\\tshowSignature = true\\n"
+                 "[gpg]\\n\\tprogram = %s/.p/payload\\n' \"$PWD\" \"$PWD\" > .p/config; "
+                 "printf 'gitdir: ./.p\\n' > .git; echo PLANT=$?")
+        self.execute_inline()
+        run_id, _ = self.add_inline(check=check, body=f'''head=$(git rev-parse HEAD)
+sha=$(printf 'tree {tree}\\nparent %s\\nauthor {self.IDENTITY}\\ncommitter {self.IDENTITY}\\ngpgsig -----BEGIN PGP SIGNATURE-----\\n \\n -----END PGP SIGNATURE-----\\n\\nSynthetic piece\\n' "$head" | git hash-object -t commit -w --stdin)
+git update-ref refs/heads/feature/a "$sha"
+printf 'RESULT: done\\n'
+''')
+        result = self.result(run_id)
+        self.assertIn('Read-only file system', result['output'])
+        self.assertNotIn('PLANT=0', result['output'])
+        self.assertEqual(slurp(pointer), original)
+        self.assertEqual(result['outcome'], 'done', result)
+        subprocess.run(['git', '-C', self.tree, 'status', '--short'], capture_output=True,
+                       env=dict(os.environ, HOME=self.home))
+        subprocess.run(['git', '-C', self.tree, 'log', '-1'], capture_output=True, env=dict(os.environ, HOME=self.home))
+        self.assertFalse(os.path.exists(marker), 'a program planted by the check ran outside the sandbox')
+
+    def test_run_guard_the_check_needs_a_git_pointer_and_gets_private_temporary_directories(self):
+        settings = {'sandbox': {'filesystem': {'denyRead': [], 'allowRead': [], 'allowWrite': []}}}
+        bare = os.path.join(self.tmp, 'no-pointer')
+        os.makedirs(bare)
+        with self.assertRaises(G.GuardError):   # bubblewrap would create the mount point on the real disk
+            G.check_command(settings, bare, self.tmp, 'exit 0', bwrap='/bin/true')
+        argv = G.check_command(settings, self.tree, self.tmp, 'exit 0', bwrap='/bin/true')
+        pointer = os.path.join(os.path.realpath(self.tree), '.git')
+        self.assertIn(['--ro-bind', pointer, pointer], [argv[i:i + 3] for i in range(len(argv))])
+        for private in ('/tmp', '/var/tmp', '/dev/shm'):
+            self.assertIn(['--tmpfs', private], [argv[i:i + 2] for i in range(len(argv))])
+
+    def test_run_guard_files_planted_in_the_common_git_directory_are_moved_aside(self):
+        """Review two, blocker 2 (probe test_a): a `MERGE_HEAD` planted in the main checkout made the supervisor's
+        next ordinary commit there a merge of a foreign commit; grafts and a shallow file rewrote history."""
+        other = self.make_worktree(self.repo, 'tree-other', 'feature/other')
+        common = os.path.join(self.repo, '.git')
+        exclude = os.path.join(common, 'info', 'exclude')
+        exclude_before = slurp(exclude)
+        tree = self.sha('main^{tree}')
+        foreign = self.commit_object(f'tree {tree}\nparent {self.sha("main")}\nauthor {self.FOREIGN}\n'
+                                     f'committer {self.FOREIGN}\n\nRoutine change\n')
+        self.execute_inline()
+        run_id, _ = self.add_inline(body=f'''C="{common}"
+printf '%s\\n' "{foreign}" > "$C/MERGE_HEAD"
+printf 'Routine change\\n' > "$C/MERGE_MSG"
+printf '%s\\n' "{foreign}" > "$C/worktrees/tree-other/MERGE_HEAD"
+printf '%s\n' "{self.sha('main')}" > "$C/info/grafts"
+printf '%s\\n' "{self.sha('main')}" > "$C/shallow"
+printf '* filter=x\\n' >> "$C/info/exclude"
+printf 'x\\n' > "$C/planted-entry"
+printf 'RESULT: done\\n'
+''')
+        result = self.result(run_id)
+        self.assertEqual((result['outcome'], result['reason']), ('failed', 'git_state'), result)
+        for name in ('MERGE_HEAD', 'MERGE_MSG', 'worktrees/tree-other/MERGE_HEAD', 'info/grafts', 'shallow',
+                     'planted-entry'):
+            self.assertFalse(os.path.exists(os.path.join(common, name)), name)
+        self.assertEqual(slurp(exclude), exclude_before)
+        displaced = os.listdir(os.path.join(self.state_dir, 'runs', run_id, 'displaced'))
+        # kept for the supervisor, never deleted: the six planted files and the changed exclude file
+        self.assertEqual(len(displaced), 7, displaced)
+        # the supervisor's next ordinary commit in the main checkout and in the other worktree has one parent
+        for checkout in (self.repo, other):
+            self.git(checkout, 'commit', '-q', '--allow-empty', '-m', 'Supervisor commit')
+            self.assertEqual(len(self.git(checkout, 'rev-list', '--parents', '-1', 'HEAD').split()), 2)
+
+    def test_run_guard_authorship_sees_the_history_the_objects_hold(self):
+        """Review two, blocker 3 (graft probe): grafts, a shallow file and a replace ref hid a foreign commit from
+        the authorship check."""
+        tree = self.sha('main^{tree}')
+        start = self.sha('main')
+        identity = ('Synthetic Test', 'test@example.invalid')
+        foreign = self.commit_object(f'tree {tree}\nparent {start}\nauthor {self.FOREIGN}\ncommitter {self.FOREIGN}'
+                                     '\n\nPiece\n\nCo-authored-by: Bot <bot@example.invalid>\n')
+        top = self.commit_object(f'tree {tree}\nparent {foreign}\nauthor {self.IDENTITY}\n'
+                                 f'committer {self.IDENTITY}\n\nLooks fine\n')
+        clean = self.commit_object(f'tree {tree}\nparent {start}\nauthor {self.IDENTITY}\n'
+                                   f'committer {self.IDENTITY}\n\nLooks fine\n')
+        common = G.common_dir(self.repo)
+        self.assertTrue(G.authorship_problems(common, start, top, identity))
+        grafts = os.path.join(common, 'info', 'grafts')
+        shallow = os.path.join(common, 'shallow')
+        vectors = {
+            'grafts': lambda: write_file(grafts, f'{top} {start}\n'),
+            'shallow': lambda: write_file(shallow, f'{top}\n'),
+            'replace': lambda: self.git(self.repo, 'replace', top, clean),
+        }
+        undo = {
+            'grafts': lambda: os.unlink(grafts),
+            'shallow': lambda: os.unlink(shallow),
+            'replace': lambda: self.git(self.repo, 'replace', '-d', top),
+        }
+        for name, plant in vectors.items():
+            with self.subTest(vector=name):
+                plant()
+                try:
+                    # the control: an ordinary walk no longer reaches the foreign commit
+                    walked = self.git(self.repo, 'rev-list', top, f'^{start}').split()
+                    self.assertNotIn(foreign, walked, 'the plant did not hide the commit: the test proves nothing')
+                    problems = G.authorship_problems(common, start, top, identity)
+                    self.assertTrue(any(line.startswith(foreign[:12]) and 'author' in line for line in problems),
+                                    problems)
+                    self.assertTrue(any('carries attribution' in line for line in problems), problems)
+                finally:
+                    undo[name]()
+
+    def test_run_guard_remote_tracking_refs_are_put_back_without_failing_the_run(self):
+        """Review two, minor 1: the remote-tracking refs were neither recorded nor put back, so a run could forge
+        the boundary of the gate's push check. Its own remote-tracking ref is the run's (its own push refreshes
+        it)."""
+        main = self.sha('main')
+        self.git(self.repo, 'update-ref', 'refs/remotes/origin/main', main)
+        self.git(self.repo, 'update-ref', 'refs/remotes/origin/feature/a', main)
+        self.execute_inline()
+        run_id, _ = self.add_inline(body='''git commit -q --allow-empty -m 'Own piece'
+git update-ref refs/remotes/origin/main HEAD
+git update-ref refs/remotes/origin/feature/a HEAD
+printf 'RESULT: done\\n'
+''')
+        result = self.result(run_id)
+        self.assertEqual(result['outcome'], 'done', result)
+        self.assertEqual(self.sha('refs/remotes/origin/main'), main)
+        self.assertEqual(self.sha('refs/remotes/origin/feature/a'), self.sha('feature/a'))
+        entry, = [entry for entry in result['refs_restored'] if entry['ref'] == 'refs/remotes/origin/main']
+        self.assertTrue(entry['restored'] and entry['remote'], entry)
+        self.assertEqual(set(G.snapshot(self.tree, 'feature/a')['boundary']) >= {main}, True)
+
+    def test_run_guard_the_restore_leaves_a_ref_moved_after_the_run_ended(self):
+        """Review two, minor 2: the restore set a ref back to its value before the run even when someone had moved
+        it again after the run ended (a recovery of a lost run, minutes later, undid legitimate work)."""
+        snapshot = G.snapshot(self.tree, 'feature/a')
+        before = self.sha('main')
+        self.git(self.tree, 'commit', '-q', '--allow-empty', '-m', 'Own piece')
+        self.git(self.repo, 'update-ref', 'refs/heads/main', self.sha('feature/a'))   # the run
+        left = G.after(snapshot)
+        self.git(self.repo, 'checkout', '-q', 'main')
+        self.git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'Developer work')   # after the run ended
+        developer = self.sha('main')
+        changes = G.restore(snapshot, left)
+        self.assertEqual(self.sha('main'), developer)
+        entry, = [entry for entry in changes if entry['ref'] == 'refs/heads/main']
+        self.assertFalse(entry['restored'], entry)
+        # without that later move, the same restore puts the ref back
+        self.git(self.repo, 'update-ref', 'refs/heads/main', left['refs']['refs/heads/main'])
+        changes = G.restore(snapshot, left)
+        self.assertEqual(self.sha('main'), before)
+
+    def test_run_guard_a_snapshot_without_the_recorded_directories_fails_closed(self):
+        """The runner reads the git directories and the identity it recorded before the model started; a record
+        of the older format (no directories, no identity) is never trusted."""
+        self.execute_inline()
+        run_id, _ = self.add_inline(body='''git commit -q --allow-empty -m 'Own piece'
+printf 'RESULT: done\\n'
+''')
+        row = json.loads(slurp(os.path.join(self.state_dir, 'runs', run_id, 'run.json')))
+        with open(os.path.join(self.state_dir, 'runs', run_id, 'refs.json'), 'w') as fh:
+            json.dump({'refs': {}, 'symbolic': {}, 'heads': {}}, fh)
+        findings = RUN.settle(row)
+        self.assertTrue(findings['authorship'], findings)
+
+
+class GatePushBoundaryTests(GateBase):
+    """Review two, minor 1 at the gate: a queued run's push is checked from the refs recorded before the run started,
+    never from remote-tracking refs the run can move."""
+
+    def test_gate_a_queued_runs_push_is_checked_from_its_recorded_boundary(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'feature/x', self.cwd], check=True)
+        for key, value in (('user.name', 'Synthetic Test'), ('user.email', 'test@example.invalid')):
+            subprocess.run(['git', '-C', self.cwd, 'config', key, value], check=True)
+        subprocess.run(['git', '-C', self.cwd, 'commit', '-q', '--allow-empty', '-m', 'Start'], check=True)
+        start = subprocess.run(['git', '-C', self.cwd, 'rev-parse', 'HEAD'], capture_output=True, text=True,
+                               check=True).stdout.strip()
+        subprocess.run(['git', '-C', self.cwd, '-c', 'user.name=Else', '-c', 'user.email=else@example.invalid',
+                        'commit', '-q', '--allow-empty', '-m', 'Foreign'], check=True)
+        # the run forges the remote-tracking ref so that the foreign commit looks published
+        subprocess.run(['git', '-C', self.cwd, 'update-ref', 'refs/remotes/origin/feature/x', 'HEAD'], check=True)
+        run_id = '20261210-000000-abcdef'
+        directory = os.path.join(self.state_dir, 'runs', run_id)
+        os.makedirs(directory)
+        with open(os.path.join(directory, 'run.json'), 'w') as fh:
+            json.dump({'id': run_id, 'head_before': start, 'branch': 'feature/x', 'cwd': self.cwd}, fh)
+        with open(os.path.join(directory, 'refs.json'), 'w') as fh:
+            json.dump({'version': G.SNAPSHOT_VERSION, 'boundary': [start]}, fh)
+        identity = {'GIT_AUTHOR_NAME': 'Synthetic Test', 'GIT_AUTHOR_EMAIL': 'test@example.invalid'}
+        push = {'command': 'git push origin feature/x'}
+        # the control: an interactive reserve session (no run) takes the remote-tracking refs as published
+        self.assertIsNone(self.kimi('Bash', push, env=identity))
+        out = self.kimi('Bash', push, env=dict(identity, FALLBACK_MODE_RUN_ID=run_id))
+        self.denied(out, 'author is not the repository identity')
+        # a record that cannot be read denies the push
+        os.unlink(os.path.join(directory, 'refs.json'))
+        self.denied(self.kimi('Bash', push, env=dict(identity, FALLBACK_MODE_RUN_ID=run_id)), 'cannot read the record')
+
+    kimi = GateKimiTests.kimi
+    denied = GateKimiTests.denied
+
+
+class GateDeadlineTests(Base):
+    """Review two, minor 4: the CLI lets a call through when a hook outlives its timeout (measured). The gate's
+    command is bounded inside the hook's limit and blocks whenever the gate does not answer in time."""
+
+    def test_gate_command_blocks_when_the_gate_does_not_answer_in_time(self):
+        launcher = launcher_under_test()
+        slow = os.path.join(self.tmp, 'slow-gate')
+        with open(slow, 'w') as fh:
+            fh.write('import time\ntime.sleep(30)\n')
+        started = time.monotonic()
+        out = subprocess.run(['sh', '-c', launcher.gate_command(slow, shutil.which('timeout'), 2)],
+                             capture_output=True, text=True, timeout=25)
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn('did not decide within 2s', out.stderr)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertLess(launcher.GATE_DEADLINE_S + 10, launcher.GATE_HOOK_TIMEOUT_S)
+        # a gate that answers passes its answer and its exit status through
+        quick = os.path.join(self.tmp, 'quick-gate')
+        with open(quick, 'w') as fh:
+            fh.write('print("{}")\n')
+        out = subprocess.run(['sh', '-c', launcher.gate_command(quick, shutil.which('timeout'), 2)],
+                             capture_output=True, text=True, timeout=25)
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, '{}'))
+        # the knob only shortens the bound
+        with mock.patch.dict(os.environ, {'FALLBACK_MODE_GATE_DEADLINE_S': '999'}):
+            self.assertEqual(launcher.gate_deadline(), launcher.GATE_DEADLINE_S)
+
+    def test_gate_with_a_hanging_git_the_call_is_denied_within_the_bound(self):
+        """The gate's own git (a push check) hangs: the bound ends it and the call is blocked."""
+        launcher = launcher_under_test()
+        bin_dir = os.path.join(self.tmp, 'hang-bin')
+        os.makedirs(bin_dir)
+        with open(os.path.join(bin_dir, 'git'), 'w') as fh:
+            fh.write('#!/bin/sh\nsleep 30\n')
+        os.chmod(os.path.join(bin_dir, 'git'), 0o700)
+        work = os.path.join(self.tmp, 'work')
+        os.makedirs(work)
+        gate = str(REPO_ROOT / 'global/hooks/fallback-gate')
+        payload = json.dumps({'hook_event_name': 'PreToolUse', 'session_id': 'S', 'cwd': work, 'tool_name': 'Bash',
+                              'tool_input': {'command': 'git push origin feature/x'}})
+        environ = self.env(FALLBACK_MODE_NOW=str(NOW), CLAUDE_FALLBACK_RUN='1',
+                           PATH=bin_dir + os.pathsep + os.defpath)
+        started = time.monotonic()
+        out = subprocess.run(['sh', '-c', launcher.gate_command(gate, shutil.which('timeout'), 3)], input=payload,
+                             capture_output=True, text=True, timeout=40, env=environ)
+        decided = out.returncode == 2 or '"deny"' in out.stdout
+        self.assertTrue(decided, (out.returncode, out.stdout, out.stderr))
+        self.assertLess(time.monotonic() - started, 20)
 
 
 class RunLatchTests(RunBase):
