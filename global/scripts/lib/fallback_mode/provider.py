@@ -30,21 +30,29 @@ def start_service(service: str) -> bool:
 
 
 def check(cfg: dict, start: bool = True) -> dict:
-    """{'ok': bool, 'started': bool}. When the provider does not answer and `start` is true, the service is started
-    once and the URL is probed again for up to `provider.start_wait_s` seconds."""
+    """{'ok': bool, 'started': bool, 'checked': bool}. Without a `health_url` nothing is probed and the provider
+    counts as available (`checked` false): it is then known by its runs. When the URL does not answer and `start` is
+    true, the configured service (when there is one) is started once and the URL is probed again for up to
+    `provider.start_wait_s` seconds. The probe sends no credential."""
     provider = cfg['provider']
-    url = provider['health_url']
+    url = (provider.get('health_url') or '').strip()
+    if not url:
+        return {'ok': True, 'started': False, 'checked': False}
     if probe(url):
-        return {'ok': True, 'started': False}
+        return {'ok': True, 'started': False, 'checked': True}
     if not start:
-        return {'ok': False, 'started': False}
-    started = start_service(provider['service'])
-    deadline = time.monotonic() + (provider['start_wait_s'] if started else 0)
+        return {'ok': False, 'started': False, 'checked': True}
+    service = (provider.get('service') or '').strip()
+    started = start_service(service) if service else False
+    if not started:
+        # Nothing was started, so a second probe would ask the same thing again.
+        return {'ok': False, 'started': False, 'checked': True}
+    deadline = time.monotonic() + provider['start_wait_s']
     while True:
         if probe(url):
-            return {'ok': True, 'started': True}
+            return {'ok': True, 'started': True, 'checked': True}
         if time.monotonic() >= deadline:
-            return {'ok': False, 'started': started}
+            return {'ok': False, 'started': started, 'checked': True}
         time.sleep(0.2)
 
 

@@ -1,9 +1,10 @@
 name: provider-fallback
 summary: >-
-  Moves the machine's automatic model work to a fallback provider (a local Ollama service in front of a cloud model)
-  while the plan's usage is nearly spent, and back when it recovers. fallback-mode reads usage through account-switch's
-  shared cache, decides the mode with a threshold and hysteresis, keeps one state file that hooks read without network,
-  checks that the provider answers and sends a desktop notice at each flip.
+  Moves the machine's automatic model work to a reserve provider (any endpoint configured in the piece) while the
+  plan's usage is nearly spent, and back when it recovers. fallback-mode reads usage through account-switch's shared
+  cache, decides the mode with a threshold per window and hysteresis, keeps one state file that hooks read without
+  network, and sends a desktop notice at each change. When the provider runs out of credit the work waits: nothing
+  falls through to another provider or to the plan.
 depends: [core]
 requires:
   python: "3.10"

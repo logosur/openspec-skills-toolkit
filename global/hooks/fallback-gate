@@ -3,8 +3,8 @@
 
 A fallback process is recognised only by CLAUDE_FALLBACK_RUN=1, never by the inherited entrypoint. Automated prompts
 to desktop sessions are held and journaled; typed prompts pass with a short hand-off note and a fresh tool budget.
-Errors, malformed input and unusable state fail open with no stdout and a line in the gate's error log. No network is
-used. Secret-path matching is best effort, not a security boundary.
+Errors, malformed input and unusable state fail open with no stdout and a line in the gate's error log, except in a
+reserve process: there any error denies the call (design D12). No network is used. Secret-path matching is best effort, not a security boundary.
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -26,10 +27,27 @@ from datetime import datetime, timezone
 ENTRY = os.path.realpath(__file__)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(ENTRY)), 'scripts', 'lib'))
 
-from fallback_mode import config as C  # noqa: E402
-from fallback_mode import paths  # noqa: E402
-from fallback_mode import state as S  # noqa: E402
-from toolkit_config import load_checked  # noqa: E402
+RESERVE_PROCESS = os.environ.get('CLAUDE_FALLBACK_RUN') == '1'
+# A detached run in its private clone (design D15, D18), as its launcher marks it; a reserve session the developer
+# opens in a terminal on his own checkout is a reserve process but not a run.
+ISOLATED_RUN = RESERVE_PROCESS and bool(os.environ.get('FALLBACK_MODE_WORK_ROOT'))
+
+try:
+    from fallback_mode import config as C  # noqa: E402
+    from fallback_mode import decide as D  # noqa: E402
+    from fallback_mode import paths  # noqa: E402
+    from fallback_mode import redact as R  # noqa: E402
+    from fallback_mode import sandbox as B  # noqa: E402
+    from fallback_mode import state as S  # noqa: E402
+    from toolkit_config import load_checked  # noqa: E402
+except Exception:
+    # In a reserve process the gate is a boundary: a gate that cannot load refuses the call (exit 2 blocks it and
+    # shows the reason). Elsewhere it stays out of the way, as every other failure of this hook.
+    if RESERVE_PROCESS:
+        print('fallback-gate: the gate cannot load its module; a reserve process may not act without it.',
+              file=sys.stderr)
+        raise SystemExit(2)
+    raise SystemExit(0)
 
 NOT_HUMAN_PREFIXES = (
     'This session is being continued from a previous conversation', 'Background (from the session',
@@ -37,25 +55,44 @@ NOT_HUMAN_PREFIXES = (
     'Another Claude session sent a message', '<side-sessions-event', '<ci-monitor-event', '<cross-session-message',
     '[SYSTEM NOTIFICATION',
 )
-WATCH_MARKER = re.compile(r'\b(FALLBACK(?:_END)?)\s+(\d+)\b')
+# A watcher's signal in a prompt: `FALLBACK <episode>`, `FALLBACK_END <episode>` or `FALLBACK_RUN <run id>`.
+WATCH_MARKER = re.compile(r'\bFALLBACK(?:_END)?\s+(\d+)\b|\bFALLBACK_RUN\s+([0-9]{8}-[0-9]{6}-[0-9a-f]{6})\b')
+# The outcome the watcher prints after the run id of a signal: an ended run, or one back in the queue for credit.
+RUN_OUTCOME = re.compile(r'\s+(done|failed|blocked|stopped|cancelled|pending\s+credit_refused)(?![a-z_])')
+REVIEW_MARK = re.compile(r'\[relay-review ([0-9]{8}-[0-9]{6}-[0-9a-f]{6})\]')
 TYPED_CONTEXT = (
     'Fallback mode is active because the plan is nearly spent. Keep this turn short and put remaining work in '
     'fallback-model runs with `fallback-mode run add`; do not use the advisor or create new sessions.'
 )
-SESSION_TOOLS = {
-    'Agent', 'Task', 'mcp__ccd_session__start_session', 'mcp__ccd_session__spawn_task',
-    'mcp__ccd_session__hand_off_to_session',
-}
-NOTICE = (
-    'Fallback mode is active. Put remaining work in `fallback-mode run add` briefs and end the turn; '
-    'do not start subagents or new desktop sessions.'
-)
+NOTICE = 'Fallback mode is active.'   # the full text is built per episode from the state (notice_text)
+RUN_ADD = ('`fallback-mode run add --cwd <worktree> --brief-file <brief> --check <command>`')
+
+
+def extra_sentence(current) -> str:
+    """The paid-extra-usage sentence of the state's reading, capitalised ('unknown' when the source kept no block)."""
+    text = D.extra_text(current.get('extra'))
+    return text[0].upper() + text[1:] + '.'
+
+
+def notice_text(current) -> str:
+    """The one-time notice of an episode; it says whether every turn of a session on the plan is billed."""
+    return (f'Fallback mode is active. Put remaining work in `fallback-mode run add` briefs and end the turn; '
+            f'do not start subagents or new desktop sessions. {extra_sentence(current)}')
+
+
+def log_dir():
+    """Where the gate keeps its error and refusal logs: in a reserve process, the place its launcher named in its own
+    sandbox (design D18; the launcher appends it to the module's logs when the CLI ends), else the module's state."""
+    named = os.environ.get('FALLBACK_MODE_GATE_LOG')
+    return named if RESERVE_PROCESS and named else paths.state_dir()
 
 
 def log_text(text):
+    """One line in the gate's error log; the provider's credential, if a text echoes it, never reaches the file."""
     try:
-        os.makedirs(paths.state_dir(), exist_ok=True)
-        with open(os.path.join(paths.state_dir(), 'errors.log'), 'a') as fh:
+        text = R.redact(text)
+        os.makedirs(log_dir(), exist_ok=True)
+        with open(os.path.join(log_dir(), 'errors.log'), 'a') as fh:
             fh.write(datetime.now(timezone.utc).isoformat(timespec='seconds') + ' ' + text.rstrip() + '\n')
     except OSError:
         pass
@@ -65,17 +102,157 @@ def log_exception():
     log_text(traceback.format_exc())
 
 
+def log_denial(session, tool, kind):
+    """One line per refusal in the gate's own log: when, which session, which tool and why (never a prompt or a
+    tool input). The log stays absent while the module is off: nothing is refused then."""
+    try:
+        os.makedirs(log_dir(), exist_ok=True)
+        with open(os.path.join(log_dir(), 'denials.log'), 'a') as fh:
+            name = re.sub(r'[^A-Za-z0-9_.-]', '_', tool or '')
+            fh.write(f'{datetime.now(timezone.utc).isoformat(timespec="seconds")} session={session_name(session)} '
+                     f'tool={name or "-"} kind={kind}\n')
+    except OSError:
+        pass
+
+
 def emit(data):
     json.dump(data, sys.stdout, ensure_ascii=False)
 
 
-def deny(reason):
+def deny(reason, kind=None, session=None, tool=None):
+    if kind:
+        log_denial(session, tool, kind)
     emit({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
                                  'permissionDecisionReason': reason}})
 
 
-def block(reason):
+def block(reason, kind=None, session=None):
+    if kind:
+        log_denial(session, None, kind)
     emit({'decision': 'block', 'reason': reason})
+
+
+def denied_tool(tool, cfg):
+    """True for a tool the gate refuses from the first call of a turn in an episode, whatever the budget."""
+    for name in cfg['relay_denied_tools']:
+        if (name.startswith('*') and tool.endswith(name[1:])) or tool == name:
+            return True
+    return False
+
+
+def project_excluded(cwd, cfg):
+    """Whether the session's project never queues a reserve run. Any doubt answers False: the refusal then keeps the
+    command that queues a run, as before this change. In a reserve process no git runs here: its working directory
+    is a run's clone, whose configuration the run wrote (design D17)."""
+    if os.environ.get('CLAUDE_FALLBACK_RUN') == '1':
+        return False
+    try:
+        from fallback_mode import guard, runs
+        done = subprocess.run(guard.git_argv(['-C', cwd or os.getcwd(), 'rev-parse', '--path-format=absolute',
+                                              '--git-common-dir']), capture_output=True, text=True, timeout=3,
+                              env=guard.git_environment())
+        if done.returncode:
+            return False
+        return runs.excluded(os.path.dirname(os.path.realpath(done.stdout.strip())), cfg)
+    except Exception:
+        return False
+
+
+def run_episode(run_id):
+    """The episode a reserve run belongs to, or None when no run of the queue has that id."""
+    try:
+        from fallback_mode import runs
+        return runs.load(run_id).get('episode')
+    except Exception:
+        return None
+
+
+def reviews_file():
+    return os.path.join(paths.state_dir(), 'relay-reviews.json')
+
+
+@contextmanager
+def review_count(episode, write=True):
+    """The reviews made in an episode, per run id, under a lock: one yield of the mutable map. The map is stored
+    again at exit only when `write` is true, so that looking does not create the file."""
+    os.makedirs(paths.state_dir(), exist_ok=True)
+    path = reviews_file()
+    with open(path + '.lock', 'a+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            try:
+                with open(path) as fh:
+                    data = json.load(fh)
+            except (OSError, ValueError):
+                data = None
+            counts = data.get('runs') if isinstance(data, dict) and data.get('episode') == episode else {}
+            if not isinstance(counts, dict):
+                counts = {}
+            yield counts
+            if not write:
+                return
+            temporary = path + '.tmp'
+            with open(temporary, 'w') as fh:
+                json.dump({'episode': episode, 'runs': counts}, fh, sort_keys=True)
+            os.chmod(temporary, 0o600)
+            os.replace(temporary, path)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def cheap_model(model, families):
+    """Whether `model` (an alias such as `haiku` or an id such as `claude-haiku-4-5`) belongs to one of `families`."""
+    name = model.strip().lower()
+    return any(re.search(r'(^|[-_/.])' + re.escape(family.lower()) + r'($|[-_/.@\[\d])', name)
+               for family in families if isinstance(family, str) and family.strip())
+
+
+def review_verdict(tool_input, episode, cfg):
+    """None when the call is no marked review; (True, run id) when the gate may admit it; else (False, reason).
+    Nothing is counted here: `review_commit` counts the review when the call is admitted."""
+    description = tool_input.get('description')
+    match = REVIEW_MARK.search(description) if isinstance(description, str) else None
+    if not match:
+        return None
+    run_id = match.group(1)
+    model = tool_input.get('model')
+    small = f'Queue the review as a reserve run on the small tier ({RUN_ADD} with --tier small).'
+    if not isinstance(model, str) or not model.strip():
+        return False, (f'The review marked [relay-review {run_id}] names no model. A review on the plan needs an '
+                       f'explicit cheap model; otherwise queue it as a reserve run on the small tier ({RUN_ADD} '
+                       'with --tier small).')
+    if not cfg['relay_reviews_per_run']:
+        return False, 'Reviews on the plan are off in this episode: ' + small
+    if not cheap_model(model, cfg['relay_review_models']):
+        return False, (f'The review marked [relay-review {run_id}] names model {model.strip()!r}; a review on the '
+                       f'plan runs on a cheap model ({", ".join(cfg["relay_review_models"]) or "none allowed"}). '
+                       + small)
+    agent_type = tool_input.get('subagent_type')
+    if not isinstance(agent_type, str) or agent_type not in cfg['relay_review_agent_types']:
+        return False, (f'The review marked [relay-review {run_id}] must be a read-only subagent (subagent_type '
+                       f'{" or ".join(cfg["relay_review_agent_types"]) or "none allowed"}). ' + small)
+    try:
+        from fallback_mode import runs
+        data = runs.load(run_id)
+    except Exception:
+        data = None
+    if not data or data.get('episode') != episode:
+        return False, (f'No reserve run of this episode has the id {run_id}: the review mark names a finished run '
+                       'of the queue.')
+    if data.get('status') not in runs.FINISHED:
+        return False, f'Reserve run {run_id} has not ended: review it when the watcher announces its outcome. ' + small
+    with review_count(episode, write=False) as counts:
+        used = counts.get(run_id) if isinstance(counts.get(run_id), int) else 0
+    if used >= cfg['relay_reviews_per_run']:
+        return False, (f'The review of reserve run {run_id} was already made in this episode '
+                       f'(relay_reviews_per_run is {cfg["relay_reviews_per_run"]}). Read the diff in this turn, or '
+                       + small)
+    return True, run_id
+
+
+def review_commit(run_id, episode):
+    with review_count(episode) as counts:
+        counts[run_id] = (counts.get(run_id) if isinstance(counts.get(run_id), int) else 0) + 1
 
 
 def account_marker():
@@ -160,25 +337,44 @@ def prompt_decision(payload, cfg, current, now):
         return
     watcher = WATCH_MARKER.search(prompt)
     if watcher:
-        marker = watcher.group(1)
-        try:
-            marker_episode = int(watcher.group(2))
-        except ValueError:
-            marker_episode = None
+        if watcher.group(1) is not None:
+            marker = 'FALLBACK_END' if prompt[watcher.start():].startswith('FALLBACK_END') else 'FALLBACK'
+            try:
+                marker_episode = int(watcher.group(1))
+            except ValueError:
+                marker_episode = None
+        else:
+            # The outcome of a reserve run reaches the supervisor's turn: once per signal, in the run's episode. The
+            # watcher delivers a run again when its outcome changes (back to the queue for credit, then ended). A run
+            # id with an outcome the watcher does not print is not a signal: it is held like any other prompt.
+            tail = RUN_OUTCOME.match(prompt, watcher.end())
+            marker_episode = run_episode(watcher.group(2)) if tail else None
+            marker = 'FALLBACK_RUN ' + watcher.group(2) + (' ' + ' '.join(tail.groups()) if tail else '')
         if marker_episode == episode:
             with session_record(session, episode) as record:
                 markers = record.setdefault('markers', [])
                 if marker not in markers:
                     markers.append(marker)
+                    record['calls'] = 0   # a signal of the watcher starts a turn: the budget begins again
                     return
     if any(stripped.startswith(prefix) for prefix in cfg['held_prompt_prefixes']) or not is_human(payload, account):
         journal(payload, episode, now)
         block(f'Fallback mode is active (episode {episode}): this automated prompt is held; queue work with '
-              '`fallback-mode run add` and let the session end its turn.')
+              '`fallback-mode run add` and let the session end its turn.', 'held-prompt', session)
         return
     with session_record(session, episode) as record:
         record.update(noticed=True, calls=0)
-    emit({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': TYPED_CONTEXT}})
+    emit({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
+                                 'additionalContext': TYPED_CONTEXT + ' ' + extra_sentence(current)}})
+
+
+def waiting_sentence(current) -> str:
+    """Added to a refusal of delegation while the reserve provider is latched: the reason then says that the work
+    waits for it and goes nowhere else."""
+    if not S.latch(current):
+        return ''
+    return (' The reserve provider is latched (out of credit, or not answering): the work waits for the reserve '
+            'provider; nothing moves to another provider or to the plan.')
 
 
 def allowed_after_cap(tool, tool_input):
@@ -206,6 +402,22 @@ def allowed_after_cap(tool, tool_input):
     return os.path.realpath(found) == installed
 
 
+# A `.git` file that points to a git directory is one short line.
+GIT_FILE_MAX = 4096
+
+
+def read_regular(path, limit):
+    """At most `limit` bytes of a regular file opened without following a link and without blocking (design D18): a
+    link, a FIFO or a device a run left is refused, never followed or waited on."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError('not a regular file')
+        return os.read(fd, limit)
+    finally:
+        os.close(fd)
+
+
 def git_dir(cwd):
     """The git administrative directory of a checkout or linked worktree, found without a subprocess."""
     current = os.path.realpath(cwd or os.getcwd())
@@ -213,9 +425,12 @@ def git_dir(cwd):
         marker = os.path.join(current, '.git')
         if os.path.isdir(marker):
             return marker
-        if os.path.isfile(marker):
-            with open(marker) as fh:
-                text = fh.read().strip()
+        if os.path.lexists(marker):
+            # Read through at most GIT_FILE_MAX bytes (design D16.7): a run can leave a huge `.git` file in a tree.
+            raw = read_regular(marker, GIT_FILE_MAX + 1)
+            if len(raw) > GIT_FILE_MAX:
+                raise ValueError('the .git file is too large')
+            text = raw.decode(errors='replace').strip()
             if not text.startswith('gitdir:'):
                 raise ValueError('invalid .git file')
             return os.path.realpath(os.path.join(current, text[len('gitdir:'):].strip()))
@@ -304,32 +519,47 @@ def desktop_decision(payload, cfg, current):
         raise ValueError('PreToolUse tool_input is not an object')
     session = payload.get('session_id') or 'unknown'
     episode = current.get('episode', 0)
+
+    def refuse(text, kind):
+        deny(text, kind, session, tool)
+
+    # Delegation is refused from the first call of a turn, before any budget is counted. The one exception is a
+    # review subagent marked for a finished reserve run of this episode (counted below, when the call is admitted).
+    review = None
+    if denied_tool(tool, cfg):
+        review = review_verdict(tool_input, episode, cfg) if tool in ('Agent', 'Task') else None
+        if review is None or not review[0]:
+            if review is not None:
+                refuse(review[1], 'review')
+            elif project_excluded(payload.get('cwd'), cfg):
+                refuse('Fallback mode is active and this project is excluded from reserve runs: its work waits for '
+                       'the plan. Do not queue a run for it; end the turn.', 'delegation')
+            elif tool == 'advisor':
+                refuse('The advisor runs on a plan model: during an episode the work is decided with the documents, '
+                       'and the decision panel waits for after the episode.' + waiting_sentence(current), 'delegation')
+            elif tool == 'SendMessage' or tool.endswith('send_message'):
+                refuse('A message would wake another session for a turn on the plan, and that turn is held anyway: '
+                       'during an episode no message goes to another session.' + waiting_sentence(current), 'delegation')
+            else:
+                refuse(f'Fallback mode does not start subagents or app sessions on the plan; use {RUN_ADD} instead.'
+                       + waiting_sentence(current), 'delegation')
+            return
     if operation_in_progress(payload, cfg):
-        if tool in SESSION_TOOLS:
-            deny('Fallback mode still forbids new subagents and app sessions during an in-progress operation; use '
-                 '`fallback-mode run add` after the merge, rebase, cherry-pick or deploy safeguards finish.')
-        return
+        return   # nothing in progress is cut in halves; a delegation tool was already refused above
     with session_record(session, episode) as record:
         if not record.get('noticed'):
             record.update(noticed=True, calls=0)
-            reason = NOTICE
-            if tool in SESSION_TOOLS:
-                reason += ' Use `fallback-mode run add` instead of this subagent or session tool.'
-            deny(reason)
+            deny(notice_text(current))
             return
         if record.get('calls', 0) >= cfg['handoff_max_calls']:
             if allowed_after_cap(tool, tool_input):
                 return
             reason = f'Fallback hand-off budget is spent ({cfg["handoff_max_calls"]} calls): end the turn.'
-            if tool in SESSION_TOOLS:
-                reason += ' Use `fallback-mode run add` for remaining work.'
-            deny(reason)
+            refuse(reason, 'budget')
             return
         record['calls'] = record.get('calls', 0) + 1
-        if tool in SESSION_TOOLS:
-            deny('Fallback mode does not start subagents or app sessions on the plan; use '
-                 '`fallback-mode run add --cwd <worktree> --brief-file <brief> --check <command>` instead.')
-            return
+        if review is not None:
+            review_commit(review[1], episode)
 
 
 def secret_values(tool, tool_input):
@@ -417,94 +647,140 @@ def interpreter_one_liner(command):
 
 
 def question_queue_hit(values, cwd):
-    """Whether a call invokes ask-queue or names its default or explicitly configured storage."""
+    """Whether a call invokes ask-queue (`'name'`) or names its default or explicitly configured storage (`'path'`);
+    an empty string when it does neither."""
     root = os.path.realpath(os.path.expanduser(os.environ.get('ASK_QUEUE_DIR', '~/.claude/state/ask-queue')))
     for value in values:
         if re.search(r'(?:^|[/\s])ask-queue(?=$|[/\s])', value):
-            return True
+            return 'name'
         if interpreter_one_liner(value) and root in value:
-            return True   # a path embedded in interpreter source is not a standalone shell word
+            return 'path'   # a path embedded in interpreter source is not a standalone shell word
         try:
             words = shlex.split(value)
         except ValueError:
             words = [value]
         if any(os.path.basename(word) == 'ask-queue' for word in words):
-            return True
+            return 'name'
         for word in words:
             path = os.path.expanduser(word)
             if not os.path.isabs(path):
                 path = os.path.join(cwd or os.getcwd(), path)
             path = os.path.realpath(path)
             if path == root or path.startswith(root + os.sep):
+                return 'path'
+    return ''
+
+
+# What a reserve run reaches (design D18.9): its work tree, the temporary directories of its sandbox and the system's
+# programs as its sandbox shows them. Every path a call of a run names elsewhere gets this one refusal, whatever the
+# path is and whichever check would have caught it, so that no answer of the gate tells one location outside from
+# another (the eighth review's minor 4: the question queue's path was refused and a wrong guess let through).
+RUN_SCRATCH_ROOTS = ('/tmp', '/var/tmp', '/dev', '/proc')
+RUN_REACH_REFUSAL = ('fallback-gate: a reserve run reaches only its own work tree, its temporary directories and the '
+                     'system\'s programs; this call names a path outside them, or inline interpreter source the gate '
+                     'cannot read, and is refused. To search for text that starts with a slash, use the Grep tool.')
+# A path inside a word: after `=` (`--file=/x`), `:` (`PATH=/a:/b`) or a redirection (`>/x`); `//` (a URL) is not one.
+EMBEDDED_PATH = re.compile(r'[=:<>](/[\w.~-][^\s:]*|~[\w.-]*(?:/[^\s:]*)?)')
+
+
+def run_path_values(tool, tool_input):
+    """What a call of a run names as paths: the command of `Bash`, and the path arguments of the other tools. Grep's
+    `pattern` is text to search for, never a file the call opens."""
+    if tool == 'Bash':
+        value = tool_input.get('command')
+        return [value] if isinstance(value, str) else []
+    keys = ('file_path', 'path', 'notebook_path', 'glob') + (('pattern',) if tool == 'Glob' else ())
+    return [tool_input[key] for key in keys if isinstance(tool_input.get(key), str)]
+
+
+def run_reachable(word, cwd):
+    """Whether a path a run names lies inside what it reaches, both as written and with its links resolved."""
+    path = os.path.expanduser(word)
+    if not os.path.isabs(path):
+        path = os.path.join(cwd, path)
+    roots = [work_root(), *RUN_SCRATCH_ROOTS, os.path.realpath(tempfile.gettempdir())]
+    if os.environ.get('TMPDIR'):
+        roots.append(os.path.realpath(os.path.expanduser(os.environ['TMPDIR'])))
+    for candidate in (os.path.normpath(path), os.path.realpath(path)):
+        if not (any(candidate == root or candidate.startswith(root.rstrip(os.sep) + os.sep) for root in roots)
+                or B.in_system_view(candidate)):
+            return False
+    return True
+
+
+def run_names_outside(tool, tool_input, cwd):
+    """Whether a call of a run names a path outside what it reaches, or carries inline interpreter source, where a
+    path hides from the words the gate reads (design D18.9). Every word counts, a path or not: an argument that only
+    looks like a path outside is refused like one."""
+    for value in run_path_values(tool, tool_input):
+        if tool == 'Bash':
+            if interpreter_one_liner(value):
+                return True
+            try:
+                words = shlex.split(value)
+            except ValueError:
+                words = [value]
+            try:
+                words += [word for segment in shell_segments(value) for word in segment]
+            except (ValueError, TypeError):
+                pass   # the command is refused further on as one the gate cannot tokenize
+        else:
+            words = [value]
+        for word in words:
+            if not run_reachable(word, cwd):
+                return True
+            if any(not run_reachable(match.group(1), cwd) for match in EMBEDDED_PATH.finditer(word)):
                 return True
     return False
 
 
 def current_branch(cwd):
-    """The only subprocess this gate may run: read git's current branch for a protected-branch decision."""
-    done = subprocess.run(['git', '-C', cwd or os.getcwd(), 'branch', '--show-current'],
-                          capture_output=True, text=True, timeout=5)
-    if done.returncode:
-        raise RuntimeError('cannot read the current git branch: ' + done.stderr.strip()[:160])
-    return done.stdout.strip()
+    """The branch `HEAD` names in the checkout of `cwd`, read as a file through the `.git` found there: no git runs in
+    a repository a reserve run writes (design D15). An empty string for a detached `HEAD`."""
+    directory = git_dir(cwd or os.getcwd())
+    if not directory:
+        raise RuntimeError('not inside a git repository')
+    head = read_regular(os.path.join(directory, 'HEAD'), 4096).decode(errors='replace').strip()
+    if head.startswith('ref:'):
+        ref = head[len('ref:'):].strip()
+        return ref[len('refs/heads/'):] if ref.startswith('refs/heads/') else ref
+    return ''
 
 
-def normal_branch(ref):
-    return ref[len('refs/heads/'):] if ref.startswith('refs/heads/') else ref
+BRANCH_REWRITE_LONG = ('--force', '--delete', '--move', '--copy', '--set-upstream-to', '--unset-upstream',
+                       '--edit-description', '--track', '--no-track')
+
+
+def names_protected(word, cfg):
+    """Whether one argument names a protected branch: `main`, `refs/heads/main`, `heads/main` or `x:main`."""
+    for part in word.split(':'):
+        part = part.lstrip('+')
+        for prefix in ('refs/heads/', 'heads/'):
+            if part.startswith(prefix):
+                part = part[len(prefix):]
+        if part in cfg['protected_branches']:
+            return True
+    return False
+
+
+def branch_rewrite(words, cfg):
+    """Why a `git branch` call may move, delete, copy, rename or reconfigure a branch, or None. Listing branches and
+    creating a new, unprotected one stay allowed."""
+    for word in words:
+        if word == '--':
+            continue
+        if word.startswith('--'):
+            if word.split('=', 1)[0] in BRANCH_REWRITE_LONG:
+                return f'{word.split("=", 1)[0]} rewrites a branch'
+        elif word.startswith('-') and any(letter in word[1:] for letter in 'fdDmMcCtu'):
+            return 'an option of it forces, deletes, renames, copies or re-tracks a branch'
+        elif names_protected(word, cfg):
+            return 'it names a protected branch'
+    return None
 
 
 class GitTargetUnknown(ValueError):
     """The gate cannot prove which branch a git operation touches."""
-
-
-def push_refs(words, cwd):
-    """Destination branches of one git-push command; ambiguous bulk pushes and refspecs raise GitTargetUnknown."""
-    positionals = []
-    takes_value = {'--repo', '--exec', '--receive-pack', '-o', '--push-option'}
-    repo_option = False
-    options = True
-    index = 0
-    while index < len(words):
-        word = words[index]
-        if options and word == '--':
-            options = False
-            index += 1
-            continue
-        if options and word in ('--all', '--mirror'):
-            raise GitTargetUnknown(f'{word} pushes refs beyond the current branch')
-        if options and word in takes_value:
-            if index + 1 >= len(words):
-                raise GitTargetUnknown(f'{word} has no value')
-            repo_option = repo_option or word == '--repo'
-            index += 2
-            continue
-        if options and word.startswith('--repo='):
-            if not word.split('=', 1)[1]:
-                raise GitTargetUnknown('--repo has no value')
-            repo_option = True
-            index += 1
-            continue
-        if options and word.startswith('-'):
-            index += 1
-            continue
-        positionals.append(word)
-        index += 1
-    # Without --repo the first positional is the remote; with it every positional is a refspec.
-    refs = positionals if repo_option else positionals[1:]
-    if not refs:
-        raise GitTargetUnknown('push has no explicit refspec; configured push defaults could include protected branches')
-    destinations = []
-    for ref in refs:
-        candidate = ref[1:] if ref.startswith('+') else ref
-        if not candidate or candidate.startswith('^') or candidate.count(':') > 1:
-            raise GitTargetUnknown(f'cannot parse refspec {ref!r}')
-        destination = candidate.split(':', 1)[1] if ':' in candidate else candidate
-        if not destination or any(char in destination for char in '*?['):
-            raise GitTargetUnknown(f'cannot determine the destination of refspec {ref!r}')
-        if destination == 'HEAD':
-            destination = current_branch(cwd)
-        destinations.append(normal_branch(destination))
-    return destinations
 
 
 def raw_shell_segments(command):
@@ -639,17 +915,63 @@ def command_allowlist_violation(command, cwd, cfg):
 
 def resolve_checkout(cwd, directory):
     """Resolve one -C or cd directory, or reject it when the effective checkout cannot be established."""
+    # The reasons name no directory (design D18): a refusal says nothing of what exists on the machine.
     if not directory or directory == '-':
-        raise GitTargetUnknown(f'cannot resolve directory {directory!r}')
+        raise GitTargetUnknown('a directory it names cannot be resolved')
     path = os.path.expanduser(directory)
     if not os.path.isabs(path):
         if cwd is None:
-            raise GitTargetUnknown(f'cannot resolve relative directory {directory!r} without a base directory')
+            raise GitTargetUnknown('a directory it names cannot be resolved')
         path = os.path.join(cwd, path)
+    if ISOLATED_RUN and not inside_work_root(os.path.normpath(path)):
+        raise GitTargetUnknown('a directory it names lies outside the run\'s work tree')
     path = os.path.realpath(path)
+    if ISOLATED_RUN and not inside_work_root(path):
+        raise GitTargetUnknown('a directory it names lies outside the run\'s work tree')
     if not os.path.isdir(path):
-        raise GitTargetUnknown(f'directory {directory!r} is not usable')
+        raise GitTargetUnknown('a directory it names cannot be resolved')
     return path
+
+
+def work_root():
+    """The work tree of a reserve process, as its launcher named it, else the gate's own working directory."""
+    return os.path.realpath(os.environ.get('FALLBACK_MODE_WORK_ROOT') or os.getcwd())
+
+
+def inside_work_root(path):
+    root = work_root()
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+# What git may do in a reserve process (design D18): read. A run's git directory is read-only to it; it edits the
+# work tree and the runner commits the final tree with the message the run writes to the message file.
+RESERVE_GIT_READS = frozenset((
+    'status', 'diff', 'log', 'show', 'blame', 'annotate', 'grep', 'ls-files', 'ls-tree', 'rev-parse', 'cat-file',
+    'describe', 'shortlog', 'help', 'version', 'check-ignore', 'check-attr', 'diff-tree', 'diff-files', 'diff-index',
+    'merge-base', 'rev-list', 'name-rev', 'whatchanged', 'for-each-ref', 'show-ref', 'count-objects', 'var', 'apply',
+    'restore', 'branch',
+))
+RESERVE_APPLY_WRITES = ('--index', '--cached', '--3way', '-3', '--intent-to-add', '-N')
+RESERVE_RESTORE_WRITES = ('--staged', '-S', '--source', '-s')
+RESERVE_BRANCH_READS = frozenset(('--list', '-l', '-a', '--all', '-r', '--remotes', '-v', '-vv', '--verbose',
+                                  '--show-current', '--no-color', '--color', '--no-column', '--column'))
+RESERVE_GIT_REFUSAL = ('fallback-gate: a reserve run does not change git state (no commit, staging, stash, branch, '
+                       'merge, rebase, reset, tag, push or new repository). Edit the files of the work tree and write '
+                       'the message of your work to .fallback-commit-message at its top: the runner commits the '
+                       'final tree after the run.')
+
+
+def reserve_git_write(operation, words):
+    """Whether a git operation in a reserve process may write git state (design D18)."""
+    if operation not in RESERVE_GIT_READS:
+        return True
+    if operation == 'apply':
+        return any(word in RESERVE_APPLY_WRITES or word.startswith(('--index=', '--cached=')) for word in words)
+    if operation == 'restore':
+        return any(word in RESERVE_RESTORE_WRITES or word.startswith(('--source=', '-s')) for word in words)
+    if operation == 'branch':
+        return any(word not in RESERVE_BRANCH_READS for word in words)
+    return False
 
 
 def git_arguments(words, cwd):
@@ -667,7 +989,7 @@ def git_arguments(words, cwd):
             raise GitTargetUnknown('git -c can change push defaults and repository behaviour')
         if word in ('--git-dir', '--work-tree', '--namespace') or \
                 any(word.startswith(option + '=') for option in ('--git-dir', '--work-tree', '--namespace')):
-            raise GitTargetUnknown(f'{word} makes the effective checkout ambiguous')
+            raise GitTargetUnknown('--git-dir, --work-tree and --namespace make the effective checkout ambiguous')
         if word == '-C':
             if start + 1 >= len(words):
                 raise GitTargetUnknown('-C has no directory')
@@ -696,11 +1018,20 @@ def fallback_process_decision(payload, cfg):
     if not isinstance(tool, str) or not isinstance(tool_input, dict):
         raise ValueError('malformed PreToolUse payload')
     values = secret_values(tool, tool_input)
+    cwd = payload.get('cwd') or os.getcwd()
+    # In a run, a path outside what it reaches is refused before any other check, with one text for all (D18.9).
+    if ISOLATED_RUN and run_names_outside(tool, tool_input, cwd):
+        deny(RUN_REACH_REFUSAL)
+        return
     if tool in ('Read', 'Grep', 'Glob', 'Bash') and secret_hit(values, cfg):
         deny('fallback-gate: this call matches a configured secret path; fallback processes may not read secrets '
              '(best-effort pattern check).')
         return
-    if question_queue_hit(values, payload.get('cwd') or os.getcwd()):
+    queue = question_queue_hit(run_path_values(tool, tool_input) if ISOLATED_RUN else values, cwd)
+    if queue == 'path' and ISOLATED_RUN:
+        deny(RUN_REACH_REFUSAL)   # a queue a piece put inside what a run reaches: the same text as any other path
+        return
+    if queue:
         deny('fallback-gate: fallback processes may not use ask-queue, answer questions, or read or write the '
              'question queue directly.')
         return
@@ -740,6 +1071,12 @@ def fallback_process_decision(payload, cfg):
                                      or any(word.startswith('--priority-order=') for word in segment)):
             deny('fallback-gate: fallback processes may not change heavy-job priority.')
             return
+    # git in a reserve process only reads its own work tree (design D18): no git variable is set, no directory
+    # outside the work tree is named, and nothing writes git state. No refusal names a path or a branch.
+    if ISOLATED_RUN and any(re.match(r'^GIT_[A-Za-z0-9_]*=', word) for segment in segments for word in segment):
+        deny('fallback-gate: git environment variables are not set in a reserve run; git reads the run\'s own work '
+             'tree only.')
+        return
     effective_cwd = payload.get('cwd') or os.getcwd()
     for segment in segments:
         if segment and os.path.basename(segment[0]) == 'cd':
@@ -755,28 +1092,49 @@ def fallback_process_decision(payload, cfg):
             continue
         try:
             operation, words, command_cwd = git_arguments(segment, effective_cwd)
-            if operation in ('switch', 'checkout', 'worktree'):
-                deny(f'fallback-gate: git {operation} can change the effective checkout; fallback runs stay in their '
-                     'own worktree and on their own branch.')
+            if operation is None:
+                continue
+            if ISOLATED_RUN:
+                if command_cwd is None:
+                    raise GitTargetUnknown('an earlier cd left the run\'s work tree or did not resolve')
+                if not inside_work_root(os.path.realpath(command_cwd)):
+                    raise GitTargetUnknown('it would run outside the run\'s work tree')
+            if operation == 'push':
+                # The run's repository has no remote; its work waits in a quarantine ref, and the supervisor
+                # publishes the branch after reviewing it (design D17.1).
+                deny('fallback-gate: fallback processes do not push; the run\'s work waits unreviewed for the '
+                     'supervisor, who publishes the branch after reviewing it.')
                 return
-            if operation in ('merge', 'rebase', 'push') and command_cwd is None:
-                raise GitTargetUnknown('an earlier cd did not resolve to a usable directory')
-            if operation == 'merge' or operation == 'rebase':
-                branch = current_branch(command_cwd)
+            if ISOLATED_RUN:
+                if reserve_git_write(operation, words):
+                    deny(RESERVE_GIT_REFUSAL)
+                    return
+                continue
+            # A reserve session on the developer's own checkout: it commits on its branch, never integrates.
+            if operation in ('switch', 'checkout', 'worktree'):
+                deny(f'fallback-gate: git {operation} can change the effective checkout; fallback processes stay in '
+                     'their own worktree and on their own branch.')
+                return
+            if operation == 'branch':
+                problem = branch_rewrite(words, cfg)
+                if problem:
+                    deny(f'fallback-gate: this git branch call is refused ({problem}); a fallback process only '
+                         'creates and moves its own branch by committing on it.')
+                    return
+            if operation in ('merge', 'rebase', 'cherry-pick', 'commit'):
+                if command_cwd is None:
+                    raise GitTargetUnknown('an earlier cd did not resolve to a usable directory')
+                try:
+                    branch = current_branch(command_cwd)
+                except (OSError, RuntimeError, ValueError):
+                    raise GitTargetUnknown('the current branch cannot be read') from None
                 if branch in cfg['protected_branches']:
-                    deny(f'fallback-gate: git {operation} is forbidden while protected branch {branch!r} is current; '
+                    deny(f'fallback-gate: git {operation} is forbidden while a protected branch is current; '
                          'integration waits for the supervisor.')
                     return
-            elif operation == 'push':
-                branches = push_refs(words, command_cwd)
-                protected = [branch for branch in branches if branch in cfg['protected_branches']]
-                if protected:
-                    deny(f'fallback-gate: pushing protected branch {protected[0]!r} is forbidden; push only the '
-                         'run\'s own feature branch.')
-                    return
         except GitTargetUnknown as exc:
-            deny(f'fallback-gate: cannot determine which protected branch this git command touches ({exc}); '
-                 'an ambiguous operation is forbidden in a fallback process.')
+            deny(f'fallback-gate: this git command is refused in a fallback process ({exc}); an ambiguous '
+                 'operation is forbidden.')
             return
     try:
         offending = command_allowlist_violation(command, payload.get('cwd') or os.getcwd(), cfg)
@@ -803,7 +1161,7 @@ def main():
         event = payload.get('hook_event_name')
         if event not in ('UserPromptSubmit', 'PreToolUse'):
             return
-        if event == 'PreToolUse' and os.environ.get('CLAUDE_FALLBACK_RUN') == '1':
+        if event == 'PreToolUse' and RESERVE_PROCESS:
             fallback_process_decision(payload, C.load())
             return
         cfg = C.load()
@@ -818,6 +1176,10 @@ def main():
             desktop_decision(payload, cfg, current)
     except Exception:
         log_exception()
+        if RESERVE_PROCESS:
+            # A reserve process never acts on a call the gate could not judge (design D12).
+            deny('fallback-gate: the gate could not judge this call; in a reserve process an unjudged call is '
+                 'forbidden.')
     return 0
 
 
