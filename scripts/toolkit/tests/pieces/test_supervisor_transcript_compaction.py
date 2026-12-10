@@ -286,6 +286,21 @@ class StaleRunTest(TranscriptBase):
         path = self.transcript(self.target() + [fat_record(4000 + n, 2 << 20) for n in range(60)] + old_work(10, 1))
         self.assertIsNone(human_turns.last_human_input(path, self.CUTOFF))
 
+    def test_unstamped_bytes_after_a_stale_record_count_toward_the_cap(self):
+        # the shape of a transcript whose long stretch has no stamp (file snapshots, blobs): the stale record before it
+        # starts the run, and 20 unstamped 1 MB records must not be read to the end of the budget
+        blank = [{'type': 'file-history-snapshot', 'pad': 'x' * (1 << 20)} for _ in range(20)]
+        path = self.transcript(self.target() + blank + old_work(4000, 1) + old_work(10, 1))
+        for name, scan in (('human', lambda: human_turns.last_human_input(path, self.CUTOFF)),
+                           ('skill', lambda: transcripts.skill_load_after(path, SKILL, self.FLOOR))):
+            with self.subTest(scan=name), LinesRead() as read:
+                self.assertIsNone(scan())
+                self.assertLessEqual(read.count, 12, 'the scan read unstamped records past the cap in bytes')
+
+    def test_a_few_unstamped_records_between_stale_ones_do_not_end_the_scan(self):
+        blank = [{'type': 'mode', 'pad': 'x' * 100} for _ in range(40)]
+        self.assertFound(self.target() + blank + old_work(4000, 10) + blank + old_work(10, 1))
+
 
 if __name__ == '__main__':
     unittest.main()

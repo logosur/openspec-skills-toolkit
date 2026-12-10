@@ -767,6 +767,10 @@ class _Horizon:
 
     def reads(self, line: bytes, ts) -> str:
         if ts is None:
+            if self.run:
+                self.run_bytes += len(line)
+                if self.run_bytes >= STALE_RUN_MAX_BYTES:
+                    return "stop"
             return "keep"
         if ts >= self.limit:
             self.run = self.run_bytes = 0

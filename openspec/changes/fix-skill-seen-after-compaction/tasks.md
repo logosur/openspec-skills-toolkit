@@ -43,6 +43,11 @@ synthetic transcripts; at most 5 test files per command and no full suite (the c
 - [x] 4.4 The edges of the run have tests that fail when what they protect is broken (`StaleRunTest`, 9 tests): 63 stale
       read past, 64 stop, restart by a recent record, summary not counted and not restarting, summary of 1 MB, 7 MB read
       past, 9 MB stop, no raise on 2 MB records. Evidence: `evidence/review-followups.txt` (mutations).
+- [x] 4.5 Unstamped bytes after a stale record count toward the 8 MB cap (design D7), found by the cloud run
+      20261210-123834-b791: `BoundedReadTest.test_the_stop_block_with_twelve_sessions_reads_only_its_own_transcript` got
+      '' (B2 held by a presence scan over budget, 207 MB read). Check: that class passes (6 tests, whole
+      `test_session_recycling_review` 47 OK); `StaleRunTest` has 2 new tests, the first fails on both scans without the
+      fix (human and skill) and passes with it.
 
 ## 5. Not done here
 

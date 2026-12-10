@@ -97,6 +97,15 @@ that is itself a copy. It carries `_Horizon` and `_is_compact_summary`, with a c
 mix of fresh and stale, small, 1 MB and summary lines) asserting the same verdict at every step. Breaking either copy
 (the count, the reset, the summary exemption, the byte cap, the head edge) fails it.
 
+**Unstamped records count toward the byte cap once a stale record stands.** A record without a `timestamp` is never proof
+that the scan left the window, so `Horizon` kept it and never stopped on it. A long stretch of unstamped records after a
+stale one (the sparse 300 MB transcript of `BoundedReadTest`: a stale call record, then a hole of unstamped megabyte
+lines) was therefore read to the end of the 96 MB or 1.2 s budget, which made `last_human_input` raise `TimeoutError` and
+`recycle.developer_fresh` hold the recycle (B2), so `stop_block` returned ''. Before this change the stale call record
+stopped the scan at once. Now, while a stale run stands (`run > 0`), the bytes of unstamped lines are added to `run_bytes`
+and 8 MB of them ends the scan; their count is not added to the line count, because unstamped records are interleaved
+everywhere. A record inside the window resets both. The hook's copy follows (`HorizonParityTest` covers it).
+
 **What remains.** (1) An app that re-writes more than 64 stale records in a row after a compaction (the longest seen is
 8) would hide what lies before them again; the constant is one number in two places and the parity test keeps them
 together. (2) Stale records larger than 8 MB in a row end the scan early, as before this change. (3) The stale records
