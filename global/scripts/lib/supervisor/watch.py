@@ -8,7 +8,7 @@ import traceback
 from . import (
     actions, askdue, backlog, census, closable, cloud, human_turns, interrupted,
     lint, lock as lock_mod, machine_queue, projects, providers, questions_wake,
-    rc, reports, revival, subprojects, transcripts, settings, util, verdicts, wakes,
+    rc, recycle, reports, revival, subprojects, transcripts, settings, util, verdicts, wakes,
 )
 
 
@@ -278,7 +278,8 @@ def hold_while_fallback(project, interval, owner=None):
 # it hundreds of times a day.
 GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', 'MODELSTALL', 'HANDOFF', 'IDLE',
                 'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'QUEUESTALL', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
-                'ANSWERED', 'FALLBACK', 'FALLBACK_RUN', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'REPORTDUE', 'DEADWAIT')
+                'ANSWERED', 'FALLBACK', 'FALLBACK_RUN', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'RECYCLE', 'RECYCLE-EXPIRED',
+                'RECYCLE-ROLE', 'REPORTDUE', 'DEADWAIT')
 REPORTS_ADOPT_EVERY_S = 600   # the watcher tries to adopt a reports session at most this often
 REPORTDUE_REANNOUNCE_S = 10 ** 9   # a slot is announced once: the Stop hook asks for it at most twice
 
@@ -287,7 +288,7 @@ REPORTDUE_REANNOUNCE_S = 10 ** 9   # a slot is announced once: the Stop hook ask
 # of `reference/vigilancia.md` both ways, so a signal cannot be emitted without a documented remedy nor documented
 # without code that emits it.
 SIGNALS = GUARD_EVENTS + ('TURN', 'STATUS', 'ALLIDLE', 'USAGE', 'RESUMED', 'TIMEOUT', 'SKILL_CHANGED', 'RENAME', 'PENDING',
-                          'DETACH', 'REPORTLINT', 'REPORTCMD', 'REPORTFULL', 'REPORTUNSEEN', 'SIN')
+                          'DETACH', 'REPORTLINT', 'REPORTCMD', 'REPORTFULL', 'REPORTUNSEEN', 'SIN', 'PICKUP-FAILED')
 
 
 # A turn a transient API error cut (a network drop) ends with no process exit and no message the app lets through, but
@@ -584,8 +585,8 @@ def wait_events(args):
     quiet_levels = set(levels(first, time.time())) | set(due)
     heads_before = heads()
     last_beat = time.monotonic()
-    polled = {'cloud': -1e9, 'heavy': -1e9, 'backlog': -1e9, 'askdue': -1e9, 'actions': -1e9, 'rc': -1e9, 'reports': -1e9,
-              'waits': -1e9}
+    polled = {'cloud': -1e9, 'heavy': -1e9, 'backlog': -1e9, 'askdue': -1e9, 'actions': -1e9, 'rc': -1e9, 'recycle': -1e9,
+              'reports': -1e9, 'waits': -1e9}
 
     def machine_events(rows=None):
         """Cloud sessions of the project and its jobs in the machine queue, polled every few minutes and
@@ -626,6 +627,10 @@ def wait_events(args):
             # a session of the supervision that stays without Remote Control (option remote_control_always), once per set
             polled['rc'] = time.monotonic()
             out += rc.events(project)
+        if time.monotonic() - polled['recycle'] >= recycle.RECYCLE_POLL_S:
+            # a session of the supervision whose context is worth renewing and nothing holds (option recycle.enabled)
+            polled['recycle'] = time.monotonic()
+            out += recycle.events(project, args.timeout)
         if settings.REPORTS_ON and time.monotonic() - polled['reports'] >= settings.REPORTS['poll_s']:
             # the report slot that is due, written by the machine: silent, it never changes what `wait` reports
             polled['reports'] = time.monotonic()
