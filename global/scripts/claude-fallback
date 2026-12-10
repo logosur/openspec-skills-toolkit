@@ -453,8 +453,10 @@ def main(argv: list[str]) -> int:
                     authorship if os.path.isfile(authorship) else '', interpreter, relay_half,
                     *[path for path in settings['sandbox']['filesystem'].get('allowRead') or []
                       if path not in (os.path.realpath(os.getcwd()), os.path.realpath(run_tmp))]]
+        # Its temporary directories are sized from the run's configuration, and the run's disk cap counts them
+        # (design D18.9).
         command = B.outer_command(command, os.getcwd(), [temporary, os.getcwd()], readable, outer_bwrap,
-                                  interactive=sys.stdin.isatty())
+                                  interactive=sys.stdin.isatty(), tmpfs_size=B.tmpfs_bytes(cfg['runs']))
         try:
             relay = NR.Relay(relay_socket, [NR.authority(provider.hostname or '',
                                                          provider.port or (443 if provider.scheme == 'https' else 80))])

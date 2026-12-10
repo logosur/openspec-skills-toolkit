@@ -190,9 +190,10 @@ def checkout(record: dict, max_file_bytes: int) -> None:
 
 # ------------------------------------------------------------------ export, inside a sandbox
 
-def _hide(path: str) -> list[str]:
+def _hide(path: str, hidden: list[str]) -> list[str]:
     if os.path.isdir(path) and not os.path.islink(path):
-        return ['--tmpfs', path]
+        hidden.append(path)
+        return B.hidden_directory(path)
     if os.path.lexists(path):
         return ['--ro-bind', '/dev/null', path]
     return []
@@ -229,14 +230,18 @@ def export_command(record: dict, git_args: list[str], bwrap: str | None = None,
         raise IsolationError('objects/info of the run\'s clone is not a directory')
     # The run's view of the system on an empty root (design D16.5): nothing of the home, `/mnt`, `/var`, `/run` or
     # the rest of `/etc` exists here, so nothing needs hiding but a denied location inside what is shown.
+    # Only the toolkit's own git runs here: its temporary directories get the scratch size, and its root, `/dev` and
+    # every hidden directory are read-only (design D18.9).
     argv = [bwrap, '--die-with-parent', '--new-session', '--unshare-all', *B.system_view_args(), '--dev', '/dev',
-            '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/var/tmp', '--tmpfs', '/dev/shm']
+            '--proc', '/proc', *B.private_tmpfs(B.SCRATCH_TMPFS_BYTES)]
+    hidden = []
     for _label, path in sorted(B.mandatory_denials(), key=lambda item: len(item[1])):
         if B.in_system_view(path):
-            argv += _hide(path)
+            argv += _hide(path, hidden)
     argv += ['--bind' if writable else '--ro-bind', clone, clone]
     if os.path.isdir(info):
-        argv += ['--tmpfs', info]
+        hidden.append(info)
+        argv += B.hidden_directory(info)
     env = {key: value for key, value in G.git_environment(inner, inner).items()
            if key.startswith('GIT_') or key in ('LANG', 'LC_ALL')}
     env.update(PATH=EXPORT_PATH, HOME='/tmp', LC_ALL='C')
@@ -250,7 +255,8 @@ def export_command(record: dict, git_args: list[str], bwrap: str | None = None,
         env.update(GIT_WORK_TREE=clone, GIT_INDEX_FILE=os.path.join(real, 'index'),
                    GIT_OBJECT_DIRECTORY=os.path.join(real, 'objects'),
                    GIT_ALTERNATE_OBJECT_DIRECTORIES=os.path.join(inner, 'objects'))
-    argv += ['--chdir', clone if (writable or scratch) else '/', '--', *G.git_argv(git_args)]
+    argv += [*B.read_only_view(hidden), '--chdir', clone if (writable or scratch) else '/', '--',
+             *G.git_argv(git_args)]
     return argv, env
 
 

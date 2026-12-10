@@ -239,13 +239,55 @@ def bounded_run(argv: list[str], timeout: float, cwd: str | None = None, env: di
 DISK_STOPS = ('disk_cap', 'disk_full')
 
 
+CGROUP_ROOT = '/sys/fs/cgroup'
+
+
+def _memory_backed(directory: str) -> int | None:
+    """The bytes of files kept in memory (tmpfs, shared memory, memfd) that the cgroup `directory` holds, resident or
+    pushed to swap: `shmem` in `memory.stat` plus `memory.swap.current` (which counts swapped anonymous memory too).
+    None when they cannot be read."""
+    try:
+        with open(os.path.join(directory, 'memory.stat')) as fh:
+            shmem = next(int(line.split()[1]) for line in fh if line.startswith('shmem '))
+        try:
+            with open(os.path.join(directory, 'memory.swap.current')) as fh:
+                swap = int(fh.read())
+        except FileNotFoundError:
+            swap = 0
+    except (OSError, ValueError, IndexError, StopIteration):
+        return None
+    return shmem + swap
+
+
+def own_memory_cgroup() -> str | None:
+    """The cgroup (v2) of this process when nothing but this process and its descendants is in it, as in a run's own
+    unit (design D18.9): its memory accounting is the run's, every layer and namespace included. None elsewhere (the
+    tests, a runner started by hand, a host without cgroup v2)."""
+    try:
+        with open('/proc/self/cgroup') as fh:
+            path = next(line.split('::', 1)[1] for line in fh.read().splitlines() if line.startswith('0::'))
+        directory = os.path.join(CGROUP_ROOT, path.strip().lstrip('/'))
+        with open(os.path.join(directory, 'cgroup.procs')) as fh:
+            members = {int(word) for word in fh.read().split()}
+    except (OSError, ValueError, StopIteration):
+        return None
+    if not members or not members <= set(_process_tree(os.getpid())):
+        return None
+    return directory if _memory_backed(directory) is not None else None
+
+
 class DiskWatchdog:
     """The disk watchdog of `bounded_run` (design D18, D18.9): the reason to stop a process that has written more
     than `runs.disk_max_mib` into its clone and the directories `others` names beyond their size when it was made,
     or after which the disk of any of them keeps less than `runs.disk_min_free_mib` free. `others` is a list of
     directories, or a callable that names them at each poll (a directory made after the watchdog counts from zero).
     Each is walked without following a link and no further than its bound; the files the process and its
-    descendants hold open after deleting them count too. What the watchdog cannot measure counts as past the cap."""
+    descendants hold open after deleting them count too. What the watchdog cannot measure counts as past the cap.
+
+    Files in memory count as well. In the run's own unit, what its cgroup holds in memory-backed files (every tmpfs
+    of every layer, shared memory, memfd) beyond its size when the watchdog was made is read at every poll, each
+    second; elsewhere the private temporary file systems of the sandbox, which the kernel keeps to their size, take
+    their whole size off the cap (`sandbox.tmpfs_reserve`)."""
 
     def __init__(self, clone: str, cfg: dict, others=()):
         runs_cfg = cfg['runs']
@@ -254,7 +296,10 @@ class DiskWatchdog:
         self.floor = runs_cfg['disk_min_free_mib'] * MIB
         seen = set()
         start = sum(_disk_use(root, None, self.entries_cap, seen) or 0 for root in self.roots())
-        self.limit = start + runs_cfg['disk_max_mib'] * MIB
+        self.memory = own_memory_cgroup()
+        self.memory_start = self.memory_then = _memory_backed(self.memory) if self.memory else 0
+        reserve = 0 if self.memory else B.tmpfs_reserve(runs_cfg)
+        self.limit = start + runs_cfg['disk_max_mib'] * MIB - reserve
         self.room = None        # what the run could still write at the last walk
         self.free_then = {}     # the free bytes of each root's disk just before that walk
 
@@ -276,11 +321,16 @@ class DiskWatchdog:
             return None
         if any(value < self.floor for value in free.values()):
             return 'disk_full'
+        memory = 0
+        if self.memory:
+            memory = _memory_backed(self.memory)
+            if memory is None:
+                return 'disk_cap'
         if not walk and self.room is not None:
             lost = max((self.free_then.get(root, value) - value for root, value in free.items()), default=0)
-            if lost <= self.room:
+            if lost + max(0, memory - self.memory_then) <= self.room:
                 return None
-        total, seen = 0, set()
+        total, seen = max(0, memory - self.memory_start), set()
         for root in present:
             used = _disk_use(root, self.limit - total, self.entries_cap, seen)
             if used is None:
@@ -297,7 +347,7 @@ class DiskWatchdog:
             total += held
         if total > self.limit:
             return 'disk_cap'
-        self.room, self.free_then = self.limit - total, free
+        self.room, self.free_then, self.memory_then = self.limit - total, free, memory
         return None
 
 
@@ -615,7 +665,8 @@ def run_check(run_id: str, data: dict, cfg: dict, work: str) -> tuple[int, str]:
         try:
             token = R.token_file(cfg)
             settings = B.settings(cfg, work, temporary, extra_deny=[os.path.realpath(token)] if token else [])
-            argv = G.check_command(settings, work, temporary, data['check'])
+            argv = G.check_command(settings, work, temporary, data['check'],
+                                   tmpfs_size=B.tmpfs_bytes(cfg['runs']))
         except (ValueError, G.GuardError, OSError) as exc:
             return 126, f'runner: the check was not run: it cannot be sandboxed ({exc})\n'
         runs_cfg = cfg['runs']
