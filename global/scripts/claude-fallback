@@ -30,7 +30,6 @@ ENTRY = os.path.realpath(__file__)
 sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
 
 from fallback_mode import config as C  # noqa: E402
-from fallback_mode import guard as G  # noqa: E402
 from fallback_mode import paths  # noqa: E402
 from fallback_mode import provider as P  # noqa: E402
 from fallback_mode import redact as R  # noqa: E402
@@ -120,11 +119,63 @@ def plain_cli(args: list[str]) -> int:
     return 127  # not reached
 
 
-def git_identity(cwd: str) -> tuple[str, str]:
-    """(name, email) git commits with in `cwd`, or two empty strings. Read here, where the home is the user's: the
-    child gets a private home and with it no global git configuration. Hardened like every git call of the module
-    (design D14.1)."""
-    return G.identity(cwd)
+NESTED_DEPTH = 3
+NESTED_LIMIT = 20000
+
+
+def _enclosing_repository(path: str) -> str | None:
+    """The first directory from `path` up that holds a `.git` entry, found without running git."""
+    current = path
+    while True:
+        if os.path.lexists(os.path.join(current, '.git')):
+            return current
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
+
+
+def _nested_repository(path: str) -> str | None:
+    """A repository within `NESTED_DEPTH` levels below `path`, or `path` itself when there are too many entries to
+    look at (an answer that cannot be given is a refusal)."""
+    seen = 0
+    for base, dirs, files in os.walk(path, followlinks=False):
+        depth = base[len(path):].count(os.sep)
+        seen += len(dirs) + len(files)
+        if seen > NESTED_LIMIT:
+            return path
+        if '.git' in dirs or '.git' in files:
+            return base
+        if depth >= NESTED_DEPTH:
+            dirs[:] = []
+    return None
+
+
+def isolation_refusal(cwd: str, run_id: str) -> tuple[str | None, dict | None]:
+    """(why this directory is no place for a reserve process, or None; the run's isolation record) (design D15.8).
+    A queued run starts in the private clone the runner made for it; a session opened by hand starts outside every
+    repository."""
+    real = os.path.realpath(cwd)
+    if run_id:
+        try:
+            from fallback_mode import isolation
+            record = isolation.load(run_id)
+            root = os.path.realpath(B.runs_temp_root())
+        except Exception:
+            record, root = None, None
+        clone = os.path.realpath(record['clone']) if record and record.get('clone') else None
+        if clone and clone == real and real.startswith(root + os.sep):
+            return None, record
+        return f'run {run_id} has no private repository at {real}', None
+    found = _enclosing_repository(real)
+    if found:
+        return (f'{real} is inside the git repository {found}; a reserve process works only in the private '
+                'repository of a queued run (fallback-mode run add)'), None
+    found = _nested_repository(real)
+    if found:
+        return (f'{real} holds the git repository {found}; open a reserve session outside every repository, or '
+                'queue a run (fallback-mode run add)'), None
+    return None, None
 
 
 def main(argv: list[str]) -> int:
@@ -167,6 +218,12 @@ def main(argv: list[str]) -> int:
     executable = os.environ.get('FALLBACK_CLAUDE_BIN') or shutil.which('claude')
     if not executable:
         print('claude-fallback: no claude executable found (FALLBACK_CLAUDE_BIN may select one)', file=sys.stderr)
+        return 3
+
+    # A run never works in the developer's repository: it starts in its own clone or outside every repository.
+    refusal, isolated = isolation_refusal(os.getcwd(), os.environ.get('FALLBACK_MODE_RUN_ID', '').strip())
+    if refusal:
+        print(f'claude-fallback: {refusal}; refusing to start', file=sys.stderr)
         return 3
 
     # Scrub before the health check too, so its systemctl child cannot inherit a desktop session's credentials.
@@ -225,7 +282,9 @@ def main(argv: list[str]) -> int:
     except (ValueError, OSError) as exc:
         print(f'claude-fallback: {exc}; refusing to start', file=sys.stderr)
         return 3
-    identity = git_identity(os.getcwd())
+    # A run's identity is the one the runner recorded before the model could write its clone (design D15.1); no git
+    # runs in the clone here. Outside every repository there is none.
+    identity = tuple(isolated['identity']) if isolated and len(isolated.get('identity') or ()) == 2 else ('', '')
     try:
         # The child gets a private home (design D12): from the user's home the CLI would load the global instruction
         # file, the rules, the memory, the history and the user-level servers, and all of it would reach the provider.
