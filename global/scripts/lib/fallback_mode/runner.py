@@ -145,7 +145,10 @@ def check_command(run_id: str, command: str, sandboxed: list[str] | None = None)
 def run_check(run_id: str, data: dict, cfg: dict) -> tuple[int, str]:
     """(exit status, output) of the run's check, run in the sandbox of the run (design D12). A check that cannot be
     sandboxed is not run and fails."""
-    temporary = tempfile.mkdtemp(prefix='fallback-check-')
+    try:
+        temporary = tempfile.mkdtemp(prefix='fallback-check-', dir=B.temporary_base())
+    except (ValueError, OSError) as exc:
+        return 126, f'runner: the check was not run: it cannot be sandboxed ({exc})\n'
     try:
         try:
             token = R.token_file(cfg)
