@@ -126,7 +126,19 @@ def export_command(record: dict, git_args: list[str], bwrap: str | None = None) 
     if not _inside(os.path.realpath(clone), os.path.realpath(record['root'])) or os.path.islink(clone) \
             or not os.path.isdir(clone):
         raise IsolationError('the private clone of the run is not where it was made')
-    home = os.path.realpath(os.path.expanduser('~'))
+    # git follows a `.git` file (`gitdir: …`) named by GIT_DIR, and bubblewrap a symlink: either would read a git
+    # directory of the run's choosing, past the emptied `objects/info`. Only real directories are read.
+    for path in (inner, os.path.join(inner, 'objects')):
+        try:
+            real_directory = stat.S_ISDIR(os.lstat(path).st_mode)
+        except OSError:
+            real_directory = False
+        if not real_directory:
+            raise IsolationError(f'{os.path.relpath(path, clone)} of the run\'s clone is not a directory')
+    info = os.path.join(inner, 'objects', 'info')
+    if os.path.lexists(info) and (os.path.islink(info) or not os.path.isdir(info)):
+        raise IsolationError('objects/info of the run\'s clone is not a directory')
+    home =os.path.realpath(os.path.expanduser('~'))
     argv = [bwrap, '--die-with-parent', '--new-session', '--unshare-all', '--ro-bind', '/', '/', '--dev', '/dev',
             '--proc', '/proc', '--tmpfs', '/run', '--tmpfs', '/tmp', '--tmpfs', '/var/tmp', '--tmpfs', '/dev/shm']
     if home != os.sep:
@@ -136,8 +148,7 @@ def export_command(record: dict, git_args: list[str], bwrap: str | None = None) 
         if path != os.sep and not any(_inside(path, root) for root in hidden):
             argv += _hide(path)
     argv += ['--ro-bind', clone, clone]
-    info = os.path.join(inner, 'objects', 'info')
-    if os.path.isdir(info) and not os.path.islink(info):
+    if os.path.isdir(info):
         argv += ['--tmpfs', info]
     env = {key: value for key, value in G.git_environment(inner, inner).items()
            if key.startswith('GIT_') or key in ('LANG', 'LC_ALL')}
