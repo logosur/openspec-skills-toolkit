@@ -1083,6 +1083,8 @@ def settle(run_id: str, between=None, cfg: dict | None = None, export_work: bool
         except Exception:
             cfg = None
     found = None
+    exported_marked = mark is not None
+    keep_export = False
     try:
         try:
             if mark is not None:
@@ -1091,16 +1093,25 @@ def settle(run_id: str, between=None, cfg: dict | None = None, export_work: bool
                 exported = export(record, runs.run_dir(run_id), cfg)
                 if not exported.get('error'):
                     _mark(run_id, record, 'exported', exported=exported)
+                    exported_marked = True
                 if between is not None:
                     between(record)
             found = import_pack(record, exported, cfg)
+        except BaseException as exc:
+            # A signal ends this process, not the settling (the runner's SIGTERM raises SystemExit): once the export
+            # is recorded, the next settler imports it, so the mark stays `exported` and the pack stays with it
+            # (the twelfth review). An error is the settling's own end: recorded as such below.
+            keep_export = exported_marked and not isinstance(exc, Exception)
+            raise
         finally:
-            # what was imported is recorded before the first file of the clone goes
-            _mark(run_id, record, 'removing', found=found,
-                  error=None if found is not None else 'it was interrupted before the import ended')
+            if not keep_export:
+                # what was imported is recorded before the first file of the clone goes
+                _mark(run_id, record, 'removing', found=found,
+                      error=None if found is not None else 'it was interrupted before the import ended')
     finally:
-        removed = destroy(record)
-        _drop(pack)   # the pack was copied into the store, or refused: it never stays (design D18)
+        removed = destroy(record)   # with the export kept, nothing of the clone is read again either
+        if not keep_export:
+            _drop(pack)   # the pack was copied into the store, or refused: it never stays (design D18)
     found['clone_removed'] = removed
     return found
 
