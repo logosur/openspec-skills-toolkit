@@ -79,6 +79,40 @@ DEEP_CHAIN = ('import os, sys\n'
               '    child = os.open("d", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)\n'
               '    os.close(fd)\n'
               '    fd = child\n')
+# A settler that is SIGKILLed half way (review eleven, major A): a tick (`dispatch`) or `run stop` of the run
+# `sys.argv[5]` whose settling stops, for good, at a point: `removal` once the removal of the clone `sys.argv[3]`
+# (under its root `sys.argv[2]`) has taken the export's scratch directory and the loose files at the clone's top
+# (what `sandbox.remove_tree` removes before the rest) and, with `git`, broken its git directory too; `import`, before the import, after the clone changed. It touches
+# `sys.argv[4]` then and waits there for its SIGKILL.
+KILLED_SETTLER = ('import os, sys, time\n'
+                  'sys.path.insert(0, sys.argv[1])\n'
+                  'from fallback_mode import config as C, isolation as I, runs, sandbox as B\n'
+                  'root, clone, ready, run_id, how, where, now, script = sys.argv[2:10]\n'
+                  'def stay():\n'
+                  '    open(ready, "w").close()\n'
+                  '    time.sleep(600)\n'
+                  'real_remove = B.remove_tree\n'
+                  'def removing(path, *args, **kwargs):\n'
+                  '    if os.path.realpath(path) != os.path.realpath(root):\n'
+                  '        return real_remove(path, *args, **kwargs)\n'
+                  '    real_remove(os.path.join(root, I.SCRATCH))\n'
+                  '    for name in os.listdir(clone):\n'
+                  '        if os.path.isfile(os.path.join(clone, name)):\n'
+                  '            os.unlink(os.path.join(clone, name))\n'
+                  '    if where == "git":\n'
+                  '        os.unlink(os.path.join(clone, ".git", "HEAD"))\n'
+                  '    stay()\n'
+                  'def importing(*args, **kwargs):\n'
+                  '    os.unlink(os.path.join(clone, "tracked.txt"))\n'
+                  '    open(os.path.join(clone, "later.txt"), "w").close()\n'
+                  '    stay()\n'
+                  'B.remove_tree = removing\n'
+                  'if where == "import":\n'
+                  '    I.import_pack = importing\n'
+                  'if how == "stop":\n'
+                  '    runs.stop(run_id, float(now))\n'
+                  'else:\n'
+                  '    runs.dispatch(C.load(), float(now), script)\n')
 
 
 # What the CLI prints with `--output-format json` when the provider refuses for credit (measured on CLI 2.1.339 with a
@@ -5922,6 +5956,128 @@ except OSError:
         self.assertNotIn('settle_as', row)
         self.assertEqual(self.result(lost)['outcome'], 'stopped')
         self.assertTrue(self.result(lost)['clone_removed'])
+        self.assertFalse(os.path.lexists(record['root']))
+
+    def refs_of(self, run_id):
+        out = self.git(self.repo, 'for-each-ref', '--format=%(refname) %(objectname)', f'refs/fallback/{run_id}/')
+        return dict(line.split() for line in out.splitlines())
+
+    def kill_a_settler(self, how, where):
+        """Review eleven, major A: a lost run whose clone holds its work (`own.txt` and its message), settled by a
+        tick or by `run stop` in a process that is SIGKILLed at `where` (`KILLED_SETTLER`), so the run is left
+        `settling` by a dead settler. (run id, record, the run's quarantine refs right after the kill)."""
+        self.enable()
+        self.stub('systemctl', '[ "$2" = is-active ] && { printf "inactive\\n"; exit 3; }; exit 0')
+        lost, record = self.lost_run()
+        self.addCleanup(B.remove_tree, record['root'])
+        write_file(os.path.join(record['clone'], 'own.txt'), 'own\n')
+        write_file(os.path.join(record['clone'], I.MESSAGE_FILE), 'Own piece\n')
+        ready, errors = os.path.join(self.tmp, 'settler-ready'), os.path.join(self.tmp, 'settler.err')
+        with open(errors, 'w') as err:
+            child = subprocess.Popen([sys.executable, '-c', KILLED_SETTLER, LIB, record['root'], record['clone'],
+                                      ready, lost, how, where, str(NOW), SCRIPT], env=self.env(),
+                                     stdout=subprocess.DEVNULL, stderr=err)
+        self.addCleanup(lambda: child.poll() is None and (child.kill(), child.wait()))
+        deadline = time.monotonic() + 60 + STARTUP_MARGIN_S
+        while not os.path.exists(ready) and child.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(os.path.exists(ready), slurp(errors))
+        os.kill(child.pid, signal.SIGKILL)
+        self.assertEqual(child.wait(timeout=30), -signal.SIGKILL)
+        row = runs.load(lost)
+        self.assertEqual((row['status'], row['settler']['pid']), ('settling', child.pid))
+        return lost, record, self.refs_of(lost)
+
+    def assert_settled_once(self, lost, record, refs, outcome):
+        """The next tick takes the run over and ends it with the one commit of the run's work: the ref imported
+        before the kill if there was one, no second ref, nothing of the half-removed (or later changed) clone in any
+        imported commit, and the clone gone."""
+        out = self.run_cli('tick')
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        row = runs.load(lost)
+        self.assertEqual((row['status'], row['reason']), outcome)
+        self.assertNotIn('settler', row)
+        after = self.refs_of(lost)
+        if refs:
+            self.assertEqual(after, refs)   # no second ref
+        self.assertEqual(list(after), [f'refs/fallback/{lost}/1'], after)
+        commit = after[f'refs/fallback/{lost}/1']
+        result = self.result(lost)
+        self.assertEqual((result['imported'], result['import_error'], result['quarantine_ref'], result['new_commits'],
+                          result['head_after']), (True, None, f'refs/fallback/{lost}/1', [commit], commit), result)
+        for ref, sha in after.items():
+            self.assertEqual(self.git(self.repo, 'diff-tree', '-r', '--name-status', '--no-commit-id',
+                                      record['base'], sha), 'A\town.txt', ref)
+        self.assertTrue(result['clone_removed'])
+        self.assertFalse(os.path.lexists(record['root']))
+
+    def test_run_guard_a_tick_killed_while_removing_the_clone_never_exports_what_is_left(self):
+        """Review eleven, major A: a tick that imported the lost run's work and was SIGKILLed while it removed the
+        clone (its loose files gone first) left the run `settling`; the next tick exported what was left and imported
+        a second ref that deleted the project's files. It now only removes what is left and ends the run with the
+        import recorded before the removal began."""
+        lost, record, refs = self.kill_a_settler('tick', 'removal')
+        self.assertEqual(list(refs), [f'refs/fallback/{lost}/1'])
+        self.assert_settled_once(lost, record, refs, ('failed', 'runner_lost'))
+
+    def test_run_guard_a_settler_killed_after_breaking_the_clones_git_still_ends_with_its_import(self):
+        """Review eleven, major A: when the killed settler had already removed part of the clone's git directory,
+        the next tick recorded `imported: false` with an export error although the run's commit was in its ref."""
+        lost, record, refs = self.kill_a_settler('tick', 'git')
+        self.assertEqual(list(refs), [f'refs/fallback/{lost}/1'])
+        self.assert_settled_once(lost, record, refs, ('failed', 'runner_lost'))
+
+    def test_run_guard_a_stop_killed_while_removing_the_clone_ends_stopped_with_its_import(self):
+        """Review eleven, major A, through `run stop` (killed by the time limit of the shell that ran it): the run
+        ends `stopped` with the commit it imported, never with one made from the half-removed clone."""
+        lost, record, refs = self.kill_a_settler('stop', 'removal')
+        self.assertEqual(list(refs), [f'refs/fallback/{lost}/1'])
+        self.assert_settled_once(lost, record, refs, ('stopped', 'stopped'))
+
+    def test_run_guard_a_settler_killed_after_the_export_imports_what_was_exported(self):
+        """Review eleven, major A: once the run's commit is exported the clone is not read again. A settler killed
+        before its import, after the clone changed, leaves the next tick to import the exported commit, not the clone
+        as it was left."""
+        lost, record, refs = self.kill_a_settler('tick', 'import')
+        self.assertEqual(refs, {})
+        self.assert_settled_once(lost, record, refs, ('failed', 'runner_lost'))
+
+    def test_run_guard_a_run_started_again_settles_its_new_clone_not_the_record_of_the_old_one(self):
+        """Review eleven, major A: what settling recorded belongs to one clone. A run the queue starts again (a
+        refusal for credit) gets a new clone, whose work is exported and imported as usual."""
+        self.enable()
+        lost, record = self.lost_run()
+        write_file(os.path.join(record['clone'], 'own.txt'), 'own\n')
+        write_file(os.path.join(record['clone'], I.MESSAGE_FILE), 'Own piece\n')
+        with mock.patch.dict(os.environ, {'PATH': self.bin + os.pathsep + os.defpath}):
+            first = I.settle(lost)
+            again = I.prepare(lost, runs.load(lost))
+            self.addCleanup(B.remove_tree, again['root'])
+            write_file(os.path.join(again['clone'], 'other.txt'), 'other\n')
+            write_file(os.path.join(again['clone'], I.MESSAGE_FILE), 'Other piece\n')
+            second = I.settle(lost)
+        self.assertEqual((first['quarantine_ref'], second['quarantine_ref']),
+                         (f'refs/fallback/{lost}/1', f'refs/fallback/{lost}/2'))
+        self.assertEqual(self.git(self.repo, 'diff-tree', '-r', '--name-status', '--no-commit-id', again['base'],
+                                  second['head_after']), 'A\tother.txt')
+        self.assertTrue(second['clone_removed'])
+        self.assertFalse(os.path.lexists(again['root']))
+
+    def test_run_guard_an_export_its_settler_left_half_made_does_not_fail_the_next_one(self):
+        """Review eleven, major A: a settler killed during the export leaves the export's scratch directory in the
+        run's private one; the process that takes the run over exports again instead of failing on it."""
+        self.enable()
+        lost, record = self.lost_run()
+        write_file(os.path.join(record['clone'], 'own.txt'), 'own\n')
+        write_file(os.path.join(record['clone'], I.MESSAGE_FILE), 'Own piece\n')
+        os.makedirs(os.path.join(record['root'], I.SCRATCH, 'objects'))
+        write_file(os.path.join(record['root'], I.SCRATCH, 'index'), 'half made\n')
+        with mock.patch.dict(os.environ, {'PATH': self.bin + os.pathsep + os.defpath}):
+            found = I.settle(lost)
+        self.assertEqual((found['imported'], found['error'], found['quarantine_ref']),
+                         (True, None, f'refs/fallback/{lost}/1'), found)
+        self.assertEqual(self.git(self.repo, 'diff-tree', '-r', '--name-status', '--no-commit-id', record['base'],
+                                  found['head_after']), 'A\town.txt')
         self.assertFalse(os.path.lexists(record['root']))
 
     def test_run_guard_a_run_whose_runner_lives_is_left_alone(self):

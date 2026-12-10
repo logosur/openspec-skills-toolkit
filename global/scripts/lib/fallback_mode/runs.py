@@ -72,15 +72,25 @@ def read_json(path: str):
     return data if isinstance(data, dict) else None
 
 
-def write_json(path: str, data: dict) -> None:
-    """Atomic, private JSON write in an existing directory."""
+def write_json(path: str, data: dict, durable: bool = False) -> None:
+    """Atomic, private JSON write in an existing directory. `durable` also flushes the file and its directory to the
+    disk before returning, for a record that must outlive a reboot that follows it at once."""
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.json-', suffix='.tmp')
     try:
         os.chmod(tmp, 0o600)
         with os.fdopen(fd, 'w') as fh:
             json.dump(data, fh, indent=2, sort_keys=True)
             fh.write('\n')
+            if durable:
+                fh.flush()
+                os.fsync(fh.fileno())
         os.replace(tmp, path)
+        if durable:
+            directory = os.open(os.path.dirname(path) or '.', os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
     except BaseException:
         try:
             os.unlink(tmp)
