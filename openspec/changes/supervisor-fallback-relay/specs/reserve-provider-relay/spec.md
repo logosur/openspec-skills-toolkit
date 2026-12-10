@@ -340,11 +340,10 @@ start when one is missing or re-opened.
 - **THEN** the read is refused and its own temporary directory stays readable and writable
 
 ### Requirement: The check of a run runs in the run's sandbox
-The runner SHALL run the check of a run inside a sandbox built from the run's settings, in the run's private
-repository and after its commits were exported: the denied locations hidden, writes only to the private repository's
-work tree and a temporary directory, its `.git` read-only, private temporary directories, no network, a private home
-and an environment without the credential and without any inherited `GIT_*` variable. Without the sandbox tool, or
-with a `.git` that is missing or a symbolic link, the check SHALL NOT run and the run SHALL end `failed`.
+The runner SHALL run the check of a run, after the export, in the run's private repository inside a sandbox built
+from the run's settings: the denied locations hidden, writes only to its work tree and a temporary directory, its
+`.git` read-only, no network, a private home, no credential and no inherited `GIT_*` variable. Without the sandbox
+tool, or with a `.git` that is missing or a symbolic link, the check SHALL NOT run and the run SHALL end `failed`.
 
 #### Scenario: A check that reads the owner's data
 - **GIVEN** a check that reads a file of the home and connects to a loopback port
@@ -369,12 +368,10 @@ any `git branch` that names a protected branch, a commit or cherry-pick on a pro
 - **THEN** the gate denies the call and says the runner publishes the run's branch
 
 ### Requirement: A reserve run works in a private repository of its own
-Before the model starts, the runner SHALL clone the run's branch alone, with no other branch, tag, remote or
-alternate and no file shared with the developer's object store, into a directory of its own (mode 0700) under the
-run temporaries' root, write the developer's identity into its configuration, and record the developer's repository,
-branch, starting commit and identity in the run's state directory. The model SHALL run in that clone. When the clone
-cannot be made, the model SHALL NOT start and the run SHALL end `failed` with the reason `isolation`. The private
-repository SHALL be removed when the run ends, whatever the run left in it (modes, symbolic links).
+Before the model starts, the runner SHALL clone the run's branch alone (no other branch, tag, remote, alternate or
+shared file) into a 0700 directory of its own under the run temporaries' root, and record the developer's repository,
+branch, starting commit and identity. The model SHALL run in that clone; without it the model SHALL NOT start and the
+run SHALL end `failed` with the reason `isolation`. The clone SHALL be removed when the run ends.
 
 #### Scenario: The run works in its clone
 - **GIVEN** a queued run on a feature branch of a linked worktree
@@ -388,14 +385,10 @@ repository SHALL be removed when the run ends, whatever the run left in it (mode
 - **THEN** the model is not started and the run is `failed` with the reason `isolation`
 
 ### Requirement: Only the run's own branch comes back, through checks
-At the end of a run, however it ended, the runner SHALL export the commits of the run's branch from the clone with
-git inside a sandbox (the clone read-only, no home, no network, no inherited `GIT_*` variable), and SHALL import them
-into the developer's repository only through a quarantine where git computes every object name from its content and
-checks every object (`index-pack --strict`), the starting commit is an ancestor of the exported tip, and every new
-commit passes the authorship check. Only then SHALL the run's branch move, as a fast-forward; a branch the developer
-moved meanwhile SHALL NOT be touched. No other ref and no other file of the developer's repository SHALL change. The
-runner SHALL NOT run git on the clone outside a sandbox. A failed import SHALL end the run `failed` with the reason
-`import`.
+At the end of a run, however it ended, the runner SHALL import the run's branch only through a quarantine where git
+names and checks every object (`index-pack --strict`), the starting commit is an ancestor of the tip and every new
+commit passes the authorship check. Only then SHALL the run's branch move, as a fast-forward; no other ref or file of
+the developer's repository SHALL change. A failed import SHALL end the run `failed` with the reason `import`.
 
 #### Scenario: Refs moved in the clone
 - **GIVEN** a run whose model makes `main` and `develop` symbolic refs to its branch, moves its branch through a
@@ -408,6 +401,15 @@ runner SHALL NOT run git on the clone outside a sandbox. A failed import SHALL e
 - **GIVEN** a run whose branch carries a tree with an entry named `.git`, or a malformed commit
 - **WHEN** the run ends
 - **THEN** nothing is imported, the branch is unchanged and the run is `failed` with the reason `import`
+
+#### Scenario: A branch the developer moved
+- **GIVEN** a run whose branch the developer moved while the run worked
+- **WHEN** the run ends
+- **THEN** the branch keeps the developer's commit and the run is `failed` with the reason `import`
+
+### Requirement: The runner runs git on a run's clone only inside a sandbox
+The runner SHALL read a run's clone with git only inside a sandbox: the clone read-only, no home, no network and no
+inherited `GIT_*` variable, before the check runs. No process outside a sandbox SHALL run git on the clone.
 
 #### Scenario: A git directory planted in the clone
 - **GIVEN** a check or a model that points the clone's `.git` at a git directory whose configuration names a program
@@ -433,13 +435,11 @@ the developer's git directory SHALL change while a run works.
   import adds, and `git fsck --full` is clean
 
 ### Requirement: The commits of a reserve run carry the repository identity and no attribution
-The repository identity SHALL be the one git would give the developer's next commit, read before the model starts:
-`GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` of the runner's environment when both are set, else the configuration of the
-developer's worktree with its global configuration. At the import, the runner SHALL check every new commit of the
-run's branch, read raw from the objects and hashed again: author and committer SHALL be that recorded identity, and
-the message SHALL NOT match the attribution pattern of the machine's authorship gate. A violation SHALL import
-nothing and end the run `failed` with the reason `authorship`. The runner SHALL push the run's branch, with the
-developer's configuration and without force, only after an import of a run that ended `done` with new commits.
+The repository identity SHALL be read before the model starts: `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` of the
+runner's environment when both are set, else the developer's worktree configuration with its global one. Every new
+commit of the run's branch, read raw and hashed again, SHALL carry that identity as author and committer and no
+attribution matching the machine's authorship gate; otherwise nothing SHALL be imported and the run SHALL end
+`failed` with the reason `authorship`.
 
 #### Scenario: Another author
 - **WHEN** the model commits with `--author` naming someone else
@@ -459,6 +459,10 @@ developer's configuration and without force, only after an import of a run that 
 - **GIVEN** a runner whose environment exports `GIT_AUTHOR_*` and `GIT_COMMITTER_*` with the owner's identity
 - **WHEN** a run commits
 - **THEN** its commits carry that identity and are imported, and no other `GIT_*` variable reaches the run's git
+
+### Requirement: Only the runner pushes a run's branch
+The runner SHALL push the run's branch, with the developer's configuration and without force, only after importing a
+run that ended `done` with new commits. A failed push SHALL NOT change the run's outcome.
 
 #### Scenario: Only the runner pushes
 - **GIVEN** a run that ended `done` with a new commit, and another that ended `blocked`
