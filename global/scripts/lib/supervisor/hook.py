@@ -10,7 +10,8 @@ from datetime import datetime
 from . import (
     actions, ask_gate, backlog, census, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
-    lock as lock_mod, providers, rc, reports_stop, session_roles, subprojects, supervised, titles, util, waits,
+    lock as lock_mod, providers, rc, recycle, recycle_hook, reports_stop, session_roles, subprojects, supervised, titles,
+    util, waits,
 )
 
 
@@ -117,6 +118,9 @@ def _hook_decide(raw):
     session = payload.get('session_id')
     local = census.local_owner_of(session, locks)
     if local is None:
+        if event == 'SessionStart':
+            text = recycle_hook.helper_session_start(payload, locks)
+            return recycle_hook.additional_context(text) if text else ''
         if event == 'Stop':
             # the reports session's answer is compared with the stored report on every Stop, retries included
             reports_id, reports_lock = reports_stop.reports_lock_of(session, locks)
@@ -124,6 +128,8 @@ def _hook_decide(raw):
                 reason = reports_stop.session_stop(reports_lock, payload, session)
                 if reason:
                     return json.dumps({'decision': 'block', 'reason': reason})
+        if event == 'Stop' and recycle_hook.helper_exempt(payload, locks):
+            return ''   # the applying turn of a recycled helper: its queued clear must not be reopened
         if event == 'Stop' and not payload.get('stop_hook_active'):
             closer, closer_lock = closing.closer_lock_of(session, locks)
             if closer:
@@ -174,6 +180,8 @@ def _hook_decide(raw):
                            f'`supervisor-lock beat --session {local} --skill-seen`); ese aviso no es una reanudación.')
             return json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': context}})
         return ''
+    if event == 'Stop' and recycle_hook.exempt_stop(owner, local, payload):
+        return ''   # the applying turn of a recycle: exactly one Stop passes with no block of any kind
     where = (f'{owner.get("project")} (cerrojo {owner.get("key")}, fase {owner.get("phase") or "-"}, '
              f'ronda {owner.get("round")}')
     if event == 'PreToolUse':
@@ -199,6 +207,9 @@ def _hook_decide(raw):
     if event == 'SessionStart':
         head = (f'Esta sesión es la supervisora de {where}, último latido hace '
                 f'{util.age_seconds(owner.get("heartbeat")) // 60} min). ')
+        picked = recycle_hook.session_start_context(owner, local, payload)
+        if picked:
+            return recycle_hook.additional_context(head + picked)
         if payload.get('source') == 'compact':  # the skill core is still whole in the context: do not load it twice
             context = (head + f'El contexto se ha compactado: la vigilancia anterior ya no existe, pero el núcleo de la '
                        f'skill supervisa-sesiones sigue entero en tu contexto, así que no la vuelvas a invocar. Rearma '
@@ -217,20 +228,23 @@ def _hook_decide(raw):
         return json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': context}})
     if event == 'Stop' and not payload.get('stop_hook_active'):
         mtime = lint.skill_newer(owner)  # before the watcher check: an old watcher runs old code and never says so
-        if mtime is not None and util.num(owner.get('skill_seen')) is None:
+        reread = recycle_hook.skill_missing_after_clear(owner, local)   # a fresh context must prove the skill again
+        if reread and mtime is None:
+            mtime = lint.skill_mtime() or time.time()
+        if mtime is not None and (reread or util.num(owner.get('skill_seen')) is None):
             reason = (f'Tienes el cerrojo de supervisor de {subprojects.lock_project_name(owner)} y no consta que hayas cargado la skill '
                       f'supervisa-sesiones. Antes de terminar el turno: invócala con la herramienta Skill, sigue su '
                       f'arranque (incluido abrir la sesión de preguntas y registrarla con beat --mailbox) y confirma con '
                       f'supervisor-lock beat --session {local} --skill-seen. Si no vas a supervisar, libera el cerrojo '
                       f'con supervisor-lock release.')
-            return json.dumps({'decision': 'block', 'reason': reason})
+            return json.dumps({'decision': 'block', 'reason': reason + recycle_hook.baton_after_clear(owner, local)})
         if mtime is not None:
             reason = (f'La skill supervisa-sesiones cambió en disco ({datetime.fromtimestamp(mtime).strftime("%H:%M")}) '
                       f'después de que la cargaras. Antes de terminar el turno: vuelve a invocarla, vuelve a leer las '
                       f'referencias que estés usando, aplica lo nuevo a tu supervisión y confirma con '
                       f'supervisor-lock beat --session {local} --skill-seen. Rearma también '
                       f'el vigilante: el que tienes arrancó con el código anterior.')
-            return json.dumps({'decision': 'block', 'reason': reason})
+            return json.dumps({'decision': 'block', 'reason': reason + recycle_hook.baton_after_clear(owner, local)})
     if event != 'Stop':
         return ''
     if wait_armed(payload, local):
@@ -246,6 +260,8 @@ def _hook_decide(raw):
                 ('queue', lambda: fairness.queue_block(owner, local)),
                 ('slots', lambda: fairness.slot_block(owner, local)),
                 ('titles', lambda: titles.stop_block(owner, local)),
+                ('recycle-role', lambda: recycle.role_text_block(owner, local)),
+                ('recycle', lambda: recycle.stop_block(owner, local)),
                 ('actions', lambda: actions.stop_block(owner, local)),
                 ('rc', lambda: rc.stop_block(owner, local)),
                 ('closable', lambda: '' if closing.closer_attending(owner) else closable.closable_block(owner, local)),

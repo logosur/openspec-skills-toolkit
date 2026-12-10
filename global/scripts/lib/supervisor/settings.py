@@ -82,6 +82,27 @@ DEFAULTS = {
     'archive_preauthorised': False,
     'decision_criterion': 'la opción mejor fundada en lo documentado (ante la duda, la más reversible)',
     'subprojects': {},
+    'recycle': {
+        'enabled': False,
+        'roles': ['questions', 'closer', 'supervisor'],
+        'fresh_base_tokens': 97000,
+        'pickup_tokens': {'supervisor': 20000, 'questions': 3000, 'closer': 3000, 'child': 10000},
+        'min_saving_tokens': {'supervisor': 40000, 'questions': 30000, 'closer': 30000, 'child': 40000},
+        'cache_ttl_min': 60,
+        'helper_idle_min': 60,
+        'rotation_usage_pct': 90,
+        'cycle_boundary': True,
+        'after_compactions': 2,
+        'post_compact_tokens': 150000,
+        'max_age_h': 0,
+        'declined_wait_min': 120,
+        'pickup_deadline_min': 20,
+        'max_context_tokens': 200000,
+        'stop_blocks_max': 2,
+        'baton_path': '',
+        'baton_max_bytes': 8192,
+        'baton_registry_max_age_min': 30,
+    },
     'reports': {
         'enabled': True,
         'slots': ['02:00', '10:00', '18:00'],
@@ -336,6 +357,51 @@ QUEUED_MARK = 'ask-queue'   # a hold whose reason names it parks a session whose
 def archive_queued(hold):
     """True when a hold says the archiving decision is queued for the developer."""
     return isinstance(hold, dict) and QUEUED_MARK in str(hold.get('reason') or '')
+
+
+# Session recycling (`recycle`): a long-lived session is replaced by a fresh context that picks up from a baton file.
+# Off by default; every key is validated on its own, so a wrong value keeps that key's default and a wrong `enabled` is
+# off. The per-role maps are validated per role.
+RECYCLE_ROLES = ('supervisor', 'questions', 'closer', 'child')
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def recycle_config(raw=None):
+    """The `recycle` object of the piece with every key checked, never raising: a bad key keeps its default.
+
+    `max_context_tokens` accepts 0 (T7 off), unlike the positive-only keys; a wrong `enabled` means off."""
+    defaults = DEFAULTS['recycle']
+    raw = CONFIG.get('recycle') if raw is None else raw
+    raw = raw if isinstance(raw, dict) else {}
+    out = {}
+    for key, default in defaults.items():
+        value = raw.get(key, default)
+        if key == 'enabled' or key == 'cycle_boundary':
+            ok = value is True or value is False
+            out[key] = value if ok else (False if key == 'enabled' else default)
+        elif key == 'roles':
+            ok = isinstance(value, list) and all(isinstance(r, str) and r in RECYCLE_ROLES for r in value)
+            out[key] = list(value) if ok else list(default)
+        elif key in ('pickup_tokens', 'min_saving_tokens'):
+            merged = dict(default)
+            if isinstance(value, dict):
+                for role, number in value.items():
+                    if role in merged and _is_number(number) and number >= 0:
+                        merged[role] = number
+            out[key] = merged
+        elif key == 'baton_path':
+            out[key] = value if isinstance(value, str) else default
+        elif key in ('max_context_tokens', 'max_age_h', 'rotation_usage_pct'):
+            out[key] = value if _is_number(value) and value >= 0 else default
+        else:
+            out[key] = value if _is_number(value) and value > 0 else default
+    return out
+
+
+RECYCLE = recycle_config()
 
 
 # --- the reports session (status reports): one object of the piece, validated key by key -----------------------------
