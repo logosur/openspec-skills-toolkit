@@ -202,7 +202,8 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
 
 - [x] 14.1 The check runs in the run's sandbox (`guard.check_command`, bubblewrap from the run's settings), and is not
   run without it (D13.1). Check: `RunGuardTests.test_run_guard_the_check_runs_in_the_sandbox` (no home canary, no
-  loopback connection, the worktree writable),
+  loopback connection, no socket of the user, no session bus, no other process's environment, the worktree
+  writable),
   `RunGuardTests.test_run_guard_without_bubblewrap_the_check_is_refused_never_run_bare`,
   `RunExecTests.test_run_exec_an_error_that_echoes_the_credential_keeps_it_out_of_every_file` (the check no longer
   sees the credential).
@@ -221,7 +222,8 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
   `DoctorContextTests.test_doctor_checkouts_under_the_home_are_denied_with_it`,
   `LauncherContextRealCliTests.test_launcher_real_cli_sends_no_canary_of_the_machine_context` (the real CLI; canaries
   in the configuration directory, the module's state, the account store, the question queue, the test-account store,
-  the vault, a forge login and a file of the home that no rule names).
+  the vault, a forge login, a file of the home that no rule names, the per-user temporary root of Claude Code, and
+  the environment of another process).
 - [x] 14.4 Authorship: the runner checks author, committer and message of every new commit (reason `authorship`);
   the launcher wires the authorship hook into the child; the gate checks a push (D13.4). Check:
   `RunGuardTests.test_run_guard_a_commit_with_another_identity_fails_the_run`,
