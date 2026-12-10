@@ -4383,6 +4383,9 @@ class RunAddTests(RunBase):
         run_id = out.stdout.strip().splitlines()[0]
         self.assertEqual(self.row(run_id)['status'], 'done')
         self.assertEqual(len(self.systemd_calls()), 1)
+        # design D16.7: the runner's unit is throttled, never killed, for memory
+        self.assertIn('--property=MemoryHigh=', self.systemd_calls()[0])
+        self.assertNotIn('MemoryMax', self.systemd_calls()[0])
         self.assertGreaterEqual(len(self.server.requests), 1)
 
     def test_run_add_now_does_not_revive_a_stale_fallback(self):
@@ -5341,6 +5344,32 @@ printf 'RESULT: done\\n'
         self.assertEqual(self.git(self.tree, 'rev-parse', 'HEAD'), base)
         self.assertEqual(slurp(os.path.join(self.tree, 'tracked.txt')), 'before\n')
         self.assertEqual(result['detached'], [os.path.realpath(self.tree)])
+
+    def test_isolation_the_next_brief_goes_on_the_checkout_an_import_detached(self):
+        """Design D16.1: after an import the checkout is detached at the run's starting commit; the next brief of
+        the piece is queued on the same checkout without switching back (which would run what the run wrote), on the
+        branch the previous run names, and its run starts from the branch tip. A detached checkout no run left is
+        refused, as before nothing was."""
+        base = self.sha('feature/a')
+        self.execute_inline()
+        first, _ = self.add_inline(body="""git commit -q --allow-empty -m 'First piece'
+printf 'RESULT: done\\n'
+""")
+        tip = self.sha('feature/a')
+        self.assertEqual((self.result(first)['outcome'], self.git(self.tree, 'rev-parse', 'HEAD')), ('done', base))
+        second, _ = self.add_inline(body="""git commit -q --allow-empty -m 'Second piece'
+printf 'RESULT: done\\n'
+""")
+        result = self.result(second)
+        self.assertEqual((result['outcome'], result['imported'], result['branch'], result['head_before']),
+                         ('done', True, 'feature/a', tip), result)
+        self.assertEqual(self.git(self.tree, 'log', '-1', '--format=%s', 'feature/a'), 'Second piece')
+        self.assertEqual(self.git(self.tree, 'rev-parse', 'HEAD'), base)   # still the reviewed-nothing state
+        other = self.make_worktree(self.repo, 'tree-b', 'feature/b')
+        self.git(other, 'switch', '-q', '--detach')
+        out = self.run_cli('run', 'add', '--cwd', other, '--brief-file', self.brief(), '--check', 'exit 0')
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('no branch checked out', out.stderr)
 
     def private_clone(self, run_id):
         """A run's private repository made as the runner makes it, for a test that writes it with plain git."""

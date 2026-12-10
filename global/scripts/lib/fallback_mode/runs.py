@@ -130,12 +130,43 @@ def worktree_of(cwd: str, cfg: dict) -> dict:
     project = project_of(top)
     if git_dir == common_dir or top == project:
         raise RunError(f'fallback-mode: {top} is the main checkout; queue a linked worktree instead')
-    branch = git(top, 'branch', '--show-current') or 'HEAD'
+    branch = git(top, 'branch', '--show-current')
+    head = git(top, 'rev-parse', 'HEAD')
+    if not branch:
+        # An import detaches the checkout at the commit the run started from (design D16.1); the next brief of the
+        # piece goes on the same branch, which the run that detached it names. Any other detached checkout is refused.
+        branch = detached_by_a_run(top, head)
+        if not branch:
+            raise RunError(f'fallback-mode: {top} has no branch checked out (a detached HEAD no run left); switch it '
+                           'to a feature branch')
+        head = git(top, 'rev-parse', f'refs/heads/{branch}')
     if branch in cfg['protected_branches']:
         raise RunError(f'fallback-mode: branch {branch!r} is protected; use a feature branch')
     if excluded(project, cfg):
         raise RunError(f'fallback-mode: project {project!r} is excluded from fallback runs')
-    return {'cwd': top, 'project': project, 'branch': branch, 'head_before': git(top, 'rev-parse', 'HEAD')}
+    return {'cwd': top, 'project': project, 'branch': branch, 'head_before': head}
+
+
+# The runner's unit, the model and every git of the import in it, is throttled before the machine runs short of memory
+# (design D16.7); never MemoryMax, which would kill it mid-import.
+RUN_MEMORY_HIGH = '50%'
+
+
+def detached_by_a_run(top: str, head: str) -> str | None:
+    """The branch of the latest ended run whose import detached the checkout `top` at `head` (its starting commit),
+    if that branch still exists; else None (design D16.1)."""
+    for row in sorted(all_runs(), key=lambda item: item.get('sequence', 0), reverse=True):
+        if row.get('cwd') != top or row.get('status') in ACTIVE:
+            continue
+        found = read_json(os.path.join(run_dir(row['id']), 'result.json')) or {}
+        detached = [os.path.realpath(path) for path in found.get('detached') or [] if isinstance(path, str)]
+        if top in detached and found.get('head_before') == head and row.get('branch'):
+            try:
+                git(top, 'rev-parse', '--verify', '--quiet', f'refs/heads/{row["branch"]}')
+            except RunError:
+                return None
+            return row['branch']
+    return None
 
 
 def excluded(project: str, cfg: dict) -> bool:
@@ -398,7 +429,8 @@ def dispatch(cfg: dict, now: float, script: str) -> list[str]:
             row.update(status='running', started_at=now, ended_at=None, reason=None)
             write_json(metadata_path(run_id), row)
             command = ['systemd-run', '--user', '--quiet', '--collect', f'--unit={row["unit"]}',
-                       '--property=KillMode=control-group', f'--description=fallback run {run_id}',
+                       '--property=KillMode=control-group', f'--property=MemoryHigh={RUN_MEMORY_HIGH}',
+                       f'--description=fallback run {run_id}',
                        sys.executable, script, '_run', run_id]
             try:
                 out = subprocess.run(command, capture_output=True, text=True, timeout=30)
