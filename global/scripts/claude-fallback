@@ -65,10 +65,30 @@ def gate_deadline() -> int:
 
 
 def gate_command(gate: str, bound: str = 'timeout', deadline: int = GATE_DEADLINE_S) -> str:
+    # `-I`: no user site, no PYTHON* variable and no script directory on the path, so nothing a run could leave in
+    # its home adds code to the gate (design D17.3).
     refusal = (f'fallback-gate: the gate did not decide within {deadline}s or failed; in a reserve process '
                'an unjudged call is forbidden.')
-    return (f'{shlex.quote(bound)} -k 5 {deadline} python3 {shlex.quote(gate)} '
+    return (f'{shlex.quote(bound)} -k 5 {deadline} python3 -I {shlex.quote(gate)} '
             f'|| {{ echo {shlex.quote(refusal)} >&2; exit 2; }}')
+
+
+def authorship_command(authorship: str) -> str:
+    """The authorship gate's hook in a reserve process (design D17): `python3 -I`, and every git it runs (the message
+    a `-C` or `--amend` reuses, read in the run's clone) without the system or global configuration and with the
+    relay's safe settings over the clone's own (no signature program, no fsmonitor, no hooks, no pager)."""
+    from fallback_mode import guard as G
+    assignments = ['GIT_CONFIG_NOSYSTEM=1', f'GIT_CONFIG_GLOBAL={os.devnull}', 'GIT_NO_REPLACE_OBJECTS=1',
+                   f'GIT_CONFIG_COUNT={len(G.SAFE_CONFIG)}']
+    for index, item in enumerate(G.SAFE_CONFIG):
+        key, _, value = item.partition('=')
+        assignments += [f'GIT_CONFIG_KEY_{index}={key}', f'GIT_CONFIG_VALUE_{index}={value}']
+    return 'exec env ' + ' '.join(shlex.quote(item) for item in assignments) + ' python3 -I ' + shlex.quote(authorship)
+
+
+# Options the launcher sets itself in a reserve process: a caller's value would load configuration or instructions
+# the launcher did not choose (design D17.3).
+OWN_OPTIONS = ('--setting-sources', '--append-system-prompt', '--append-system-prompt-file')
 
 
 def kept_environment(patterns: list[str]) -> dict[str, str]:
@@ -271,6 +291,9 @@ def main(argv: list[str]) -> int:
     args, caller_servers = option_values(args, '--mcp-config')
     del caller_servers
     args = [arg for arg in args if arg != '--strict-mcp-config']
+    for name in OWN_OPTIONS:
+        args, dropped = option_values(args, name)
+        del dropped
     denies = [*cfg['deny_tools'], *caller_denies]
     bound = shutil.which('timeout', path=os.pathsep.join([clean.get('PATH', ''), os.defpath]))
     if not bound:
@@ -288,9 +311,21 @@ def main(argv: list[str]) -> int:
     try:
         # The child gets a private home (design D12): from the user's home the CLI would load the global instruction
         # file, the rules, the memory, the history and the user-level servers, and all of it would reach the provider.
-        # The private home is inside the directory the sandbox lets the CLI write to.
+        # The private home is the CLI's own: the run's shell and file tools can neither write nor read it, so nothing
+        # the run writes is loaded by the CLI or its hooks (design D17.3). `tmp/` is the run's only temporary place.
         private_home = os.path.join(temporary, 'home')
-        os.makedirs(private_home)
+        run_tmp = os.path.join(temporary, 'tmp')
+        os.makedirs(private_home, 0o700)
+        os.makedirs(run_tmp, 0o700)
+        instructions = None
+        if isolated:
+            # The project's own rules, as the reviewed commit the run starts from holds them, never the clone's.
+            try:
+                from fallback_mode import isolation as I
+                instructions = I.base_instructions(isolated, os.path.join(private_home, 'project-instructions.md'))
+            except Exception as exc:
+                return refuse_sandbox(f'cannot read the project\'s instructions from the reviewed branch: '
+                                      f'{R.redact(str(exc), cfg)[:200]}')
         child_env = dict(clean, **model_env, **{
             'ANTHROPIC_BASE_URL': base_url,
             'ANTHROPIC_API_KEY': '',
@@ -302,8 +337,11 @@ def main(argv: list[str]) -> int:
             'DISABLE_TELEMETRY': '1',
             'DISABLE_ERROR_REPORTING': '1',
             'HOME': private_home,
-            'TMPDIR': temporary,
-            'CLAUDE_CODE_TMPDIR': temporary,   # the child's own temporary root, inside the run's directory
+            'TMPDIR': run_tmp,
+            'CLAUDE_CODE_TMPDIR': run_tmp,   # the child's own temporary root, inside the run's directory
+            # git stops when a system configuration file exists and cannot be read, as one outside the run's view
+            # is (design D17.9); none is read.
+            'GIT_CONFIG_NOSYSTEM': '1',
             # The private home would hide these from the gate that runs in the child: it still reads the machine's
             # config piece, keeps its records with the module's state and knows where the question queue lives. The
             # sandbox denies the config piece and the queue to the run itself.
@@ -320,7 +358,7 @@ def main(argv: list[str]) -> int:
         if token:
             child_env[token_env] = token   # the only place the credential goes: the child's environment
         try:
-            settings = B.settings(cfg, os.getcwd(), temporary, extra_deny=[token_path], mandatory=mandatory)
+            settings = B.settings(cfg, os.getcwd(), run_tmp, extra_deny=[token_path], mandatory=mandatory)
         except ValueError as exc:
             return refuse_sandbox(f'cannot build the sandbox settings: {R.redact(str(exc), cfg)}')
         gaps = B.context_gaps(settings, mandatory)
@@ -334,11 +372,16 @@ def main(argv: list[str]) -> int:
         if os.path.isfile(authorship):
             # The authorship rule's own gate, where it is installed, refuses --author and attribution before a commit;
             # the runner checks every new commit afterwards in any case.
-            hooks.append({'type': 'command', 'command': 'exec python3 ' + shlex.quote(authorship), 'timeout': 10})
+            hooks.append({'type': 'command', 'command': authorship_command(authorship), 'timeout': 10})
         settings['hooks'] = {'PreToolUse': [{'matcher': '.*', 'hooks': hooks}]}
         settings.update(includeCoAuthoredBy=False, attribution={'commit': '', 'pr': ''})
+        # No setting source at all (design D17.3): neither the project's or local settings, skills, agents, commands
+        # and instruction files of the clone, nor user settings, which the CLI reloads when they change during the
+        # run. Only the settings built here apply.
         command = [executable, '--model', model, '--settings', json.dumps(settings, separators=(',', ':')),
-                   '--strict-mcp-config']
+                   '--strict-mcp-config', '--setting-sources', '']
+        if instructions:
+            command += ['--append-system-prompt-file', instructions]
         if denies:
             command += ['--disallowedTools', *denies]
         command += args

@@ -130,7 +130,10 @@ def denied_tool(tool, cfg):
 
 def project_excluded(cwd, cfg):
     """Whether the session's project never queues a reserve run. Any doubt answers False: the refusal then keeps the
-    command that queues a run, as before this change."""
+    command that queues a run, as before this change. In a reserve process no git runs here: its working directory
+    is a run's clone, whose configuration the run wrote (design D17)."""
+    if os.environ.get('CLAUDE_FALLBACK_RUN') == '1':
+        return False
     try:
         from fallback_mode import guard, runs
         done = subprocess.run(guard.git_argv(['-C', cwd or os.getcwd(), 'rev-parse', '--path-format=absolute',
@@ -953,9 +956,10 @@ def fallback_process_decision(payload, cfg):
                          'by committing on it.')
                     return
             if operation == 'push':
-                # The run's repository has no remote; the supervisor publishes the branch after reviewing it (D16.2).
-                deny('fallback-gate: fallback processes do not push; the supervisor publishes the run\'s branch '
-                     'after reviewing its commits.')
+                # The run's repository has no remote; its commits wait in a quarantine ref, and the supervisor
+                # fast-forwards and publishes the branch after reviewing them (design D17.1).
+                deny('fallback-gate: fallback processes do not push; the run\'s commits wait unreviewed for the '
+                     'supervisor, who publishes the branch after reviewing them.')
                 return
             if operation in ('merge', 'rebase', 'cherry-pick', 'commit') and command_cwd is None:
                 raise GitTargetUnknown('an earlier cd did not resolve to a usable directory')
