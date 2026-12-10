@@ -269,28 +269,63 @@ def resource_limits(file_cap: int | None, memory_cap: int | None = None):
     return apply
 
 
+# The deepest directory the disk walk descends to: each level holds one open descriptor (design D18).
+WALK_MAX_DEPTH = 256
+_DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
 def _disk_use(root: str, limit: int | None, entries_cap: int) -> int | None:
-    """The bytes the files under `root` occupy, or None past `limit` or `entries_cap` entries."""
+    """The bytes the files under `root` occupy, or None past `limit`, `entries_cap` entries or `WALK_MAX_DEPTH`
+    levels. The walk cannot be led out of the tree by a run that swaps a directory for a link while it is measured:
+    each directory is opened relative to its parent's descriptor without following a link (`O_NOFOLLOW`,
+    `O_DIRECTORY`) and listed and measured through that descriptor. A directory that can no longer be opened (gone,
+    or replaced by something else) is skipped; a link is measured as the link it is."""
+    try:
+        fd = os.open(root, _DIRECTORY_FLAGS)
+    except OSError:
+        return 0
     total = entries = 0
-    pending = [root]
-    while pending:
-        try:
-            listing = list(os.scandir(pending.pop()))
-        except OSError:
-            continue
-        for entry in listing:
-            entries += 1
-            try:
-                info = entry.stat(follow_symlinks=False)
-            except OSError:
+    frames = []   # (descriptor of an open directory, names of its subdirectories still to walk)
+    try:
+        while True:
+            if fd is not None:
+                names = []
+                try:
+                    with os.scandir(fd) as listing:
+                        for entry in listing:
+                            entries += 1
+                            try:
+                                info = entry.stat(follow_symlinks=False)
+                            except OSError:
+                                continue
+                            if stat.S_ISDIR(info.st_mode):
+                                names.append(entry.name)
+                            else:
+                                total += info.st_blocks * 512
+                            if (limit is not None and total > limit) or entries > entries_cap:
+                                return None
+                except OSError:
+                    names = []
+                frames.append((fd, names))
+                fd = None
+                if len(frames) > WALK_MAX_DEPTH:
+                    return None
+            if not frames:
+                return total
+            parent, names = frames[-1]
+            if not names:
+                frames.pop()
+                os.close(parent)
                 continue
-            if stat.S_ISDIR(info.st_mode):
-                pending.append(entry.path)
-            else:
-                total += info.st_blocks * 512
-            if (limit is not None and total > limit) or entries > entries_cap:
-                return None
-    return total
+            try:
+                fd = os.open(names.pop(), _DIRECTORY_FLAGS, dir_fd=parent)
+            except OSError:
+                fd = None
+    finally:
+        if fd is not None:
+            os.close(fd)
+        for parent, _names in frames:
+            os.close(parent)
 
 
 # What the output of a check says when the runner stopped it.
