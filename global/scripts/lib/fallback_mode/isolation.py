@@ -1030,7 +1030,9 @@ def forget(run_id: str) -> None:
     the runner before `prepare`: an attempt that dies before `prepare` records its own clone is then settled as a run
     with no clone, never as the earlier attempt, whose commit was imported already. Raises IsolationError when one of
     them cannot be removed."""
-    base = runs.run_dir(run_id)
+    base = runs.run_dir(run_id, must_exist=False)
+    if not os.path.isdir(base):
+        return   # a run with no directory has nothing an earlier attempt could have recorded
     try:
         for name in (RECORD, SETTLED, PACK, TIP):   # the record first: without it nothing else is read
             try:
