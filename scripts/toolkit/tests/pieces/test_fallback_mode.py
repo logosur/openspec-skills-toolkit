@@ -19,6 +19,7 @@ import glob
 import re
 import shlex
 import shutil
+import socket
 import stat
 import statistics
 import subprocess
@@ -1632,9 +1633,12 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
 {BWRAP_PASSTHROUGH}''')
         return log
 
-    def test_launcher_runs_the_whole_cli_inside_an_outer_sandbox_with_the_network_shared(self):
+    def test_launcher_runs_the_whole_cli_inside_an_outer_sandbox_without_the_host_network(self):
         """Design D18, lever 2: the CLI, its hooks and its inner sandbox start inside one bubblewrap of the launcher,
-        whatever the CLI's own sandbox does; only the temporary directory and the working directory are writable."""
+        whatever the CLI's own sandbox does; only the temporary directory and the working directory are writable.
+        Review seven, major 2: that sandbox has no network of the host; the CLI starts behind the relay's inner half,
+        which points its proxy variables at a loopback port of the sandbox, and the relay's socket lies in the
+        launcher's temporary directory."""
         log = self.recording_bwrap()
         out = self.run_launcher('-p', 'hi')
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -1642,11 +1646,20 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         outer = [call for call in calls if self.fake in call]
         self.assertEqual(len(outer), 1, calls)
         argv = outer[0]
-        self.assertIn('--share-net', argv)
+        self.assertNotIn('--share-net', argv)
         self.assertIn('--unshare-all', argv)
         self.assertIn('--die-with-parent', argv)
-        self.assertEqual(argv[argv.index('--') + 1], os.path.realpath(self.fake))
+        start = argv.index('--') + 1
+        relay = os.path.realpath(str(REPO_ROOT / 'global/scripts/lib/fallback_mode/netrelay.py'))
+        self.assertEqual(argv[start + 1:start + 3], ['-I', relay])
+        self.assertEqual(os.path.basename(argv[start + 3]), 'provider.sock')
+        self.assertEqual(argv[start + 4], os.path.realpath(self.fake))
+        env = self.fake_call()['env']
+        for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+            self.assertRegex(env[name], r'^http://127\.0\.0\.1:\d+$', name)
+        self.assertNotIn('NO_PROXY', env)
         writable = {argv[i + 1] for i, word in enumerate(argv[:argv.index('--')]) if word == '--bind'}
+        self.assertIn(os.path.dirname(argv[start + 3]), writable)
         self.assertIn(os.path.realpath(self.work), writable)
         self.assertEqual(len(writable), 2, writable)   # the working directory and the launcher's temporary one
         self.assertNotIn(os.path.realpath(self.home), writable)
@@ -2578,6 +2591,136 @@ class LauncherAuthTests(Base):
         self.assertTrue(all(result.get('is_error') for result in self.tool_results), self.tool_results)
         self.assertNotIn('synthetic-private-marker', json.dumps(self.tool_results))
         self.assertIn('No such file or directory', json.dumps(self.tool_results))
+
+
+class ProviderRelayTests(Base):
+    """Review seven, major 2: the launcher's sandbox has no network of the host; the provider, and only it, is reached
+    through the relay the launcher serves on a socket (`netrelay`). Everything is local: two loopback servers stand
+    for the provider and for any other service of the host."""
+
+    RELAY = str(REPO_ROOT / 'global/scripts/lib/fallback_mode/netrelay.py')
+
+    def setUp(self):
+        super().setUp()
+        from fallback_mode import netrelay as NR
+        self.NR = NR
+        self.up = os.path.join(self.tmp, 'up')
+        open(self.up, 'w').close()
+        self.provider = HealthServer(self.up)
+        self.addCleanup(self.provider.close)
+        self.other = HealthServer(self.up)
+        self.addCleanup(self.other.close)
+        self.port = self.provider.server.server_address[1]
+        self.other_port = self.other.server.server_address[1]
+        self.socket = os.path.join(self.tmp, 'provider.sock')
+
+    def relay(self):
+        relay = self.NR.Relay(self.socket, [self.NR.authority('127.0.0.1', self.port)])
+        self.addCleanup(relay.close)
+        return relay
+
+    def ask(self, request: bytes, then: bytes = b'') -> bytes:
+        """What the relay answers on its socket to `request` (and, after a tunnel opens, to `then`)."""
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn.settimeout(10)
+        conn.connect(self.socket)
+        conn.sendall(request)
+        answer = b''
+        try:
+            while True:
+                data = conn.recv(65536)
+                if not data:
+                    break
+                answer += data
+                if then and answer.startswith(b'HTTP/1.1 200 Connection established\r\n\r\n'):
+                    conn.sendall(then)
+                    then = b''
+        except ConnectionResetError:
+            pass   # the relay closed with part of a refused request unread
+        finally:
+            conn.close()
+        return answer
+
+    def test_relay_reaches_the_provider_and_nothing_else(self):
+        self.relay()
+        absolute = self.ask(f'GET http://127.0.0.1:{self.port}/api/version HTTP/1.1\r\n'
+                            f'Host: 127.0.0.1:{self.port}\r\nProxy-Connection: keep-alive\r\n\r\n'.encode())
+        self.assertTrue(absolute.startswith(b'HTTP/1.0 200') or absolute.startswith(b'HTTP/1.1 200'), absolute)
+        self.assertEqual(self.provider.requests, ['/api/version'])   # in its own form, as a server expects it
+        tunnel = self.ask(f'CONNECT 127.0.0.1:{self.port} HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n\r\n'.encode(),
+                          then=b'GET /through HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')
+        self.assertIn(b'\r\n\r\nHTTP/1.0 200', tunnel)
+        self.assertEqual(self.provider.requests, ['/api/version', '/through'])
+        for request in (f'GET http://127.0.0.1:{self.other_port}/x HTTP/1.1\r\nHost: a\r\n\r\n',
+                        f'CONNECT 127.0.0.1:{self.other_port} HTTP/1.1\r\nHost: a\r\n\r\n',
+                        f'GET http://localhost:{self.port}/x HTTP/1.1\r\nHost: a\r\n\r\n',
+                        f'GET https://127.0.0.1:{self.port}/x HTTP/1.1\r\nHost: a\r\n\r\n',
+                        'GET /x HTTP/1.1\r\nHost: a\r\n\r\n'):
+            with self.subTest(request=request.split('\r\n')[0]):
+                self.assertTrue(self.ask(request.encode()).startswith(b'HTTP/1.1 403'))
+        oversized = self.ask(b'x' * (self.NR.HEAD_MAX_BYTES + 8192))
+        self.assertTrue(oversized == b'' or oversized.startswith(b'HTTP/1.1 400'), oversized[:80])
+        self.assertEqual(self.other.requests, [])
+        self.assertEqual(self.provider.requests, ['/api/version', '/through'])
+
+    def probe(self):
+        """A probe for inside a sandbox: it tries the host's loopback port of the other service, an abstract Unix
+        socket of the host (as the desktop's X server listens on) and, through the proxy variables the relay's inner
+        half sets, the provider. One JSON line."""
+        path = os.path.join(self.tmp, 'probe.py')
+        write_file(path, f'''import json, os, socket, sys, urllib.request
+found = {{}}
+for label, family, address in (("tcp", socket.AF_INET, ("127.0.0.1", {self.other_port})),
+                               ("abstract", socket.AF_UNIX, "\\0" + sys.argv[1])):
+    s = socket.socket(family, socket.SOCK_STREAM)
+    s.settimeout(3)
+    try:
+        s.connect(address)
+        found[label] = "connected"
+    except OSError as exc:
+        found[label] = type(exc).__name__
+    finally:
+        s.close()
+found["proxy"] = os.environ.get("HTTP_PROXY")
+try:
+    with urllib.request.urlopen("http://127.0.0.1:{self.port}/via-relay", timeout=10) as resp:
+        found["provider"] = resp.status
+except Exception as exc:
+    found["provider"] = type(exc).__name__
+print(json.dumps(found))
+''')
+        return path
+
+    def abstract_listener(self):
+        name = f'fallback-r7-display-{os.getpid()}-{id(self)}'
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind('\0' + name)
+        listener.listen(4)
+        self.addCleanup(listener.close)
+        return name
+
+    def test_relay_the_outer_sandbox_reaches_no_service_of_the_host_and_the_provider_through_the_relay(self):
+        """The launcher's own sandbox (`sandbox.outer_command`) on the real bubblewrap: from inside, neither a
+        loopback port of the host nor an abstract socket of the host (the desktop's X server listens on one) answers;
+        the provider answers through the relay's socket, which lies in a writable directory."""
+        bwrap = shutil.which('bwrap')
+        if not bwrap:
+            self.skipTest('bubblewrap is not installed')
+        self.relay()
+        name = self.abstract_listener()
+        probe = self.probe()
+        command = B.outer_command([sys.executable, '-I', self.RELAY, self.socket, sys.executable, '-I', probe, name],
+                                  self.tmp, [self.tmp], [self.RELAY, sys.executable], bwrap)
+        done = subprocess.run(command, capture_output=True, text=True, timeout=60,
+                              env={'PATH': os.defpath, 'LANG': 'C.UTF-8'})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        found = json.loads(done.stdout.strip().splitlines()[-1])
+        self.assertNotEqual(found['abstract'], 'connected', found)
+        self.assertNotEqual(found['tcp'], 'connected', found)
+        self.assertEqual(found['provider'], 200, found)
+        self.assertRegex(found['proxy'], r'^http://127\.0\.0\.1:\d+$')
+        self.assertEqual(self.provider.requests, ['/via-relay'])
+        self.assertEqual(self.other.requests, [])
 
 
 class LauncherContextRealCliTests(Base):
