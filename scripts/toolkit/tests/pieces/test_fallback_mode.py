@@ -6134,6 +6134,56 @@ except OSError:
                          (False, None, [], I.NO_RECORD), result)
         self.assertEqual(list(self.refs_of(lost)), [f'refs/fallback/{lost}/1'])
 
+    def test_run_guard_a_sigterm_after_the_export_leaves_the_export_to_the_next_settler(self):
+        """Review twelve, minor 2: `run stop` ends the runner with SIGTERM, which its handler turns into SystemExit.
+        Arriving during the check, after the export was recorded, it overwrote the mark with `removing` (interrupted
+        before the import) and removed the pack, so the run's commit was lost although SIGKILL at the same point kept
+        it. The mark now stays `exported` with its pack, the clone goes, and the next settler imports the commit."""
+        self.enable()
+        lost, record = self.lost_run()
+        self.addCleanup(B.remove_tree, record['root'])
+        write_file(os.path.join(record['clone'], 'own.txt'), 'own\n')
+        write_file(os.path.join(record['clone'], I.MESSAGE_FILE), 'Own piece\n')
+        settled = os.path.join(runs.run_dir(lost), I.SETTLED)
+
+        def check(_record):
+            raise SystemExit(128 + signal.SIGTERM)
+        with mock.patch.dict(os.environ, {'PATH': self.bin + os.pathsep + os.defpath}):
+            with self.assertRaises(SystemExit):
+                I.settle(lost, between=check)
+            mark = json.loads(slurp(settled))
+            self.assertEqual(mark['phase'], 'exported', mark)
+            self.assertTrue(os.path.isfile(os.path.join(runs.run_dir(lost), I.PACK)))
+            self.assertFalse(os.path.lexists(record['root']))
+            self.assertEqual(self.refs_of(lost), {})
+            found = I.settle(lost)   # what `run stop` does next
+        self.assertEqual((found['imported'], found['error'], found['quarantine_ref']),
+                         (True, None, f'refs/fallback/{lost}/1'), found)
+        self.assertEqual(self.git(self.repo, 'diff-tree', '-r', '--name-status', '--no-commit-id', record['base'],
+                                  found['head_after']), 'A\town.txt')
+        self.assertTrue(found['clone_removed'])
+        self.assertEqual(json.loads(slurp(settled))['phase'], 'removing')
+        self.assertFalse(os.path.lexists(os.path.join(runs.run_dir(lost), I.PACK)))
+
+    def test_run_guard_an_error_after_the_export_still_ends_the_settling(self):
+        """Review twelve, minor 2: only a signal leaves the export to another settler. An error in the check is the
+        settling's own end: the mark says `removing` with it and the pack goes, as before."""
+        self.enable()
+        lost, record = self.lost_run()
+        self.addCleanup(B.remove_tree, record['root'])
+        write_file(os.path.join(record['clone'], 'own.txt'), 'own\n')
+        write_file(os.path.join(record['clone'], I.MESSAGE_FILE), 'Own piece\n')
+
+        def check(_record):
+            raise RuntimeError('the check broke')
+        with mock.patch.dict(os.environ, {'PATH': self.bin + os.pathsep + os.defpath}):
+            with self.assertRaises(RuntimeError):
+                I.settle(lost, between=check)
+        mark = json.loads(slurp(os.path.join(runs.run_dir(lost), I.SETTLED)))
+        self.assertEqual((mark['phase'], mark['error']), ('removing', 'it was interrupted before the import ended'))
+        self.assertFalse(os.path.lexists(os.path.join(runs.run_dir(lost), I.PACK)))
+        self.assertFalse(os.path.lexists(record['root']))
+
     def test_run_guard_a_record_of_an_earlier_attempt_is_never_settled_as_this_one(self):
         """Review twelve, minor 1, whatever started the attempt: the record carries the attempt that made it, and a
         record (with its mark) left by an earlier attempt is settled as no clone at all, never as that attempt's
