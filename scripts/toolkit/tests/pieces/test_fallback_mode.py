@@ -7991,34 +7991,65 @@ class RunDiskBoundTests(RunBase):
     def test_disk_a_file_living_only_in_a_message_in_flight_counts_toward_the_cap(self):
         """Review nine, major A: a deleted file whose only reference is a descriptor in an `SCM_RIGHTS` message
         nobody has received is in no file table and no map, and no walk sees it, yet it holds its blocks. What the
-        run's disks lost beyond what the walk measures counts against the cap: past it at two polls in a row, the run
-        is stopped for the cap, and the reason says so. The file is in the clone before the watchdog is made, so
-        nothing can stop the run before it is in flight: until then the disks lost nothing and the walk measures what
-        it measured at the start (a file written by the run could be stopped by a walk first, while its `fsync` is
-        slow). Once it is in flight, the walk measures 3 MiB less and the disk lost nothing back."""
-        clone = os.path.join(self.tmp, 'in-flight')
-        os.makedirs(clone)
-        with open(os.path.join(clone, 'in-flight.bin'), 'wb') as fh:
-            fh.write(b'\1' * (3 * RUN.MIB))
-            os.fsync(fh.fileno())
+        run's disks lost counts against the cap and the margin: past them at two polls in a row, the run is stopped
+        for the cap, and the reason says so.
+
+        Review eleven, major B: the bytes must be new. A file the clone already held when the watchdog was made and
+        that the run then hides took no new space (the disk lost nothing), so it is no reason to stop the run (the
+        control below); the earlier form of this test hid such a file and passed only while other processes wrote to
+        the same disk. Here the run writes 32 MiB beside the clone, on the same file system but outside every root the
+        watchdog walks, puts them in flight and deletes them: the disk lost 32 MiB and no walk ever saw them. The
+        clone lives on a tmpfs (`/dev/shm`), whose free space only files in memory move, not a journal or the files
+        of every program on the disk. Cap 1 MiB, margin 8 MiB: other processes would have to free more than 23 MiB of
+        that tmpfs within two seconds to hide the run, or write more than 8 MiB to stop the control."""
+        shm = '/dev/shm'
+        try:
+            room = I.free_bytes(shm)
+        except OSError:
+            room = 0
+        if room < 256 * RUN.MIB:
+            self.skipTest(f'{shm} is not a tmpfs with 256 MiB free')
+        top = tempfile.mkdtemp(prefix='fallback-in-flight-', dir=shm)
+        self.addCleanup(shutil.rmtree, top, True)
         cfg = C.load()
-        cfg['runs'] = dict(cfg['runs'], disk_max_mib=1, disk_min_free_mib=0, disk_foreign_margin_mib=0)
-        watchdog = RUN.disk_watchdog(clone, cfg)
-        # a walk every 2 seconds instead of 30: the deletion is only seen by a walk, as in a real run
-        with mock.patch.object(RUN, 'DISK_POLL_S', 2):
-            code, out, err, stopped = RUN.bounded_run([sys.executable, '-c', (
-                'import os, socket, time\n'
+        cfg['runs'] = dict(cfg['runs'], disk_max_mib=1, disk_min_free_mib=0, disk_foreign_margin_mib=8)
+        hide = ('import os, socket, sys, time\n'
+                'name = sys.argv[1]\n'
+                'if len(sys.argv) > 2:\n'
+                '    with open(name, "wb") as fh:\n'
+                '        fh.write(b"\\1" * (32 * 1024 * 1024))\n'
                 'left, right = socket.socketpair()\n'
-                'fd = os.open("in-flight.bin", os.O_RDONLY)\n'
+                'fd = os.open(name, os.O_RDONLY)\n'
                 'socket.send_fds(left, [b"x"], [fd])\n'
                 'os.close(fd)\n'
-                'os.unlink("in-flight.bin")\n'
+                'os.unlink(name)\n'
                 'print("IN-FLIGHT", flush=True)\n'
-                'time.sleep(60)\n'
-                'print("NOT-STOPPED")\n')], 40, cwd=clone, watchdog=watchdog)
-        self.assertEqual((stopped, out.strip()), ('disk_cap', 'IN-FLIGHT'), err)
-        self.assertIn('more than the walk measured', watchdog.why)
-        self.assertEqual(os.listdir(clone), [])
+                'time.sleep(float(os.environ["HOLD_S"]))\n'
+                'print("ENDED")\n')
+
+        def hidden(name, new, hold_s):
+            clone = os.path.join(top, name)
+            beside = os.path.join(top, name + '-beside')
+            os.makedirs(clone)
+            os.makedirs(beside)
+            target = os.path.join(beside if new else clone, 'hidden.bin')
+            if not new:
+                with open(target, 'wb') as fh:
+                    fh.write(b'\1' * (32 * RUN.MIB))
+            watchdog = RUN.disk_watchdog(clone, cfg)
+            # a walk every 2 seconds instead of 30: the deletion is only seen by a walk, as in a real run
+            with mock.patch.object(RUN, 'DISK_POLL_S', 2):
+                code, out, err, stopped = RUN.bounded_run(
+                    [sys.executable, '-c', hide, target, *(['new'] if new else [])], 40, cwd=clone,
+                    watchdog=watchdog, env=dict(os.environ, HOLD_S=str(hold_s)))
+            self.assertEqual((os.listdir(clone), os.listdir(beside)), ([], []))
+            return stopped, out.strip(), err, watchdog.why
+        stopped, out, err, why = hidden('new', True, 60)
+        self.assertEqual((stopped, out), ('disk_cap', 'IN-FLIGHT'), err)
+        self.assertIn('more than the walk measured', why)
+        # the control: a file the clone held from the start, hidden the same way across more than two walks
+        stopped, out, err, why = hidden('held', False, 5)
+        self.assertEqual((stopped, out.split()), (None, ['IN-FLIGHT', 'ENDED']), f'{err} {why}')
 
     def test_disk_a_process_not_dumpable_in_a_user_namespace_is_measured_through_its_descriptors(self):
         """Review eight, follow-up of the held-open count: a process that is not dumpable has its `/proc` file table
