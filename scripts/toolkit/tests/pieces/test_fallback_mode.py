@@ -6165,6 +6165,56 @@ except OSError:
         self.assertEqual(json.loads(slurp(settled))['phase'], 'removing')
         self.assertFalse(os.path.lexists(os.path.join(runs.run_dir(lost), I.PACK)))
 
+    def test_run_guard_what_each_settling_mark_certifies_is_on_the_disk_before_it(self):
+        """Review twelve, minor 3: the marks went to the disk, what they certify did not (a power cut or a panic
+        could leave `exported` without its pack, or `removing` without the imported pack or its ref). The export's
+        pack is flushed before the mark `exported`; the imported pack files and their directory before the ref is
+        written, which git asks to flush (`core.fsync=reference`), and the ref's file and directories before the
+        mark `removing`."""
+        self.enable()
+        lost, record = self.lost_run()
+        write_file(os.path.join(record['clone'], 'own.txt'), 'own\n')
+        write_file(os.path.join(record['clone'], I.MESSAGE_FILE), 'Own piece\n')
+        events, real_fsync, real_git = [], os.fsync, G.git_output
+
+        def fsync(fd):
+            events.append(('fsync', os.readlink(f'/proc/self/fd/{fd}')))
+            return real_fsync(fd)
+
+        def git_output(args, *rest, **kwargs):
+            events.append(('git', tuple(args)))
+            return real_git(args, *rest, **kwargs)
+        with mock.patch.dict(os.environ, {'PATH': self.bin + os.pathsep + os.defpath}), \
+                mock.patch('os.fsync', side_effect=fsync), mock.patch.object(G, 'git_output', side_effect=git_output):
+            found = I.settle(lost)
+        ref = f'refs/fallback/{lost}/1'
+        self.assertEqual((found['imported'], found['quarantine_ref']), (True, ref), found)
+        base = runs.run_dir(lost)
+        common = os.path.realpath(os.path.join(self.repo, '.git'))
+        pack_dir = os.path.join(common, 'objects', 'pack')
+
+        def at(match):
+            return [index for index, event in enumerate(events) if match(event)]
+        marks = at(lambda e: e[0] == 'fsync' and os.path.dirname(e[1]) == base
+                   and os.path.basename(e[1]).startswith('.json-'))
+        self.assertEqual(len(marks), 2, events)   # `exported`, then `removing`
+        exported_pack = at(lambda e: e == ('fsync', os.path.join(base, I.PACK)))
+        self.assertTrue(exported_pack and exported_pack[0] < marks[0], events)
+        update = at(lambda e: e[0] == 'git' and 'update-ref' in e[1])
+        self.assertEqual(len(update), 1, events)
+        self.assertEqual(events[update[0]][1][:3], ('-c', 'core.fsync=reference', 'update-ref'))
+        imported = at(lambda e: e[0] == 'fsync' and os.path.dirname(e[1]) == pack_dir
+                      and e[1].endswith(('.pack', '.idx')))
+        self.assertEqual(len(imported), 2, events)
+        store = at(lambda e: e == ('fsync', pack_dir))
+        self.assertTrue(store and max(imported) < store[0] < update[0], events)
+        ref_file = at(lambda e: e == ('fsync', os.path.join(common, 'refs', 'fallback', lost, '1')))
+        ref_dirs = at(lambda e: e in (('fsync', os.path.join(common, 'refs', 'fallback', lost)),
+                                      ('fsync', os.path.join(common, 'refs', 'fallback'))))
+        self.assertTrue(ref_file and update[0] < ref_file[0] < marks[1], events)
+        self.assertEqual(len(ref_dirs), 2, events)
+        self.assertTrue(max(ref_dirs) < marks[1], events)
+
     def test_run_guard_an_error_after_the_export_still_ends_the_settling(self):
         """Review twelve, minor 2: only a signal leaves the export to another settler. An error in the check is the
         settling's own end: the mark says `removing` with it and the pack goes, as before."""
