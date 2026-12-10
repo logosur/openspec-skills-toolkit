@@ -96,6 +96,28 @@ class SignalCoverageTest(CoverageBase):
             self.assertIn(field, rows['SLOTHELD'])
 
 
+class ReserveSignalCoverageTest(CoverageBase):
+    """The rows of an episode of the reserve mode agree with the code (supervisor-fallback-relay, 8.2)."""
+
+    def test_the_lint_passes_on_the_shipped_skill(self):
+        r = self.lint(self.installed_copy())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('SKILL_LINT ok', r.stdout)
+
+    def test_the_lint_fails_without_the_row_of_the_run_signal(self):
+        copy = self.installed_copy()
+        self.edit(copy, lambda t: self.drop_row(t, '`FALLBACK_RUN <id>'))
+        r = self.lint(copy)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('SIGNAL_NOT_DOCUMENTED FALLBACK_RUN', r.stdout)
+
+    def test_the_fallback_row_describes_the_fields_of_the_signal(self):
+        text = (SKILL_DIR / 'reference/vigilancia.md').read_text(encoding='utf-8')
+        (row,) = [line for line in text.splitlines() if line.startswith('| `FALLBACK <')]
+        for field in ('five_hour=<%>', 'seven_day=<%>', 'paid=<on\\|off\\|unknown>', 'extra=<%\\|unknown>'):
+            self.assertIn(field, row)
+
+
 class DeadlineCoverageTest(CoverageBase):
     def deadline_rows(self, text):
         section = text.split(DEADLINE_HEADER, 1)[1].split('\n###', 1)[0]
