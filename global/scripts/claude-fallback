@@ -23,6 +23,7 @@ import os
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 
@@ -64,26 +65,39 @@ def gate_deadline() -> int:
     return max(1, min(wanted, GATE_DEADLINE_S))
 
 
-def gate_command(gate: str, bound: str = 'timeout', deadline: int = GATE_DEADLINE_S) -> str:
+def unset_prefix(hidden=()) -> str:
+    """`env -u NAME … ` for the variables a hook must not inherit: the provider's credential (design D18), which only
+    the CLI needs; the gate redacts it through the file the launcher names."""
+    names = [name for name in hidden if name]
+    return ('env ' + ' '.join(f'-u {shlex.quote(name)}' for name in names) + ' ') if names else ''
+
+
+def gate_command(gate: str, bound: str = 'timeout', deadline: int = GATE_DEADLINE_S, hidden=()) -> str:
     # `-I`: no user site, no PYTHON* variable and no script directory on the path, so nothing a run could leave in
     # its home adds code to the gate (design D17.3).
     refusal = (f'fallback-gate: the gate did not decide within {deadline}s or failed; in a reserve process '
                'an unjudged call is forbidden.')
-    return (f'{shlex.quote(bound)} -k 5 {deadline} python3 -I {shlex.quote(gate)} '
+    return (f'{unset_prefix(hidden)}{shlex.quote(bound)} -k 5 {deadline} python3 -I {shlex.quote(gate)} '
             f'|| {{ echo {shlex.quote(refusal)} >&2; exit 2; }}')
 
 
-def authorship_command(authorship: str) -> str:
-    """The authorship gate's hook in a reserve process (design D17): `python3 -I`, and every git it runs (the message
-    a `-C` or `--amend` reuses, read in the run's clone) without the system or global configuration and with the
-    relay's safe settings over the clone's own (no signature program, no fsmonitor, no hooks, no pager)."""
+def authorship_command(authorship: str, git_dir: str | None = None, hidden=()) -> str:
+    """The authorship gate's hook in a reserve process (design D17, D18): `python3 -I`, and every git it runs (the
+    message a `-C` or `--amend` reuses) without the system or global configuration and with the relay's safe settings
+    over the repository's own (no signature program, no fsmonitor, no hooks, no pager). In a run, `git_dir` is the
+    clone's git directory, which the run cannot write: git reads it whatever directory, `-C`, `cd` or nested
+    repository the command names, so it never discovers a repository the run made."""
     from fallback_mode import guard as G
     assignments = ['GIT_CONFIG_NOSYSTEM=1', f'GIT_CONFIG_GLOBAL={os.devnull}', 'GIT_NO_REPLACE_OBJECTS=1',
                    f'GIT_CONFIG_COUNT={len(G.SAFE_CONFIG)}']
+    if git_dir:
+        assignments += [f'GIT_DIR={git_dir}', f'GIT_CEILING_DIRECTORIES={os.path.dirname(git_dir)}']
     for index, item in enumerate(G.SAFE_CONFIG):
         key, _, value = item.partition('=')
         assignments += [f'GIT_CONFIG_KEY_{index}={key}', f'GIT_CONFIG_VALUE_{index}={value}']
-    return 'exec env ' + ' '.join(shlex.quote(item) for item in assignments) + ' python3 -I ' + shlex.quote(authorship)
+    unset = [f'-u {shlex.quote(name)}' for name in hidden if name]
+    return ('exec env ' + ' '.join([*unset, *(shlex.quote(item) for item in assignments)]) + ' python3 -I '
+            + shlex.quote(authorship))
 
 
 # Options the launcher sets itself in a reserve process: a caller's value would load configuration or instructions
@@ -305,9 +319,6 @@ def main(argv: list[str]) -> int:
     except (ValueError, OSError) as exc:
         print(f'claude-fallback: {exc}; refusing to start', file=sys.stderr)
         return 3
-    # A run's identity is the one the runner recorded before the model could write its clone (design D15.1); no git
-    # runs in the clone here. Outside every repository there is none.
-    identity = tuple(isolated['identity']) if isolated and len(isolated.get('identity') or ()) == 2 else ('', '')
     try:
         # The child gets a private home (design D12): from the user's home the CLI would load the global instruction
         # file, the rules, the memory, the history and the user-level servers, and all of it would reach the provider.
@@ -351,14 +362,21 @@ def main(argv: list[str]) -> int:
             # Resolved in the user's home, so the gate's redaction finds the file from the private one.
             R.TOKEN_FILE_VAR: token_path,
         })
-        if identity != ('', ''):
-            # The author of the run's commits is the developer, as for any other commit of the repository.
-            child_env.update(GIT_AUTHOR_NAME=identity[0], GIT_COMMITTER_NAME=identity[0],
-                             GIT_AUTHOR_EMAIL=identity[1], GIT_COMMITTER_EMAIL=identity[1])
+        # No git identity reaches the child: a run does not commit (design D18). The runner's export writes the one
+        # commit of the run from its final work tree, with the identity it recorded before the model started.
+        gate_log = os.path.join(temporary, 'gate-log')
+        os.makedirs(gate_log, 0o700)
+        # The gate's own records of this process (errors, refusals), in a place of the launcher's sandbox the run
+        # cannot reach; the launcher appends them to the module's logs once the CLI has ended (design D18).
+        child_env['FALLBACK_MODE_GATE_LOG'] = gate_log
+        if isolated:
+            # A run's clone: the gate keeps its git read-only and inside this work tree (design D18).
+            child_env['FALLBACK_MODE_WORK_ROOT'] = os.path.realpath(isolated['clone'])
         if token:
             child_env[token_env] = token   # the only place the credential goes: the child's environment
         try:
-            settings = B.settings(cfg, os.getcwd(), run_tmp, extra_deny=[token_path], mandatory=mandatory)
+            settings = B.settings(cfg, os.getcwd(), run_tmp, extra_deny=[token_path], mandatory=mandatory,
+                                  clone=bool(isolated))
         except ValueError as exc:
             return refuse_sandbox(f'cannot build the sandbox settings: {R.redact(str(exc), cfg)}')
         gaps = B.context_gaps(settings, mandatory)
@@ -366,18 +384,24 @@ def main(argv: list[str]) -> int:
             return refuse_sandbox('the sandbox settings leave the context of this machine readable to a reserve '
                                   'run: ' + ', '.join(gaps))
         # The user's settings are not loaded in a private home, so the gate of a reserve process is named here.
-        hooks = [{'type': 'command', 'command': gate_command(gate, bound, gate_deadline()),
+        # The hooks are named by their real paths: those are what the launcher's sandbox shows (design D18).
+        gate_real = os.path.realpath(gate)
+        hidden = [token_env] if token else []
+        hooks = [{'type': 'command', 'command': gate_command(gate_real, bound, gate_deadline(), hidden),
                   'timeout': GATE_HOOK_TIMEOUT_S}]
-        authorship = os.path.join(paths.claude_dir(), 'hooks', 'commit-authorship-gate')
+        authorship = os.path.realpath(os.path.join(paths.claude_dir(), 'hooks', 'commit-authorship-gate'))
+        clone_git = os.path.join(os.path.realpath(isolated['clone']), '.git') if isolated else None
         if os.path.isfile(authorship):
             # The authorship rule's own gate, where it is installed, refuses --author and attribution before a commit;
-            # the runner checks every new commit afterwards in any case.
-            hooks.append({'type': 'command', 'command': authorship_command(authorship), 'timeout': 10})
+            # in a run every git it starts reads the clone's git directory, which only the runner wrote (design D18).
+            hooks.append({'type': 'command', 'command': authorship_command(authorship, clone_git, hidden), 'timeout': 10})
         settings['hooks'] = {'PreToolUse': [{'matcher': '.*', 'hooks': hooks}]}
         settings.update(includeCoAuthoredBy=False, attribution={'commit': '', 'pr': ''})
         # No setting source at all (design D17.3): neither the project's or local settings, skills, agents, commands
         # and instruction files of the clone, nor user settings, which the CLI reloads when they change during the
         # run. Only the settings built here apply.
+        # By its real path: that is what the launcher's sandbox shows of the CLI (design D18).
+        executable = os.path.realpath(executable)
         command = [executable, '--model', model, '--settings', json.dumps(settings, separators=(',', ':')),
                    '--strict-mcp-config', '--setting-sources', '']
         if instructions:
@@ -385,10 +409,57 @@ def main(argv: list[str]) -> int:
         if denies:
             command += ['--disallowedTools', *denies]
         command += args
+        # The whole process tree of the CLI, its hooks included, runs in the launcher's own sandbox (design D18,
+        # lever 2): nothing it or a hook starts touches the host, the home or the developer's repositories. Of the
+        # machine it sees the system view, the run's directory and clone (writable) and, read-only, what the CLI and
+        # its hooks need to start.
+        outer_bwrap = B.bwrap_path(clean)
+        if not outer_bwrap:
+            return refuse_sandbox('bubblewrap is not installed or not in PATH')
+        readable = [executable, outer_bwrap, shutil.which('socat', path=B.absolute_path(clean)) or '', gate_real,
+                    os.path.join(os.path.dirname(os.path.dirname(gate_real)), 'scripts', 'lib'), bound,
+                    os.path.join(config_dir, 'fallback-mode.json'), token_path,
+                    authorship if os.path.isfile(authorship) else '',
+                    *[path for path in settings['sandbox']['filesystem'].get('allowRead') or []
+                      if path not in (os.path.realpath(os.getcwd()), os.path.realpath(run_tmp))]]
+        command = B.outer_command(command, os.getcwd(), [temporary, os.getcwd()], readable, outer_bwrap,
+                                  interactive=sys.stdin.isatty())
         B.clear_error()
-        return subprocess.run(command, env=child_env).returncode
+        try:
+            return subprocess.run(command, env=child_env).returncode
+        finally:
+            relay_gate_log(gate_log, state_dir)
     finally:
         shutil.rmtree(temporary, ignore_errors=True)
+
+
+GATE_LOG_MAX_BYTES = 256 * 1024
+
+
+def relay_gate_log(gate_log: str, state_dir: str) -> None:
+    """Append what the gate of the ended CLI recorded in its own place to the module's logs: at most
+    `GATE_LOG_MAX_BYTES` of each, regular files only, never through a link."""
+    for name in ('errors.log', 'denials.log'):
+        try:
+            fd = os.open(os.path.join(gate_log, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                continue
+            data = os.read(fd, GATE_LOG_MAX_BYTES + 1)
+        finally:
+            os.close(fd)
+        if not data:
+            continue
+        if len(data) > GATE_LOG_MAX_BYTES:
+            data = data[:GATE_LOG_MAX_BYTES].rsplit(b'\n', 1)[0] + b'\n[gate log truncated]\n'
+        try:
+            os.makedirs(state_dir, exist_ok=True)
+            with open(os.path.join(state_dir, name), 'ab') as fh:
+                fh.write(data if data.endswith(b'\n') else data + b'\n')
+        except OSError:
+            pass
 
 
 def _terminated(signum, _frame):
