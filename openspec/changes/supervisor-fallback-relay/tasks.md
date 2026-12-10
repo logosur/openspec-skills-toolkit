@@ -166,7 +166,7 @@ Rules for every task:
 
 ## 10. Checks before integration
 
-- [ ] 10.1 `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py` and
+- [x] 10.1 `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py` and
   `python3 scripts/privacy-check.py --range origin/develop..HEAD`. Check: all exit 0.
 - [ ] 10.2 The `full` cloud suite on the pushed branch (`cloud-tests request --suite full --ref <branch>`, then
   `cloud-tests wait <run> --timeout 7200`). Check: a green `cloud-tests result <run>` for the branch head.
