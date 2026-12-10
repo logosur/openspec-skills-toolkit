@@ -392,7 +392,11 @@ reserve run is a worker of one brief, not a session of the developer.
   directory and its state, credentials, settings, memory and transcripts; `~/.config`, SSH, git, npm, PyPI, cargo,
   Docker, cloud and keyring credentials; shell histories; the installed and private toolkit configuration; the
   module's own state and every project's runs; the question queue, the test-account store and the notes vault
-  (each at the path its own piece configures, so a location outside the home is denied too). `deny_read`,
+  (each at the path its own piece configures, so a location outside the home is denied too); and, outside the home,
+  the per-user temporary roots of Claude Code (`<base>/claude-<uid>` for `CLAUDE_CODE_TMPDIR`, `TMPDIR` and `/tmp`),
+  which hold the tool output, task logs and scratchpads of every other session. The child CLI keeps its own
+  temporary files in the run's temporary directory (`TMPDIR` and `CLAUDE_CODE_TMPDIR`), which the launcher creates
+  outside those roots. `deny_read`,
   `other_checkouts` and the credential file are added to it, never subtracted. The launcher refuses to start when a
   mandatory location is missing from `denyRead`, is re-opened by an `allowRead` entry or lacks its file-tool deny
   rule, and when the worktree, its git directories or the temporary directory lie in or hold a denied location.
@@ -425,8 +429,9 @@ re-run with the review's probes against a loopback endpoint.
    the model had written the worktree: a model could plant a script that the check executed. *Decision:* the check
    runs in its own bubblewrap sandbox built from the same settings as the run (`guard.check_command`): every
    `denyRead` entry hidden (a directory under an empty tmpfs, a file under `/dev/null`), the `allowRead` entries
-   read-only, writes only to the worktree and a fresh temporary directory, no network (`--unshare-all`), a private
-   `HOME` and an environment stripped to `PATH`, the locale and `HEAVY_JOB_ID`. A heavy check still goes through
+   read-only, writes only to the worktree and a fresh temporary directory, no network and its own process table
+   (`--unshare-all`, a fresh `/proc`), empty `/run` and `/tmp` (no session bus, no socket of the user outside the
+   worktree), a private `HOME` and an environment stripped to `PATH`, the locale and `HEAVY_JOB_ID`. A heavy check still goes through
    `heavy-job`, wrapped around the sandbox. *Why not drop the check:* the supervisor's turn reads the run's verdict
    from `result.json`, and a check that has to run anyway is safer inside the run's limits than on the plan's turn.
    Without bubblewrap the check is not run (exit 126, `check_failed`), never run bare.
@@ -445,7 +450,10 @@ re-run with the review's probes against a loopback endpoint.
    D12 Gate 2 above: the home is denied whole, the mandatory list is fixed by the module and checked after the
    settings are built, config can only add to it. The test that blessed an empty `deny_read` is replaced by one that
    proves the machine's piece cannot weaken the mandatory denials. `doctor` fails on a missing mandatory denial;
-   it no longer warns about an empty `other_checkouts` (see D12).
+   it no longer warns about an empty `other_checkouts` (see D12). Measured after the first fix: the per-user
+   temporary root of Claude Code, outside the home, was still readable by a run (a canary in another session's task
+   output left the machine); it is now a mandatory denial, and the real-CLI canary test puts a canary there. The
+   process table was not a leak: the CLI's sandbox has its own, and a sibling's `/proc/<pid>/environ` is not found.
 4. **Authorship was not enforced.** Only the preamble asked for it. *Decision:* at the end of a run the runner
    checks every new commit of its branch: author and committer must be the repository identity the launcher handed
    down, and the message must not match the `FORBIDDEN` pattern of the machine's `commit-authorship-gate` (loaded

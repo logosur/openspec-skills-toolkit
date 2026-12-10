@@ -323,6 +323,11 @@ start when one is missing or re-opened.
 - **WHEN** the settings of a run are built
 - **THEN** every mandatory location is still denied and none of them is re-opened
 
+#### Scenario: Another session's temporary files
+- **GIVEN** a file in the per-user temporary root of Claude Code, where other sessions keep their tool output
+- **WHEN** the reserve process reads it
+- **THEN** the read is refused and the run's own CLI keeps its temporary files in the run's directory
+
 #### Scenario: A file of the home that no rule names
 - **GIVEN** a file directly under the home, outside the worktree
 - **WHEN** the reserve process reads it with the shell and with the file-reading tool
