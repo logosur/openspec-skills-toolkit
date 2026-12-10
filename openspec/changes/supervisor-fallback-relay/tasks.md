@@ -426,6 +426,58 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
   f): each attack fails. The probes were throwaway scripts; their results are in the project's `Estado.md` entry of
   2026-12-10 in the vault, and the tests of 17.1-17.8 are their regression tests.
 
+## 18. The fifth security review: unreviewed run output never feeds anything automatic (D17; 2026-12-10)
+
+- [x] 18.1 The import writes a create-only quarantine ref `refs/fallback/<run>/<n>` and never a branch; detach and
+  reattach are gone, and so is the next brief on a detached checkout (B1, minor 1; D17.1). Check:
+  `RunIsolationTests.test_isolation_the_import_moves_the_ref_only_and_nothing_the_run_wrote_runs`,
+  `RunIsolationTests.test_isolation_a_failed_run_reaches_the_ref_only_too`,
+  `RunIsolationTests.test_isolation_a_symbolic_ref_cannot_move_a_protected_branch`,
+  `RunIsolationTests.test_isolation_a_branch_the_developer_moved_during_the_run_is_not_touched`,
+  `LauncherContextRealCliTests.test_launcher_real_cli_the_developers_repository_is_out_of_the_runs_reach` (only
+  packs and `refs/fallback` change).
+- [x] 18.2 Every run starts from the published branch; a retry after a credit refusal too, with a preamble line that
+  says the earlier commits are not on the branch (B1; D17.2). Check:
+  `RunIsolationTests.test_isolation_the_next_run_starts_from_the_published_branch_never_from_quarantine`,
+  `RunLatchTests.test_run_latch_a_retry_starts_again_from_the_published_branch`.
+- [x] 18.3 The CLI loads no setting source (`--setting-sources ''`), `CLAUDE.md` and `.claude/rules` reach it only
+  from the reviewed base through `--append-system-prompt-file`, its home and temporary directory are private and out
+  of the run's reach, the hooks run `python3 -I`, and the import refuses `.claude/**`, `.mcp.json` and
+  `CLAUDE.local.md` (B1, B2, P1, P7a, P8b; D17.3). Check, one layer each:
+  `RunIsolationTests.test_isolation_a_run_cannot_import_configuration_the_cli_would_load` (import),
+  `RunIsolationTests.test_isolation_the_reviewed_instructions_come_from_the_base_only` (base),
+  `LauncherContextRealCliTests.test_launcher_real_cli_sends_no_canary_of_the_machine_context` (launcher: the base
+  canaries leave, the clone's do not, the planted hook and `disableAllHooks` do nothing),
+  `LauncherContextRealCliTests.test_launcher_real_cli_the_clone_configuration_detector_fails_without_the_restriction`,
+  `LauncherContextRealCliTests.test_launcher_real_cli_the_clis_own_home_is_out_of_the_runs_reach` and
+  `LauncherContextRealCliTests.test_launcher_real_cli_the_home_detector_fails_with_the_home_writable_and_user_settings_loaded`
+  (hot reload and `.pth` through the CLI's home).
+- [x] 18.4 Bounds: `prepare` measures the base tree and clones with `--no-checkout`, then checks out inside bubblewrap;
+  the import caps blob size and tree growth in bytes and entries, counted with multiplicity (B3; D17.4). Check:
+  `RunIsolationTests.test_isolation_the_import_bounds_what_the_runs_objects_expand_to`,
+  `RunIsolationTests.test_isolation_a_base_larger_than_the_checkout_allows_never_reaches_a_checkout`.
+- [x] 18.5 Credit is read only from the CLI's structured result (`--output-format json`, `is_error`,
+  `api_error_status`), never from text the run wrote (minor 3; D17.5). Check:
+  `RunExecTests.test_run_exec_structured_cli_credit_error_is_recognised`,
+  `RunExecTests.test_run_exec_credit_is_never_read_from_text_the_run_wrote`.
+- [x] 18.6 Review procedure: data-only diff, `run commits`, escapes removed from `run logs`, `run result` and
+  `run commits`; review, then fast-forward and push, then the cloud check, then the next brief
+  (`reference/modo-reserva.md`, `proveedor-de-reserva.md`; minor 5, minor 6; D17.6). Check:
+  `RunOutputTests.test_run_output_terminal_escapes_are_removed_from_logs_results_and_commits`,
+  `ReserveReferenceTest.test_a_finished_run_is_checked_before_it_is_integrated` (in `test_supervisor_reserve_text.py`).
+- [x] 18.7 The relay's own attribution check reads the commit as a reader sees it (format characters, confusables,
+  CRLF, spaces) and refuses `Signed-off-by`, `Written by` and `Generated … with` naming Claude or Anthropic; the gaps
+  of the global gate are written in D17.7 for the owner, who keeps that gate (minor 2). Check:
+  `RelayAttributionTests.test_relay_attribution_refuses_every_bypass_of_the_probe`,
+  `RelayAttributionTests.test_relay_attribution_lets_the_owners_name_and_a_topic_through`.
+- [x] 18.8 A synthetic `/etc/hosts` in every sandbox; mountinfo and directory names are written as residual (minor 4;
+  D17.8). Check: `RunOutputTests.test_run_output_the_check_sees_a_synthetic_hosts_file`.
+- [x] 18.9 The run's git, the export and the check work with a system git configuration that exists but is denied
+  (`GIT_CONFIG_NOSYSTEM=1`). Check: the `SYSCONFIG` probe of
+  `LauncherContextRealCliTests.test_launcher_real_cli_the_developers_repository_is_out_of_the_runs_reach`.
+- [x] 18.10 Every probe of rounds 1 to 5 fails against the new code; probes written for removed APIs are adapted to
+  the new ones. Check: the probe runs listed in the report of this round.
+
 ## 13. On the context, on a real reserve provider
 
 - [ ] 13.1 **[prod-verify]** One run on the real endpoint, launched as 12.1 launches it, with a brief that asks for a

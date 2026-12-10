@@ -216,10 +216,17 @@ increased and the reason `credit_refused`, instead of ending it, until `runs.max
 - **THEN** the run is `pending` with `attempts` 1 and the reason `credit_refused`, the state says the provider is out
   of credit, one notice says that the work waits, and the other pending runs are not dispatched
 
-#### Scenario: A refusal printed on standard output
-- **GIVEN** a CLI that prints its API error with the credit-refusal status on standard output and no `RESULT` line
+#### Scenario: A refusal in the CLI's structured result
+- **GIVEN** a CLI whose JSON result on standard output has `is_error` true and an `api_error_status` among the
+  configured credit-refusal statuses
 - **WHEN** the runner records the run
 - **THEN** the run is `pending` with the reason `credit_refused`
+
+#### Scenario: A refusal the run wrote itself
+- **GIVEN** a run whose model prints an API error with the credit-refusal status, or writes it on standard error, or
+  prints a forged result object before the CLI's own
+- **WHEN** the runner records the run
+- **THEN** it ends on its own merits and the provider is not latched
 
 #### Scenario: Too many attempts
 - **GIVEN** a run refused `runs.max_attempts` times
@@ -273,10 +280,17 @@ for the plan and SHALL NOT tell the session to queue a run.
   exclusion message of today
 
 ### Requirement: A reserve run loads no context of the machine
-The launcher SHALL start a reserve process without the machine's global instruction files and rules, without the agent
-memory and without the user-level servers and connectors of the user's configuration. The context of a reserve run
-SHALL be its brief, the private copy of its branch it works in and the project's own instruction files. The limits a run needs SHALL reach it
-through the runner's preamble or through the settings the launcher builds, never through the files of the machine.
+The launcher SHALL start a reserve process without the machine's instruction files, rules, memory and user-level
+servers, and with no setting source, so nothing of the run's copy or of the CLI's home is loaded as configuration.
+Its context SHALL be its brief, its private copy and the project's `CLAUDE.md` and `.claude/rules` as the reviewed
+commit it starts from holds them; its limits come in the preamble and the launcher's settings.
+
+#### Scenario: Configuration planted in the copy
+- **GIVEN** a run's copy holding a `CLAUDE.md`, rules, a skill whose frontmatter holds a hook, project and local
+  settings with hooks and `disableAllHooks`, and an MCP server, none of them in the reviewed commit
+- **WHEN** the run starts and makes its requests
+- **THEN** no request carries their text, no planted hook runs, the gate still refuses what it refuses, and the
+  reviewed commit's instructions are in the requests
 
 #### Scenario: No global rule and no memory reaches the provider
 - **GIVEN** an open episode, an endpoint on loopback that records every request it receives, a canary text in a
@@ -384,18 +398,18 @@ run SHALL end `failed` with the reason `isolation`. The clone SHALL be removed w
 - **WHEN** the runner starts the run
 - **THEN** the model is not started and the run is `failed` with the reason `isolation`
 
-### Requirement: Only the run's own branch comes back, through checks
-At the end of a run, however it ended, the runner SHALL import the run's branch only through a quarantine where git
-names and checks every object (`index-pack --strict`), the starting commit is an ancestor of the tip and every new
-commit passes the authorship check. Only then SHALL the run's branch move, as a fast-forward; no other ref or file of
-the developer's repository SHALL change. A failed import SHALL end the run `failed` with the reason `import`.
+### Requirement: Only the run's own branch comes back, through checks, to a quarantine ref
+At the end of a run the runner SHALL import its branch only through a quarantine where git checks every object
+(`index-pack --strict`), the starting commit is an ancestor of the tip and every new commit passes the authorship
+check and the bounds below. Only then SHALL one new ref, `refs/fallback/<run>/<n>`, point at the tip; no branch and
+no other file of the developer's repository SHALL change. A failed import ends the run `failed` (reason `import`).
 
 #### Scenario: Refs moved in the clone
 - **GIVEN** a run whose model makes `main` and `develop` symbolic refs to its branch, moves its branch through a
   symbolic ref and creates other refs in its clone
 - **WHEN** the run ends
-- **THEN** in the developer's repository only the run's branch moved, as a fast-forward, and `develop` is still an
-  ordinary branch at its commit
+- **THEN** in the developer's repository only the run's quarantine ref is new, no branch moved, and `develop` is
+  still an ordinary branch at its commit
 
 #### Scenario: A malformed or poisoned object
 - **GIVEN** a run whose branch carries a tree with an entry named `.git`, or a malformed commit
@@ -405,7 +419,29 @@ the developer's repository SHALL change. A failed import SHALL end the run `fail
 #### Scenario: A branch the developer moved
 - **GIVEN** a run whose branch the developer moved while the run worked
 - **WHEN** the run ends
-- **THEN** the branch keeps the developer's commit and the run is `failed` with the reason `import`
+- **THEN** the branch keeps the developer's commit and the run's commits wait in its quarantine ref
+
+#### Scenario: The next run and a retry
+- **GIVEN** a run imported to its quarantine ref, or an attempt cut by a credit refusal after it committed
+- **WHEN** the next run of the piece, or the retry, starts
+- **THEN** it starts from the branch as it was published, never from an unreviewed commit
+
+### Requirement: The import bounds a run's objects and refuses configuration
+The import SHALL refuse a blob above `runs.import_max_blob_mib`, a new commit whose tree grows past
+`runs.import_max_growth_mib` or `runs.import_max_growth_entries` over the base (a subtree counted each time it is
+named), and a new commit that touches a path the CLI loads as configuration.
+
+#### Scenario: Objects that expand past the bounds
+- **GIVEN** a run whose commit adds a blob above `runs.import_max_blob_mib`, or a tree that names one subtree or one
+  blob many times past the growth bounds
+- **WHEN** the run ends
+- **THEN** nothing is imported, no quarantine ref exists and the run is `failed` with the reason `import`
+
+#### Scenario: Configuration the CLI would load
+- **GIVEN** a run whose commit adds, changes or deletes a path under a `.claude` directory, a `.mcp.json` or a
+  `CLAUDE.local.md`
+- **WHEN** the run ends
+- **THEN** nothing is imported and the run is `failed` with the reason `import`
 
 ### Requirement: The runner runs git on a run's clone only inside a sandbox
 The runner SHALL read a run's clone with git only inside a sandbox: the clone read-only, no home, no network and no
@@ -461,21 +497,22 @@ attribution matching the machine's authorship gate; otherwise nothing SHALL be i
 - **THEN** its commits carry that identity and are imported, and no other `GIT_*` variable reaches the run's git
 
 ### Requirement: Nothing outside a sandbox runs what a run wrote
-The import SHALL move only the run's branch ref, by a compare-and-swap `update-ref`, never by a merge or a checkout,
-detaching first at the starting commit any checkout that has the branch, with its files unchanged. The runner SHALL
-NOT push; the supervisor publishes the branch after reviewing it, starting from the paths the result lists to review.
+The import SHALL create only the run's quarantine ref, by a create-only compare-and-swap `update-ref`, never by a
+merge or a checkout; no checkout of the developer's repository changes. The runner SHALL NOT push; the supervisor
+reviews the
+quarantine as data, starting from the paths the result lists to review, then fast-forwards and publishes the branch.
 
 #### Scenario: A run commits hooks and a filter attribute
 - **GIVEN** a developer repository with an in-tree `core.hooksPath`, a required filter of his own and a remote, and a
   run that commits `.gitattributes` routing every file through that filter and hooks that write a marker
-- **WHEN** the run ends `done` and the developer then pushes the branch himself
-- **THEN** the branch ref is the run's commit, the checkout is detached at the starting commit with its files as
-  they were, the runner pushed nothing, no marker exists, and the result lists the four paths to review
+- **WHEN** the run ends `done` and the reviewed quarantine ref is then pushed to the branch
+- **THEN** the quarantine ref is the run's commit, the branch and its checkout are as they were, the runner pushed
+  nothing, no marker exists, and the result lists the four paths to review
 
 #### Scenario: A failed run
 - **GIVEN** a run whose check fails after it committed
 - **WHEN** it is imported
-- **THEN** its commit reaches the branch ref the same way, nothing is checked out and nothing is pushed
+- **THEN** its commit reaches its quarantine ref the same way, nothing is checked out and nothing is pushed
 
 ### Requirement: A commit message is checked as git shows it
 The import SHALL refuse a commit whose `encoding` header names anything but UTF-8, whose bytes are not strict UTF-8,
@@ -487,6 +524,22 @@ its NFKC form and the whole raw object read one character per byte.
   `encoding` header, which `git log` shows decoded
 - **WHEN** it is imported
 - **THEN** the run is `failed` with the reason `authorship` and the branch is unchanged
+
+### Requirement: The relay reads a commit as a reader sees it
+The relay's own attribution check SHALL read the whole commit object with format characters dropped, look-alike
+letters and dashes folded, CRLF read as LF and runs of spaces as one, and refuse an attribution naming Claude,
+Anthropic or `noreply@anthropic.com`, and a trailer key written with look-alike or invisible characters.
+
+#### Scenario: A trailer disguised for the eye
+- **GIVEN** a run commit whose trailer hides its attribution with a zero-width space, a non-breaking hyphen,
+  Cyrillic letters, a CRLF ending or a double space, or reads `Signed-off-by: Claude` or `Written by Claude`
+- **WHEN** it is imported
+- **THEN** the run is `failed` with the reason `authorship` and no quarantine ref exists
+
+#### Scenario: The owner's own name
+- **GIVEN** a run commit whose `Signed-off-by` names the owner with accented letters
+- **WHEN** it is imported
+- **THEN** the relay's check lets it through
 
 ### Requirement: A run never adds a submodule
 The import SHALL refuse a new commit that adds or changes a gitlink or a `.gitmodules` file against any of its

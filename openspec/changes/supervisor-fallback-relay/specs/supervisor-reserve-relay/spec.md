@@ -116,8 +116,10 @@ operation in progress ends, the watcher re-armed.
   the one marked review per finished run
 
 ### Requirement: The supervisor verifies and integrates each finished run during the episode
-Woken by `FALLBACK_RUN … done` the reserve reference SHALL tell the supervisor to read the run's result, verify on
-disk and run the check, integrate what passed by the project's rules, queue the next brief of the piece and record.
+Woken by `FALLBACK_RUN … done` the reserve reference SHALL tell the supervisor to read the run's result, review
+its quarantine ref as data only (`run commits`, the paths to review first, a diff without external programs or
+conversions), and only then, in this order, fast-forward the branch, publish it, repeat the check in the cloud when
+needed and queue the next brief of the piece, which starts from the published branch; and record.
 
 #### Scenario: The shipped text names the wake of a finished run
 - **WHEN** the reserve reference of the installed skill is read
@@ -125,7 +127,8 @@ disk and run the check, integrate what passed by the project's rules, queue the 
 
 #### Scenario: Nothing is integrated without a check
 - **WHEN** the reserve reference is read
-- **THEN** its entry for a finished run says to verify on disk and run the check before integrating
+- **THEN** its entry for a finished run says to review the quarantine as data before the fast-forward, the push,
+  the cloud check and the next brief, in that order, and never to check out or mirror-push an unreviewed ref
 
 ### Requirement: The supervisor decides on a failed run and records a run held for credit
 Woken by `FALLBACK_RUN` with `failed`, `blocked` or `stopped` the reserve reference SHALL tell the supervisor to
