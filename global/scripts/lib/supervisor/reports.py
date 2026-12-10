@@ -308,19 +308,6 @@ def hint_text(owner):
 
 # ---------------------------------------------------------------- a full reports session (D11)
 
-def recycling_covers(owner=None):
-    """True when `session-recycling` is merged, on, and lists `reports` among its roles: it then clears a full reports
-    session as a helper, and this capability adds no block of its own. Without that piece (no `RECYCLE` in the
-    settings) or without the role, False: the rotation below is the only path."""
-    try:
-        recycle = getattr(settings, 'RECYCLE', None)
-        roles = recycle.get('roles') if isinstance(recycle, dict) else None
-        return bool(isinstance(recycle, dict) and recycle.get('enabled') is True and isinstance(roles, list)
-                    and 'reports' in roles)
-    except Exception:
-        return False
-
-
 def context_tokens(owner):
     """Prompt tokens (input, cache read and cache creation) of the newest assistant record of the reports session, as
     the usage of that record says; None when the session, its transcript or its usage cannot be read. Never raises."""
@@ -350,8 +337,9 @@ def context_tokens(owner):
 def full_session(owner):
     """(local id, prompt tokens) when the reports session has reached `full_tokens` and nobody else will clear it; None
     otherwise, also for a paused project, a standby machine and the option off. Never raises."""
+    # session-recycling has no `reports` role, so a full reports session always rotates here (REPORTFULL), never there.
     try:
-        if not generating(owner) or not owner.get('reports') or recycling_covers(owner):
+        if not generating(owner) or not owner.get('reports'):
             return None
         tokens = context_tokens(owner)
         if tokens is None or tokens < settings.REPORTS['full_tokens']:
