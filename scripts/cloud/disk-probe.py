@@ -3,7 +3,9 @@
 deletes but keeps open, then runs the watchdog's own tests. Not a gate: it prints facts and the tests' outcome.
 
 One `disk-probe <key>: <value>` line per fact (no environment variable, no host name):
-  - the kernel: `uname` without the node name, /proc/version and the first lines of dmesg when readable;
+  - the kernel: `uname` without the node name, /proc/version and the first lines of dmesg when readable; who runs
+    the probe (uid, effective capabilities, uid map) and whether it can list the file table of a child that made
+    itself non-dumpable;
   - the file system type, mount and device of the temporary directory, of a clone made like the tests' and of the
     checkout, and the statfs magic of each;
   - for a file opened in the clone, deleted and written: the device and blocks `fstat` gives against the clone's
@@ -126,6 +128,37 @@ def kernel():
     except (OSError, subprocess.SubprocessError) as exc:
         say('dmesg', f'error {err(exc)}')
     say('python', platform.python_version())
+    try:
+        with open('/proc/self/status') as fh:
+            caps = next((line.split()[1] for line in fh if line.startswith('CapEff:')), '?')
+        with open('/proc/self/uid_map') as fh:
+            mapping = ' '.join(fh.read().split())
+    except OSError as exc:
+        caps = mapping = f'error {err(exc)}'
+    say('identity', f'uid={os.getuid()} euid={os.geteuid()} CapEff={caps} uid_map={mapping}')
+
+
+def not_dumpable(clone):
+    """Whether this process can list the file table of a child that made itself non-dumpable (the watchdog counts a
+    table it cannot read as past the cap)."""
+    proc = subprocess.Popen([sys.executable, '-c', 'import ctypes, time\nctypes.CDLL(None).prctl(4, 0, 0, 0, 0)\n'
+                             'print("READY", flush=True)\ntime.sleep(60)\n'], cwd=clone, stdout=subprocess.PIPE,
+                            text=True, start_new_session=True)
+    try:
+        ready, _, _ = select.select([proc.stdout], [], [], 20)
+        if not ready or proc.stdout.readline().strip() != 'READY':
+            say('non-dumpable child', 'not ready')
+            return
+        try:
+            names = os.listdir(f'/proc/{proc.pid}/fd')
+            listed = f'listed ({len(names)} entries)'
+        except OSError as exc:
+            listed = f'error {err(exc)}'
+        info = os.stat(f'/proc/{proc.pid}/fd')
+        say('non-dumpable child fd table', f'{listed}; owner uid={info.st_uid}')
+    finally:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
 
 
 def places(clone):
@@ -274,7 +307,7 @@ def main():
     clone = os.path.join(base, 'clone-0')
     os.makedirs(clone)
     try:
-        for step in (kernel, lambda: places(clone), lambda: held_in_clone(clone)):
+        for step in (kernel, lambda: places(clone), lambda: held_in_clone(clone), lambda: not_dumpable(clone)):
             try:
                 step()
             except Exception as exc:  # a probe reports, it never stops
