@@ -31,7 +31,7 @@ probes:
     config_json: {provider: {model: example-model}}
     stdin: {hook_event_name: PreToolUse, tool_name: Agent, session_id: probe,
             tool_input: {description: "[relay-review 20990101-000000-abcdef] review of the diff", prompt: review the diff,
-                        model: sonnet}}
+                        model: sonnet, subagent_type: Explore}}
     env: {FALLBACK_MODE_HOME: "{dir}/gate-state", FALLBACK_MODE_NOW: "1800000000"}
     files:
       gate-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000}
@@ -46,3 +46,21 @@ probes:
     exit: [0]
     stdout: json
     contains: ["additionalContext", "Paid extra usage is unknown"]
+  - name: a marked review on an expensive model is refused
+    config_json: {provider: {model: example-model}}
+    stdin: {hook_event_name: PreToolUse, tool_name: Agent, session_id: probe,
+            tool_input: {description: "[relay-review 20990101-000000-abcdef] review of the diff", prompt: review the diff,
+                        model: opus, subagent_type: Explore}}
+    env: {FALLBACK_MODE_HOME: "{dir}/gate-state", FALLBACK_MODE_NOW: "1800000000"}
+    files:
+      gate-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000}
+      gate-state/runs/20990101-000000-abcdef/run.json: {id: 20990101-000000-abcdef, status: done, episode: 7}
+    exit: [0]
+    stdout: json
+    contains: ["\"deny\"", "cheap model"]
+  - name: malformed input in a reserve process is denied
+    stdin_raw: "{not json"
+    env: {CLAUDE_FALLBACK_RUN: "1"}
+    exit: [0]
+    stdout: json
+    contains: ["\"deny\""]
