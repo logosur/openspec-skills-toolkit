@@ -65,7 +65,7 @@ before, with or without a compaction in the file.
 `ctxread._take` appends the summary's timestamp to `compactions`, and `recycle` counts them with `compactions_since`.
 That stamp is the stale one, so a compaction can be counted before the baseline it happened after. It is the same app
 behaviour read by a counter instead of a scan; changing it would alter when sessions are recycled, so it is left for its
-own change.
+own change: `count-compactions-at-their-real-time` (2026-12-11).
 
 ## D7. Review follow-ups (2026-12-10)
 
