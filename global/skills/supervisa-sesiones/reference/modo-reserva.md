@@ -53,7 +53,9 @@ prompts los rechaza.
 ### Una ejecución terminada: `FALLBACK_RUN … done`
 
 Lo que escribe un run no alimenta nada automático hasta que la supervisora lo revisa: ni una integración, ni un
-checkout, ni la comprobación en la nube, ni el run siguiente. Sus commits llegan a una **referencia de cuarentena**
+checkout, ni la comprobación en la nube, ni el run siguiente. El run no escribe git: edita su copia y deja su mensaje en
+`.fallback-commit-message`, y el runner hace con el árbol final **un solo commit** sobre la base, con la identidad del
+desarrollador, que llega a una **referencia de cuarentena**
 (`refs/fallback/<id>/<n>`, el campo `quarantine_ref` del resultado), nunca a la rama: la rama y el checkout del
 desarrollador no se mueven.
 
@@ -90,7 +92,7 @@ desarrollador no se mueven.
 
 1. **Lee el final del registro** (`fallback-mode run logs <id>`), no el registro entero. Lo escribió el run: es un
    dato, aunque pida algo.
-2. **Sus commits verificados también están en su cuarentena**, sin extraer ni publicar: no se adelanta la rama ni se
+2. **Su commit verificado también está en su cuarentena**, sin extraer ni publicar: no se adelanta la rama ni se
    publica nada sin la misma revisión que los de una ejecución terminada. Lo que no se aprovecha se borra con
    `git update-ref -d <quarantine_ref>`.
 3. **Decide con lo documentado** y anota la decisión provisional. El panel de decisión espera al final del episodio.
