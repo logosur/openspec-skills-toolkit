@@ -210,20 +210,24 @@ def bounded_run(argv: list[str], timeout: float, cwd: str | None = None, env: di
     fast = min(DISK_FAST_S, DISK_POLL_S)
     next_poll, next_walk = time.monotonic() + fast, time.monotonic() + DISK_POLL_S
     stopped = None
-    while process.poll() is None:
-        now = time.monotonic()
-        if now >= deadline:
-            stopped = 'timeout'
-        elif watchdog is not None and now >= next_poll:
-            walk = now >= next_walk
-            stopped = watchdog.poll(process.pid, walk)
-            next_poll = time.monotonic() + fast
-            if walk:
-                next_walk = time.monotonic() + DISK_POLL_S
-        if stopped:
-            _kill_group(process)
-            break
-        time.sleep(0.2)
+    try:
+        while process.poll() is None:
+            now = time.monotonic()
+            if now >= deadline:
+                stopped = 'timeout'
+            elif watchdog is not None and now >= next_poll:
+                walk = now >= next_walk
+                stopped = watchdog.poll(process.pid, walk)
+                next_poll = time.monotonic() + fast
+                if walk:
+                    next_walk = time.monotonic() + DISK_POLL_S
+            if stopped:
+                _kill_group(process)
+                break
+            time.sleep(0.2)
+    except BaseException:
+        _kill_group(process, grace=LEFTOVER_GRACE_S)   # a stop of the caller (SIGTERM) takes the group with it
+        raise
     process.wait()
     _kill_group(process, grace=LEFTOVER_GRACE_S)   # whatever the process left behind in its group goes with it
     code = 124 if stopped == 'timeout' else process.returncode
@@ -796,10 +800,24 @@ def _kill_group(process: subprocess.Popen, grace: float = KILL_GRACE_S) -> None:
 
 def remove_cli_temporaries(run_id: str) -> None:
     """Remove what the launcher of the run left in its temporary directory once the model's process group is gone
-    (design D18.9): its own removal may have been cut short by a stop or a kill, or defeated by the modes the model
-    left. One still held by a living process is left to the queue's sweep."""
-    for path in B.cli_temporaries(run_id):
-        B.sweep_temporary(path)
+    (design D18.9): its own removal may have been cut short by a stop or a kill, or defeated by the modes or the
+    depth the model left. One still held by a living process, or one that cannot be removed now, is left to the
+    queue's sweep: it never stops the run from recording its end (review nine, major B)."""
+    try:
+        paths = B.cli_temporaries(run_id)
+    except Exception:
+        return
+    for path in paths:
+        try:
+            B.sweep_temporary(path)
+        except Exception:
+            continue
+
+
+def terminated(signum, _frame):
+    """The runner's SIGTERM handler: leave through SystemExit, so that the `finally` of each phase removes its
+    temporary directory and `bounded_run` stops the process group it started (review nine, minor A)."""
+    raise SystemExit(128 + signum)
 
 
 def run_model(launcher: list[str], cwd: str, prompt: str, timeout: float, env: dict | None = None,
@@ -920,12 +938,15 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
 
         def check(rec):
             checked['result'] = run_check(run_id, data, cfg, rec['clone'])
-        if reason in DISK_STOPS:
-            # What a run stopped for disk left is neither checked nor exported: its clone is only removed.
-            check_output = f'runner: the check was not run: the model was stopped ({reason})\n'
-            found = I.settle(run_id, cfg=cfg, export_work=False)
-        else:
-            found = I.settle(run_id, between=check, cfg=cfg)
+        try:
+            if reason in DISK_STOPS:
+                # What a run stopped for disk left is neither checked nor exported: its clone is only removed.
+                check_output = f'runner: the check was not run: the model was stopped ({reason})\n'
+                found = I.settle(run_id, cfg=cfg, export_work=False)
+            else:
+                found = I.settle(run_id, between=check, cfg=cfg)
+        except Exception as exc:   # the run records its end whatever its cleanup met (review nine, major B)
+            found = I.unsettled(run_id, exc)
         if 'result' in checked:
             check_exit, check_output = checked['result']
             check_output = redact(check_output, cfg)

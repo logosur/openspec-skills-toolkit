@@ -21,6 +21,7 @@ import glob
 import re
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import statistics
@@ -65,6 +66,19 @@ NOW = 1_800_000_000.0   # a fixed clock: every test says 'now' explicitly
 # sandboxes on a loaded machine; a deadline never stands for the result, only for "not at the next 30-second walk" or
 # "not after the check's own sleep".
 STARTUP_MARGIN_S = 10
+# A chain of 1200 directories (deeper than Python's recursion limit) below `sys.argv[1]`, made one descriptor at a
+# time; with a second argument, a directory with a file in it is left mode 000 halfway down (review nine, major B).
+DEEP_CHAIN = ('import os, sys\n'
+              'fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)\n'
+              'for level in range(1200):\n'
+              '    os.mkdir("d", dir_fd=fd)\n'
+              '    if level == 600 and len(sys.argv) > 2:\n'
+              '        os.mkdir("locked", dir_fd=fd)\n'
+              '        os.close(os.open("locked/f", os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=fd))\n'
+              '        os.chmod("locked", 0, dir_fd=fd)\n'
+              '    child = os.open("d", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)\n'
+              '    os.close(fd)\n'
+              '    fd = child\n')
 
 
 # What the CLI prints with `--output-format json` when the provider refuses for credit (measured on CLI 2.1.339 with a
@@ -5799,6 +5813,53 @@ except OSError:
         self.assertEqual(latch['reason'], 'credit_refused')   # the latch stays; only its probe is released
         self.assertIsNone(latch.get('probe'))
 
+    def lost_run(self, cwd=None):
+        """A queued run left `running` by a runner that died, with its private repository prepared: (id, record)."""
+        run_id = self.add(cwd=cwd)
+        path = os.path.join(self.state_dir, 'runs', run_id, 'run.json')
+        data = json.loads(slurp(path))
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        data.update(status='running', started_at=NOW - 600, runner_pid=dead.pid,
+                    head_before=self.sha('feature/a'))
+        with open(path, 'w') as fh:
+            json.dump(data, fh)
+        return run_id, I.prepare(run_id, data)
+
+    def test_run_guard_a_lost_run_with_a_chain_deeper_than_the_stack_ends_and_the_queue_goes_on(self):
+        """Review nine, major B: a clone holding a chain of directories deeper than Python's recursion limit made
+        every tick fail and kept the run `running`, and with it the queue. The run ends `runner_lost`, its clone is
+        removed and the next pending run, of another project, starts in the same tick."""
+        self.enable()
+        self.stub('systemctl', 'printf "inactive\\n"; exit 3')
+        waiting = self.add(cwd=self.make_worktree(self.make_repo('project-b'), 'tree-b', 'feature/b'))
+        lost, record = self.lost_run()
+        subprocess.run([sys.executable, '-c', DEEP_CHAIN, record['clone']], check=True, timeout=60)
+        self.account(usage=usage_answer(five=90))
+        out = self.run_cli('tick')
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual((self.row(lost)['status'], self.row(lost)['reason']), ('failed', 'runner_lost'))
+        self.assertTrue(self.result(lost)['clone_removed'])
+        self.assertFalse(os.path.lexists(record['root']))
+        self.assertEqual(self.row(waiting)['status'], 'running')
+        self.assertIn(f'--unit=fallback-run-{waiting}', self.systemd_calls()[-1])
+
+    def test_run_guard_a_lost_run_whose_settling_fails_still_ends(self):
+        """Review nine, major B: whatever `settle` meets, the lost run ends `failed` (`runner_lost`) with the error
+        kept, instead of staying `running` and holding its project."""
+        self.enable()
+        self.stub('systemctl', 'printf "inactive\\n"; exit 3')
+        lost, record = self.lost_run()
+        self.addCleanup(B.remove_tree, record['root'])
+        with mock.patch.dict(os.environ, {'PATH': self.bin + os.pathsep + os.defpath}), \
+                mock.patch.object(I, 'settle', side_effect=RecursionError('maximum recursion depth exceeded')), \
+                runs.locked():
+            ended = runs.recover_lost(C.load(), NOW, runs.all_runs())
+        self.assertEqual(ended, [lost])
+        self.assertEqual((self.row(lost)['status'], self.row(lost)['reason']), ('failed', 'runner_lost'))
+        self.assertIn('settling the run failed: RecursionError', self.result(lost)['import_error'])
+        self.assertFalse(self.result(lost)['clone_removed'])
+
     def test_run_guard_a_run_whose_runner_lives_is_left_alone(self):
         self.enable()
         self.account(usage=usage_answer(five=90))
@@ -7171,6 +7232,30 @@ printf 'model {escape} said\\nRESULT: done\\n'
         self.assertEqual(B.cli_temporary_prefix('../x'), 'fallback-cli-')
         self.assertEqual(B.cli_temporary_prefix(run_id), f'fallback-cli-{run_id}-')
 
+    def test_run_output_a_chain_deeper_than_the_stack_does_not_keep_the_run_from_ending(self):
+        """Review nine, major B: a model that leaves a chain of 1200 directories (past Python's recursion limit) in
+        its clone, or in its CLI's temporary directory with a directory mode 000 halfway down, crashed the runner
+        while it removed them: the run stayed `running` and its leftovers on the disk. The runner removes both and
+        records the run's end."""
+        self.enable()
+        root = B.runs_temp_root()
+        chain = f'"{sys.executable}" -c {shlex.quote(DEEP_CHAIN)}'
+        for place, body in (('clone', f'{chain} .\n'),
+                            ('cli temporary', f'd="{root}/fallback-cli-$FALLBACK_MODE_RUN_ID-test"\n'
+                                              f'mkdir -p "$d" && {chain} "$d" locked\n')):
+            with self.subTest(place=place):
+                self.launcher(f'{body}printf "Deep\\n" > .fallback-commit-message\n'
+                              'printf "model output\\nRESULT: done\\n"')
+                run_id = self.add(check='echo CHECK-RAN')
+                self.addCleanup(lambda run_id=run_id: [B.remove_tree(path) for path in B.cli_temporaries(run_id)])
+                result = RUN.execute(run_id, C.load(), NOW)
+                self.assertIn(result['outcome'], ('done', 'failed'), result)
+                self.assertTrue(result['clone_removed'], result)
+                self.assertEqual(B.cli_temporaries(run_id), [])
+                self.assertEqual(json.loads(slurp(os.path.join(runs.run_dir(run_id), 'result.json')))['outcome'],
+                                 result['outcome'])
+                self.finish(run_id, result['outcome'])
+
     def test_run_output_logs_prints_a_bounded_regular_file_only(self):
         run_id = self.add()
         log = os.path.join(self.state_dir, 'runs', run_id, 'output.log')
@@ -7633,6 +7718,92 @@ class RunDiskBoundTests(RunBase):
         self.assertEqual(B.temporary_run_id('fallback-check-20261210-000000-0aaaa0-x2'), '20261210-000000-0aaaa0')
         self.assertEqual(B.temporary_run_id('fallback-cli-20261210-000000-0aaaa0x'), '')
         self.assertEqual(B.temporary_run_id('fallback-cli-x3'), '')
+
+    def test_disk_removal_goes_to_any_depth_through_any_modes_with_few_descriptors(self):
+        """Review nine, major B: `remove_tree` walks no deeper into the stack than one level and keeps one
+        descriptor open, so a chain of 1200 directories (past Python's recursion limit) goes with a descriptor
+        limit of 64, through a directory left mode 000 and one left without write permission, and a link at the
+        bottom is removed as the link it is: what it points to stays."""
+        top = os.path.join(self.tmp, 'deep')
+        outside = os.path.join(self.tmp, 'outside')
+        os.makedirs(top)
+        os.makedirs(outside)
+        write_file(os.path.join(outside, 'keep'), 'kept\n')
+        subprocess.run([sys.executable, '-c', DEEP_CHAIN + (
+            'os.symlink(sys.argv[3], "out", dir_fd=fd)\n'
+            'os.chmod(f"/proc/self/fd/{fd}", 0o500)\n'), top, 'locked', outside], check=True, timeout=60)
+        out = subprocess.run([sys.executable, '-c', 'import resource, sys\n'
+                              'resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))\n'
+                              f'sys.path.insert(0, {LIB!r})\n'
+                              'from fallback_mode import sandbox as B\n'
+                              'print(B.remove_tree(sys.argv[1]))\n', top],
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.stdout.strip(), 'True', out.stderr[-2000:])
+        self.assertFalse(os.path.lexists(top))
+        self.assertEqual(slurp(os.path.join(outside, 'keep')), 'kept\n')
+
+    def test_disk_the_sweep_removes_a_temporary_directory_left_mode_000(self):
+        """Review nine, minor A: a check that took every permission away from its own temporary directory (its
+        root, not only what is inside) is removed by the queue's sweep once nobody holds it; while its maker holds
+        it, nothing of it is touched, its modes included."""
+        root = self.own_temp_root()
+        os.makedirs(root, mode=0o700)
+        left = os.path.join(root, 'fallback-check-20261210-000000-0aaaa0-x1')
+        held = os.path.join(root, 'fallback-check-20261210-000000-0aaaa0-x2')
+        for path in (left, held):
+            os.makedirs(os.path.join(path, 'inner'))
+            write_file(os.path.join(path, 'inner', 'data'), 'x')
+            self.addCleanup(lambda path=path: os.path.lexists(path) and B.remove_tree(path))
+        holder = subprocess.Popen([sys.executable, '-c', 'import fcntl, os, sys, time\n'
+                                   'fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)\n'
+                                   'fcntl.flock(fd, fcntl.LOCK_EX)\nprint("HELD", flush=True)\ntime.sleep(60)', held],
+                                  stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline().strip(), 'HELD')
+        holder.stdout.close()
+        os.chmod(left, 0)
+        os.chmod(held, 0)
+        self.assertIsNone(B.sweep_temporary(held))
+        self.assertEqual(stat.S_IMODE(os.lstat(held).st_mode), 0)
+        self.assertTrue(B.sweep_temporary(left))
+        self.assertFalse(os.path.lexists(left))
+
+    def test_disk_a_runner_stopped_with_sigterm_removes_its_check_s_temporary_directory(self):
+        """Review nine, minor A: `run stop` (systemd's SIGTERM) during a check that left its temporary directory
+        mode 000 left that directory on the disk for good. The runner leaves through SystemExit: the check's process
+        group is stopped and its directory removed, whatever its modes."""
+        if not shutil.which('bwrap'):
+            self.skipTest('bubblewrap is not installed')
+        self.enable()
+        self.launcher('printf "Stop\\n" > .fallback-commit-message\nprintf "model output\\nRESULT: done\\n"')
+        run_id = self.add(check='chmod 000 "$TMPDIR"; sleep 60')
+        root = B.runs_temp_root()
+        prefix = B.check_temporary_prefix(run_id)
+
+        def left():
+            try:
+                return [os.path.join(root, name) for name in os.listdir(root) if name.startswith(prefix)]
+            except FileNotFoundError:
+                return []
+        self.addCleanup(lambda: [B.remove_tree(path) for path in left()])
+        runner = subprocess.Popen([sys.executable, SCRIPT, '_run', run_id], env=self.env(FALLBACK_MODE_NOW=str(NOW)),
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                  start_new_session=True)
+        self.addCleanup(runner.wait)
+        self.addCleanup(lambda: runner.poll() is None and os.killpg(runner.pid, signal.SIGKILL))
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            found = left()
+            if found and stat.S_IMODE(os.lstat(found[0]).st_mode) == 0:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail(f'the check never took the modes of its directory away: {left()}')
+        runner.send_signal(signal.SIGTERM)
+        runner.wait(timeout=30)
+        self.assertEqual(left(), [], runner.stderr.read()[-2000:])
+        runner.stderr.close()
 
     # ---- the sandboxes' own file systems and the memory a run writes in (review eight, minor 2)
 
