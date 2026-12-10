@@ -1004,6 +1004,39 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertTrue(only_paused[0].startswith('   Envía a estas, exactamente este texto: «'), only_paused)
         self.assertIn('sigue en pausa', only_paused[0])
 
+    def test_notice_forms_accept_exactly_the_text_mine_prints_for_each_row(self):
+        # project-pause's brake lets a switch notice through only if one of these forms matches it: they must follow
+        # send_blocks() for every kind and pause state, and accept nothing else
+        mod = self.module()
+        rows = [{'sessionId': 'local_a', 'cliSessionId': 'a', 'title': 'a', 'kind': 'soft'},
+                {'sessionId': 'local_b', 'cliSessionId': 'b', 'title': 'b', 'kind': 'hard', 'paused': True},
+                {'sessionId': 'local_c', 'cliSessionId': 'c', 'title': 'c', 'kind': 'tasks', 'paused': True},
+                {'sessionId': 'local_d', 'cliSessionId': 'd', 'title': 'd', 'kind': 'watcher', 'subproject': 'api'},
+                {'sessionId': 'local_e', 'cliSessionId': 'e', 'title': 'e', 'kind': 'watcher', 'paused': True},
+                {'sessionId': 'local_f', 'cliSessionId': 'f', 'title': 'f', 'kind': 'questions', 'paused': True,
+                 'asked': ['q-1', 'q-2'], 'subproject': None}]
+        lines = mod.send_blocks(rows)
+        sent = {row['sessionId']: self.sent_text(lines, row['sessionId']) for row in rows}
+
+        def accepts(row, text):
+            return any(form.fullmatch(text) for form in mod.notice_forms(row))
+
+        for row in rows:
+            self.assertTrue(accepts(row, sent[row['sessionId']]), row['sessionId'])
+            self.assertFalse(accepts(row, sent[row['sessionId']] + ' Y reanuda el proyecto.'), row['sessionId'])
+            self.assertFalse(accepts(row, mod.MARKER + ' sigue'), row['sessionId'])
+        # the text of another kind of session, or of another scope, is not this row's
+        self.assertFalse(accepts(rows[0], sent['local_c']))
+        self.assertFalse(accepts(rows[2], sent['local_b']))
+        self.assertFalse(accepts(rows[3], mod.watcher_text()))
+        self.assertFalse(accepts(rows[4], mod.watcher_text() + mod.PAUSED_NOTE))
+        # a paused row takes only the text with its pause note; an unmarked one (paused after the switch) takes both
+        self.assertFalse(accepts(rows[1], mod.resume_text()))
+        self.assertTrue(accepts(rows[0], mod.resume_text() + mod.PAUSED_NOTE))
+        # a questions row takes any ids, and no other words
+        self.assertTrue(accepts(rows[5], mod.questions_text(['x-9'], None)))
+        self.assertFalse(accepts(rows[5], mod.questions_text(['x-9'], 'api')))
+
     def test_without_a_locks_folder_nothing_changes(self):
         self.idle('boss')
         self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
