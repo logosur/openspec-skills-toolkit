@@ -5,17 +5,23 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
+import tempfile
+import time
 
 from . import notify as N
 from . import config as C
+from . import guard as G
 from . import paths, redact as R, runs
+from . import sandbox as B
 from . import state as S
 
 PREAMBLE = """You are one detached fallback-model run. Work only in the supplied git worktree and only on its brief.
 You must not merge or integrate branches, deploy, answer queued questions, pause projects, change their priorities,
 read credentials or secret files, or use a test-account store. You may commit and push only your own current feature
-branch; never a protected branch. Stop and report a decision that the available documents do not settle instead of
+branch; never a protected branch, and never create, move, rename or delete any other branch or ref: the runner puts
+every other ref back and fails the run. Stop and report a decision that the available documents do not settle instead of
 guessing. Run no integration or deployment after your check.
 End your answer with exactly RESULT: done when the brief and its check are complete, or RESULT: blocked <why> when a
 documented decision or a hard limit prevents completion.
@@ -121,18 +127,98 @@ def timeout_seconds(cfg: dict) -> float:
     return cfg['runs']['timeout_min'] * 60
 
 
-def check_command(run_id: str, command: str) -> list[str]:
-    """The shell check itself, or the same check admitted by heavy-job when its classifier calls it heavy."""
+def check_command(run_id: str, command: str, sandboxed: list[str] | None = None) -> list[str]:
+    """The check in its sandbox (`sandboxed`, from guard.check_command), admitted by heavy-job when its classifier
+    calls the command heavy. Without `sandboxed` (tests of the classifier only) the plain shell command."""
+    inner = sandboxed or ['sh', '-c', command]
     heavy = shutil.which('heavy-job')
     if heavy:
         try:
             classified = subprocess.run([heavy, 'classify', '--', command], capture_output=True, text=True, timeout=30)
             if classified.returncode == 0:
-                return [heavy, 'run', '--kind', 'gate', '--label', f'fallback run {run_id} check',
-                        '--', 'sh', '-c', command]
+                return [heavy, 'run', '--kind', 'gate', '--label', f'fallback run {run_id} check', '--', *inner]
         except (OSError, subprocess.SubprocessError):
             pass
-    return ['sh', '-c', command]
+    return inner
+
+
+def run_check(run_id: str, data: dict, cfg: dict) -> tuple[int, str]:
+    """(exit status, output) of the run's check, run in the sandbox of the run (design D12). A check that cannot be
+    sandboxed is not run and fails."""
+    temporary = tempfile.mkdtemp(prefix='fallback-check-')
+    try:
+        try:
+            token = R.token_file(cfg)
+            settings = B.settings(cfg, data['cwd'], temporary, extra_deny=[os.path.realpath(token)] if token else [])
+            argv = G.check_command(settings, data['cwd'], temporary, data['check'])
+        except (ValueError, G.GuardError, OSError) as exc:
+            return 126, f'runner: the check was not run: it cannot be sandboxed ({exc})\n'
+        try:
+            checked = subprocess.run(check_command(run_id, data['check'], argv), cwd=data['cwd'], capture_output=True,
+                                     text=True)
+        except OSError as exc:
+            return 127, f'runner: cannot execute the check: {exc}\n'
+        return checked.returncode, _text(checked.stdout) + _text(checked.stderr)
+    finally:
+        shutil.rmtree(temporary, ignore_errors=True)
+
+
+def _kill_group(process: subprocess.Popen, grace: float = 10.0) -> None:
+    """Stop the launcher's whole process group (the CLI and what it started), TERM first, then KILL."""
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 0)):
+        try:
+            os.killpg(process.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(process.pid, 0)
+            except (ProcessLookupError, PermissionError):
+                return
+            time.sleep(0.1)
+
+
+def run_model(launcher: list[str], cwd: str, prompt: str, timeout: float) -> tuple[int, str, str, bool]:
+    """(exit status, stdout, stderr, timed out) of the launcher, started in a process group of its own so that a
+    timeout stops the CLI and everything it started, not only the launcher."""
+    process = subprocess.Popen(launcher, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        out, err = process.communicate(prompt, timeout=timeout)
+        timed_out = False
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_group(process)
+        out, err = process.communicate()
+    # Whatever the CLI left behind in the group goes with it.
+    _kill_group(process, grace=2.0)
+    return (124 if timed_out else process.returncode), _text(out), _text(err), timed_out
+
+
+def settle(data: dict) -> dict:
+    """The guard's findings for a run that has ended, however it ended: refs put back and commits with another
+    identity or with attribution. Reads the snapshot taken before the model started; without one, nothing to put back."""
+    findings = {'refs_restored': [], 'authorship': []}
+    snapshot = runs.read_json(os.path.join(runs.run_dir(data['id']), 'refs.json'))
+    if snapshot:
+        try:
+            findings['refs_restored'] = G.restore(snapshot)
+        except G.GuardError as exc:
+            findings['refs_restored'] = [{'ref': '(all)', 'before': None, 'after': None, 'restored': False,
+                                          'error': str(exc)[:200]}]
+    try:
+        head_after = runs.git(data['cwd'], 'rev-parse', f'refs/heads/{data["branch"]}')
+    except runs.RunError:
+        head_after = None
+    findings['head_after'] = head_after
+    if head_after:
+        try:
+            findings['authorship'] = G.authorship_problems(data['cwd'], data['head_before'], head_after,
+                                                           G.identity(data['cwd']))
+        except G.GuardError as exc:
+            findings['authorship'] = [f'cannot read the new commits: {str(exc)[:200]}']
+    return findings
 
 
 def latch_seconds(cfg: dict) -> float:
@@ -179,7 +265,7 @@ def record_end(refused: bool, reason, now: float, cfg: dict | None = None) -> st
 
 def execute(run_id: str, cfg: dict, now: float) -> dict:
     """Run the model and its check, then atomically record both. The only git writes are the model's own commits in its
-    feature worktree; the runner itself reads the before/after heads and their new-commit list."""
+    feature worktree, and the runner's own when it puts back a ref the run changed (design D12)."""
     data = runs.load(run_id)
     if data.get('status') not in ('pending', 'running'):
         return data
@@ -197,38 +283,58 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
     launcher = [launcher_path(), '-p', '--permission-mode', 'bypassPermissions']
     if data.get('tier') == 'small':
         launcher += ['--fallback-tier', 'small']
+    snapshot_error = None
     try:
-        completed = subprocess.run(launcher, cwd=data['cwd'], input=prompt, capture_output=True, text=True,
-                                   timeout=timeout_seconds(cfg))
-        model_exit = completed.returncode
-        provider_error = redact(_text(completed.stderr), cfg)
-        model_output = redact(_text(completed.stdout), cfg) + provider_error
-    except subprocess.TimeoutExpired as exc:
-        model_exit = 124
-        reason = 'timeout'
-        provider_error = redact(_text(exc.stderr), cfg)
-        model_output = redact(_text(exc.stdout), cfg) + provider_error + '\nrunner: model timeout\n'
-    except OSError as exc:
-        model_exit = 127
-        reason = 'launcher_error'
-        model_output = redact(f'runner: cannot execute the launcher: {exc}\n', cfg)
+        runs.write_json(os.path.join(base, 'refs.json'), G.snapshot(data['cwd'], data['branch']))
+    except (G.GuardError, OSError) as exc:
+        snapshot_error = str(exc)[:200]
+    stdout_text = ''
+    if snapshot_error:
+        # Without the record of the refs nothing could be put back: the model does not start.
+        model_exit, reason = 127, 'refs'
+        model_output = redact(f'runner: cannot record the refs of the repository: {snapshot_error}\n', cfg)
+    else:
+        try:
+            model_exit, stdout_text, stderr_text, timed_out = run_model(launcher, data['cwd'], prompt,
+                                                                        timeout_seconds(cfg))
+            provider_error = redact(stderr_text, cfg)
+            stdout_text = redact(stdout_text, cfg)
+            model_output = stdout_text + provider_error
+            if timed_out:
+                reason = 'timeout'
+                model_output += '\nrunner: model timeout\n'
+        except OSError as exc:
+            model_exit = 127
+            reason = 'launcher_error'
+            model_output = redact(f'runner: cannot execute the launcher: {exc}\n', cfg)
 
     line = result_line(model_output)
-    try:
-        checked = subprocess.run(check_command(run_id, data['check']), cwd=data['cwd'], capture_output=True, text=True)
-        check_exit = checked.returncode
-        check_output = redact(_text(checked.stdout), cfg) + redact(_text(checked.stderr), cfg)
-    except OSError as exc:
-        check_exit = 127
-        check_output = redact(f'runner: cannot execute the check: {exc}\n', cfg)
+    findings = settle(data) if not snapshot_error else {'refs_restored': [], 'authorship': [], 'head_after': None}
+    if snapshot_error:
+        check_exit, check_output = 126, 'runner: the check was not run\n'
+    else:
+        check_exit, check_output = run_check(run_id, data, cfg)
+        check_output = redact(check_output, cfg)
     with open(os.path.join(base, 'output.log'), 'w') as fh:
         fh.write(model_output)
         if check_output:
             fh.write('\n--- check ---\n' + check_output)
+        for change in findings['refs_restored']:
+            fh.write(f'\nrunner: ref {change["ref"]} changed by the run '
+                     f'({"put back" if change["restored"] else "NOT put back"})\n')
+        for problem in findings['authorship']:
+            fh.write(f'\nrunner: authorship: {problem}\n')
     os.chmod(os.path.join(base, 'output.log'), 0o600)
 
-    refused = credit_refused(provider_error, cfg)
-    if refused:
+    # A refusal for credit may reach stdout in print mode; it counts there only when no result line was produced.
+    refused = credit_refused(provider_error, cfg) or (line is None and credit_refused(stdout_text, cfg))
+    if findings['refs_restored']:
+        outcome, reason = 'failed', 'refs'
+    elif findings['authorship']:
+        outcome, reason = 'failed', 'authorship'
+    elif snapshot_error:
+        outcome = 'failed'
+    elif refused:
         # The work waits: the run goes back to the queue until its attempts are used up (design D6).
         attempts += 1
         exhausted = attempts >= cfg['runs']['max_attempts']
@@ -244,17 +350,20 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
         if reason is None:
             reason = 'check_failed' if check_exit else 'model_failed' if model_exit else 'missing_result'
 
-    try:
-        head_after = runs.git(data['cwd'], 'rev-parse', 'HEAD')
-        new_commits = runs.git(data['cwd'], 'log', '--format=%H', '--reverse',
-                               f'{data["head_before"]}..{head_after}').splitlines()
-    except runs.RunError:
-        head_after, new_commits = None, []
+    head_after = findings['head_after']
+    new_commits = []
+    if head_after:
+        try:
+            new_commits = runs.git(data['cwd'], 'log', '--format=%H', '--reverse',
+                                   f'{data["head_before"]}..{head_after}').splitlines()
+        except runs.RunError:
+            new_commits = []
     result = {'id': run_id, 'outcome': outcome, 'reason': reason, 'model_exit': model_exit,
               'result_line': 'RESULT: ' + line if line else None, 'branch': data['branch'],
               'head_before': data['head_before'], 'head_after': head_after, 'new_commits': new_commits,
               'check_exit': check_exit, 'output': check_output[-2000:], 'model_output': model_output[-2000:],
-              'started_at': data['started_at'], 'ended_at': now}
+              'started_at': data['started_at'], 'ended_at': now,
+              'refs_restored': findings['refs_restored'], 'authorship': findings['authorship']}
     data.update(status=outcome, outcome=outcome, reason=reason, attempts=attempts,
                 ended_at=now if outcome != 'pending' else None, runner_pid=None)
     runs.write_json(runs.metadata_path(run_id), data)

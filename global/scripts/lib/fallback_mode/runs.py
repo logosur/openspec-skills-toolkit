@@ -28,6 +28,10 @@ ID_RE = re.compile(r'^\d{8}-\d{6}-[0-9a-f]{6}$')
 ACTIVE = ('pending', 'running')
 FINISHED = ('done', 'failed', 'blocked', 'stopped', 'cancelled')
 UNIT_PREFIX = 'fallback-run-'
+# A running run whose runner is gone is recovered by the tick only this long after it started: systemd-run may still be
+# bringing the unit up.
+LOST_GRACE_S = 300
+LIVE_UNIT_STATES = ('active', 'activating', 'deactivating', 'reloading', 'refreshing')
 
 
 class RunError(Exception):
@@ -281,6 +285,65 @@ def _probe_allows(stored, rows, row) -> bool:
     return not any(other['id'] == released and other.get('status') in ACTIVE for other in rows)
 
 
+def runner_alive(row: dict):
+    """True while the run's runner process or its unit lives, False when both are gone, None when it cannot be told
+    (no user service manager): then nothing is recovered."""
+    pid = row.get('runner_pid')
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+        try:
+            with open(f'/proc/{pid}/cmdline', 'rb') as fh:
+                if row['id'].encode() in fh.read():
+                    return True
+        except OSError:
+            pass
+    try:
+        out = subprocess.run(['systemctl', '--user', 'is-active', row['unit']], capture_output=True, text=True,
+                             timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    state = out.stdout.strip()
+    if state in LIVE_UNIT_STATES:
+        return True
+    return False if state in ('inactive', 'failed') else None
+
+
+def _clear_probe(cfg: dict, now: float, run_id: str) -> None:
+    with S.locked():
+        stored = S.fresh_raw(now, cfg['state_max_age_s'])
+        value = S.latch(stored) if stored is not None else None
+        if value and value.get('probe') == run_id:
+            value['probe'] = None
+            S.write(stored, now)
+            S.sync_flag(stored, now)
+
+
+def recover_lost(cfg: dict, now: float, rows: list[dict]) -> list[str]:
+    """End `failed` (reason `runner_lost`) every running run whose runner died without recording its end: a crash, a
+    reboot, a killed unit. Its refs are put back and its commits checked as at a normal end, and if it was the probe of
+    an expired latch, the probe is released so the queue does not wait for it forever. Called under the queue lock."""
+    from . import runner
+    lost = []
+    for row in rows:
+        if row.get('status') != 'running':
+            continue
+        started = row.get('started_at')
+        if not isinstance(started, (int, float)) or now - started < LOST_GRACE_S:
+            continue
+        if runner_alive(row) is not False:
+            continue
+        findings = runner.settle(row)
+        row.update(status='failed', outcome='failed', reason='runner_lost', ended_at=now, runner_pid=None)
+        write_json(metadata_path(row['id']), row)
+        write_json(os.path.join(run_dir(row['id']), 'result.json'),
+                   {'id': row['id'], 'outcome': 'failed', 'reason': 'runner_lost', 'branch': row.get('branch'),
+                    'head_before': row.get('head_before'), 'head_after': findings.get('head_after'),
+                    'refs_restored': findings['refs_restored'], 'authorship': findings['authorship'],
+                    'ended_at': now})
+        _clear_probe(cfg, now, row['id'])
+        lost.append(row['id'])
+    return lost
+
+
 def dispatch(cfg: dict, now: float, script: str) -> list[str]:
     """Start eligible pending runs in queue order, sequentially per project and within the machine-wide limit.
 
@@ -293,6 +356,7 @@ def dispatch(cfg: dict, now: float, script: str) -> list[str]:
     started = []
     with locked():
         rows = all_runs()
+        recover_lost(cfg, now, rows)
         stored = S.read(now, cfg['state_max_age_s'])
         phase = S.latch_phase(stored, now)
         provider_ok = stored.get('provider_ok')
@@ -382,8 +446,12 @@ def stop(run_id: str, now: float) -> dict:
             raise RunError(f'fallback-mode: cannot stop {data["unit"]}: {out.stderr.strip()[:240]}', 1)
         latest = load(run_id)
         if latest.get('status') == 'running':
+            from . import runner
+            findings = runner.settle(latest)
+            # A stopped run keeps its outcome; what it changed outside its branch is put back and recorded.
             latest.update(status='stopped', outcome='stopped', reason='stopped', ended_at=now, runner_pid=None)
             write_json(metadata_path(run_id), latest)
             write_json(os.path.join(run_dir(run_id), 'result.json'),
-                       {'id': run_id, 'outcome': 'stopped', 'reason': 'stopped', 'ended_at': now})
+                       {'id': run_id, 'outcome': 'stopped', 'reason': 'stopped', 'ended_at': now,
+                        'refs_restored': findings['refs_restored'], 'authorship': findings['authorship']})
         return latest
