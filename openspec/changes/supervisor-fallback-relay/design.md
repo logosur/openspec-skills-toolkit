@@ -947,10 +947,13 @@ each of which alone contains the vectors, so that one can fail without the other
    in `settle`'s `finally` whatever the outcome (P3).
 4. **Disk.** `prepare` refuses to start below twice the base tree plus `runs.disk_max_mib` (4096) free, the export and
    the import check free space before writing, and while the model works a watchdog walks the clone every 30 s
-   without following links: past `disk_max_mib` written, or below `runs.disk_min_free_mib` (2048) free, the whole
-   process group is stopped (`disk_cap`, `disk_full`). No file the CLI writes may grow past `disk_max_mib` by
-   writing (`RLIMIT_FSIZE`); blocks reserved with `fallocate` and `FALLOC_FL_KEEP_SIZE` escape that limit and are
-   counted by the watchdog (D18.9, item 10).
+   without following links and reads the free space of its disks every second. The whole process group is stopped
+   (`disk_cap`, `disk_full`) when the walk sees more than `disk_max_mib` written, when the net loss of free space
+   since the start passes `disk_max_mib` plus `runs.disk_foreign_margin_mib` (1024) at two polls in a row, or when
+   the disk keeps less than `runs.disk_min_free_mib` (2048) free. What the run hides from the walk at the same time
+   as other processes free as much on the same disk is not stopped: that residual is accepted and bounded in D18.10.
+   No file the CLI writes may grow past `disk_max_mib` by writing (`RLIMIT_FSIZE`); blocks reserved with
+   `fallocate` and `FALLOC_FL_KEEP_SIZE` escape that limit and are counted by the watchdog (D18.9, item 10).
 5. **Lever 2: the whole CLI runs inside an outer bubblewrap of the launcher's.** `claude-fallback` starts the CLI, its
    hooks and its own sandbox inside `sandbox.outer_command`: the system view on an empty root, no network of the
    host (since D18.8 the provider is reached through a socket relay), private `/tmp`, `/var/tmp` and `/dev/shm`,
@@ -1113,16 +1116,15 @@ and import is left until the next `recover_lost` settles that run.
      attribution, and the devices the walk saw on regular files join the devices it accepts (an overlay's upper
      layer). A poll that fails in any other way counts as past the cap. The poll of each second also reads the free
      entries (`f_favail`): more entries made since the last walk than the run had left walks at once (minor B).
-   - *Margin and residual.* The margin is the cap itself over two consecutive polls: one poll can be another
-     process's burst, a loss larger than the whole cap that persists and that no walk explains is the run's to answer
-     for. Residual: another process of the machine that writes more than `disk_max_mib` to the same file system during
-     a run, and keeps it, stops the run for the cap (fail closed; the reason text gives the figures). That includes a
-     second run of the queue on the same disk (`max_parallel` 2): what one writes counts against the other. Measured
-     on the development machine on 2026-12-10 (disk at 98 %, other sessions busy), the free space of `/` fell by up to
-     67 MiB within three minutes before others freed 1.6 GiB, and by up to 28 MiB within five seconds: far below the
-     default 4096 MiB, but a run of hours next to large downloads, images or another run can reach it. The tests that
-     expect no stop keep caps of 64 MiB and seconds of runtime, or hold the free space still where that rule is not
-     what they test. Rejected:
+     *Superseded by D18.10:* comparing only the unexplained part with the cap let a run hold the cap seen plus the
+     cap unseen; the rule now compares the whole net loss with the cap and the margin, and counts the entries in use.
+   - *Margin and residual (corrected by D18.10).* Two consecutive polls absorb one burst of another process; what
+     others write and keep counts against the run (fail closed; the reason text gives the figures), a second run of
+     the queue on the same disk (`max_parallel` 2) included. This item first said the free space of `/` fell by up to
+     67 MiB within three minutes; the tenth review sampled it every second for 41 minutes and found drops caused by
+     others of 440 MiB in 2 s, 1476 MiB in 30 s, 2971 MiB in 5 min and 4995 MiB in 15 min, which is what D18.10
+     answers. The tests that expect no stop keep caps of 64 MiB and seconds of runtime, or hold the free space still
+     where that rule is not what they test. Rejected:
      `/proc/PID/io` as the run's own count of writes (it misses tmpfs and `fallocate` and cannot be read for a
      non-dumpable process: it would fail open).
    - *The CLI's `TMPDIR` on a sized tmpfs (evaluated, not adopted).* It would give that directory a kernel bound and
@@ -1147,3 +1149,84 @@ and import is left until the next `recover_lost` settles that run.
      a stop can only come from that poll, instead of timing it; `DiskWatchdogPollTests` drive `poll` with a fake
      `statvfs` and no process. The other deadlines are derived from the runner's constants (`KILL_GRACE_S`,
      `LEFTOVER_GRACE_S`) plus a start-up margin, and lie below the sleep of the process they bound.
+
+### D18.10 — One cap for what the walk sees and what it does not, a margin for others' writes (2026-12-10): the answer to the tenth review
+
+**Decision.** Panel of 3 agents, 2026-12-10, D 3-0 after two rounds. The first round chose A by 2 votes to 1: accept
+the bounded residual that no free-space rule can close, fix the double cap, the inodes and the wide removal, no
+margin for others' writes, no move of the clone to a tmpfs; reversible, not a radical course. The second round,
+with the false stops measured, chose D: A plus a configurable margin for what other processes write to the run's
+disks, `runs.disk_foreign_margin_mib`, 1024 by default. The margin had a three-way tie between 4096, 2048 and 1024,
+broken by the rule that exposes others' data least: with two runs and about 15 GB free, about 5 GB stay free, above
+the floor.
+
+**The double cap (major 1).** The rule of D18 item 10 compared with the cap only what the walk could not explain
+(`lost - measured > cap`), while the walk held what it could see to the cap as well: a run could hold the cap seen
+plus the cap unseen, more when another process freed space meanwhile. Reproduced with the real watchdog on a tmpfs:
+58 MiB visible plus 62 MiB living only in `SCM_RIGHTS` messages in flight under a 64 MiB cap (1.9 times the cap) were
+never stopped, and 218 MiB (3.4 times) when another process freed 100 MiB after the start; on ext4 a real run held
+85 MiB for 50 s under 64 MiB. The rule is now, at `DISK_UNEXPLAINED_POLLS` (2) polls in a row:
+
+    lost + growth > disk_max_mib - reserve + disk_foreign_margin_mib
+
+`lost` is the net drop of the free space of the run's disks since the watchdog was made and `growth` the growth of
+the memory-backed files of its own cgroup (D18 item 9); `reserve` is the size of the sandboxes' tmpfs outside a unit
+of its own, 0 inside one. A byte the run writes where the walk sees it lowers the free space too, so `lost` already
+holds it: the rule adds nothing the walk measured, and each byte counts once, seen or not. The poll of each second
+walks as soon as the left side passes the right one. The walk still holds what it sees to `disk_max_mib - reserve`
+alone, at once; the floor `disk_min_free_mib` is checked every second and does not depend on the margin. With a
+margin of 0 the rule is A's: seen and unseen share the cap. With the margin, what stays unseen may use as much more,
+so the invisible budget widens by the margin as well. The stop reason gives three figures: what the walk measured
+(the run's own, seen), the net loss and the part no walk explains, so its reader can tell whether others' writes
+may have caused it.
+
+**The residual accepted.** `lost` is a net figure: what another process frees on the same disk during a run masks as
+much of what the run hides, and no signal attributes it. Bound: the net loss never passes `disk_max_mib +
+disk_foreign_margin_mib` for more than a poll, so the free space never stays below the free space at the start minus
+the cap and the margin, and never below `disk_min_free_mib`, whatever is masked.
+
+**Measured on the development machine** (41 minutes, one sample per second, root ext4 holding the run temporaries):
+drops of free space caused by others of 440 MiB in 2 s, 1476 MiB in 30 s, 2971 MiB in 5 min and 4995 MiB in 15 min;
+a sustained drain of about 400 MiB a minute, nearly 5 GB in 12 minutes; the disk below 2 GiB free in 47 % of the
+samples. With A, every 10-minute run that crossed that drain was stopped falsely. False stops of a run that writes
+nothing, simulated over the 2434 samples with the rule before this change (loss past the cap at two polls):
+
+| cap (MiB) | 1 min | 5 min | 10 min | 30 min |
+|---|---|---|---|---|
+| 64 | 61 % | 75 % | — | 92 % |
+| 256 | 44 % | 62 % | — | 87 % |
+| 1024 | 5 % | 41 % | — | 60 % |
+| 2048 | 0 % | 16 % | — | 13 % |
+| 4096 (default) | 0 % | 0 % | 6 % | 0 %\* |
+
+(\* no 30-minute window spans the 4995 MiB drop at the end.) Real runs: at a 64 MiB cap 2 of 3 light runs were
+stopped falsely (one 8 s in, before its script ran); at 256 MiB none of 3, in quiet windows. With the new rule a run
+that already wrote W is stopped by others' writes past `disk_max_mib + disk_foreign_margin_mib - W`.
+
+**Objection kept.** With 1 GiB already written, a long drain can still stop a run falsely: the margin only delays the
+stop by about M/400 minutes, M being the margin in MiB. A stop for disk does not count toward the streak that
+latches the provider as unavailable (`PROVIDER_ERROR_REASONS` is `('model_failed', 'launcher_error')`): a false
+stop costs that run, not the queue.
+
+**Inodes without bytes (minor 1).** A run held 45 000 inodes of empty deleted files under an entries cap of 20 000
+and nobody compared them. Each deleted inode the run's process tree keeps open, of any type and with or without
+blocks, is now an entry of the walk, and a stop for entries says so instead of the generic walk reason. Like the
+bytes, the inodes in use on the run's disks since the start (`f_files - f_ffree`), added to the entries the walk
+counted at the start, past `checkout_max_entries + import_max_growth_entries` at two polls in a row stop the run
+(*its disks have N more entries in use since it started, M more than the walk counted it made …*). The inodes in
+use, not the free ones (`f_favail`): XFS sizes its inode table from its free space, so writing bytes lowers its free
+inodes. No margin here: the cap is on the whole count, a million entries by default, which other processes do not
+approach during a run.
+
+**Wide removals and the queue's lock (minor 2).** `sandbox.remove_tree` listed a directory again from the start after
+each subdirectory it emptied: quadratic, about two minutes for 100 000 subdirectories (`rm -rf`: three seconds), and
+`recover_lost` and `stop` removed under the queue's lock. Each directory is now listed once for its subdirectories,
+kept by name, and once more when they are done (20 000 subdirectories: the wide directory is listed twice instead of
+20 001 times); still one descriptor at a time, never through a link. A lost run, or one `run stop` ends, is claimed
+under the lock (status `settling`, with the settling process named by its pid and start time), exported, imported
+and removed outside it, and ended under it again. While its settler lives no tick and no `stop` takes the run; a tick
+that finds a `settling` run whose settler died takes it over and ends it as it was to end, so the removal is never
+lost and the queue never waits. A settling run still holds its project, its worktree and its place in the queue.
+
+**Rejected.** A margin for others' writes on the entries; moving the clone to a tmpfs (memory for disk, throttled by
+`MemoryHigh`); any rule that tries to tell the run's hidden bytes from others' frees (no signal attributes them).
