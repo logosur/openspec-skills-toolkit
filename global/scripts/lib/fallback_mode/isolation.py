@@ -1117,7 +1117,8 @@ def settle(run_id: str, between=None, cfg: dict | None = None, export_work: bool
     settler that died mid-way (`claim_lost`) imports what was exported, or only removes what is left and returns what
     was found before, so a half-removed clone never becomes a commit."""
     record = load(run_id)
-    if record is not None and 'attempt' in record and record['attempt'] != attempt_of(runs.load(run_id)):
+    if record is not None and 'attempt' in record and record['attempt'] != attempt_of(
+            runs.read_json(runs.metadata_path(run_id)) or {}):
         record = None   # the record, and so the mark, of an earlier attempt: this one made no clone (the twelfth review)
     if record is None:
         return {'imported': False, 'head_after': None, 'quarantine_ref': None, 'new_commits': [], 'authorship': [],
