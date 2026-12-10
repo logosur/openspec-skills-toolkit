@@ -640,6 +640,26 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
   check's temporary directory left after SIGTERM); of the poll tests, run against the old watchdog with only
   `free_entries` added, four fail and the fifth (a loss within the room is not walked) is a guard. In the overlay, the
   held-open test fails at 62439fb (`timeout`) and passes now.
+- [x] 19.23 The eleventh review (D18.10): settling records each step (`settled.json`: `exported`, then `removing`
+  with what the import found) before the next, so a run taken over after its settler was killed is never exported
+  from a half-removed clone (major A); a zombie settler counts as dead and the stop reason names the growth in memory
+  (minor D); space others free never hides that growth in the poll of each second (minor C); the disk tests read a
+  disk only the run uses and the in-flight test hides new bytes (major B, minor C). Check:
+  `RunGuardTests.test_run_guard_a_tick_killed_while_removing_the_clone_never_exports_what_is_left`,
+  `…_a_settler_killed_after_breaking_the_clones_git_still_ends_with_its_import`,
+  `…_a_stop_killed_while_removing_the_clone_ends_stopped_with_its_import` (each fails against 7a39d33: a second ref
+  that deletes the tracked file, or `imported: false`), `…_a_settler_killed_after_the_export_imports_what_was_exported`,
+  `…_a_run_started_again_settles_its_new_clone_not_the_record_of_the_old_one`,
+  `…_an_export_its_settler_left_half_made_does_not_fail_the_next_one`,
+  `…_a_run_whose_settler_is_a_zombie_is_settled_by_a_later_tick`,
+  `DiskWatchdogPollTests.test_space_others_free_does_not_hide_the_growth_of_the_runs_files_in_memory` (fails against
+  7a39d33), `DiskWatchdogPollTests.test_the_reason_names_the_growth_in_memory_that_counted_toward_the_stop`,
+  `DiskWatchdogNetLossTests`, `RunDiskBoundTests.test_disk_a_file_living_only_in_a_message_in_flight_counts_toward_the_cap`
+  (fails with the net loss rule switched off), `RunDiskBoundTests.test_disk_a_burst_is_seen_within_seconds_not_at_the_next_walk`
+  (fails with the poll of each second switched off) and
+  `RunDiskBoundTests.test_disk_in_the_runs_own_cgroup_files_in_memory_count_toward_the_cap`. Evidence: the reviewer's
+  `killmid.py` (tick and `run stop`, SIGKILL during the removal), before a second ref deleting the project's files or
+  `imported: false`, after the first ref as the run's result and no second one. The whole suite runs in the cloud.
 
 ## 13. On the context, on a real reserve provider
 
