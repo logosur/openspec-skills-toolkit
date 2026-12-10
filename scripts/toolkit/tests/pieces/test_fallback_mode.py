@@ -5958,6 +5958,37 @@ except OSError:
         self.assertTrue(self.result(lost)['clone_removed'])
         self.assertFalse(os.path.lexists(record['root']))
 
+    def test_run_guard_a_run_whose_settler_is_a_zombie_is_settled_by_a_later_tick(self):
+        """Review eleven, minor D: a settler that ended but was not yet reaped (state `Z`) still had its pid and its
+        start time in `/proc`, so it counted as alive and held the run, its project and its place for as long as its
+        parent did not reap it. It counts as dead now."""
+        self.enable()
+        self.stub('systemctl', 'printf "inactive\\n"; exit 3')
+        lost, record = self.lost_run()
+        child = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], stdin=subprocess.PIPE)
+        self.addCleanup(child.wait)
+        start = runs._process_start(child.pid)
+        self.assertIsNotNone(start)
+        path = os.path.join(self.state_dir, 'runs', lost, 'run.json')
+        data = json.loads(slurp(path))
+        data.update(status='settling', settler={'pid': child.pid, 'start': start}, settle_as=runs.STOPPED_END)
+        with open(path, 'w') as fh:
+            json.dump(data, fh)
+        self.assertTrue(runs.settler_alive(data))
+        child.stdin.close()   # it ends; nobody reaps it until the cleanup
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            with open(f'/proc/{child.pid}/stat', 'rb') as fh:
+                if fh.read().rsplit(b')', 1)[1].split()[0] == b'Z':
+                    break
+            time.sleep(0.05)
+        self.assertFalse(runs.settler_alive(data))
+        with mock.patch.dict(os.environ, {'PATH': self.bin + os.pathsep + os.defpath}):
+            runs.dispatch(C.load(), NOW, SCRIPT)
+        row = runs.load(lost)
+        self.assertEqual((row['status'], row['reason']), ('stopped', 'stopped'))
+        self.assertFalse(os.path.lexists(record['root']))
+
     def refs_of(self, run_id):
         out = self.git(self.repo, 'for-each-ref', '--format=%(refname) %(objectname)', f'refs/fallback/{run_id}/')
         return dict(line.split() for line in out.splitlines())
@@ -7653,6 +7684,32 @@ class DiskWatchdogPollTests(Base):
         self.assertEqual(watchdog.poll(None, False), 'disk_cap')
         self.assertEqual(self.walked.call_count, 1, 'the growth past the room left walks at once')
         self.assertEqual(watchdog.why, RUN.DISK_WHY['walk'])
+
+    def test_the_reason_names_the_growth_in_memory_that_counted_toward_the_stop(self):
+        """Review eleven, minor D: when the growth of the run's files in memory counts toward the net loss rule, the
+        reason says so; without it, a run stopped for 0.5 MiB lost under a 1 MiB cap read as stopped below its cap."""
+        fake = os.path.join(self.tmp, 'fake-cgroup')
+        os.makedirs(fake)
+
+        def account(shmem):
+            with open(os.path.join(fake, 'memory.stat'), 'w') as fh:
+                fh.write(f'anon 4096\nshmem {shmem}\n')
+            with open(os.path.join(fake, 'memory.swap.current'), 'w') as fh:
+                fh.write('0\n')
+        account(0)
+        cfg = C.load()
+        cfg['runs'] = dict(cfg['runs'], disk_max_mib=1, disk_min_free_mib=0, disk_foreign_margin_mib=0)
+        with mock.patch.object(RUN, 'own_memory_cgroup', return_value=fake):
+            watchdog = RUN.disk_watchdog(self.clone, cfg)
+        self.assertIsNone(watchdog.poll(None, True))
+        self.lose(0.5)
+        account(3 * RUN.MIB // 4)   # 0.5 MiB lost and 0.75 MiB in memory: 1.25 MiB, past the 1 MiB cap
+        self.assertIsNone(watchdog.poll(None, False))
+        self.assertEqual(watchdog.poll(None, False), 'disk_cap')
+        self.assertIn('lost 0 MiB since it started, 0 MiB more than the walk measured it wrote (0 MiB), plus 1 MiB '
+                      'its files in memory grew, past the 1 MiB', watchdog.why)
+        self.assertNotIn('in memory', RUN.DISK_WHY['unexplained'].format(lost=1, unexplained=1, measured=0, budget=1,
+                                                                         growth=''))
 
     def test_files_made_past_the_entries_left_are_walked_even_when_no_byte_was_lost(self):
         self.free['used'] += self.watchdog.entries_room
