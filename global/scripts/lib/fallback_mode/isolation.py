@@ -483,9 +483,24 @@ def export(record: dict, out_dir: str, cfg: dict | None = None) -> dict:
 
 # ------------------------------------------------------------------ import into the developer's repository
 
-def _quarantine(common: str) -> tuple[str, dict]:
+# The quarantine directories of the import, in the developer's object store: `<prefix><run>+<random>` (a run id holds
+# no `+`). Git's own `tmp_objdir-` sweep (`git prune`) still finds them.
+QUARANTINE_DIR_PREFIX = 'tmp_objdir-fallback-'
+
+
+def _quarantine(common: str, run_id: str) -> tuple[str, dict]:
+    """A new quarantine for the import of `run_id`, after removing the ones a settler of the same run left when it
+    died during its import (the twelfth review): only one process at a time settles a run (`claim_lost`), so they are
+    no living process's. Never another run's, a link, nor one git made."""
     objects = os.path.join(common, 'objects')
-    quarantine = tempfile.mkdtemp(prefix='tmp_objdir-fallback-', dir=objects)
+    own = f'{QUARANTINE_DIR_PREFIX}{run_id}+' if _run_name(run_id) else None
+    if own:
+        with os.scandir(objects) as entries:
+            left = [entry.path for entry in entries
+                    if entry.name.startswith(own) and entry.is_dir(follow_symlinks=False)]
+        for path in left:
+            B.remove_tree(path)
+    quarantine = tempfile.mkdtemp(prefix=own or QUARANTINE_DIR_PREFIX, dir=objects)
     os.mkdir(os.path.join(quarantine, 'pack'))
     return quarantine, {'GIT_OBJECT_DIRECTORY': quarantine, 'GIT_ALTERNATE_OBJECT_DIRECTORIES': objects,
                         'GIT_QUARANTINE_PATH': quarantine}
@@ -810,10 +825,15 @@ def exact_objects(common: str, record: dict, tip: str, quarantine: str, extra: d
                              f'and lacks {len(reachable - packed)}')
 
 
+def _run_name(run_id) -> bool:
+    """Whether `run_id` can name a quarantine ref and a quarantine directory."""
+    return isinstance(run_id, str) and bool(re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z._-]{0,79}', run_id)) \
+        and '..' not in run_id and not run_id.endswith(('.lock', '.'))
+
+
 def _quarantine_ref(common: str, run_id: str) -> str:
     """The next free quarantine ref of the run: `refs/fallback/<run>/<n>` (design D17.1)."""
-    if not re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z._-]{0,79}', run_id or '') or '..' in run_id \
-            or run_id.endswith(('.lock', '.')):
+    if not _run_name(run_id):
         raise IsolationError('the run id cannot name a quarantine ref')
     prefix = f'{QUARANTINE_PREFIX}/{run_id}/'
     taken = G.git_output(['for-each-ref', '--format=%(refname)', prefix], git_dir=common).split()
@@ -873,7 +893,7 @@ def import_pack(record: dict, exported: dict, cfg: dict | None = None) -> dict:
     try:
         need_space(os.path.join(common, 'objects'), 2 * os.path.getsize(exported['pack']), _caps(cfg),
                    'the import of the run')
-        quarantine, extra = _quarantine(common)
+        quarantine, extra = _quarantine(common, record.get('run') or '')
         _index_pack(common, exported['pack'], extra)
         if G.rev_parse(common, tip, extra=extra) != tip:
             raise IsolationError('the exported tip is not a commit of the pack')
