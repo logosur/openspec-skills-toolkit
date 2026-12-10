@@ -59,13 +59,21 @@ class ReserveReferenceTest(unittest.TestCase):
         lower = done.lower()
         self.assertIn('fallback-mode run result <id> --json', done)
         self.assertRegex(done, r'(?i)encola el brief siguiente de esa pieza')   # the next brief of the piece
-        self.assertLess(lower.index('comprueba en el disco'), lower.index('integra lo que pasó'))
-        self.assertRegex(done, r'Nada se integra ni se\s+publica sin esa revisión')
-        # design D16.2: the diff is read without a checkout, the paths to review first, and the supervisor pushes
-        self.assertIn('nunca un checkout', done)
+        # design D17.1 and D17.6: nothing of the run feeds anything automatic before the review, and then in order:
+        # review as data, fast-forward, push, the cloud check, the next brief
+        self.assertRegex(done, r'no alimenta nada automático hasta que la supervisora lo revisa')
+        order = [lower.index(step) for step in ('revisa solo como datos', 'adelanta la rama', 'publícala',
+                                                'cloud-tests', 'encola el brief siguiente')]
+        self.assertEqual(order, sorted(order), order)
+        self.assertIn('nunca un checkout', lower)
+        self.assertIn('push --mirror', done)
+        self.assertIn('--no-ext-diff --no-textconv', done)
+        self.assertIn('fallback-mode run commits <id>', done)
+        self.assertIn('quarantine_ref', done)
         self.assertIn('review_paths', done)
         self.assertRegex(done, r'el lanzador nunca publica')
-        self.assertRegex(done, r'nunca en local sin sandbox')
+        self.assertRegex(done, r'nunca\s+en local sin sandbox')
+        self.assertRegex(done, r'nunca de la\s+cuarentena de otro')   # each run starts from the published branch
         self.assertIn('[relay-review <id>]', done)   # the one marked review
 
     def test_the_failed_run_and_the_run_held_for_credit(self):
