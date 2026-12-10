@@ -79,10 +79,9 @@ Motivos de `REPORTDUE`: `no-session`, `archived`, `declined`, `giveup`, `wrong-t
 Cada informe suma unos 4 000 o 5 000 tokens a su contexto, así que se llena en unos tres días. Se mide con el último
 registro de uso de la sesión (`reports.full_tokens`, 130 000 por defecto).
 
-- **Con `session-recycling` activo y `reports` entre sus roles**, esa pieza la limpia como a cualquier otra sesión de
-  ayuda, sin relevo, y este cambio no añade nada. Si esa pieza aún no existe en la máquina, o no lista el rol, vale lo
-  siguiente.
-- **Si no**, `report --status` imprime `FULL <clave> <id> ctx=<n>` y `beat` imprime `REPORTFULL <clave> <id> ctx=<n>`.
+- **`session-recycling` no limpia esta sesión:** `reports` no es uno de sus roles, así que, esté activo o no, la sesión de
+  informes rota siempre por su propio camino, el siguiente.
+- **La rotación:** `report --status` imprime `FULL <clave> <id> ctx=<n>` y `beat` imprime `REPORTFULL <clave> <id> ctx=<n>`.
   En un turno que abre el desarrollador, el hook de fin de turno te pide una vez la rotación: abre una sesión nueva
   con el mismo título, regístrala con `$L beat --session <tu id> --reports <id nuevo>` (la antigua pasa a
   `reports_previous`, `titles` la renombra con « (anterior)» y el censo la sigue tratando como ayuda), y sácala de tu

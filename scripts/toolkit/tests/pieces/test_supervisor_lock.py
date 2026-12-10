@@ -27,7 +27,8 @@ SKILL = REPO_ROOT / 'global/skills/supervisa-sesiones/SKILL.md'
 SUBCOMMANDS = ('project', 'registry-dir', 'acquire', 'reclaim', 'beat', 'release', 'assign', 'open', 'closable', 'waits', 'queue-exit',
                'slot-decision', 'hold', 'cloud',
                'cloud-archive', 'cloud-send', 'status', 'backlog', 'integrate', 'skill-lint', 'wait-closer', 'mode', 'list',
-               'usage-role', 'sessions', 'wait', 'watchdog', 'titles', 'workflows', 'rc', 'revive', 'report', 'hook', 'self-test')
+               'usage-role', 'sessions', 'wait', 'watchdog', 'titles', 'workflows', 'rc', 'recycle', 'baton', 'revive', 'report',
+               'hook', 'self-test')
 EXPORTS = ('cli_dir', 'collect_sessions', 'pid_alive', 'read_json_files', 'read_locks', 'resolve', 'resolve_supervision',
            'git', 'span',
            'ASK_GATE_MAILBOX_TITLES', 'NOT_HUMAN_PREFIXES', 'app_glob', 'fold_text', 'session_role',
