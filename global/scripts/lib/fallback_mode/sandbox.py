@@ -62,9 +62,23 @@ def clear_error() -> None:
         pass
 
 
+def absolute_path(env: dict) -> str:
+    """The absolute entries of the PATH of `env`: a relative entry would resolve in the working directory, which is
+    the run's clone for a reserve run."""
+    return os.pathsep.join(entry for entry in env.get('PATH', os.defpath).split(os.pathsep) if os.path.isabs(entry))
+
+
+def bwrap_path(env: dict) -> str | None:
+    """The real path of the bubblewrap the CLI of a run will use (the first one on the absolute PATH), or None."""
+    found = shutil.which('bwrap', path=absolute_path(env))
+    return os.path.realpath(found) if found else None
+
+
 def preflight(env: dict) -> str | None:
-    """None only when both sandbox dependencies exist and their startup probes succeed."""
-    path = env.get('PATH', os.defpath)
+    """None only when both sandbox dependencies exist, their startup probes succeed and bubblewrap can start a
+    sandbox inside another (design D18: the launcher's own sandbox holds the CLI, whose Bash sandbox is the inner
+    one). A machine where nesting fails is refused: a run never starts with only one of the two layers."""
+    path = absolute_path(env)
     for label, executable, option in DEPENDENCIES:
         found = shutil.which(executable, path=path)
         if not found:
@@ -75,7 +89,37 @@ def preflight(env: dict) -> str | None:
             return f'required sandbox dependency {label} could not be probed'
         if done.returncode != 0:
             return f'required sandbox dependency {label} failed its startup probe'
+    bwrap = bwrap_path(env)
+    true = shutil.which('true', path='/usr/bin:/bin') or '/bin/true'
+    probe = outer_command([bwrap, '--die-with-parent', '--unshare-all', '--ro-bind', '/', '/', '--dev', '/dev',
+                           '--proc', '/proc', '--', true], '/', [], [bwrap], bwrap=bwrap)
+    try:
+        done = subprocess.run(probe, env=env, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return 'bubblewrap could not be probed for a sandbox inside another'
+    if done.returncode != 0:
+        return ('bubblewrap cannot start a sandbox inside another here (nested user namespaces); a reserve run needs '
+                'both layers')
     return None
+
+
+def outer_command(command: list[str], cwd: str, writable, readable, bwrap: str, interactive: bool = False,
+                  share_net: bool = True) -> list[str]:
+    """The launcher's own sandbox around the whole process tree of the CLI, its hooks included (design D18, lever 2):
+    the run's view of the system on an empty root (`system_view_args`), fresh `/proc`, `/dev` and temporary
+    directories, every namespace but the network unshared, and of the rest of the machine only `readable`
+    (read-only) and `writable` (read-write), by their real paths. Nothing the CLI or a hook starts reaches the home,
+    the developer's repositories or another run; the network stays the host's, so the CLI reaches its provider."""
+    argv = [bwrap, '--die-with-parent', '--unshare-all', *(['--share-net'] if share_net else []),
+            *system_view_args(), '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/var/tmp',
+            '--tmpfs', '/dev/shm']
+    if not interactive:
+        argv.append('--new-session')
+    for path in sorted(dict.fromkeys(os.path.realpath(p) for p in readable if p and os.path.exists(p)), key=len):
+        argv += ['--ro-bind', path, path]
+    for path in sorted(dict.fromkeys(os.path.realpath(p) for p in writable if p), key=len):
+        argv += ['--bind', path, path]
+    return [*argv, '--chdir', os.path.realpath(cwd), '--', *command]
 
 
 def _real_paths(values) -> list[str]:
@@ -103,6 +147,13 @@ def _file_tool_denies(paths: list[str]) -> list[str]:
     ignores `Write(...)` rules (it warns on every launch), so none is emitted."""
     return [f'{tool}(/{path}{suffix})'
             for path in paths for tool in ('Read', 'Edit') for suffix in ('', '/**')]
+
+
+def _git_write_denies(work: str) -> list[str]:
+    """File-tool rules that keep every git directory out of the run's writes (design D18): the clone's own `.git` by
+    its absolute path and any `.git` at any depth of the work tree by pattern. Edit rules also govern Write."""
+    return [f'Edit(/{os.path.join(work, ".git")})', f'Edit(/{os.path.join(work, ".git")}/**)',
+            'Edit(**/.git)', 'Edit(**/.git/**)']
 
 
 def _host(url: str) -> str:
@@ -248,7 +299,11 @@ def system_view_args() -> list[str]:
         if not _etc_shown(name) or name == 'hosts':
             continue
         if os.path.islink(path):
-            argv += ['--symlink', os.readlink(path), path]
+            target = os.path.realpath(path)
+            if name in RESOLVED_LINKS and not in_system_view(target) and os.path.isfile(target):
+                argv += ['--ro-bind', target, path]   # its target lies in a hidden place (`/run`)
+            else:
+                argv += ['--symlink', os.readlink(path), path]
         elif os.path.exists(path):
             argv += ['--ro-bind', path, path]
     # A synthetic hosts file (design D17.8): the machine's names the run of the export or the check never sees.
@@ -256,6 +311,9 @@ def system_view_args() -> list[str]:
     return argv
 
 
+# Entries of `/etc` shown as the file their link names when that file lies outside the view: the resolver's
+# configuration is a link into `/run` on a machine with systemd-resolved, and the CLI of a run must reach its provider.
+RESOLVED_LINKS = ('resolv.conf',)
 SYNTHETIC_HOSTS = '127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n'
 
 
@@ -468,7 +526,8 @@ def _tool_paths(names, home: str, search_path: str, roots=()) -> list[str]:
     return found
 
 
-def settings(cfg: dict, cwd: str, temporary: str, extra_deny=(), mandatory=None, search_path=None) -> dict:
+def settings(cfg: dict, cwd: str, temporary: str, extra_deny=(), mandatory=None, search_path=None,
+             clone: bool = False) -> dict:
     """CLI settings whose containment keys are authoritative over every caller-supplied settings argument.
     `extra_deny` names paths the caller adds to the read denials (the credential file of the provider). `mandatory`
     is the list of locations of the machine's context to deny (`mandatory_denials()` by default). `search_path` is
@@ -478,7 +537,11 @@ def settings(cfg: dict, cwd: str, temporary: str, extra_deny=(), mandatory=None,
     clone, its git directory inside it), the private temporary directory, the tools the allowed commands need and
     `sandbox.allow_read` are re-opened. No re-opened path may cover or lie in another denied location; the worktree
     or the temporary directory in one raise ValueError (the launcher then refuses to start), any other entry is
-    dropped."""
+    dropped.
+
+    `clone` names `cwd` a run's private clone (design D18): its `.git` is then denied to every write of the shell and
+    the file tools, and so is any `.git` below it for the file tools. It is never set for a session outside a clone,
+    where a denied path that does not exist would be masked on the disk."""
     sandbox = cfg['sandbox']
     mandatory = mandatory if mandatory is not None else mandatory_denials()
     home = dict(mandatory).get(HOME_LABEL) or os.path.realpath(os.path.expanduser('~'))
@@ -527,7 +590,7 @@ def settings(cfg: dict, cwd: str, temporary: str, extra_deny=(), mandatory=None,
             'additionalDirectories': [temp],
             'blockWritesOutsideWorkingDirectories': True,
             'blockFileToolReadsOutsideWorkingDirectories': True,
-            'deny': _file_tool_denies(file_denied),
+            'deny': [*_file_tool_denies(file_denied), *(_git_write_denies(work) if clone else [])],
         },
         'sandbox': {
             'enabled': True,
@@ -537,6 +600,7 @@ def settings(cfg: dict, cwd: str, temporary: str, extra_deny=(), mandatory=None,
             'excludedCommands': [],
             'filesystem': {
                 'allowWrite': [work, temp],
+                **({'denyWrite': [os.path.join(work, '.git')]} if clone else {}),
                 'denyRead': denied,
                 'allowRead': readable,
             },
