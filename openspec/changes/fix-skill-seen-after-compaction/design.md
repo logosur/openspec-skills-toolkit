@@ -42,7 +42,8 @@ does not reset it either). Everything else works from the timestamps alone.
 
 `STALE_RUN_STOP = 64`, eight times the longest run observed. The extra cost in the ordinary case is at most 63
 timestamped lines past the point where the scan used to stop; the time budget (`LOAD_SCAN_BUDGET_S`, `ASK_GATE_BUDGET_S`)
-and the byte cap are unchanged and still bound the worst case. A record stamped inside the window resets the run, so an
+and the byte cap of the whole scan are unchanged and still bound the worst case (but see D7: they are not enough on
+their own). A record stamped inside the window resets the run, so an
 isolated old record anywhere in the recent part never ends a scan.
 
 ## D4. Where it lives
@@ -65,3 +66,39 @@ before, with or without a compaction in the file.
 That stamp is the stale one, so a compaction can be counted before the baseline it happened after. It is the same app
 behaviour read by a counter instead of a scan; changing it would alter when sessions are recycled, so it is left for its
 own change.
+
+## D7. Review follow-ups (2026-12-10)
+
+**The run is bounded in bytes too.** `STALE_RUN_STOP` alone limits the lines, not their size. With old records of 1 or
+2 MB (tool outputs) a scan read up to 64 of them, 64 to 128 MB, for what used to be a plain None at the first old record;
+at 2 MB the presence scans passed their 96 MB cap and raised `TimeoutError`. `Horizon` now also stops after
+`STALE_RUN_MAX_BYTES = 8 MB` of stale records in a row (the summary is exempt and not counted; a record inside the window
+resets both counters). 8 MB is hundreds of times the stale block of the compactions surveyed (the summary is 15 to 26 KB), and a single stale
+record of 8 MB or more degrades to the old behaviour. Measured on a synthetic transcript of 100 old records plus 3 fresh
+ones (median of 7 runs, warm cache, this machine): 1 MB lines 154 ms before and 22 ms after (`last_human_input`), 141 and
+21 ms (`skill_load_after`); 2 MB lines 220 ms and `TimeoutError` before, 26 ms and None after; 290 ms before and 23 ms after
+for `skill_load_after`. The reviewer's 879 ms and 1.28 s were with a cold cache; the cap, not the cache, is what removes
+the dependence on how fast the disk is.
+
+**The summary test searches only the edges of the line.** `isCompactSummary` was looked for with a regex over the whole
+line, for each of up to 64 lines. The flag follows the summary text and is about 0.5 KB from the end of the record in the
+real ones (checked in three transcripts, by position only); `is_compact_summary` searches the last and the first 2 KB.
+That is a cheap slice and a substring test, then the regex on the slice. On a warm cache this alone changed nothing
+measurable (the time is in reading the lines, which the byte cap bounds); it removes a pass over each megabyte-long line.
+Residual: a summary whose flag sits in the middle of a line longer than 4 KB would count as an ordinary stale record,
+which only matters if 63 other stale records precede it.
+
+**The message gate has the same cut and a copy of the rule.** `prior_dialog` stopped at the first record older than
+`cutoff - PRIOR_SLACK_S`, so after a compaction a yes the developer gave to a dialog naming the recipient was not found
+and the hook denied an authorised send (with `prior_approval_min` on). The hook is a single file with no import of the
+supervisor library (its imports of that library are optional, with fallbacks), so sharing the code would need a fallback
+that is itself a copy. It carries `_Horizon` and `_is_compact_summary`, with a comment that says where they come from, and
+`HorizonParityTest` loads both, compares the constants and the summary test and drives both over 240 random scans (every
+mix of fresh and stale, small, 1 MB and summary lines) asserting the same verdict at every step. Breaking either copy
+(the count, the reset, the summary exemption, the byte cap, the head edge) fails it.
+
+**What remains.** (1) An app that re-writes more than 64 stale records in a row after a compaction (the longest seen is
+8) would hide what lies before them again; the constant is one number in two places and the parity test keeps them
+together. (2) Stale records larger than 8 MB in a row end the scan early, as before this change. (3) The stale records
+between the target and the end of the file are still read once each, up to 64 or 8 MB. (4) `ctxread` (D6).
+
