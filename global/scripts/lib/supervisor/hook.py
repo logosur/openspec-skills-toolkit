@@ -10,7 +10,7 @@ from datetime import datetime
 from . import (
     actions, ask_gate, backlog, census, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
-    lock as lock_mod, providers, rc, session_roles, subprojects, supervised, titles, util, waits,
+    lock as lock_mod, providers, rc, reports_stop, session_roles, subprojects, supervised, titles, util, waits,
 )
 
 
@@ -117,6 +117,13 @@ def _hook_decide(raw):
     session = payload.get('session_id')
     local = census.local_owner_of(session, locks)
     if local is None:
+        if event == 'Stop':
+            # the reports session's answer is compared with the stored report on every Stop, retries included
+            reports_id, reports_lock = reports_stop.reports_lock_of(session, locks)
+            if reports_id:
+                reason = reports_stop.session_stop(reports_lock, payload, session)
+                if reason:
+                    return json.dumps({'decision': 'block', 'reason': reason})
         if event == 'Stop' and not payload.get('stop_hook_active'):
             closer, closer_lock = closing.closer_lock_of(session, locks)
             if closer:
@@ -139,6 +146,12 @@ def _hook_decide(raw):
             guard_report.record_report(owner, payload, session)
         except Exception:
             util.hook_log('hook-errors.log', traceback.format_exc().rstrip())
+        # the same for a status report of the reports session that the supervisor itself delivered. Reading the final
+        # text can raise (a transcript scan over its budget): that must never cost the controls behind this one
+        try:
+            reports_stop.note_final_text(owner, language.final_text(payload, session))
+        except Exception:
+            util.hook_log('hook-errors.log', 'reports-final-text\n' + traceback.format_exc().rstrip())
     paused = (providers.pause_of(owner.get('checkout')) or providers.fallback_of()) \
         if event in ('Stop', 'SessionStart') else None
     fallback = paused if paused and 'mode' in paused and 'episode' in paused else None
@@ -241,6 +254,14 @@ def _hook_decide(raw):
                 ('backlog-idle', lambda: backlog.idle_block(owner, local, payload)),
                 ('english', lambda: language.english_block(payload, session)),
                 ('report', lambda: guard_report.report_block(owner, local, payload, session))))
+            # the reports session's links ride on whatever block the turn gets, or stand alone: one block per turn
+            try:
+                extra = reports_stop.stop_reasons(owner, local, payload, session)
+            except Exception:
+                util.hook_log('hook-errors.log', traceback.format_exc().rstrip())
+                extra = ''
+            if extra:
+                reason = f'{reason}\n\n{extra}' if reason else extra
             if reason:
                 return json.dumps({'decision': 'block', 'reason': reason})
         return ''

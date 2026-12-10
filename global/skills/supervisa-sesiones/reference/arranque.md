@@ -112,7 +112,8 @@ El registro se reescribe tras cada transición y se reanuda si su veredicto es `
   desarrollador). Una línea del registro sin esa fuente no autoriza.
 
 En esta fase compruebas tu modelo y tu modo (sin cambiarlos), armas el vigilante y abres en el turno de invocación las
-sesiones de preguntas y de cierre y las que el alcance ya necesita.
+sesiones de preguntas y de cierre y las que el alcance ya necesita. Con `reports.enabled` activa, la supervisión tiene
+además una sesión de informes (`informes.md`): se abre en el primer fin de turno tras un mensaje del desarrollador.
 
 **Nombres de sesión.** Toda sesión de la supervisión lleva un nombre claro, y la copia de Control remoto de una sesión
 local lleva el mismo (el vigilante del sistema la renombra). Los títulos salen de la configuración `supervision`:
@@ -122,6 +123,7 @@ local lleva el mismo (el vigilante del sistema la renombra). Los títulos salen 
 | Supervisora | `Supervisora de <project>` (`supervisor_session_title`) |
 | Preguntas | el de `questions_session_title` |
 | Cierre | `Cierre de sesiones de <project>` (`closer_session_title`) |
+| Informes | `Informes de la supervisión de <project>` (`reports.session_title`) |
 | Otra hija | `<project> · <tarea>` (`worker_session_title`; en un subproyecto, `<project>` es `<proyecto> · <etiqueta>`) |
 | Corredor de pruebas en la nube | `Tests en la nube de <project>` (lo pone `cloud-tests`) |
 
