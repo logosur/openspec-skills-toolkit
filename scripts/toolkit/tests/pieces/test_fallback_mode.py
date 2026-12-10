@@ -2202,6 +2202,52 @@ class LauncherContextTests(LauncherTests):
         self.assertIs(settings['includeCoAuthoredBy'], False)
         self.assertEqual(settings['attribution'], {'commit': '', 'pr': ''})
 
+    def promisor_clone(self, marker):
+        """A repository whose configuration a broken first layer let a run write: a promisor remote with an `ext::`
+        URL that runs a command, and `protocol.ext.allow=always` over the relay's `protocol.allow=never`. Reading a
+        missing commit there makes git fetch it lazily through that URL."""
+        clone = os.path.join(self.tmp, 'promisor-clone')
+        env = dict(os.environ, HOME=self.home, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+        subprocess.run(['git', 'init', '-q', '-b', 'main', clone], check=True, env=env)
+        write_file(os.path.join(clone, 'README.md'), 'x\n')
+        subprocess.run(['git', '-C', clone, 'add', 'README.md'], check=True, env=env)
+        subprocess.run(['git', '-C', clone, '-c', 'user.name=S', '-c', 'user.email=s@example.invalid', 'commit',
+                        '-qm', 'base'], check=True, env=env)
+        with open(os.path.join(clone, '.git', 'config'), 'a') as fh:
+            fh.write('[core]\n\trepositoryformatversion = 1\n[extensions]\n\tpartialClone = origin\n'
+                     f'[remote "origin"]\n\turl = "ext::sh -c touch% {marker}% >&2"\n\tpromisor = true\n'
+                     '[protocol "ext"]\n\tallow = always\n')
+        return clone
+
+    MISSING_COMMIT = '1234567890abcdef1234567890abcdef12345678'
+
+    def test_launcher_the_authorship_hook_git_runs_no_transport_the_clone_allows(self):
+        """Review seven, major 2: the authorship hook reads the message `git commit -C <sha>` reuses. In a clone whose
+        configuration allows the `ext` protocol for a promisor remote, git would fetch the missing commit through
+        that URL and run its command from the hook. `GIT_ALLOW_PROTOCOL` is empty in the hook's environment, which no
+        repository configuration overrides: nothing runs."""
+        marker = os.path.join(self.tmp, 'ext-ran')
+        clone = self.promisor_clone(marker)
+        hook = str(REPO_ROOT / 'global/hooks/commit-authorship-gate')
+        command = launcher_under_test().authorship_command(hook, os.path.join(clone, '.git'))
+        payload = json.dumps({'session_id': 'r7', 'hook_event_name': 'PreToolUse', 'cwd': clone, 'tool_name': 'Bash',
+                              'tool_input': {'command': f'git commit -C {self.MISSING_COMMIT}'}})
+        subprocess.run(['/bin/sh', '-c', command], input=payload, capture_output=True, text=True, cwd=clone,
+                       env={'PATH': os.environ['PATH'], 'HOME': self.home, 'LANG': 'C.UTF-8'}, timeout=60)
+        self.assertFalse(os.path.exists(marker), 'the hook\'s git ran the command of an ext:: promisor remote')
+        self.assertIn('GIT_ALLOW_PROTOCOL=', shlex.split(command))
+
+    def test_launcher_the_hardened_git_of_the_hooks_and_the_runner_runs_no_transport(self):
+        """Review seven, major 2: every git of the gate and the runner takes `guard.git_environment`, whose empty
+        `GIT_ALLOW_PROTOCOL` a repository's `protocol.ext.allow=always` cannot override."""
+        marker = os.path.join(self.tmp, 'ext-ran')
+        clone = self.promisor_clone(marker)
+        git_dir = os.path.join(clone, '.git')
+        with self.assertRaises(G.GuardError):
+            G.git_output(['log', '-1', '--format=%B', self.MISSING_COMMIT, '--'], git_dir=git_dir)
+        self.assertFalse(os.path.exists(marker), 'the hardened git ran the command of an ext:: promisor remote')
+        self.assertEqual(G.git_environment(git_dir)['GIT_ALLOW_PROTOCOL'], '')
+
     def test_launcher_no_mcp_server_of_the_caller_or_the_worktree_is_started(self):
         """Finding 10: the launcher itself passes --strict-mcp-config and drops a caller's --mcp-config."""
         out = self.run_launcher('-p', 'hi', '--mcp-config', '{"mcpServers":{}}', '--strict-mcp-config')

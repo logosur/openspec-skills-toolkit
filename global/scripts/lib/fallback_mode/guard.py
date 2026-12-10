@@ -54,11 +54,13 @@ class GuardError(Exception):
 def git_environment(git_dir: str | None = None, common: str | None = None, global_config: bool = False) -> dict:
     """The environment of a hardened git call: no inherited `GIT_*` variable, no system configuration, the global
     one only when asked (reading the developer's identity before the model starts), no replace refs, no grafts, no
-    shallow file, and the git directories named when given."""
+    shallow file, no transport at all (`GIT_ALLOW_PROTOCOL` empty: a repository's `protocol.<name>.allow` cannot
+    allow one again, so a promisor remote never runs an `ext::` command; design D18), and the git directories named
+    when given. The one call that needs a transport adds its own (`extra`)."""
     env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
     env.update(GIT_CONFIG_NOSYSTEM='1', GIT_NO_REPLACE_OBJECTS='1', GIT_GRAFT_FILE=NO_GRAFTS,
                GIT_SHALLOW_FILE=NO_SHALLOW, GIT_ATTR_NOSYSTEM='1', GIT_TERMINAL_PROMPT='0', GIT_OPTIONAL_LOCKS='0',
-               GIT_PAGER='cat')
+               GIT_PAGER='cat', GIT_ALLOW_PROTOCOL='')
     if not global_config:
         env['GIT_CONFIG_GLOBAL'] = os.devnull
     if git_dir:

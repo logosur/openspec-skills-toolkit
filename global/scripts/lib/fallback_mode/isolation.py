@@ -157,9 +157,9 @@ def prepare(run_id: str, data: dict, cfg: dict | None = None) -> dict:
     runs.write_json(record_path(run_id), record)
     try:
         # Objects and refs only: no file of the tree is written outside the sandbox (design D17.4).
-        G.git_output(['-c', 'protocol.file.allow=always', 'clone', '--quiet', '--no-local', '--no-hardlinks',
-                      '--no-checkout', '--single-branch', '--branch', branch, '--no-tags', '--template=', common,
-                      clone], cwd=root, timeout=CLONE_TIMEOUT_S)
+        G.git_output(['clone', '--quiet', '--no-local', '--no-hardlinks', '--no-checkout', '--single-branch',
+                      '--branch', branch, '--no-tags', '--template=', common, clone], cwd=root,
+                     timeout=CLONE_TIMEOUT_S, extra={'GIT_ALLOW_PROTOCOL': 'file'})
         inner = os.path.join(clone, '.git')
         G.git_output(['remote', 'remove', 'origin'], git_dir=inner)
         if identity != ('', ''):
