@@ -867,7 +867,7 @@ def import_pack(record: dict, exported: dict, cfg: dict | None = None) -> dict:
         found['error'] = str(exc)[:300]
     finally:
         if quarantine:
-            shutil.rmtree(quarantine, ignore_errors=True)
+            B.remove_tree(quarantine)
     return found
 
 
@@ -913,15 +913,14 @@ def base_instructions(record: dict, out_path: str) -> str | None:
 
 # ------------------------------------------------------------------ destruction
 
-# The removal of what a run wrote, whatever modes it left (design D15.7, D18.9), lives with the run temporaries.
-_writable_directory = B.writable_directory
-_HANDLER = B.REMOVAL_HANDLER
+# The removal of what a run wrote, whatever modes and depth it left (design D15.7, D18.9), lives with the run
+# temporaries (`sandbox.remove_tree`).
 
 
 def destroy(record: dict) -> bool:
-    """Remove the run's private directory (design D15.7) with `rmtree`, which never follows a link, and an error
-    handler that makes a directory usable again through a descriptor opened without following links. Only a
-    directory made by `prepare` under the run temporaries' root is removed. True when it is gone."""
+    """Remove the run's private directory (design D15.7) one descriptor at a time, never through a link, whatever
+    modes and depth the run left (`sandbox.remove_tree`). Only a directory made by `prepare` under the run
+    temporaries' root is removed. True when it is gone; it never raises (review nine, major B)."""
     root = record.get('root') or ''
     try:
         parent = os.path.realpath(B.runs_temp_root())
@@ -934,6 +933,16 @@ def destroy(record: dict) -> bool:
 
 
 NO_RECORD = 'no private repository was recorded for the run'
+
+
+def unsettled(run_id: str, exc: BaseException) -> dict:
+    """What `settle` found when it raised instead (review nine, major B): nothing imported, the error kept, and
+    whether the run's private directory is gone, so the run still ends with what is known of it."""
+    record = load(run_id) if run_id else None
+    root = (record or {}).get('root') or ''
+    return {'imported': False, 'head_after': None, 'quarantine_ref': None, 'new_commits': [], 'authorship': [],
+            'error': f'settling the run failed: {type(exc).__name__}: {exc}'[:300], 'review_paths': [],
+            'clone_removed': not os.path.lexists(root) if root else True}
 
 
 def settle(run_id: str, between=None, cfg: dict | None = None, export_work: bool = True) -> dict:

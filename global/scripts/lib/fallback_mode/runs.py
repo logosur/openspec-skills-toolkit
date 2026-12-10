@@ -348,7 +348,10 @@ def recover_lost(cfg: dict, now: float, rows: list[dict]) -> list[str]:
             continue
         if runner_alive(row) is not False:
             continue
-        found = isolation.settle(row['id'], cfg=cfg)
+        try:
+            found = isolation.settle(row['id'], cfg=cfg)
+        except Exception as exc:   # the run ends failed whatever its cleanup met (review nine, major B)
+            found = isolation.unsettled(row['id'], exc)
         row.update(status='failed', outcome='failed', reason='runner_lost', ended_at=now, runner_pid=None)
         write_json(metadata_path(row['id']), row)
         write_json(os.path.join(run_dir(row['id']), 'result.json'),
@@ -438,7 +441,10 @@ def dispatch(cfg: dict, now: float, script: str) -> list[str]:
             busy_projects.add(row.get('project'))
             busy_trees.add(row.get('cwd'))
     # outside the queue's lock: removing a large tree takes time, and each directory's own lock says who uses it
-    sweep_temporaries(rows)
+    try:
+        sweep_temporaries(rows)
+    except Exception as exc:   # what a run left never stops the queue (review nine, major B)
+        print(f'fallback-mode: cannot sweep run temporaries: {type(exc).__name__}: {exc}'[:300], file=sys.stderr)
     return started
 
 
@@ -474,7 +480,11 @@ def sweep_temporaries(rows: list[dict], now: float | None = None) -> list[str]:
             continue
         if not stat.S_ISDIR(info.st_mode) or now - max(info.st_mtime, info.st_ctime) < TEMP_SWEEP_GRACE_S:
             continue
-        if B.sweep_temporary(path):
+        try:
+            gone = B.sweep_temporary(path)
+        except Exception:   # one directory that cannot be removed never keeps the others (review nine, major B)
+            continue
+        if gone:
             removed.append(name)
     return removed
 
@@ -611,7 +621,10 @@ def stop(run_id: str, now: float) -> dict:
         latest = load(run_id)
         if latest.get('status') == 'running':
             from . import isolation
-            found = isolation.settle(run_id)
+            try:
+                found = isolation.settle(run_id)
+            except Exception as exc:   # the run ends stopped whatever its cleanup met (review nine, major B)
+                found = isolation.unsettled(run_id, exc)
             # A stopped run keeps its outcome; its verified commits reach a quarantine ref only (design D17.1).
             latest.update(status='stopped', outcome='stopped', reason='stopped', ended_at=now, runner_pid=None)
             write_json(metadata_path(run_id), latest)
