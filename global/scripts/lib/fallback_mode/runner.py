@@ -1,5 +1,5 @@
-"""Execution of one detached fallback run (design D9, D15). This code never merges, integrates or deploys; the only
-branch it moves and pushes is the run's own."""
+"""Execution of one detached fallback run (design D9, D15, D16). This code never merges, integrates, checks out,
+pushes or deploys; the only ref it moves is the run's own branch, and the supervisor publishes it after review."""
 from __future__ import annotations
 
 import json
@@ -278,7 +278,7 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
         model_exit, reason = 127, 'isolation'
         model_output = redact(f'runner: {prepare_error}\n', cfg)
         found = {'imported': False, 'head_after': None, 'new_commits': [], 'authorship': [], 'error': None,
-                 'clone_removed': True}
+                 'detached': [], 'review_paths': [], 'clone_removed': True}
     else:
         data['head_before'] = record['base']
         runs.write_json(runs.metadata_path(run_id), data)
@@ -323,15 +323,18 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
     elif reason == 'timeout':
         outcome = 'failed'
     elif line and line.startswith('blocked'):
-        outcome, reason = 'blocked', line[len('blocked'):].strip() or 'model blocked'
+        # The model's own explanation is its text: kept apart, never in the reason a signal carries (design D16.3).
+        outcome, reason = 'blocked', 'blocked'
     elif model_exit == 0 and line == 'done' and check_exit == 0:
         outcome, reason = 'done', None
     else:
         outcome = 'failed'
         if reason is None:
             reason = 'check_failed' if check_exit else 'model_failed' if model_exit else 'missing_result'
-    # Only a finished run is published, by the runner, with the developer's own configuration (design D15.6).
-    found['push'] = I.push(record) if outcome == 'done' and found['imported'] and found['new_commits'] else None
+    # Nothing is published here: the supervisor pushes the branch after reviewing its diff (design D16.2).
+    blocked_why = None
+    if line and line.startswith('blocked'):
+        blocked_why = ' '.join(line[len('blocked'):].split())[:200] or None
 
     with open(os.path.join(base, 'output.log'), 'w') as fh:
         fh.write(model_output)
@@ -345,9 +348,10 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
               'result_line': 'RESULT: ' + line if line else None, 'branch': data['branch'],
               'head_before': data['head_before'], 'head_after': found['head_after'],
               'new_commits': found['new_commits'], 'imported': found['imported'], 'import_error': found['error'],
-              'clone_removed': found['clone_removed'], 'push': found['push'],
+              'clone_removed': found['clone_removed'], 'blocked_why': blocked_why,
               'check_exit': check_exit, 'output': check_output[-2000:], 'model_output': model_output[-2000:],
-              'started_at': data['started_at'], 'ended_at': now, 'authorship': found['authorship']}
+              'started_at': data['started_at'], 'ended_at': now, 'authorship': found['authorship'],
+              **runs.import_fields(found)}
     data.update(status=outcome, outcome=outcome, reason=reason, attempts=attempts,
                 ended_at=now if outcome != 'pending' else None, runner_pid=None)
     runs.write_json(runs.metadata_path(run_id), data)
