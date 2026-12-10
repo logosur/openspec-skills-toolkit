@@ -106,9 +106,13 @@ growth must be at most 3 lines.
   (A-post). Save both in `evidence/measurement.md` (aggregated fields only) and in the machine's notes. Check: the file
   exists with both objects, and `relaunch_unknown` is under 5 % of `nonpanel`.
   Done 2026-11-29: `relaunch_unknown` is 0 in both windows.
-- [ ] 7.2 Window B: the seven full local days after the install, or 14 if `active_session_days` < 20. Run the same
+- [x] 7.2 Window B: the seven full local days after the install, or 14 if `active_session_days` < 20. Run the same
   command for B and add it to `evidence/measurement.md` with a pass/fail line per criterion, SC4 against A and A-post.
   Add the `--project` figures of the three projects with most launches in B (names only in the private notes; the repo
   file says "project 1, 2, 3").
-- [ ] 7.3 If a criterion fails, record why in `design.md` (a new decision) and propose the next step. If all pass,
+  Done 2026-12-10: window B (2026-11-30 to 2026-12-07, 47 active session-days) and the recomputed A are in
+  `evidence/measurement.md`. SC1 to SC4 fail against the stored and the recomputed A.
+- [x] 7.3 If a criterion fails, record why in `design.md` (a new decision) and propose the next step. If all pass,
   archive the change.
+  Done 2026-12-10: all four criteria fail, so the change is not archived. Decision D9 in `design.md` records the figures,
+  what is not known and the proposed next step.

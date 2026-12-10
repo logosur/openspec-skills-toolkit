@@ -12,7 +12,7 @@
 | `openspec sync` | `mejora-tarea` | `/mejora-tarea` | Hydrate artefacts until READY TO APPLY. |
 | — | `openspec-gap-analysis` | `/gaps-spec` **or NL** (`analiza gaps`, `casuísticas faltantes`, …) | Honest gap loop (≤5 iter) → `GAPS.md`; Mode A (change-id) or Mode B (ad-hoc objective); no implementation. |
 | — | `repasa-spec` | `/repasa-spec <slug>` **or NL** (`repasa la spec`, `full openspec pipeline`, …) | Sequential pipeline: gaps → hydrate → apply → gaps (multiagent, slug mandatory). |
-| — | `run-spec` | `/run-spec <slug>` + description | **Top layer** — unattended idea → published branch: prepara → repasa → gap-closure loop → confirm review → feature tests → regression → publish, then **stops at a deploy-approval dialog**. |
+| — | `run-spec` | `/run-spec <slug>` + description | **Top layer** — unattended idea → published branch: prepara → repasa → gap-closure loop → confirm review → feature tests → regression → publish, then **deploys to pre-production** with the project's documented command, asking nothing (a supervised or excluded project ends at `READY TO DEPLOY`). |
 | `openspec archive` | `archiva-tarea` | `/archiva-tarea` | Archive a completed change. |
 
 ## OpenSpec CLI skills (`openspec/`)
@@ -47,8 +47,8 @@ Command entry point: [`.claude/commands/repasa-spec.md`](../commands/repasa-spec
 
 | Folder / command | Invoke | Purpose |
 |------------------|--------|---------|
-| [`run-spec/`](run-spec/SKILL.md) | `/run-spec <slug>` + description | Drive **one** change from a plain description to a deployed feature, unattended: P1 `prepara-tarea` → P2 `repasa-spec` → P3 gap-closure loop (≤ `--max-iter`, default 3) → P4 independent confirm review → P5 feature tests → P6 regression → P7 publish (commit + push current branch) → P8 deploy gate (developer approval, then the project's deploy command, override `## Deploy`). |
-| `run-spec` (command) | `/run-spec live-eta --no-deploy` | Same loop, skipping the deploy gate; the branch is still committed and pushed. |
+| [`run-spec/`](run-spec/SKILL.md) | `/run-spec <slug>` + description | Drive **one** change from a plain description to a feature deployed to pre-production, unattended: P1 `prepara-tarea` → P2 `repasa-spec` → P3 gap-closure loop (≤ `--max-iter`, default 3) → P4 independent confirm review → P5 feature tests → P6 regression → P7 publish (commit + push current branch) → P8 deploy to pre-production (the project's deploy command, override `## Deploy`, under the developer's standing order; nothing is asked). |
+| `run-spec` (command) | `/run-spec live-eta --no-deploy` | Same loop, skipping the deploy; the branch is still committed and pushed. |
 
 | Mechanism | Detail |
 |-----------|--------|
@@ -58,8 +58,8 @@ Command entry point: [`.claude/commands/repasa-spec.md`](../commands/repasa-spec
 | Budget | `--max-iter N` (1–5, default 3), shared with test fix-forward passes; identical counts twice in a row → `NO PROGRESS`. |
 | Paced mode | `/loop /run-spec <slug>` — one phase per tick. |
 | Git | One authorized mutation: commit + push of the **current** branch. No merge, rebase, tag, force-push or other branch; nothing at all on the production branch. |
-| Deploy gate | **Never unattended** — one `AskUserQuestion` (*deploy now* / *stop here*, plus genuine doubts) after the evidence is on the table. Approval is never inferred from the invocation. |
-| Verdict | Last line: `Run-spec verdict: DEPLOYED \| READY TO DEPLOY \| AWAITING DEPLOY APPROVAL \| BLOCKED (<reason>) \| NO PROGRESS`. |
+| Deploy (pre-production) | **No dialog.** A project's "deploy to production" is, by the developer's standing order, a deploy to pre-production, and that order is the approval. A supervised session, an excluded project, a project with no standing order, or `--no-deploy` ends at `READY TO DEPLOY`. |
+| Verdict | Last line: `Run-spec verdict: DEPLOYED (pre-production) \| READY TO DEPLOY \| BLOCKED (<reason>) \| NO PROGRESS`. |
 
 Command entry point: [`.claude/commands/run-spec.md`](../commands/run-spec.md).
 

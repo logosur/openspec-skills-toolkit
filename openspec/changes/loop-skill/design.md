@@ -1,5 +1,11 @@
 # Design — loop-skill (`/run-spec`)
 
+> **Superseded in part, 2026-12-10 (P8 only).** The P8 approval dialog described below, its `AWAITING DEPLOY APPROVAL`
+> verdict and the "never unattended" rule were replaced after the developer's standing order that a deploy to «production»
+> is a deploy to pre-production: the shipped skill, commands and rule now open no dialog at P8 and end at `DEPLOYED
+> (pre-production)`, `READY TO DEPLOY` or `BLOCKED (deploy failed, reverted)`. The text below is kept as the record of
+> the original decision (D8).
+
 ## Context
 
 FACTs from EXPLORE (2026-09-08):

@@ -236,7 +236,15 @@ Each point has a test that fails without its fix (checked once by undoing the fi
 - [x] 10.2 The `full` cloud suite on the pushed branch (`cloud-tests request --suite full --ref <branch>`, then
   `cloud-tests wait <run> --timeout 7200`). Check: a green `cloud-tests result <run>` for the branch head.
   Evidence: the `full` cloud suite, run `20261206-110436-7317`, 4026 tests, 0 failures, for the same commit `f97e171`.
-- [ ] 10.3 **[prod-verify]** After installation on a machine with supervised projects: `supervisor-lock waits` in each
+- [x] 10.3 **[prod-verify]** After installation on a machine with supervised projects: `supervisor-lock waits` in each
   live supervision and `heavy-job status`. Check: every wait alive for more than 20 min appears with a class; no
   `LIVE` wait is reported dead; the holder line shows vitals; any `DEADWAIT`, `QUEUESTALL` or `SLOTHELD` decision is
   attended within one tick. Record the counts in the supervisor's registry.
+  Evidence (checked 2026-12-10 around 10:50 with `supervisor-lock waits` in the 5 live supervisions): this repository
+  `waits: 1 … 0 dead`; a second project `waits: 6 … 0 dead` (one `LIVE … cloud-tests wait bound=55 min`); a third
+  `waits: 5 … 0 dead` (one `QUEUED_TARGET … heavy-job wait`); the other two `waits: 0`. Every wait over 20 min carries a class and no `LIVE` wait is marked dead. Re-run here later
+  the same day:
+  `WAIT … LIVE pid=… 6 min cloud-tests wait bound=55 min … waits: 1 in openspec-skills-toolkit-b26f25f0, 0 dead`.
+  Limit: no real `DEADWAIT`, `QUEUESTALL` or `SLOTHELD` has happened on this machine (the
+  `heavy-job-interventions.log` count is 0), so «attended within one tick» is not yet exercised; the live waits were
+  classified correctly and none was reported dead.
