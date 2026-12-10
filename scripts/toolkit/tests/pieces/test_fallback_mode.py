@@ -7332,17 +7332,21 @@ class DiskWatchdogPollTests(Base):
         self.assertEqual(self.watchdog.streak, 1)
 
     def test_a_loss_the_walk_measures_is_the_run_s_own_and_counts_once(self):
+        """Review ten, major 1 (design D18.10): what the walk measures and what it cannot see share one cap. A byte
+        the run wrote where the walk sees it lowers the free space as well, and counts once."""
         with open(os.path.join(self.clone, 'written.bin'), 'wb') as fh:
             fh.write(b'\1' * (RUN.MIB // 2))
-        self.lose(0.5 + 0.75)   # what it wrote, and less than the cap besides: nothing unexplained past the cap
+        self.lose(0.5 + 0.25)   # what it wrote, and 0.25 MiB nobody explains: 0.75 MiB in all, within the cap
         for _ in range(3):
             self.assertIsNone(self.watchdog.poll(None, False))
         self.lose(0.2)
         self.assertIsNone(self.watchdog.poll(None, False))
         self.assertIsNone(self.watchdog.poll(None, False))
-        self.lose(0.5)          # 1.45 MiB nobody explains: past the cap now, at two polls in a row
+        self.lose(0.1)          # 1.05 MiB in all, 0.55 of it unseen: past the cap now, at two polls in a row
         self.assertIsNone(self.watchdog.poll(None, False))
         self.assertEqual(self.watchdog.poll(None, False), 'disk_cap')
+        self.assertIn('lost 1 MiB since it started, 0 MiB more than the walk measured it wrote (0 MiB)',
+                      self.watchdog.why)
 
     def test_files_made_past_the_entries_left_are_walked_even_when_no_byte_was_lost(self):
         self.free['entries'] -= self.watchdog.entries_room
@@ -7351,6 +7355,82 @@ class DiskWatchdogPollTests(Base):
         self.free['entries'] -= 1
         self.assertIsNone(self.watchdog.poll(None, False))
         self.assertEqual(self.walked.call_count, 1)
+
+
+class DiskWatchdogNetLossTests(Base):
+    """Review ten, major 1 (design D18.10): with the real watchdog on a tmpfs, whose free space only its own files
+    move, what a run holds where the walk sees it and what it holds where no walk sees it (a deleted file whose only
+    reference is a descriptor in an `SCM_RIGHTS` message in flight) share one cap. Before the fix, 58 MiB seen plus
+    62 MiB in flight under a 64 MiB cap (120 MiB, 1.9 times the cap) were never stopped."""
+
+    SHM = '/dev/shm'
+
+    def setUp(self):
+        super().setUp()
+        try:
+            room = I.free_bytes(self.SHM)
+        except OSError:
+            room = 0
+        if room < 256 * RUN.MIB:
+            self.skipTest(f'{self.SHM} is not a tmpfs with 256 MiB free')
+        self.top = tempfile.mkdtemp(prefix='fallback-watchdog-', dir=self.SHM)
+        self.addCleanup(shutil.rmtree, self.top, True)
+        self.clone = os.path.join(self.top, 'clone')
+        os.makedirs(self.clone)
+        for patch in (mock.patch.object(RUN, 'own_memory_cgroup', return_value=None),
+                      mock.patch.object(RUN.B, 'tmpfs_reserve', return_value=0)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def watchdog(self, cap_mib, **runs_over):
+        cfg = C.load()
+        cfg['runs'] = dict(cfg['runs'], **dict({'disk_max_mib': cap_mib, 'disk_min_free_mib': 1}, **runs_over))
+        return RUN.disk_watchdog(self.clone, cfg)
+
+    def write(self, name, mib):
+        with open(os.path.join(self.clone, name), 'wb') as fh:
+            for _ in range(mib):
+                fh.write(b'\1' * RUN.MIB)
+
+    def in_flight(self, mib):
+        """`mib` MiB in deleted files of the clone whose only reference is a message in flight."""
+        left, right = socket.socketpair()
+        self.addCleanup(right.close)
+        self.addCleanup(left.close)
+        for index in range(0, mib, 4):
+            name = os.path.join(self.clone, f'flight-{index}.bin')
+            fd = os.open(name, os.O_CREAT | os.O_WRONLY, 0o600)
+            try:
+                os.write(fd, b'\2' * (min(4, mib - index) * RUN.MIB))
+                socket.send_fds(left, [b'x'], [fd])
+            finally:
+                os.close(fd)
+            os.unlink(name)
+
+    def polls(self, watchdog, count=6):
+        """The first reason a poll gives in `count` polls, a walk then a fast poll in turn, or None."""
+        for index in range(count):
+            reason = watchdog.poll(None, index % 2 == 0)
+            if reason:
+                return reason
+        return None
+
+    def test_seen_and_unseen_together_past_the_cap_are_stopped(self):
+        watchdog = self.watchdog(64)
+        self.write('visible.bin', 58)
+        self.in_flight(62)
+        self.assertEqual(os.listdir(self.clone), ['visible.bin'])
+        self.assertEqual(self.polls(watchdog), 'disk_cap')
+        self.assertEqual(watchdog.streak, RUN.DISK_UNEXPLAINED_POLLS)
+        self.assertIn('lost 120 MiB since it started, 62 MiB more than the walk measured it wrote (58 MiB)',
+                      watchdog.why)
+
+    def test_seen_and_unseen_together_within_the_cap_are_not_stopped(self):
+        watchdog = self.watchdog(64)
+        self.write('visible.bin', 40)
+        self.in_flight(20)
+        self.assertIsNone(self.polls(watchdog))
+        self.assertEqual(watchdog.streak, 0)
 
 
 class RunDiskBoundTests(RunBase):
