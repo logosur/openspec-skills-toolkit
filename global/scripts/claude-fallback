@@ -22,6 +22,7 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -141,6 +142,11 @@ def main(argv: list[str]) -> int:
         print('claude-fallback: provider.base_url is empty; configure the reserve provider\'s base URL first',
               file=sys.stderr)
         return 3
+    if not os.path.isfile(gate):
+        # The gate is what keeps a reserve process off protected branches, deploys and the question queue: without
+        # it the child would run with the sandbox alone.
+        print('claude-fallback: the fallback gate hook is not installed; refusing to start', file=sys.stderr)
+        return 3
     executable = os.environ.get('FALLBACK_CLAUDE_BIN') or shutil.which('claude')
     if not executable:
         print('claude-fallback: no claude executable found (FALLBACK_CLAUDE_BIN may select one)', file=sys.stderr)
@@ -148,12 +154,15 @@ def main(argv: list[str]) -> int:
 
     # Scrub before the health check too, so its systemctl child cannot inherit a desktop session's credentials.
     clean = kept_environment(cfg['env_keep'])
+    clean.pop(R.TOKEN_FILE_VAR, None)   # only the launcher names it, below
     # The credential comes from the file, never from the caller's environment: its variable is dropped like the others.
     token_env = cfg['provider']['auth']['token_env'].strip()
     for name in (token_env, 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'):
         if name:
             clean.pop(name, None)
-    token, problem = R.read_token(R.token_file(cfg))
+    token_path = R.token_file(cfg)
+    token_path = os.path.realpath(token_path) if token_path else ''
+    token, problem = R.read_token(token_path or None)
     if problem:
         # The reason names the file's fault, never its content.
         print(f'claude-fallback: {problem}; refusing to start', file=sys.stderr)
@@ -184,6 +193,10 @@ def main(argv: list[str]) -> int:
     args, caller_denies = option_values(args, '--disallowedTools')
     args, caller_settings = option_values(args, '--settings')
     del caller_settings  # a second settings source could otherwise weaken the mandatory sandbox
+    # No MCP server of the caller or of the worktree is started: they would run outside the sandbox.
+    args, caller_servers = option_values(args, '--mcp-config')
+    del caller_servers
+    args = [arg for arg in args if arg != '--strict-mcp-config']
     denies = [*cfg['deny_tools'], *caller_denies]
     temporary = tempfile.mkdtemp(prefix='fallback-cli-')
     identity = git_identity(os.getcwd())
@@ -211,6 +224,8 @@ def main(argv: list[str]) -> int:
             'CLAUDE_TOOLKIT_CONFIG_DIR': config_dir,
             'FALLBACK_MODE_HOME': state_dir,
             'ASK_QUEUE_DIR': queue_dir,
+            # Resolved in the user's home, so the gate's redaction finds the file from the private one.
+            R.TOKEN_FILE_VAR: token_path,
         })
         if identity != ('', ''):
             # The author of the run's commits is the developer, as for any other commit of the repository.
@@ -219,19 +234,24 @@ def main(argv: list[str]) -> int:
         if token:
             child_env[token_env] = token   # the only place the credential goes: the child's environment
         try:
-            settings = B.settings(cfg, os.getcwd(), temporary, extra_deny=[R.token_file(cfg)], mandatory=mandatory)
+            settings = B.settings(cfg, os.getcwd(), temporary, extra_deny=[token_path], mandatory=mandatory)
         except ValueError as exc:
             return refuse_sandbox(f'cannot build the sandbox settings: {R.redact(str(exc), cfg)}')
         gaps = B.context_gaps(settings, mandatory)
         if gaps:
             return refuse_sandbox('the sandbox settings leave the context of this machine readable to a reserve '
                                   'run: ' + ', '.join(gaps))
-        if os.path.isfile(gate):
-            # The user's settings are not loaded in a private home, so the gate of a reserve process is named here.
-            settings['hooks'] = {'PreToolUse': [{'matcher': '.*', 'hooks': [
-                {'type': 'command', 'command': 'exec python3 ' + shlex.quote(gate), 'timeout': 10}]}]}
+        # The user's settings are not loaded in a private home, so the gate of a reserve process is named here.
+        hooks = [{'type': 'command', 'command': 'exec python3 ' + shlex.quote(gate), 'timeout': 10}]
+        authorship = os.path.join(paths.claude_dir(), 'hooks', 'commit-authorship-gate')
+        if os.path.isfile(authorship):
+            # The authorship rule's own gate, where it is installed, refuses --author and attribution before a commit;
+            # the runner checks every new commit afterwards in any case.
+            hooks.append({'type': 'command', 'command': 'exec python3 ' + shlex.quote(authorship), 'timeout': 10})
+        settings['hooks'] = {'PreToolUse': [{'matcher': '.*', 'hooks': hooks}]}
         settings.update(includeCoAuthoredBy=False, attribution={'commit': '', 'pr': ''})
-        command = [executable, '--model', model, '--settings', json.dumps(settings, separators=(',', ':'))]
+        command = [executable, '--model', model, '--settings', json.dumps(settings, separators=(',', ':')),
+                   '--strict-mcp-config']
         if denies:
             command += ['--disallowedTools', *denies]
         command += args
@@ -241,7 +261,14 @@ def main(argv: list[str]) -> int:
         shutil.rmtree(temporary, ignore_errors=True)
 
 
+def _terminated(signum, _frame):
+    # A stop (the runner's timeout, `run stop`) reaches the whole process group; leaving through SystemExit lets the
+    # private temporary directory go with it.
+    raise SystemExit(128 + signum)
+
+
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, _terminated)
     try:
         raise SystemExit(main(sys.argv[1:]))
     except Exception as exc:

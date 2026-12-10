@@ -56,12 +56,9 @@
     "FALLBACK_MODE_*"
   ],
   "sandbox": {
-    "deny_read": [
-      "~/.claude/.credentials.json",
-      "~/.config/test-accounts",
-      "~/.claude/state/ask-queue"
-    ],
+    "deny_read": [],
     "other_checkouts": [],
+    "allow_read": [],
     "network_allowed_domains": []
   },
   "deny_tools": [
@@ -135,6 +132,8 @@
     "*send_message"
   ],
   "relay_reviews_per_run": 1,
+  "relay_review_models": ["haiku", "sonnet"],
+  "relay_review_agent_types": ["Explore", "Plan"],
   "deploy_lock_paths": [],
   "runs": {
     "max_parallel": 2,
