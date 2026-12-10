@@ -116,9 +116,10 @@ def free_bytes(path: str) -> int:
     return info.f_bavail * info.f_frsize
 
 
-def free_entries(path: str) -> int:
-    """The files an unprivileged process may still create on the file system of `path` (0 where it keeps no count)."""
-    return os.statvfs(path).f_favail
+def used_entries(path: str) -> int:
+    """The files and directories (inodes) in use on the file system of `path` (0 where it keeps no count)."""
+    info = os.statvfs(path)
+    return info.f_files - info.f_ffree
 
 
 def need_space(path: str, wanted: int, caps: dict, what: str) -> None:
