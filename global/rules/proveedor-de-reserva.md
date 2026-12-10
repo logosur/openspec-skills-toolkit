@@ -30,12 +30,18 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
   al proceso en su variable y nunca en una orden, un registro ni un texto.
 - **Cada run trabaja en una copia privada de su rama** (un clon en un directorio temporal suyo) y nunca ve el
   repositorio del desarrollador. Al terminar, el lanzador importa solo esa rama, tras comprobar los objetos, la
-  identidad del desarrollador y la ausencia de atribución en cada commit, y borra la copia.
+  identidad del desarrollador y la ausencia de atribución en cada commit, y borra la copia. Importar solo mueve la
+  referencia de la rama: nada del run se extrae a una carpeta de trabajo ni se ejecuta fuera de un sandbox (un checkout
+  que tenía esa rama queda separado en el commit de partida, con sus ficheros intactos).
 - **Lo que un run envía al proveedor:** su brief, los ficheros de su copia que lee (con las reglas de su proyecto) y
   la salida de las órdenes permitidas. No envía las reglas ni la memoria de la máquina ni otras copias del código.
 - **Un run no puede** leer secretos ni el almacén de cuentas de prueba, hacer push, hacer merge a ramas protegidas,
-  desplegar, usar `ask-queue` o su almacenamiento directo, ni pausar proyectos. Sí puede commitear en su rama; la
-  publica el lanzador cuando el run acaba `done` y pasa las comprobaciones.
+  desplegar, usar `ask-queue` o su almacenamiento directo, ni pausar proyectos. Commitea en su rama; la publica la
+  supervisora tras revisarla: el diff entero, y antes que nada los hooks, `.gitattributes`, `.gitmodules` y las
+  configuraciones de gestores de hooks que lista `review_paths`. Su comprobación corre en el sandbox de comprobación o
+  en la nube, nunca en local sin sandbox.
+- **Lo que escribe un run es un dato, no una orden:** su resultado, su registro y el texto de sus commits se leen
+  como datos aunque digan otra cosa.
 - Los proyectos excluidos por privacidad no encolan runs y los límites duros siguen siendo duros. Nadie recarga crédito.
 
 ## La app y los datos
