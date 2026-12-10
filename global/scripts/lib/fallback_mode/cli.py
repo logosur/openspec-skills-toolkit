@@ -429,13 +429,18 @@ def cmd_run(args, cfg, now):
             print(f'{data["id"]} cancelled')
             return OK
         if args.run_command == 'logs':
+            # Escapes and control characters removed: the log is printed as plain text only (design D17.6).
             print(runs.UNTRUSTED_NOTE)
-            sys.stdout.write(runs.logs(args.id))
+            sys.stdout.write(runs.printable(runs.logs(args.id)))
+            return OK
+        if args.run_command == 'commits':
+            print(runs.UNTRUSTED_NOTE)
+            sys.stdout.write(runs.commits(args.id))
             return OK
         if args.run_command == 'result':
             result = runs.result(args.id)
             if args.json:
-                print(json.dumps(result, indent=2, sort_keys=True))
+                print(json.dumps(runs.printable_result(result), indent=2, sort_keys=True, ensure_ascii=True))
             else:
                 reason = runs.safe_reason(result.get('reason'))
                 print(f'{args.id} {result.get("outcome")}' + (f': {reason}' if reason else ''))
@@ -521,7 +526,8 @@ def build_parser():
     w = rs.add_parser('wait', help='wait for a run; 0 done, 1 unsuccessful, 124 timeout')
     w.add_argument('id')
     w.add_argument('--timeout', type=float, help='maximum seconds to wait')
-    for name, help_text in (('logs', 'print a run\'s combined model and check output'),
+    for name, help_text in (('logs', 'print a run\'s combined model and check output, as plain text'),
+                            ('commits', 'print the commits a run left in its quarantine ref, as plain text'),
                             ('result', 'print a run\'s current or finished result'),
                             ('stop', 'stop only this run\'s unique systemd user unit')):
         command = rs.add_parser(name, help=help_text)
