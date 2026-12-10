@@ -140,7 +140,12 @@
     "timeout_min": 240,
     "fail_streak": 3,
     "max_attempts": 5,
-    "credit_retry_min": 60
+    "credit_retry_min": 60,
+    "import_max_blob_mib": 64,
+    "import_max_growth_mib": 256,
+    "import_max_growth_entries": 20000,
+    "checkout_max_mib": 8192,
+    "checkout_max_entries": 1000000
   },
   "excluded_projects": [],
   "bin_dir": "~/.local/bin",

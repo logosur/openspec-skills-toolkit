@@ -1,14 +1,13 @@
-"""A repository of its own for each reserve run (design D15).
+"""A repository of its own for each reserve run (design D15, D17).
 
-A run never sees the developer's repository. Before the model starts, the runner clones the run's branch into a
-private directory under the run temporaries' root (`prepare`); the model works there. Afterwards the clone is read
-only inside bubblewrap (`export`): its tip and a pack of its new objects. The pack enters the developer's repository
-through `index-pack --strict` in a quarantine, the new commits are checked from their raw objects, and only then do
-the objects join the store and the run's branch ref move forward (`import_pack`), and the clone is removed
-(`destroy`). No git command runs in the clone outside a sandbox, nothing of it but verified objects and one ref ever
-reaches the developer's repository, and no process outside a sandbox checks out, executes or reads as configuration
-anything the run wrote (design D16): the runner never merges, checks out or pushes. The supervisor publishes the
-branch after reviewing its diff.
+A run never sees the developer's repository. Before the model starts, the runner clones the run's branch (what the
+developer or the supervisor published there, never a run's unreviewed output) into a private directory under the run
+temporaries' root without a checkout, measures its tree and checks it out only inside bubblewrap (`prepare`); the
+model works there. Afterwards the clone is read only inside bubblewrap (`export`): its tip and a pack of its new
+objects. The pack enters the developer's repository through `index-pack --strict` in a quarantine, the new objects
+are measured and the new commits checked from their raw objects, and only then do the objects join the store under
+one quarantine ref, `refs/fallback/<run>/<n>` (`import_pack`); the clone is removed (`destroy`). No branch moves, no
+checkout is written and nothing is pushed: the supervisor reviews the quarantine ref and publishes it (design D17).
 """
 from __future__ import annotations
 
@@ -21,6 +20,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 from . import guard as G
 from . import runs
@@ -38,8 +38,18 @@ INDEX_PACK_MEMORY = 2 * 1024 * 1024 * 1024
 INDEX_PACK_CPU_S = 300
 INDEX_PACK_CONFIG = ('core.packedGitLimit=256m', 'core.packedGitWindowSize=32m', 'core.deltaBaseCacheLimit=64m',
                      'pack.threads=1', 'core.bigFileThreshold=64m')
-# A `HEAD` file is read through at most this many bytes.
-HEAD_MAX_BYTES = 4096
+# Tree objects are read whole while a tree is measured: none may be larger than this, nor nested deeper.
+TREE_MAX_BYTES = 4 * 1024 * 1024
+TREE_MAX_DEPTH = 64
+# The quarantine namespace of imported runs (design D17.1).
+QUARANTINE_PREFIX = 'refs/fallback'
+# Paths the CLI loads as configuration: a new commit that touches one is never imported (design D17.3).
+CONFIG_DIRECTORIES = ('.claude',)
+CONFIG_NAMES = ('.mcp.json', 'claude.local.md')
+# The project's own rules, read from the reviewed base commit for the run's system prompt (design D17.3).
+INSTRUCTION_MAX_BYTES = 256 * 1024
+INSTRUCTIONS_MAX_BYTES = 1024 * 1024
+MIB = 1024 * 1024
 # What the supervisor reviews before anything of a run is checked out or executed (design D16.2): what git and the
 # hook managers read as configuration, and what every later agent session of the project trusts once checked out.
 REVIEW_NAMES = ('.gitattributes', '.gitmodules', '.lfsconfig', '.pre-commit-config.yaml', '.pre-commit-hooks.yaml',
@@ -78,11 +88,22 @@ def _name(project: str) -> str:
     return name.lstrip('.-') or 'repository'
 
 
-def prepare(run_id: str, data: dict) -> dict:
-    """Clone the run's branch into a new private directory and record where (design D15.1). The developer's queued
-    worktree is read with hardened git; nothing of it is written. Raises IsolationError; a directory already made is
-    removed again."""
+def _caps(cfg: dict | None) -> dict:
+    runs_cfg = (cfg or {}).get('runs') or {}
+    from . import config as C
+    defaults = C.DEFAULTS['runs']
+    return {key: int(runs_cfg.get(key) or defaults[key]) for key in
+            ('import_max_blob_mib', 'import_max_growth_mib', 'import_max_growth_entries', 'checkout_max_mib',
+             'checkout_max_entries')}
+
+
+def prepare(run_id: str, data: dict, cfg: dict | None = None) -> dict:
+    """Clone the run's branch into a new private directory and record where (design D15.1, D17.2, D17.4). The
+    developer's queued worktree is read with hardened git; nothing of it is written. The clone is made without a
+    checkout; its tree is measured against `runs.checkout_max_*` and checked out only inside bubblewrap. Raises
+    IsolationError; a directory already made is removed again."""
     work, branch = data['cwd'], data['branch']
+    caps = _caps(cfg)
     try:
         git_dir, common = G.git_dirs(work)
         base = G.rev_parse(common, f'refs/heads/{branch}')
@@ -91,6 +112,9 @@ def prepare(run_id: str, data: dict) -> dict:
         algorithm = G.git_output(['rev-parse', '--show-object-format'], git_dir=common) or 'sha1'
     except G.GuardError as exc:
         raise IsolationError(f'cannot read the repository of the run: {exc}') from None
+    with TreeReader(common, {}) as reader:
+        reader.measure(f'{base}^{{tree}}', caps['checkout_max_mib'] * MIB, caps['checkout_max_entries'],
+                       'the tree of the branch')
     identity = G.identity(work)
     try:
         root = B.run_temporary('fallback-repo-')
@@ -102,9 +126,10 @@ def prepare(run_id: str, data: dict) -> dict:
               'clone': clone}
     runs.write_json(record_path(run_id), record)
     try:
+        # Objects and refs only: no file of the tree is written outside the sandbox (design D17.4).
         G.git_output(['-c', 'protocol.file.allow=always', 'clone', '--quiet', '--no-local', '--no-hardlinks',
-                      '--single-branch', '--branch', branch, '--no-tags', '--template=', common, clone],
-                     cwd=root, timeout=CLONE_TIMEOUT_S)
+                      '--no-checkout', '--single-branch', '--branch', branch, '--no-tags', '--template=', common,
+                      clone], cwd=root, timeout=CLONE_TIMEOUT_S)
         inner = os.path.join(clone, '.git')
         G.git_output(['remote', 'remove', 'origin'], git_dir=inner)
         if identity != ('', ''):
@@ -113,10 +138,24 @@ def prepare(run_id: str, data: dict) -> dict:
         head = G.git_output(['symbolic-ref', 'HEAD'], git_dir=inner)
         if head != f'refs/heads/{branch}' or G.rev_parse(inner, 'HEAD') != base:
             raise IsolationError('the private clone does not start at the tip of the branch')
-    except (G.GuardError, IsolationError, OSError) as exc:
+        checkout(record, caps['checkout_max_mib'] * MIB)
+    except (G.GuardError, IsolationError, OSError, subprocess.SubprocessError) as exc:
         destroy(record)
         raise IsolationError(f'cannot clone the branch of the run: {exc}') from None
     return record
+
+
+def checkout(record: dict, max_file_bytes: int) -> None:
+    """Write the clone's work tree from its `HEAD` inside bubblewrap (design D17.4): the clone is the only writable
+    place, git is hardened, every file is bounded by `max_file_bytes` and the whole step by a timeout."""
+    argv, env = export_command(record, ['read-tree', '--reset', '-u', 'HEAD'], writable=True)
+
+    def limits():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (max_file_bytes, max_file_bytes))
+    done = subprocess.run(argv, env=env, capture_output=True, timeout=CLONE_TIMEOUT_S, preexec_fn=limits)
+    if done.returncode:
+        raise IsolationError('the branch cannot be checked out in its sandbox: '
+                             + done.stderr.decode(errors='replace').strip()[-G.ERROR_TAIL:])
 
 
 # ------------------------------------------------------------------ export, inside a sandbox
@@ -129,10 +168,12 @@ def _hide(path: str) -> list[str]:
     return []
 
 
-def export_command(record: dict, git_args: list[str], bwrap: str | None = None) -> tuple[list[str], dict]:
+def export_command(record: dict, git_args: list[str], bwrap: str | None = None,
+                   writable: bool = False) -> tuple[list[str], dict]:
     """(argv, environment) of one git command on the run's clone inside bubblewrap (design D15.4): no network, `/`
     read-only, the home, the temporary directories and every mandatory denial hidden, the clone read-only with its
-    `objects/info` (alternates, commit-graph) emptied, and only the hardened git variables in the environment."""
+    `objects/info` (alternates, commit-graph) emptied, and only the hardened git variables in the environment.
+    `writable` binds the clone read-write and names its work tree: `prepare`'s checkout (design D17.4)."""
     # bubblewrap from the system directories only: the export must not run a program the caller's PATH names.
     bwrap = bwrap or shutil.which('bwrap', path=EXPORT_PATH)
     if not bwrap:
@@ -161,13 +202,15 @@ def export_command(record: dict, git_args: list[str], bwrap: str | None = None) 
     for _label, path in sorted(B.mandatory_denials(), key=lambda item: len(item[1])):
         if B.in_system_view(path):
             argv += _hide(path)
-    argv += ['--ro-bind', clone, clone]
+    argv += ['--bind' if writable else '--ro-bind', clone, clone]
     if os.path.isdir(info):
         argv += ['--tmpfs', info]
     env = {key: value for key, value in G.git_environment(inner, inner).items()
            if key.startswith('GIT_') or key in ('LANG', 'LC_ALL')}
     env.update(PATH=EXPORT_PATH, HOME='/tmp', LC_ALL='C')
-    argv += ['--chdir', '/', '--', *G.git_argv(git_args)]
+    if writable:
+        env['GIT_WORK_TREE'] = clone
+    argv += ['--chdir', clone if writable else '/', '--', *G.git_argv(git_args)]
     return argv, env
 
 
@@ -257,10 +300,6 @@ def _index_pack(common: str, pack: str, extra: dict) -> None:
                                 or f'index-pack ended with status {done.returncode}'))
 
 
-def _branch_tip(record: dict) -> str | None:
-    return G.rev_parse(record['common'], f'refs/heads/{record["branch"]}')
-
-
 def _review_directories(common: str, worktree: str) -> list[str]:
     """The hook directories to review: the usual ones and the in-tree path the developer's own `core.hooksPath` names
     (read from his configuration files only, never from anything the run wrote)."""
@@ -330,99 +369,209 @@ def _submodule(path: str) -> bool:
     return name == '.gitmodules' or name.startswith('gitmod~')
 
 
+def _folded(name: str) -> str:
+    return name.casefold().rstrip(' .')
+
+
+def loads_as_config(path: str) -> bool:
+    """Whether the CLI would load `path` of a work tree as configuration (design D17.3): anything under a `.claude`
+    directory at any depth, a `.mcp.json` or a `CLAUDE.local.md`. Names are compared case-insensitively, trailing
+    dots and spaces ignored."""
+    parts = [_folded(part) for part in path.split('/')]
+    return any(part in CONFIG_DIRECTORIES for part in parts[:-1]) or parts[-1] in CONFIG_DIRECTORIES \
+        or parts[-1] in CONFIG_NAMES
+
+
 def import_checks(record: dict, commits: list[str], extra: dict) -> list[str]:
     """The paths the supervisor reviews before anything of the run is checked out (design D16.2). Raises
-    IsolationError when a new commit adds or changes a submodule: a gitlink or a `.gitmodules` (design D16.6)."""
-    review, refused = [], []
+    IsolationError when a new commit adds or changes a submodule: a gitlink or a `.gitmodules` (design D16.6), or
+    adds, changes or deletes a path the CLI loads as configuration (design D17.3)."""
+    review, refused, config = [], [], []
     directories = _review_directories(record['common'], record.get('worktree') or '')
     for status, mode, path in changed_paths(record['common'], commits, extra):
         if status != 'D' and (mode == '160000' or _submodule(path)):
             refused.append(path)
+        if loads_as_config(path):
+            config.append(path)
         if _needs_review(path, directories):
             review.append(path)
     if refused:
         raise IsolationError('the run added or changed a submodule (a gitlink or a .gitmodules), which is never '
                              'imported: ' + ', '.join(sorted(set(refused))[:5]))
+    if config:
+        raise IsolationError('the run touched a path the CLI loads as configuration (.claude/, .mcp.json, '
+                             'CLAUDE.local.md), which is never imported: ' + ', '.join(sorted(set(config))[:5]))
     return sorted(set(review))
 
 
-def _read_head(git_dir: str) -> str | None:
-    try:
-        fd = os.open(os.path.join(git_dir, 'HEAD'), os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError:
-        return None
-    with os.fdopen(fd, 'rb') as fh:
-        text = fh.read(HEAD_MAX_BYTES + 1)
-    if len(text) > HEAD_MAX_BYTES:
-        raise IsolationError(f'the HEAD of {git_dir} is longer than {HEAD_MAX_BYTES} bytes')
-    return text.decode(errors='replace').strip()
+class TreeReader:
+    """Measures trees and objects of a repository with two long-lived hardened `cat-file` processes, bounded like
+    `index-pack` (memory, CPU) and by a deadline (design D17.4). `extra` names an object directory in quarantine."""
 
+    def __init__(self, common: str, extra: dict, timeout: int = IMPORT_TIMEOUT_S):
+        self.env = dict(G.git_environment(common, common), **(extra or {}))
+        self.deadline = time.monotonic() + timeout
+        self.memo: dict[str, tuple[int, int]] = {}
+        self.sizes: dict[str, tuple[str, int]] = {}
+        self.check = self.batch = None
 
-def _checkout_of(git_dir: str, common: str) -> str:
-    """The work tree a git directory belongs to, for the record: the main checkout's parent folder, a linked
-    worktree's `gitdir` file; the git directory itself when neither can be read."""
-    if os.path.normpath(git_dir) == os.path.normpath(common):
-        return os.path.dirname(os.path.normpath(common)) if os.path.basename(common) == '.git' else common
-    try:
-        with open(os.path.join(git_dir, 'gitdir'), 'rb') as fh:
-            pointer = fh.read(HEAD_MAX_BYTES).decode(errors='replace').strip()
-        return os.path.dirname(pointer) if pointer else git_dir
-    except OSError:
-        return git_dir
+    def __enter__(self):
+        options = {'stdin': subprocess.PIPE, 'stdout': subprocess.PIPE, 'stderr': subprocess.DEVNULL,
+                   'env': self.env, 'preexec_fn': _bounded}
+        self.check = subprocess.Popen(G.git_argv(['cat-file', '--batch-check']), **options)
+        self.batch = subprocess.Popen(G.git_argv(['cat-file', '--batch']), **options)
+        return self
 
+    def __exit__(self, *_exc):
+        for process in (self.check, self.batch):
+            if process is None:
+                continue
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+            process.stdout.close()
+        return False
 
-def _checkouts_on(common: str, branch: str) -> list[str]:
-    """The git directories of every checkout of the repository whose `HEAD` names `branch`, found from the common
-    directory by reading `HEAD` files (no discovery through a work tree). A bare main repository has no checkout."""
-    target = f'ref: refs/heads/{branch}'
-    candidates = []
-    try:
-        bare = G.git_output(['rev-parse', '--is-bare-repository'], git_dir=common) == 'true'
-    except G.GuardError:
-        bare = False
-    if not bare:
-        candidates.append(common)
-    worktrees = os.path.join(common, 'worktrees')
-    if os.path.isdir(worktrees) and not os.path.islink(worktrees):
-        candidates += [os.path.join(worktrees, name) for name in sorted(os.listdir(worktrees))]
-    return [git_dir for git_dir in candidates if _read_head(git_dir) == target]
+    def _tick(self):
+        if time.monotonic() > self.deadline:
+            raise IsolationError('measuring the run\'s objects took too long')
 
+    def info(self, name: str) -> tuple[str, int]:
+        """(type, size) of an object, from its header only."""
+        if name in self.sizes:
+            return self.sizes[name]
+        self._tick()
+        self.check.stdin.write(name.encode() + b'\n')
+        self.check.stdin.flush()
+        words = self.check.stdout.readline().decode(errors='replace').split()
+        if len(words) != 3 or not words[2].isdigit():
+            raise IsolationError(f'the object {name[:12]} cannot be read')
+        self.sizes[name] = (words[1], int(words[2]))
+        return self.sizes[name]
 
-def _detach(common: str, branch: str, base: str) -> list[str]:
-    """Detach, at `base`, every checkout that has `branch` checked out (design D16.1): the commit it shows does not
-    change, so its index, its files and any uncommitted work stay as they were when the branch ref moves. Returns
-    the git directories detached; on an error, re-attaches what it detached and raises IsolationError."""
-    detached = []
-    try:
-        for git_dir in _checkouts_on(common, branch):
-            G.git_output(['update-ref', '--no-deref', '-m', 'fallback run import: detached before the branch moves',
-                          'HEAD', base, base], git_dir=git_dir, common=common)
-            detached.append(git_dir)
-    except (G.GuardError, IsolationError, OSError) as exc:
-        _attach(common, branch, base, detached)
-        raise IsolationError(f'a checkout of the branch cannot be detached: {exc}') from None
-    return detached
+    def tree(self, name: str) -> bytes:
+        kind, size = self.info(name)
+        if kind != 'tree':
+            raise IsolationError(f'{name[:12]} is not a tree')
+        if size > TREE_MAX_BYTES:
+            raise IsolationError(f'a tree of the run holds more than {TREE_MAX_BYTES} bytes of entries')
+        self._tick()
+        self.batch.stdin.write(name.encode() + b'\n')
+        self.batch.stdin.flush()
+        header = self.batch.stdout.readline().split()
+        if len(header) != 3 or header[1] != b'tree' or int(header[2]) != size:
+            raise IsolationError(f'the tree {name[:12]} cannot be read')
+        content = self.batch.stdout.read(size + 1)
+        return content[:size]
 
+    def expanded(self, name: str, bytes_cap: int, entries_cap: int, depth: int = 0) -> tuple[int, int]:
+        """(blob bytes, entries) a checkout of tree `name` writes, counted with multiplicity: a blob or a subtree
+        named n times counts n times. Every tree object is read once. Raises IsolationError past either cap (the
+        caller's whole budget), past `TREE_MAX_DEPTH` or past the deadline."""
+        if name in self.memo:
+            return self.memo[name]
+        if depth > TREE_MAX_DEPTH:
+            raise IsolationError(f'a tree of the run is nested deeper than {TREE_MAX_DEPTH} levels')
+        content, offset, total, entries = self.tree(name), 0, 0, 0
+        width = 32 if len(name) == 64 else 20
+        while offset < len(content):
+            space = content.index(b' ', offset)
+            nul = content.index(b'\0', space)
+            mode = content[offset:space]
+            child = content[nul + 1:nul + 1 + width].hex()
+            offset = nul + 1 + width
+            entries += 1
+            if mode in (b'40000', b'040000'):
+                more, count = self.expanded(child, bytes_cap, entries_cap, depth + 1)
+                total, entries = total + more, entries + count
+            elif mode != b'160000':
+                total += self.info(child)[1]
+            if total > bytes_cap or entries > entries_cap:
+                raise TreeTooLarge(total, entries)
+        self.memo[name] = (total, entries)
+        return total, entries
 
-def _attach(common: str, branch: str, base: str, detached: list[str]) -> None:
-    """Undo `_detach` for the checkouts still detached at `base`."""
-    for git_dir in detached:
+    def measure(self, name: str, bytes_cap: int, entries_cap: int, what: str) -> tuple[int, int]:
         try:
-            if _read_head(git_dir) == base:
-                G.git_output(['symbolic-ref', 'HEAD', f'refs/heads/{branch}'], git_dir=git_dir, common=common)
-        except (G.GuardError, IsolationError, OSError):
-            pass
+            return self.expanded(self.resolve(name), bytes_cap, entries_cap)
+        except TreeTooLarge:
+            raise IsolationError(f'{what} expands past {bytes_cap // MIB} MiB or {entries_cap} entries') from None
+
+    def resolve(self, name: str) -> str:
+        done = subprocess.run(G.git_argv(['rev-parse', '--verify', '--quiet', name]), capture_output=True,
+                              env=self.env, timeout=60)
+        found = done.stdout.decode(errors='replace').strip()
+        if done.returncode or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', found):
+            raise IsolationError(f'{name[:60]} names no object')
+        return found
 
 
-def import_pack(record: dict, exported: dict) -> dict:
-    """Move the run's verified commits onto its branch in the developer's repository (design D15.5).
-    {'imported', 'head_after', 'new_commits', 'authorship', 'error', 'detached', 'review_paths'}: `authorship` lists
-    the commits that break the authorship rule, `error` why nothing was imported otherwise, `detached` the checkouts
-    detached at the starting commit, `review_paths` what the supervisor reviews before any checkout (design D16).
-    Only the run's branch ref moves; no work tree is written and nothing is pushed."""
-    common, base, branch = record['common'], record['base'], record['branch']
-    found = {'imported': False, 'head_after': None, 'new_commits': [], 'authorship': [], 'error': None,
-             'detached': [], 'review_paths': []}
+class TreeTooLarge(Exception):
+    def __init__(self, total: int, entries: int):
+        super().__init__(total, entries)
+        self.total, self.entries = total, entries
+
+
+def measure_new_objects(common: str, base: str, tip: str, commits: list[str], extra: dict, caps: dict) -> None:
+    """Refuse the run's objects, while they are still in quarantine, when a new blob is larger than
+    `runs.import_max_blob_mib` or when a new commit's tree grows past the base tree by more than
+    `runs.import_max_growth_mib` of blob bytes or `runs.import_max_growth_entries` entries (design D17.4)."""
+    blob_cap = caps['import_max_blob_mib'] * MIB
+    listing = subprocess.Popen(G.git_argv(['rev-list', '--objects', '--no-object-names', tip, f'^{base}']),
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               env=dict(G.git_environment(common, common), **extra), preexec_fn=_bounded)
+    try:
+        with TreeReader(common, extra) as reader:
+            for line in listing.stdout:
+                name = line.decode(errors='replace').strip()
+                if not name:
+                    continue
+                kind, size = reader.info(name)
+                if kind == 'blob' and size > blob_cap:
+                    raise IsolationError(f'the run added a file of {size // MIB} MiB; the limit is '
+                                         f'{caps["import_max_blob_mib"]} MiB')
+            base_bytes, base_entries = reader.measure(f'{base}^{{tree}}', caps['checkout_max_mib'] * MIB,
+                                                      caps['checkout_max_entries'], 'the tree the run started from')
+            bytes_cap = base_bytes + caps['import_max_growth_mib'] * MIB
+            entries_cap = base_entries + caps['import_max_growth_entries']
+            for commit in commits:
+                reader.measure(f'{commit}^{{tree}}', bytes_cap, entries_cap,
+                               f'the tree of the run\'s commit {commit[:12]} (its growth over the starting tree)')
+    finally:
+        if listing.poll() is None:
+            listing.kill()
+        listing.wait()
+        listing.stdout.close()
+    if listing.returncode not in (0, -9):
+        raise IsolationError('the run\'s new objects cannot be listed')
+
+
+def _quarantine_ref(common: str, run_id: str) -> str:
+    """The next free quarantine ref of the run: `refs/fallback/<run>/<n>` (design D17.1)."""
+    if not re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z._-]{0,79}', run_id or '') or '..' in run_id \
+            or run_id.endswith(('.lock', '.')):
+        raise IsolationError('the run id cannot name a quarantine ref')
+    prefix = f'{QUARANTINE_PREFIX}/{run_id}/'
+    taken = G.git_output(['for-each-ref', '--format=%(refname)', prefix], git_dir=common).split()
+    numbers = [int(name[len(prefix):]) for name in taken if name[len(prefix):].isdigit()]
+    return f'{prefix}{max(numbers, default=0) + 1}'
+
+
+def import_pack(record: dict, exported: dict, cfg: dict | None = None) -> dict:
+    """Store the run's verified commits under a quarantine ref of the developer's repository (design D15.5, D17.1).
+    {'imported', 'head_after', 'quarantine_ref', 'new_commits', 'authorship', 'error', 'review_paths'}: `authorship`
+    lists the commits that break the authorship rule, `error` why nothing was imported otherwise, `head_after` the
+    run's tip, `review_paths` what the supervisor reviews first (design D16.2). No branch, no `HEAD` and no work tree
+    moves, and nothing is pushed: the supervisor publishes the quarantine ref after reviewing it."""
+    common, base = record['common'], record['base']
+    found = {'imported': False, 'head_after': None, 'quarantine_ref': None, 'new_commits': [], 'authorship': [],
+             'error': None, 'review_paths': []}
     if exported.get('error'):
         found['error'] = f'export: {exported["error"]}'
         return found
@@ -431,7 +580,7 @@ def import_pack(record: dict, exported: dict) -> dict:
         found['error'] = 'export: no tip'
         return found
     if tip == base:
-        found.update(imported=True, head_after=_branch_tip(record))
+        found.update(imported=True, head_after=base)
         return found
     quarantine = None
     try:
@@ -440,41 +589,73 @@ def import_pack(record: dict, exported: dict) -> dict:
         if G.rev_parse(common, tip, extra=extra) != tip:
             raise IsolationError('the exported tip is not a commit of the pack')
         ancestor = subprocess.run(G.git_argv(['merge-base', '--is-ancestor', base, tip]), capture_output=True,
-                                  env=dict(G.git_environment(common, common), **extra), timeout=IMPORT_TIMEOUT_S)
+                                  env=dict(G.git_environment(common, common), **extra), timeout=IMPORT_TIMEOUT_S,
+                                  preexec_fn=_bounded)
         if ancestor.returncode:
             raise IsolationError('the run rewrote the history its branch started from')
-        G.git_output(['rev-list', '--objects', '--quiet', tip, f'^{base}'], git_dir=common, extra=extra,
-                     timeout=IMPORT_TIMEOUT_S)
         found['new_commits'] = G.rev_list(common, [tip], [base], timeout=IMPORT_TIMEOUT_S, extra=extra)
+        measure_new_objects(common, base, tip, found['new_commits'], extra, _caps(cfg))
         found['authorship'] = G.authorship_of(None, [tip], [base], tuple(record.get('identity') or ('', '')),
                                               git_dir=common, timeout=IMPORT_TIMEOUT_S, extra=extra)
         if found['authorship']:
             return found
         found['review_paths'] = import_checks(record, found['new_commits'], extra)
-        current = _branch_tip(record)
-        if current != base:
-            raise IsolationError(f'the branch moved during the run (now {str(current)[:12]}); nothing was imported')
+        ref = _quarantine_ref(common, record.get('run') or '')
         pack_dir = os.path.join(common, 'objects', 'pack')
         incoming = os.path.join(quarantine, 'pack')
         for name in sorted(os.listdir(incoming), key=lambda item: (item.endswith('.idx'), item)):
             os.rename(os.path.join(incoming, name), os.path.join(pack_dir, name))
-        # The ref only (design D16.1): no merge, no checkout, so no filter, hook or attribute the run wrote is ever
-        # resolved and no file of the run lands in a work tree. A checkout on the branch is detached first.
-        detached = _detach(common, branch, base)
-        try:
-            G.git_output(['update-ref', '-m', 'fallback run import', f'refs/heads/{branch}', tip, base],
-                         git_dir=common)
-        except G.GuardError:
-            _attach(common, branch, base, detached)
-            raise
-        found.update(imported=True, head_after=_branch_tip(record),
-                     detached=[_checkout_of(git_dir, common) for git_dir in detached])
+        # One new ref outside refs/heads, created only if it does not exist (design D17.1): no branch moves, no
+        # checkout is detached or written, so nothing the run wrote is resolved, checked out or run.
+        G.git_output(['update-ref', '-m', 'fallback run import (quarantine)', ref, tip, '0' * len(tip)],
+                     git_dir=common)
+        found.update(imported=True, head_after=tip, quarantine_ref=ref)
     except (IsolationError, G.GuardError, OSError, subprocess.SubprocessError) as exc:
         found['error'] = str(exc)[:300]
     finally:
         if quarantine:
             shutil.rmtree(quarantine, ignore_errors=True)
     return found
+
+
+def base_instructions(record: dict, out_path: str) -> str | None:
+    """Write the project's own rules as the reviewed base commit holds them (`CLAUDE.md` and `.claude/rules/**/*.md`,
+    regular blobs only, each at most 256 KiB and 1 MiB in all) to `out_path`, read with hardened git from the
+    developer's object store, never from the run's clone (design D17.3). The path, or None when there are none."""
+    common, base = record.get('common'), record.get('base')
+    if not common or not base:
+        return None
+    out = G.git_output(['ls-tree', '-r', '-z', '--full-tree', base, '--', 'CLAUDE.md', '.claude/rules'], git_dir=common,
+                 timeout=60)
+    wanted = []
+    for entry in out.split('\0'):
+        meta, _, path = entry.partition('\t')
+        words = meta.split()
+        if len(words) != 3 or words[1] != 'blob' or words[0] not in ('100644', '100755'):
+            continue
+        if path == 'CLAUDE.md' or (path.startswith('.claude/rules/') and path.endswith('.md')):
+            wanted.append((path, words[2]))
+    if not wanted:
+        return None
+    parts, total = [], 0
+    with TreeReader(common, {}, timeout=60) as reader:
+        for path, name in sorted(wanted, key=lambda item: (item[0] != 'CLAUDE.md', item[0])):
+            kind, size = reader.info(name)
+            if kind != 'blob' or size > INSTRUCTION_MAX_BYTES or total + size > INSTRUCTIONS_MAX_BYTES:
+                continue
+            reader.batch.stdin.write(name.encode() + b'\n')
+            reader.batch.stdin.flush()
+            reader.batch.stdout.readline()
+            content = reader.batch.stdout.read(size + 1)[:size]
+            total += size
+            parts.append(f'# {path} (the project\'s own instructions, as the reviewed branch holds them)\n\n'
+                         + content.decode('utf-8', errors='replace'))
+    if not parts:
+        return None
+    fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as fh:
+        fh.write('\n\n'.join(parts) + '\n')
+    return out_path
 
 
 # ------------------------------------------------------------------ destruction
@@ -538,21 +719,27 @@ def destroy(record: dict) -> bool:
 NO_RECORD = 'no private repository was recorded for the run'
 
 
-def settle(run_id: str, between=None) -> dict:
-    """Export, import with every check and remove the clone of a run that has ended, however it ended. `between`,
-    when given, runs after the export and before the import with the record (the runner's check: what it does to
-    the clone cannot change what is imported). The runner calls it, and so do `recover_lost` and `stop`; none of
-    them pushes (design D16.2). {'imported', 'head_after', 'new_commits', 'authorship', 'error', 'detached',
-    'review_paths', 'clone_removed'}."""
+def settle(run_id: str, between=None, cfg: dict | None = None) -> dict:
+    """Export, import with every check into a quarantine ref and remove the clone of a run that has ended, however it
+    ended. `between`, when given, runs after the export and before the import with the record (the runner's check:
+    what it does to the clone cannot change what is imported). The runner calls it, and so do `recover_lost` and
+    `stop`; none of them moves a branch or pushes (design D17.1). {'imported', 'head_after', 'quarantine_ref',
+    'new_commits', 'authorship', 'error', 'review_paths', 'clone_removed'}."""
     record = load(run_id)
     if record is None:
-        return {'imported': False, 'head_after': None, 'new_commits': [], 'authorship': [], 'error': NO_RECORD,
-                'detached': [], 'review_paths': [], 'clone_removed': True}
+        return {'imported': False, 'head_after': None, 'quarantine_ref': None, 'new_commits': [], 'authorship': [],
+                'error': NO_RECORD, 'review_paths': [], 'clone_removed': True}
+    if cfg is None:
+        try:
+            from . import config as C
+            cfg = C.load()
+        except Exception:
+            cfg = None
     try:
         exported = export(record, runs.run_dir(run_id))
         if between is not None:
             between(record)
-        found = import_pack(record, exported)
+        found = import_pack(record, exported, cfg)
     finally:
         removed = destroy(record)
     found['clone_removed'] = removed
@@ -565,16 +752,16 @@ def describe(found: dict) -> list[str]:
     if found.get('error'):
         lines.append(f'runner: import: {found["error"]}')
     elif found.get('imported') and found.get('new_commits'):
-        lines.append(f'runner: imported {len(found["new_commits"])} commit(s) onto the branch')
+        lines.append(f'runner: imported {len(found["new_commits"])} commit(s) into {found.get("quarantine_ref")}; '
+                     'the branch did not move')
     for problem in found.get('authorship') or []:
         lines.append(f'runner: authorship: {problem}')
     if found.get('clone_removed') is False:
         lines.append('runner: the private repository of the run could not be removed')
-    for checkout in found.get('detached') or []:
-        lines.append(f'runner: {checkout} was detached at the commit the run started from; nothing was checked out')
     if found.get('review_paths'):
         lines.append('runner: review before any checkout: ' + ', '.join(found['review_paths'][:20]))
     if found.get('imported') and found.get('new_commits'):
-        lines.append('runner: not published: the supervisor pushes the branch after reviewing it')
+        lines.append('runner: not published: the supervisor reviews the quarantine ref, then fast-forwards and '
+                     'pushes the branch')
     return lines
 
