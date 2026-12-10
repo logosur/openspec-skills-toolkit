@@ -15,6 +15,7 @@ import fnmatch
 import os
 import re
 import resource
+import signal
 import shutil
 import stat
 import subprocess
@@ -214,6 +215,21 @@ def export_command(record: dict, git_args: list[str], bwrap: str | None = None,
     return argv, env
 
 
+def _exit_reason(code: int) -> str:
+    """`exit N`, or the signal that ended the process (a size or time limit says which)."""
+    if code < 0:
+        try:
+            return 'killed by ' + signal.Signals(-code).name
+        except ValueError:
+            return f'killed by signal {-code}'
+    if code > 128:
+        try:
+            return f'exit {code}: {signal.Signals(code - 128).name} in the sandbox'
+        except ValueError:
+            pass
+    return f'exit {code}'
+
+
 def _limit_size():
     resource.setrlimit(resource.RLIMIT_FSIZE, (EXPORT_MAX_BYTES, EXPORT_MAX_BYTES))
 
@@ -250,8 +266,9 @@ def export(record: dict, out_dir: str) -> dict:
         finally:
             os.close(fd)
         if done.returncode:
-            raise IsolationError('the run\'s new objects cannot be packed: '
-                                 + done.stderr.decode(errors='replace').strip()[:200])
+            raise IsolationError('the run\'s new objects cannot be packed (' + _exit_reason(done.returncode) + ')'
+                                 + (': ' + done.stderr.decode(errors='replace').strip()[:200]
+                                    if done.stderr.strip() else ''))
         found['pack'] = path
     except (IsolationError, OSError, subprocess.SubprocessError) as exc:
         found['error'] = str(exc)[:300]
