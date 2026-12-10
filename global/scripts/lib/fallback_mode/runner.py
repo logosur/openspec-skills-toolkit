@@ -283,8 +283,8 @@ def own_memory_cgroup() -> str | None:
     return directory if _memory_backed(directory) is not None else None
 
 
-# How many polls in a row the run's disks must have lost more than the cap before the run is stopped for it (design
-# D18.9): one poll may fall between another process's write of a file and its removal.
+# How many polls in a row the run's disks must have lost more than the cap and the margin before the run is stopped for
+# it (design D18.9, D18.10): one poll may fall between another process's write of a file and its removal.
 DISK_UNEXPLAINED_POLLS = 2
 # Why the watchdog stopped a process, as its output says it (design D18.9).
 DISK_WHY = {
@@ -294,9 +294,10 @@ DISK_WHY = {
     'memory': 'the files it keeps in memory could not be measured',
     'error': 'the watchdog could not measure what it wrote ({error})',
     'unexplained': ('its disks lost {lost} MiB since it started, {unexplained} MiB more than the walk measured it '
-                    'wrote ({measured} MiB), past the {budget} MiB it may hold: what no walk can see (a deleted file '
-                    'kept open or in flight) counts against runs.disk_max_mib, and so does what other processes '
-                    'wrote to the same disks meanwhile (if the unexplained part is theirs, the stop may be false)'),
+                    'wrote ({measured} MiB), past the {budget} MiB runs.disk_max_mib and runs.disk_foreign_margin_mib '
+                    'allow together: what no walk can see (a deleted file kept open or in flight) counts against '
+                    'them, and so does what other processes wrote to the same disks meanwhile (if the unexplained '
+                    'part is theirs, the stop may be false)'),
 }
 
 
@@ -319,10 +320,11 @@ class DiskWatchdog:
     The free space of the run's disks bounds what no walk sees (design D18.9, D18.10): what they lost since the
     watchdog was made holds what the walk measures the run wrote and what nobody the walk can name wrote (a deleted
     file in a file table `/proc` does not show, on a device the walk does not know, or living only inside a message
-    in flight). That net loss, with the memory-backed growth, past the cap at `DISK_UNEXPLAINED_POLLS` polls in a
-    row stops the process for the cap: seen and unseen together never pass it, as far as the net loss can tell.
-    Another process that writes to the same disks counts against the run as well: a residual of use, fail closed;
-    one that frees space on them masks as much (the residual design D18.10 accepts, bounded by the floor).
+    in flight). That net loss, with the memory-backed growth, past the cap plus `runs.disk_foreign_margin_mib` at
+    `DISK_UNEXPLAINED_POLLS` polls in a row stops the process for the cap: seen and unseen together never pass them,
+    as far as the net loss can tell. Another process that writes to the same disks past the margin counts against
+    the run as well: a residual of use, fail closed; one that frees space on them masks as much (the residual design
+    D18.10 accepts, bounded by the floor).
 
     Files in memory count as well. In the run's own unit, what its cgroup holds in memory-backed files (every tmpfs
     of every layer, shared memory, memfd) beyond its size when the watchdog was made is read at every poll, each
@@ -347,17 +349,21 @@ class DiskWatchdog:
         self.memory_start = self.memory_then = _memory_backed(self.memory) if self.memory else 0
         reserve = 0 if self.memory else B.tmpfs_reserve(runs_cfg)
         self.limit = self.start + self.cap - reserve
-        # The bound of the net loss rule (design D18.10). `lost`, the net drop of the free space of the run's disks,
-        # already holds every byte the run wrote there that the walk sees (a visible byte lowers the free space too),
-        # so the rule compares `lost` itself, never `lost` plus what the walk measured, with the cap: each byte counts
-        # once, seen or not. Only the memory-backed growth, which is on no disk of the run, is added to it.
-        self.loss_limit = self.limit - self.start
+        # The bound of the net loss rule (design D18.10): `lost + growth > cap - reserve + margin`. `lost`, the net
+        # drop of the free space of the run's disks, already holds every byte the run wrote there that the walk sees
+        # (a visible byte lowers the free space too), so the rule compares `lost` itself, never `lost` plus what the
+        # walk measured: each byte counts once, seen or not. Only the memory-backed growth, which is on no disk of the
+        # run, is added to it. `runs.disk_foreign_margin_mib` is room for what other processes write to the same
+        # disks meanwhile; the walk still holds what the run is seen to write to the cap alone, so the margin widens
+        # only what may stay unseen, by as much. With a margin of 0, seen and unseen share the cap.
+        self.margin = runs_cfg.get('disk_foreign_margin_mib', 0) * MIB
+        self.loss_limit = self.limit - self.start + self.margin
         self.room = None        # what the run could still write at the last walk
         self.entries_room = None
         self.free_then = {}     # the free bytes of each disk just before that walk
         self.entries_then = {}  # and its free entries (`f_favail`)
         self.measured = 0       # what that walk measured the run wrote on disk since the watchdog was made
-        self.streak = 0         # polls in a row whose disks lost more than the cap
+        self.streak = 0         # polls in a row whose disks lost more than the cap and the margin
 
     def roots(self) -> list[str]:
         named = self.others() if callable(self.others) else self.others
@@ -390,8 +396,8 @@ class DiskWatchdog:
     def poll(self, pid: int | None, walk: bool) -> str | None:
         """The reason to stop the process `pid` (with its descendants), or None. Without `walk`, only the free
         space and entries of the disks are read, and the tree is walked only when they lost more than the run's room
-        since the last walk (another process may have written it: the walk tells), or more than the cap since the
-        start. A poll that fails in any other way counts as past the cap."""
+        since the last walk (another process may have written it: the walk tells), or more than the cap and the
+        margin since the start. A poll that fails in any other way counts as past the cap."""
         try:
             return self._poll(pid, walk)
         except Exception as exc:
