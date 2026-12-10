@@ -930,14 +930,15 @@ class AccountSwitchTest(unittest.TestCase):
         self.lock(session_id='local_boss', ago=120)
         self.assertEqual(self.selected(folder), {'local_boss': 'watcher'})
 
-    def test_a_stale_heartbeat_a_paused_watcher_an_archived_or_own_session_are_left_out(self):
+    def test_a_stale_heartbeat_an_archived_or_own_session_are_left_out_but_a_paused_watcher_is_not(self):
         self.idle('boss')
         folder = self.record('boss')
         self.lock(session_id='local_boss', ago=7 * 3600)
         self.assertEqual(self.selected(folder), {})
         self.lock(session_id='local_boss', ago=60)
         self.assertEqual(self.selected(folder), {'local_boss': 'watcher'})
-        self.assertEqual(self.selected(folder, paused=('/work/demo',)), {})   # its watcher only sleeps in a pause
+        # 2026-12-10: a paused supervisor keeps its watcher armed (sleeping), and the switch killed it
+        self.assertEqual(self.selected(folder, paused=('/work/demo',)), {'local_boss': 'watcher'})
         self.assertEqual(self.selected(folder, own='local_boss'), {})
         folder = self.record('boss', isArchived=True)
         self.assertEqual(self.selected(folder), {})
@@ -960,9 +961,9 @@ class AccountSwitchTest(unittest.TestCase):
         self.lock(session_id='local_boss', closer='local_closer')
         self.assertEqual(self.selected(folder), {'local_boss': 'hard', 'local_closer': 'soft'})
 
-    def test_a_paused_project_keeps_its_cut_sessions_marked_but_not_its_watcher(self):
+    def test_a_paused_project_keeps_its_cut_sessions_and_its_watcher_marked(self):
         # 2026-12-10, his order: every project, every session. A paused project only runs his own orders, so a session
-        # of it cut mid-turn is listed (marked paused); its supervisor idle on its watcher is not, the pause holds it.
+        # of it cut mid-turn is listed (marked paused), and so is its supervisor idle on the watcher the switch killed.
         self.idle('boss')
         self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
         self.transcript('soft1', [user('x'), answer('Lanzo los tests.'), user('[tool_result]')])
@@ -972,7 +973,7 @@ class AccountSwitchTest(unittest.TestCase):
         self.lock(session_id='local_boss')
         rows = {s['sessionId']: s for s in self.module_rows(folder, paused=('/work/demo',))}
         self.assertEqual({k: (v['kind'], v.get('paused')) for k, v in rows.items()},
-                         {'local_hard1': ('hard', True), 'local_soft1': ('soft', True)})
+                         {'local_boss': ('watcher', True), 'local_hard1': ('hard', True), 'local_soft1': ('soft', True)})
         rows = {s['sessionId']: s for s in self.module_rows(folder)}
         self.assertEqual({k: (v['kind'], v.get('paused')) for k, v in rows.items()},
                          {'local_boss': ('watcher', None), 'local_hard1': ('hard', None), 'local_soft1': ('soft', None)})
@@ -989,8 +990,12 @@ class AccountSwitchTest(unittest.TestCase):
         mod = self.module()
         rows = [{'sessionId': 'local_a', 'cliSessionId': 'a', 'title': 'a', 'kind': 'soft'},
                 {'sessionId': 'local_b', 'cliSessionId': 'b', 'title': 'b', 'kind': 'hard', 'paused': True},
-                {'sessionId': 'local_c', 'cliSessionId': 'c', 'title': 'c', 'kind': 'tasks', 'paused': True}]
+                {'sessionId': 'local_c', 'cliSessionId': 'c', 'title': 'c', 'kind': 'tasks', 'paused': True},
+                {'sessionId': 'local_d', 'cliSessionId': 'd', 'title': 'd', 'kind': 'watcher'},
+                {'sessionId': 'local_e', 'cliSessionId': 'e', 'title': 'e', 'kind': 'watcher', 'paused': True}]
         lines = mod.send_blocks(rows)
+        self.assertEqual(self.sent_text(lines, 'local_d'), mod.watcher_text())
+        self.assertEqual(self.sent_text(lines, 'local_e'), mod.watcher_text() + mod.PAUSED_WATCHER_NOTE)
         self.assertEqual(self.sent_text(lines, 'local_a'), mod.resume_text())
         self.assertEqual(self.sent_text(lines, 'local_b'), mod.resume_text() + mod.PAUSED_NOTE)
         self.assertEqual(self.sent_text(lines, 'local_c'), mod.tasks_text() + mod.PAUSED_NOTE)
