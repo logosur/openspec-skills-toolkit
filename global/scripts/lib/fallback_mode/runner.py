@@ -293,6 +293,13 @@ DISK_WHY = {
     'statfs': 'the free space of its disks could not be read',
     'memory': 'the files it keeps in memory could not be measured',
     'error': 'the watchdog could not measure what it wrote ({error})',
+    'entries': ('it made more files and directories than runs.checkout_max_entries plus '
+                'runs.import_max_growth_entries allow ({cap}), the deleted ones it keeps open counted'),
+    'unexplained_entries': ('its disks have {lost} more entries (files and directories) in use since it started, '
+                            '{unexplained} more than the walk counted it made ({made}): with the {start} it started '
+                            'with, past the {cap} runs.checkout_max_entries plus runs.import_max_growth_entries allow. '
+                            'What no walk can see (a deleted file kept open or in flight) counts against them, and so '
+                            'do the files other processes made on the same disks meanwhile'),
     'unexplained': ('its disks lost {lost} MiB since it started, {unexplained} MiB more than the walk measured it '
                     'wrote ({measured} MiB), past the {budget} MiB runs.disk_max_mib and runs.disk_foreign_margin_mib '
                     'allow together: what no walk can see (a deleted file kept open or in flight) counts against '
@@ -307,6 +314,7 @@ class _Found:
 
     def __init__(self):
         self.entries, self.devices = 0, set()
+        self.over_entries = False   # the walk stopped at the entries cap
 
 
 class DiskWatchdog:
@@ -324,7 +332,9 @@ class DiskWatchdog:
     `DISK_UNEXPLAINED_POLLS` polls in a row stops the process for the cap: seen and unseen together never pass them,
     as far as the net loss can tell. Another process that writes to the same disks past the margin counts against
     the run as well: a residual of use, fail closed; one that frees space on them masks as much (the residual design
-    D18.10 accepts, bounded by the floor).
+    D18.10 accepts, bounded by the floor). The entries in use on those disks bound in the same way the files and
+    directories no walk sees, bytes or not (an inode kept open after deletion or in flight), against the entries
+    cap; each deleted inode the process tree keeps open counts as an entry of the walk.
 
     Files in memory count as well. In the run's own unit, what its cgroup holds in memory-backed files (every tmpfs
     of every layer, shared memory, memfd) beyond its size when the watchdog was made is read at every poll, each
@@ -339,12 +349,14 @@ class DiskWatchdog:
         self.cap = runs_cfg['disk_max_mib'] * MIB
         self.why = None
         self.free_start = {}    # the free bytes of each disk (by the device of a root) when first seen
+        self.entries_used_start = {}   # and its entries (inodes) in use
         try:
             self._disks()
         except OSError:
             pass                # the first poll reads them again, and stops the process if it cannot
-        seen = set()
-        self.start = sum(_disk_use(root, None, self.entries_cap, seen) or 0 for root in self.roots())
+        seen, found = set(), _Found()
+        self.start = sum(_disk_use(root, None, self.entries_cap, seen, found) or 0 for root in self.roots())
+        self.entries_start = found.entries   # what the walk counted at the start
         self.memory = own_memory_cgroup()
         self.memory_start = self.memory_then = _memory_backed(self.memory) if self.memory else 0
         reserve = 0 if self.memory else B.tmpfs_reserve(runs_cfg)
@@ -361,9 +373,10 @@ class DiskWatchdog:
         self.room = None        # what the run could still write at the last walk
         self.entries_room = None
         self.free_then = {}     # the free bytes of each disk just before that walk
-        self.entries_then = {}  # and its free entries (`f_favail`)
+        self.entries_then = {}  # and its entries in use
         self.measured = 0       # what that walk measured the run wrote on disk since the watchdog was made
         self.streak = 0         # polls in a row whose disks lost more than the cap and the margin
+        self.entries_streak = 0   # polls in a row whose disks lost more entries than the entries cap leaves
 
     def roots(self) -> list[str]:
         named = self.others() if callable(self.others) else self.others
@@ -373,8 +386,8 @@ class DiskWatchdog:
         return self.poll(pid, True)
 
     def _disks(self) -> tuple[list[str], dict, dict]:
-        """(the roots that exist, the free bytes and the free entries of each of their disks, keyed by device). A root
-        that goes away while it is read is left out; any other error raises."""
+        """(the roots that exist, the free bytes and the entries in use of each of their disks, keyed by device). A
+        root that goes away while it is read is left out; any other error raises."""
         present, free, entries = [], {}, {}
         for root in self.roots():
             try:
@@ -382,11 +395,12 @@ class DiskWatchdog:
                     continue
                 device = os.stat(root).st_dev
                 free[device] = I.free_bytes(root)
-                entries[device] = I.free_entries(root)
+                entries[device] = I.used_entries(root)
             except (FileNotFoundError, NotADirectoryError):
                 continue
             present.append(root)
             self.free_start.setdefault(device, free[device])
+            self.entries_used_start.setdefault(device, entries[device])
         return present, free, entries
 
     def _stop(self, reason: str, why: str) -> str:
@@ -411,6 +425,14 @@ class DiskWatchdog:
         if any(value < self.floor for value in free.values()):
             return self._stop('disk_full', DISK_WHY['floor'])
         lost = sum(self.free_start[device] - value for device, value in free.items())
+        # The entries rule, like the bytes one (design D18.10): the entries (inodes) the disks put in use since the
+        # start hold every file and directory the run made that the walk counts and every one it cannot see (an inode
+        # kept open after deletion, or in flight), so the entries counted at the start plus that growth, never plus
+        # what the walk counts, are compared with the entries cap. The inodes in use, not the free ones: a file
+        # system that sizes its inode table from its free space (XFS) loses free inodes to every byte written. No
+        # margin for others: the cap is on the whole count, a million entries by default.
+        entries_lost = sum(value - self.entries_used_start[device] for device, value in entries.items())
+        entries_over = self.entries_start + entries_lost > self.entries_cap
         memory = 0
         if self.memory:
             memory = _memory_backed(self.memory)
@@ -419,27 +441,30 @@ class DiskWatchdog:
         growth = max(0, memory - self.memory_start)
         if not walk and self.room is not None:
             since = max((self.free_then.get(device, value) - value for device, value in free.items()), default=0)
-            made = max((self.entries_then.get(device, value) - value for device, value in entries.items()),
+            made = max((value - self.entries_then.get(device, value) for device, value in entries.items()),
                        default=0)
             if since + max(0, memory - self.memory_then) <= self.room and made <= self.entries_room \
-                    and lost + growth <= self.loss_limit:
-                self.streak = 0
+                    and lost + growth <= self.loss_limit and not entries_over:
+                self.streak = self.entries_streak = 0
                 return None
         disk, seen, found = 0, set(), _Found()
         for root in present:
-            used = _disk_use(root, self.limit - growth - disk, self.entries_cap, seen, found)
+            used = _disk_use(root, self.limit - growth - disk, self.entries_cap - found.entries, seen, found)
             if used is None:
-                return self._stop('disk_cap', DISK_WHY['walk'])
+                return self._stop('disk_cap', DISK_WHY['entries' if found.over_entries else 'walk'].format(
+                    cap=self.entries_cap))
             disk += used
         if pid is not None:
             try:
                 devices = {os.stat(root).st_dev for root in present} | found.devices
             except OSError:
                 return self._stop('disk_cap', DISK_WHY['walk'])
-            held = _held_deleted(pid, devices, seen)
+            held = _held_deleted(pid, devices, seen, found=found)
             if held is None:
                 return self._stop('disk_cap', DISK_WHY['walk'])
             disk += held
+        if found.entries > self.entries_cap:
+            return self._stop('disk_cap', DISK_WHY['entries'].format(cap=self.entries_cap))
         if growth + disk > self.limit:
             return self._stop('disk_cap', DISK_WHY['walk'])
         self.measured = disk - self.start
@@ -448,6 +473,12 @@ class DiskWatchdog:
             return self._stop('disk_cap', DISK_WHY['unexplained'].format(
                 lost=lost // MIB, unexplained=(lost - self.measured) // MIB, measured=self.measured // MIB,
                 budget=self.loss_limit // MIB))
+        self.entries_streak = self.entries_streak + 1 if entries_over else 0
+        if self.entries_streak >= DISK_UNEXPLAINED_POLLS:
+            made = found.entries - self.entries_start
+            return self._stop('disk_cap', DISK_WHY['unexplained_entries'].format(
+                lost=entries_lost, unexplained=entries_lost - made, made=made, start=self.entries_start,
+                cap=self.entries_cap))
         self.room, self.entries_room = self.limit - growth - disk, self.entries_cap - found.entries
         self.free_then, self.entries_then, self.memory_then = free, entries, memory
         return None
@@ -572,11 +603,14 @@ def _mapped_deleted(process: int, devices: set) -> set:
     return found
 
 
-def _held_deleted(pid: int, devices: set, seen: set, budget: int = PROBE_BUDGET) -> int | None:
+def _held_deleted(pid: int, devices: set, seen: set, budget: int = PROBE_BUDGET, found: _Found | None = None) \
+        -> int | None:
     """The blocks of the regular files on `devices` that `pid` or a descendant (any of their threads, which may
     hold a file table of their own) keeps open after deleting them, each once per `seen`; None when the walk cannot
     tell (design D18.9): a file table neither `/proc` lists nor `pidfd_getfd` reads, a map it cannot read, or a
-    deleted file on those disks that a process still maps but no descriptor holds, whose size nothing shows."""
+    deleted file on those disks that a process still maps but no descriptor holds, whose size nothing shows. Each
+    deleted inode on those disks it keeps open, of any type and with or without blocks, adds one to `found.entries`
+    when `found` is given (design D18.10: an empty file still holds an inode)."""
     total, tries, tree = 0, _Budget(budget), _process_tree(pid)
     try:
         for process in tree:
@@ -587,16 +621,18 @@ def _held_deleted(pid: int, devices: set, seen: set, budget: int = PROBE_BUDGET)
             for thread in threads:
                 table = f'/proc/{process}/task/{thread}/fd'
                 try:
-                    found = list(_listed_table(table))
+                    listed = list(_listed_table(table))
                 except FileNotFoundError:
                     continue
                 except PermissionError:
-                    found = list(_probed_table(process, thread, tries))
-                for info in found:
-                    if not stat.S_ISREG(info.st_mode) or info.st_nlink or info.st_dev not in devices:
+                    listed = list(_probed_table(process, thread, tries))
+                for info in listed:
+                    if info.st_nlink or info.st_dev not in devices or (info.st_dev, info.st_ino) in seen:
                         continue
-                    if (info.st_dev, info.st_ino) not in seen:
-                        seen.add((info.st_dev, info.st_ino))
+                    seen.add((info.st_dev, info.st_ino))
+                    if found is not None:
+                        found.entries += 1
+                    if stat.S_ISREG(info.st_mode):
                         total += info.st_blocks * 512
         for process in tree:
             try:
@@ -727,7 +763,11 @@ def _disk_use(root: str, limit: int | None, entries_cap: int, seen: set | None =
                             total += info.st_blocks * 512
                         if found is not None and stat.S_ISREG(info.st_mode):
                             found.devices.add(info.st_dev)
-                        if (limit is not None and total > limit) or entries > entries_cap:
+                        if entries > entries_cap:
+                            if found is not None:
+                                found.over_entries = True
+                            return None
+                        if limit is not None and total > limit:
                             return None
             if not frames:
                 if found is not None:

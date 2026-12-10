@@ -7289,8 +7289,8 @@ class DiskWatchdogPollTests(Base):
         super().setUp()
         self.clone = os.path.join(self.tmp, 'clone')
         os.makedirs(self.clone)
-        self.free = {'bytes': 1 << 30, 'entries': 1 << 20}
-        for name, key in (('free_bytes', 'bytes'), ('free_entries', 'entries')):
+        self.free = {'bytes': 1 << 30, 'used': 1 << 10}   # free bytes, and entries (inodes) in use
+        for name, key in (('free_bytes', 'bytes'), ('used_entries', 'used')):
             patch = mock.patch.object(RUN.I, name, side_effect=lambda path, key=key: self.free[key])
             patch.start()
             self.addCleanup(patch.stop)
@@ -7350,12 +7350,30 @@ class DiskWatchdogPollTests(Base):
                       self.watchdog.why)
 
     def test_files_made_past_the_entries_left_are_walked_even_when_no_byte_was_lost(self):
-        self.free['entries'] -= self.watchdog.entries_room
+        self.free['used'] += self.watchdog.entries_room
         self.assertIsNone(self.watchdog.poll(None, False))
         self.walked.assert_not_called()
-        self.free['entries'] -= 1
+        self.free['used'] += 1
         self.assertIsNone(self.watchdog.poll(None, False))
         self.assertEqual(self.walked.call_count, 1)
+
+    def test_entries_no_walk_explains_past_the_entries_cap_stop_the_run_at_the_second_poll_in_a_row(self):
+        """Review ten, minor 1 (design D18.10): inodes the run holds with no byte and no name (empty files deleted and
+        kept open, or in flight) are counted by nobody else. The entries the disks put in use since the start, with
+        those the walk counted then, past the entries cap at two polls in a row stop the run, and the reason names
+        the entries."""
+        cap = self.watchdog.entries_cap
+        self.free['used'] += cap - self.watchdog.entries_start   # up to the cap: nothing past it
+        for _ in range(3):
+            self.assertIsNone(self.watchdog.poll(None, False))
+        self.free['used'] += 1
+        self.assertIsNone(self.watchdog.poll(None, False), 'one poll is not enough: it may be another process')
+        self.assertEqual(self.watchdog.entries_streak, 1)
+        self.assertEqual(self.watchdog.poll(None, False), 'disk_cap')
+        self.assertIn('more entries (files and directories) in use since it started', self.watchdog.why)
+        self.assertIn(f'past the {cap} runs.checkout_max_entries plus runs.import_max_growth_entries allow',
+                      self.watchdog.why)
+        self.assertNotIn('MiB', self.watchdog.why)
 
 
 class DiskWatchdogNetLossTests(Base):
@@ -7383,9 +7401,10 @@ class DiskWatchdogNetLossTests(Base):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def watchdog(self, cap_mib, margin_mib=0):
+    def watchdog(self, cap_mib, margin_mib=0, **runs_over):
         cfg = C.load()
-        cfg['runs'] = dict(cfg['runs'], disk_max_mib=cap_mib, disk_min_free_mib=1, disk_foreign_margin_mib=margin_mib)
+        cfg['runs'] = dict(cfg['runs'], disk_max_mib=cap_mib, disk_min_free_mib=1, disk_foreign_margin_mib=margin_mib,
+                           **runs_over)
         return RUN.disk_watchdog(self.clone, cfg)
 
     def write(self, name, mib):
@@ -7393,16 +7412,18 @@ class DiskWatchdogNetLossTests(Base):
             for _ in range(mib):
                 fh.write(b'\1' * RUN.MIB)
 
-    def in_flight(self, mib):
-        """`mib` MiB in deleted files of the clone whose only reference is a message in flight."""
+    def in_flight(self, mib, step=4):
+        """`mib` MiB in deleted files of the clone whose only reference is a message in flight, `step` MiB each
+        (with `step` 0, `mib` empty files)."""
         left, right = socket.socketpair()
         self.addCleanup(right.close)
         self.addCleanup(left.close)
-        for index in range(0, mib, 4):
+        for index in range(0, mib, step or 1):
             name = os.path.join(self.clone, f'flight-{index}.bin')
             fd = os.open(name, os.O_CREAT | os.O_WRONLY, 0o600)
             try:
-                os.write(fd, b'\2' * (min(4, mib - index) * RUN.MIB))
+                if step:
+                    os.write(fd, b'\2' * (min(step, mib - index) * RUN.MIB))
                 socket.send_fds(left, [b'x'], [fd])
             finally:
                 os.close(fd)
@@ -7432,6 +7453,21 @@ class DiskWatchdogNetLossTests(Base):
         self.in_flight(20)
         self.assertIsNone(self.polls(watchdog))
         self.assertEqual(watchdog.streak, 0)
+
+    def test_empty_inodes_in_flight_past_the_entries_cap_are_stopped_for_entries(self):
+        """Review ten, minor 1 (design D18.10): inodes with no byte whose only reference is a message in flight are
+        in no file table and no walk; the entries in use on the run's disks count them, at two polls in a row."""
+        caps = {'checkout_max_entries': 40, 'import_max_growth_entries': 10}
+        with self.subTest('30 held, under the 50 entries of the cap'):
+            watchdog = self.watchdog(64, **caps)
+            self.in_flight(30, step=0)
+            self.assertIsNone(self.polls(watchdog))
+        with self.subTest('60 more held, past it'):
+            watchdog = self.watchdog(64, **caps)
+            self.in_flight(60, step=0)
+            self.assertEqual(os.listdir(self.clone), [])
+            self.assertEqual(self.polls(watchdog), 'disk_cap')
+            self.assertIn('more entries (files and directories) in use since it started', watchdog.why)
 
     def test_the_margin_for_others_writes_is_shared_with_what_no_walk_sees(self):
         """Design D18.10 (panel, option D): `runs.disk_foreign_margin_mib` leaves room for what other processes
@@ -7654,6 +7690,37 @@ class RunDiskBoundTests(RunBase):
         # a plain process that holds nothing deleted is not stopped
         taken, stopped, output = self.watched_run('import time\ntime.sleep(3)\nprint("ENDED")\n', disk_max_mib=64)
         self.assertEqual((stopped, output.strip()), (None, 'ENDED'))
+
+    def test_disk_deleted_inodes_held_open_without_bytes_count_as_entries(self):
+        """Review ten, minor 1 (design D18.10): each deleted inode the run's process tree keeps open is an entry of
+        the walk, bytes or not, so a run that holds more empty files than the entries cap is stopped at the next walk,
+        and the reason names the entries, not the bytes."""
+        clone = os.path.join(self.tmp, 'held-inodes')
+        os.makedirs(clone)
+        cfg = C.load()
+        cfg['runs'] = dict(cfg['runs'], disk_max_mib=64, disk_min_free_mib=0, checkout_max_entries=40,
+                           import_max_growth_entries=10)
+        for count, expected in ((30, None), (60, 'disk_cap')):
+            with self.subTest(held=count):
+                watchdog = RUN.disk_watchdog(clone, cfg)
+                child = subprocess.Popen([sys.executable, '-c', (
+                    'import os, sys, time\n'
+                    'held = []\n'
+                    f'for index in range({count}):\n'
+                    '    held.append(os.open(f"empty-{index}", os.O_CREAT | os.O_WRONLY, 0o600))\n'
+                    '    os.unlink(f"empty-{index}")\n'
+                    'print("READY", flush=True)\n'
+                    'time.sleep(60)\n')], cwd=clone, stdout=subprocess.PIPE, text=True)
+                try:
+                    self.assertEqual(child.stdout.readline().strip(), 'READY')
+                    self.assertEqual(os.listdir(clone), [])
+                    self.assertEqual(watchdog.poll(child.pid, True), expected, watchdog.why)
+                    if expected:
+                        self.assertIn('more files and directories than runs.checkout_max_entries', watchdog.why)
+                finally:
+                    child.kill()
+                    child.wait()
+                    child.stdout.close()
 
     NOT_DUMPABLE = 'import ctypes\nctypes.CDLL(None).prctl(4, 0, 0, 0, 0)   # PR_SET_DUMPABLE 0\n'
 
