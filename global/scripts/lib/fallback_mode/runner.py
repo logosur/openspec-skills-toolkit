@@ -151,6 +151,9 @@ OUTPUT_MAX_BYTES = 4 * 1024 * 1024
 DISK_POLL_S = 30
 DISK_FAST_S = 1
 MIB = 1024 * 1024
+# How long a stopped process group has between SIGTERM and SIGKILL, and what its leader left behind once it is gone.
+KILL_GRACE_S = 10.0
+LEFTOVER_GRACE_S = 2.0
 
 
 class _Head:
@@ -222,7 +225,7 @@ def bounded_run(argv: list[str], timeout: float, cwd: str | None = None, env: di
             break
         time.sleep(0.2)
     process.wait()
-    _kill_group(process, grace=2.0)   # whatever the process left behind in its group goes with it
+    _kill_group(process, grace=LEFTOVER_GRACE_S)   # whatever the process left behind in its group goes with it
     code = 124 if stopped == 'timeout' else process.returncode
     texts = out.text(), err.text()
     for stream in (process.stdin, process.stdout, process.stderr):
@@ -276,6 +279,30 @@ def own_memory_cgroup() -> str | None:
     return directory if _memory_backed(directory) is not None else None
 
 
+# How many polls in a row the run's disks must have lost more than the walk measures plus the cap before the run is
+# stopped for it (design D18.9): one poll may fall between another process's write of a file and its removal.
+DISK_UNEXPLAINED_POLLS = 2
+# Why the watchdog stopped a process, as its output says it (design D18.9).
+DISK_WHY = {
+    'walk': 'it wrote more than runs.disk_max_mib, or part of what it wrote could not be measured',
+    'floor': 'the disk kept less than runs.disk_min_free_mib free',
+    'statfs': 'the free space of its disks could not be read',
+    'memory': 'the files it keeps in memory could not be measured',
+    'error': 'the watchdog could not measure what it wrote ({error})',
+    'unexplained': ('its disks lost {lost} MiB since it started, {unexplained} MiB more than the walk measured it '
+                    'wrote: what no walk can see (a deleted file kept open or in flight) counts against '
+                    'runs.disk_max_mib'),
+}
+
+
+class _Found:
+    """What one walk saw besides the bytes: how many entries, and the devices its files report (on an overlay, a
+    file's device is its layer's, not the directory's)."""
+
+    def __init__(self):
+        self.entries, self.devices = 0, set()
+
+
 class DiskWatchdog:
     """The disk watchdog of `bounded_run` (design D18, D18.9): the reason to stop a process that has written more
     than `runs.disk_max_mib` into its clone and the directories `others` names beyond their size when it was made,
@@ -284,24 +311,41 @@ class DiskWatchdog:
     Each is walked without following a link and no further than its bound; the files the process and its
     descendants hold open after deleting them count too. What the watchdog cannot measure counts as past the cap.
 
+    The free space of the run's disks bounds what no walk sees (design D18.9): what they lost since the watchdog was
+    made, less what the walk measures the run wrote since then, is written by nobody the walk can name (a deleted
+    file in a file table `/proc` does not show, on a device the walk does not know, or living only inside a message
+    in flight). Past the cap at `DISK_UNEXPLAINED_POLLS` polls in a row, the process is stopped for the cap. Another
+    process that writes to the same disks counts against the run as well: a residual of use, fail closed.
+
     Files in memory count as well. In the run's own unit, what its cgroup holds in memory-backed files (every tmpfs
     of every layer, shared memory, memfd) beyond its size when the watchdog was made is read at every poll, each
     second; elsewhere the private temporary file systems of the sandbox, which the kernel keeps to their size, take
-    their whole size off the cap (`sandbox.tmpfs_reserve`)."""
+    their whole size off the cap (`sandbox.tmpfs_reserve`). `why` says, in words, why it stopped the process."""
 
     def __init__(self, clone: str, cfg: dict, others=()):
         runs_cfg = cfg['runs']
         self.clone, self.others = clone, others
         self.entries_cap = runs_cfg['checkout_max_entries'] + runs_cfg['import_max_growth_entries']
         self.floor = runs_cfg['disk_min_free_mib'] * MIB
+        self.cap = runs_cfg['disk_max_mib'] * MIB
+        self.why = None
+        self.free_start = {}    # the free bytes of each disk (by the device of a root) when first seen
+        try:
+            self._disks()
+        except OSError:
+            pass                # the first poll reads them again, and stops the process if it cannot
         seen = set()
-        start = sum(_disk_use(root, None, self.entries_cap, seen) or 0 for root in self.roots())
+        self.start = sum(_disk_use(root, None, self.entries_cap, seen) or 0 for root in self.roots())
         self.memory = own_memory_cgroup()
         self.memory_start = self.memory_then = _memory_backed(self.memory) if self.memory else 0
         reserve = 0 if self.memory else B.tmpfs_reserve(runs_cfg)
-        self.limit = start + runs_cfg['disk_max_mib'] * MIB - reserve
+        self.limit = self.start + self.cap - reserve
         self.room = None        # what the run could still write at the last walk
-        self.free_then = {}     # the free bytes of each root's disk just before that walk
+        self.entries_room = None
+        self.free_then = {}     # the free bytes of each disk just before that walk
+        self.entries_then = {}  # and its free entries (`f_favail`)
+        self.measured = 0       # what that walk measured the run wrote on disk since the watchdog was made
+        self.streak = 0         # polls in a row whose disks lost more than the walk measured plus the cap
 
     def roots(self) -> list[str]:
         named = self.others() if callable(self.others) else self.others
@@ -310,44 +354,84 @@ class DiskWatchdog:
     def __call__(self, pid: int | None = None) -> str | None:
         return self.poll(pid, True)
 
+    def _disks(self) -> tuple[list[str], dict, dict]:
+        """(the roots that exist, the free bytes and the free entries of each of their disks, keyed by device). A root
+        that goes away while it is read is left out; any other error raises."""
+        present, free, entries = [], {}, {}
+        for root in self.roots():
+            try:
+                if not os.path.isdir(root):
+                    continue
+                device = os.stat(root).st_dev
+                free[device] = I.free_bytes(root)
+                entries[device] = I.free_entries(root)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            present.append(root)
+            self.free_start.setdefault(device, free[device])
+        return present, free, entries
+
+    def _stop(self, reason: str, why: str) -> str:
+        self.why = why
+        return reason
+
     def poll(self, pid: int | None, walk: bool) -> str | None:
         """The reason to stop the process `pid` (with its descendants), or None. Without `walk`, only the free
-        space of the disks is read, and the tree is walked only when they lost more than the run's room since the
-        last walk (another process may have written it: the walk tells)."""
-        present = [root for root in self.roots() if os.path.isdir(root)]
+        space and entries of the disks are read, and the tree is walked only when they lost more than the run's room
+        since the last walk (another process may have written it: the walk tells), or more than the walk measured
+        plus the cap since the start. A poll that fails in any other way counts as past the cap."""
         try:
-            free = {root: I.free_bytes(root) for root in present}
+            return self._poll(pid, walk)
+        except Exception as exc:
+            return self._stop('disk_cap', DISK_WHY['error'].format(error=type(exc).__name__))
+
+    def _poll(self, pid: int | None, walk: bool) -> str | None:
+        try:
+            present, free, entries = self._disks()
         except OSError:
-            return None
+            return self._stop('disk_cap', DISK_WHY['statfs'])
         if any(value < self.floor for value in free.values()):
-            return 'disk_full'
+            return self._stop('disk_full', DISK_WHY['floor'])
+        lost = sum(self.free_start[device] - value for device, value in free.items())
         memory = 0
         if self.memory:
             memory = _memory_backed(self.memory)
             if memory is None:
-                return 'disk_cap'
+                return self._stop('disk_cap', DISK_WHY['memory'])
         if not walk and self.room is not None:
-            lost = max((self.free_then.get(root, value) - value for root, value in free.items()), default=0)
-            if lost + max(0, memory - self.memory_then) <= self.room:
+            since = max((self.free_then.get(device, value) - value for device, value in free.items()), default=0)
+            made = max((self.entries_then.get(device, value) - value for device, value in entries.items()),
+                       default=0)
+            if since + max(0, memory - self.memory_then) <= self.room and made <= self.entries_room \
+                    and lost - self.measured <= self.cap:
+                self.streak = 0
                 return None
-        total, seen = max(0, memory - self.memory_start), set()
+        growth = max(0, memory - self.memory_start)
+        disk, seen, found = 0, set(), _Found()
         for root in present:
-            used = _disk_use(root, self.limit - total, self.entries_cap, seen)
+            used = _disk_use(root, self.limit - growth - disk, self.entries_cap, seen, found)
             if used is None:
-                return 'disk_cap'
-            total += used
+                return self._stop('disk_cap', DISK_WHY['walk'])
+            disk += used
         if pid is not None:
             try:
-                devices = {os.stat(root).st_dev for root in present}
+                devices = {os.stat(root).st_dev for root in present} | found.devices
             except OSError:
-                return 'disk_cap'
+                return self._stop('disk_cap', DISK_WHY['walk'])
             held = _held_deleted(pid, devices, seen)
             if held is None:
-                return 'disk_cap'
-            total += held
-        if total > self.limit:
-            return 'disk_cap'
-        self.room, self.free_then, self.memory_then = self.limit - total, free, memory
+                return self._stop('disk_cap', DISK_WHY['walk'])
+            disk += held
+        if growth + disk > self.limit:
+            return self._stop('disk_cap', DISK_WHY['walk'])
+        self.measured = disk - self.start
+        unexplained = lost - self.measured
+        self.streak = self.streak + 1 if unexplained > self.cap else 0
+        if self.streak >= DISK_UNEXPLAINED_POLLS:
+            return self._stop('disk_cap', DISK_WHY['unexplained'].format(lost=lost // MIB,
+                                                                         unexplained=unexplained // MIB))
+        self.room, self.entries_room = self.limit - growth - disk, self.entries_cap - found.entries
+        self.free_then, self.entries_then, self.memory_then = free, entries, memory
         return None
 
 
@@ -582,7 +666,8 @@ def _put_back(restore: tuple[int, int] | None) -> None:
         os.close(handle)
 
 
-def _disk_use(root: str, limit: int | None, entries_cap: int, seen: set | None = None) -> int | None:
+def _disk_use(root: str, limit: int | None, entries_cap: int, seen: set | None = None,
+              found: _Found | None = None) -> int | None:
     """The bytes the files and directories under `root` occupy (their allocated blocks, so a sparse file counts what
     it holds), or None past `limit`, `entries_cap` entries or `WALK_MAX_DEPTH` levels, or when part of the tree cannot
     be measured (design D18.9). A file with several links counts once per `seen` (shared by the roots of one
@@ -590,7 +675,7 @@ def _disk_use(root: str, limit: int | None, entries_cap: int, seen: set | None =
     each directory is opened relative to its parent's descriptor without following a link (`O_NOFOLLOW`,
     `O_DIRECTORY`) and listed and measured through that descriptor. A directory that can no longer be opened (gone,
     or replaced by something else) is skipped; a link is measured as the link it is; a root that is not a directory
-    measures 0."""
+    measures 0. `found`, when given, gathers the entries walked and the devices the regular files report."""
     seen = set() if seen is None else seen
     total = entries = 0
     frames = []   # (descriptor of an open directory, names of its subdirectories still to walk, mode to put back)
@@ -622,9 +707,13 @@ def _disk_use(root: str, limit: int | None, entries_cap: int, seen: set | None =
                             if info.st_nlink > 1:
                                 seen.add((info.st_dev, info.st_ino))
                             total += info.st_blocks * 512
+                        if found is not None and stat.S_ISREG(info.st_mode):
+                            found.devices.add(info.st_dev)
                         if (limit is not None and total > limit) or entries > entries_cap:
                             return None
             if not frames:
+                if found is not None:
+                    found.entries += entries
                 return total
             parent, names, _restore = frames[-1]
             if not names:
@@ -670,14 +759,17 @@ def run_check(run_id: str, data: dict, cfg: dict, work: str) -> tuple[int, str]:
         except (ValueError, G.GuardError, OSError) as exc:
             return 126, f'runner: the check was not run: it cannot be sandboxed ({exc})\n'
         runs_cfg = cfg['runs']
+        watchdog = disk_watchdog(work, cfg, [temporary])
         try:
             code, out, err, stopped = bounded_run(
                 check_command(run_id, data['check'], argv), runs_cfg['check_timeout_min'] * 60, cwd=temporary,
-                watchdog=disk_watchdog(work, cfg, [temporary]),
+                watchdog=watchdog,
                 preexec_fn=resource_limits(runs_cfg['disk_max_mib'] * MIB, runs_cfg['check_memory_max_mib'] * MIB))
         except OSError as exc:
             return 127, f'runner: cannot execute the check: {exc}\n'
         note = CHECK_STOP_NOTES.get(stopped)
+        if stopped in DISK_STOPS and watchdog.why:
+            note = f'runner: the check was stopped: {watchdog.why}'
         if stopped and not code:
             code = 125   # stopped, never a pass
         return code, out + err + (f'\n{note}\n' if note else '')
@@ -685,7 +777,7 @@ def run_check(run_id: str, data: dict, cfg: dict, work: str) -> tuple[int, str]:
         B.remove_tree(temporary)   # whatever modes the check left (design D18.9)
 
 
-def _kill_group(process: subprocess.Popen, grace: float = 10.0) -> None:
+def _kill_group(process: subprocess.Popen, grace: float = KILL_GRACE_S) -> None:
     """Stop the launcher's whole process group (the CLI and what it started), TERM first, then KILL."""
     for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 0)):
         try:
@@ -800,14 +892,14 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
         data['head_before'] = record['base']
         runs.write_json(runs.metadata_path(run_id), data)
         try:
+            watchdog = disk_watchdog(record['clone'], cfg, lambda: B.cli_temporaries(run_id))
             # The launcher checks by this id that it starts in the run's own clone (design D15.8).
             model_exit, stdout_text, stderr_text, stopped = run_model(
                 launcher, record['clone'], prompt, timeout_seconds(cfg),
-                env=dict(os.environ, FALLBACK_MODE_RUN_ID=run_id),
-                watchdog=disk_watchdog(record['clone'], cfg, lambda: B.cli_temporaries(run_id)),
+                env=dict(os.environ, FALLBACK_MODE_RUN_ID=run_id), watchdog=watchdog,
                 file_cap=cfg['runs']['disk_max_mib'] * MIB)
             timed_out = stopped == 'timeout'
-            if stopped in ('disk_cap', 'disk_full'):
+            if stopped in DISK_STOPS:
                 reason = stopped
             provider_error = redact(stderr_text, cfg)
             structured = cli_result(stdout_text)
@@ -817,6 +909,8 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
             if timed_out:
                 reason = 'timeout'
                 model_output += '\nrunner: model timeout\n'
+            elif reason in DISK_STOPS and watchdog.why:
+                model_output += f'\nrunner: the model was stopped ({reason}): {watchdog.why}\n'
         except OSError as exc:
             model_exit = 127
             reason = 'launcher_error'
