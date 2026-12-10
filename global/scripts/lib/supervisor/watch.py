@@ -2,6 +2,7 @@
 import glob
 import json
 import os
+import re
 import time
 import traceback
 
@@ -106,21 +107,20 @@ def fallback_watch_path(key):
     return os.path.join(util.home(), 'fallback', f'{key}.json')
 
 
-def fallback_end_details(project, episode):
-    """Run outcomes and held sessions for FALLBACK_END, read from the fallback module's private state.
+def fallback_root():
+    return os.environ.get('FALLBACK_MODE_HOME') or os.path.expanduser('~/.claude/state/fallback-mode')
 
-    The prompt gate writes one JSON object per line to held-<episode>.jsonl. Run metadata stays authoritative for the
-    pending state; a finished run's outcome comes from result.json when available.
-    """
-    root = os.environ.get('FALLBACK_MODE_HOME') or os.path.expanduser('~/.claude/state/fallback-mode')
-    runs = []
+
+def project_runs(project):
+    """The reserve runs of the project's scope: (run id, metadata, result). Only `run.json` and `result.json` are
+    read: never a brief and never a log. A lock reports only the runs of its own scope (D3 of supervisor-subprojects)."""
+    root = fallback_root()
     try:
         names = sorted(os.listdir(os.path.join(root, 'runs')))
     except OSError:
         names = []
     checkout = os.path.realpath(project['checkout'])
-    own_run = subprojects.worktree_scope_fn(project)   # a lock reports only the runs of its own scope (D3)
-    own_session = subprojects.held_scope_fn(project)
+    own_run = subprojects.worktree_scope_fn(project)
     for run_id in names:
         meta = util.read_json(os.path.join(root, 'runs', run_id, 'run.json'), {})
         if not isinstance(meta, dict) or not meta.get('project') \
@@ -128,13 +128,25 @@ def fallback_end_details(project, episode):
             continue
         if 'subproject' in project and not own_run(meta.get('cwd'), meta.get('branch')):
             continue
+        result = util.read_json(os.path.join(root, 'runs', run_id, 'result.json'), {})
+        yield run_id, meta, result if isinstance(result, dict) else {}
+
+
+def fallback_end_details(project, episode):
+    """Run outcomes and held sessions for FALLBACK_END, read from the fallback module's private state.
+
+    The prompt gate writes one JSON object per line to held-<episode>.jsonl. Run metadata stays authoritative for the
+    pending state; a finished run's outcome comes from result.json when available.
+    """
+    root = fallback_root()
+    runs = []
+    for run_id, meta, result in project_runs(project):
         status = meta.get('status')
         if status != 'pending' and status not in ('done', 'failed', 'blocked', 'stopped', 'cancelled'):
             continue
-        result = util.read_json(os.path.join(root, 'runs', run_id, 'result.json'), {})
-        outcome = result.get('outcome') if isinstance(result, dict) else None
-        runs.append(f'{run_id}:{outcome or status}')
+        runs.append(f'{run_id}:{result.get("outcome") or status}')
     held = set()
+    own_session = subprojects.held_scope_fn(project)
     try:
         with open(os.path.join(root, f'held-{episode}.jsonl')) as fh:
             for line in fh:
@@ -151,11 +163,80 @@ def fallback_end_details(project, episode):
     return f' runs={",".join(runs) or "none"} held={",".join(sorted(held)) or "none"}'
 
 
-def hold_while_fallback(project, interval):
+def fallback_line(active):
+    """`FALLBACK <episode> five_hour=<%> seven_day=<%> paid=<on|off|unknown> extra=<%|unknown>`, with the figures of
+    the state file and no reading of usage: what the reading does not carry is `unknown`, never read as zero or off."""
+    usage = active.get('usage') if isinstance(active.get('usage'), dict) else {}
+    extra = active.get('extra') if isinstance(active.get('extra'), dict) else {}
+
+    def figure(value):
+        return f'{value:g}%' if isinstance(value, (int, float)) and not isinstance(value, bool) else 'unknown'
+
+    enabled = extra.get('enabled')
+    paid = 'on' if enabled is True else 'off' if enabled is False else 'unknown'
+    return (f'FALLBACK {active.get("episode", 0)} five_hour={figure(usage.get("five_hour"))} '
+            f'seven_day={figure(usage.get("seven_day"))} paid={paid} extra={figure(extra.get("utilization"))}')
+
+
+# The endings of a reserve run that reach the supervisor; a run back in the queue counts only when credit refused it.
+RUN_SIGNALS = ('done', 'failed', 'blocked', 'stopped')
+
+
+def run_signal(run_id, meta, result):
+    """`FALLBACK_RUN <id> <status> [reason]` for a run the supervisor must hear of, else None."""
+    status = meta.get('status')
+    if status == 'pending':
+        if meta.get('reason') == 'credit_refused':
+            return f'FALLBACK_RUN {run_id} pending credit_refused'
+        return None
+    if status not in RUN_SIGNALS:
+        return None
+    # A reason the run could have written never reaches the supervisor's prompt (design D16.3): only a runner token.
+    reason = meta.get('reason')
+    if reason and not (isinstance(reason, str) and re.fullmatch(r'[a-z_]{1,40}', reason)):
+        reason = 'untrusted_text'
+    outcome = result.get('outcome') or status
+    if not (isinstance(outcome, str) and re.fullmatch(r'[a-z_]{1,40}', outcome)):
+        outcome = status
+    return f'FALLBACK_RUN {run_id} {outcome}' + (f' {reason}' if reason else '')
+
+
+def _after(value, since):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and isinstance(since, (int, float)) and not isinstance(since, bool) and value >= since)
+
+
+def pending_run_signal(project, episode, active, seen, path):
+    """The signal of the first run of the episode this watcher has not delivered yet (the marker remembers them, so
+    a run that ended between two watchers is delivered by the next one). Writes the marker and returns the line."""
+    delivered = seen.get('delivered')
+    delivered = dict(delivered) if isinstance(delivered, dict) else {}
+    since = active.get('since')
+    waiting = []
+    for run_id, meta, result in project_runs(project):
+        # A run of the episode: queued in it, or started or ended since it began.
+        if not (meta.get('episode') == episode or _after(meta.get('ended_at'), since)
+                or _after(meta.get('started_at'), since)):
+            continue
+        line = run_signal(run_id, meta, result)
+        if line and delivered.get(run_id) != line:
+            waiting.append(((meta.get('ended_at') or meta.get('started_at') or 0), run_id, line))
+    if not waiting:
+        return None
+    _at, run_id, line = min(waiting)
+    delivered[run_id] = line
+    util.write_json_atomic(path, dict(seen, active=True, episode=episode, delivered=delivered))
+    return line
+
+
+def hold_while_fallback(project, interval, owner=None):
     """Signal each machine-wide fallback episode once, hold without a timeout, then report its end.
 
-    The per-project marker survives the wait process: after FALLBACK returns, the next wait holds instead of emitting
-    the same episode again. With the optional script absent no marker is read or written and behavior is unchanged.
+    While it holds, each poll looks for a reserve run of the project that ended or went back to the queue for credit
+    and, once per run, exits with its `FALLBACK_RUN` line; and it computes the notice that the skill changed, the one
+    other line an episode lets through. The per-project marker survives the wait process: after a signal returns, the
+    next wait holds instead of emitting the same lines again. With the optional script absent no marker is read or
+    written and behavior is unchanged.
     """
     if not providers.fallback_installed():
         return False
@@ -167,9 +248,22 @@ def hold_while_fallback(project, interval):
         if active:
             episode = active.get('episode', 0)
             if not seen.get('active') or seen.get('episode') != episode:
-                util.write_json_atomic(path, {'active': True, 'episode': episode})
-                emit(f'FALLBACK {episode}')
+                util.write_json_atomic(path, {'active': True, 'episode': episode, 'delivered': {}})
+                emit(fallback_line(active))
                 return True
+            line = pending_run_signal(project, episode, active, seen, path)
+            if line:
+                emit(line)
+                return True
+            if owner:
+                try:
+                    changed = lint.skill_changed_line(project, owner)
+                except Exception:
+                    util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
+                    changed = None
+                if changed:
+                    emit(changed)
+                    return True
             time.sleep(max(0.05, float(interval or 30)))
             continue
         if seen.get('active'):
@@ -191,8 +285,8 @@ def hold_while_fallback(project, interval):
 # it hundreds of times a day.
 GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', 'MODELSTALL', 'HANDOFF', 'IDLE',
                 'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'QUEUESTALL', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
-                'ANSWERED', 'FALLBACK', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'RECYCLE', 'RECYCLE-EXPIRED', 'RECYCLE-ROLE',
-                'REPORTDUE', 'DEADWAIT')
+                'ANSWERED', 'FALLBACK', 'FALLBACK_RUN', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'RECYCLE', 'RECYCLE-EXPIRED',
+                'RECYCLE-ROLE', 'REPORTDUE', 'DEADWAIT')
 REPORTS_ADOPT_EVERY_S = 600   # the watcher tries to adopt a reports session at most this often
 REPORTDUE_REANNOUNCE_S = 10 ** 9   # a slot is announced once: the Stop hook asks for it at most twice
 
@@ -327,7 +421,7 @@ def wait_events(args):
     project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.owner)
     if hold_while_paused(project, args.interval):
         return 0
-    if hold_while_fallback(project, args.interval):
+    if hold_while_fallback(project, args.interval, args.owner):
         return 0
     cache = {}
     excluded = set(args.exclude or [])
@@ -665,7 +759,7 @@ def wait_events(args):
             emit(f'TIMEOUT {tick(args.timeout)}s')
             return 0
         time.sleep(min(args.interval, remaining))
-        if hold_while_fallback(project, args.interval):
+        if hold_while_fallback(project, args.interval, args.owner):
             return 0
         if args.owner and time.monotonic() - last_beat >= args.beat_every:
             lock_mod.beat_owner(project, args.owner)

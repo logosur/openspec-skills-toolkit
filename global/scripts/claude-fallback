@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """Run the Claude Code CLI on the configured fallback provider.
 
-The child starts from the config `env_keep` allow-list, not from the caller's environment. Provider model and limits
-come from the `fallback-mode` config piece. `CLAUDE_FALLBACK_RUN=1` is the only marker hooks use to recognise this
+The child starts from the config `env_keep` allow-list, not from the caller's environment. Provider base URL, models
+and limits come from the `fallback-mode` config piece; the credential comes from `provider.auth.token_file`, is placed
+only in the child's environment under `provider.auth.token_env`, and never appears on a command line. The child runs with a
+private home and loads none of the user's context: no global instruction file, rule, memory, history, user-level server
+or user settings. The sandbox denies the machine's context to its commands and file tools whatever the piece says, and
+the gate of a reserve process is named in the settings the launcher passes, so it keeps running. `--fallback-tier
+main|small` selects the model tier of the run (default main). `CLAUDE_FALLBACK_RUN=1` is the only marker hooks use to
+recognise this
 process; the inherited entrypoint is deliberately discarded. `FALLBACK_CLAUDE_BIN` selects a fake CLI in tests.
 
 `--if-fallback` executes the plain `claude` found in PATH, with the environment untouched, unless the fresh state says
@@ -14,10 +20,13 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import shlex
 import shutil
+import signal
+import stat
 import subprocess
 import sys
-import tempfile
+from urllib.parse import urlsplit
 
 ENTRY = os.path.realpath(__file__)
 sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
@@ -25,8 +34,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
 from fallback_mode import config as C  # noqa: E402
 from fallback_mode import paths  # noqa: E402
 from fallback_mode import provider as P  # noqa: E402
+from fallback_mode import redact as R  # noqa: E402
 from fallback_mode import state as S  # noqa: E402
 from fallback_mode import sandbox as B  # noqa: E402
+from fallback_mode import netrelay as NR  # noqa: E402
 
 TIER_MODEL_VARS = (
     'ANTHROPIC_MODEL',
@@ -37,6 +48,76 @@ TIER_MODEL_VARS = (
     'CLAUDE_CODE_SUBAGENT_MODEL',
 )
 SENSITIVE_SUFFIXES = ('_TOKEN', '_KEY', '_SECRET', '_PASSWORD')
+# What never reaches the CLI, whatever `env_keep` says (design D18): the desktop session (its X server, its Wayland
+# and D-Bus sockets, the runtime directory they live in) and the user's XDG locations, which the private home
+# replaces; and the locations of the machine only the gate needs (the config piece, the module's state, the question
+# queue, its own records, the credential file it redacts, the run's clone and id), which its hook command alone gets
+# (`gate_command`). The launcher itself keeps `XDG_RUNTIME_DIR` for `systemctl --user`, which starts the provider.
+GATE_ONLY = ('CLAUDE_TOOLKIT_CONFIG_DIR', 'FALLBACK_MODE_HOME', 'ASK_QUEUE_DIR', 'FALLBACK_MODE_GATE_LOG',
+             'FALLBACK_MODE_TOKEN_FILE', 'FALLBACK_MODE_WORK_ROOT', 'FALLBACK_MODE_RUN_ID')
+NEVER_IN_CHILD = ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_*', 'XDG_*', *GATE_ONLY)
+SMALL_TIER_MODEL_VARS = ('ANTHROPIC_SMALL_FAST_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL')
+
+
+# The CLI lets a call through when a hook outlives its timeout (measured: design D14.6). The gate is therefore bounded
+# by `timeout` well inside the hook's own limit, and anything but a clean exit of the gate blocks the call (exit 2).
+GATE_DEADLINE_S = 60
+GATE_HOOK_TIMEOUT_S = 120
+
+
+def gate_deadline() -> int:
+    """`GATE_DEADLINE_S`, or a shorter one from FALLBACK_MODE_GATE_DEADLINE_S (the caller's environment, never the
+    model's: tests use it to prove the bound without waiting a minute). It can only shorten the bound."""
+    try:
+        wanted = int(os.environ.get('FALLBACK_MODE_GATE_DEADLINE_S', GATE_DEADLINE_S))
+    except ValueError:
+        wanted = GATE_DEADLINE_S
+    return max(1, min(wanted, GATE_DEADLINE_S))
+
+
+def unset_prefix(hidden=(), assignments=None) -> str:
+    """`env -u NAME … NAME=value … ` for a hook: it does not inherit the provider's credential (design D18), which only
+    the CLI needs (the gate redacts it through the file the launcher names), and it gets the variables `assignments`
+    names, which the CLI itself never has."""
+    words = [f'-u {shlex.quote(name)}' for name in hidden if name]
+    words += [shlex.quote(f'{name}={value}') for name, value in (assignments or {}).items()]
+    return ('env ' + ' '.join(words) + ' ') if words else ''
+
+
+def gate_command(gate: str, bound: str = 'timeout', deadline: int = GATE_DEADLINE_S, hidden=(),
+                 assignments=None) -> str:
+    # `-I`: no user site, no PYTHON* variable and no script directory on the path, so nothing a run could leave in
+    # its home adds code to the gate (design D17.3).
+    refusal = (f'fallback-gate: the gate did not decide within {deadline}s or failed; in a reserve process '
+               'an unjudged call is forbidden.')
+    return (f'{unset_prefix(hidden, assignments)}{shlex.quote(bound)} -k 5 {deadline} python3 -I {shlex.quote(gate)} '
+            f'|| {{ echo {shlex.quote(refusal)} >&2; exit 2; }}')
+
+
+def authorship_command(authorship: str, git_dir: str | None = None, hidden=()) -> str:
+    """The authorship gate's hook in a reserve process (design D17, D18): `python3 -I`, and every git it runs (the
+    message a `-C` or `--amend` reuses) without the system or global configuration and with the relay's safe settings
+    over the repository's own (no signature program, no fsmonitor, no hooks, no pager) and no transport at all
+    (`GIT_ALLOW_PROTOCOL` empty, which no repository configuration overrides: a promisor remote of the clone never
+    runs an `ext::` command when the hook reads a missing commit). In a run, `git_dir` is the clone's git directory,
+    which the run cannot write: git reads it whatever directory, `-C`, `cd` or nested repository the command names,
+    so it never discovers a repository the run made."""
+    from fallback_mode import guard as G
+    assignments = ['GIT_CONFIG_NOSYSTEM=1', f'GIT_CONFIG_GLOBAL={os.devnull}', 'GIT_NO_REPLACE_OBJECTS=1',
+                   'GIT_ALLOW_PROTOCOL=', f'GIT_CONFIG_COUNT={len(G.SAFE_CONFIG)}']
+    if git_dir:
+        assignments += [f'GIT_DIR={git_dir}', f'GIT_CEILING_DIRECTORIES={os.path.dirname(git_dir)}']
+    for index, item in enumerate(G.SAFE_CONFIG):
+        key, _, value = item.partition('=')
+        assignments += [f'GIT_CONFIG_KEY_{index}={key}', f'GIT_CONFIG_VALUE_{index}={value}']
+    unset = [f'-u {shlex.quote(name)}' for name in hidden if name]
+    return ('exec env ' + ' '.join([*unset, *(shlex.quote(item) for item in assignments)]) + ' python3 -I '
+            + shlex.quote(authorship))
+
+
+# Options the launcher sets itself in a reserve process: a caller's value would load configuration or instructions
+# the launcher did not choose (design D17.3).
+OWN_OPTIONS = ('--setting-sources', '--append-system-prompt', '--append-system-prompt-file')
 
 
 def kept_environment(patterns: list[str]) -> dict[str, str]:
@@ -51,6 +132,7 @@ def refuse_sandbox(reason: str) -> int:
         B.record_error(reason)
     except OSError:
         pass
+    reason = R.redact(reason)
     print(f'claude-fallback: {reason}; refusing to run unsandboxed', file=sys.stderr)
     return 3
 
@@ -86,7 +168,77 @@ def plain_cli(args: list[str]) -> int:
     return 127  # not reached
 
 
+NESTED_DEPTH = 3
+NESTED_LIMIT = 20000
+
+
+def _enclosing_repository(path: str) -> str | None:
+    """The first directory from `path` up that holds a `.git` entry, found without running git."""
+    current = path
+    while True:
+        if os.path.lexists(os.path.join(current, '.git')):
+            return current
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
+
+
+def _nested_repository(path: str) -> str | None:
+    """A repository within `NESTED_DEPTH` levels below `path`, or `path` itself when there are too many entries to
+    look at (an answer that cannot be given is a refusal)."""
+    seen = 0
+    for base, dirs, files in os.walk(path, followlinks=False):
+        depth = base[len(path):].count(os.sep)
+        seen += len(dirs) + len(files)
+        if seen > NESTED_LIMIT:
+            return path
+        if '.git' in dirs or '.git' in files:
+            return base
+        if depth >= NESTED_DEPTH:
+            dirs[:] = []
+    return None
+
+
+def isolation_refusal(cwd: str, run_id: str) -> tuple[str | None, dict | None]:
+    """(why this directory is no place for a reserve process, or None; the run's isolation record) (design D15.8).
+    A queued run starts in the private clone the runner made for it; a session opened by hand starts outside every
+    repository."""
+    real = os.path.realpath(cwd)
+    if run_id:
+        try:
+            from fallback_mode import isolation
+            record = isolation.load(run_id)
+            root = os.path.realpath(B.runs_temp_root())
+        except Exception:
+            record, root = None, None
+        clone = os.path.realpath(record['clone']) if record and record.get('clone') else None
+        if clone and clone == real and real.startswith(root + os.sep):
+            return None, record
+        return f'run {run_id} has no private repository at {real}', None
+    found = _enclosing_repository(real)
+    if found:
+        return (f'{real} is inside the git repository {found}; a reserve process works only in the private '
+                'repository of a queued run (fallback-mode run add)'), None
+    found = _nested_repository(real)
+    if found:
+        return (f'{real} holds the git repository {found}; open a reserve session outside every repository, or '
+                'queue a run (fallback-mode run add)'), None
+    return None, None
+
+
 def main(argv: list[str]) -> int:
+    # Resolved here, from the user's own environment: the child gets a private home (below) and could name none of
+    # them itself.
+    mandatory = B.mandatory_denials()
+    state_dir = paths.state_dir()
+    gate = os.path.join(paths.claude_dir(), 'hooks', 'fallback-gate')
+    queue_dir = os.path.realpath(os.path.expanduser(os.environ.get('ASK_QUEUE_DIR', '~/.claude/state/ask-queue')))
+    try:
+        from toolkit_config import config_dir as toolkit_config_dir
+        config_dir = str(toolkit_config_dir())
+    except Exception:
+        config_dir = os.path.join(paths.claude_dir(), 'toolkit', 'config')
     if argv and argv[0] == '--if-fallback':
         args = argv[1:]
         cfg = C.load()
@@ -102,32 +254,109 @@ def main(argv: list[str]) -> int:
     if not model:
         print('claude-fallback: provider.model is empty; configure a fallback model first', file=sys.stderr)
         return 3
+    base_url = C.base_url(cfg)
+    if not base_url:
+        print('claude-fallback: provider.base_url is empty; configure the reserve provider\'s base URL first',
+              file=sys.stderr)
+        return 3
+    if not os.path.isfile(gate):
+        # The gate is what keeps a reserve process off protected branches, deploys and the question queue: without
+        # it the child would run with the sandbox alone.
+        print('claude-fallback: the fallback gate hook is not installed; refusing to start', file=sys.stderr)
+        return 3
     executable = os.environ.get('FALLBACK_CLAUDE_BIN') or shutil.which('claude')
     if not executable:
         print('claude-fallback: no claude executable found (FALLBACK_CLAUDE_BIN may select one)', file=sys.stderr)
         return 3
 
+    # A run never works in the developer's repository: it starts in its own clone or outside every repository.
+    refusal, isolated = isolation_refusal(os.getcwd(), os.environ.get('FALLBACK_MODE_RUN_ID', '').strip())
+    if refusal:
+        print(f'claude-fallback: {refusal}; refusing to start', file=sys.stderr)
+        return 3
+
     # Scrub before the health check too, so its systemctl child cannot inherit a desktop session's credentials.
     clean = kept_environment(cfg['env_keep'])
+    clean.pop(R.TOKEN_FILE_VAR, None)   # only the launcher names it, below
+    # The credential comes from the file, never from the caller's environment: its variable is dropped like the others.
+    token_env = cfg['provider']['auth']['token_env'].strip()
+    for name in (token_env, 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'):
+        if name:
+            clean.pop(name, None)
+    token_path = R.token_file(cfg)
+    token_path = os.path.realpath(token_path) if token_path else ''
+    token, problem = R.read_token(token_path or None)
+    if problem:
+        # The reason names the file's fault, never its content.
+        print(f'claude-fallback: {problem}; refusing to start', file=sys.stderr)
+        return 3
+    if token and not token_env:
+        print('claude-fallback: provider.auth.token_env is empty; name the variable that receives the credential',
+              file=sys.stderr)
+        return 3
     os.environ.clear()
     os.environ.update(clean)
-    unavailable = B.preflight(clean)
+    unavailable = B.dependency_problem(clean)
     if unavailable:
         return refuse_sandbox(unavailable)
-    P.check(cfg)
 
+    args, tiers = option_values(args, '--fallback-tier')
+    tier = tiers[-1] if tiers else 'main'
+    if tier not in ('main', 'small'):
+        print(f'claude-fallback: unknown tier {tier!r}; use main or small', file=sys.stderr)
+        return 3
+    small = cfg['provider']['model_small'].strip()
     model_env = {key: model for key in TIER_MODEL_VARS}
+    if tier == 'small' and small:
+        for key in SMALL_TIER_MODEL_VARS:
+            model_env[key] = small
     args, caller_models = option_values(args, '--model')
     del caller_models  # the configured model is authoritative on every tier
     args, caller_denies = option_values(args, '--disallowedTools')
     args, caller_settings = option_values(args, '--settings')
     del caller_settings  # a second settings source could otherwise weaken the mandatory sandbox
+    # No MCP server of the caller or of the worktree is started: they would run outside the sandbox.
+    args, caller_servers = option_values(args, '--mcp-config')
+    del caller_servers
+    args = [arg for arg in args if arg != '--strict-mcp-config']
+    for name in OWN_OPTIONS:
+        args, dropped = option_values(args, name)
+        del dropped
     denies = [*cfg['deny_tools'], *caller_denies]
-    temporary = tempfile.mkdtemp(prefix='fallback-cli-')
+    bound = shutil.which('timeout', path=os.pathsep.join([clean.get('PATH', ''), os.defpath]))
+    if not bound:
+        # The gate's time bound is coreutils' `timeout`: without it a slow gate would let a call through.
+        print('claude-fallback: the timeout command is not installed; refusing to start', file=sys.stderr)
+        return 3
+    try:   # outside every Claude temporary root, in the parent denied to every other run (design D13.3, D14.4); a
+        # queued run's carries its id, so the runner's disk watchdog counts it with the clone (design D18)
+        run_tag = os.environ.get('FALLBACK_MODE_RUN_ID', '').strip() if isolated else ''
+        temporary = B.run_temporary(B.cli_temporary_prefix(run_tag))
+    except (ValueError, OSError) as exc:
+        print(f'claude-fallback: {exc}; refusing to start', file=sys.stderr)
+        return 3
     try:
-        child_env = dict(clean, **model_env, **{
-            'ANTHROPIC_BASE_URL': cfg['provider']['base_url'],
-            'ANTHROPIC_AUTH_TOKEN': cfg['provider']['auth_token'],
+        # The child gets a private home (design D12): from the user's home the CLI would load the global instruction
+        # file, the rules, the memory, the history and the user-level servers, and all of it would reach the provider.
+        # The private home is the CLI's own: the run's shell and file tools can neither write nor read it, so nothing
+        # the run writes is loaded by the CLI or its hooks (design D17.3). `tmp/` is the run's only temporary place.
+        private_home = os.path.join(temporary, 'home')
+        run_tmp = os.path.join(temporary, 'tmp')
+        os.makedirs(private_home, 0o700)
+        os.makedirs(run_tmp, 0o700)
+        instructions = None
+        if isolated:
+            # The project's own rules, as the reviewed commit the run starts from holds them, never the clone's.
+            try:
+                from fallback_mode import isolation as I
+                instructions = I.base_instructions(isolated, os.path.join(private_home, 'project-instructions.md'))
+            except Exception as exc:
+                return refuse_sandbox(f'cannot read the project\'s instructions from the reviewed branch: '
+                                      f'{R.redact(str(exc), cfg)[:200]}')
+        child_env = dict({key: value for key, value in clean.items()
+                          if not any(fnmatch.fnmatchcase(key, pattern) for pattern in NEVER_IN_CHILD)},
+                         **model_env, **{
+            'ANTHROPIC_BASE_URL': base_url,
             'ANTHROPIC_API_KEY': '',
             'CLAUDE_FALLBACK_RUN': '1',
             'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST': '1',
@@ -136,25 +365,153 @@ def main(argv: list[str]) -> int:
             'CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY': '1',
             'DISABLE_TELEMETRY': '1',
             'DISABLE_ERROR_REPORTING': '1',
-            'TMPDIR': temporary,
+            'HOME': private_home,
+            'TMPDIR': run_tmp,
+            'CLAUDE_CODE_TMPDIR': run_tmp,   # the child's own temporary root, inside the run's directory
+            # git stops when a system configuration file exists and cannot be read, as one outside the run's view
+            # is (design D17.9); none is read.
+            'GIT_CONFIG_NOSYSTEM': '1',
         })
+        # The private home would hide these from the gate that runs in the child: it still reads the machine's config
+        # piece, keeps its records with the module's state, knows where the question queue lives and redacts the
+        # credential file, resolved in the user's home. Only the gate's hook command gets them, never the CLI or the
+        # commands of the run (design D18); the sandbox denies the config piece and the queue to the run itself.
+        gate_env = {'CLAUDE_TOOLKIT_CONFIG_DIR': config_dir, 'FALLBACK_MODE_HOME': state_dir,
+                    'ASK_QUEUE_DIR': queue_dir, R.TOKEN_FILE_VAR: token_path}
+        # No git identity reaches the child: a run does not commit (design D18). The runner's export writes the one
+        # commit of the run from its final work tree, with the identity it recorded before the model started.
+        gate_log = os.path.join(temporary, 'gate-log')
+        os.makedirs(gate_log, 0o700)
+        # The gate's own records of this process (errors, refusals), in a place of the launcher's sandbox the run
+        # cannot reach; the launcher appends them to the module's logs once the CLI has ended (design D18).
+        gate_env['FALLBACK_MODE_GATE_LOG'] = gate_log
+        if isolated:
+            # A run's clone: the gate keeps its git read-only and inside this work tree (design D18).
+            gate_env['FALLBACK_MODE_WORK_ROOT'] = os.path.realpath(isolated['clone'])
+        if token:
+            child_env[token_env] = token   # the only place the credential goes: the child's environment
         try:
-            settings = B.settings(cfg, os.getcwd(), temporary)
+            settings = B.settings(cfg, os.getcwd(), run_tmp, extra_deny=[token_path], mandatory=mandatory,
+                                  clone=bool(isolated))
         except ValueError as exc:
-            return refuse_sandbox(f'cannot build the sandbox settings: {exc}')
-        command = [executable, '--model', model, '--settings', json.dumps(settings, separators=(',', ':'))]
+            return refuse_sandbox(f'cannot build the sandbox settings: {R.redact(str(exc), cfg)}')
+        gaps = B.context_gaps(settings, mandatory)
+        if gaps:
+            return refuse_sandbox('the sandbox settings leave the context of this machine readable to a reserve '
+                                  'run: ' + ', '.join(gaps))
+        # Last of the refusals that need no sandbox: a rejection of this configuration is then the same on every
+        # machine, and only a machine that passes them all is asked whether bubblewrap can nest (design D18.5). The
+        # provider is not touched before it.
+        unavailable = B.nesting_problem(clean)
+        if unavailable:
+            return refuse_sandbox(unavailable)
+        P.check(cfg)
+        # The user's settings are not loaded in a private home, so the gate of a reserve process is named here.
+        # The hooks are named by their real paths: those are what the launcher's sandbox shows (design D18).
+        gate_real = os.path.realpath(gate)
+        hidden = [token_env] if token else []
+        hooks = [{'type': 'command', 'command': gate_command(gate_real, bound, gate_deadline(), hidden, gate_env),
+                  'timeout': GATE_HOOK_TIMEOUT_S}]
+        authorship = os.path.realpath(os.path.join(paths.claude_dir(), 'hooks', 'commit-authorship-gate'))
+        clone_git = os.path.join(os.path.realpath(isolated['clone']), '.git') if isolated else None
+        if os.path.isfile(authorship):
+            # The authorship rule's own gate, where it is installed, refuses --author and attribution before a commit;
+            # in a run every git it starts reads the clone's git directory, which only the runner wrote (design D18).
+            hooks.append({'type': 'command', 'command': authorship_command(authorship, clone_git, hidden), 'timeout': 10})
+        settings['hooks'] = {'PreToolUse': [{'matcher': '.*', 'hooks': hooks}]}
+        settings.update(includeCoAuthoredBy=False, attribution={'commit': '', 'pr': ''})
+        # No setting source at all (design D17.3): neither the project's or local settings, skills, agents, commands
+        # and instruction files of the clone, nor user settings, which the CLI reloads when they change during the
+        # run. Only the settings built here apply.
+        # By its real path: that is what the launcher's sandbox shows of the CLI (design D18).
+        executable = os.path.realpath(executable)
+        command = [executable, '--model', model, '--settings', json.dumps(settings, separators=(',', ':')),
+                   '--strict-mcp-config', '--setting-sources', '']
+        if instructions:
+            command += ['--append-system-prompt-file', instructions]
         if denies:
             command += ['--disallowedTools', *denies]
         command += args
+        # The whole process tree of the CLI, its hooks included, runs in the launcher's own sandbox (design D18,
+        # lever 2): nothing it or a hook starts touches the host, the home or the developer's repositories. Of the
+        # machine it sees the system view, the run's directory and clone (writable) and, read-only, what the CLI and
+        # its hooks need to start.
+        outer_bwrap = B.bwrap_path(clean)
+        if not outer_bwrap:
+            return refuse_sandbox('bubblewrap is not installed or not in PATH')
+        # The launcher's sandbox has no network of its own (design D18, lever 2): the CLI reaches its provider, and
+        # only its provider, through the relay the launcher serves on a socket in its temporary directory. Inside, the
+        # relay's other half listens on the sandbox's own loopback and points the CLI's proxy variables at it.
+        interpreter = os.path.realpath(sys.executable)
+        relay_half = os.path.realpath(NR.__file__)
+        relay_socket = os.path.join(temporary, 'provider.sock')
+        provider = urlsplit(base_url)
+        command = [interpreter, '-I', relay_half, relay_socket, *command]
+        readable = [executable, outer_bwrap, shutil.which('socat', path=B.absolute_path(clean)) or '', gate_real,
+                    os.path.join(os.path.dirname(os.path.dirname(gate_real)), 'scripts', 'lib'), bound,
+                    os.path.join(config_dir, 'fallback-mode.json'), token_path,
+                    authorship if os.path.isfile(authorship) else '', interpreter, relay_half,
+                    *[path for path in settings['sandbox']['filesystem'].get('allowRead') or []
+                      if path not in (os.path.realpath(os.getcwd()), os.path.realpath(run_tmp))]]
+        # Its temporary directories are sized from the run's configuration, and the run's disk cap counts them
+        # (design D18.9).
+        command = B.outer_command(command, os.getcwd(), [temporary, os.getcwd()], readable, outer_bwrap,
+                                  interactive=sys.stdin.isatty(), tmpfs_size=B.tmpfs_bytes(cfg['runs']))
+        try:
+            relay = NR.Relay(relay_socket, [NR.authority(provider.hostname or '',
+                                                         provider.port or (443 if provider.scheme == 'https' else 80))])
+        except (OSError, ValueError) as exc:
+            return refuse_sandbox(f'cannot serve the provider to the sandbox: {exc}')
         B.clear_error()
-        return subprocess.run(command, env=child_env).returncode
+        try:
+            return subprocess.run(command, env=child_env).returncode
+        finally:
+            relay.close()
+            relay_gate_log(gate_log, state_dir)
     finally:
-        shutil.rmtree(temporary, ignore_errors=True)
+        # whatever modes the run left (a stop may cut this short: the runner, then the queue, remove the rest)
+        B.remove_tree(temporary)
+
+
+GATE_LOG_MAX_BYTES = 256 * 1024
+
+
+def relay_gate_log(gate_log: str, state_dir: str) -> None:
+    """Append what the gate of the ended CLI recorded in its own place to the module's logs: at most
+    `GATE_LOG_MAX_BYTES` of each, regular files only, never through a link."""
+    for name in ('errors.log', 'denials.log'):
+        try:
+            fd = os.open(os.path.join(gate_log, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                continue
+            data = os.read(fd, GATE_LOG_MAX_BYTES + 1)
+        finally:
+            os.close(fd)
+        if not data:
+            continue
+        if len(data) > GATE_LOG_MAX_BYTES:
+            data = data[:GATE_LOG_MAX_BYTES].rsplit(b'\n', 1)[0] + b'\n[gate log truncated]\n'
+        try:
+            os.makedirs(state_dir, exist_ok=True)
+            with open(os.path.join(state_dir, name), 'ab') as fh:
+                fh.write(data if data.endswith(b'\n') else data + b'\n')
+        except OSError:
+            pass
+
+
+def _terminated(signum, _frame):
+    # A stop (the runner's timeout, `run stop`) reaches the whole process group; leaving through SystemExit lets the
+    # private temporary directory go with it.
+    raise SystemExit(128 + signum)
 
 
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, _terminated)
     try:
         raise SystemExit(main(sys.argv[1:]))
     except Exception as exc:
-        print(f'claude-fallback: {exc}', file=sys.stderr)
+        print(f'claude-fallback: {R.redact(str(exc))}', file=sys.stderr)
         raise SystemExit(1)

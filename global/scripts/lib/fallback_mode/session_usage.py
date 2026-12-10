@@ -1,7 +1,8 @@
 """The app-get-usage source (design D37): a desktop session's live `get_usage` answer.
 
 A PostToolUse hook passes the tool payload to `capture`. Only the two organisation-wide counted windows are kept, with
-their reset times; model-scoped windows and extra usage are not. The capture is tagged with a short hash of the app's
+their reset times, and a summary of the extra-usage block (enabled, limit reached, utilization, monthly limit); model-scoped
+windows are not. The capture is tagged with a short hash of the app's
 organisation, never its id. The atomic state file is private to the user, and both capture and inspection fail closed
 without raising.
 """
@@ -37,6 +38,38 @@ def _plan(response):
     return None
 
 
+# (the name the summary uses, [the other names the desktop answer may use]): only these four fields are kept
+# (booleans and numbers); anything else in the block could be account data and is dropped. A field no name of
+# which is present simply stays out: the summary then says «unknown» for it. A live desktop answer names its block
+# `extraUsage` with `enabled`, `percentUsed`, `spent`, `monthlyLimit` and `currency` (design H2): the money spent and
+# its currency are dropped, the limit is kept as the figure the answer gives.
+EXTRA_FIELDS = (('is_enabled', 'enabled'), ('spend_limit_reached', 'limit_reached'),
+                ('utilization', 'percentUsed', 'percent_used'), ('monthly_limit', 'monthlyLimit'))
+EXTRA_KEYS = ('extraUsage', 'extra_usage')
+
+
+def _extra_block(raw) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    out = {}
+    for target, *aliases in EXTRA_FIELDS:
+        for name in (target, *aliases):
+            value = raw.get(name)
+            figure = target in ('monthly_limit', 'utilization')
+            ok = isinstance(value, (int, float)) and not isinstance(value, bool) if figure else isinstance(value, bool)
+            if ok:
+                out[target] = value
+                break
+    return out
+
+
+def _extra(plan: dict) -> dict:
+    for key in EXTRA_KEYS:
+        block = _extra_block(plan.get(key))
+        if block:
+            return block
+    return {}
+
+
 def _windows(plan: dict) -> dict:
     if plan.get('status') != 'ok' or not isinstance(plan.get('windows'), list):
         return {}
@@ -49,6 +82,9 @@ def _windows(plan: dict) -> dict:
         if percent is None or not isinstance(resets_at, str) or not resets_at:
             continue
         usage[WINDOWS[window['label']]] = {'utilization': percent, 'resets_at': resets_at}
+    extra = _extra(plan) if usage else {}   # paid extra usage is reported, never hidden: it travels with the reading
+    if extra:
+        usage['extra_usage'] = extra
     return usage
 
 
@@ -103,6 +139,9 @@ def _stored_usage(value) -> dict | None:
         if percent is None or not isinstance(resets_at, str) or not resets_at:
             return None
         usage[name] = {'utilization': percent, 'resets_at': resets_at}
+    extra = _extra_block(value.get('extra_usage'))
+    if extra:
+        usage['extra_usage'] = extra
     return usage or None
 
 

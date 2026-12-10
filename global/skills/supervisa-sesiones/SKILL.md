@@ -110,7 +110,7 @@ lee al entrar en cada fase. `$L skill-lint` lo comprueba.
 | Modo «publicar primero» | `reference/modo-publicar-primero.md` |
 | Piezas opcionales fuera del toolkit | `reference/piezas-opcionales.md` |
 | Subsupervisión del consumo (módulo `usage`) | `reference/subsupervision-consumo.md` |
-| Modo reserva: Kimi con un 15 % o menos del plan | `reference/modo-reserva.md` |
+| Modo reserva: el proveedor de reserva | `reference/modo-reserva.md` |
 | Varias supervisoras en un repositorio (subproyectos) | `reference/subproyectos.md` |
 | Pasos únicos al recargar tras un cambio | `reference/cambios.md` |
 | Anti-patrones | `reference/anti-patrones.md` |
