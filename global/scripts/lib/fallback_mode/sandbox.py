@@ -9,6 +9,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -380,6 +381,38 @@ def run_temporary(prefix: str) -> str:
     if stat.S_IMODE(info.st_mode) != 0o700:
         os.chmod(root, 0o700)
     return os.path.realpath(tempfile.mkdtemp(prefix=prefix, dir=root))
+
+
+# The launcher's own temporary directory (the CLI's private home and its `TMPDIR`). A queued run's carries the run id,
+# so the runner's disk watchdog finds it and counts it with the clone (design D18).
+CLI_TEMPORARY_PREFIX = 'fallback-cli-'
+_RUN_ID = re.compile(r'^\d{8}-\d{6}-[0-9a-f]{6}$')
+
+
+def cli_temporary_prefix(run_id: str = '') -> str:
+    """The prefix of the launcher's temporary directory: `fallback-cli-<run id>-` for a queued run, else the bare one."""
+    return f'{CLI_TEMPORARY_PREFIX}{run_id}-' if _RUN_ID.match(run_id or '') else CLI_TEMPORARY_PREFIX
+
+
+def cli_temporaries(run_id: str) -> list[str]:
+    """The launcher temporary directories of a queued run that exist now (real directories, never a link)."""
+    if not _RUN_ID.match(run_id or ''):
+        return []
+    root = runs_temp_root()
+    prefix = cli_temporary_prefix(run_id)
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return []
+    found = []
+    for name in sorted(names):
+        path = os.path.join(root, name)
+        try:
+            if name.startswith(prefix) and stat.S_ISDIR(os.lstat(path).st_mode):
+                found.append(path)
+        except OSError:
+            continue
+    return found
 
 
 def mandatory_denials() -> list[tuple[str, str]]:
