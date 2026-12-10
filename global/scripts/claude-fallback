@@ -84,12 +84,14 @@ def gate_command(gate: str, bound: str = 'timeout', deadline: int = GATE_DEADLIN
 def authorship_command(authorship: str, git_dir: str | None = None, hidden=()) -> str:
     """The authorship gate's hook in a reserve process (design D17, D18): `python3 -I`, and every git it runs (the
     message a `-C` or `--amend` reuses) without the system or global configuration and with the relay's safe settings
-    over the repository's own (no signature program, no fsmonitor, no hooks, no pager). In a run, `git_dir` is the
-    clone's git directory, which the run cannot write: git reads it whatever directory, `-C`, `cd` or nested
-    repository the command names, so it never discovers a repository the run made."""
+    over the repository's own (no signature program, no fsmonitor, no hooks, no pager) and no transport at all
+    (`GIT_ALLOW_PROTOCOL` empty, which no repository configuration overrides: a promisor remote of the clone never
+    runs an `ext::` command when the hook reads a missing commit). In a run, `git_dir` is the clone's git directory,
+    which the run cannot write: git reads it whatever directory, `-C`, `cd` or nested repository the command names,
+    so it never discovers a repository the run made."""
     from fallback_mode import guard as G
     assignments = ['GIT_CONFIG_NOSYSTEM=1', f'GIT_CONFIG_GLOBAL={os.devnull}', 'GIT_NO_REPLACE_OBJECTS=1',
-                   f'GIT_CONFIG_COUNT={len(G.SAFE_CONFIG)}']
+                   'GIT_ALLOW_PROTOCOL=', f'GIT_CONFIG_COUNT={len(G.SAFE_CONFIG)}']
     if git_dir:
         assignments += [f'GIT_DIR={git_dir}', f'GIT_CEILING_DIRECTORIES={os.path.dirname(git_dir)}']
     for index, item in enumerate(G.SAFE_CONFIG):
