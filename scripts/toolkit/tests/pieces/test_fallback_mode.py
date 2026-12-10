@@ -4049,7 +4049,7 @@ class GateKimiTests(GateBase):
                  ('Read', {'file_path': '/wrong-guess-0d19/questions.jsonl'}),
                  ('Grep', {'pattern': 'synthetic', 'path': '/wrong-guess-0d19'}),
                  ('Glob', {'pattern': '/wrong-guess-0d19/*.jsonl'}),
-                 ('Write', {'file_path': '/home/synthetic-0d19/notes.txt', 'content': 'x'}),
+                 ('Write', {'file_path': '/srv/synthetic-0d19/notes.txt', 'content': 'x'}),
                  ('NotebookEdit', {'notebook_path': '/wrong-guess-0d19/n.ipynb', 'new_source': 'x'})]
         reasons = set()
         for tool, tool_input in cases:
