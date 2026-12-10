@@ -19,8 +19,8 @@ session or send a message to a real session while implementing. `T=scripts.toolk
   the incoming message) is what the developer reads, and D7 stays as written; record it. Check: the evidence entry
   exists with a screenshot path outside the repository named in words.
   NOT OBSERVED by the implementer (no screenshot); the report that counts is the session's own answer, see evidence.
-- [ ] 0.3 UNKNOWN H3: whether `clear_session` works on a session the developer started. Only matters with recycling on;
-  record the result and, if it is refused, make task 9.1 add the `reports` role with «rotate instead of clear».
+- [ ] 0.3 UNKNOWN H3: whether `clear_session` works on a session the developer started. Only matters if a supervisor were to clear a reports
+  session; the reports session is not a recycle role and always rotates (task 9.1), so the result changes nothing.
   Check: the evidence entry exists.
   INFERRED from a real recycling probe, not tested for a developer-started session; see `evidence/diagnosis.md`.
 
@@ -96,7 +96,7 @@ session or send a message to a real session while implementing. `T=scripts.toolk
 - [x] 6.1 `hook.py`: after the existing owner chain and before `report_block`, the links `reports_open_block`
   (developer turn only, refusal read from the transcript's `start_session` result), `reports_lint_block` (once per
   registry sha), `reports_due_block` (at most two per slot, cleared when the final text contains the stored report),
-  `reports_full_block` (developer turn only, recycling off). One block per turn as today. Check: unit test class
+  `reports_full_block` (developer turn only). One block per turn as today. Check: unit test class
   `ReportsStopTest` with every hook scenario of those four SR requirements.
   The open, lint and due links and `ReportsStopTest` came with section 6; the full-session link
   (`reports_stop.full_block`) came with 9.2 and is tested by `ReportsFullTest`.
@@ -128,16 +128,13 @@ session or send a message to a real session while implementing. `T=scripts.toolk
 
 ## 9. Full session (SR: a full reports session gets a fresh context; D11)
 
-- [x] 9.1 `session-recycling` (when it is merged): add `reports` to its role list and to the default `recycle.roles`
-  (helper, no baton), following the result of task 0.3. If that change is not merged when this task is reached, record
-  it in this file and leave the rotation path as the only path. Check: its own unit test for the role, or the note.
-  NOTE (2026-12-05): `session-recycling` is not merged into `develop` (it lives on `origin/feature/session-recycling`:
-  its settings hold `RECYCLE` and its `RECYCLE_ROLES` are `supervisor`, `questions`, `closer` and `child`, with no
-  `reports`). So the role was not added there and the rotation path is the only one that runs today. The link is
-  `reports.recycling_covers`: it is true only when `settings.RECYCLE` exists, is enabled and lists `reports`; whoever
-  merges that change adds `reports` to its roles and its default, and the rotation then switches itself off. Tested
-  with a double of `settings.RECYCLE` in `ReportsFullTest`. Task 0.3 (`clear_session` on a developer-started session) is
-  still not observed.
+- [x] 9.1 `session-recycling` and the reports session: decide how a full reports session meets it. Resolved: that
+  change's roles are `supervisor`, `questions`, `closer` and `child`, with no `reports`, and its config drops a role list
+  with an unknown role, so adding one would be new functionality with no spec. It is not added: the reports session
+  always rotates through its own path (task 9.2, `REPORTFULL`) and `session-recycling` does not cover it. The earlier
+  `reports.recycling_covers` link could never be true and was removed. Check: `ReportsFullTest` (a full reports session
+  keeps its `FULL` line and its block whatever the recycling configuration). Task 0.3 (`clear_session` on a
+  developer-started session) is still not observed and changes nothing.
 - [x] 9.2 `reports.py`: context reading from the reports session's latest assistant usage record; `FULL` in `--status`,
   `REPORTFULL` in `beat`; rotation bookkeeping in `beat --reports`; the `ask-queue` item `reports-previous:<key>` when
   archiving is not authorised. Check: unit test class `ReportsFullTest` with the SR scenarios.

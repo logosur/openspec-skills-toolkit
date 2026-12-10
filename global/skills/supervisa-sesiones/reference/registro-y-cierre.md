@@ -88,6 +88,25 @@ Estados de sesión: `WORKING` · `READY_TO_CLOSE` · `RELEASED` (terminada y ver
 (archivada con verificación y permiso) · `ON HOLD` (solo con un `$L hold` vigente; se copian motivo y caducidad) ·
 `BLOCKED` · `NO CONTACTABLE`. El **Log de rondas** guarda solo las cinco últimas.
 
+## El testigo del reciclaje
+
+Con `recycle.enabled` activa, una sesión que se recicla pasa a su contexto nuevo lo que solo existe en su conversación. El
+registro sigue siendo el único sitio del estado; el testigo no lo copia, solo lo señala. Su ruta la da
+`$L recycle --baton-path --session <id>` (la plantilla `baton_path` de la pieza `supervision`, o `BATON-<rol>.md` junto al
+registro) y lo comprueba `$L baton --lint --session <id>`.
+
+Cabecera: tabla con `role`, `project` (clave del cerrojo y tu id), `phase / round`, `registry` y `written`. Cinco secciones,
+todas con contenido (si no hay nada, «none»):
+
+1. `Developer's open orders`: cada mensaje suyo de las últimas 6 h que sigue sin cumplir, citado con sus palabras;
+2. `Next step`: lo siguiente que harías, en una o dos líneas;
+3. `Read first`: qué secciones del registro y qué ficheros de referencia, nunca el registro entero;
+4. `Verify on disk before trusting`: una línea de comprobación por cada hecho que el testigo da por bueno;
+5. `Only here`: lo que existe solo en tu conversación (una decisión sin anotar, un hallazgo, un porqué).
+
+Más grande que `baton_max_bytes`, más viejo que el registro, con un trabajo en vuelo (subagente, hijo de shell) que el
+registro no lista o sin citar una orden reciente suya: el lint lo marca y `recycle --apply` se niega.
+
 ## §8 Convergencia, parada y reanudación
 
 | Situación | Qué hace la supervisora |

@@ -2,8 +2,8 @@
 
 > **Created by:** `/prepara-tarea status-report-session` — 2026-12-05
 > **Status:** PROPOSED. Documentation only; nothing is implemented. Tasks 0.x settle the open UNKNOWNs before the code.
-> **Related:** `session-recycling` (branch `feature/session-recycling`, not merged: a full reports session is recycled
-> through it when it is on), `questions-session-top-level` (how a helper session lives at the top level),
+> **Related:** `session-recycling` (branch `feature/session-recycling`, not merged: it has no `reports` role, so a full
+> reports session is never recycled by it and always rotates through this change), `questions-session-top-level` (how a helper session lives at the top level),
 > `supervisor-wake-economy` (no wake without a reason).
 
 ## Why
@@ -53,9 +53,9 @@ must reach the developer even when the reports session cannot be opened.
 - **g) Objectives in sight.** The objectives section comes first; an empty or missing objectives table, or an objective
   cell with internal codes or more than the allowed length, is a `REPORTLINT` finding that the supervisor's Stop gate
   asks it to fix in the registry, once per registry version.
-- **h) A full session.** With `session-recycling` on and the `reports` role listed, that change clears it (no baton is
-  needed: each wake message carries the whole job). With it off, the supervisor rotates it in a developer turn: a new
-  session with the same title, the old one renamed with a suffix and archived only with archive authorisation.
+- **h) A full session.** `session-recycling` has no `reports` role, so it never clears this session, whether it is on or
+  off. The supervisor always rotates it in a developer turn: a new session with the same title, the old one renamed
+  with a suffix and archived only with archive authorisation.
 - **i) Pauses, fallback and standby.** A paused project generates no report and wakes nobody; the provider-fallback mode
   and a standby machine hold the delivery; slots missed meanwhile are not back-filled and are not announced either (`report --status` still lists them).
 - **j) Project sections.** A project may add sections with its own command, declared in its override

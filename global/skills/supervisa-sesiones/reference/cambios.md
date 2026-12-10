@@ -16,7 +16,7 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
-## 2026-12-10: modo reserva con señales por ejecución
+## 2026-12-10 (3): modo reserva con señales por ejecución
 
 1. Lee `modo-reserva.md` entero y las filas `FALLBACK`, `FALLBACK_RUN` y `FALLBACK_END` de `vigilancia.md`. El
    proveedor de reserva ya no tiene nombre en la skill: se lee de la configuración del módulo, igual que sus umbrales.
@@ -28,6 +28,29 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
 **Proyecto en pausa:** solo recargas. Lee lo de arriba, marca la skill como leída
 (`supervisor-lock beat --session <id> --skill-seen`) y rearma tu vigilante. No reanudas el trabajo, no abres ni
 escribes a ninguna sesión y no tocas las rutinas.
+
+## 2026-12-10 (2): el reciclaje de sesiones tras su revisión independiente
+
+1. Lee en `vigilancia.md` las filas `RECYCLE`, `RECYCLE-EXPIRED`, `RECYCLE-ROLE` y `PICKUP-FAILED`. Con la opción
+   `recycle.enabled` apagada el comportamiento es el de siempre.
+2. Lo que cambió desde la entrada (1) de esta misma fecha: el aviso para reciclar tu propia sesión empieza por reescribir el registro (sin
+   eso el lint rechaza el testigo); el fin de turno solo te deja terminar sin vigilante cuando ya anotaste
+   `recycle --done self --result queued`; un reciclaje que no llega a hacerse se da por fallido solo a los
+   `pickup_deadline_min` minutos y su causa vuelve a salir; y, cuando una sesión de preguntas o de cierre se vacía, tu
+   siguiente mensaje a ella empieza por su texto de rol (`recycle --wake-text <id>`), y el fin de turno te lo exige hasta
+   que se lo envías.
+3. Esta entrada no lleva ningún paso manual.
+
+## 2026-12-10 (1): reciclaje de sesiones con testigo (`recycle`, opción apagada por defecto)
+
+1. Lee en `vigilancia.md` las filas `RECYCLE` y `PICKUP-FAILED`, en `registro-y-cierre.md` «El testigo del reciclaje» y en
+   `arranque.md` el párrafo del reingreso tras un reciclaje. Nada cambia mientras `recycle.enabled` esté apagada en la pieza
+   `supervision`; la enciende el dueño de la máquina, primero solo para `roles: ["questions", "closer"]`.
+2. Una vez ahora, solo si la opción está activa: `$L recycle --json` y comprueba que cada sesión de tu supervisión sale con su
+   contexto, el techo (`max_context_tokens`) y los tokens que le faltan. No apliques nada por esta entrada.
+3. Después, `RECYCLE` te avisa cuando una sesión merece un contexto nuevo y nada lo impide, y el hook de fin de turno te lo
+   exige como mucho `stop_blocks_max` veces por sesión y causa. Tras vaciarte, la tarea de reanimación te manda la orden
+   de reingreso (motivo `recycled`). `$L recycle --report` mide cada reciclaje (contexto antes y después, retraso del reingreso).
 
 ## 2026-12-06 (4): Informes de estado con su propia sesión
 

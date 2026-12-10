@@ -23,6 +23,31 @@ probes:
     exit: [0]
     stdout: json
     contains: '"targets"'
+  - name: with the option off, recycle says so and exits 0
+    args: [recycle]
+    exit: [0]
+    contains: RECYCLE-OFF
+  - name: with the option off, recycle --json reports it disabled and lists no session
+    args: [recycle, --json]
+    exit: [0]
+    stdout: json
+    contains: '"enabled": false'
+  - name: with the option off, applying a recycle is refused
+    args: [recycle, --apply, --session, probe]
+    exit: [7]
+    stdout: empty
+    stderr_contains: RECYCLE-OFF
+  - name: with the option off, baton lint is refused
+    args: [baton, --lint, --session, probe]
+    exit: [7]
+    stdout: empty
+    stderr_contains: RECYCLE-OFF
+  - name: with no state, revive names no recycled supervisor
+    args: [revive, --json]
+    env: {SUPERVISOR_USAGE: unknown}
+    exit: [0]
+    stdout: json
+    contains: '"notes"'
   - name: outside a git repository a project command fails cleanly
     args: [project]
     exit: [2]
