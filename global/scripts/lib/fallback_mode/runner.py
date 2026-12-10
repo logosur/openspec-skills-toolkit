@@ -326,38 +326,135 @@ def _process_tree(pid: int) -> list[int]:
     return tree
 
 
-def _held_deleted(pid: int, devices: set, seen: set) -> int | None:
-    """The blocks of the regular files on `devices` that `pid` or a descendant (any of their threads, which may
-    hold a file table of their own) keeps open after deleting them, each once per `seen`; None when a file table
-    cannot be read (a process that made itself non-dumpable hides it, design D18.9)."""
-    total = 0
-    for process in _process_tree(pid):
+_PIDFD_GETFD = 438         # the same number in the x86-64 and the generic system call tables
+_PIDFD_THREAD = os.O_EXCL  # `pidfd_open` of a thread, not of its thread group (Linux 6.9)
+# Descriptor numbers one walk may try through `pidfd_getfd` (a table it cannot list): past them, the cap.
+PROBE_BUDGET = 1 << 18
+_LIBC = None
+
+
+class _Budget:
+    def __init__(self, left: int):
+        self.left = left
+
+
+def _syscall(number: int, *args) -> int:
+    global _LIBC
+    if _LIBC is None:
+        import ctypes
+        _LIBC = ctypes.CDLL(None, use_errno=True)
+    result = _LIBC.syscall(number, *args)
+    if result < 0:
+        import ctypes
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+    return result
+
+
+def _table_size(process: int, thread: str) -> int:
+    with open(f'/proc/{process}/task/{thread}/status') as fh:
+        for line in fh:
+            if line.startswith('FDSize:'):
+                return int(line.split()[1])
+    raise OSError(errno.EIO, 'no FDSize')
+
+
+def _probed_table(process: int, thread: str, budget: _Budget):
+    """The descriptors of a file table that `/proc` will not list, fetched one by one through `pidfd_getfd` (design
+    D18.9): a process that is not dumpable (the CLI's own `apply-seccomp`, one that asked for it) has its
+    `/proc/<pid>/fd` owned by a root, yet it lives in user namespaces this user owns, so the kernel lets this user
+    take a copy of each of its descriptors. Yields the stat of each open descriptor; raises `_Unmeasurable` when the
+    kernel refuses or the walk's budget of tries runs out, and returns when the thread is gone."""
+    try:
+        size = _table_size(process, thread)
+        handle = os.pidfd_open(int(thread), 0 if int(thread) == process else _PIDFD_THREAD)
+    except (FileNotFoundError, ProcessLookupError):
+        return
+    except OSError as exc:
+        raise _Unmeasurable() from exc
+    try:
+        if size > budget.left:
+            raise _Unmeasurable()
+        budget.left -= size
+        for number in range(size):
+            try:
+                copy = _syscall(_PIDFD_GETFD, handle, number, 0)
+            except OSError as exc:
+                if exc.errno == errno.EBADF:
+                    continue
+                if exc.errno == errno.ESRCH:
+                    return
+                raise _Unmeasurable() from exc
+            try:
+                yield os.fstat(copy)
+            finally:
+                os.close(copy)
+    finally:
+        os.close(handle)
+
+
+def _listed_table(table: str):
+    """The stat of each descriptor `/proc` lists in `table`; PermissionError when it will not list them."""
+    for descriptor in os.listdir(table):
         try:
-            threads = os.listdir(f'/proc/{process}/task')
+            yield os.stat(f'{table}/{descriptor}')
         except FileNotFoundError:
             continue
-        except OSError:
-            return None
-        for thread in threads:
-            table = f'/proc/{process}/task/{thread}/fd'
+        except OSError as exc:
+            raise _Unmeasurable() from exc
+
+
+def _mapped_deleted(process: int, devices: set) -> set:
+    """The (device, inode) of the deleted files on `devices` that `process` maps: a mapping keeps a file's blocks
+    after its last descriptor is closed (design D18.9)."""
+    found = set()
+    numbers = {(os.major(device), os.minor(device)): device for device in devices}
+    with open(f'/proc/{process}/maps') as fh:
+        for line in fh:
+            fields = line.split(None, 5)
+            if len(fields) < 6 or not fields[5].rstrip('\n').endswith(' (deleted)'):
+                continue
+            major, minor = (int(part, 16) for part in fields[3].split(':'))
+            if (major, minor) in numbers and fields[4] != '0':
+                found.add((numbers[(major, minor)], int(fields[4])))
+    return found
+
+
+def _held_deleted(pid: int, devices: set, seen: set, budget: int = PROBE_BUDGET) -> int | None:
+    """The blocks of the regular files on `devices` that `pid` or a descendant (any of their threads, which may
+    hold a file table of their own) keeps open after deleting them, each once per `seen`; None when the walk cannot
+    tell (design D18.9): a file table neither `/proc` lists nor `pidfd_getfd` reads, a map it cannot read, or a
+    deleted file on those disks that a process still maps but no descriptor holds, whose size nothing shows."""
+    total, tries, tree = 0, _Budget(budget), _process_tree(pid)
+    try:
+        for process in tree:
             try:
-                descriptors = os.listdir(table)
+                threads = os.listdir(f'/proc/{process}/task')
             except FileNotFoundError:
                 continue
-            except OSError:
-                return None
-            for descriptor in descriptors:
+            for thread in threads:
+                table = f'/proc/{process}/task/{thread}/fd'
                 try:
-                    info = os.stat(f'{table}/{descriptor}')
+                    found = list(_listed_table(table))
                 except FileNotFoundError:
                     continue
-                except OSError:
-                    return None
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink or info.st_dev not in devices:
-                    continue
-                if (info.st_dev, info.st_ino) not in seen:
-                    seen.add((info.st_dev, info.st_ino))
-                    total += info.st_blocks * 512
+                except PermissionError:
+                    found = list(_probed_table(process, thread, tries))
+                for info in found:
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink or info.st_dev not in devices:
+                        continue
+                    if (info.st_dev, info.st_ino) not in seen:
+                        seen.add((info.st_dev, info.st_ino))
+                        total += info.st_blocks * 512
+        for process in tree:
+            try:
+                mapped = _mapped_deleted(process, devices)
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            if mapped - seen:
+                return None
+    except (_Unmeasurable, OSError):
+        return None
     return total
 
 
