@@ -245,13 +245,45 @@ def system_view_args() -> list[str]:
     argv += ['--dir', ETC]
     for name in _listing(ETC):
         path = os.path.join(ETC, name)
-        if not _etc_shown(name):
+        if not _etc_shown(name) or name == 'hosts':
             continue
         if os.path.islink(path):
             argv += ['--symlink', os.readlink(path), path]
         elif os.path.exists(path):
             argv += ['--ro-bind', path, path]
+    # A synthetic hosts file (design D17.8): the machine's names the run of the export or the check never sees.
+    argv += ['--ro-bind', synthetic_hosts(), os.path.join(ETC, 'hosts')]
     return argv
+
+
+SYNTHETIC_HOSTS = '127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n'
+
+
+def synthetic_hosts() -> str:
+    """The path of the synthetic hosts file the export's and the check's sandboxes show as `/etc/hosts`: `localhost`
+    only, kept in the run temporaries' root (0700, this user's), rewritten when its content differs."""
+    root = runs_temp_root()
+    try:
+        os.mkdir(root, 0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(root)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise ValueError(f'the temporary root of reserve runs is not a directory of this user: {root}')
+    path = os.path.join(root, 'hosts')
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd) as fh:
+            if fh.read(4096) == SYNTHETIC_HOSTS and stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                return path
+    except OSError:
+        pass
+    handle, temporary = tempfile.mkstemp(prefix='.hosts-', dir=root)
+    with os.fdopen(handle, 'w') as fh:
+        fh.write(SYNTHETIC_HOSTS)
+    os.chmod(temporary, 0o644)
+    os.replace(temporary, path)
+    return path
 
 
 def runs_temp_root() -> str:
