@@ -8123,17 +8123,15 @@ class RunDiskBoundTests(RunBase):
         control below); the earlier form of this test hid such a file and passed only while other processes wrote to
         the same disk. Here the run writes 32 MiB beside the clone, on the same file system but outside every root the
         watchdog walks, puts them in flight and deletes them: the disk lost 32 MiB and no walk ever saw them. The
-        clone lives on a tmpfs (`/dev/shm`), whose free space only files in memory move, not a journal or the files
-        of every program on the disk. Cap 1 MiB, margin 8 MiB: other processes would have to free more than 23 MiB of
-        that tmpfs within two seconds to hide the run, or write more than 8 MiB to stop the control."""
-        shm = '/dev/shm'
+        clone lives on a tmpfs (`/dev/shm`) where it has room, whose free space only files in memory move, not a
+        journal or the files of every program on the disk; elsewhere, on the test's own disk. Cap 1 MiB, margin 8 MiB:
+        other processes would have to free more than 23 MiB of that file system within two seconds to hide the run,
+        or write more than 8 MiB to stop the control."""
         try:
-            room = I.free_bytes(shm)
+            shm = I.free_bytes('/dev/shm') >= 128 * RUN.MIB
         except OSError:
-            room = 0
-        if room < 256 * RUN.MIB:
-            self.skipTest(f'{shm} is not a tmpfs with 256 MiB free')
-        top = tempfile.mkdtemp(prefix='fallback-in-flight-', dir=shm)
+            shm = False
+        top = tempfile.mkdtemp(prefix='fallback-in-flight-', dir='/dev/shm' if shm else self.tmp)
         self.addCleanup(shutil.rmtree, top, True)
         cfg = C.load()
         cfg['runs'] = dict(cfg['runs'], disk_max_mib=1, disk_min_free_mib=0, disk_foreign_margin_mib=8)
