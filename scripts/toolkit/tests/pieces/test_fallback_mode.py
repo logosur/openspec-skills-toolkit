@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
@@ -4455,6 +4456,38 @@ class ConfigTests(Base):
                 self.assertEqual(got[key], default[key])
         self.set_config({'provider': {'auth': {'token_file': '/synthetic/token', 'token_env': 'RESERVE_TOKEN'}}})
         self.assertEqual(C.load()['provider']['auth'], {'token_file': '/synthetic/token', 'token_env': 'RESERVE_TOKEN'})
+
+    def test_config_the_full_example_has_the_new_shape_and_synthetic_values(self):
+        """examples/override-full/config/fallback-mode.json: every key is one the module knows, every value is
+        taken as written (none falls back to a default for its shape), the provider is on loopback with two tiers and
+        no credential, and a run built from it denies the context of the machine."""
+        example = json.loads((REPO_ROOT / 'examples/override-full/config/fallback-mode.json').read_text())
+
+        def known(value, default, where):
+            for key, item in value.items():
+                self.assertIn(key, default, f'{where}{key} is not a key of the module')
+                if isinstance(item, dict) and key != 'threshold_pct_by_window':
+                    known(item, default[key], f'{where}{key}.')
+        known(example, C.DEFAULTS, '')
+        self.set_config(example)
+        cfg = C.load()
+
+        def taken(value, got, where):
+            for key, item in value.items():
+                if isinstance(item, dict):
+                    taken(item, got[key], f'{where}{key}.')
+                else:
+                    self.assertEqual(got[key], item, f'{where}{key} was not taken as written')
+        taken(example, cfg, '')
+        provider = cfg['provider']
+        self.assertNotIn('auth_token', example['provider'])
+        self.assertEqual(provider['auth'], {'token_file': '', 'token_env': ''})
+        self.assertTrue(provider['model'] and provider['model_small'] and provider['model'] != provider['model_small'])
+        for url in (provider['base_url'], provider['health_url']):
+            self.assertIn(urllib.parse.urlparse(url).hostname, ('127.0.0.1', 'localhost'), url)
+        self.assertEqual(cfg['threshold_pct_by_window'], {'five_hour': 90, 'seven_day': 90})
+        with tempfile.TemporaryDirectory() as temporary:
+            self.assertEqual(B.context_gaps(B.settings(cfg, self.tmp, temporary)), [])
 
     def test_config_corrupt_or_missing_file_gives_the_defaults(self):
         self.assertEqual(C.load(), C.DEFAULTS)
