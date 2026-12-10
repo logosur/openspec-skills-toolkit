@@ -531,6 +531,184 @@ class GlobalTreeChecks(CatalogTestCase):
         found = [f.line() for f in vt.validate(repo) if f.rule.startswith('global-')]
         self.assertEqual([], found)
 
+class ScheduledTaskApproval(CatalogTestCase):
+    """Rule scheduled-task-approval: a scheduled task names a tool that asks for approval only in a forbidden block."""
+
+    TASK = 'global/scheduled-tasks/demo/SKILL.md'
+    # step 4 of the revive task before the change revive-task-never-prompts: it told the model to call the tool
+    OLD_STEP = ('4. Remote Control: ejecuta `~/.claude/scripts/supervisor-lock rc --json`. Si no, lee el estado real con '
+                'mcp__ccd_session_mgmt__list_sessions y, para cada elemento de `sessions` cuyo Remote Control esté '
+                'apagado y no tenga `declined`, llama a mcp__ccd_session_mgmt__set_remote_control con su `session_id` y '
+                '`enabled` en true.\n')
+
+    def setUp(self):
+        super().setUp()
+        self.write(vt.APPROVAL_FILE, (REPO_ROOT / vt.APPROVAL_FILE).read_text(encoding='utf-8'))
+
+    def task(self, body, description='Tarea de prueba.'):
+        self.write(self.TASK, f'---\nname: demo\ndescription: {description}\n---\n\n{body}')
+
+    def hits(self):
+        return self.matching('ERROR', rule='scheduled-task-approval')
+
+    def test_the_old_revive_step_fails(self):
+        self.task(self.OLD_STEP)
+        self.assertFinding('ERROR', f'{self.TASK}:6', 'scheduled-task-approval', 'set_remote_control')
+
+    BLOCK = (vt.FORBIDDEN_BLOCK_MARKER + '\n- `mcp__ccd_session_mgmt__set_remote_control`\n- start_session\n'
+             '- `AskUserQuestion`\n')
+
+    def test_a_forbidden_block_is_the_only_allowed_place(self):
+        self.task('4. Solo observar: no cambies el Remote Control (ver la lista del final).\n\n' + self.BLOCK)
+        self.assertEqual([], [f.line() for f in self.hits()])
+
+    def test_any_mention_outside_the_block_fails_whatever_its_wording(self):
+        # the review's four sentences, a bare short name and an English sentence: each one is an error, whether it reads
+        # as an order or as a prohibition, because the check is structural
+        for body in ('No olvides llamar a set_remote_control.\n',
+                     'Si la sesión no responde llama a mcp__ccd_session_mgmt__set_remote_control.\n',
+                     'Do not skip calling set_remote_control.\n',
+                     'If it is not on call set_remote_control.\n',
+                     'set_remote_control\n',
+                     'Please trigger AskUserQuestion when unsure.\n',
+                     'No llames nunca a mcp__ccd_session_mgmt__set_remote_control.\n'):
+            with self.subTest(body=body):
+                self.task(body + '\n' + self.BLOCK)
+                self.assertEqual(1, len(self.hits()), body)
+
+    def test_spelling_variants_of_a_name_are_the_name(self):
+        # second review, defect 3: a markdown escape, another case or hyphens for underscores slipped through
+        for body in ('Llama a set\\_remote\\_control.\n', 'Llama a SET_REMOTE_CONTROL.\n', 'Llama a set-remote-control.\n',
+                     'Llama a Set-Remote_Control.\n', 'Llama a mcp__ccd_session_mgmt__set\\_remote\\_control.\n',
+                     'Llama a MCP__ccd-session-mgmt__SET-REMOTE-CONTROL.\n', 'Ask\\_User\\_Question\n'.replace('Ask\\_User\\_Question', 'ASKUSERQUESTION'),
+                     'No-set_remote_control\n'):
+            with self.subTest(body=body):
+                self.task(body + '\n' + self.BLOCK)
+                self.assertEqual(1, len(self.hits()), body)
+
+    def one_hit(self, body):
+        self.task(body + '\n' + self.BLOCK)
+        self.assertEqual(1, len(self.hits()), body)
+
+    def test_underscores_stuck_to_a_name_do_not_hide_it(self):
+        # third review: the word boundary counted `_` as a letter, so `_name_` slipped through
+        for body in ('Llama a _set_remote_control_.\n', 'Llama a __AskUserQuestion__.\n', 'Llama a set_remote_control_.\n',
+                     'Llama a _start_session_.\n', 'Llama a `mcp__srv__set_remote_control__`.\n'):
+            with self.subTest(body=body):
+                self.one_hit(body)
+
+    def test_underscores_that_join_a_longer_identifier_are_not_the_name(self):
+        self.task('Usa my_set_remote_control_dir y start_session__x y __unset_remote_control.\n')
+        self.assertEqual([], [f.line() for f in self.hits()])
+
+    def test_a_name_split_over_two_lines_is_the_name(self):
+        for body in ('Llama a set_remote_\ncontrol con enabled.\n', 'Llama a set_remote\n_control con enabled.\n',
+                     'Llama a mcp__srv__start_\n  session.\n', '> Llama a Ask-User-\n> Question.\n'):
+            with self.subTest(body=body):
+                self.one_hit(body)
+
+    def test_camel_case_and_hyphenated_spellings_are_the_name(self):
+        for body in ('Llama a setRemoteControl.\n', 'Llama a SetRemoteControl.\n', 'Llama a ask-user-question.\n',
+                     'Llama a askUserQuestion.\n', 'Llama a start-session.\n'):
+            with self.subTest(body=body):
+                self.one_hit(body)
+
+    def test_look_alike_dashes_are_the_hyphen(self):
+        for dash in ('\u2011', '\u2010', '\u2013', '\u2014', '\u2212', '\ufe63', '\uff0d'):
+            with self.subTest(dash=hex(ord(dash))):
+                self.one_hit(f'Llama a set{dash}remote{dash}control.\n')
+
+    def test_invisible_characters_inside_a_name_do_not_hide_it(self):
+        for char in ('\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u00ad'):
+            with self.subTest(char=hex(ord(char))):
+                self.one_hit(f'Llama a set_remote{char}_control.\n')
+                self.one_hit(f'Llama a start{char}_session.\n')
+
+    def test_full_width_letters_are_the_letters(self):
+        self.one_hit('Llama a ｓｅｔ＿ｒｅｍｏｔｅ＿ｃｏｎｔｒｏｌ.\n')
+        self.one_hit('Llama a ＡｓｋＵｓｅｒＱｕｅｓｔｉｏｎ.\n')
+
+    def test_a_space_next_to_the_underscore_does_not_hide_a_name(self):
+        # fourth review: `set_remote _control` passed because only a line break was allowed beside the underscore
+        for body in ('Llama a set_remote _control.\n', 'Llama a set_remote_ control.\n', 'Llama a set_ remote_ control.\n',
+                     'Llama a start\t_session.\n', 'Llama a start_\tsession.\n', 'Llama a set_remote\u00a0_control.\n'):
+            with self.subTest(body=body):
+                self.one_hit(body)
+
+    def test_markdown_emphasis_and_plain_words_around_a_name_are_not_the_name(self):
+        self.task('Cada _start_ _session_ se anota, y start session nunca; set remote control tampoco.\n')
+        self.assertEqual([], [f.line() for f in self.hits()])
+
+    def test_html_entities_for_the_underscore_and_the_hyphen_are_the_name(self):
+        for body in ('Llama a set&#95;remote&#95;control.\n', 'Llama a set&lowbar;remote&lowbar;control.\n',
+                     'Llama a set&#x5f;remote&#X5F;control.\n', 'Llama a set&#45;remote&hyphen;control.\n',
+                     'Llama a &#115;et_remote_control.\n'):
+            with self.subTest(body=body):
+                self.one_hit(body)
+
+    def test_an_unknown_entity_or_a_bare_ampersand_is_just_text(self):
+        self.task('Usa R&D; y a&b, &nosuchthing; y &amp con start_session_x.\n')
+        self.assertEqual([], [f.line() for f in self.hits()])
+
+    def test_combining_marks_inside_a_name_do_not_hide_it(self):
+        for body in ('Llama a s\u0301et_remote_control.\n', 'Llama a set_remote_contro\u0308l.\n',
+                     'Llama a \u015bet_remote_control.\n', 'Llama a start_se\u0323ssion.\n'):
+            with self.subTest(body=body):
+                self.one_hit(body)
+
+    def test_inside_the_block_only_the_exact_form_of_the_list_is_an_item(self):
+        for item in ('SET_REMOTE_CONTROL', 'set-remote-control', 'Set_Remote_Control', 'set\\_remote\\_control'):
+            with self.subTest(item=item):
+                self.task(vt.FORBIDDEN_BLOCK_MARKER + f'\n- {item}\n')
+                self.assertGreaterEqual(len(self.hits()), 1, item)
+        self.task(vt.FORBIDDEN_BLOCK_MARKER + '\n- `set_remote_control`\n- mcp__srv__start_session\n')
+        self.assertEqual([], [f.line() for f in self.hits()])
+
+    def test_a_longer_word_that_contains_a_name_is_not_the_name(self):
+        self.task('Usa myset_remote_controller y start_session_x y unset-remote-controls.\n')
+        self.assertEqual([], [f.line() for f in self.hits()])
+
+    def test_a_block_holds_only_tool_items(self):
+        self.task(vt.FORBIDDEN_BLOCK_MARKER + '\n- set_remote_control\n- llama a set_remote_control con enabled\n')
+        lines = [f.line() for f in self.hits()]
+        self.assertEqual(2, len(lines), lines)   # the line that is not an item, and the name it carries
+        self.assertTrue(any('holds only items' in line for line in lines))
+
+    def test_the_block_ends_at_a_blank_line(self):
+        self.task(vt.FORBIDDEN_BLOCK_MARKER + '\n- set_remote_control\n\n- set_remote_control\n')
+        self.assertEqual(1, len(self.hits()))
+
+    def test_a_block_in_the_frontmatter_does_not_count(self):
+        self.write(self.TASK, '---\nname: demo\ndescription: x\n' + vt.FORBIDDEN_BLOCK_MARKER
+                   + '\n- set_remote_control\n---\n\nNada.\n')
+        self.assertEqual(2, len(self.hits()))   # the block where it may not be, and the name outside any block
+
+    def test_every_listed_tool_is_caught_bare_or_prefixed(self):
+        tools = [name for name, _ in vt.Validator(self.root).load_approval_tools()]
+        self.assertTrue({'set_remote_control', 'start_session', 'set_session_permission_mode', 'delete_session',
+                         'set_setting', 'suggest_connectors', 'AskUserQuestion'} <= set(tools))
+        self.task(''.join(f'{i}. Usa mcp__srv__{name} cuando haga falta.\n{i}b. Never call {name}.\n'
+                          for i, name in enumerate(tools, 1)))
+        self.assertEqual(2 * len(tools), len(self.hits()))
+
+    def test_the_frontmatter_counts(self):
+        self.task('Nada.\n', description='Cada 15 min nunca activa el control remoto con set_remote_control.')
+        self.assertEqual(1, len(self.hits()))
+
+    def test_an_unlisted_tool_is_fine(self):
+        self.task('Llama a mcp__ccd_session_mgmt__set_session_title con su title y a send_message.\n')
+        self.assertEqual([], [f.line() for f in self.hits()])
+
+    def test_a_missing_list_is_an_error(self):
+        (self.root / vt.APPROVAL_FILE).unlink()
+        self.task('Nada.\n')
+        self.assertFinding('ERROR', vt.APPROVAL_FILE, 'scheduled-task-approval', 'missing')
+
+    def test_the_real_scheduled_tasks_pass(self):
+        found = [f.line() for f in vt.validate(REPO_ROOT) if f.rule == 'scheduled-task-approval']
+        self.assertEqual([], found)
+
+
 class CatalogAgnostic(CatalogTestCase):
     """Rule catalog-agnostic: no project-owned stack, path, port or command in the catalog."""
 

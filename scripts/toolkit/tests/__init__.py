@@ -1,0 +1,17 @@
+import os
+
+# Tests never create real systemd user units: heavy-job's own-scope launcher (`run`/`hold` in a transient user scope)
+# stays off in every subprocess a test starts, here and in the cloud, unless a test turns it on with a fake systemd-run.
+os.environ.setdefault('HEAVY_JOB_SCOPE_LAUNCHER', 'none')
+# Nor do they read the machine's memory pressure or cgroups for heavy-job's admission: a missing file means "no reading"
+# (the rule does not hold anything back) unless a test points these at its own synthetic files.
+os.environ.setdefault('HEAVY_JOB_USER_PRESSURE', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'memory.pressure'))
+os.environ.setdefault('HEAVY_JOB_CGROUP_ROOT', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'cgroup'))
+# Nor does `supervisor-lock revive` ask the machine's heavy-job for its memory verdict: the gate is off unless a test
+# points SUPERVISOR_MEMORY_GATE at a fake heavy-job.
+os.environ.setdefault('SUPERVISOR_MEMORY_GATE', 'off')
+# And no test may change a real unit's oomd preference: `heavy-job oom-avoid` talks to a systemctl that does not exist
+# unless the test brings a fake one.
+os.environ.setdefault('HEAVY_JOB_SYSTEMCTL', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'systemctl'))
+# And no `--detach` starts a real `systemd --user` unit: the detached runner uses plain setsid unless a test says otherwise.
+os.environ.setdefault('HEAVY_JOB_DETACH_LAUNCHER', 'setsid')

@@ -31,6 +31,10 @@ import time
 import unittest
 from unittest import mock
 
+# The safety defaults of the suite (scripts/toolkit/tests/__init__.py: no real systemd scope or unit, no read of the
+# machine's pressure, no change to a real oomd preference) also apply when this file runs as a loose script.
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), *['..'] * 4)))
+import scripts.toolkit.tests  # noqa: E402,F401
 from scripts.toolkit.paths import REPO_ROOT
 
 SCRIPT = os.environ.get('CLOUD_TESTS_SCRIPT') or str(REPO_ROOT / 'global/scripts/cloud-tests')
@@ -76,6 +80,10 @@ class Base(unittest.TestCase):
             HEAVY_JOB_BIN=HEAVY_JOB, HEAVY_JOB_DIR=self.mkdir('hj'), HEAVY_JOB_SLOTS='1', HEAVY_JOB_LIGHT_SLOTS='1',
             HEAVY_JOB_SCAN='0', HEAVY_JOB_SETTLE='0', HEAVY_JOB_MIN_AVAIL_GIB='0', HEAVY_JOB_POLL='0.2',
             HEAVY_JOB_INTERVENTIONS_LOG=os.path.join(self.tmp, 'interventions.log'),
+            # the scrub above also drops the test package's sandbox defaults: no real scope, pressure or systemctl
+            HEAVY_JOB_SCOPE_LAUNCHER='none', HEAVY_JOB_USER_PRESSURE=os.path.join(self.tmp, 'no-pressure'),
+            HEAVY_JOB_CGROUP_ROOT=os.path.join(self.tmp, 'no-cgroup'),
+            HEAVY_JOB_SYSTEMCTL=os.path.join(self.tmp, 'no-systemctl'),
             PROJECT_PAUSE_BIN=os.path.join(self.tmp, 'no-project-pause'), CLOUD_TESTS_BIN=SCRIPT)
         # In-process calls (Project._key, ledger, account_limit) read the environment at call time: sandbox it too.
         patcher = mock.patch.dict(os.environ, self.env, clear=True)

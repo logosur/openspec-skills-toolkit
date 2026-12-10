@@ -122,7 +122,7 @@ class StopGateTest(SignalBase):
         # a developer block, when there is one, takes the turn before the recycle one (the order of the chain)
         with open(os.path.join(os.path.dirname(__file__), '../../../../global/scripts/lib/supervisor/hook.py')) as handle:
             text = handle.read()
-        chain = text[text.index('reason = (developer.developer_block'):]
+        chain = text[text.index('reason = first_block(('):]
         self.assertLess(chain.index('developer.developer_block'), chain.index('recycle.stop_block'))
         self.assertLess(chain.index('interrupted.cut_block'), chain.index('recycle.stop_block'))
         self.assertLess(chain.index('titles.stop_block'), chain.index('recycle.stop_block'))

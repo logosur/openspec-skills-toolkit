@@ -9,8 +9,12 @@ import socket
 import sys
 import threading
 import time
+import traceback
 
-from . import census, lint, lock as lock_mod, projects, providers, settings, subprojects, transcripts, unattended, util
+from . import (
+    census, lint, lock as lock_mod, memory_gate, projects, providers, reports, settings, subprojects, transcripts,
+    unattended, util,
+)
 
 
 # ---------------------------------------------------------------- revive
@@ -105,7 +109,23 @@ def revive_text(owner):
             f'despertó.{scope_note(owner)} Te despierta la tarea programada de reanimación, no el desarrollador.\n\n'
             'Antes de seguir: haz el censo de F1 (pudiste morir a mitad de un merge, un deploy o un test), mira '
             'get_usage antes de dar por vigente un límite de uso que anotaste (la cuenta pudo cambiar), vuelve a '
-            f'armar tu vigilante ({rearm(owner)}) y sigue tu ciclo desde donde lo dejaste, sin repetir lo hecho.')
+            f'armar tu vigilante ({rearm(owner)}) y sigue tu ciclo desde donde lo dejaste, sin repetir lo hecho.'
+            + rc_check_note(owner))
+
+
+def rc_check_note(owner):
+    """With Remote Control always on: the woken supervisor checks it for its sessions in this same turn (they lost it
+    with their processes, and the scheduled task only observes it). Empty with the option off."""
+    try:
+        from . import rc   # lazily: rc imports titles, which imports census
+        if not rc.eligible(owner):
+            return ''
+    except Exception:
+        return ''
+    return ('\n\nEn este mismo turno, antes de quedarte esperando: tus sesiones perdieron el Remote Control con su '
+            'proceso y la tarea de reanimación no lo activa (solo lo observa). Ejecuta `supervisor-lock rc` y actívalo '
+            'como dice la fila `RCOFF` de vigilancia.md: primero en las que tienen proceso; despierta solo las que te '
+            'proponga el aviso (pasaron la admisión de memoria), la sesión de preguntas la primera.')
 
 
 def stalled_supervisors(stalled_after, now=None):
@@ -339,6 +359,59 @@ def plan_skill(data, now, owners, excluded, lines, targets, after_s=None):
         data[key] = entry
     for key in [k for k in data if (data[k] or {}).get('kind') == 'skill' and k not in wanted]:
         del data[key]   # reloaded (or released): the next change is a new incident
+
+
+# ---------------------------------------------------------------- report
+# The reports session is woken with the report itself (status-report-session D7): one target per supervision whose
+# newest generated slot is neither published nor superseded, spaced `retry_min` apart, `max_attempts` times, then the
+# slot is `giveup` and the supervisor's own rung takes over. The attempt counter lives in the slot's state file; the
+# entry here (`report:<lock key>`) only lets the message gate recognise the planned text.
+REPORT_KEY = 'report:'
+
+
+def plan_report(data, now, live, skip, lines, targets):
+    """Plans the report wakes into `data` (revive.json), `targets` and `lines`. `skip` is the set of session ids another
+    reason already names this run. Entries of locks with nothing to deliver are forgotten. Never raises."""
+    wanted = set()
+    try:
+        cfg = settings.REPORTS
+        clock = reports.clock()
+        for _, owner in reports.locks_for(every=True):
+            sid = owner.get('reports')
+            if not reports.generating(owner) or not sid or sid in skip:
+                continue
+            record = reports.reports_record(owner)
+            if record is None:
+                continue
+            key = REPORT_KEY + owner['key']
+            plan = reports.plan_wake(owner, clock, (live.get(sid) or {}).get('status') == 'busy')
+            if plan is None:
+                continue
+            wanted.add(key)
+            slot = plan[1]
+            if plan[0] == 'busy':
+                lines.append(f'BUSY {sid} {owner["key"]}: working now, its report is not sent')
+            elif plan[0] == 'wait':
+                lines.append(f'WAIT-REPORT {sid} {owner["key"]} {slot} last_attempt_min={plan[2]}')
+            elif plan[0] == 'giveup':
+                lines.append(f'GIVEUP-REPORT {owner["key"]} {slot}: not answered {cfg["max_attempts"]} times; the '
+                             f'supervisor delivers it')
+                util.hook_log('revive.log', f'GIVEUP-REPORT {owner["key"]} {sid} {slot}')
+            else:
+                _, _, attempt, message = plan
+                entry = {'session': sid, 'cli': record.get('cliSessionId'), 'kind': 'report', 'slot': slot,
+                         'attempts': attempt, 'planned_at': time.time(), 'message_sha': message_sha(message),
+                         'project': subprojects.lock_project_name(owner, owner['key']),
+                         'checkout': owner.get('checkout')}   # the message gate looks at its pause again when it sends
+                data[key] = entry
+                targets.append({'session_id': sid, 'project': entry['project'], 'key': key, 'lock_key': owner['key'],
+                                'reason': 'report', 'slot': slot, 'attempt': attempt, 'message': message})
+                util.hook_log('revive.log', f'PLAN-REPORT {owner["key"]} {sid} {slot} attempt={attempt}')
+    except Exception:
+        reports.log_error('plan_report\n' + traceback.format_exc())
+        wanted = {k for k, e in data.items() if k.startswith(REPORT_KEY)}   # a failed run forgets nothing
+    for key in [k for k in data if k.startswith(REPORT_KEY) and k not in wanted]:
+        del data[key]   # published, superseded, given up, paused or released: the next slot is a new plan
 
 
 # ---------------------------------------------------------------- apierr
@@ -698,8 +771,11 @@ def cmd_revive(args):
             print('NONE nothing to revive')
         return 0
     has_usage = providers.account_has_usage()
+    memory_held = (False, None) if has_usage is False else memory_gate.hold_for_memory(lines)   # (held, cap)
     if has_usage is False:
         lines.append('HOLD the account is out of usage: nobody is woken until it has usage again')
+    elif memory_held[0]:
+        pass   # memory is not GO: nobody is planned and revive.json is left as it is (memory_gate)
     else:
         # the sessions an API error cut, and the network, are read before revive.json is locked: the probe takes up
         # to a few seconds, and the watcher and `revive --text` wait on that lock
@@ -710,10 +786,12 @@ def cmd_revive(args):
                     if not (providers.pause_of(o.get('checkout')) or providers.fallback_of())}
         with revive_locked():
             data = revive_load()
+            before = memory_gate.snapshot(data)
             dead = [(k, o) for k, o in dead_supervisors(args.dead_after) if k not in recycled]
             dead_keys = {k for k, _ in dead}
             for key in [k for k in data if k not in dead_keys
-                        and (data[k] or {}).get('kind') not in ('unattended', 'stalled', 'paused-limit', 'apierr', 'skill', 'recycled')]:
+                        and (data[k] or {}).get('kind') not in ('unattended', 'stalled', 'paused-limit', 'apierr', 'skill',
+                                                                'recycled', 'report')]:
                 del data[key]  # alive again (or released): the next death is a new incident
             for key, owner in dead:
                 entry = data.get(key) or {}
@@ -863,6 +941,8 @@ def cmd_revive(args):
             skill_after = getattr(args, 'skill_after', None)
             plan_skill(data, now, skill_supervisors(None if skill_after is None else skill_after * 60, now),
                        dead_keys | stalled_keys | paused_keys | set(recycled) | set(pending) | {t['key'] for t in targets}, lines, targets)
+            plan_report(data, now, live, set(api_handled), lines, targets)
+            targets = memory_gate.trim(targets, data, before, lines, memory_held[1])   # at most revive_max_per_pass, the rest kept
             for t in targets:   # one plan, one text: the message gate lets through only this text, and only once
                 entry = data.get(t['key'])
                 if isinstance(entry, dict):
@@ -896,6 +976,10 @@ def cmd_revive(args):
         if t.get('reason') == 'recycled':
             print(f'RECYCLED {t["session_id"]} {t["key"]} cleared_at={t["cleared_at"]} attempt={t["attempt"]}/'
                   f'{REVIVE_MAX_ATTEMPTS}')
+            continue
+        if t.get('reason') == 'report':
+            print(f'REPORT {t["session_id"]} {t["lock_key"]} {t["slot"]} attempt={t["attempt"]}/'
+                  f'{settings.REPORTS["max_attempts"]}')
             continue
         if t.get('reason') == 'unattended':
             print(f'UNATTENDED {t["session_id"]} {t["key"]} items={t["items"]} attempt={t["attempt"]}')

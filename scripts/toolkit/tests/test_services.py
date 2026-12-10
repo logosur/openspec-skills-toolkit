@@ -84,18 +84,20 @@ class Write(ServicesBase):
         watchdog = (self.units / 'supervisor-watchdog.service').read_text()
         self.assertIn('ExecStart=/usr/bin/env python3 %h/.claude/scripts/supervisor-lock watchdog --notify --nudge', watchdog)
         self.assertIn('ExecStart=-/usr/bin/env python3 %h/.claude/scripts/cloud-tests sweep', watchdog)   # heavy-jobs is in
+        self.assertIn('ExecStart=-/usr/bin/env python3 %h/.claude/scripts/heavy-job sample', watchdog)   # so is heavy-job
         for name in ('claude-routines.service', 'claude-routines.timer', 'supervisor-watchdog.service', 'supervisor-watchdog.timer'):
             text = (self.units / name).read_text()
             self.assertNotIn(str(self.home), text, name)
             self.assertNotIn('/home/', text, name)
             self.assertNotIn('@', text, name)
 
-    def test_the_cloud_tests_sweep_line_only_exists_with_the_heavy_jobs_module(self):
+    def test_the_cloud_tests_sweep_and_memory_sample_lines_only_exist_with_the_heavy_jobs_module(self):
         self.modules = 'core,supervision'
         self.install()
         self.svc()
         watchdog = (self.units / 'supervisor-watchdog.service').read_text()
         self.assertNotIn('cloud-tests', watchdog)
+        self.assertNotIn('heavy-job', watchdog)
         self.assertFalse((self.units / 'claude-routines.timer').exists())      # routines is not installed
 
     def test_a_second_run_changes_nothing(self):
@@ -244,6 +246,296 @@ class RemoteControl(ServicesBase):
         code, out = self.run_cli('install', override=True)
         self.assertEqual(code, 2, out)
         self.assertIn('machine.bin', out)
+
+
+class AppRelaunchIsGatedByItsConfig(ServicesBase):
+    modules = 'core,supervision'
+
+    def test_no_unit_while_off_and_both_units_once_its_config_turns_it_on(self):
+        self.install()
+        code, out = self.svc()
+        self.assertEqual(code, 0, out)
+        self.assertIn('skip     app-relaunch: its config piece has enabled false', out)
+        self.assertFalse((self.units / 'app-relaunch.service').exists())
+        self.assertFalse((self.units / 'app-relaunch.timer').exists())
+        self.write('config/app-relaunch.json', json.dumps({'enabled': True}), self.override)
+        self.install(override=True)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        service = (self.units / 'app-relaunch.service').read_text()
+        # a machine on standby relaunches nothing, and the app never inherits a PATH set by this unit
+        self.assertIn('ExecStart=/usr/bin/env python3 %h/.claude/scripts/machine-role exec-if-active -- '
+                      '/usr/bin/env python3 %h/.claude/scripts/app-relaunch check', service)
+        self.assertNotRegex(service, r'(?m)^Environment=')
+        self.assertNotIn(str(self.home), service)
+        self.assertRegex(service, r'(?m)^TimeoutStartSec=\d+(s|min)$')       # a oneshot has no start timeout by default
+        timer = (self.units / 'app-relaunch.timer').read_text()
+        self.assertIn('OnUnitActiveSec=1min', timer)
+        self.assertIn('AccuracySec=5s', timer)
+        self.assertEqual(self.calls(), [])
+        code, out = self.svc('--enable', override=True)
+        self.assertEqual(code, 0, out)
+        self.assertIn('systemctl --user enable --now app-relaunch.timer', self.calls())
+
+
+class AppRelaunchTurnedOffAgain(ServicesBase):
+    """Turning the piece off after it was on must leave nothing ticking: a timer that keeps firing prints `OFF` forever."""
+    modules = 'core,supervision'
+
+    def turn(self, value: bool) -> None:
+        self.write('config/app-relaunch.json', json.dumps({'enabled': value}), self.override)
+        self.install(override=True)
+
+    def setUp(self):
+        super().setUp()
+        self.turn(True)
+
+    def test_enabled_then_off_disables_and_removes_both_units(self):
+        code, out = self.svc('--enable', override=True)
+        self.assertEqual(code, 0, out)
+        self.assertTrue((self.units / 'app-relaunch.timer').is_file())
+        before = len(self.calls())
+        self.turn(False)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        self.assertIn('skip     app-relaunch: its config piece has enabled false', out)
+        self.assertIn('removed  ', out)
+        self.assertFalse((self.units / 'app-relaunch.service').exists())
+        self.assertFalse((self.units / 'app-relaunch.timer').exists())
+        later = self.calls()[before:]
+        self.assertEqual(later, ['systemctl --user disable --now app-relaunch.timer', 'systemctl --user daemon-reload'])
+        record = json.loads((self.target / 'toolkit/services.json').read_text())
+        self.assertEqual([u['path'] for u in record['units'] if 'app-relaunch' in u['path']], [])
+        code, out = self.svc(override=True)                   # a second run has nothing left to retire
+        self.assertNotIn('removed', out)
+        self.assertEqual(self.calls()[before + 2:], [])
+
+    def test_written_without_enable_then_off_removes_the_files_and_calls_no_systemctl(self):
+        code, out = self.svc(override=True)
+        self.assertTrue((self.units / 'app-relaunch.timer').is_file())
+        self.turn(False)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        self.assertFalse((self.units / 'app-relaunch.timer').exists())
+        self.assertFalse((self.units / 'app-relaunch.service').exists())
+        self.assertEqual(self.calls(), [])
+
+    def test_a_unit_edited_by_hand_stays(self):
+        self.svc('--enable', override=True)
+        (self.units / 'app-relaunch.service').write_text('[Service]\nExecStart=/bin/true\n')
+        self.turn(False)
+        code, out = self.svc(override=True)
+        self.assertIn('kept     ', out)
+        self.assertTrue((self.units / 'app-relaunch.service').is_file())
+        self.assertFalse((self.units / 'app-relaunch.timer').exists())
+
+    def hand_enable(self) -> Path:
+        """What `systemctl --user enable` leaves behind: a symlink in the timer's `.wants` folder."""
+        wants = self.units / 'timers.target.wants'
+        wants.mkdir(parents=True)
+        link = wants / 'app-relaunch.timer'
+        link.symlink_to('../app-relaunch.timer')
+        return link
+
+    def test_a_timer_enabled_by_hand_is_disabled_and_the_manager_reloaded_before_it_goes(self):
+        self.svc(override=True)                                # written, never enabled by this command
+        link = self.hand_enable()
+        self.turn(False)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        self.assertFalse((self.units / 'app-relaunch.timer').exists())
+        self.assertEqual(self.calls(), ['systemctl --user disable --now app-relaunch.timer', 'systemctl --user daemon-reload'])
+        self.assertTrue(link.is_symlink())                     # the fake systemctl removes nothing: only the calls matter
+
+    def test_uninstall_disables_a_timer_enabled_by_hand_too(self):
+        self.svc(override=True)
+        self.hand_enable()
+        code, out = self.run_cli('uninstall')
+        self.assertEqual(code, 0, out)
+        self.assertIn('systemctl --user disable --now app-relaunch.timer', self.calls())
+        self.assertIn('systemctl --user daemon-reload', self.calls())
+
+    def test_the_unit_that_was_moved_aside_comes_back_when_the_piece_goes_off(self):
+        self.units.mkdir(parents=True)
+        (self.units / 'app-relaunch.timer').write_text('[Timer]\nOnCalendar=hourly\n')
+        code, out = self.svc(override=True)
+        self.assertIn('the old one is', out)
+        self.assertEqual(len(list(self.units.glob('app-relaunch.timer.bak-*'))), 1)
+        self.turn(False)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        self.assertIn('restored ', out)
+        self.assertEqual((self.units / 'app-relaunch.timer').read_text(), '[Timer]\nOnCalendar=hourly\n')
+        self.assertEqual(list(self.units.glob('*.bak-*')), [])
+        self.assertFalse((self.units / 'app-relaunch.service').exists())
+
+    def own_timer_enabled_by_hand(self) -> None:
+        """The developer's own unit under the name of ours, enabled by hand: services moves it aside when it first writes."""
+        self.units.mkdir(parents=True)
+        (self.units / 'app-relaunch.timer').write_text('[Timer]\nOnCalendar=hourly\n')
+        self.hand_enable()
+        code, out = self.svc(override=True)
+        self.assertIn('the old one is', out)
+
+    def test_an_own_timer_enabled_by_hand_is_enabled_again_when_it_comes_back(self):
+        self.own_timer_enabled_by_hand()
+        before = len(self.calls())
+        self.turn(False)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.units / 'app-relaunch.timer').read_text(), '[Timer]\nOnCalendar=hourly\n')
+        self.assertEqual(self.calls()[before:], ['systemctl --user disable --now app-relaunch.timer', 'systemctl --user daemon-reload',
+                                                 'systemctl --user enable --now app-relaunch.timer'])
+        self.assertIn('enabled  app-relaunch.timer (it was enabled before', out)
+
+    def test_uninstall_enables_that_timer_again_too(self):
+        self.own_timer_enabled_by_hand()
+        before = len(self.calls())
+        code, out = self.run_cli('uninstall')
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.units / 'app-relaunch.timer').read_text(), '[Timer]\nOnCalendar=hourly\n')
+        later = self.calls()[before:]
+        self.assertEqual(later[-1], 'systemctl --user enable --now app-relaunch.timer', later)
+
+    def test_our_own_timer_edited_by_the_owner_is_not_enabled_again_after_the_piece_goes_off(self):
+        """`services --enable` enabled our timer; the owner edits it; the next run moves the edited copy aside. The link
+        in `*.wants` is ours, not the owner's: the copy that comes back must not be enabled without its service."""
+        code, out = self.svc('--enable', override=True)
+        self.assertEqual(code, 0, out)
+        self.hand_enable()                                     # the link `enable` leaves (the fake systemctl makes none)
+        timer = self.units / 'app-relaunch.timer'
+        timer.write_text(timer.read_text() + '# edited by the owner\n')
+        code, out = self.svc(override=True)
+        self.assertIn('the old one is', out)
+        record = json.loads((self.target / 'toolkit/services.json').read_text())
+        ours = [u for u in record['units'] if u['path'].endswith('app-relaunch.timer')][0]
+        self.assertFalse(ours['backup_enabled'])
+        before = len(self.calls())
+        self.turn(False)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        self.assertFalse((self.units / 'app-relaunch.service').exists())
+        self.assertNotIn('systemctl --user enable --now app-relaunch.timer', self.calls()[before:])
+        self.assertIn('systemctl --user disable --now app-relaunch.timer', self.calls()[before:])
+
+    def test_uninstall_does_not_enable_our_own_edited_timer_either(self):
+        self.svc('--enable', override=True)
+        self.hand_enable()
+        timer = self.units / 'app-relaunch.timer'
+        timer.write_text(timer.read_text() + '# edited by the owner\n')
+        self.svc(override=True)
+        before = len(self.calls())
+        code, out = self.run_cli('uninstall')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('systemctl --user enable --now app-relaunch.timer', self.calls()[before:])
+
+    def edit_our_timer(self) -> None:
+        timer = self.units / 'app-relaunch.timer'
+        timer.write_text(timer.read_text() + '# edited by the owner\n')
+
+    def our_record(self) -> dict:
+        record = json.loads((self.target / 'toolkit/services.json').read_text())
+        return [u for u in record['units'] if u['path'].endswith('app-relaunch.timer')][0]
+
+    def test_our_timer_enabled_by_hand_and_edited_is_not_enabled_again_without_its_service(self):
+        """No `--enable`: the owner enables our timer with `systemctl --user enable` and edits it. The record has the path,
+        so the edited copy moved aside is our unit, not one of the owner's: it must not come back enabled."""
+        self.svc(override=True)
+        self.hand_enable()
+        self.edit_our_timer()
+        code, out = self.svc(override=True)
+        self.assertIn('the old one is', out)
+        self.assertFalse(self.our_record()['backup_enabled'])
+        before = len(self.calls())
+        self.turn(False)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        self.assertFalse((self.units / 'app-relaunch.service').exists())
+        later = self.calls()[before:]
+        self.assertNotIn('systemctl --user enable --now app-relaunch.timer', later)
+        self.assertIn('systemctl --user disable --now app-relaunch.timer', later)
+
+    def test_uninstall_does_not_enable_our_timer_the_owner_enabled_by_hand_and_edited(self):
+        self.svc(override=True)
+        self.hand_enable()
+        self.edit_our_timer()
+        self.svc(override=True)
+        before = len(self.calls())
+        code, out = self.run_cli('uninstall')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('systemctl --user enable --now app-relaunch.timer', self.calls()[before:])
+
+    def test_an_own_timer_enabled_by_hand_still_comes_back_enabled_after_services_enable(self):
+        """The record did not have the path when the owner's file was moved aside, so that link was the owner's."""
+        self.own_timer_enabled_by_hand()
+        self.svc('--enable', override=True)
+        self.assertTrue(self.our_record()['backup_enabled'])
+        before = len(self.calls())
+        self.turn(False)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.units / 'app-relaunch.timer').read_text(), '[Timer]\nOnCalendar=hourly\n')
+        self.assertEqual(self.calls()[before:][-1], 'systemctl --user enable --now app-relaunch.timer')
+
+    def test_a_second_move_aside_keeps_the_owner_own_timer_saved_by_the_first(self):
+        """The owner's timer was moved aside once; our unit, edited later, is moved aside the second time. The first copy
+        is the one that comes back (and is enabled again); the second never replaces it in the record."""
+        self.own_timer_enabled_by_hand()
+        first = list(self.units.glob('app-relaunch.timer.bak-*'))
+        self.assertEqual(len(first), 1)
+        self.svc('--enable', override=True)
+        self.edit_our_timer()
+        code, out = self.svc(override=True)
+        self.assertIn('stays saved', out)
+        record = self.our_record()
+        self.assertEqual(Path(record['backup']), first[0])
+        self.assertTrue(record['backup_enabled'])
+        before = len(self.calls())
+        self.turn(False)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.units / 'app-relaunch.timer').read_text(), '[Timer]\nOnCalendar=hourly\n')
+        self.assertFalse(first[0].exists())
+        edited = list(self.units.glob('app-relaunch.timer.bak-*'))      # the owner's edits to our unit are not thrown away
+        self.assertEqual(len(edited), 1)
+        self.assertIn('# edited by the owner', edited[0].read_text())
+        self.assertEqual(self.calls()[before:][-1], 'systemctl --user enable --now app-relaunch.timer')
+
+    def test_a_moved_aside_timer_that_was_not_enabled_stays_disabled_when_it_comes_back(self):
+        self.units.mkdir(parents=True)
+        (self.units / 'app-relaunch.timer').write_text('[Timer]\nOnCalendar=hourly\n')
+        self.svc(override=True)
+        before = len(self.calls())
+        self.turn(False)
+        self.svc(override=True)
+        self.assertNotIn('systemctl --user enable --now app-relaunch.timer', self.calls()[before:])
+        self.assertEqual((self.units / 'app-relaunch.timer').read_text(), '[Timer]\nOnCalendar=hourly\n')
+
+    def test_an_edited_timer_keeps_its_service_so_it_never_fires_a_unit_that_is_gone(self):
+        self.svc(override=True)
+        timer = self.units / 'app-relaunch.timer'
+        timer.write_text(timer.read_text().replace('1min', '2min'))
+        self.turn(False)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(timer.is_file())
+        self.assertTrue((self.units / 'app-relaunch.service').is_file())
+        self.assertIn('its timer stays', out)
+
+    def test_a_dry_run_names_what_it_would_retire_and_removes_nothing(self):
+        self.svc('--enable', override=True)
+        self.turn(False)
+        before = len(self.calls())
+        code, out = self.svc('--dry-run', override=True)
+        self.assertIn('retire   ', out)
+        self.assertTrue((self.units / 'app-relaunch.timer').is_file())
+        self.assertEqual(self.calls()[before:], [])
+
+    def test_off_from_the_start_has_nothing_to_retire(self):
+        self.turn(False)
+        code, out = self.svc(override=True)
+        self.assertNotIn('removed', out)
+        self.assertNotIn('retire', out)
 
 
 class FallbackIsGatedByItsConfig(ServicesBase):

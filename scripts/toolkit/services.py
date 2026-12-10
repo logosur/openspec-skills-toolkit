@@ -4,7 +4,9 @@ The installer proper writes nothing outside the Claude dir. This command is the 
 modules that are installed:
 
 - units this toolkit has no generator in the pieces for are rendered from `global/systemd/*.in` (always with `%h`,
-  never a home path): `claude-routines` (module routines), `supervisor-watchdog` (module supervision) and, only when
+  never a home path): `claude-routines` (module routines), `supervisor-watchdog` (module supervision), `app-relaunch`
+  (module supervision, only once its config piece turns it on; through `machine-role exec-if-active`; when the piece
+  is turned off again, the timer and service this command wrote earlier are disabled and removed) and, only when
   the override declares the script that keeps the remote-control sessions alive, `claude-rc` (its ExecStart runs
   through `machine-role exec-if-active`, so a machine on standby starts nothing);
 - the pieces that already know how to install themselves are asked to: `claude-sessions-sync install` (accounts),
@@ -75,6 +77,7 @@ class Entry:
     argv: list[str] = field(default_factory=list)           # delegated install command
     undo: list[str] = field(default_factory=list)           # delegated uninstall command
     skip: str = ''                                          # why nothing is done
+    retire: list[str] = field(default_factory=list)         # units this toolkit wrote earlier and removes while skipped
 
 
 def render(template: str, values: dict[str, str]) -> str:
@@ -119,9 +122,22 @@ def collect(target: Path, ov, installed: dict) -> list[Entry]:
     if 'supervision' in mods:
         sweep = (f'# archive the cloud test runners nobody needs any more; "-" so a failure never marks the watchdog failed\n'
                  f'ExecStart=-/usr/bin/env python3 {cdir}/scripts/cloud-tests sweep') if 'scripts/cloud-tests' in files else ''
+        sample = (f'# one memory sample per pass (heavy-job samples summarises them); "-" so it never marks the watchdog failed\n'
+                  f'ExecStart=-/usr/bin/env python3 {cdir}/scripts/heavy-job sample') if 'scripts/heavy-job' in files else ''
         out.append(Entry('supervisor-watchdog', 'own', {
-            'supervisor-watchdog.service': render('supervisor-watchdog.service.in', {'CLAUDE_DIR': cdir, 'CLOUD_TESTS_SWEEP': sweep}),
+            'supervisor-watchdog.service': render('supervisor-watchdog.service.in', {'CLAUDE_DIR': cdir, 'CLOUD_TESTS_SWEEP': sweep,
+                                                                                    'MEMORY_SAMPLE': sample}),
             'supervisor-watchdog.timer': render('supervisor-watchdog.timer.in', {})}, ['supervisor-watchdog.timer']))
+        if _piece_config(target, 'app-relaunch').get('enabled') is True:
+            relaunch = f'/usr/bin/env python3 {cdir}/scripts/app-relaunch check'
+            if 'scripts/machine-role' in files:     # a standby machine relaunches nothing
+                relaunch = f'/usr/bin/env python3 {cdir}/scripts/machine-role exec-if-active -- {relaunch}'
+            out.append(Entry('app-relaunch', 'own', {
+                'app-relaunch.service': render('app-relaunch.service.in', {'RELAUNCH_EXEC': relaunch}),
+                'app-relaunch.timer': render('app-relaunch.timer.in', {})}, ['app-relaunch.timer']))
+        else:
+            out.append(Entry('app-relaunch', 'own', retire=['app-relaunch.timer', 'app-relaunch.service'],
+                             skip='its config piece has enabled false (off in the toolkit); turn it on in the override first'))
     if 'claude-rc' in (ov.machine.get('services') or []):
         script, why = _bin_script(target, ov, 'rc')
         if why:
@@ -185,6 +201,58 @@ def _short(path: Path) -> str:
     return '~' + text[len(home):] if home and text.startswith(home.rstrip('/') + '/') else text
 
 
+def _enabled_by_hand(ud: Path, name: str) -> bool:
+    """A timer somebody enabled outside this command leaves its symlink in a `*.wants` directory of the unit folder;
+    reading it costs no systemctl call. Removing the unit file without a `disable` would leave that link dangling."""
+    return any(link.is_symlink() for link in ud.glob(f'*.wants/{name}'))
+
+
+def _restore_backup(path: Path, record: dict) -> bool:
+    """The unit this command moved aside (`.bak-…`) when it first wrote `path` comes back, as `uninstall` does."""
+    backup = record.get('backup')
+    if backup and Path(backup).is_file() and not path.exists():
+        Path(backup).rename(path)
+        print(f'restored {_short(path)} (the unit that was there before)')
+        return True
+    return False
+
+
+def _retire(e: Entry, ud: Path, units: dict) -> tuple[bool, bool, list[str]]:
+    """The piece behind `e` is off: disable and remove the timer and service this command wrote earlier (a file edited
+    since, or one it never wrote, stays), and put back the unit it moved aside. A service is never removed while its
+    timer stays: the timer would fire a unit that is gone. Returns (something changed in the unit folder, something
+    enabled was disabled): the manager needs a daemon-reload after the first, and a real one after the second. The third
+    item names the timers that were enabled by hand before this command moved them aside and have just come back: they
+    are enabled again once the manager has reloaded."""
+    removed = was_enabled = False
+    timer_stays = False
+    reenable: list[str] = []
+    for name in e.retire:
+        path = ud / name
+        record = units.get(str(path))
+        if not path.is_file():
+            units.pop(str(path), None)
+            continue
+        edited = record is None or sha(path.read_text(encoding='utf-8')) != record.get('sha256')
+        if edited:
+            print(f'kept     {_short(path)} (not written by services, or edited since; remove it by hand)')
+        elif path.suffix == '.service' and timer_stays:
+            print(f'kept     {_short(path)} (its timer stays, and the timer needs it)')
+        if edited or (path.suffix == '.service' and timer_stays):
+            timer_stays = timer_stays or path.suffix == '.timer'
+            continue
+        if path.suffix == '.timer' and (record.get('enabled') or _enabled_by_hand(ud, name)):
+            _systemctl('disable', '--now', name)
+            was_enabled = True
+        path.unlink()
+        units.pop(str(path), None)
+        removed = True
+        print(f'removed  {_short(path)} ({e.name} is off)')
+        if _restore_backup(path, record) and record.get('backup_enabled') and path.suffix == '.timer':
+            reenable.append(name)
+    return removed, was_enabled, reenable
+
+
 def run(target: Path, ov, enable: bool, dry_run: bool) -> int:
     installed = read_manifest(target)
     if not installed:
@@ -197,6 +265,9 @@ def run(target: Path, ov, enable: bool, dry_run: bool) -> int:
     for e in entries:
         if e.skip:
             print(f'skip     {e.name}: {e.skip}')
+            for name in e.retire:
+                if (ud / name).is_file():
+                    print(f'retire   {_short(ud / name)}' + (' (dry run: nothing is removed)' if dry_run else ''))
         elif e.kind == 'own':
             for name in e.units:
                 print(f'unit     {_short(ud / name)}')
@@ -219,8 +290,13 @@ def run(target: Path, ov, enable: bool, dry_run: bool) -> int:
     ud.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='toolkit-services-') as tmp:
         quiet = None if enable else _noop_systemctl_env(Path(tmp))
+        retired = enabled_retired = False
+        reenable: list[str] = []
         for e in entries:
             if e.skip:
+                gone, was, again = _retire(e, ud, units)
+                retired, enabled_retired = retired or gone, enabled_retired or was
+                reenable += again
                 continue
             if e.kind == 'own':
                 for name, text in e.units.items():
@@ -231,14 +307,37 @@ def run(target: Path, ov, enable: bool, dry_run: bool) -> int:
                         print(f'same     {_short(path)}')
                         continue
                     backup = None
-                    if old is not None and sha(old) != units.get(str(path), {}).get('sha256'):
+                    was_by_hand = False
+                    previous = units.get(str(path), {})
+                    if old is not None and sha(old) != previous.get('sha256'):
                         backup = f'{path}.bak-{stamp}'
+                        n = 1
+                        while Path(backup).exists():        # two runs in the same second never overwrite a saved copy
+                            n += 1
+                            backup = f'{path}.bak-{stamp}-{n}'
+                        # a path the record already has is our unit, edited since: whatever link is in `*.wants` is ours or
+                        # was made by the owner for OUR timer, never one for a unit of the owner's own that this copy
+                        # replaced. Only a path the record did not have held the owner's unit, and only its link is given
+                        # back when that copy returns
+                        was_by_hand = (path.suffix == '.timer' and str(path) not in units and _enabled_by_hand(ud, name))
                         path.rename(backup)
                     path.write_text(text, encoding='utf-8')
-                    previous = units.get(str(path), {})
-                    units[str(path)] = {'path': str(path), 'sha256': sha(text), 'backup': backup or previous.get('backup'),
-                                        'enabled': bool(previous.get('enabled'))}
-                    print(f'wrote    {_short(path)}' + (f' (the old one is {_short(Path(backup))})' if backup else ''))
+                    saved = previous.get('backup') if previous.get('backup') and Path(previous['backup']).is_file() else None
+                    if backup and saved:
+                        # the owner's own unit was saved the first time: that is the copy that comes back. The unit moved
+                        # aside now is our own, edited since, and stays where it is as a plain file
+                        keep, keep_enabled = saved, bool(previous.get('backup_enabled'))
+                    elif backup:
+                        keep, keep_enabled = backup, was_by_hand
+                    else:
+                        keep, keep_enabled = previous.get('backup'), bool(previous.get('backup_enabled'))
+                    units[str(path)] = {'path': str(path), 'sha256': sha(text), 'backup': keep,
+                                        'enabled': bool(previous.get('enabled')), 'backup_enabled': keep_enabled}
+                    if backup and saved:
+                        print(f'wrote    {_short(path)} (the copy edited since is {_short(Path(backup))}; the unit that was there '
+                              f'before stays saved in {_short(Path(saved))})')
+                    else:
+                        print(f'wrote    {_short(path)}' + (f' (the old one is {_short(Path(backup))})' if backup else ''))
             else:
                 r = subprocess.run(e.argv, capture_output=True, text=True, env=quiet)
                 tail = (r.stdout.strip().splitlines() or [''])[-1]
@@ -248,6 +347,11 @@ def run(target: Path, ov, enable: bool, dry_run: bool) -> int:
                     continue
                 print(f'ran      {e.name}: {tail}')
                 delegated[e.name] = {'name': e.name, 'undo': e.undo, 'enabled': bool(enable or delegated.get(e.name, {}).get('enabled'))}
+        if retired:
+            _systemctl('daemon-reload', env=None if enabled_retired else quiet)
+        for name in reenable:           # the user's own timer, enabled before this command moved it aside: as it was
+            _systemctl('enable', '--now', name)
+            print(f'enabled  {name} (it was enabled before services moved it aside)')
         if enable:
             if _systemctl('daemon-reload') != 0:
                 print('ERROR `systemctl --user daemon-reload` failed: is a systemd user session running '
@@ -275,7 +379,8 @@ def undo(target: Path, dry_run: bool = False) -> list[str]:
     if not record:
         return []
     report: list[str] = []
-    ud_changed = False
+    ud_changed = real = False
+    reenable: list[str] = []
     with tempfile.TemporaryDirectory(prefix='toolkit-services-') as tmp:
         quiet = _noop_systemctl_env(Path(tmp))
         for d in record.get('delegated', []):
@@ -285,9 +390,9 @@ def undo(target: Path, dry_run: bool = False) -> list[str]:
                 ud_changed = True
         for u in record.get('units', []):
             path = Path(u['path'])
-            if u.get('enabled') and path.suffix == '.timer' and not dry_run:
+            if (u.get('enabled') or _enabled_by_hand(path.parent, path.name)) and path.suffix == '.timer' and not dry_run:
                 _systemctl('disable', '--now', path.name)
-                ud_changed = True
+                ud_changed = real = True
             if not path.is_file():
                 report.append(f'gone      {_short(path)}')
             elif sha(path.read_text(encoding='utf-8')) != u['sha256']:
@@ -300,8 +405,13 @@ def undo(target: Path, dry_run: bool = False) -> list[str]:
                     if u.get('backup') and Path(u['backup']).is_file():
                         Path(u['backup']).rename(path)
                         report.append(f'restore   {_short(path)} (the unit that was there before)')
+                        if u.get('backup_enabled') and path.suffix == '.timer':
+                            reenable.append(path.name)
         if ud_changed and not dry_run:
-            _systemctl('daemon-reload', env=None if any(u.get('enabled') for u in record.get('units', [])) else quiet)
+            _systemctl('daemon-reload', env=None if real or any(u.get('enabled') for u in record.get('units', [])) else quiet)
+        for name in reenable:
+            _systemctl('enable', '--now', name)
+            report.append(f'enable    {name} (it was enabled before services moved it aside)')
     if not dry_run:
         (target / RECORD_REL).unlink(missing_ok=True)
     return report

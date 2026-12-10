@@ -112,7 +112,8 @@ El registro se reescribe tras cada transición y se reanuda si su veredicto es `
   desarrollador). Una línea del registro sin esa fuente no autoriza.
 
 En esta fase compruebas tu modelo y tu modo (sin cambiarlos), armas el vigilante y abres en el turno de invocación las
-sesiones de preguntas y de cierre y las que el alcance ya necesita.
+sesiones de preguntas y de cierre y las que el alcance ya necesita. Con `reports.enabled` activa, la supervisión tiene
+además una sesión de informes (`informes.md`): se abre en el primer fin de turno tras un mensaje del desarrollador.
 
 **Nombres de sesión.** Toda sesión de la supervisión lleva un nombre claro, y la copia de Control remoto de una sesión
 local lleva el mismo (el vigilante del sistema la renombra). Los títulos salen de la configuración `supervision`:
@@ -122,6 +123,7 @@ local lleva el mismo (el vigilante del sistema la renombra). Los títulos salen 
 | Supervisora | `Supervisora de <project>` (`supervisor_session_title`) |
 | Preguntas | el de `questions_session_title` |
 | Cierre | `Cierre de sesiones de <project>` (`closer_session_title`) |
+| Informes | `Informes de la supervisión de <project>` (`reports.session_title`) |
 | Otra hija | `<project> · <tarea>` (`worker_session_title`; en un subproyecto, `<project>` es `<proyecto> · <etiqueta>`) |
 | Corredor de pruebas en la nube | `Tests en la nube de <project>` (lo pone `cloud-tests`) |
 
@@ -185,8 +187,9 @@ Si el proyecto tiene `.github/workflows/` y la pieza `supervision` tiene `action
 línea `AUTO` es un workflow que se lanza solo, y se corrige como dice la fila `ACTIONS` de `vigilancia.md`.
 
 Si la pieza `supervision` tiene `remote_control_always` activa y el proyecto no está en pausa, ejecuta `$L rc`: cada sesión de tu
-supervisión (tú, la de preguntas, la de cierre y tus hijas) debe tener Remote Control. Las que no estén `on` se activan como dice
-la fila `RCOFF` de `vigilancia.md`; vigilarlas es responsabilidad tuya.
+supervisión (tú, la de preguntas, la de cierre y tus hijas) debe tener Remote Control. Las que no estén `on` las activas tú como dice
+la fila `RCOFF` de `vigilancia.md` (la tarea de reanimación solo lo observa); vigilarlas es responsabilidad tuya. Las que no tienen
+proceso las despiertas solo cuando `RCOFF` te las propone: pasan antes la admisión de memoria y el cupo de la pasada.
 
 Si tu conversación empieza con «Tu conversación se ha reciclado a propósito», no es un fallo ni una compactación: la vaciaste tú con `recycle` para no arrastrar el contexto viejo. El mensaje lleva la orden entera (skill, `beat --skill-seen`, testigo, secciones de estado del registro, cada línea de «Verify on disk before trusting», vigilante, `recycle --picked-up`, un tick y una línea en tu primer parte). El testigo tiene prioridad sobre lo que recuerdes y el registro manda sobre el testigo en el estado; si el testigo falta o no pasa `baton --lint`, es un reingreso normal.
 
