@@ -4515,6 +4515,21 @@ class SessionUsageCaptureTests(SessionUsageBase):
         self.assertEqual(self.stored()['usage']['extra_usage'],
                          {'is_enabled': False, 'spend_limit_reached': True, 'utilization': 7, 'monthly_limit': 50.5})
 
+    def test_capture_an_answer_of_the_live_desktop_shape_keeps_its_summary(self):
+        """The field names of a live `get_usage` answer (design H2), with synthetic values: the money spent and its
+        currency are not kept."""
+        answer = self.answer(fh=10, sd=20)
+        answer['plan']['extraUsage'] = {'enabled': True, 'percentUsed': 35, 'spent': 17.5, 'monthlyLimit': 50,
+                                        'currency': 'XTS'}
+        self.assertTrue(self.capture(answer))
+        self.assertEqual(self.stored()['usage']['extra_usage'],
+                         {'is_enabled': True, 'utilization': 35, 'monthly_limit': 50})
+        self.assertNotIn('XTS', slurp(paths.session_usage_path()))
+        self.assertNotIn('17.5', slurp(paths.session_usage_path()))
+        got = U.inspect(cfg_of(), H_ORG, NOW)['reading']
+        self.assertEqual(D.extra_summary(got['usage']),
+                         {'enabled': True, 'limit_reached': None, 'utilization': 35.0, 'monthly_limit': 50.0})
+
     def test_capture_an_answer_without_extra_usage_keeps_none(self):
         answer = self.answer(fh=10, sd=20)
         answer['plan'].pop('extraUsage')
