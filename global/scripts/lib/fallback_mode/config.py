@@ -89,7 +89,12 @@ DEFAULTS = {
     # provider without a health URL is latched as unavailable. `credit_retry_min`: how long that latch, and the one
     # set by a refusal for credit, keeps every run waiting; then one pending run is released as the probe.
     # `max_attempts`: refusals for credit after which a run ends failed.
-    'runs': {'max_parallel': 2, 'timeout_min': 240, 'fail_streak': 3, 'max_attempts': 5, 'credit_retry_min': 60},
+    # Bounds on what a run's import and the next run's checkout may expand to (design D17.4): the largest new blob,
+    # the growth of a new commit's tree over the run's base (blob bytes and entries, counted with multiplicity), and
+    # the whole tree `prepare` checks out.
+    'runs': {'max_parallel': 2, 'timeout_min': 240, 'fail_streak': 3, 'max_attempts': 5, 'credit_retry_min': 60,
+             'import_max_blob_mib': 64, 'import_max_growth_mib': 256, 'import_max_growth_entries': 20000,
+             'checkout_max_mib': 8192, 'checkout_max_entries': 1000000},
     'excluded_projects': [],   # machine list; a project declares `excluded` in its own toolkit-override instead
     'bin_dir': '~/.local/bin',
     'bin_links': [],
@@ -106,7 +111,9 @@ DEFAULTS = {
 POSITIVE = ('threshold_pct', 'min_dwell_s', 'tick_interval_s', 'state_max_age_s', 'refusal_lookback_s',
             'refusal_grace_s', 'app_usage_max_age_s', 'handoff_max_calls')
 NESTED_POSITIVE = {'provider': ('start_wait_s',),
-                   'runs': ('max_parallel', 'timeout_min', 'fail_streak', 'max_attempts', 'credit_retry_min')}
+                   'runs': ('max_parallel', 'timeout_min', 'fail_streak', 'max_attempts', 'credit_retry_min',
+                            'import_max_blob_mib', 'import_max_growth_mib', 'import_max_growth_entries',
+                            'checkout_max_mib', 'checkout_max_entries')}
 
 
 def _number(value) -> bool:
