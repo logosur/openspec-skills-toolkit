@@ -56,8 +56,10 @@ What happens on a switch (claude-sessions-sync calls `detect` on every pass; it 
      its questions sessions are listed like any other, marked `paused`, and their text adds PAUSED_NOTE: finish only
      what he asked in that session. Its watchers too: the pause rule has a paused supervisor keep its watcher armed
      (it sleeps until the resume), the switch kills it and nothing else re-arms it, so they get watcher_text() plus
-     PAUSED_WATCHER_NOTE: re-arm it and nothing more. project-pause's hook lets exactly this message through to a session listed in the live event
-     (`switch_notice`), and blocks any other automated prompt as before.
+     PAUSED_WATCHER_NOTE: re-arm it and nothing more. project-pause's hook lets exactly this message through to a session
+     listed in the live event (`switch_notice`: the text must be one of `notice_forms(row)`, which is built from the same
+     functions as the lines `mine` prints, so changing a text here changes what the brake accepts), and blocks any other
+     automated prompt as before.
   5. Nothing starts a session by itself after a switch, so `arm` leaves the app's own scheduled task
      `account-switch-resume` ready in the scheduled-tasks.json of every account/org folder except the active one:
      one-shot, enabled, never run, fireAt already past, saved in Bypass permissions. The app loads the new
@@ -1257,6 +1259,27 @@ def questions_text(ids, scope=ANY_SCOPE):
             "anótala con `~/.claude/scripts/ask-queue answer` y no la repitas. Si de alguna no tienes la pregunta con "
             "sus opciones en tu conversación, o sale `missing`, no la presentes ni la inventes: di sus ids al terminar "
             "tu turno. Si el comando falla, presenta las que en tu conversación no tengan respuesta del desarrollador.")
+
+
+def notice_forms(row):
+    """The texts this event row may be sent, as compiled regexes that must match from the marker on: what send_blocks()
+    prints for it, in the variants that fit (2026-12-10: project-pause's brake lets through only these, and not any
+    prompt that holds the marker). A row marked `paused` takes only the text with the pause note; a row that is not
+    (the project was paused after the switch) takes either. A questions row carries the ids of its dialog, which `mine`
+    recomputes from the queue, so any ids fit there and the rest of the text is exact."""
+    kind, paused = row.get("kind"), bool(row.get("paused"))
+    if kind == "questions":
+        scope = row["subproject"] if "subproject" in row else ANY_SCOPE
+        token = "IDSPLACEHOLDER"
+        pattern = re.escape(questions_text([token], scope)).replace(token, r"[^\s`]+(?: [^\s`]+)*")
+        return [re.compile(pattern)]
+    if kind == "watcher":
+        base, note = watcher_text(row.get("subproject")), PAUSED_WATCHER_NOTE
+    elif kind == "tasks":
+        base, note = tasks_text(), PAUSED_NOTE
+    else:
+        base, note = resume_text(), PAUSED_NOTE
+    return [re.compile(re.escape(text)) for text in ([base + note] if paused else [base + note, base])]
 
 
 def pending_sessions(event):
