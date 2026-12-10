@@ -1,0 +1,51 @@
+fix-skill-seen-after-compaction: evidence, before and after the change
+
+== 1. Real transcript (scratch copy of the tail of the session that was refused; never stored in the repository) ==
+The copy ends just before the second Skill call, the one the supervisor had to make by hand. Floor: 10:48:43 UTC.
+The first Skill call is stamped 10:49:07 UTC, 25 lines before the summary record (stamped 10:17:26 UTC).
+
+before (unfixed code):
+  skill_load_after(floor 10:48:43Z)                     -> None
+  last_human_input(cutoff = newest human input - 10 s)  -> None   (the input exists: 10:22:46 UTC)
+after:
+  skill_load_after(floor 10:48:43Z)                     -> 1796899747.308   (= 10:49:07.308 UTC, the Skill call)
+  last_human_input(cutoff = newest human input - 10 s)  -> 1796898166.488   (= 10:22:46.488 UTC)
+
+== 2. COMPACTION tests (14), unfixed code: FAILED (failures=7) ==
+FAIL test_a_block_of_stale_attachments_after_the_summary_does_not_hide_it        unexpectedly None : the scan did not reach the record written 100 s ago
+FAIL test_a_load_made_right_before_a_compaction_is_found                         unexpectedly None : the scan did not reach the record written 100 s ago
+FAIL test_the_slash_command_that_began_the_session_is_found_past_a_compaction    unexpectedly None : the scan did not reach the record written 100 s ago
+FAIL test_the_last_message_before_a_compaction_still_counts_as_presence          unexpectedly None : the scan did not reach the record written 120 s ago
+FAIL test_a_dialog_answered_before_a_compaction_still_counts                     unexpectedly None : the scan did not reach the record written 120 s ago
+FAIL test_a_block_of_stale_attachments_does_not_hide_the_message_either          unexpectedly None : the scan did not reach the record written 120 s ago
+FAIL test_a_question_answered_before_a_compaction_is_still_remembered            Lists differ: [] != [('Which option do you prefer?', 'The first one')]
+ok   (guards that must hold before and after) test_a_compaction_alone_never_counts_as_a_load,
+     test_a_load_older_than_the_floor_is_still_refused_after_a_compaction, test_a_load_that_failed_is_not_found_past_a_compaction,
+     test_a_load_made_after_the_compaction_is_found, test_no_message_in_the_window_is_still_absence_after_a_compaction,
+     both test_old_records_still_end_the_scan_soon (skill and presence)
+
+fixed code: Ran 14 tests ... OK
+
+== 3. supervisor-lock self-test (full, throwaway HOME) ==
+unfixed code (with the 4 new checks of section 9b): 700 ok, 2 failed, exit 1
+  FAIL skill-seen proof: a load made seconds before a compaction is found though the summary is stamped before the floor
+  FAIL skill-seen proof: stale attachments re-sent after the summary do not hide the load either
+  ok   skill-seen proof: a compaction does not open the gate: a load older than the newest update is still refused
+  ok   skill-seen proof: a compaction with no Skill call at all is still refused
+  (the two failing checks drive the real `beat --skill-seen`: it exits 8 with SKILL SEEN REFUSED instead of 0)
+fixed code: 702 ok, 0 failed ("ok: 0 failed"), exit 0
+
+== 4. Callers and catalog (fixed code) ==
+test_ask_gate_dialog_presence + COMPACTION:                                   Ran 50 tests, OK
+test_supervisor_lock AnsweredWatchTest + AskGateDetachOnceTest + AskDueTest:  Ran 25 tests, OK
+python3 -m unittest scripts/test_validate_toolkit.py:                         Ran 110 tests, OK
+python3 scripts/validate-toolkit.py:                                          0 error(s), 0 warning(s)
+python3 scripts/privacy-check.py:                                             0 finding(s)
+openspec validate fix-skill-seen-after-compaction --strict:                   Change is valid
+
+== 5. Survey behind design D2 (read-only, 12 transcripts of other sessions, 39 compactions) ==
+Records stamped more than 300 s before their compact_boundary, within the 4000 records after it:
+  summary only (1 record, 4 to 9 records after the boundary): 16 compactions
+  none: 22 compactions
+  summary + 7 attachments stamped 570-600 s earlier (8 consecutive stale records): 1 compaction
+Longest run: 8.

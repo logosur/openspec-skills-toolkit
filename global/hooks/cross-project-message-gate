@@ -738,6 +738,49 @@ PRIOR_SCAN_BUDGET_S = 2.0
 PRIOR_SCAN_MAX_BYTES = 64 << 20
 PRIOR_SLACK_S = 3600  # a dialog may stay open this long before its answer; the time of the answer is what counts
 
+# A backwards scan ends when it leaves its time window. A compaction appends its summary record (`isCompactSummary`)
+# stamped with the time of what it summarizes, long before the records beside it, so ending at the first old record hid
+# a «yes» written just before the compaction. This is a copy of `Horizon` in `scripts/lib/supervisor/human_turns.py`
+# (the hook is one file and does not import the supervisor library); the constants and the three verdicts must stay
+# equal, and test_cross_project_gate_options.HorizonParityTest fails when they drift. See the design of the change
+# fix-skill-seen-after-compaction (D3, D7).
+STALE_RUN_STOP = 64
+STALE_RUN_MAX_BYTES = 8 << 20
+_SUMMARY_KEY = b'"isCompactSummary"'
+_SUMMARY_EDGE = 2048
+_RE_COMPACT_SUMMARY = re.compile(rb'"isCompactSummary"\s*:\s*true')
+
+
+def _is_compact_summary(line: bytes) -> bool:
+    return any(_SUMMARY_KEY in edge and _RE_COMPACT_SUMMARY.search(edge)
+               for edge in (line[-_SUMMARY_EDGE:], line[:_SUMMARY_EDGE]))
+
+
+class _Horizon:
+    """`reads(line, ts)` -> 'keep' (inside the window or unstamped), 'skip' (older, not yet proof the scan left the
+    window) or 'stop' (STALE_RUN_STOP stale records, or STALE_RUN_MAX_BYTES of them, in a row)."""
+
+    def __init__(self, limit: float):
+        self.limit = limit
+        self.run = 0
+        self.run_bytes = 0
+
+    def reads(self, line: bytes, ts) -> str:
+        if ts is None:
+            if self.run:
+                self.run_bytes += len(line)
+                if self.run_bytes >= STALE_RUN_MAX_BYTES:
+                    return "stop"
+            return "keep"
+        if ts >= self.limit:
+            self.run = self.run_bytes = 0
+            return "keep"
+        if _is_compact_summary(line):
+            return "skip"
+        self.run += 1
+        self.run_bytes += len(line)
+        return "stop" if self.run >= STALE_RUN_STOP or self.run_bytes >= STALE_RUN_MAX_BYTES else "skip"
+
 
 def _fold(text) -> str:
     """Lowercase without accents, to compare what the developer answered or what a dialog says."""
@@ -852,6 +895,7 @@ def prior_dialog(transcript: str, to: str, roots, minutes: float, consumed: dict
     cutoff = (time.time() if now is None else now) - minutes * 60
     names = _recipient_names(to, roots)
     results, seen, deadline = {}, 0, time.monotonic() + PRIOR_SCAN_BUDGET_S
+    horizon = _Horizon(cutoff - PRIOR_SLACK_S)
     try:
         for line in _lines_backwards(transcript):
             seen += len(line)
@@ -859,8 +903,11 @@ def prior_dialog(transcript: str, to: str, roots, minutes: float, consumed: dict
                 return None
             found = _TS_RE.findall(line[-2048:]) or _TS_RE.findall(line)
             at = _epoch(found[-1].decode()) if found else None
-            if at is not None and at < cutoff - PRIOR_SLACK_S:
+            verdict = horizon.reads(line, at)
+            if verdict == "stop":
                 return None
+            if verdict == "skip":
+                continue
             if b'"answers"' in line and b"tool_result" in line:
                 for tid, answers in _answered_in(line, at, cutoff):
                     results.setdefault(tid, answers)

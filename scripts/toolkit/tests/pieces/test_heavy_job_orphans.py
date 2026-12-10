@@ -77,6 +77,18 @@ class OrphanTestCase(unittest.TestCase):
                     'HEAVY_JOB_LEGACY_ORPHANS'):
             self.env.pop(key, None)
         self.procs = []
+        # The gate: a job (or the python child of `server_cmd`) that has to outlive the test's observation waits for
+        # this file instead of for a fixed time, so a slow machine cannot end it before the test has looked.
+        self.gate = os.path.join(self.home, 'gate')
+
+    def release(self):
+        """Open the gate: whatever waits on it ends now."""
+        with open(self.gate, 'w'):
+            pass
+
+    def wait_for_gate(self):
+        """A shell snippet that waits for the gate (at most 60 s, so a test that dies early leaves nothing behind)."""
+        return f'for i in $(seq 600); do [ -e {shlex.quote(self.gate)} ] && break; sleep 0.1; done'
 
     def tearDown(self):
         for pid in marked_pids(self.marker):
@@ -135,14 +147,22 @@ class OrphanTestCase(unittest.TestCase):
         return [sys.executable, '-c',
                 'import subprocess, sys, time\n'
                 f'subprocess.Popen(["bash", "-c", {server!r}], start_new_session=True)\n'
-                'time.sleep(float(sys.argv[1]))\n']
+                f'{self.child_life()}']
 
     def server_cmd(self, program='sleep 300'):
         """A child that starts a detached server which closes its fds (Python's default), then lives `life` s."""
         return [sys.executable, '-c',
                 'import subprocess, sys, time\n'
                 f'subprocess.Popen(["bash", "-c", "exec -a {self.marker} {program}"], start_new_session=True)\n'
-                'time.sleep(float(sys.argv[1]))\n']
+                f'{self.child_life()}']
+
+    def child_life(self):
+        """The python child lives `argv[1]` s at most and, when it is a gate-driven test (argv[2] is `gate`), ends as
+        soon as the gate opens. With a plain number it lives exactly that long."""
+        return ('import os\n'
+                'end = time.monotonic() + float(sys.argv[1])\n'
+                f'while time.monotonic() < end and not (len(sys.argv) > 2 and os.path.exists({self.gate!r})):\n'
+                '    time.sleep(0.05)\n')
 
 
 class MarkTest(OrphanTestCase):
@@ -180,8 +200,9 @@ class SweepTest(OrphanTestCase):
     def test_orphan_that_dropped_the_mark_is_stopped_and_the_exit_code_kept(self):
         # its parent (a subshell) dies at once, so only the runner, as the job's subreaper, can still find it
         proc = self.spawn('run', '--label', 'unmarked-orphan', '--', 'bash', '-c',
-                          f'({self.unmarked_sleeper()} &); sleep 3; exit 3')
+                          f'({self.unmarked_sleeper()} &); {self.wait_for_gate()}; exit 3')
         self.assertTrue(wait_until(self.unmarked, timeout=20), 'the unmarked grandchild never started')
+        self.release()
         code = proc.wait(timeout=60)
         # checked before reading the output: a survivor keeps the pipe open and the read would never end
         self.assertTrue(wait_until(lambda: not marked_pids(self.marker), timeout=5), 'it outlived its job')
@@ -192,9 +213,11 @@ class SweepTest(OrphanTestCase):
         # Playwright's shape: the driver (marked) is alive at the end of the job and its browser carries no mark
         server = f'{self.unmarked_sleeper()} & exec -a {self.marker} /bin/sleep 300'
         proc = self.spawn('run', '--label', 'unmarked-child', '--', 'bash', '-c',
-                          f'(exec -a {self.marker} /bin/bash -c {shlex.quote(server)}) & sleep 3; exit 0')
+                          f'(exec -a {self.marker} /bin/bash -c {shlex.quote(server)}) & {self.wait_for_gate()}; exit 0')
         self.assertTrue(wait_until(self.unmarked, timeout=20), 'the unmarked child never started')
+        # the job is held on the gate, so these are exactly the server and its unmarked child, however slow we were
         self.assertEqual(len(marked_pids(self.marker)), 2)
+        self.release()
         code = proc.wait(timeout=60)
         self.assertTrue(wait_until(lambda: not marked_pids(self.marker), timeout=5), 'the child outlived its job')
         self.assertEqual(code, 0)
@@ -223,12 +246,18 @@ class OrphanScanTest(OrphanTestCase):
             json.dump({'pdeathsig': False}, handle)
 
     def kill_wrapper_keep_child(self, life, program='sleep 300'):
-        """Start a job, SIGKILL its wrapper (so it cannot sweep), and let the child end by itself after `life` s."""
-        wrapper = self.spawn('run', '--label', 'orphaned', '--', *self.server_cmd(program), str(life))
+        """Start a job, SIGKILL its wrapper (so it cannot sweep), and let the child end by itself: after `life` s, or,
+        with `life=None`, as soon as the wrapper is dead (the gate opens), so the test's speed cannot decide it."""
+        gated = life is None
+        wrapper = self.spawn('run', '--label', 'orphaned', '--', *self.server_cmd(program), '60' if gated else str(life),
+                             *(['gate'] if gated else []))
         self.assertTrue(wait_until(lambda: marked_pids(self.marker), timeout=20), 'the server never started')
         os.kill(wrapper.pid, signal.SIGKILL)
         wrapper.wait()
-        return marked_pids(self.marker)
+        pids = marked_pids(self.marker)
+        if gated:
+            self.release()
+        return pids
 
     def test_live_job_has_no_orphans(self):
         proc = self.spawn('run', '--label', 'live', '--', *self.server_cmd(), '30')
@@ -244,7 +273,7 @@ class OrphanScanTest(OrphanTestCase):
         self.assertEqual(self.scan_orphans(), [])
 
     def test_server_of_a_finished_job_is_an_orphan(self):
-        servers = self.kill_wrapper_keep_child(0.5)
+        servers = self.kill_wrapper_keep_child(None)
         found = wait_until(lambda: self.scan_orphans(), timeout=10)
         self.assertEqual(len(found), 1, found)
         item = found[0]
@@ -255,11 +284,12 @@ class OrphanScanTest(OrphanTestCase):
         self.assertIn(f'kill {servers[0]}', text)
 
     def test_unmarked_child_of_an_orphan_is_in_its_group(self):
-        wrapper = self.spawn('run', '--label', 'orphaned', '--', *self.server_with_unmarked_child_cmd(), '0.5')
+        wrapper = self.spawn('run', '--label', 'orphaned', '--', *self.server_with_unmarked_child_cmd(), '60', 'gate')
         self.assertTrue(wait_until(self.unmarked, timeout=20), 'the unmarked child never started')
         os.kill(wrapper.pid, signal.SIGKILL)
         wrapper.wait()
         pids = marked_pids(self.marker)
+        self.release()
         self.assertEqual(len(pids), 2)
         found = wait_until(lambda: self.scan_orphans(), timeout=10)
         self.assertEqual(len(found), 1, found)
@@ -270,7 +300,7 @@ class OrphanScanTest(OrphanTestCase):
             self.assertIn(str(pid), line[line.index('kill '):])
 
     def test_busy_orphan_counts_in_admission(self):
-        self.kill_wrapper_keep_child(0.5, program='python3 -c \\"while True: pass\\"')
+        self.kill_wrapper_keep_child(None, program='python3 -c \\"while True: pass\\"')
         found = wait_until(lambda: [i for i in self.scan_orphans() if i['counted']], timeout=15)
         self.assertEqual(len(found), 1, self.scan_orphans())
         out = self.hj('status', '--json', env=dict(self.env, HEAVY_JOB_SCAN='1'))
@@ -279,7 +309,7 @@ class OrphanScanTest(OrphanTestCase):
         self.assertEqual(status['free_effective'], 0)
 
     def test_another_state_dir_does_not_see_it(self):
-        self.kill_wrapper_keep_child(0.5)
+        self.kill_wrapper_keep_child(None)
         self.assertTrue(wait_until(lambda: self.scan_orphans(), timeout=10))
         other = tempfile.mkdtemp(prefix='heavy-job-orphans-other-')
         self.addCleanup(shutil.rmtree, other, True)
