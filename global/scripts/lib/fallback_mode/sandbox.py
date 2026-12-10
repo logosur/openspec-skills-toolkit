@@ -304,71 +304,6 @@ def context_gaps(settings: dict, mandatory=None) -> list[str]:
     return gaps
 
 
-def _git_directories(work: str) -> list[str]:
-    """The git directory and the common git directory of a worktree (a linked worktree keeps its objects and refs in
-    the main checkout's), or nothing outside a repository."""
-    from . import guard
-    found = []
-    for option in ('--absolute-git-dir', '--git-common-dir'):
-        try:
-            done = subprocess.run(guard.git_argv(['rev-parse', '--path-format=absolute', option]), cwd=work,
-                                  capture_output=True, text=True, timeout=10, env=guard.git_environment())
-        except (OSError, subprocess.SubprocessError):
-            return []
-        if done.returncode or not done.stdout.strip():
-            return []
-        found.append(os.path.realpath(done.stdout.strip()))
-    return found
-
-
-# Top-level entries of the common git directory a run writes legitimately: its objects, its branch, the reflogs, its own
-# worktree's directory, and `packed-refs` (masking it absent makes every ref operation fatal; the refs it holds are
-# recorded and put back by the runner).
-GIT_WRITABLE = ('objects', 'refs', 'logs', 'worktrees', 'packed-refs')
-# Denied even when absent: what git acts on in another checkout or in every one. The CLI masks an absent path with an
-# empty file or directory that exists on the disk while the run works, so a name whose mere empty presence changes
-# what the developer's git does there (`MERGE_HEAD`: «still merging»; `BISECT_LOG`: «bisecting»; `rebase-merge`,
-# `rebase-apply`: a rebase refused; `objects/info/commit-graph`: an error on every command; `index`: fatal) is not
-# masked: the runner's record moves it aside when the run creates it (design D14.2). `commondir` and `gitdir` of
-# the common directory are left to the record too: a mask there breaks `git fsck`.
-GIT_ABSENT_DENIALS = (
-    'MERGE_MSG', 'MERGE_MODE', 'MERGE_RR', 'MERGE_AUTOSTASH', 'ORIG_HEAD', 'FETCH_HEAD', 'CHERRY_PICK_HEAD',
-    'REVERT_HEAD', 'REBASE_HEAD', 'AUTO_MERGE', 'SQUASH_MSG', 'BISECT_START', 'BISECT_TERMS', 'BISECT_HEAD',
-    'BISECT_EXPECTED_REV', 'shallow', 'info', 'hooks', 'config', 'config.worktree', 'modules', 'sequencer', 'rr-cache',
-    'description', 'objects/info/alternates', 'objects/info/http-alternates', 'objects/info/commit-graphs')
-# Of the run's own worktree directory: the pointers that say where its common directory and checkout are, and its
-# own configuration.
-GIT_OWN_DENIALS = ('commondir', 'gitdir', 'config.worktree')
-
-
-def git_write_denials(work: str) -> list[str]:
-    """What a run may not write of its repository although the CLI lets it write the common git directory (design
-    D14.2): every top-level entry of the common directory but `GIT_WRITABLE`, the names of `GIT_ABSENT_DENIALS`
-    whether or not they exist, the directory of every other worktree whole, the pointers of its own worktree
-    directory and the worktree's `.git` pointer. Nothing for a main checkout (no reserve run works there) or outside a
-    repository."""
-    found = _git_directories(work)
-    if len(found) != 2 or found[0] == found[1]:
-        return []
-    own, common = found
-    denied = [os.path.join(work, '.git')]
-    try:
-        names = os.listdir(common)
-    except OSError:
-        names = []
-    denied += [os.path.join(common, name) for name in sorted(names) if name not in GIT_WRITABLE]
-    denied += [os.path.join(common, name) for name in GIT_ABSENT_DENIALS]
-    worktrees = os.path.join(common, 'worktrees')
-    try:
-        others = sorted(os.listdir(worktrees))
-    except OSError:
-        others = []
-    denied += [os.path.join(worktrees, name) for name in others
-               if os.path.realpath(os.path.join(worktrees, name)) != own]
-    denied += [os.path.join(own, name) for name in GIT_OWN_DENIALS]
-    return list(dict.fromkeys(os.path.realpath(path) if os.path.lexists(path) else path for path in denied))
-
-
 def _shebang(path: str) -> str | None:
     """The interpreter a script names on its first line (`#!/usr/bin/env node` gives `node`), or None."""
     try:
@@ -423,10 +358,11 @@ def settings(cfg: dict, cwd: str, temporary: str, extra_deny=(), mandatory=None,
     is the list of locations of the machine's context to deny (`mandatory_denials()` by default). `search_path` is
     the PATH of the run, where its commands are found (the caller's own by default).
 
-    The Bash sandbox works on an allow-list: the whole home is denied, and only the worktree, its git directories,
-    the private temporary directory, the tools the allowed commands need and `sandbox.allow_read` are re-opened. No
-    re-opened path may cover or lie in another denied location; the worktree, its git directories or the temporary
-    directory in one raise ValueError (the launcher then refuses to start), any other entry is dropped."""
+    The Bash sandbox works on an allow-list: the whole home is denied, and only the worktree (the run's private
+    clone, its git directory inside it), the private temporary directory, the tools the allowed commands need and
+    `sandbox.allow_read` are re-opened. No re-opened path may cover or lie in another denied location; the worktree
+    or the temporary directory in one raise ValueError (the launcher then refuses to start), any other entry is
+    dropped."""
     sandbox = cfg['sandbox']
     mandatory = mandatory if mandatory is not None else mandatory_denials()
     home = dict(mandatory).get(HOME_LABEL) or os.path.realpath(os.path.expanduser('~'))
@@ -448,8 +384,9 @@ def settings(cfg: dict, cwd: str, temporary: str, extra_deny=(), mandatory=None,
 
     work = os.path.realpath(cwd)
     temp = os.path.realpath(temporary)
-    required = [(work, 'worktree'), *((path, 'git directory') for path in _git_directories(work)),
-                (temp, 'temporary directory')]
+    # A run works in a private clone whose git directory lies inside it (design D15): no git directory is looked up,
+    # so no git runs in a directory the run may have written.
+    required = [(work, 'worktree'), (temp, 'temporary directory')]
     for path, role in required:
         if reopening(path):
             raise ValueError(f'the {role} of the run lies in, or holds, a location denied to reserve runs')
@@ -483,7 +420,6 @@ def settings(cfg: dict, cwd: str, temporary: str, extra_deny=(), mandatory=None,
             'excludedCommands': [],
             'filesystem': {
                 'allowWrite': [work, temp],
-                'denyWrite': git_write_denials(work),
                 'denyRead': denied,
                 'allowRead': readable,
             },
