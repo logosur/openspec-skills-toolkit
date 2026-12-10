@@ -283,8 +283,8 @@ def own_memory_cgroup() -> str | None:
     return directory if _memory_backed(directory) is not None else None
 
 
-# How many polls in a row the run's disks must have lost more than the walk measures plus the cap before the run is
-# stopped for it (design D18.9): one poll may fall between another process's write of a file and its removal.
+# How many polls in a row the run's disks must have lost more than the cap before the run is stopped for it (design
+# D18.9): one poll may fall between another process's write of a file and its removal.
 DISK_UNEXPLAINED_POLLS = 2
 # Why the watchdog stopped a process, as its output says it (design D18.9).
 DISK_WHY = {
@@ -294,8 +294,9 @@ DISK_WHY = {
     'memory': 'the files it keeps in memory could not be measured',
     'error': 'the watchdog could not measure what it wrote ({error})',
     'unexplained': ('its disks lost {lost} MiB since it started, {unexplained} MiB more than the walk measured it '
-                    'wrote: what no walk can see (a deleted file kept open or in flight) counts against '
-                    'runs.disk_max_mib'),
+                    'wrote ({measured} MiB), past the {budget} MiB it may hold: what no walk can see (a deleted file '
+                    'kept open or in flight) counts against runs.disk_max_mib, and so does what other processes '
+                    'wrote to the same disks meanwhile (if the unexplained part is theirs, the stop may be false)'),
 }
 
 
@@ -315,11 +316,13 @@ class DiskWatchdog:
     Each is walked without following a link and no further than its bound; the files the process and its
     descendants hold open after deleting them count too. What the watchdog cannot measure counts as past the cap.
 
-    The free space of the run's disks bounds what no walk sees (design D18.9): what they lost since the watchdog was
-    made, less what the walk measures the run wrote since then, is written by nobody the walk can name (a deleted
+    The free space of the run's disks bounds what no walk sees (design D18.9, D18.10): what they lost since the
+    watchdog was made holds what the walk measures the run wrote and what nobody the walk can name wrote (a deleted
     file in a file table `/proc` does not show, on a device the walk does not know, or living only inside a message
-    in flight). Past the cap at `DISK_UNEXPLAINED_POLLS` polls in a row, the process is stopped for the cap. Another
-    process that writes to the same disks counts against the run as well: a residual of use, fail closed.
+    in flight). That net loss, with the memory-backed growth, past the cap at `DISK_UNEXPLAINED_POLLS` polls in a
+    row stops the process for the cap: seen and unseen together never pass it, as far as the net loss can tell.
+    Another process that writes to the same disks counts against the run as well: a residual of use, fail closed;
+    one that frees space on them masks as much (the residual design D18.10 accepts, bounded by the floor).
 
     Files in memory count as well. In the run's own unit, what its cgroup holds in memory-backed files (every tmpfs
     of every layer, shared memory, memfd) beyond its size when the watchdog was made is read at every poll, each
@@ -344,12 +347,17 @@ class DiskWatchdog:
         self.memory_start = self.memory_then = _memory_backed(self.memory) if self.memory else 0
         reserve = 0 if self.memory else B.tmpfs_reserve(runs_cfg)
         self.limit = self.start + self.cap - reserve
+        # The bound of the net loss rule (design D18.10). `lost`, the net drop of the free space of the run's disks,
+        # already holds every byte the run wrote there that the walk sees (a visible byte lowers the free space too),
+        # so the rule compares `lost` itself, never `lost` plus what the walk measured, with the cap: each byte counts
+        # once, seen or not. Only the memory-backed growth, which is on no disk of the run, is added to it.
+        self.loss_limit = self.limit - self.start
         self.room = None        # what the run could still write at the last walk
         self.entries_room = None
         self.free_then = {}     # the free bytes of each disk just before that walk
         self.entries_then = {}  # and its free entries (`f_favail`)
         self.measured = 0       # what that walk measured the run wrote on disk since the watchdog was made
-        self.streak = 0         # polls in a row whose disks lost more than the walk measured plus the cap
+        self.streak = 0         # polls in a row whose disks lost more than the cap
 
     def roots(self) -> list[str]:
         named = self.others() if callable(self.others) else self.others
@@ -382,8 +390,8 @@ class DiskWatchdog:
     def poll(self, pid: int | None, walk: bool) -> str | None:
         """The reason to stop the process `pid` (with its descendants), or None. Without `walk`, only the free
         space and entries of the disks are read, and the tree is walked only when they lost more than the run's room
-        since the last walk (another process may have written it: the walk tells), or more than the walk measured
-        plus the cap since the start. A poll that fails in any other way counts as past the cap."""
+        since the last walk (another process may have written it: the walk tells), or more than the cap since the
+        start. A poll that fails in any other way counts as past the cap."""
         try:
             return self._poll(pid, walk)
         except Exception as exc:
@@ -402,15 +410,15 @@ class DiskWatchdog:
             memory = _memory_backed(self.memory)
             if memory is None:
                 return self._stop('disk_cap', DISK_WHY['memory'])
+        growth = max(0, memory - self.memory_start)
         if not walk and self.room is not None:
             since = max((self.free_then.get(device, value) - value for device, value in free.items()), default=0)
             made = max((self.entries_then.get(device, value) - value for device, value in entries.items()),
                        default=0)
             if since + max(0, memory - self.memory_then) <= self.room and made <= self.entries_room \
-                    and lost - self.measured <= self.cap:
+                    and lost + growth <= self.loss_limit:
                 self.streak = 0
                 return None
-        growth = max(0, memory - self.memory_start)
         disk, seen, found = 0, set(), _Found()
         for root in present:
             used = _disk_use(root, self.limit - growth - disk, self.entries_cap, seen, found)
@@ -429,11 +437,11 @@ class DiskWatchdog:
         if growth + disk > self.limit:
             return self._stop('disk_cap', DISK_WHY['walk'])
         self.measured = disk - self.start
-        unexplained = lost - self.measured
-        self.streak = self.streak + 1 if unexplained > self.cap else 0
+        self.streak = self.streak + 1 if lost + growth > self.loss_limit else 0
         if self.streak >= DISK_UNEXPLAINED_POLLS:
-            return self._stop('disk_cap', DISK_WHY['unexplained'].format(lost=lost // MIB,
-                                                                         unexplained=unexplained // MIB))
+            return self._stop('disk_cap', DISK_WHY['unexplained'].format(
+                lost=lost // MIB, unexplained=(lost - self.measured) // MIB, measured=self.measured // MIB,
+                budget=self.loss_limit // MIB))
         self.room, self.entries_room = self.limit - growth - disk, self.entries_cap - found.entries
         self.free_then, self.entries_then, self.memory_then = free, entries, memory
         return None
