@@ -6,7 +6,7 @@ Defines how the machine learns that the plan is near its limit and reacts: the r
 per window, paid extra usage is reported and never obeyed, the reserve provider is any Anthropic-compatible endpoint
 whose credential is read from a file, a provider may have no health URL and no service, work waits when the reserve
 quota is exhausted, a gate stops delegation while letting verification through, and a reserve run sends only its
-brief, its worktree and the project's own instructions, never the global rules, the memory or the data of other
+brief, a private copy of its branch and the project's own instructions, never the global rules, the memory or the data of other
 projects. Detector: `fallback-mode tick`.
 Gate: the hook `fallback-gate`. Everything here is opt-in: without the module installed, or with it disabled, no
 piece behaves differently (design D1).
@@ -275,7 +275,7 @@ for the plan and SHALL NOT tell the session to queue a run.
 ### Requirement: A reserve run loads no context of the machine
 The launcher SHALL start a reserve process without the machine's global instruction files and rules, without the agent
 memory and without the user-level servers and connectors of the user's configuration. The context of a reserve run
-SHALL be its brief, its worktree and the project's own instruction files. The limits a run needs SHALL reach it
+SHALL be its brief, the private copy of its branch it works in and the project's own instruction files. The limits a run needs SHALL reach it
 through the runner's preamble or through the settings the launcher builds, never through the files of the machine.
 
 #### Scenario: No global rule and no memory reaches the provider
@@ -290,8 +290,8 @@ through the runner's preamble or through the settings the launcher builds, never
 - **THEN** the commit is on the run's own feature branch and carries no attribution, as the preamble requires
 
 ### Requirement: The sandbox denies the machine's context to the reserve process
-The launcher's settings SHALL deny reads of the whole home except an allow-list (the worktree, its git
-directories, the temporary directory, the allow-listed tools and `sandbox.allow_read`), for the shell and the
+The launcher's settings SHALL deny reads of the whole home except an allow-list (the run's private repository,
+the temporary directory, the allow-listed tools and `sandbox.allow_read`), for the shell and the
 file tools. The module's mandatory locations (design D12) and `sandbox.other_checkouts` SHALL be denied
 whatever the machine's piece says, and no allow-list entry SHALL re-open one. The launcher SHALL refuse to
 start when one is missing or re-opened.
@@ -303,7 +303,7 @@ start when one is missing or re-opened.
   content
 
 #### Scenario: A transcript of another session
-- **GIVEN** a session transcript outside the run's worktree
+- **GIVEN** a session transcript outside the run's private repository
 - **WHEN** the reserve process runs `cat` on it
 - **THEN** the command fails with a read denial
 
@@ -329,7 +329,7 @@ start when one is missing or re-opened.
 - **THEN** the read is refused and the run's own CLI keeps its temporary files in the run's directory
 
 #### Scenario: A file of the home that no rule names
-- **GIVEN** a file directly under the home, outside the worktree
+- **GIVEN** a file directly under the home, such as one next to the developer's worktree
 - **WHEN** the reserve process reads it with the shell and with the file-reading tool
 - **THEN** both reads are refused
 
@@ -340,79 +340,106 @@ start when one is missing or re-opened.
 - **THEN** the read is refused and its own temporary directory stays readable and writable
 
 ### Requirement: The check of a run runs in the run's sandbox
-The runner SHALL run the check of a run inside a sandbox built from the run's settings: the denied locations hidden,
-writes only to the worktree and a temporary directory, the worktree's `.git` read-only, private temporary
-directories, no network, a private home and an environment without the credential. Without the sandbox tool, or
-without a `.git` in the worktree, the check SHALL NOT run and the run SHALL end `failed`.
+The runner SHALL run the check of a run inside a sandbox built from the run's settings, in the run's private
+repository and after its commits were exported: the denied locations hidden, writes only to the private repository's
+work tree and a temporary directory, its `.git` read-only, private temporary directories, no network, a private home
+and an environment without the credential and without any inherited `GIT_*` variable. Without the sandbox tool, or
+with a `.git` that is missing or a symbolic link, the check SHALL NOT run and the run SHALL end `failed`.
 
 #### Scenario: A check that reads the owner's data
 - **GIVEN** a check that reads a file of the home and connects to a loopback port
 - **WHEN** the run ends
-- **THEN** the check output holds neither the file's content nor a connection, and the worktree stays writable
+- **THEN** the check output holds neither the file's content nor a connection, and the work tree stays writable
 
 #### Scenario: No sandbox tool
 - **GIVEN** a machine without bubblewrap
 - **WHEN** the check would run
 - **THEN** it is not run and the run is `failed` with the reason `check_failed`
 
-### Requirement: The gate refuses a branch rewrite in a reserve process
+### Requirement: The gate refuses a branch rewrite and every push in a reserve process
 The gate SHALL deny, in a reserve process, a `git branch` that forces, deletes, moves, copies or sets an upstream,
-any `git branch` that names a protected branch, and a commit or cherry-pick on a protected branch.
+any `git branch` that names a protected branch, a commit or cherry-pick on a protected branch, and every `git push`.
 
 #### Scenario: The gate refuses a branch rewrite
 - **WHEN** a reserve process calls `git branch -f main HEAD` or `git branch -D develop`
 - **THEN** the gate denies the call
 
-### Requirement: A reserve run moves no ref but its own branch
-Before the model starts, the runner SHALL record every ref of the repository except the run's own branch and its
-own remote-tracking refs, and the `HEAD` of every worktree. At the end it SHALL restore every ref and `HEAD` that
-still holds the value the run left and end the run `failed` with the reason `refs`, listing the refs with their
-values before and after; a remote-tracking ref SHALL be restored without failing the run.
+#### Scenario: The gate refuses a push
+- **WHEN** a reserve process calls `git push` with or without a refspec
+- **THEN** the gate denies the call and says the runner publishes the run's branch
 
-#### Scenario: A script that moves refs
-- **GIVEN** a run whose model, through a script, moves `main`, deletes `develop`, moves a tag, creates a tag and
-  switches the main checkout's `HEAD`
-- **WHEN** the run ends
-- **THEN** every one of them is back as before, the run's own commit stays on its branch, and the run is `failed`
-  with the reason `refs`
+### Requirement: A reserve run works in a private repository of its own
+Before the model starts, the runner SHALL clone the run's branch alone, with no other branch, tag, remote or
+alternate and no file shared with the developer's object store, into a directory of its own (mode 0700) under the
+run temporaries' root, write the developer's identity into its configuration, and record the developer's repository,
+branch, starting commit and identity in the run's state directory. The model SHALL run in that clone. When the clone
+cannot be made, the model SHALL NOT start and the run SHALL end `failed` with the reason `isolation`. The private
+repository SHALL be removed when the run ends, whatever the run left in it (modes, symbolic links).
 
-#### Scenario: No snapshot
-- **GIVEN** the refs of the repository cannot be read
+#### Scenario: The run works in its clone
+- **GIVEN** a queued run on a feature branch of a linked worktree
+- **WHEN** the model commits, reads the log and stashes
+- **THEN** each git command works in the clone, the clone shares no inode with the developer's objects, and after the
+  run the clone is gone
+
+#### Scenario: No clone
+- **GIVEN** a run whose private repository cannot be created
 - **WHEN** the runner starts the run
-- **THEN** the model is not started and the run is `failed` with the reason `refs`
+- **THEN** the model is not started and the run is `failed` with the reason `isolation`
 
-#### Scenario: A ref moved again after the run ended
-- **GIVEN** a run that moved `main`, and the developer's commit on `main` after the run ended
-- **WHEN** the runner restores the refs
-- **THEN** `main` keeps the developer's commit and the change is reported as not restored
+### Requirement: Only the run's own branch comes back, through checks
+At the end of a run, however it ended, the runner SHALL export the commits of the run's branch from the clone with
+git inside a sandbox (the clone read-only, no home, no network, no inherited `GIT_*` variable), and SHALL import them
+into the developer's repository only through a quarantine where git computes every object name from its content and
+checks every object (`index-pack --strict`), the starting commit is an ancestor of the exported tip, and every new
+commit passes the authorship check. Only then SHALL the run's branch move, as a fast-forward; a branch the developer
+moved meanwhile SHALL NOT be touched. No other ref and no other file of the developer's repository SHALL change. The
+runner SHALL NOT run git on the clone outside a sandbox. A failed import SHALL end the run `failed` with the reason
+`import`.
 
-### Requirement: Git outside the sandbox runs nothing a repository names
-Every git command the runner, the guard and the gate run outside the sandbox SHALL use the git directories and the
-identity recorded before the model started, and SHALL NOT read configuration that starts a program, replace refs,
-grafts or a shallow file.
+#### Scenario: Refs moved in the clone
+- **GIVEN** a run whose model makes `main` and `develop` symbolic refs to its branch, moves its branch through a
+  symbolic ref and creates other refs in its clone
+- **WHEN** the run ends
+- **THEN** in the developer's repository only the run's branch moved, as a fast-forward, and `develop` is still an
+  ordinary branch at its commit
 
-#### Scenario: A git directory planted by the check
-- **GIVEN** a check that points the worktree's `.git` at a git directory whose configuration names a program
-- **WHEN** the check and the runner's own git commands run
-- **THEN** the pointer is read-only in the check and no program it names runs
+#### Scenario: A malformed or poisoned object
+- **GIVEN** a run whose branch carries a tree with an entry named `.git`, or a malformed commit
+- **WHEN** the run ends
+- **THEN** nothing is imported, the branch is unchanged and the run is `failed` with the reason `import`
 
-### Requirement: A reserve run writes no git file of another checkout
-The run's sandbox SHALL deny writes to the common git directory except its objects, refs, logs, the run's own
-worktree directory and `packed-refs`. The runner SHALL record the state files of the common directory and of every
-other worktree's directory before the model starts; at the end it SHALL move aside each file the run created, write
-back each one it changed or removed, and end the run `failed` with the reason `git_state`.
+#### Scenario: A git directory planted in the clone
+- **GIVEN** a check or a model that points the clone's `.git` at a git directory whose configuration names a program
+- **WHEN** the runner exports the run's commits
+- **THEN** no program it names runs outside the sandbox, and the export either reads the run's branch or fails the
+  run with the reason `import`
+
+### Requirement: The developer's repository is out of the run's reach
+The run's sandbox SHALL deny reads and writes of the developer's repositories: its objects (loose and packed), refs,
+state files such as `MERGE_HEAD`, lock files, hooks, configuration, worktree directories and checkouts. Nothing under
+the developer's git directory SHALL change while a run works.
 
 #### Scenario: A planted MERGE_HEAD
 - **GIVEN** a run that writes `MERGE_HEAD` into the main checkout's git directory through a script
+- **WHEN** the developer commits in the main checkout during the run
+- **THEN** the write is refused and his commit has one parent
+
+#### Scenario: An object rewritten in place
+- **GIVEN** a run that replaces a loose object, unpacks a pack or drops a pack of its own into the developer's
+  object store, or creates `index.lock`
 - **WHEN** the run ends
-- **THEN** the file is moved into the run's directory, the run is `failed` with the reason `git_state`, and the next
-  ordinary commit in the main checkout has one parent
+- **THEN** each write is refused, every entry of the developer's git directory is as before the run except what the
+  import adds, and `git fsck --full` is clean
 
 ### Requirement: The commits of a reserve run carry the repository identity and no attribution
-At the end of a run, the runner SHALL check every new commit of the run's branch, read from the objects themselves:
-author and committer SHALL be the identity recorded before the model started, and the message SHALL NOT match the
-attribution pattern of the machine's authorship gate. A violation SHALL end the run `failed` with the reason
-`authorship`. The gate SHALL deny a push from a reserve process whose unpublished commits break the same rule.
+The repository identity SHALL be the one git would give the developer's next commit, read before the model starts:
+`GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` of the runner's environment when both are set, else the configuration of the
+developer's worktree with its global configuration. At the import, the runner SHALL check every new commit of the
+run's branch, read raw from the objects and hashed again: author and committer SHALL be that recorded identity, and
+the message SHALL NOT match the attribution pattern of the machine's authorship gate. A violation SHALL import
+nothing and end the run `failed` with the reason `authorship`. The runner SHALL push the run's branch, with the
+developer's configuration and without force, only after an import of a run that ended `done` with new commits.
 
 #### Scenario: Another author
 - **WHEN** the model commits with `--author` naming someone else
@@ -422,25 +449,27 @@ attribution pattern of the machine's authorship gate. A violation SHALL end the 
 - **WHEN** the model commits with a co-author trailer
 - **THEN** the run is `failed` with the reason `authorship`
 
-#### Scenario: A push of such a commit
-- **GIVEN** an unpublished commit with another author on the run's branch
-- **WHEN** the reserve process pushes the branch
-- **THEN** the gate denies the push
-
-#### Scenario: A forged remote-tracking ref
-- **GIVEN** a queued run that points a remote-tracking ref at a commit with another author on its branch
-- **WHEN** the run pushes the branch
-- **THEN** the gate denies the push, because the commit was not reachable from any ref recorded when the run started
-
 #### Scenario: Grafts hide a foreign commit
-- **GIVEN** a commit with another author below the run's last commit, and a grafts file that skips it
+- **GIVEN** a commit with another author below the run's last commit, and grafts, a shallow file and a replace ref
+  in the clone that skip it
 - **WHEN** the run ends
-- **THEN** the run is `failed` with the reason `authorship`
+- **THEN** the run is `failed` with the reason `authorship` and the branch is unchanged
+
+#### Scenario: An identity in the environment
+- **GIVEN** a runner whose environment exports `GIT_AUTHOR_*` and `GIT_COMMITTER_*` with the owner's identity
+- **WHEN** a run commits
+- **THEN** its commits carry that identity and are imported, and no other `GIT_*` variable reaches the run's git
+
+#### Scenario: Only the runner pushes
+- **GIVEN** a run that ended `done` with a new commit, and another that ended `blocked`
+- **WHEN** each is imported
+- **THEN** the first is pushed to the branch's remote by the runner and the second is not pushed
 
 ### Requirement: A run is never left running
 A timeout SHALL end the whole process group of the model. A run that has been `running` for more than five minutes
-while its runner process and unit are both gone SHALL be recovered at the next dispatch: its refs restored and its
-commits checked as at a normal end, the run `failed` with the reason `runner_lost`, and the probe it held released.
+while its runner process and unit are both gone SHALL be recovered at the next dispatch: its commits imported with
+every check as at a normal end, its private repository removed, the run `failed` with the reason `runner_lost`, and
+the probe it held released.
 
 #### Scenario: A child of the model outlives the timeout
 - **GIVEN** a model that starts a background process and then sleeps past the timeout
@@ -451,7 +480,8 @@ commits checked as at a normal end, the run `failed` with the reason `runner_los
 - **GIVEN** a run `running` for ten minutes, whose runner process is gone and whose unit is inactive, and which is
   the probe of an expired latch
 - **WHEN** the next tick dispatches
-- **THEN** the run is `failed` with the reason `runner_lost`, a ref it moved is back, and the latch has no probe
+- **THEN** the run is `failed` with the reason `runner_lost`, its commit is on the developer's branch, its private
+  repository is gone, and the latch has no probe
 
 ### Requirement: The context of a reserve run has a detector
 `fallback-mode doctor` SHALL build the settings of a run, report each mandatory location as denied or not denied,

@@ -55,8 +55,10 @@ All of it extends the `provider-fallback` module and the supervision skill; no n
   project finishes, fails or is held for credit, so it integrates and queues the next brief during the episode.
 - **The context of a reserve run.** Today the launcher controls the environment, the network and three read
   denials; whether a reserve run also sends the machine's global rules, its memory or the data of other projects has
-  not been measured. From now on a run sends only its brief, its worktree and the rules of its project: the launch
-  loads nothing else, the sandbox denies the rest, and `fallback-mode doctor` checks it.
+  not been measured. From now on a run sends only its brief, a private copy of its branch and the rules of its
+  project: the launch loads nothing else, the sandbox denies the rest, and `fallback-mode doctor` checks it. The run
+  works in that private repository and never sees the developer's; only its own branch comes back, through checks,
+  and only the runner pushes it (design D15).
 - **Skill.** `reference/modo-reserva.md` is rewritten without a provider name (one appears only as an example) and
   without fixed percentages; the manual procedure without the module is removed; new rows in `vigilancia.md`; one
   entry in `cambios.md` for running supervisors.
@@ -92,7 +94,7 @@ All of it extends the `provider-fallback` module and the supervision skill; no n
   an episode gets its budget back at every turn.
 - Risk: a remote provider receives every reserve brief off the machine. Unchanged in kind (the module says so
   today). The controls are the privacy exclusion of a project and, from this change, the context of a run: its brief,
-  its worktree and nothing else of the machine. What a run sends today is measured first (task 0.4), because nobody
+  a private copy of its branch and nothing else of the machine. What a run sends today is measured first (task 0.4), because nobody
   has recorded it.
 - `proveedor-de-reserva.md` says today that the launcher starts from an allowed environment and hands the process no
   credential; after this change it also says what the process may read and send.
