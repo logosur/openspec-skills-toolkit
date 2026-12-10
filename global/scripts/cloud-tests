@@ -501,19 +501,29 @@ def send_followup(proj, session, line):
 
 # ------------------------------------------------------------------------------------------- the account's usage limit
 
+_ACCOUNT_SWITCH_LOADED = {}
+
+
 def _account_switch():
-    import importlib.machinery
-    import importlib.util
-    loader = importlib.machinery.SourceFileLoader('account_switch_for_cloud_tests', ACCOUNT_SWITCH)
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
+    """account-switch loaded as a module, once per process: executing it costs ~20 ms and every read of the limit cache
+    during a hold checks the last switch (a failed load is not remembered: it is tried again)."""
+    module = _ACCOUNT_SWITCH_LOADED.get(ACCOUNT_SWITCH)
+    if module is None:
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader('account_switch_for_cloud_tests', ACCOUNT_SWITCH)
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        _ACCOUNT_SWITCH_LOADED[ACCOUNT_SWITCH] = module
     return module
 
 
 def _last_switch_at(acct, now):
     """The epoch of the machine's last account switch (account-switch's event.json, read through its own `load`), or
-    None when it is unknown, unreadable or dated in the future: the old behaviour, never a guess."""
+    None when it is unknown, unreadable or dated in the future: the old behaviour, never a guess. That `at` is when
+    `account-switch detect` noticed the switch, not the switch itself: a turn the NEW account had refused between the
+    two instants is discarded too (accepted: it only delays a hold until the next refused turn or the usage answer)."""
     try:
         at = float((acct.load(acct.EVENT, None) or {}).get('at'))
     except Exception:
@@ -612,11 +622,9 @@ def cached_transcript_limit(acct, now, lookback):
             lock.close()
 
 
-def _switched_since(cached_at, now, lim):
-    """True when the machine switched account after `cached_at` and `lim` came from refused turns (those can be the
-    left account's): the cached hold is dropped and asked again. A failure means «no»."""
-    if lim.get('source') != 'refused-turns':
-        return False
+def _switched_since(cached_at, now):
+    """True when the machine switched account after `cached_at`: a hold cached before it (from any source) is the left
+    account's, so it is dropped and asked again; one computed after the switch stays valid. A failure means «no»."""
     try:
         switch = _last_switch_at(_account_switch(), now)
     except (Exception, SystemExit):
@@ -641,8 +649,8 @@ def account_limit(now):
             lim = cached.get('limit')
             if not lim or lim.get('until', 0) <= now:
                 return None
-            if not _switched_since(cached['time'], now, lim):
-                return lim   # (a hold from refused turns that predates a switch falls through: asked again)
+            if not _switched_since(cached['time'], now):
+                return lim   # (a hold that predates a switch falls through: asked again)
     except (OSError, ValueError, AttributeError, KeyError, TypeError):
         pass
     lim = _limit_from_account(now)

@@ -1358,6 +1358,97 @@ class TestLimitOutsideTheLock(Base):
                 except OSError:
                     pass
 
+    def usage_holding_account(self, until, switch):
+        """An account whose usage endpoint says it is limited until `until`; counts the usage questions."""
+        asked = []
+
+        class Fake:
+            EVENT = 'event.json'
+
+            @staticmethod
+            def load(_path, default):
+                return switch()
+
+            @staticmethod
+            def usage():
+                asked.append(1)
+                return {'five_hour': {'utilization': 100}}
+
+            @staticmethod
+            def usage_limit(_data):
+                return {'until': until, 'what': 'five_hour'}
+
+            @staticmethod
+            def transcript_limit(_since):
+                return None
+        return Fake, asked
+
+    def test_a_usage_hold_cached_before_a_switch_is_dropped_after_it(self):
+        m = self.module()
+        now = time.time()
+        event = {}
+        fake, asked = self.usage_holding_account(now + 3600, lambda: event or None)
+        with mock.patch.object(m, '_account_switch', return_value=fake), \
+                mock.patch.dict(os.environ, {'CLOUD_TESTS_LIMIT': ''}):
+            self.assertEqual(m.account_limit(now)['source'], 'usage')
+            event['at'] = now + 5   # the machine switches account: the new one is asked, not the cache
+            m.account_limit(now + 10)
+        self.assertEqual(len(asked), 2)
+
+    def test_a_hold_computed_after_the_switch_keeps_being_served_from_the_cache(self):
+        m = self.module()
+        now = time.time()
+        fake, asked = self.usage_holding_account(now + 3600, lambda: {'at': now - 300})
+        with mock.patch.object(m, '_account_switch', return_value=fake), \
+                mock.patch.dict(os.environ, {'CLOUD_TESTS_LIMIT': ''}):
+            self.assertEqual(m.account_limit(now)['source'], 'usage')
+            self.assertEqual(m.account_limit(now + 10)['source'], 'usage')
+        self.assertEqual(len(asked), 1)
+
+    def test_a_failing_switch_check_on_a_cache_hit_keeps_serving_the_cache(self):
+        m = self.module()
+        now = time.time()
+        fake, asked = self.usage_holding_account(now + 3600, lambda: None)
+        with mock.patch.dict(os.environ, {'CLOUD_TESTS_LIMIT': ''}):
+            for failure in (RuntimeError('boom'), SystemExit(9), ValueError('bad')):
+                with self.subTest(failure=repr(failure)):
+                    os.path.exists(m.STATE_DIR) and shutil.rmtree(m.STATE_DIR)
+                    asked.clear()
+                    with mock.patch.object(m, '_account_switch', return_value=fake):
+                        self.assertEqual(m.account_limit(now)['source'], 'usage')
+                    with mock.patch.object(m, '_account_switch', side_effect=failure):
+                        self.assertEqual(m.account_limit(now + 10)['source'], 'usage')   # cache served, no crash
+                    self.assertEqual(len(asked), 1)
+
+    def test_a_failing_switch_read_on_a_cache_hit_keeps_serving_the_cache(self):
+        m = self.module()
+        now = time.time()
+        fake, asked = self.usage_holding_account(now + 3600, lambda: None)
+        with mock.patch.dict(os.environ, {'CLOUD_TESTS_LIMIT': ''}), \
+                mock.patch.object(m, '_account_switch', return_value=fake):
+            self.assertEqual(m.account_limit(now)['source'], 'usage')
+            with mock.patch.object(m, '_last_switch_at', side_effect=SystemExit(9)):
+                self.assertEqual(m.account_limit(now + 10)['source'], 'usage')
+        self.assertEqual(len(asked), 1)
+
+    def test_a_legacy_transcript_cache_entry_without_a_switch_is_not_reused_after_a_switch(self):
+        m = self.module()
+        now = time.time()
+        os.makedirs(m.STATE_DIR, exist_ok=True)
+        with open(os.path.join(m.STATE_DIR, 'transcript-limit.json'), 'w') as f:   # as written before the switch key
+            json.dump({str(m.LIMIT_FRESH_429_S): {'time': now - 10, 'limit': {'until': now + 3600, 'what': 'five_hour'}}}, f)
+        fake, scans = self.switching_account(now - 600, lambda: {'at': now - 300})
+        with mock.patch.object(m, '_account_switch', return_value=fake):
+            self.assertIsNone(m._limit_from_account(now))
+        self.assertEqual(scans, [now - 300])
+
+    def test_the_account_switch_module_is_loaded_once_per_process(self):
+        fake = os.path.join(self.tmp, 'account-switch')
+        with open(fake, 'w') as f:
+            f.write('import os\nLOADED = object()\n')
+        m = self.module(CLOUD_TESTS_ACCOUNT_SWITCH=fake)
+        self.assertIs(m._account_switch(), m._account_switch())
+
 
 FAKE_GH = r'''#!/usr/bin/env python3
 """A fake `gh` for the build commands: logs every call and answers from files in $FAKE_GH_DIR."""
