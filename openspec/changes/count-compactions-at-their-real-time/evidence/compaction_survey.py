@@ -38,7 +38,8 @@ def survey(limit):
            'summary_without_boundary_before': 0, 'boundary_without_summary_after': 0, 'boundary_without_timestamp': 0,
            'summary_parent_is_its_boundary': 0, 'sidechain_boundaries_or_summaries': 0,
            'summary_older_than_previous_summary': 0, 'summary_older_than_previous_boundary': 0,
-           'record_before_boundary_newer_than_it': 0, 'summary_newer_than_its_boundary': 0}
+           'record_before_boundary_newer_than_it': 0, 'summary_newer_than_its_boundary': 0,
+           'assistant_between_boundary_and_summary': 0}
     lines_apart, lag, lag_buckets = [], [], {'>0s': 0, '>60s': 0, '>300s': 0, '>3600s': 0}
     for path in paths[:limit]:
         out['transcripts_read'] += 1
@@ -93,6 +94,8 @@ def survey(limit):
                     previous_summary = at if at is not None else previous_summary
                     boundary = None
                     continue
+                if boundary is not None and rec.get('type') == 'assistant' and rec.get('isSidechain') is not True:
+                    out['assistant_between_boundary_and_summary'] += 1
                 if at is not None:
                     newest = at if newest is None else max(newest, at)
         out['transcripts_with_compactions'] += found

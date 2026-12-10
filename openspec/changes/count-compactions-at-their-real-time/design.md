@@ -19,7 +19,7 @@ observed it. Line numbers are those of `origin/develop` at `dde25ec`.
 | F10 | T4 fires when `since >= after_compactions`; T5 when `since >= 1` and `post_compact >= post_compact_tokens`; both carry the episode key `compact:<int(max(compactions))>` | FACT | `recycle.py:220-227` |
 | F11 | A trigger whose key equals the one in `served` is not reported; the Stop gate counts its blocks per `session@trigger@key` | FACT | `recycle.py:235-236`, `:557-558`, `:614-634` |
 | F12 | With `recycle.enabled` off, `runnable_rows`, `events`, `stop_block` and `cmd_recycle` return before `evaluate` runs; `--picked-up` refuses; `recycle --report` reads no compaction | FACT | `recycle.py:541`, `:565`, `:618`, `:726`; `recycle_apply.py:282`; `recycle_report.py:25-45` |
-| F13 | In 814 compactions of 18 transcripts every summary has a `compact_boundary` 1 to 10 lines before it, stamped later than the summary (median 0.7 s, 79 cases over 300 s, at most 24 278 s); no stamped record before a boundary is newer than it; summaries of one file never go back in time; the summary's `parentUuid` is the boundary's `uuid` in only 69 | FACT | `evidence/compaction-survey.md` |
+| F13 | In 814 compactions of 18 transcripts every summary has a `compact_boundary` 1 to 10 lines before it, stamped later than the summary (median 0.7 s, 79 cases over 300 s, at most 24 278 s); no stamped record before a boundary is newer than it; no main-chain assistant record lies between a boundary and its summary; summaries of one file never go back in time; the summary's `parentUuid` is the boundary's `uuid` in only 69 | FACT | `evidence/compaction-survey.md` |
 | F14 | The installed default is `recycle.enabled: false` | FACT | `global/config/supervision.json` (`recycle.enabled`) |
 | I1 | The boundary is written when the compaction happens, so its stamp is the compaction's moment; the summary's stamp and the stamps of records before it are lower bounds of that moment | INFERENCE | F13 (the boundary is never older than what precedes it; the summary is always older than the boundary) |
 | I2 | After a clear the app performed, every compaction the detector reads lies after the baseline whichever stamp is used, because the new transcript only holds what was written after the clear | INFERENCE | F7, F9 |
@@ -134,3 +134,10 @@ scenarios are tests; the tests are written first and must fail on the current co
 D2, D4 through the detector, D5) and pass where it must not (no boundary, recycling off). The existing recycling
 test files that use compactions (`test_session_recycling_config.py`, `test_session_recycling_detector.py`,
 `test_session_recycling_review.py`) must pass unchanged. No full suite locally: the cloud runs it.
+
+Why they can pass unchanged (INFERENCE, read in the fixtures): their transcripts are stamped on 2026-12-05
+(`test_session_recycling_detector.py:10`), while every recycle marker they write has `applied_at` relative to the
+time the test runs (`test_session_recycling_detector.py:397-405`, `test_session_recycling_review.py:462`, `:504`), so a
+baseline never falls between a summary's stamp and the newest record before it; with no marker the floor is 0. No
+fixture asserts a compaction's time, and the T4/T5 keys keep the summary's stamp (D4). If one of them changes verdict
+anyway, the implementer stops and records why here before touching it.
