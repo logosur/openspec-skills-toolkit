@@ -1,17 +1,17 @@
 ---
 name: run-spec
-description: "Top-level OpenSpec run loop — unattended from idea to a published branch (prepara → repasa → gap-closure loop → confirm review → feature tests → regression → commit + push), then a mandatory deploy-approval dialog before the project deploy. Auto-invoke on /run-spec, build spec, construye la spec entera, de la idea al deploy, loop openspec completo."
+description: "Top-level OpenSpec run loop — unattended from idea to a published branch (prepara → repasa → gap-closure loop → confirm review → feature tests → regression → commit + push), then a deploy to pre-production with the project's documented command, asking nothing — production is pre-production until the developer says otherwise; in a supervised or excluded project the run ends at READY TO DEPLOY. Auto-invoke on /run-spec, build spec, construye la spec entera, de la idea al deploy, loop openspec completo."
 disable-model-invocation: true
 ---
 
-# Build spec — unattended OpenSpec run loop (idea → deploy)
+# Build spec — unattended OpenSpec run loop (idea → pre-production)
 
 > **Command:** `.claude/commands/run-spec.md`
 > **State file:** `openspec/changes/<slug>/RUN-LOOP.md` (template: `docs/openspec/templates/RUN-LOOP-template.md`)
 > **Delegates to:** `prepara-tarea` · `repasa-spec` (gaps → mejora → aplica → gaps) · `ejecuta-tests-reporte` · the project's deploy command (override `## Deploy`)
 > **Stack:** resolve every runtime command from the target project — `.claude/skills/00-openspec-stack-agnostic/SKILL.md`
 
-You are running **run-spec**: drive one OpenSpec change from a plain description to a deployed feature **unattended**, stopping only on a real blocker, and closing with a machine-readable verdict.
+You are running **run-spec**: drive one OpenSpec change from a plain description to a feature deployed to pre-production **unattended**, stopping only on a real blocker, and closing with a machine-readable verdict.
 
 This skill **orchestrates**. It does not re-implement gap analysis, hydration, apply, testing or deploy — each phase is delegated to the canonical skill/command that already owns it.
 
@@ -20,7 +20,7 @@ This skill **orchestrates**. It does not re-implement gap analysis, hydration, a
 | Requirement | Why |
 |-------------|-----|
 | The target project exposes the **OpenSpec CLI** (`openspec status`, `openspec validate`) | P1–P4 delegate to skills that call it; a missing binary stops the loop with `BLOCKED (openspec CLI unavailable)` rather than an opaque phase failure |
-| The project documents its test / E2E / deploy commands (override, docs or `CLAUDE.md`) | P5, P6 and P8 resolve them from there; missing test commands downgrade the run to `READY TO DEPLOY` (§2), a missing deploy command blocks P8 |
+| The project documents its test / E2E / deploy commands (override, docs or `CLAUDE.md`) | P5, P6 and P8 resolve them from there; missing test commands downgrade the run to `READY TO DEPLOY` (§2), a missing deploy command ends P8 at `READY TO DEPLOY (no deploy command)` |
 
 ## When to use
 
@@ -43,7 +43,7 @@ This skill **orchestrates**. It does not re-implement gap analysis, hydration, a
 | **P5** | Feature tests | `ejecuta-tests-reporte` | exit 0 |
 | **P6** | Regression | project full tests + E2E | exit 0 (or documented `skipped` → downgrade P7) |
 | **P7** | Publish | `git commit` + `git push -u origin <branch>` | branch pushed (or nothing to publish) |
-| **P8** | Deploy gate | **developer approval dialog** → the project's deploy command (override `## Deploy`) | approved and deploy succeeded → `DEPLOYED` |
+| **P8** | Deploy (pre-production) | the project's deploy command (override `## Deploy`), authorized by the developer's standing order (nothing is asked) | deploy succeeded and verified from outside → `DEPLOYED (pre-production)` |
 
 Phases run **one after another**. A phase starts only when the previous one reached `done`, `skipped`, or a documented `blocked` that does not stop the loop.
 
@@ -90,7 +90,7 @@ Write the file **after every phase transition** (start, end, blocker, gate readi
 
 Each phase runs in a **fresh-context subagent** (`Agent` tool, `subagent_type: general-purpose`) so the orchestrator's context stays small and each phase re-derives its own facts.
 
-**Exception — P7 (publish) and P8 (deploy gate) run in the main agent**, because they mutate git and open decision dialogs — the mandatory P8 approval dialog, plus the project deploy command's own prompts — that must reach the developer, not a subagent.
+**Exception — P7 (publish) and P8 (deploy to pre-production) run in the main agent**, because they mutate git and run the project deploy command — with its own preflight and any lock on a shared host — which must stay under the main agent, not a subagent.
 
 ### Subagent prompt template
 
@@ -176,8 +176,8 @@ Then re-evaluate the gate from disk:
 
 - Run the project's **full** test command and E2E suite as documented in its override or docs.
 - Same classification and fix-forward rules as P5.
-- No full test/E2E command documented → `skipped (no regression signal)` **and** P8 is downgraded: the run still publishes (P7) and ends with **`READY TO DEPLOY`** without offering to deploy.
-- **Classify every P6 failure against the branch's base commit**: a test that also fails at the base, in code this run never touched, is **pre-existing** — record it, report it verbatim, let P7 publish, and do **not** offer P8. A failure this run introduced blocks both. Prove the classification (the base's own result, or that the failing test depends on nothing the run changed); never assume it.
+- No full test/E2E command documented → `skipped (no regression signal)` **and** P8 is downgraded: the run still publishes (P7) and ends with **`READY TO DEPLOY`** without deploying.
+- **Classify every P6 failure against the branch's base commit**: a test that also fails at the base, in code this run never touched, is **pre-existing** — record it, report it verbatim, let P7 publish, and do **not** run P8. A failure this run introduced blocks both. Prove the classification (the base's own result, or that the failing test depends on nothing the run changed); never assume it.
 - The loop **never** reaches P7 with P5 red or with a regression it introduced, and **never** reaches P8 with any red suite.
 
 ### P7 — Publish (commit + push the current branch, main agent)
@@ -186,7 +186,7 @@ Runs when P5 and P6 are `done`. This is the loop's **only** git mutation.
 
 1. Inspect the tree so the message is accurate: `git status -sb`, `git diff --stat`.
 2. **Clean tree already in sync with its upstream** → `skipped (nothing to publish)`.
-3. **Current branch is the project's production branch** (`main` by default, or whatever the project override or docs name) → make **no** git mutation, record `blocked (on production branch)`, and carry that fact into the P8 dialog as its first line.
+3. **Current branch is the project's production branch** (`main` by default, or whatever the project override or docs name) → make **no** git mutation, record `blocked (on production branch)`, and carry that fact into the P8 record as its first line.
 4. **Look at what you are about to stage** (`git status --porcelain`). Files that are not part of this change's declared Impact — unrelated edits, another session's work, build artefacts, caches, generated bundles — MUST NOT be swept in: if the project ignores them, fine; otherwise stage only the change's own paths (`git add <paths>`), and when the split is not obvious **ask** which files belong in the commit before staging anything.
 5. Commit with one English imperative message (first line ≤ 72 chars) naming the change, then `git push -u origin <current-branch>`.
 6. Record the staged file list as P7 evidence, so what was published is visible without re-running git.
@@ -194,37 +194,38 @@ Runs when P5 and P6 are `done`. This is the loop's **only** git mutation.
 
 **Authorization:** invoking `/run-spec` authorizes exactly this commit and this push, and nothing else. **Never** merge, rebase, cherry-pick, tag, force-push, or push any branch other than the current one. P7 runs even with `--no-deploy` — publishing is independent of deploying.
 
-### P8 — Deploy gate (developer decision, main agent)
+### P8 — Deploy to pre-production (main agent)
 
-**The loop is never unattended past this point.** Everything green is not approval.
+> A project's "deploy to production" is, by the developer's standing order, a deploy to **pre-production** until he says
+> otherwise in writing, and that order is the approval the old P8 dialog used to ask for: P8 opens **no dialog** and
+> asks nothing. The order belongs to the developer's own global rules or to the project's docs (override `## Deploy`),
+> never to this toolkit; where neither documents it, nothing is deployed and the run ends at `READY TO DEPLOY`.
+
+Decide in this order (first row that matches wins):
 
 | Situation | Action |
 |-----------|--------|
-| `no_deploy = true` | Skip the dialog → **`READY TO DEPLOY`** (P7 already published) |
-| No project deploy command | **`BLOCKED (no deploy command)`** |
-| No dialog channel (non-interactive, background, paced tick) | **`AWAITING DEPLOY APPROVAL`** + print the exact command to run |
-| Otherwise | Ask (below) |
+| `no_deploy = true` | **`READY TO DEPLOY`** (P7 already published) |
+| The session is **supervised** (a supervisor owns the deploy, by a lock in the repo or because the brief says so) | Do **not** deploy: the supervisor does. End with **`READY TO DEPLOY`** |
+| The project is **excluded** from unattended deploys (the project's own docs or override say so, or the developer's rules list it) | No deploy: **`READY TO DEPLOY`**, and the deploy is left to the developer as a decision, with "do not do it" as the default |
+| No project deploy command | **`READY TO DEPLOY (no deploy command)`**: the missing command is reported as data and nothing waits |
+| No standing written order authorizes an unattended deploy of this project | **`READY TO DEPLOY`** + print the exact command to run |
+| Otherwise | Deploy, as below |
 
-**Before asking**, gather what the developer needs to decide — cheaply, from what the run already produced:
+**Deploying:**
 
-- branch, commit hash and subject pushed by P7 (or why P7 was skipped/blocked);
-- one line on what the change does;
-- P5 and P6 results (commands + exit codes);
-- residual `[prod-verify]` tasks, verbatim;
-- what the project's deploy command will actually do — cascade merges, target host, migrations — read from **its own file**, not re-derived.
+1. Run the project's documented deploy command (override `## Deploy`, or its docs) in the main agent, exactly as a
+   developer would. Its safeguards run and are **not** asked about: the backup or copy its runbook requires before a
+   migration, the dry run if there is one, any lock that serializes deploys of a shared host, and verification from
+   outside (URL, HTTP code, the function touched).
+2. Deploy succeeded and verified from outside → **`DEPLOYED (pre-production)`**, with the URL and what was verified.
+3. Deploy failed → go back to the last deployed commit (the marker the project keeps, or its documented rollback),
+   quote the decisive log line, and end with **`BLOCKED (deploy failed, reverted)`**.
 
-**Then open one `AskUserQuestion` dialog:**
+The loop never runs FTP, SSH or a CI dispatch of its own beyond what the project's deploy command does.
 
-| Option | Meaning |
-|--------|---------|
-| **Deploy now, unattended** (first option) | Run the project's deploy command (override `## Deploy`) and do not ask anything else; its own internal dialogs still belong to it |
-| **Stop here** | Verdict `READY TO DEPLOY`; nothing else runs |
-
-Add **up to three** further questions in the same dialog **only** for genuine doubts about this deploy (target environment, whether residual `[prod-verify]` work should block the release, a migration that needs a window). Never ask what the project's deploy command already asks, and never ask for the sake of asking.
-
-**Prohibited:** pre-answering the dialog; inferring approval from the `/run-spec` invocation; treating silence, a timeout or a non-answer as a yes; deploying to reach a nicer verdict.
-
-**On approval:** invoke the project deploy command in the main agent exactly as a developer would, let it run its own preflight and prompts, and end with **`DEPLOYED`** on its success. The loop never runs FTP, SSH or a CI dispatch of its own.
+**Prohibited:** deploying a project that is excluded or a supervised session; skipping a safeguard of the project's
+runbook; reaching a nicer verdict by deploying with a red suite.
 
 ---
 
@@ -242,7 +243,7 @@ Add **up to three** further questions in the same dialog **only** for genuine do
 | iteration | <n> |
 | started | <ISO8601> |
 | updated | <ISO8601> |
-| verdict | RUNNING \| DEPLOYED \| READY TO DEPLOY \| AWAITING DEPLOY APPROVAL \| BLOCKED (<reason>) \| NO PROGRESS |
+| verdict | RUNNING \| DEPLOYED (pre-production) \| READY TO DEPLOY \| BLOCKED (<reason>) \| NO PROGRESS |
 
 ## Phases
 
@@ -256,7 +257,7 @@ Add **up to three** further questions in the same dialog **only** for genuine do
 | P5 feature tests | ejecuta-tests-reporte | pending | | |
 | P6 regression | project tests + E2E | pending | | |
 | P7 publish | git commit + push | pending | | |
-| P8 deploy gate | dialog → project deploy command | pending | | |
+| P8 deploy (pre-production) | project deploy command (no dialog) | pending | | |
 
 ## Gate (last reading)
 
@@ -272,9 +273,9 @@ Add **up to three** further questions in the same dialog **only** for genuine do
 | Iter | Phase | gaps_pending | tasks_unchecked | Note |
 |------|-------|-------------:|----------------:|------|
 
-## Deploy gate
+## Deploy (pre-production)
 
-<!-- what was asked, what the developer answered, and when -->
+<!-- command run, safeguards, verification from outside, or why P8 was skipped (supervised, excluded, --no-deploy) -->
 
 ## Residual (production)
 
@@ -352,7 +353,7 @@ Default is **inline**: all phases in one turn.
 |-----------|-------:|---------------:|-------:|
 | A phase advanced the state | `false` | 60 (next phase can start now) | — |
 | Waiting on an external signal (deploy CI, remote queue) | `true` | matched to that wait (e.g. ~480 for an ~8 min CI) | — |
-| Terminal verdict reached, **including `AWAITING DEPLOY APPROVAL`** (a tick cannot ask the developer) | — | — | `true` |
+| Terminal verdict reached (`DEPLOYED (pre-production)`, `READY TO DEPLOY`, `BLOCKED`, `NO PROGRESS`) | — | — | `true` |
 
 - `prompt` = the same `/run-spec <slug>` text, verbatim, every tick.
 - `reason` names what is actually being awaited ("waiting on deploy CI", not "waiting").
@@ -399,7 +400,7 @@ Default is **inline**: all phases in one turn.
 Run-spec verdict: <VERDICT>
 ```
 
-`<VERDICT>` ∈ `DEPLOYED` | `READY TO DEPLOY` | `AWAITING DEPLOY APPROVAL` | `BLOCKED (<reason>)` | `NO PROGRESS`, identical to the verdict stored in `RUN-LOOP.md`.
+`<VERDICT>` ∈ `DEPLOYED (pre-production)` | `READY TO DEPLOY` | `BLOCKED (<reason>)` | `NO PROGRESS`, identical to the verdict stored in `RUN-LOOP.md`.
 
 ---
 
@@ -413,8 +414,8 @@ Run-spec verdict: <VERDICT>
 | Ambiguous product decision that cannot be inferred safely | `BLOCKED (ambiguous …)` |
 | Ambiguous test failure (spec/code/test disagree) | `BLOCKED (ambiguous test failure)` |
 | Destructive or high-risk operation needing confirmation | `BLOCKED` — ask, never assume |
-| No deploy command in the project | `BLOCKED (no deploy command)` |
-| Deploy approval dialog cannot be shown | `AWAITING DEPLOY APPROVAL` — never deploy instead |
+| No deploy command in the project | `READY TO DEPLOY (no deploy command)` |
+| Deploy fails | Revert to the last deployed commit → `BLOCKED (deploy failed, reverted)` |
 | Explicit user interrupt | Stop, persist state, report progress |
 
 Ordinary fixable failures (a red test, a lint error, a missing import, an unchecked task) are **not** stop conditions — fix forward within the budget.
