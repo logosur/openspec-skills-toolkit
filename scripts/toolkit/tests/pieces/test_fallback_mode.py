@@ -7569,6 +7569,32 @@ class DiskWatchdogPollTests(Base):
         self.assertIn('lost 1 MiB since it started, 0 MiB more than the walk measured it wrote (0 MiB)',
                       self.watchdog.why)
 
+    def test_space_others_free_does_not_hide_the_growth_of_the_runs_files_in_memory(self):
+        """Review eleven, minor C: in the poll of each second, the space the run's disks lost since the last walk was
+        added to what its files in memory grew; when another process freed space meanwhile, that sum went below 0
+        and hid the growth, so the walk that compares it with the cap never came (9 MiB in memory with 6 MiB freed by
+        another process ran to its deadline). What others free never counts below 0 there."""
+        fake = os.path.join(self.tmp, 'fake-cgroup')
+        os.makedirs(fake)
+
+        def account(shmem):
+            with open(os.path.join(fake, 'memory.stat'), 'w') as fh:
+                fh.write(f'anon 4096\nshmem {shmem}\n')
+            with open(os.path.join(fake, 'memory.swap.current'), 'w') as fh:
+                fh.write('0\n')
+        account(0)
+        cfg = C.load()
+        cfg['runs'] = dict(cfg['runs'], disk_max_mib=1, disk_min_free_mib=0, disk_foreign_margin_mib=0)
+        with mock.patch.object(RUN, 'own_memory_cgroup', return_value=fake):
+            watchdog = RUN.disk_watchdog(self.clone, cfg)
+        self.assertIsNone(watchdog.poll(None, True))
+        self.walked.reset_mock()
+        self.lose(-6)               # another process frees 6 MiB of the run's disk
+        account(2 * RUN.MIB)        # while the run's files in memory grow by 2 MiB, past its 1 MiB cap
+        self.assertEqual(watchdog.poll(None, False), 'disk_cap')
+        self.assertEqual(self.walked.call_count, 1, 'the growth past the room left walks at once')
+        self.assertEqual(watchdog.why, RUN.DISK_WHY['walk'])
+
     def test_files_made_past_the_entries_left_are_walked_even_when_no_byte_was_lost(self):
         self.free['used'] += self.watchdog.entries_room
         self.assertIsNone(self.watchdog.poll(None, False))

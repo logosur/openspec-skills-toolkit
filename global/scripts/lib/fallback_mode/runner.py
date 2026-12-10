@@ -440,7 +440,10 @@ class DiskWatchdog:
                 return self._stop('disk_cap', DISK_WHY['memory'])
         growth = max(0, memory - self.memory_start)
         if not walk and self.room is not None:
-            since = max((self.free_then.get(device, value) - value for device, value in free.items()), default=0)
+            # never below 0: space another process freed since the last walk must not hide what the run's files in
+            # memory grew meanwhile (the eleventh review); that growth is measured, not inferred
+            since = max(0, max((self.free_then.get(device, value) - value for device, value in free.items()),
+                               default=0))
             made = max((value - self.entries_then.get(device, value) for device, value in entries.items()),
                        default=0)
             if since + max(0, memory - self.memory_then) <= self.room and made <= self.entries_room \
