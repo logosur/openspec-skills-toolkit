@@ -637,14 +637,17 @@ def question_queue_hit(values, cwd):
 
 
 def current_branch(cwd):
-    """The only subprocess this gate may run: read git's current branch for a protected-branch decision. Hardened
-    (design D14.1): the gate runs outside the sandbox, in a directory whose files the run writes."""
-    from fallback_mode import guard
-    done = subprocess.run(guard.git_argv(['-C', cwd or os.getcwd(), 'branch', '--show-current']),
-                          capture_output=True, text=True, timeout=5, env=guard.git_environment())
-    if done.returncode:
-        raise RuntimeError('cannot read the current git branch: ' + done.stderr.strip()[:160])
-    return done.stdout.strip()
+    """The branch `HEAD` names in the checkout of `cwd`, read as a file through the `.git` found there: no git runs in
+    a repository a reserve run writes (design D15). An empty string for a detached `HEAD`."""
+    directory = git_dir(cwd or os.getcwd())
+    if not directory:
+        raise RuntimeError('not inside a git repository')
+    with open(os.path.join(directory, 'HEAD')) as fh:
+        head = fh.read(4096).strip()
+    if head.startswith('ref:'):
+        ref = head[len('ref:'):].strip()
+        return ref[len('refs/heads/'):] if ref.startswith('refs/heads/') else ref
+    return ''
 
 
 BRANCH_REWRITE_LONG = ('--force', '--delete', '--move', '--copy', '--set-upstream-to', '--unset-upstream',
@@ -679,112 +682,8 @@ def branch_rewrite(words, cfg):
     return None
 
 
-def push_boundary(cwd):
-    """The commits a push of a queued run may take as already published: every commit a ref named when the run started
-    (its record, which the run cannot write), and the run's starting commit. Outside a queued run (a reserve session
-    typed by the developer) the remote-tracking refs as they are now. Raises GitTargetUnknown when a queued run's
-    record cannot be read."""
-    from fallback_mode import guard
-    run_id = os.environ.get('FALLBACK_MODE_RUN_ID', '').strip()
-    if run_id:
-        try:
-            from fallback_mode import runs
-            data = runs.load(run_id)
-            with open(os.path.join(runs.run_dir(run_id), 'refs.json')) as fh:
-                record = json.load(fh)
-            return [sha for sha in [data.get('head_before'), *record.get('boundary', [])]
-                    if isinstance(sha, str) and sha]
-        except Exception as exc:
-            raise GitTargetUnknown(f'cannot read the record of run {run_id} ({str(exc)[:120]})') from None
-    try:
-        listing = guard.git_output(['for-each-ref', '--format=%(objectname)', 'refs/remotes'], cwd=cwd, timeout=10)
-    except guard.GuardError as exc:
-        raise GitTargetUnknown(f'cannot read the remote-tracking refs ({exc})') from None
-    return listing.split()
-
-
-def push_authorship(branches, cwd):
-    """Problems of the commits a push would publish (HEAD and each pushed local branch, less the push boundary):
-    author or committer other than the identity the launcher gave the process, attribution in the message, or an
-    object that does not hash to its name. Every git call is hardened (design D14.1)."""
-    from fallback_mode import guard
-    expected = (os.environ.get('GIT_AUTHOR_NAME', ''), os.environ.get('GIT_AUTHOR_EMAIL', ''))
-    if not all(expected):   # the launcher hands it down; without it, the identity the repository commits with
-        expected = guard.identity(cwd)
-    boundary = None
-    problems = []
-    for tip in ['HEAD', *(f'refs/heads/{branch}' for branch in branches)]:
-        try:
-            sha = guard.git_output(['rev-parse', '--verify', '--quiet', tip + '^{commit}'], cwd=cwd, timeout=5)
-        except guard.GuardError:
-            continue
-        if not sha:
-            continue
-        if boundary is None:
-            boundary = push_boundary(cwd)
-        try:
-            problems += guard.authorship_of(cwd, [sha], boundary, expected, timeout=15)
-        except guard.GuardError as exc:
-            raise GitTargetUnknown(f'cannot read the commits of the push ({exc})') from None
-    return list(dict.fromkeys(problems))
-
-
-def normal_branch(ref):
-    return ref[len('refs/heads/'):] if ref.startswith('refs/heads/') else ref
-
-
 class GitTargetUnknown(ValueError):
     """The gate cannot prove which branch a git operation touches."""
-
-
-def push_refs(words, cwd):
-    """Destination branches of one git-push command; ambiguous bulk pushes and refspecs raise GitTargetUnknown."""
-    positionals = []
-    takes_value = {'--repo', '--exec', '--receive-pack', '-o', '--push-option'}
-    repo_option = False
-    options = True
-    index = 0
-    while index < len(words):
-        word = words[index]
-        if options and word == '--':
-            options = False
-            index += 1
-            continue
-        if options and word in ('--all', '--mirror'):
-            raise GitTargetUnknown(f'{word} pushes refs beyond the current branch')
-        if options and word in takes_value:
-            if index + 1 >= len(words):
-                raise GitTargetUnknown(f'{word} has no value')
-            repo_option = repo_option or word == '--repo'
-            index += 2
-            continue
-        if options and word.startswith('--repo='):
-            if not word.split('=', 1)[1]:
-                raise GitTargetUnknown('--repo has no value')
-            repo_option = True
-            index += 1
-            continue
-        if options and word.startswith('-'):
-            index += 1
-            continue
-        positionals.append(word)
-        index += 1
-    # Without --repo the first positional is the remote; with it every positional is a refspec.
-    refs = positionals if repo_option else positionals[1:]
-    if not refs:
-        raise GitTargetUnknown('push has no explicit refspec; configured push defaults could include protected branches')
-    destinations = []
-    for ref in refs:
-        candidate = ref[1:] if ref.startswith('+') else ref
-        if not candidate or candidate.startswith('^') or candidate.count(':') > 1:
-            raise GitTargetUnknown(f'cannot parse refspec {ref!r}')
-        destination = candidate.split(':', 1)[1] if ':' in candidate else candidate
-        if not destination or any(char in destination for char in '*?['):
-            raise GitTargetUnknown(f'cannot determine the destination of refspec {ref!r}')
-        if destination == 'HEAD':
-            destination = current_branch(cwd)
-        destinations.append(normal_branch(destination))
-    return destinations
 
 
 def raw_shell_segments(command):
@@ -1045,29 +944,21 @@ def fallback_process_decision(payload, cfg):
                     deny(f'fallback-gate: git branch {problem}; a fallback run only creates and moves its own branch '
                          'by committing on it.')
                     return
-            if operation in ('merge', 'rebase', 'push', 'cherry-pick', 'commit') and command_cwd is None:
+            if operation == 'push':
+                # The run's repository has no remote: the runner pushes its branch after its checks (design D15.6).
+                deny('fallback-gate: fallback processes do not push; the runner publishes the run\'s branch after '
+                     'checking its commits.')
+                return
+            if operation in ('merge', 'rebase', 'cherry-pick', 'commit') and command_cwd is None:
                 raise GitTargetUnknown('an earlier cd did not resolve to a usable directory')
             if operation in ('merge', 'rebase', 'cherry-pick', 'commit'):
                 try:
                     branch = current_branch(command_cwd)
-                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                except (OSError, RuntimeError, ValueError) as exc:
                     raise GitTargetUnknown(str(exc)) from None
                 if branch in cfg['protected_branches']:
                     deny(f'fallback-gate: git {operation} is forbidden while protected branch {branch!r} is current; '
                          'integration waits for the supervisor.')
-                    return
-            elif operation == 'push':
-                branches = push_refs(words, command_cwd)
-                protected = [branch for branch in branches if branch in cfg['protected_branches']]
-                if protected:
-                    deny(f'fallback-gate: pushing protected branch {protected[0]!r} is forbidden; push only the '
-                         'run\'s own feature branch.')
-                    return
-                problems = push_authorship(branches, command_cwd)
-                if problems:
-                    deny('fallback-gate: these commits may not be published from a fallback process: '
-                         + '; '.join(problems[:5]) + '. Every commit carries the repository identity and no '
-                         'attribution.')
                     return
         except GitTargetUnknown as exc:
             deny(f'fallback-gate: cannot determine which protected branch this git command touches ({exc}); '
