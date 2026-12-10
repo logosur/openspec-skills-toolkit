@@ -361,6 +361,15 @@ def recover_lost(cfg: dict, now: float, rows: list[dict]) -> list[str]:
     return lost
 
 
+def unit_bounds(cfg: dict) -> list[str]:
+    """The kernel's bounds on a run's unit besides its memory (design D18.9): its processes and threads together
+    (`TasksMax`, a fork bomb or a thread leak stops there) and its swap (`MemorySwapMax`, what `MemoryHigh` pushes out
+    of memory goes no further than this)."""
+    runs_cfg = cfg['runs']
+    return [f'--property=TasksMax={runs_cfg["tasks_max"]}',
+            f'--property=MemorySwapMax={runs_cfg["memory_swap_max_mib"]}M']
+
+
 def dispatch(cfg: dict, now: float, script: str) -> list[str]:
     """Start eligible pending runs in queue order, sequentially per project and within the machine-wide limit.
 
@@ -410,7 +419,7 @@ def dispatch(cfg: dict, now: float, script: str) -> list[str]:
             write_json(metadata_path(run_id), row)
             command = ['systemd-run', '--user', '--quiet', '--collect', f'--unit={row["unit"]}',
                        '--property=KillMode=control-group', f'--property=MemoryHigh={RUN_MEMORY_HIGH}',
-                       f'--description=fallback run {run_id}',
+                       *unit_bounds(cfg), f'--description=fallback run {run_id}',
                        sys.executable, script, '_run', run_id]
             try:
                 out = subprocess.run(command, capture_output=True, text=True, timeout=30)
