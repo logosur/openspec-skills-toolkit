@@ -17,8 +17,9 @@ While it exists:
 One automated prompt does go through (2026-12-10, his order: account switches cover «todos los proyectos, todas las
 sesiones»): the account-switch resume (`account_switch_marker`) to a session listed in the live switch event
 (`switch_notice`). account-switch lists a paused project's sessions only when they had work of his in flight (cut
-mid-turn, background tasks killed, a questions dialog lost), never its sleeping supervisor, and their text says that the
-pause still holds. Every other automated prompt is blocked as before.
+mid-turn, background tasks killed, a questions dialog lost), or, since its watcher died with the switch, the supervisor or
+closer that waited asleep on it (woken only to re-arm the watcher, which sleeps again until the resume), and their
+text says that the pause still holds. Every other automated prompt is blocked as before.
 
 Which sessions are "paused" (and woken on resume): those busy when the pause began, every supervisor that held a lock
 of the project (one per declared subproject, a pause covers the whole repository), and every session whose automated
