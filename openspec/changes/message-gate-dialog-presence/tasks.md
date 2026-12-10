@@ -62,10 +62,19 @@
 
 ## 6. Production verification (after the toolkit is installed on a machine)
 
-- [ ] 6.1 [prod-verify] The machine's private override sets `dialog_presence_min`; after the developer answers a dialog in
+- [x] 6.1 [prod-verify] The machine's private override sets `dialog_presence_min`; after the developer answers a dialog in
       a supervised session, that session may ask a question within the window (observed live in the decision log:
       `developer answered a dialog N s ago`).
-- [ ] 6.2 [prod-verify] The developer turns on `prior_approval_min` and `free_message_projects` in the machine's private
+      Evidence (checked 2026-12-10): the machine's supervision config sets `dialog_presence_min` to `no-limit`;
+      `~/.claude/state/ask-gate/decisions.log` has 7 lines `developer answered a dialog`, for example
+      `2026-12-05 14:38:05 … allow-present-owner mcp__ccd_turn__wrap_up developer answered a dialog 52019 s ago`.
+      Limit: all 7 come from `wrap_up`, none from `AskUserQuestion`.
+- [x] 6.2 [prod-verify] The developer turns on `prior_approval_min` and `free_message_projects` in the machine's private
       override himself (an agent does not turn them on); a cross-project send from a listed project passes and is logged
       `allow-free-project`, and a send covered by an earlier answered dialog passes once and is logged
       `allow-prior-dialog`.
+      Evidence (checked 2026-12-10 with grep counts): the machine's supervision config sets `prior_approval_min` to
+      `no-limit` and `free_message_projects` is empty (since 2026-12-03 on purpose: the project declares
+      `free_messages` in its own override, `project-override show` → `free_messages = true [grant] in force`).
+      `~/.claude/state/cross-project-message-gate/decisions.log` has 2 `allow-prior-dialog` lines (2026-12-07 14:04:39
+      and 2026-12-09 22:43:14) and 351 `allow-free-project` lines.

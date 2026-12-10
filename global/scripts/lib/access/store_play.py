@@ -22,7 +22,8 @@ DEFAULTS = {
     'app_path': 'app/{console_id}/{page}',
     'pages': {'dashboard': 'app-dashboard', 'production': 'tracks/production', 'open-testing': 'tracks/open-testing',
               'closed-testing': 'tracks/closed-testing', 'internal-testing': 'tracks/internal-testing',
-              'publishing': 'publishing', 'listing': 'main-store-listing', 'reviews': 'user-feedback/reviews'},
+              'publishing': 'publishing', 'listing': 'main-store-listing', 'reviews': 'user-feedback/reviews',
+              'vitals': 'vitals/metrics/overview', 'bundle-explorer': 'bundle-explorer-selector'},
 }
 REVIEW_WINDOW = 'the service returns only the last week of reviews'
 

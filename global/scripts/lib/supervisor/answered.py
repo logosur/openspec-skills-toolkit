@@ -55,15 +55,17 @@ def answered_questions(path, cutoff):
     """
     deadline = time.monotonic() + ask_gate.ASK_GATE_BUDGET_S
     seen, found, answered = 0, [], {}
+    horizon = human_turns.Horizon(cutoff - 300)
     for line in human_turns.iter_lines_reverse(path):
         seen += len(line)
         if time.monotonic() > deadline or seen > ask_gate.ASK_GATE_MAX_BYTES:
             raise TimeoutError('transcript scan over budget')
         stamp = human_turns._RE_TS.findall(line[-2048:]) or human_turns._RE_TS.findall(line)
         ts = util.parse_ts(stamp[-1].decode()) if stamp else None
-        if ts is not None and ts < cutoff - 300:
+        verdict = horizon.reads(line, ts)
+        if verdict == 'stop':
             break
-        if ts is None or ts < cutoff:
+        if verdict == 'skip' or ts is None or ts < cutoff:
             continue
         if b'tool_result' in line and b'"user"' in line:
             if b'"is_error":true' in line or b'"is_error": true' in line:

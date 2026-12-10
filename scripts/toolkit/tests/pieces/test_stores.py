@@ -387,6 +387,11 @@ class ConfigAndAppsTest(CliCase):
         self.assertEqual(cfg['ios']['api_url'], 'https://api.appstoreconnect.apple.com/v1')
         proc = self.run_stores('url', 'play', 'demo', 'production')
         self.assertEqual(proc.stdout.strip(), 'https://play.google.com/console/u/2/developers/1234567890/app/1234/tracks/production')
+        # the pages sessions open to check Google Play's quality requirements (memory in vitals, DEX size)
+        for page, path in (('vitals', 'vitals/metrics/overview'), ('bundle-explorer', 'bundle-explorer-selector')):
+            proc = self.run_stores('url', 'play', 'demo', page)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), f'https://play.google.com/console/u/2/developers/1234567890/app/1234/{path}')
 
     def test_apps_remote_lists_the_team_through_the_service(self):
         self.write_config()

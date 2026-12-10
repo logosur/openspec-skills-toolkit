@@ -535,3 +535,125 @@ class FreeProjectsTest(GateBase):
         self.assertDenied(self.send())                       # not listed, no dialog
         self.assertIsNone(self.send(transcript=self.prior()))   # not listed, but a prior yes
         self.assertEqual(self.actions(), ['deny-dialog', 'allow-prior-dialog'])
+
+
+class PriorApprovalAfterCompactionTest(GateBase):
+    """A compaction appends its summary stamped with the time of what it summarizes (change
+    fix-skill-seen-after-compaction): a yes written just before it must still be found. The window is 10 minutes and
+    the slack of a dialog left open is 60, so a record older than 70 minutes is stale."""
+
+    def setUp(self):
+        super().setUp()
+        self.options(prior_approval_min=10)
+
+    def record(self, ago_min, kind='assistant', **extra):
+        rec = {'type': kind, 'timestamp': self.stamp(ago_min), 'message': {'role': kind, 'content': [
+            {'type': 'text', 'text': 'x'}]}}
+        rec.update(extra)
+        return rec
+
+    def compaction(self, summarized_ago_min=200, at_ago_min=1.5):
+        """What the app writes when it compacts: the boundary, then the summary stamped with the summarized time, then
+        an attachment and work with the real time."""
+        return [{'type': 'system', 'subtype': 'compact_boundary', 'timestamp': self.stamp(at_ago_min)},
+                {'type': 'user', 'message': {'role': 'user', 'content': 'This session is being continued.'},
+                 'isCompactSummary': True, 'timestamp': self.stamp(summarized_ago_min), 'slug': 'a-slug'},
+                {'type': 'attachment', 'timestamp': self.stamp(at_ago_min), 'attachment': {'type': 'skill_listing'}},
+                self.record(1)]
+
+    def stale(self, count, size=0):
+        recs = [self.record(300 + n) for n in range(count)]
+        for rec in recs:
+            rec['pad'] = 'x' * size
+        return recs
+
+    def test_a_yes_before_a_compaction_still_allows(self):
+        path = self.transcript(*self.dialog(answered_ago=2), *self.compaction())
+        self.assertIsNone(self.send(transcript=path))
+        self.assertEqual(self.actions(), ['allow-prior-dialog'])
+
+    def test_a_yes_before_a_compaction_with_attachments_stamped_old_still_allows(self):
+        old = [{'type': 'attachment', 'timestamp': self.stamp(90), 'attachment': {'type': 'skill_listing'}}] * 7
+        path = self.transcript(*self.dialog(answered_ago=2), *self.compaction()[:3], *old, self.record(1))
+        self.assertIsNone(self.send(transcript=path))
+
+    def test_a_yes_older_than_the_window_still_does_not_count_after_a_compaction(self):
+        for ago in (11, 69, 100):   # outside the window, inside the slack, and outside both
+            with self.subTest(answered_ago=ago):
+                path = self.transcript(*self.dialog(answered_ago=ago, tid=f'toolu_{ago}'), *self.compaction())
+                self.assertDenied(self.send(transcript=path))
+
+    def test_a_no_before_a_compaction_still_denies(self):
+        path = self.transcript(*self.dialog(answered_ago=2, answer='No'), *self.compaction())
+        self.assertDenied(self.send(transcript=path))
+
+    def test_the_run_of_stale_records_is_bounded(self):
+        self.assertIsNone(self.send(transcript=self.transcript(*self.dialog(answered_ago=2), *self.stale(63), self.record(1))))
+        self.write_state({})
+        self.assertDenied(self.send(transcript=self.transcript(*self.dialog(answered_ago=2), *self.stale(64), self.record(1))))
+
+    def test_the_run_of_stale_records_is_bounded_in_bytes(self):
+        one_mb = 1 << 20
+        self.assertIsNone(self.send(transcript=self.transcript(*self.dialog(answered_ago=2), *self.stale(7, one_mb),
+                                                              self.record(1))))
+        self.write_state({})
+        self.assertDenied(self.send(transcript=self.transcript(*self.dialog(answered_ago=2), *self.stale(20, one_mb),
+                                                              self.record(1))))
+
+
+class HorizonParityTest(unittest.TestCase):
+    """The hook keeps its own copy of `human_turns.Horizon` (it is one file and does not import the supervisor
+    library). Both must agree on the constants and on every verdict, so a change to one fails here until the other
+    follows."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.machinery
+        import importlib.util
+        sys.path.insert(0, str(REPO_ROOT / 'global/scripts/lib'))
+        from supervisor import human_turns
+        cls.lib = human_turns
+        loader = importlib.machinery.SourceFileLoader('cross_project_message_gate_hook', HOOK)
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        cls.hook = importlib.util.module_from_spec(spec)
+        loader.exec_module(cls.hook)
+
+    def test_the_constants_are_equal(self):
+        for name, hook_name in (('STALE_RUN_STOP', 'STALE_RUN_STOP'), ('STALE_RUN_MAX_BYTES', 'STALE_RUN_MAX_BYTES'),
+                                ('_SUMMARY_KEY', '_SUMMARY_KEY'), ('_SUMMARY_EDGE', '_SUMMARY_EDGE')):
+            with self.subTest(name=name):
+                self.assertEqual(getattr(self.lib, name), getattr(self.hook, hook_name))
+        self.assertEqual(self.lib._RE_COMPACT_SUMMARY.pattern, self.hook._RE_COMPACT_SUMMARY.pattern)
+
+    def lines(self):
+        summary = b'{"type":"user","message":{"content":"' + b'x' * 5000 + b'"},"isCompactSummary":true,"slug":"s"}'
+        head = b'{"isCompactSummary":true,"type":"user","message":{"content":"' + b'x' * 5000 + b'"}}'
+        middle = b'{"a":"' + b'y' * 3000 + b'","isCompactSummary":true,"b":"' + b'z' * 3000 + b'"}'
+        false = b'{"type":"user","isCompactSummary":false,"message":{"content":"x"}}'
+        return [b'{"type":"assistant"}', b'{"type":"assistant","pad":"' + b'p' * (1 << 20) + b'"}', summary, head, middle,
+                false]
+
+    def test_the_summary_test_agrees(self):
+        for line in self.lines():
+            with self.subTest(size=len(line), tail=line[-40:]):
+                self.assertEqual(self.lib.is_compact_summary(line), self.hook._is_compact_summary(line))
+
+    def test_the_verdicts_agree_over_random_scans(self):
+        """Scans with every mix of fresh and stale records, from mostly fresh to all stale (the long runs that reach the
+        count and the byte limits), over small, huge and summary lines."""
+        import random
+        rng = random.Random(20261210)
+        lines = self.lines()
+        stops = 0
+        for scan in range(240):
+            fresh = (0.5, 0.05, 0.02, 0.0)[scan % 4]
+            lib, hook = self.lib.Horizon(100.0), self.hook._Horizon(100.0)
+            for step in range(400):
+                line = lines[rng.choice((0, 0, 0, 0, 0, 1, 2, 2, 3, 4, 5))]
+                ts = None if rng.random() < 0.02 else (200.0 if rng.random() < fresh else 50.0)
+                a, b = lib.reads(line, ts), hook.reads(line, ts)
+                self.assertEqual(a, b, f'scan {scan} step {step}')
+                if a == 'stop':
+                    stops += 1
+                    break
+        self.assertGreater(stops, 100, 'the generated scans no longer reach the limits they are meant to compare')

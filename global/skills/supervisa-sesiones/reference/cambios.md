@@ -16,7 +16,7 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
-## 2026-12-10 (3): modo reserva con señales por ejecución
+## 2026-12-10 (4): modo reserva con señales por ejecución
 
 1. Lee `modo-reserva.md` entero y las filas `FALLBACK`, `FALLBACK_RUN` y `FALLBACK_END` de `vigilancia.md`. El
    proveedor de reserva ya no tiene nombre en la skill: se lee de la configuración del módulo, igual que sus umbrales.
@@ -28,6 +28,15 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
 **Proyecto en pausa:** solo recargas. Lee lo de arriba, marca la skill como leída
 (`supervisor-lock beat --session <id> --skill-seen`) y rearma tu vigilante. No reanudas el trabajo, no abres ni
 escribes a ninguna sesión y no tocas las rutinas.
+
+## 2026-12-10 (3): `beat --skill-seen` ya no se rechaza por una compactación
+
+1. Si tras invocar la skill la app compactó la conversación y el `beat --skill-seen` salió con `SKILL SEEN REFUSED`,
+   la causa era el lector de la transcripción (cortaba en el resumen de la compactación, que lleva una hora antigua) y no
+   un fallo tuyo. Con este cambio la carga se ve; el rechazo por una carga anterior al último cambio, de otra skill o con
+   error sigue igual. Lo mismo vale para los escaneos de presencia del desarrollador y para el «sí» previo que mira
+   `cross-project-message-gate` con `prior_approval_min`: una compactación ya no los oculta.
+2. Esta entrada no lleva ningún paso manual.
 
 ## 2026-12-10 (2): el reciclaje de sesiones tras su revisión independiente
 

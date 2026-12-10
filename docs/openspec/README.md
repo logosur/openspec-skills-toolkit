@@ -30,7 +30,7 @@ Each consuming project adds its own **toolkit override** inside its own repo (`.
 
 | Invoke | Purpose |
 |--------|---------|
-| `/run-spec <slug>` + description | **Top layer** — unattended loop from idea to a published branch (prepara → repasa → gap-closure loop → confirm → tests → regression → commit + push), stopping at a **deploy-approval dialog** before the project's deploy command. State in `openspec/changes/<slug>/RUN-LOOP.md`; flags `--no-deploy`, `--max-iter N`. |
+| `/run-spec <slug>` + description | **Top layer** — unattended loop from idea to a published branch (prepara → repasa → gap-closure loop → confirm → tests → regression → commit + push), then a **deploy to pre-production** with the project's documented command, asking nothing (a supervised or excluded project ends at `READY TO DEPLOY`). State in `openspec/changes/<slug>/RUN-LOOP.md`; flags `--no-deploy`, `--max-iter N`. |
 | `/openspec-list` | List recent OpenSpec changes (`bash .cursor/scripts/openspec-list.sh [count]` or `bash .claude/scripts/openspec-list.sh [count]`) |
 
 Project skills under `.cursor/skills/` / `.claude/skills/` point at **`docs/openspec/prompts/master-openspec-prompt.md`** for the bootstrap flow. When using **`/prepara-tarea`**, copy the full `## Prompt` section **through `## Mandatory closing (after VERIFY)`**.
