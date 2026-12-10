@@ -323,9 +323,10 @@ def _clear_probe(cfg: dict, now: float, run_id: str) -> None:
 
 def recover_lost(cfg: dict, now: float, rows: list[dict]) -> list[str]:
     """End `failed` (reason `runner_lost`) every running run whose runner died without recording its end: a crash, a
-    reboot, a killed unit. Its refs are put back and its commits checked as at a normal end, and if it was the probe of
-    an expired latch, the probe is released so the queue does not wait for it forever. Called under the queue lock."""
-    from . import runner
+    reboot, a killed unit. Its private repository is read, its commits imported with every check of a normal end and
+    the repository removed (design D15; nothing is pushed), and if it was the probe of an expired latch, the probe is
+    released so the queue does not wait for it forever. Called under the queue lock."""
+    from . import isolation
     lost = []
     for row in rows:
         if row.get('status') != 'running':
@@ -335,14 +336,15 @@ def recover_lost(cfg: dict, now: float, rows: list[dict]) -> list[str]:
             continue
         if runner_alive(row) is not False:
             continue
-        findings = runner.settle(row)
+        found = isolation.settle(row['id'])
         row.update(status='failed', outcome='failed', reason='runner_lost', ended_at=now, runner_pid=None)
         write_json(metadata_path(row['id']), row)
         write_json(os.path.join(run_dir(row['id']), 'result.json'),
                    {'id': row['id'], 'outcome': 'failed', 'reason': 'runner_lost', 'branch': row.get('branch'),
-                    'head_before': row.get('head_before'), 'head_after': findings.get('head_after'),
-                    'refs_restored': findings['refs_restored'], 'authorship': findings['authorship'],
-                    'ended_at': now})
+                    'head_before': row.get('head_before'), 'head_after': found['head_after'],
+                    'new_commits': found['new_commits'], 'imported': found['imported'],
+                    'import_error': found['error'], 'clone_removed': found['clone_removed'],
+                    'authorship': found['authorship'], 'ended_at': now})
         _clear_probe(cfg, now, row['id'])
         lost.append(row['id'])
     return lost
@@ -450,12 +452,15 @@ def stop(run_id: str, now: float) -> dict:
             raise RunError(f'fallback-mode: cannot stop {data["unit"]}: {out.stderr.strip()[:240]}', 1)
         latest = load(run_id)
         if latest.get('status') == 'running':
-            from . import runner
-            findings = runner.settle(latest)
-            # A stopped run keeps its outcome; what it changed outside its branch is put back and recorded.
+            from . import isolation
+            found = isolation.settle(run_id)
+            # A stopped run keeps its outcome; its verified commits are imported, never pushed (design D15.7).
             latest.update(status='stopped', outcome='stopped', reason='stopped', ended_at=now, runner_pid=None)
             write_json(metadata_path(run_id), latest)
             write_json(os.path.join(run_dir(run_id), 'result.json'),
                        {'id': run_id, 'outcome': 'stopped', 'reason': 'stopped', 'ended_at': now,
-                        'refs_restored': findings['refs_restored'], 'authorship': findings['authorship']})
+                        'head_before': latest.get('head_before'), 'head_after': found['head_after'],
+                        'new_commits': found['new_commits'], 'imported': found['imported'],
+                        'import_error': found['error'], 'clone_removed': found['clone_removed'],
+                        'authorship': found['authorship']})
         return latest
