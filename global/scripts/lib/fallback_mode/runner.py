@@ -7,7 +7,6 @@ import re
 import shutil
 import signal
 import subprocess
-import tempfile
 import time
 
 from . import notify as N
@@ -146,7 +145,7 @@ def run_check(run_id: str, data: dict, cfg: dict) -> tuple[int, str]:
     """(exit status, output) of the run's check, run in the sandbox of the run (design D12). A check that cannot be
     sandboxed is not run and fails."""
     try:
-        temporary = tempfile.mkdtemp(prefix='fallback-check-', dir=B.temporary_base())
+        temporary = B.run_temporary('fallback-check-')
     except (ValueError, OSError) as exc:
         return 126, f'runner: the check was not run: it cannot be sandboxed ({exc})\n'
     try:
@@ -182,11 +181,12 @@ def _kill_group(process: subprocess.Popen, grace: float = 10.0) -> None:
             time.sleep(0.1)
 
 
-def run_model(launcher: list[str], cwd: str, prompt: str, timeout: float) -> tuple[int, str, str, bool]:
+def run_model(launcher: list[str], cwd: str, prompt: str, timeout: float, env: dict | None = None
+              ) -> tuple[int, str, str, bool]:
     """(exit status, stdout, stderr, timed out) of the launcher, started in a process group of its own so that a
     timeout stops the CLI and everything it started, not only the launcher."""
     process = subprocess.Popen(launcher, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, text=True, start_new_session=True)
+                               stderr=subprocess.PIPE, text=True, start_new_session=True, env=env)
     try:
         out, err = process.communicate(prompt, timeout=timeout)
         timed_out = False
@@ -200,25 +200,32 @@ def run_model(launcher: list[str], cwd: str, prompt: str, timeout: float) -> tup
 
 
 def settle(data: dict) -> dict:
-    """The guard's findings for a run that has ended, however it ended: refs put back and commits with another
-    identity or with attribution. Reads the snapshot taken before the model started; without one, nothing to put back."""
-    findings = {'refs_restored': [], 'authorship': []}
-    snapshot = runs.read_json(os.path.join(runs.run_dir(data['id']), 'refs.json'))
-    if snapshot:
-        try:
-            findings['refs_restored'] = G.restore(snapshot)
-        except G.GuardError as exc:
-            findings['refs_restored'] = [{'ref': '(all)', 'before': None, 'after': None, 'restored': False,
-                                          'error': str(exc)[:200]}]
+    """The guard's findings for a run that has ended, however it ended: refs and git state files put back, and commits
+    with another identity, with attribution or whose content does not match their name. Reads the record taken
+    before the model started and, when the runner wrote it, the one taken the moment the model ended (design D14.7);
+    without the first nothing can be put back or checked, and every git call uses the directories it recorded."""
+    findings = {'refs_restored': [], 'authorship': [], 'head_after': None}
+    base = runs.run_dir(data['id'])
+    snapshot = runs.read_json(os.path.join(base, 'refs.json'))
+    if not snapshot or snapshot.get('version') != G.SNAPSHOT_VERSION:
+        findings['authorship'] = ['no record of the repository was taken before the model started; '
+                                  'its commits were not checked']
+        return findings
+    left = runs.read_json(os.path.join(base, 'refs-after.json'))
     try:
-        head_after = runs.git(data['cwd'], 'rev-parse', f'refs/heads/{data["branch"]}')
-    except runs.RunError:
-        head_after = None
+        findings['refs_restored'] = G.restore(snapshot, left if isinstance(left, dict) and left.get('refs') is not None
+                                              else None, displaced=os.path.join(base, 'displaced'))
+    except (G.GuardError, OSError) as exc:
+        findings['refs_restored'] = [{'kind': 'ref', 'ref': '(all)', 'before': None, 'after': None, 'restored': False,
+                                      'error': str(exc)[:200]}]
+    common = snapshot['common']
+    head_after = G.rev_parse(common, f'refs/heads/{data["branch"]}')
     findings['head_after'] = head_after
     if head_after:
         try:
-            findings['authorship'] = G.authorship_problems(data['cwd'], data['head_before'], head_after,
-                                                           G.identity(data['cwd']))
+            findings['authorship'] = G.authorship_problems(common, data['head_before'], head_after,
+                                                           snapshot.get('identity') or ('', ''),
+                                                           snapshot.get('boundary') or ())
         except G.GuardError as exc:
             findings['authorship'] = [f'cannot read the new commits: {str(exc)[:200]}']
     return findings
@@ -298,8 +305,9 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
         model_output = redact(f'runner: cannot record the refs of the repository: {snapshot_error}\n', cfg)
     else:
         try:
-            model_exit, stdout_text, stderr_text, timed_out = run_model(launcher, data['cwd'], prompt,
-                                                                        timeout_seconds(cfg))
+            # The gate of the run reads the run's record by this id: the boundary of a push's commits (D14.4).
+            model_exit, stdout_text, stderr_text, timed_out = run_model(
+                launcher, data['cwd'], prompt, timeout_seconds(cfg), env=dict(os.environ, FALLBACK_MODE_RUN_ID=run_id))
             provider_error = redact(stderr_text, cfg)
             stdout_text = redact(stdout_text, cfg)
             model_output = stdout_text + provider_error
@@ -311,6 +319,13 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
             reason = 'launcher_error'
             model_output = redact(f'runner: cannot execute the launcher: {exc}\n', cfg)
 
+    if not snapshot_error:
+        # What the run left, recorded at once: the restore swaps back only from these values (D14.7).
+        try:
+            runs.write_json(os.path.join(base, 'refs-after.json'),
+                            G.after(runs.read_json(os.path.join(base, 'refs.json'))))
+        except (G.GuardError, OSError, TypeError, KeyError) as exc:
+            model_output += redact(f'\nrunner: cannot record what the run left: {str(exc)[:200]}\n', cfg)
     line = result_line(model_output)
     findings = settle(data) if not snapshot_error else {'refs_restored': [], 'authorship': [], 'head_after': None}
     if snapshot_error:
@@ -323,16 +338,21 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
         if check_output:
             fh.write('\n--- check ---\n' + check_output)
         for change in findings['refs_restored']:
-            fh.write(f'\nrunner: ref {change["ref"]} changed by the run '
-                     f'({"put back" if change["restored"] else "NOT put back"})\n')
+            what = 'git state' if change.get('kind') == 'file' else 'ref'
+            fh.write(f'\nrunner: {what} {change["ref"]} changed by the run '
+                     f'({"put back" if change["restored"] else "NOT put back"}'
+                     f'{"; " + change["note"] if change.get("note") else ""})\n')
         for problem in findings['authorship']:
             fh.write(f'\nrunner: authorship: {problem}\n')
     os.chmod(os.path.join(base, 'output.log'), 0o600)
 
     # A refusal for credit may reach stdout in print mode; it counts there only when no result line was produced.
     refused = credit_refused(provider_error, cfg) or (line is None and credit_refused(stdout_text, cfg))
-    if findings['refs_restored']:
+    failing = G.failing(findings['refs_restored'])
+    if any(entry.get('kind') != 'file' for entry in failing):
         outcome, reason = 'failed', 'refs'
+    elif failing:   # a git file of another checkout planted or changed (design D14.2)
+        outcome, reason = 'failed', 'git_state'
     elif findings['authorship']:
         outcome, reason = 'failed', 'authorship'
     elif snapshot_error:
@@ -356,10 +376,10 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
     head_after = findings['head_after']
     new_commits = []
     if head_after:
-        try:
-            new_commits = runs.git(data['cwd'], 'log', '--format=%H', '--reverse',
-                                   f'{data["head_before"]}..{head_after}').splitlines()
-        except runs.RunError:
+        try:   # with the directories recorded before the model started, never through the worktree's `.git`
+            new_commits = G.rev_list(runs.read_json(os.path.join(base, 'refs.json'))['common'], [head_after],
+                                     [data['head_before']])
+        except (G.GuardError, TypeError, KeyError):
             new_commits = []
     result = {'id': run_id, 'outcome': outcome, 'reason': reason, 'model_exit': model_exit,
               'result_line': 'RESULT: ' + line if line else None, 'branch': data['branch'],

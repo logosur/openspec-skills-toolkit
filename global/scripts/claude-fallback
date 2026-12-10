@@ -25,12 +25,12 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 
 ENTRY = os.path.realpath(__file__)
 sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
 
 from fallback_mode import config as C  # noqa: E402
+from fallback_mode import guard as G  # noqa: E402
 from fallback_mode import paths  # noqa: E402
 from fallback_mode import provider as P  # noqa: E402
 from fallback_mode import redact as R  # noqa: E402
@@ -47,6 +47,29 @@ TIER_MODEL_VARS = (
 )
 SENSITIVE_SUFFIXES = ('_TOKEN', '_KEY', '_SECRET', '_PASSWORD')
 SMALL_TIER_MODEL_VARS = ('ANTHROPIC_SMALL_FAST_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL')
+
+
+# The CLI lets a call through when a hook outlives its timeout (measured: design D14.6). The gate is therefore bounded
+# by `timeout` well inside the hook's own limit, and anything but a clean exit of the gate blocks the call (exit 2).
+GATE_DEADLINE_S = 60
+GATE_HOOK_TIMEOUT_S = 120
+
+
+def gate_deadline() -> int:
+    """`GATE_DEADLINE_S`, or a shorter one from FALLBACK_MODE_GATE_DEADLINE_S (the caller's environment, never the
+    model's: tests use it to prove the bound without waiting a minute). It can only shorten the bound."""
+    try:
+        wanted = int(os.environ.get('FALLBACK_MODE_GATE_DEADLINE_S', GATE_DEADLINE_S))
+    except ValueError:
+        wanted = GATE_DEADLINE_S
+    return max(1, min(wanted, GATE_DEADLINE_S))
+
+
+def gate_command(gate: str, bound: str = 'timeout', deadline: int = GATE_DEADLINE_S) -> str:
+    refusal = (f'fallback-gate: the gate did not decide within {deadline}s or failed; in a reserve process '
+               'an unjudged call is forbidden.')
+    return (f'{shlex.quote(bound)} -k 5 {deadline} python3 {shlex.quote(gate)} '
+            f'|| {{ echo {shlex.quote(refusal)} >&2; exit 2; }}')
 
 
 def kept_environment(patterns: list[str]) -> dict[str, str]:
@@ -99,15 +122,9 @@ def plain_cli(args: list[str]) -> int:
 
 def git_identity(cwd: str) -> tuple[str, str]:
     """(name, email) git commits with in `cwd`, or two empty strings. Read here, where the home is the user's: the
-    child gets a private home and with it no global git configuration."""
-    def get(key):
-        try:
-            done = subprocess.run(['git', 'config', '--get', key], cwd=cwd, capture_output=True, text=True, timeout=10)
-        except (OSError, subprocess.SubprocessError):
-            return ''
-        return done.stdout.strip() if done.returncode == 0 else ''
-    name, email = get('user.name'), get('user.email')
-    return (name, email) if name and email else ('', '')
+    child gets a private home and with it no global git configuration. Hardened like every git call of the module
+    (design D14.1)."""
+    return G.identity(cwd)
 
 
 def main(argv: list[str]) -> int:
@@ -198,9 +215,14 @@ def main(argv: list[str]) -> int:
     del caller_servers
     args = [arg for arg in args if arg != '--strict-mcp-config']
     denies = [*cfg['deny_tools'], *caller_denies]
-    try:   # outside every Claude temporary root: those are denied to the run (design D13.3)
-        temporary = tempfile.mkdtemp(prefix='fallback-cli-', dir=B.temporary_base())
-    except ValueError as exc:
+    bound = shutil.which('timeout', path=os.pathsep.join([clean.get('PATH', ''), os.defpath]))
+    if not bound:
+        # The gate's time bound is coreutils' `timeout`: without it a slow gate would let a call through.
+        print('claude-fallback: the timeout command is not installed; refusing to start', file=sys.stderr)
+        return 3
+    try:   # outside every Claude temporary root, in the parent denied to every other run (design D13.3, D14.5)
+        temporary = B.run_temporary('fallback-cli-')
+    except (ValueError, OSError) as exc:
         print(f'claude-fallback: {exc}; refusing to start', file=sys.stderr)
         return 3
     identity = git_identity(os.getcwd())
@@ -247,7 +269,8 @@ def main(argv: list[str]) -> int:
             return refuse_sandbox('the sandbox settings leave the context of this machine readable to a reserve '
                                   'run: ' + ', '.join(gaps))
         # The user's settings are not loaded in a private home, so the gate of a reserve process is named here.
-        hooks = [{'type': 'command', 'command': 'exec python3 ' + shlex.quote(gate), 'timeout': 10}]
+        hooks = [{'type': 'command', 'command': gate_command(gate, bound, gate_deadline()),
+                  'timeout': GATE_HOOK_TIMEOUT_S}]
         authorship = os.path.join(paths.claude_dir(), 'hooks', 'commit-authorship-gate')
         if os.path.isfile(authorship):
             # The authorship rule's own gate, where it is installed, refuses --author and attribution before a commit;
