@@ -7501,6 +7501,65 @@ printf 'model {escape} said\\nRESULT: done\\n'
 
 
 
+class QuietDisk:
+    """A disk only the run uses (review eleven, minor C): for a path under `top`, the free space and the entries in
+    use the disk watchdog reads (`isolation.free_bytes`, `isolation.used_entries`) follow the real files there (their
+    allocated blocks and their inodes, read at each call), less what the test says is held where no walk sees it
+    (`hidden`, `hidden_entries`) and what others wrote (`others`). What other processes write to or free on the real
+    disk never moves them, so a test of the watchdog's rules does not depend on the rest of the machine. Any other
+    path reads the real disk."""
+
+    SPACE = 1 << 40
+    ENTRIES = 1 << 20
+
+    def __init__(self, top):
+        self.top = os.path.realpath(top)
+        self.hidden = self.hidden_entries = self.others = 0
+        self.real_free, self.real_used = I.free_bytes, I.used_entries
+
+    def _under(self, path):
+        path = os.path.realpath(path)
+        return path == self.top or path.startswith(self.top + os.sep)
+
+    def _measure(self):
+        total, seen = 0, set()
+        for directory, dirs, files in os.walk(self.top):
+            for name in dirs + files:
+                try:
+                    info = os.lstat(os.path.join(directory, name))
+                except FileNotFoundError:
+                    continue   # removed while the walk listed it
+                if (info.st_dev, info.st_ino) not in seen:
+                    seen.add((info.st_dev, info.st_ino))
+                    total += info.st_blocks * 512
+        return total, len(seen)
+
+    def free_bytes(self, path):
+        if not self._under(path):
+            return self.real_free(path)
+        return self.SPACE - self._measure()[0] - self.hidden - self.others
+
+    def used_entries(self, path):
+        if not self._under(path):
+            return self.real_used(path)
+        return self.ENTRIES + self._measure()[1] + self.hidden_entries
+
+    def start(self, test):
+        """Patch the watchdog's readings for the rest of `test`."""
+        for name in ('free_bytes', 'used_entries'):
+            patch = mock.patch.object(RUN.I, name, side_effect=getattr(self, name))
+            patch.start()
+            test.addCleanup(patch.stop)
+        return self
+
+    @contextlib.contextmanager
+    def patched(self):
+        """Patch the watchdog's readings within a `with` block."""
+        with mock.patch.object(RUN.I, 'free_bytes', side_effect=self.free_bytes), \
+                mock.patch.object(RUN.I, 'used_entries', side_effect=self.used_entries):
+            yield self
+
+
 class DiskWatchdogPollTests(Base):
     """Review nine, major A and minor B, without a clock or a process: what one poll of the disk watchdog does with
     the free space and the free entries of the run's disks, read from a fake `statvfs`."""
@@ -7623,10 +7682,12 @@ class DiskWatchdogPollTests(Base):
 
 
 class DiskWatchdogNetLossTests(Base):
-    """Review ten, major 1 (design D18.10): with the real watchdog on a tmpfs, whose free space only its own files
-    move, what a run holds where the walk sees it and what it holds where no walk sees it (a deleted file whose only
-    reference is a descriptor in an `SCM_RIGHTS` message in flight) share one cap. Before the fix, 58 MiB seen plus
-    62 MiB in flight under a 64 MiB cap (120 MiB, 1.9 times the cap) were never stopped."""
+    """Review ten, major 1 (design D18.10): with the real watchdog and real files, what a run holds where the walk
+    sees it and what it holds where no walk sees it (a deleted file whose only reference is a descriptor in an
+    `SCM_RIGHTS` message in flight) share one cap. Before the fix, 58 MiB seen plus 62 MiB in flight under a 64 MiB
+    cap (120 MiB, 1.9 times the cap) were never stopped. Review eleven, minor C: the free space and the entries the
+    watchdog reads are those of a disk only the run uses (`QuietDisk`): the real files plus what the test holds in
+    flight, so the exact figures below do not depend on what other programs write to `/dev/shm` meanwhile."""
 
     SHM = '/dev/shm'
 
@@ -7646,6 +7707,7 @@ class DiskWatchdogNetLossTests(Base):
                       mock.patch.object(RUN.B, 'tmpfs_reserve', return_value=0)):
             patch.start()
             self.addCleanup(patch.stop)
+        self.disk = QuietDisk(self.top).start(self)
 
     def watchdog(self, cap_mib, margin_mib=0, **runs_over):
         cfg = C.load()
@@ -7674,6 +7736,9 @@ class DiskWatchdogNetLossTests(Base):
             finally:
                 os.close(fd)
             os.unlink(name)
+            # what the file holds, now in no table and no walk, as the disk's free space and entries show it
+            self.disk.hidden += min(step, mib - index) * RUN.MIB if step else 0
+            self.disk.hidden_entries += 1
 
     def polls(self, watchdog, count=6):
         """The first reason a poll gives in `count` polls, a walk then a fast poll in turn, or None."""
@@ -7720,31 +7785,28 @@ class DiskWatchdogNetLossTests(Base):
         write to the run's disks while it runs. The default is 1024 MiB; what the run is seen to write stays within
         the cap; what it holds unseen and what others write share the margin, and past the cap and the margin
         together at two polls in a row the run is stopped. The reason gives what the walk measured, the net loss and
-        the part no walk explains. The disk's free space is a fake here, the files and the walk are real."""
+        the part no walk explains. What others write is the disk's `others` (`QuietDisk`); the files and the walk are
+        real."""
         self.assertEqual(C.DEFAULTS['runs']['disk_foreign_margin_mib'], 1024)
-        free = {'others': 0}   # what other processes wrote to the tmpfs, as its free space shows it
-        real = I.free_bytes
-        patch = mock.patch.object(RUN.I, 'free_bytes', side_effect=lambda path: real(path) - free['others'])
-        patch.start()
-        self.addCleanup(patch.stop)
+        free = self.disk   # `others`: what other processes wrote to the disk, as its free space shows it
         with self.subTest('others write 900 MiB while the run writes 30 MiB: not stopped'):
             watchdog = self.watchdog(64, 1024)
             self.write('visible.bin', 30)
-            free['others'] = 900 * RUN.MIB
+            free.others = 900 * RUN.MIB
             self.assertIsNone(self.polls(watchdog))
             self.assertEqual(watchdog.streak, 0)
         with self.subTest('the same with a margin of 0: stopped, as with the cap alone'):
-            free['others'] = 0
+            free.others = 0
             watchdog = self.watchdog(64, 0)
             self.write('visible-2.bin', 30)
-            free['others'] = 900 * RUN.MIB
+            free.others = 900 * RUN.MIB
             self.assertEqual(self.polls(watchdog), 'disk_cap')
             self.assertRegex(watchdog.why, r'lost 930 MiB since it started, 900 MiB more than the walk measured it '
                              r'wrote \(30 MiB\), past the 64 MiB')
         with self.subTest('unseen and others past the cap and the margin: stopped at the second poll'):
             watchdog = self.watchdog(64, 1024)   # made now: what others wrote so far is part of its start
             self.in_flight(62)
-            free['others'] += 1030 * RUN.MIB
+            free.others += 1030 * RUN.MIB
             self.assertIsNone(watchdog.poll(None, True))
             self.assertEqual(watchdog.streak, 1)
             self.assertEqual(watchdog.poll(None, False), 'disk_cap')
@@ -7882,22 +7944,27 @@ class RunDiskBoundTests(RunBase):
         cfg = C.load()
         self.assertEqual(runs.unit_bounds(cfg), ['--property=TasksMax=77', '--property=MemorySwapMax=0M'])
 
-    def watched_run(self, script, timeout=40, prefix=(), **runs_over):
+    def watched_run(self, script, timeout=40, prefix=(), quiet=False, **runs_over):
         """`script` (Python) run by `bounded_run` in a fresh clone under its disk watchdog, with the runner's own
-        poll intervals, after the words of `prefix` (a sandbox): (seconds taken, why it was stopped, output)."""
+        poll intervals, after the words of `prefix` (a sandbox): (seconds taken, why it was stopped, output). With
+        `quiet`, the clone's disk is one only the run uses (`QuietDisk`): its free space and entries follow the
+        clone's real files, whatever other processes do to the real disk meanwhile."""
         clone = os.path.join(self.tmp, f'clone-{len(os.listdir(self.tmp))}')
         os.makedirs(clone)
         cfg = C.load()
         cfg['runs'] = dict(cfg['runs'], **dict({'disk_max_mib': 1, 'disk_min_free_mib': 0}, **runs_over))
         started = time.monotonic()
-        code, out, err, stopped = RUN.bounded_run([*prefix, sys.executable, '-c', script], timeout, cwd=clone,
-                                                  watchdog=RUN.disk_watchdog(clone, cfg))
+        with QuietDisk(clone).patched() if quiet else contextlib.nullcontext():
+            code, out, err, stopped = RUN.bounded_run([*prefix, sys.executable, '-c', script], timeout, cwd=clone,
+                                                      watchdog=RUN.disk_watchdog(clone, cfg))
         return time.monotonic() - started, stopped, out + err
 
     def test_disk_a_burst_is_seen_within_seconds_not_at_the_next_walk(self):
         """Review eight, minor 1: the free space of the run's disks is read every second, and a loss larger than
         the room the run had left at the last walk walks the tree at once: a burst past the cap is stopped within
-        seconds, not at the next 30-second walk."""
+        seconds, not at the next 30-second walk. Review eleven, minor C: the clone's disk is one only the run uses
+        (`QuietDisk`); on the real disk, another process freeing as much as the burst at the same time hid it from
+        the poll, and with no scheduled walk the run reached its deadline (in a real run the next walk stops it)."""
         self.assertEqual((RUN.DISK_POLL_S, RUN.DISK_FAST_S), (30, 1))
         # no scheduled walk before the run's deadline: a stop can only come from the poll of the free space
         with mock.patch.object(RUN, 'DISK_POLL_S', 10 ** 6):
@@ -7908,7 +7975,7 @@ class RunDiskBoundTests(RunBase):
                 '    with open(f"burst-{index}.bin", "wb") as fh:\n'
                 '        fh.write(b"\\1" * (1024 * 1024))\n'
                 'time.sleep(60)\n'
-                'print("NOT-STOPPED")\n')
+                'print("NOT-STOPPED")\n', quiet=True)
         self.assertEqual(stopped, 'disk_cap', output)
 
     def test_disk_files_held_open_after_deletion_count_toward_the_cap(self):
@@ -8463,7 +8530,10 @@ class RunDiskBoundTests(RunBase):
         """Review eight, minor 2: what a run writes in memory (a tmpfs of any layer, the CLI's own sandbox included,
         shared memory, a memfd) is invisible to the walk. In the run's own unit the watchdog reads the memory-backed
         files of its cgroup (`shmem`, and the swap they may be pushed to) every second, and their growth counts
-        toward the cap; a cgroup it can no longer read counts as past it."""
+        toward the cap; a cgroup it can no longer read counts as past it. Review eleven, minor C: the free space of
+        the disk is held still in every case: what other processes free on it must not decide whether the growth in
+        memory is seen (`runner` counts it whatever they free: `DiskWatchdogPollTests`), and the rule of what no walk
+        explains is not what this test tests."""
         fake = os.path.join(self.tmp, 'fake-cgroup')
         os.makedirs(fake)
 
@@ -8487,15 +8557,17 @@ class RunDiskBoundTests(RunBase):
                 account(4096)
                 # no scheduled walk before the run's deadline: a stop can only come from the poll of each second
                 with mock.patch.object(RUN, 'own_memory_cgroup', return_value=fake), \
-                        mock.patch.object(RUN, 'DISK_POLL_S', 10 ** 6):
+                        mock.patch.object(RUN, 'DISK_POLL_S', 10 ** 6), \
+                        mock.patch.object(RUN.I, 'free_bytes', return_value=10 ** 12), \
+                        mock.patch.object(RUN.I, 'used_entries', return_value=10 ** 6):
                     taken, stopped, output = self.watched_run(grow.format(change), disk_max_mib=8)
                 self.assertEqual(stopped, 'disk_cap', output)
-        # unchanged, nothing stops the run: a memory reading is no reason by itself. The free space is held still:
-        # other processes of this machine wrote up to 28 MiB to its disk within 5 seconds (measured on 2026-12-10),
-        # more than this cap, and the rule of what no walk explains is not what this part tests
+        # unchanged, nothing stops the run: a memory reading is no reason by itself. Other processes of this
+        # machine wrote up to 28 MiB to its disk within 5 seconds (measured on 2026-12-10), more than this cap
         account(4096, 7 * 1024 * 1024)
         with mock.patch.object(RUN, 'own_memory_cgroup', return_value=fake), \
-                mock.patch.object(RUN.I, 'free_bytes', return_value=10 ** 12):
+                mock.patch.object(RUN.I, 'free_bytes', return_value=10 ** 12), \
+                mock.patch.object(RUN.I, 'used_entries', return_value=10 ** 6):
             taken, stopped, output = self.watched_run('import time\ntime.sleep(2.5)\nprint("DONE")\n',
                                                       disk_max_mib=8)
         self.assertIsNone(stopped, output)
