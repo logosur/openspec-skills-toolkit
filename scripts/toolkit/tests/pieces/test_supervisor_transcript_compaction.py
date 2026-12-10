@@ -209,5 +209,83 @@ class PresenceScansAfterCompactionTest(TranscriptBase):
         self.assertLess(read.count, 400, 'the scan read the old history instead of stopping near the window')
 
 
+def summary_record(ago, text='This session is being continued from a previous conversation.'):
+    """The summary as the app writes it: the text first, then the flags and the rest of the metadata, so the flag of a
+    long summary sits near the end of the line (about 0.5 KB from it in the real ones)."""
+    return {'type': 'user', 'message': {'role': 'user', 'content': text}, 'isVisibleInTranscriptOnly': True,
+            'isCompactSummary': True, 'uuid': 'u' * 36, 'timestamp': stamp(ago), 'userType': 'external',
+            'entrypoint': 'claude-desktop', 'cwd': '/work/project', 'sessionId': 's' * 36, 'version': '9.9.9',
+            'gitBranch': 'main', 'slug': 'a-slug'}
+
+
+def fat_record(ago, size):
+    """A tool result of `size` bytes stamped `ago` seconds before NOW."""
+    return tool_result(ago, 'toolu_fat', extra={'pad': 'x' * size})
+
+
+class StaleRunTest(TranscriptBase):
+    """The edges of `human_turns.Horizon`: how many stale records in a row end a scan, what restarts the count, what
+    never counts, and the cap in bytes. `typed(120)` is the record every scan must find; the stale records are stamped
+    more than an hour before it, so far outside every window; the last record is fresh."""
+    CUTOFF = NOW - 1200
+    FLOOR = NOW - 300
+
+    def scans(self, records):
+        """{scan name: found?} for the two kinds of scan, over the same records."""
+        path = self.transcript(records)
+        return {'human': human_turns.last_human_input(path, self.CUTOFF) is not None,
+                'skill': transcripts.skill_load_after(path, SKILL, self.FLOOR) is not None}
+
+    def target(self):
+        """What the scans look for: a typed message and a loaded skill, both 2 minutes ago."""
+        return [typed(120), skill_call(121, 'sx'), tool_result(120, 'sx')]
+
+    def assertFound(self, records):
+        self.assertEqual(self.scans(records), {'human': True, 'skill': True})
+
+    def assertMissed(self, records):
+        self.assertEqual(self.scans(records), {'human': False, 'skill': False})
+
+    def test_63_stale_records_then_a_recent_one_are_read_past(self):
+        self.assertFound(self.target() + old_work(4000, 63) + old_work(10, 1))
+
+    def test_64_stale_records_in_a_row_end_the_scan(self):
+        self.assertMissed(self.target() + old_work(4000, 64) + old_work(10, 1))
+
+    def test_a_recent_record_restarts_the_count(self):
+        # stale, recent, stale: 40 + 40 stale records are 80 in all but never 64 in a row
+        self.assertFound(self.target() + old_work(4000, 40) + old_work(30, 1) + old_work(4000, 40) + old_work(10, 1))
+
+    def test_the_summary_is_not_counted_as_a_stale_record(self):
+        # 63 stale records and the summary: 64 stamped records, but the summary never counts, so the scan goes on
+        self.assertFound(self.target() + old_work(4000, 63) + [summary_record(5000)] + old_work(10, 1))
+
+    def test_the_summary_does_not_restart_the_count_either(self):
+        # 64 stale records with the summary among them: the 64 ordinary ones still end the scan
+        records = old_work(4000, 32) + [summary_record(5000)] + old_work(4100, 32)
+        self.assertMissed(self.target() + records + old_work(10, 1))
+
+    def test_a_summary_with_a_long_text_is_still_recognised(self):
+        # the flag follows the text, so it sits at the end of a long record
+        self.assertFound(self.target() + old_work(4000, 63) + [summary_record(5000, 'x' * (1 << 20))] + old_work(10, 1))
+
+    def test_7_mb_of_stale_records_are_read_past(self):
+        self.assertFound(self.target() + [fat_record(4000 + n, 1 << 20) for n in range(7)] + old_work(10, 1))
+
+    def test_9_mb_of_stale_records_end_the_scan_without_reading_them_all(self):
+        # 64 records of 1 MB would be 64 MB read for nothing: the byte cap ends the scan after 8 of them
+        path = self.transcript(self.target() + [fat_record(4000 + n, 1 << 20) for n in range(20)] + old_work(10, 1))
+        for name, scan in (('human', lambda: human_turns.last_human_input(path, self.CUTOFF)),
+                           ('skill', lambda: transcripts.skill_load_after(path, SKILL, self.FLOOR))):
+            with self.subTest(scan=name), LinesRead() as read:
+                self.assertIsNone(scan())
+                self.assertLessEqual(read.count, 10, 'the scan read stale records past the cap in bytes')
+
+    def test_a_scan_does_not_raise_over_budget_on_huge_old_records(self):
+        # 2 MB records, the shape that made the unbounded run raise TimeoutError (the 96 MB cap of the presence scans)
+        path = self.transcript(self.target() + [fat_record(4000 + n, 2 << 20) for n in range(60)] + old_work(10, 1))
+        self.assertIsNone(human_turns.last_human_input(path, self.CUTOFF))
+
+
 if __name__ == '__main__':
     unittest.main()
