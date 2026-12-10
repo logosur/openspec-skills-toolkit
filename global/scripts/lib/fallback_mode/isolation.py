@@ -430,6 +430,8 @@ def export(record: dict, out_dir: str, cfg: dict | None = None) -> dict:
         size = _work_tree_size(clone, caps)
         need_space(out_dir, 2 * size, caps, 'the export of the run')
         scratch = os.path.join(record['root'], SCRATCH)
+        if os.path.lexists(scratch):
+            B.remove_tree(scratch)   # an export whose settler died before it ended (the eleventh review)
         os.mkdir(scratch, 0o700)
         os.mkdir(os.path.join(scratch, 'objects'), 0o700)
         fd = os.open(os.path.join(scratch, 'message'), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -946,40 +948,132 @@ def unsettled(run_id: str, exc: BaseException) -> dict:
             'clone_removed': not os.path.lexists(root) if root else True}
 
 
+# How far settling a run's clone went (design D18.10, the eleventh review): written durably in the run's directory,
+# for the clone `prepare` made (its `root`), before the clone is read again or removed. A process that takes over a
+# run whose settler died reads it, so it never exports a clone another process was already removing.
+SETTLED = 'settled.json'
+# The fields of what settling found, with the types a stored copy must have.
+FOUND_FIELDS = {'imported': bool, 'head_after': (str, type(None)), 'quarantine_ref': (str, type(None)),
+                'new_commits': list, 'authorship': list, 'error': (str, type(None)), 'review_paths': list}
+
+
+def _settled_path(run_id: str) -> str:
+    return os.path.join(runs.run_dir(run_id), SETTLED)
+
+
+def _mark(run_id: str, record: dict, phase: str, **fields) -> None:
+    """Record, durably, that settling the clone of `record` reached `phase`: `exported` (the run's commit and pack are
+    in the run's directory: nothing of the clone is read again) or `removing` (what was imported is `found`, or the
+    error that stopped it, and the clone is being removed)."""
+    runs.write_json(_settled_path(run_id), dict(fields, version=VERSION, root=record['root'], phase=phase),
+                    durable=True)
+
+
+def _stored_found(found) -> dict | None:
+    if not isinstance(found, dict):
+        return None
+    for key, kinds in FOUND_FIELDS.items():
+        if not isinstance(found.get(key), kinds):
+            return None
+    if not all(isinstance(item, str) for key in ('new_commits', 'authorship', 'review_paths') for item in found[key]):
+        return None
+    return {key: found[key] for key in FOUND_FIELDS}
+
+
+def _stored_export(run_id: str, exported) -> dict | None:
+    if not isinstance(exported, dict) or exported.get('error') is not None:
+        return None
+    tip, pack = exported.get('tip'), exported.get('pack')
+    if not isinstance(tip, str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', tip):
+        return None
+    if pack is not None and pack != os.path.join(runs.run_dir(run_id), PACK):
+        return None
+    return {'tip': tip, 'pack': pack, 'error': None}
+
+
+def settled_mark(run_id: str, record: dict) -> dict | None:
+    """What an earlier settling of this clone recorded (`_mark`), checked; None when nothing was recorded for this
+    very clone (a run the queue started again has a new one). A `removing` mark whose result cannot be read keeps its
+    phase with an error instead: the clone may be half removed and is never read again."""
+    data = runs.read_json(_settled_path(run_id))
+    if not data or data.get('version') != VERSION or data.get('root') != record.get('root'):
+        return None
+    if data.get('phase') == 'removing':
+        found = _stored_found(data.get('found'))
+        if found is None:
+            error = data.get('error') if isinstance(data.get('error'), str) else 'its record cannot be read'
+            found = {'imported': False, 'head_after': None, 'quarantine_ref': None, 'new_commits': [],
+                     'authorship': [], 'error': f'settling the run failed before its removal: {error}'[:300],
+                     'review_paths': []}
+        return {'phase': 'removing', 'found': found}
+    if data.get('phase') == 'exported':
+        exported = _stored_export(run_id, data.get('exported'))
+        if exported is not None:
+            return {'phase': 'exported', 'exported': exported}
+    return None
+
+
 def settle(run_id: str, between=None, cfg: dict | None = None, export_work: bool = True) -> dict:
     """Export, import with every check into a quarantine ref and remove the clone of a run that has ended, however it
     ended. `between`, when given, runs after the export and before the import with the record (the runner's check:
     what it does to the clone cannot change what is imported). Without `export_work` (a run stopped for disk,
     design D18) the clone is only removed: nothing of it is read, checked or imported. The runner calls it, and so do
     `recover_lost` and `stop`; none of them moves a branch or pushes (design D17.1). {'imported', 'head_after',
-    'quarantine_ref', 'new_commits', 'authorship', 'error', 'review_paths', 'clone_removed'}."""
+    'quarantine_ref', 'new_commits', 'authorship', 'error', 'review_paths', 'clone_removed'}.
+
+    Each step is recorded before the next one (design D18.10, the eleventh review): once exported, the clone is
+    never exported again; once its removal began, it is never read again. A process that takes over the run of a
+    settler that died mid-way (`claim_lost`) imports what was exported, or only removes what is left and returns what
+    was found before, so a half-removed clone never becomes a commit."""
     record = load(run_id)
     if record is None:
         return {'imported': False, 'head_after': None, 'quarantine_ref': None, 'new_commits': [], 'authorship': [],
                 'error': NO_RECORD, 'review_paths': [], 'clone_removed': True}
+    pack = os.path.join(runs.run_dir(run_id), PACK)
+    mark = settled_mark(run_id, record)
+    if mark is not None and mark['phase'] == 'removing':
+        found = dict(mark['found'], clone_removed=destroy(record))
+        _drop(pack)
+        return found
     if not export_work:
-        return {'imported': False, 'head_after': None, 'quarantine_ref': None, 'new_commits': [], 'authorship': [],
-                'error': None, 'review_paths': [], 'clone_removed': destroy(record)}
+        found = {'imported': False, 'head_after': None, 'quarantine_ref': None, 'new_commits': [], 'authorship': [],
+                 'error': None, 'review_paths': []}
+        _mark(run_id, record, 'removing', found=found)
+        return dict(found, clone_removed=destroy(record))
     if cfg is None:
         try:
             from . import config as C
             cfg = C.load()
         except Exception:
             cfg = None
-    pack = os.path.join(runs.run_dir(run_id), PACK)
+    found = None
     try:
-        exported = export(record, runs.run_dir(run_id), cfg)
-        if between is not None:
-            between(record)
-        found = import_pack(record, exported, cfg)
+        try:
+            if mark is not None:
+                exported = mark['exported']   # exported before its settler died: the clone is not read again
+            else:
+                exported = export(record, runs.run_dir(run_id), cfg)
+                if not exported.get('error'):
+                    _mark(run_id, record, 'exported', exported=exported)
+                if between is not None:
+                    between(record)
+            found = import_pack(record, exported, cfg)
+        finally:
+            # what was imported is recorded before the first file of the clone goes
+            _mark(run_id, record, 'removing', found=found,
+                  error=None if found is not None else 'it was interrupted before the import ended')
     finally:
         removed = destroy(record)
-        try:   # the pack was copied into the store, or refused: it never stays (design D18)
-            os.unlink(pack)
-        except FileNotFoundError:
-            pass
+        _drop(pack)   # the pack was copied into the store, or refused: it never stays (design D18)
     found['clone_removed'] = removed
     return found
+
+
+def _drop(path: str) -> None:
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
 
 
 def describe(found: dict) -> list[str]:
