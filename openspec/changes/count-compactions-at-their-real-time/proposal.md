@@ -12,8 +12,9 @@ than 5 minutes in 79 cases and by up to 6 h 44 min.
 
 `compactions_since(info, applied_at)` (`ctxread.py:200-203`) keeps only the compactions stamped at or after the
 baseline, so a compaction that happened after a recycle was applied, but whose summary is stamped before it, is not
-counted. This was found by `fix-skill-seen-after-compaction` (its design D6, task 5.1) and left for its own change
-because it alters when sessions are recycled.
+counted. This was found by `fix-skill-seen-after-compaction` (archived in
+`openspec/changes/archive/2026-12-11-fix-skill-seen-after-compaction/`: its design D6, task 5.1) and left for its own
+change because it alters when sessions are recycled.
 
 ## What Changes
 
