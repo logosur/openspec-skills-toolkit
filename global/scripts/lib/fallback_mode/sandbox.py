@@ -6,6 +6,7 @@ keeps launch failures outside state.json so an old episode is never revived by a
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import shutil
@@ -173,8 +174,84 @@ def temporary_base() -> str:
 RUNS_TEMP_LABEL = 'temporary files of every reserve run'
 SYSTEM_TEMP_LABEL = 'system temporary directory'
 SYSTEM_TEMP_DIRS = ('/tmp', '/var/tmp', '/dev/shm')
-# Denied whole, with the run's own places below them re-opened (an allow-list), like the home (design D14.4).
-ALLOW_LIST_ROOTS = (HOME_LABEL, RUNS_TEMP_LABEL, SYSTEM_TEMP_LABEL)
+SYSTEM_VIEW_LABEL = "system path outside a run's view"
+# Denied whole, with the run's own places below them re-opened (an allow-list), like the home (design D14.4, D16.5).
+ALLOW_LIST_ROOTS = (HOME_LABEL, RUNS_TEMP_LABEL, SYSTEM_TEMP_LABEL, SYSTEM_VIEW_LABEL)
+
+# The read view of a run (design D16.5): of the system, a run's commands, its export and its check see only these
+# top-level entries (`/tmp` is the run's own temporary directory, `/proc` and `/dev` are made by each sandbox) and,
+# of `/etc`, the entries these patterns name. Every other entry is hidden: the home and every other user's, `/root`,
+# `/mnt`, `/media`, `/srv`, `/opt`, `/var`, `/run`, `/snap`, `/sys`, `/boot`, and in `/etc` among others `passwd` and
+# `group` (their fields name the owner), `hostname`, `machine-id`, `fstab`, network and share configurations.
+ROOT_VIEW = ('usr', 'bin', 'sbin', 'lib', 'lib32', 'lib64', 'libx32', 'etc', 'proc', 'dev', 'tmp')
+ETC_VIEW = (
+    'ld.so.cache', 'ld.so.conf', 'ld.so.conf.d', 'alternatives', 'nsswitch.conf', 'host.conf', 'hosts',
+    'resolv.conf', 'gai.conf', 'services', 'protocols', 'networks', 'ssl', 'ca-certificates', 'ca-certificates.conf',
+    'pki', 'crypto-policies', 'gnutls', 'localtime', 'timezone', 'locale.alias', 'locale.conf', 'mime.types', 'magic',
+    'magic.mime', 'bash.bashrc', 'inputrc', 'shells', 'terminfo', 'os-release', 'lsb-release', 'debian_version',
+    'fonts', 'python3', 'python3.*', 'perl', 'php', 'php*', 'java', 'java-*',
+)
+# What `doctor` checks is outside the view, by name (design D16.5).
+VIEW_PROBES = ('/home', '/root', '/mnt', '/media', '/srv', '/opt', '/var', '/run')
+SYSTEM_ROOT = os.sep
+ETC = '/etc'
+
+
+def _etc_shown(name: str) -> bool:
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in ETC_VIEW)
+
+
+def _listing(directory: str) -> list[str]:
+    try:
+        return sorted(os.listdir(directory))
+    except OSError:
+        return []
+
+
+def system_view_denials() -> list[str]:
+    """Every entry of `/` and of `/etc` outside a run's view, as real paths, symbolic links left out: a link is never
+    denied (its real path would deny its target) and leads nowhere when its target is hidden (design D16.5)."""
+    hidden = []
+    for directory, shown in ((SYSTEM_ROOT, lambda name: name in ROOT_VIEW), (ETC, _etc_shown)):
+        for name in _listing(directory):
+            path = os.path.join(directory, name)
+            if shown(name) or os.path.islink(path):
+                continue
+            hidden.append(path)
+    return hidden
+
+
+def in_system_view(path: str) -> bool:
+    """Whether `path` lies in what `system_view_args` shows of the system."""
+    parts = os.path.normpath(path).strip(os.sep).split(os.sep)
+    if not parts or not parts[0] or parts[0] not in ROOT_VIEW or parts[0] in ('proc', 'dev', 'tmp'):
+        return False
+    return parts[0] != 'etc' or (len(parts) > 1 and _etc_shown(parts[1]))
+
+
+def system_view_args() -> list[str]:
+    """bubblewrap arguments that build a run's view of the system on an empty root (design D16.5): the top-level
+    entries of `ROOT_VIEW` and the entries of `/etc` that `ETC_VIEW` names, read-only, links kept as links. `/proc`,
+    `/dev` and the temporary directories are the caller's."""
+    argv = []
+    for name in ROOT_VIEW:
+        path = os.path.join(SYSTEM_ROOT, name)
+        if name in ('etc', 'proc', 'dev', 'tmp'):
+            continue
+        if os.path.islink(path):
+            argv += ['--symlink', os.readlink(path), path]
+        elif os.path.isdir(path):
+            argv += ['--ro-bind', path, path]
+    argv += ['--dir', ETC]
+    for name in _listing(ETC):
+        path = os.path.join(ETC, name)
+        if not _etc_shown(name):
+            continue
+        if os.path.islink(path):
+            argv += ['--symlink', os.readlink(path), path]
+        elif os.path.exists(path):
+            argv += ['--ro-bind', path, path]
+    return argv
 
 
 def runs_temp_root() -> str:
@@ -254,7 +331,9 @@ def mandatory_denials() -> list[tuple[str, str]]:
     except ValueError:
         pass   # no temporary base at all: the launcher refuses to start before it needs one
     entries += [(SYSTEM_TEMP_LABEL, path) for path in SYSTEM_TEMP_DIRS if os.path.isdir(path)]
-    return [(label, os.path.realpath(os.path.expanduser(path))) for label, path in entries]
+    found = [(label, os.path.realpath(os.path.expanduser(path))) for label, path in entries]
+    # Already real paths, never links: a link's real path would deny its target (design D16.5).
+    return found + [(SYSTEM_VIEW_LABEL, path) for path in system_view_denials()]
 
 
 def _covers(denied: str, path: str) -> bool:
@@ -322,13 +401,18 @@ def _shebang(path: str) -> str | None:
     return words[0]
 
 
-def _tool_paths(names, home: str, search_path: str) -> list[str]:
-    """What the allowed commands need of the home to start: the command as PATH finds it, its real file and, for a
-    file in the `bin` directory of an installation (a package, a runtime), that installation; then the same for the
-    interpreter a script names. A `bin` directory of the home itself (`~/bin`, `~/.local/bin`) is never opened whole:
-    other files there may hold credentials."""
+def _tool_paths(names, home: str, search_path: str, roots=()) -> list[str]:
+    """What the allowed commands need of a location denied whole (the home, a hidden system entry such as `/opt`) to
+    start: the command as PATH finds it, its real file and, for a file in the `bin` directory of an installation (a
+    package, a runtime), that installation; then the same for the interpreter a script names. A `bin` directory of
+    the home itself (`~/bin`, `~/.local/bin`) or of a root is never opened whole: other files there may hold
+    credentials."""
     found, seen, queue = [], set(), list(names)
-    bare = {home, os.path.join(home, '.local')}
+    roots = [root for root in dict.fromkeys([home, *roots]) if root != os.sep]
+    bare = {*roots, os.path.join(home, '.local')}
+
+    def under(path):
+        return any(path != root and _covers(root, path) for root in roots)
     while queue:
         name = queue.pop(0)
         if name in seen:
@@ -339,9 +423,9 @@ def _tool_paths(names, home: str, search_path: str) -> list[str]:
             continue
         real = os.path.realpath(where)
         for candidate in (os.path.abspath(where), real):
-            if candidate != home and _covers(home, candidate):
+            if under(candidate):
                 found.append(candidate)
-        if not _covers(home, real):
+        if not under(real):
             continue
         folder = os.path.dirname(real)
         if os.path.basename(folder) == 'bin' and os.path.dirname(folder) not in bare:
@@ -390,7 +474,8 @@ def settings(cfg: dict, cwd: str, temporary: str, extra_deny=(), mandatory=None,
     for path, role in required:
         if reopening(path):
             raise ValueError(f'the {role} of the run lies in, or holds, a location denied to reserve runs')
-    optional = [*_tool_paths(cfg['command_allowlist'], home, search_path or os.environ.get('PATH', os.defpath)),
+    optional = [*_tool_paths(cfg['command_allowlist'], home, search_path or os.environ.get('PATH', os.defpath),
+                             roots),
                 *_real_paths(value for value in sandbox.get('allow_read', []) if isinstance(value, str) and value.strip())]
     readable = list(dict.fromkeys([*(path for path, _role in required),
                                    *(path for path in optional if not reopening(path))]))

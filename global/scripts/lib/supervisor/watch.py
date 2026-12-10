@@ -2,6 +2,7 @@
 import glob
 import json
 import os
+import re
 import time
 import traceback
 
@@ -190,8 +191,14 @@ def run_signal(run_id, meta, result):
         return None
     if status not in RUN_SIGNALS:
         return None
+    # A reason the run could have written never reaches the supervisor's prompt (design D16.3): only a runner token.
     reason = meta.get('reason')
-    return f'FALLBACK_RUN {run_id} {result.get("outcome") or status}' + (f' {reason}' if reason else '')
+    if reason and not (isinstance(reason, str) and re.fullmatch(r'[a-z_]{1,40}', reason)):
+        reason = 'untrusted_text'
+    outcome = result.get('outcome') or status
+    if not (isinstance(outcome, str) and re.fullmatch(r'[a-z_]{1,40}', outcome)):
+        outcome = status
+    return f'FALLBACK_RUN {run_id} {outcome}' + (f' {reason}' if reason else '')
 
 
 def _after(value, since):

@@ -387,6 +387,10 @@ def allowed_after_cap(tool, tool_input):
     return os.path.realpath(found) == installed
 
 
+# A `.git` file that points to a git directory is one short line.
+GIT_FILE_MAX = 4096
+
+
 def git_dir(cwd):
     """The git administrative directory of a checkout or linked worktree, found without a subprocess."""
     current = os.path.realpath(cwd or os.getcwd())
@@ -395,8 +399,12 @@ def git_dir(cwd):
         if os.path.isdir(marker):
             return marker
         if os.path.isfile(marker):
-            with open(marker) as fh:
-                text = fh.read().strip()
+            # Read through at most GIT_FILE_MAX bytes (design D16.7): a run can leave a huge `.git` file in a tree.
+            with open(marker, 'rb') as fh:
+                raw = fh.read(GIT_FILE_MAX + 1)
+            if len(raw) > GIT_FILE_MAX:
+                raise ValueError('the .git file is too large')
+            text = raw.decode(errors='replace').strip()
             if not text.startswith('gitdir:'):
                 raise ValueError('invalid .git file')
             return os.path.realpath(os.path.join(current, text[len('gitdir:'):].strip()))
@@ -945,9 +953,9 @@ def fallback_process_decision(payload, cfg):
                          'by committing on it.')
                     return
             if operation == 'push':
-                # The run's repository has no remote: the runner pushes its branch after its checks (design D15.6).
-                deny('fallback-gate: fallback processes do not push; the runner publishes the run\'s branch after '
-                     'checking its commits.')
+                # The run's repository has no remote; the supervisor publishes the branch after reviewing it (D16.2).
+                deny('fallback-gate: fallback processes do not push; the supervisor publishes the run\'s branch '
+                     'after reviewing its commits.')
                 return
             if operation in ('merge', 'rebase', 'cherry-pick', 'commit') and command_cwd is None:
                 raise GitTargetUnknown('an earlier cd did not resolve to a usable directory')

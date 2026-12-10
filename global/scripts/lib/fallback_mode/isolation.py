@@ -4,12 +4,15 @@ A run never sees the developer's repository. Before the model starts, the runner
 private directory under the run temporaries' root (`prepare`); the model works there. Afterwards the clone is read
 only inside bubblewrap (`export`): its tip and a pack of its new objects. The pack enters the developer's repository
 through `index-pack --strict` in a quarantine, the new commits are checked from their raw objects, and only then do
-the objects join the store and the run's branch move forward (`import_pack`). The runner pushes afterwards (`push`)
-with the developer's own configuration, and the clone is removed (`destroy`). No git command runs in the clone
-outside a sandbox, and nothing of it but verified objects ever reaches the developer's repository.
+the objects join the store and the run's branch ref move forward (`import_pack`), and the clone is removed
+(`destroy`). No git command runs in the clone outside a sandbox, nothing of it but verified objects and one ref ever
+reaches the developer's repository, and no process outside a sandbox checks out, executes or reads as configuration
+anything the run wrote (design D16): the runner never merges, checks out or pushes. The supervisor publishes the
+branch after reviewing its diff.
 """
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import resource
@@ -28,8 +31,21 @@ VERSION = 1
 CLONE_TIMEOUT_S = 600
 EXPORT_TIMEOUT_S = 300
 IMPORT_TIMEOUT_S = 600
-PUSH_TIMEOUT_S = 120
 EXPORT_MAX_BYTES = 512 * 1024 * 1024
+# index-pack reads a pack the run made (design D16.7): its memory, CPU time and input are bounded, one thread, small
+# pack windows and delta cache, so a delta bomb ends in an error and not in the runner's memory.
+INDEX_PACK_MEMORY = 2 * 1024 * 1024 * 1024
+INDEX_PACK_CPU_S = 300
+INDEX_PACK_CONFIG = ('core.packedGitLimit=256m', 'core.packedGitWindowSize=32m', 'core.deltaBaseCacheLimit=64m',
+                     'pack.threads=1', 'core.bigFileThreshold=64m')
+# A `HEAD` file is read through at most this many bytes.
+HEAD_MAX_BYTES = 4096
+# What the supervisor reviews before anything of a run is checked out or executed (design D16.2): what git and the
+# hook managers read as configuration, and what every later agent session of the project trusts once checked out.
+REVIEW_NAMES = ('.gitattributes', '.gitmodules', '.lfsconfig', '.pre-commit-config.yaml', '.pre-commit-hooks.yaml',
+                '.mcp.json', '.envrc', 'CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', '.gitconfig', '.huskyrc')
+REVIEW_PATTERNS = ('lefthook*.yml', 'lefthook*.yaml', '.lefthook*', 'lefthook*.json', 'lefthook*.toml')
+REVIEW_DIRECTORIES = ('.githooks', '.husky', 'hooks', '.claude', '.cursor', '.vscode', '.devcontainer', '.lefthook')
 PACK = 'export.pack'
 TIP = 'export.tip'
 # The commands of the export run with this PATH only: a tool under the home would be hidden in its sandbox.
@@ -138,14 +154,12 @@ def export_command(record: dict, git_args: list[str], bwrap: str | None = None) 
     info = os.path.join(inner, 'objects', 'info')
     if os.path.lexists(info) and (os.path.islink(info) or not os.path.isdir(info)):
         raise IsolationError('objects/info of the run\'s clone is not a directory')
-    home =os.path.realpath(os.path.expanduser('~'))
-    argv = [bwrap, '--die-with-parent', '--new-session', '--unshare-all', '--ro-bind', '/', '/', '--dev', '/dev',
-            '--proc', '/proc', '--tmpfs', '/run', '--tmpfs', '/tmp', '--tmpfs', '/var/tmp', '--tmpfs', '/dev/shm']
-    if home != os.sep:
-        argv += _hide(home)
-    hidden = [home, '/tmp', '/var/tmp', '/run', '/dev/shm']
+    # The run's view of the system on an empty root (design D16.5): nothing of the home, `/mnt`, `/var`, `/run` or
+    # the rest of `/etc` exists here, so nothing needs hiding but a denied location inside what is shown.
+    argv = [bwrap, '--die-with-parent', '--new-session', '--unshare-all', *B.system_view_args(), '--dev', '/dev',
+            '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/var/tmp', '--tmpfs', '/dev/shm']
     for _label, path in sorted(B.mandatory_denials(), key=lambda item: len(item[1])):
-        if path != os.sep and not any(_inside(path, root) for root in hidden):
+        if B.in_system_view(path):
             argv += _hide(path)
     argv += ['--ro-bind', clone, clone]
     if os.path.isdir(info):
@@ -211,6 +225,19 @@ def _quarantine(common: str) -> tuple[str, dict]:
                         'GIT_QUARANTINE_PATH': quarantine}
 
 
+def _bounded():
+    resource.setrlimit(resource.RLIMIT_AS, (INDEX_PACK_MEMORY, INDEX_PACK_MEMORY))
+    resource.setrlimit(resource.RLIMIT_CPU, (INDEX_PACK_CPU_S, INDEX_PACK_CPU_S))
+
+
+def index_pack_argv() -> list[str]:
+    options = []
+    for value in INDEX_PACK_CONFIG:
+        options += ['-c', value]
+    return G.git_argv([*options, 'index-pack', '--stdin', '--fix-thin', '--strict', '--threads=1',
+                       f'--max-input-size={EXPORT_MAX_BYTES}'])
+
+
 def _index_pack(common: str, pack: str, extra: dict) -> None:
     env = G.git_environment(common, common)
     env.update(extra)
@@ -218,25 +245,184 @@ def _index_pack(common: str, pack: str, extra: dict) -> None:
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise IsolationError('the exported pack is not a regular file')
-        done = subprocess.run(G.git_argv(['index-pack', '--stdin', '--fix-thin', '--strict']), stdin=fd,
-                              capture_output=True, env=env, timeout=IMPORT_TIMEOUT_S)
+        if os.fstat(fd).st_size > EXPORT_MAX_BYTES:
+            raise IsolationError('the exported pack is larger than the export allows')
+        done = subprocess.run(index_pack_argv(), stdin=fd, capture_output=True, env=env, timeout=IMPORT_TIMEOUT_S,
+                              preexec_fn=_bounded)
     finally:
         os.close(fd)
     if done.returncode:
         raise IsolationError('git refused the run\'s objects: '
-                             + done.stderr.decode(errors='replace').strip()[-300:])
+                             + (done.stderr.decode(errors='replace').strip()[-G.ERROR_TAIL:]
+                                or f'index-pack ended with status {done.returncode}'))
 
 
 def _branch_tip(record: dict) -> str | None:
     return G.rev_parse(record['common'], f'refs/heads/{record["branch"]}')
 
 
+def _review_directories(common: str, worktree: str) -> list[str]:
+    """The hook directories to review: the usual ones and the in-tree path the developer's own `core.hooksPath` names
+    (read from his configuration files only, never from anything the run wrote)."""
+    found = list(REVIEW_DIRECTORIES)
+    for source in (['--file', os.path.join(common, 'config')], ['--global']):
+        try:
+            value = G.git_output(['config', *source, '--get', 'core.hooksPath'], global_config=True)
+        except G.GuardError:
+            continue
+        if not value:
+            continue
+        if os.path.isabs(value):
+            if not worktree or not _inside(os.path.normpath(value), os.path.normpath(worktree)):
+                continue
+            value = os.path.relpath(os.path.normpath(value), os.path.normpath(worktree))
+        value = os.path.normpath(value).strip(os.sep)
+        if value and not value.startswith('..') and value != '.':
+            found.append(value)
+    return list(dict.fromkeys(found))
+
+
+def _needs_review(path: str, directories: list[str]) -> bool:
+    name = os.path.basename(path)
+    if name in REVIEW_NAMES or any(fnmatch.fnmatchcase(name, pattern) for pattern in REVIEW_PATTERNS):
+        return True
+    parts = path.split('/')
+    for directory in directories:
+        if '/' in directory:
+            if path == directory or path.startswith(directory + '/'):
+                return True
+        elif directory in parts[:-1]:
+            return True
+    return False
+
+
+def changed_paths(common: str, commits: list[str], extra: dict) -> list[tuple[str, str, str]]:
+    """(status, new mode, path) of every path each commit of `commits` changes against each of its parents (a merge
+    against every parent, so it cannot hide a change; a root commit against nothing), read with hardened git in the
+    quarantine view: raw output only, no textconv and no filter."""
+    if not commits:
+        return []
+    env = dict(G.git_environment(common, common), **extra)
+    done = subprocess.run(G.git_argv(['diff-tree', '--stdin', '-r', '-m', '--root', '--no-renames', '--raw', '-z',
+                                      '--no-commit-id', '--no-textconv', '--no-ext-diff']),
+                          input=('\n'.join(commits) + '\n').encode(), capture_output=True, env=env,
+                          timeout=IMPORT_TIMEOUT_S)
+    if done.returncode:
+        raise IsolationError('the run\'s changes cannot be listed: '
+                             + done.stderr.decode(errors='replace').strip()[-G.ERROR_TAIL:])
+    fields = done.stdout.split(b'\0')
+    found, index = [], 0
+    while index < len(fields) - 1:
+        meta = fields[index].decode(errors='replace')
+        if not meta.startswith(':'):
+            index += 1
+            continue
+        words = meta[1:].split()
+        path = fields[index + 1].decode(errors='replace')
+        index += 2
+        if len(words) >= 5:
+            found.append((words[4][:1], words[1], path))
+    return found
+
+
+def _submodule(path: str) -> bool:
+    name = os.path.basename(path).lower().rstrip(' .')
+    return name == '.gitmodules' or name.startswith('gitmod~')
+
+
+def import_checks(record: dict, commits: list[str], extra: dict) -> list[str]:
+    """The paths the supervisor reviews before anything of the run is checked out (design D16.2). Raises
+    IsolationError when a new commit adds or changes a submodule: a gitlink or a `.gitmodules` (design D16.6)."""
+    review, refused = [], []
+    directories = _review_directories(record['common'], record.get('worktree') or '')
+    for status, mode, path in changed_paths(record['common'], commits, extra):
+        if status != 'D' and (mode == '160000' or _submodule(path)):
+            refused.append(path)
+        if _needs_review(path, directories):
+            review.append(path)
+    if refused:
+        raise IsolationError('the run added or changed a submodule (a gitlink or a .gitmodules), which is never '
+                             'imported: ' + ', '.join(sorted(set(refused))[:5]))
+    return sorted(set(review))
+
+
+def _read_head(git_dir: str) -> str | None:
+    try:
+        fd = os.open(os.path.join(git_dir, 'HEAD'), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    with os.fdopen(fd, 'rb') as fh:
+        text = fh.read(HEAD_MAX_BYTES + 1)
+    if len(text) > HEAD_MAX_BYTES:
+        raise IsolationError(f'the HEAD of {git_dir} is longer than {HEAD_MAX_BYTES} bytes')
+    return text.decode(errors='replace').strip()
+
+
+def _checkout_of(git_dir: str, common: str) -> str:
+    """The work tree a git directory belongs to, for the record: the main checkout's parent folder, a linked
+    worktree's `gitdir` file; the git directory itself when neither can be read."""
+    if os.path.normpath(git_dir) == os.path.normpath(common):
+        return os.path.dirname(os.path.normpath(common)) if os.path.basename(common) == '.git' else common
+    try:
+        with open(os.path.join(git_dir, 'gitdir'), 'rb') as fh:
+            pointer = fh.read(HEAD_MAX_BYTES).decode(errors='replace').strip()
+        return os.path.dirname(pointer) if pointer else git_dir
+    except OSError:
+        return git_dir
+
+
+def _checkouts_on(common: str, branch: str) -> list[str]:
+    """The git directories of every checkout of the repository whose `HEAD` names `branch`, found from the common
+    directory by reading `HEAD` files (no discovery through a work tree). A bare main repository has no checkout."""
+    target = f'ref: refs/heads/{branch}'
+    candidates = []
+    try:
+        bare = G.git_output(['rev-parse', '--is-bare-repository'], git_dir=common) == 'true'
+    except G.GuardError:
+        bare = False
+    if not bare:
+        candidates.append(common)
+    worktrees = os.path.join(common, 'worktrees')
+    if os.path.isdir(worktrees) and not os.path.islink(worktrees):
+        candidates += [os.path.join(worktrees, name) for name in sorted(os.listdir(worktrees))]
+    return [git_dir for git_dir in candidates if _read_head(git_dir) == target]
+
+
+def _detach(common: str, branch: str, base: str) -> list[str]:
+    """Detach, at `base`, every checkout that has `branch` checked out (design D16.1): the commit it shows does not
+    change, so its index, its files and any uncommitted work stay as they were when the branch ref moves. Returns
+    the git directories detached; on an error, re-attaches what it detached and raises IsolationError."""
+    detached = []
+    try:
+        for git_dir in _checkouts_on(common, branch):
+            G.git_output(['update-ref', '--no-deref', '-m', 'fallback run import: detached before the branch moves',
+                          'HEAD', base, base], git_dir=git_dir, common=common)
+            detached.append(git_dir)
+    except (G.GuardError, IsolationError, OSError) as exc:
+        _attach(common, branch, base, detached)
+        raise IsolationError(f'a checkout of the branch cannot be detached: {exc}') from None
+    return detached
+
+
+def _attach(common: str, branch: str, base: str, detached: list[str]) -> None:
+    """Undo `_detach` for the checkouts still detached at `base`."""
+    for git_dir in detached:
+        try:
+            if _read_head(git_dir) == base:
+                G.git_output(['symbolic-ref', 'HEAD', f'refs/heads/{branch}'], git_dir=git_dir, common=common)
+        except (G.GuardError, IsolationError, OSError):
+            pass
+
+
 def import_pack(record: dict, exported: dict) -> dict:
     """Move the run's verified commits onto its branch in the developer's repository (design D15.5).
-    {'imported', 'head_after', 'new_commits', 'authorship', 'error'}: `authorship` lists the commits that break the
-    authorship rule, `error` why nothing was imported otherwise."""
+    {'imported', 'head_after', 'new_commits', 'authorship', 'error', 'detached', 'review_paths'}: `authorship` lists
+    the commits that break the authorship rule, `error` why nothing was imported otherwise, `detached` the checkouts
+    detached at the starting commit, `review_paths` what the supervisor reviews before any checkout (design D16).
+    Only the run's branch ref moves; no work tree is written and nothing is pushed."""
     common, base, branch = record['common'], record['base'], record['branch']
-    found = {'imported': False, 'head_after': None, 'new_commits': [], 'authorship': [], 'error': None}
+    found = {'imported': False, 'head_after': None, 'new_commits': [], 'authorship': [], 'error': None,
+             'detached': [], 'review_paths': []}
     if exported.get('error'):
         found['error'] = f'export: {exported["error"]}'
         return found
@@ -264,6 +450,7 @@ def import_pack(record: dict, exported: dict) -> dict:
                                               git_dir=common, timeout=IMPORT_TIMEOUT_S, extra=extra)
         if found['authorship']:
             return found
+        found['review_paths'] = import_checks(record, found['new_commits'], extra)
         current = _branch_tip(record)
         if current != base:
             raise IsolationError(f'the branch moved during the run (now {str(current)[:12]}); nothing was imported')
@@ -271,59 +458,23 @@ def import_pack(record: dict, exported: dict) -> dict:
         incoming = os.path.join(quarantine, 'pack')
         for name in sorted(os.listdir(incoming), key=lambda item: (item.endswith('.idx'), item)):
             os.rename(os.path.join(incoming, name), os.path.join(pack_dir, name))
-        worktree = record['worktree']
-        checked_out = False
-        if os.path.isdir(worktree):
-            try:
-                checked_out = G.git_output(['symbolic-ref', '-q', 'HEAD'], cwd=worktree) == f'refs/heads/{branch}'
-            except G.GuardError:
-                checked_out = False
-        if checked_out:
-            # The developer's checkout follows its branch, with the developer's own configuration for filters.
-            G.git_output(['merge', '--ff-only', '--quiet', tip], cwd=worktree, global_config=True,
-                         timeout=IMPORT_TIMEOUT_S)
-        else:
+        # The ref only (design D16.1): no merge, no checkout, so no filter, hook or attribute the run wrote is ever
+        # resolved and no file of the run lands in a work tree. A checkout on the branch is detached first.
+        detached = _detach(common, branch, base)
+        try:
             G.git_output(['update-ref', '-m', 'fallback run import', f'refs/heads/{branch}', tip, base],
                          git_dir=common)
-        found.update(imported=True, head_after=_branch_tip(record))
+        except G.GuardError:
+            _attach(common, branch, base, detached)
+            raise
+        found.update(imported=True, head_after=_branch_tip(record),
+                     detached=[_checkout_of(git_dir, common) for git_dir in detached])
     except (IsolationError, G.GuardError, OSError, subprocess.SubprocessError) as exc:
         found['error'] = str(exc)[:300]
     finally:
         if quarantine:
             shutil.rmtree(quarantine, ignore_errors=True)
     return found
-
-
-# ------------------------------------------------------------------ push, with the developer's configuration
-
-def push(record: dict) -> dict:
-    """Push the run's branch to its configured remote (else `origin`) from the developer's worktree, with the
-    developer's own configuration, credentials and hooks; never forced (design D15.6). {'pushed', 'remote', 'error'}."""
-    branch = record['branch']
-    where = record['worktree'] if os.path.isdir(record['worktree']) else record['common']
-    remote = None
-    try:
-        remote = G.git_output(['config', '--get', f'branch.{branch}.remote'], cwd=where, global_config=True) or None
-    except G.GuardError:
-        remote = None
-    if not remote or remote == '.':
-        try:
-            remotes = G.git_output(['remote'], cwd=where, global_config=True).split()
-        except G.GuardError:
-            remotes = []
-        remote = 'origin' if 'origin' in remotes else None
-    if not remote:
-        return {'pushed': False, 'remote': None, 'error': 'the repository has no remote'}
-    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
-    env['GIT_TERMINAL_PROMPT'] = '0'
-    try:
-        done = subprocess.run(['git', '-C', where, 'push', '--quiet', remote,
-                               f'refs/heads/{branch}:refs/heads/{branch}'], capture_output=True, text=True, env=env,
-                              timeout=PUSH_TIMEOUT_S, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError) as exc:
-        return {'pushed': False, 'remote': remote, 'error': str(exc)[:200]}
-    return {'pushed': done.returncode == 0, 'remote': remote,
-            'error': None if done.returncode == 0 else done.stderr.strip()[-300:]}
 
 
 # ------------------------------------------------------------------ destruction
@@ -391,11 +542,12 @@ def settle(run_id: str, between=None) -> dict:
     """Export, import with every check and remove the clone of a run that has ended, however it ended. `between`,
     when given, runs after the export and before the import with the record (the runner's check: what it does to
     the clone cannot change what is imported). The runner calls it, and so do `recover_lost` and `stop`; none of
-    them pushes here. {'imported', 'head_after', 'new_commits', 'authorship', 'error', 'clone_removed'}."""
+    them pushes (design D16.2). {'imported', 'head_after', 'new_commits', 'authorship', 'error', 'detached',
+    'review_paths', 'clone_removed'}."""
     record = load(run_id)
     if record is None:
         return {'imported': False, 'head_after': None, 'new_commits': [], 'authorship': [], 'error': NO_RECORD,
-                'clone_removed': True}
+                'detached': [], 'review_paths': [], 'clone_removed': True}
     try:
         exported = export(record, runs.run_dir(run_id))
         if between is not None:
@@ -418,9 +570,11 @@ def describe(found: dict) -> list[str]:
         lines.append(f'runner: authorship: {problem}')
     if found.get('clone_removed') is False:
         lines.append('runner: the private repository of the run could not be removed')
-    pushed = found.get('push')
-    if pushed:
-        lines.append('runner: pushed to ' + str(pushed.get('remote')) if pushed.get('pushed')
-                     else f'runner: not pushed: {pushed.get("error")}')
+    for checkout in found.get('detached') or []:
+        lines.append(f'runner: {checkout} was detached at the commit the run started from; nothing was checked out')
+    if found.get('review_paths'):
+        lines.append('runner: review before any checkout: ' + ', '.join(found['review_paths'][:20]))
+    if found.get('imported') and found.get('new_commits'):
+        lines.append('runner: not published: the supervisor pushes the branch after reviewing it')
     return lines
 
