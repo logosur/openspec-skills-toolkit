@@ -207,6 +207,19 @@ def settle(data: dict) -> dict:
     findings = {'refs_restored': [], 'authorship': [], 'head_after': None}
     base = runs.run_dir(data['id'])
     snapshot = runs.read_json(os.path.join(base, 'refs.json'))
+    if isinstance(snapshot, dict) and 'refs' in snapshot and snapshot.get('version') != G.SNAPSHOT_VERSION:
+        # A record of the older format (a run in flight when the module was updated): its refs are still put back,
+        # with the common directory found again, and its commits are not trusted.
+        try:
+            legacy = dict(snapshot, common=G.common_dir(data['cwd']), branch=data['branch'], version=None)
+            left = G.after(legacy)
+            for key in ('refs', 'symbolic'):   # that format did not record remote-tracking refs
+                left[key] = {name: value for name, value in left[key].items() if not name.startswith(G.REMOTE_PREFIX)}
+            findings['refs_restored'] = G.restore(legacy, left)
+        except (G.GuardError, OSError, KeyError) as exc:
+            findings['refs_restored'] = [{'kind': 'ref', 'ref': '(all)', 'before': None, 'after': None,
+                                          'restored': False, 'error': str(exc)[:200]}]
+        snapshot = None
     if not snapshot or snapshot.get('version') != G.SNAPSHOT_VERSION:
         findings['authorship'] = ['no record of the repository was taken before the model started; '
                                   'its commits were not checked']
@@ -305,7 +318,7 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
         model_output = redact(f'runner: cannot record the refs of the repository: {snapshot_error}\n', cfg)
     else:
         try:
-            # The gate of the run reads the run's record by this id: the boundary of a push's commits (D14.4).
+            # The gate of the run reads the run's record by this id: the boundary of a push's commits (D14.5).
             model_exit, stdout_text, stderr_text, timed_out = run_model(
                 launcher, data['cwd'], prompt, timeout_seconds(cfg), env=dict(os.environ, FALLBACK_MODE_RUN_ID=run_id))
             provider_error = redact(stderr_text, cfg)
