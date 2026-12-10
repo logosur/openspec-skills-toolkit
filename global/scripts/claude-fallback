@@ -467,7 +467,8 @@ def main(argv: list[str]) -> int:
             relay.close()
             relay_gate_log(gate_log, state_dir)
     finally:
-        shutil.rmtree(temporary, ignore_errors=True)
+        # whatever modes the run left (a stop may cut this short: the runner, then the queue, remove the rest)
+        B.remove_tree(temporary)
 
 
 GATE_LOG_MAX_BYTES = 256 * 1024

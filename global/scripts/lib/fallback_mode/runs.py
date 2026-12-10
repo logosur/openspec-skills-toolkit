@@ -14,10 +14,11 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from . import paths, state as S
+from . import paths, sandbox as B, state as S
 
 try:
     from project_override import flag as _project_flag
@@ -436,7 +437,46 @@ def dispatch(cfg: dict, now: float, script: str) -> list[str]:
             running.append(row)
             busy_projects.add(row.get('project'))
             busy_trees.add(row.get('cwd'))
+    # outside the queue's lock: removing a large tree takes time, and each directory's own lock says who uses it
+    sweep_temporaries(rows)
     return started
+
+
+# How old a launcher or check temporary directory must be before the sweep looks at it: its maker takes its lock
+# right after making it (design D18.9).
+TEMP_SWEEP_GRACE_S = 120
+
+
+def sweep_temporaries(rows: list[dict], now: float | None = None) -> list[str]:
+    """Remove the launcher and check temporary directories of this queue's runs that no living process holds (design
+    D18.9): a run's runner removes its own when each phase ends, but a runner, a launcher or a check killed outright
+    leaves them. Only a directory whose name carries the id of one of `rows` that is not running is a candidate, and
+    it is left while its maker holds its lock or while it is younger than `TEMP_SWEEP_GRACE_S`: another queue's
+    directories, a directory without a run id (an interactive launcher's) and the private clones (`recover_lost`'s)
+    are never touched. The names removed."""
+    ended = {row.get('id') for row in rows if row.get('status') != 'running'}
+    now = time.time() if now is None else now
+    try:
+        root = B.runs_temp_root()
+        names = os.listdir(root)
+    except (OSError, ValueError):
+        return []
+    removed = []
+    for name in sorted(names):
+        if not name.startswith((B.CLI_TEMPORARY_PREFIX, B.CHECK_TEMPORARY_PREFIX)):
+            continue
+        if B.temporary_run_id(name) not in ended:
+            continue
+        path = os.path.join(root, name)
+        try:
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(info.st_mode) or now - max(info.st_mtime, info.st_ctime) < TEMP_SWEEP_GRACE_S:
+            continue
+        if B.sweep_temporary(path):
+            removed.append(name)
+    return removed
 
 
 # What a model reads of a run is data (design D16.3): these fields of `result.json` hold text the run wrote or that is

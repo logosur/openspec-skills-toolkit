@@ -224,7 +224,14 @@ def bounded_run(argv: list[str], timeout: float, cwd: str | None = None, env: di
     process.wait()
     _kill_group(process, grace=2.0)   # whatever the process left behind in its group goes with it
     code = 124 if stopped == 'timeout' else process.returncode
-    return code, out.text(), err.text(), stopped
+    texts = out.text(), err.text()
+    for stream in (process.stdin, process.stdout, process.stderr):
+        try:
+            if stream is not None:
+                stream.close()
+        except OSError:
+            pass
+    return code, *texts, stopped
 
 
 # The reasons the disk watchdog stops a process with (design D18): after one of them the model's work is not checked,
@@ -504,7 +511,7 @@ def run_check(run_id: str, data: dict, cfg: dict, work: str) -> tuple[int, str]:
     (design D18): its time, its output, no file past `runs.disk_max_mib`, no process past `runs.check_memory_max_mib`
     of address space, and the disk watchdog over the clone and its own temporary directory."""
     try:
-        temporary = B.run_temporary('fallback-check-')
+        temporary = B.run_temporary(B.check_temporary_prefix(run_id))
     except (ValueError, OSError) as exc:
         return 126, f'runner: the check was not run: it cannot be sandboxed ({exc})\n'
     try:
@@ -527,7 +534,7 @@ def run_check(run_id: str, data: dict, cfg: dict, work: str) -> tuple[int, str]:
             code = 125   # stopped, never a pass
         return code, out + err + (f'\n{note}\n' if note else '')
     finally:
-        shutil.rmtree(temporary, ignore_errors=True)
+        B.remove_tree(temporary)   # whatever modes the check left (design D18.9)
 
 
 def _kill_group(process: subprocess.Popen, grace: float = 10.0) -> None:
@@ -545,6 +552,14 @@ def _kill_group(process: subprocess.Popen, grace: float = 10.0) -> None:
             except (ProcessLookupError, PermissionError):
                 return
             time.sleep(0.1)
+
+
+def remove_cli_temporaries(run_id: str) -> None:
+    """Remove what the launcher of the run left in its temporary directory once the model's process group is gone
+    (design D18.9): its own removal may have been cut short by a stop or a kill, or defeated by the modes the model
+    left. One still held by a living process is left to the queue's sweep."""
+    for path in B.cli_temporaries(run_id):
+        B.sweep_temporary(path)
 
 
 def run_model(launcher: list[str], cwd: str, prompt: str, timeout: float, env: dict | None = None,
@@ -658,6 +673,7 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
             model_exit = 127
             reason = 'launcher_error'
             model_output = redact(f'runner: cannot execute the launcher: {exc}\n', cfg)
+        remove_cli_temporaries(run_id)
         checked = {}
 
         def check(rec):
