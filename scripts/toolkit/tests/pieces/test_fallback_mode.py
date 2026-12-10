@@ -7213,6 +7213,62 @@ class RunDiskBoundTests(RunBase):
         cfg = C.load()
         self.assertEqual(runs.unit_bounds(cfg), ['--property=TasksMax=77', '--property=MemorySwapMax=0M'])
 
+    def watched_run(self, script, timeout=40, **runs_over):
+        """`script` (Python) run by `bounded_run` in a fresh clone under its disk watchdog, with the runner's own
+        poll intervals: (seconds taken, why it was stopped, output)."""
+        clone = os.path.join(self.tmp, f'clone-{len(os.listdir(self.tmp))}')
+        os.makedirs(clone)
+        cfg = C.load()
+        cfg['runs'] = dict(cfg['runs'], **dict({'disk_max_mib': 1, 'disk_min_free_mib': 0}, **runs_over))
+        started = time.monotonic()
+        code, out, err, stopped = RUN.bounded_run([sys.executable, '-c', script], timeout, cwd=clone,
+                                                  watchdog=RUN.disk_watchdog(clone, cfg))
+        return time.monotonic() - started, stopped, out + err
+
+    def test_disk_a_burst_is_seen_within_seconds_not_at_the_next_walk(self):
+        """Review eight, minor 1: the free space of the run's disks is read every second, and a loss larger than
+        the room the run had left at the last walk walks the tree at once: a burst past the cap is stopped within
+        seconds, not at the next 30-second walk."""
+        self.assertEqual((RUN.DISK_POLL_S, RUN.DISK_FAST_S), (30, 1))
+        taken, stopped, output = self.watched_run(
+            'import time\n'
+            'time.sleep(1.5)\n'
+            'for index in range(3):\n'
+            '    with open(f"burst-{index}.bin", "wb") as fh:\n'
+            '        fh.write(b"\\1" * (1024 * 1024))\n'
+            'time.sleep(60)\n'
+            'print("NOT-STOPPED")\n')
+        self.assertEqual(stopped, 'disk_cap', output)
+        self.assertLess(taken, 20, 'stopped at the 30-second walk, not by the free-space poll')
+
+    def test_disk_files_held_open_after_deletion_count_toward_the_cap(self):
+        """Review eight, other ways to fool the count: a file the run deletes but keeps open still holds its blocks
+        and no walk sees it; the watchdog counts the deleted files its process tree holds open (every thread's file
+        table), and a tree whose file table it cannot read (a process that made itself non-dumpable) counts as past
+        the cap."""
+        taken, stopped, output = self.watched_run(
+            'import os, threading, time\n'
+            'def hold():\n'
+            '    os.unshare(os.CLONE_FILES)   # a file table of this thread only\n'
+            '    fd = os.open("held.bin", os.O_CREAT | os.O_RDWR)\n'
+            '    os.unlink("held.bin")\n'
+            '    os.write(fd, b"\\1" * (3 * 1024 * 1024))\n'
+            '    time.sleep(60)\n'
+            'threading.Thread(target=hold, daemon=True).start()\n'
+            'time.sleep(60)\n'
+            'print("NOT-STOPPED")\n')
+        self.assertEqual(stopped, 'disk_cap', output)
+        self.assertLess(taken, 35)
+        taken, stopped, output = self.watched_run(
+            'import ctypes, time\n'
+            'ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0)   # PR_SET_DUMPABLE 0\n'
+            'time.sleep(60)\n'
+            'print("NOT-STOPPED")\n', disk_max_mib=64)
+        self.assertEqual(stopped, 'disk_cap', output)
+        # a plain process that holds nothing deleted is not stopped
+        taken, stopped, output = self.watched_run('import time\ntime.sleep(3)\nprint("ENDED")\n', disk_max_mib=64)
+        self.assertEqual((stopped, output.strip()), (None, 'ENDED'))
+
 class HermeticGitTests(unittest.TestCase):
     """A cloud environment exports the owner's identity in `GIT_AUTHOR_*` and `GIT_COMMITTER_*` (and may name a
     configuration or a repository): the tests that failed there run here under such an environment, and pass."""
