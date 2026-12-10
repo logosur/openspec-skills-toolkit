@@ -148,7 +148,7 @@ VIGILANCE_REFERENCE = os.path.join('reference', 'vigilancia.md')
 SIGNAL_SECTION = '### Señales y qué se hace con cada una'
 DEADLINE_SECTION = '### Plazos por defecto'
 TEXT_ONLY = 'ninguno (solo texto)'
-SIGNAL_NAME = re.compile(r'^[A-Z][A-Z_]+$')
+SIGNAL_NAME = re.compile(r'^[A-Z][A-Z_]+(?:-[A-Z]+)*$')   # a hyphen joins the parts of a name: RECYCLE-ROLE
 SIGNAL_SOURCES_EXCLUDED = ('selftest.py', 'lint.py')
 
 

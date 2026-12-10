@@ -191,4 +191,6 @@ supervisión (tú, la de preguntas, la de cierre y tus hijas) debe tener Remote 
 la fila `RCOFF` de `vigilancia.md` (la tarea de reanimación solo lo observa); vigilarlas es responsabilidad tuya. Las que no tienen
 proceso las despiertas solo cuando `RCOFF` te las propone: pasan antes la admisión de memoria y el cupo de la pasada.
 
+Si tu conversación empieza con «Tu conversación se ha reciclado a propósito», no es un fallo ni una compactación: la vaciaste tú con `recycle` para no arrastrar el contexto viejo. El mensaje lleva la orden entera (skill, `beat --skill-seen`, testigo, secciones de estado del registro, cada línea de «Verify on disk before trusting», vigilante, `recycle --picked-up`, un tick y una línea en tu primer parte). El testigo tiene prioridad sobre lo que recuerdes y el registro manda sobre el testigo en el estado; si el testigo falta o no pasa `baton --lint`, es un reingreso normal.
+
 Lo que no esté documentado se escribe `desconocido`, y lo desconocido no está autorizado.

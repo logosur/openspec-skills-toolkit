@@ -122,3 +122,11 @@
     no mira»): vigilar a las sesiones de tu proyecto es responsabilidad tuya. Tampoco vale insistir sin fin con una que la
     app te rechaza a ti (`rc --declined <id>`), ni activarlo en un proyecto en pausa, ni despertar a la vez sesiones sin
     proceso que `RCOFF` no te propuso (las aplazadas esperan a la memoria o a la siguiente pasada).
+62. Vaciarte con trabajo en vuelo (un subagente abierto, un despliegue o una integración, un hijo de shell, un diálogo sin
+    contestar), o a una sesión que el desarrollador lleva en ese momento: `recycle --apply` lo detecta y se niega; no lo
+    esquives vaciando por tu cuenta con `clear_session`.
+63. Copiar el registro dentro del testigo: el testigo no repite estado, solo cita las órdenes abiertas, señala dónde leer y
+    guarda lo que solo está en tu conversación. Tampoco escribirlo «de memoria» sin las comprobaciones de «Verify on disk before
+    trusting».
+64. Dar por hecho un vaciado que no has visto: `cleared_at` sale solo de que la app ya no muestre tu sesión de CLI anterior;
+    si el desarrollador escribe antes, el reciclaje queda como no hecho y sigues con tu contexto.
