@@ -12,8 +12,13 @@ While it exists:
     written down; a prompt the developer types goes through, with a note that the project is paused;
   * `supervisor-lock wait` holds instead of timing out, and prints `RESUMED` when the pause ends; the watchdog neither
     alerts on nor nudges the project; the Stop hook lets its supervisor end a turn;
-  * `session-nudge` and the account-switch resume list leave its sessions out;
+  * `session-nudge` leaves its sessions out;
   * its global routines stay disabled.
+One automated prompt does go through (2026-12-10, his order: account switches cover «todos los proyectos, todas las
+sesiones»): the account-switch resume (`account_switch_marker`) to a session listed in the live switch event
+(`switch_notice`). account-switch lists a paused project's sessions only when they had work of his in flight (cut
+mid-turn, background tasks killed, a questions dialog lost), never its sleeping supervisor, and their text says that the
+pause still holds. Every other automated prompt is blocked as before.
 
 Which sessions are "paused" (and woken on resume): those busy when the pause began, every supervisor that held a lock
 of the project (one per declared subproject, a pause covers the whole repository), and every session whose automated
@@ -80,7 +85,7 @@ def _toolkit_config(piece, defaults):
 CONFIG = _toolkit_config('supervision', {'project_resume_marker': '[reanudar proyecto]',
                                          'account_switch_marker': '[cambio de cuenta]', 'presence_min': 20,
                                          'supervisor_revive_marker': '[reanimar supervisora]',
-                                         'supervisor_revive_valid_s': 1800})
+                                         'supervisor_revive_valid_s': 1800, 'account_switch_ttl_s': 21600})
 RESUME_MARKER = CONFIG['project_resume_marker']
 PRESENCE_MIN = CONFIG['presence_min'] if isinstance(CONFIG.get('presence_min'), (int, float)) and CONFIG['presence_min'] > 0 else 20
 EXIT_REFUSED = 3
@@ -635,6 +640,34 @@ def reload_notice(payload, session):
     return False
 
 
+def switch_event_path():
+    return os.path.join(os.environ.get('ACCOUNT_SWITCH_STATE') or os.path.expanduser('~/.claude/state/account-switch'),
+                        'event.json')
+
+
+def switch_notice(payload, ids):
+    """True when the prompt is the account-switch resume (its marker) and one of `ids` (the session's local_ and CLI
+    ids) is listed in the switch event, which is younger than `account_switch_ttl_s` (counted from `not_before` when
+    the new account had no usage). 2026-12-10: account-switch lists a paused project's sessions that had work of his in
+    flight, and this lets exactly that message through; cross-project-message-gate already checked who sent it. `done`
+    is not checked on purpose: the claimant may close the event before a woken session reads its prompt."""
+    marker = CONFIG['account_switch_marker']
+    prompt = payload.get('prompt')
+    if not isinstance(prompt, str) or marker not in prompt:
+        return False
+    event = read_json(switch_event_path())
+    if not isinstance(event, dict):
+        return False
+    at = event.get('at') if isinstance(event.get('at'), (int, float)) else 0
+    start = max(at, event.get('not_before') if isinstance(event.get('not_before'), (int, float)) else 0)
+    ttl = CONFIG['account_switch_ttl_s'] if isinstance(CONFIG.get('account_switch_ttl_s'), (int, float)) else 21600
+    if not at or not at <= time.time() or time.time() - start >= ttl:
+        return False
+    wanted = {i for i in ids if isinstance(i, str) and i}
+    return any(isinstance(s, dict) and wanted & {s.get('sessionId'), s.get('cliSessionId')}
+               for s in event.get('sessions') or [])
+
+
 def host_id(payload):
     """The app's local_ id of the hook's session, from the CLI registry; the CLI id when there is none."""
     sid = payload.get('session_id') or ''
@@ -681,6 +714,11 @@ def hook_decide(payload):
             f'El proyecto {data["name"]} está en pausa por orden del desarrollador desde {since}, y sigue en pausa. Este '
             f'aviso es solo para recargar la skill: no reanudes el proyecto ni lances sesiones ni toques rutinas. La '
             f'reanudación la decide él, con `project-pause resume --order`.')}})
+    if switch_notice(payload, (host_id(payload), payload.get('session_id'))):
+        return json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': (
+            f'El proyecto {data["name"]} está en pausa por orden del desarrollador desde {since}, y sigue en pausa. Este '
+            f'aviso del cambio de cuenta solo te devuelve lo que él te había pedido en esta sesión antes del cambio: '
+            f'termina eso y nada más. No reanudes el proyecto, no lances ni despiertes sesiones y no toques rutinas.')}})
     record_block(data, payload)
     return json.dumps({'decision': 'block',
                        'reason': f'Proyecto {data["name"]} en pausa desde {since} por orden del desarrollador: este '
@@ -760,6 +798,35 @@ def cmd_self_test(_args):
               'decision' not in out and 'en pausa' in out['hookSpecificOutput']['additionalContext'])
         check('hook: another project is untouched', hook_decide(dict(auto, cwd=other)) == '')
         check('hook: a resume message is not human', not is_human(dict(auto, prompt=RESUME_MARKER + ' sigue')))
+        # 2026-12-10: the account-switch resume reaches a paused session that the live switch event lists, and only it
+        old_switch = os.environ.get('ACCOUNT_SWITCH_STATE')
+        os.environ['ACCOUNT_SWITCH_STATE'] = os.path.join(tmp, 'switch')
+        try:
+            os.makedirs(os.environ['ACCOUNT_SWITCH_STATE'])
+            write_json(switch_event_path(), {'at': time.time() - 60, 'done': True, 'sessions': [
+                {'sessionId': 'local_sw', 'cliSessionId': 'cli-sw', 'kind': 'soft', 'paused': True}]})
+            switch = dict(auto, session_id='cli-sw', prompt=CONFIG['account_switch_marker'] + ' sigue')
+            out = json.loads(hook_decide(switch))
+            check('hook: the switch resume reaches a listed paused session, with a note',
+                  'decision' not in out and 'sigue en pausa' in out['hookSpecificOutput']['additionalContext'])
+            check('hook: the switch resume is still not his order', not is_human(switch))
+            blocked = len(read_json(marker_path('repo-test'))['blocked'])
+            check('hook: the switch resume to an unlisted session is blocked',
+                  json.loads(hook_decide(dict(switch, session_id='cli-other'))).get('decision') == 'block')
+            check('hook: another automated prompt to the listed session is blocked',
+                  json.loads(hook_decide(dict(switch, prompt='<task-notification> x'))).get('decision') == 'block')
+            write_json(switch_event_path(), {'at': time.time() - CONFIG['account_switch_ttl_s'] - 60, 'sessions': [
+                {'sessionId': 'local_sw', 'cliSessionId': 'cli-sw', 'kind': 'soft', 'paused': True}]})
+            check('hook: an expired switch event lets nothing through',
+                  json.loads(hook_decide(switch)).get('decision') == 'block')
+            data = read_json(marker_path('repo-test'))
+            data['blocked'] = data['blocked'][:blocked]   # the later checks count the blocked sessions
+            write_json(marker_path('repo-test'), data)
+        finally:
+            if old_switch is None:
+                os.environ.pop('ACCOUNT_SWITCH_STATE', None)
+            else:
+                os.environ['ACCOUNT_SWITCH_STATE'] = old_switch
         check('wake: busy, supervisor and blocked, once each',
               to_wake(read_json(marker_path('repo-test'))) == ['local_busy', 'local_sup', 'cli-x'])
         write_json(os.path.join(home(), 'resume-repo-test.json'),
