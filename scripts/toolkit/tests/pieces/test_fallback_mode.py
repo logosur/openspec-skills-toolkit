@@ -5989,6 +5989,43 @@ except OSError:
         self.assertEqual((row['status'], row['reason']), ('stopped', 'stopped'))
         self.assertFalse(os.path.lexists(record['root']))
 
+    def test_run_guard_a_settler_whose_main_thread_ended_while_another_runs_still_lives(self):
+        """Review twelve, minor 5: a process whose main thread ended (`pthread_exit`) while another of its threads
+        runs shows `Z` in `/proc/<pid>/stat` too, and counted as dead: a tick could take its run over while it still
+        settled. It lives while `/proc/<pid>/task` holds another thread, and is dead once that one ends too."""
+        child = subprocess.Popen([sys.executable, '-c', (
+            'import ctypes, sys, threading\n'
+            'threading.Thread(target=sys.stdin.read).start()\n'
+            'ctypes.CDLL(None).pthread_exit(None)\n')], stdin=subprocess.PIPE)
+        self.addCleanup(lambda: child.poll() is None and (child.kill(), child.wait()))
+
+        def state():
+            try:
+                with open(f'/proc/{child.pid}/stat', 'rb') as fh:
+                    return fh.read().rsplit(b')', 1)[1].split()[0], len(os.listdir(f'/proc/{child.pid}/task'))
+            except OSError:
+                return None, 0
+        start = None
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if start is None:
+                start = runs._process_start(child.pid)
+            if state()[0] == b'Z':
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(start)
+        self.assertEqual(state(), (b'Z', 2))
+        row = {'settler': {'pid': child.pid, 'start': start}}
+        self.assertEqual(runs._process_start(child.pid), start)
+        self.assertTrue(runs.settler_alive(row))
+        child.stdin.close()   # the other thread ends; nobody reaps the process until the cleanup
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and state()[1] > 1:
+            time.sleep(0.05)
+        self.assertEqual(state(), (b'Z', 1))
+        self.assertFalse(runs.settler_alive(row))
+        child.wait(timeout=30)
+
     def refs_of(self, run_id):
         out = self.git(self.repo, 'for-each-ref', '--format=%(refname) %(objectname)', f'refs/fallback/{run_id}/')
         return dict(line.split() for line in out.splitlines())
