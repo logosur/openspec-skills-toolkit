@@ -472,6 +472,7 @@ def export(record: dict, out_dir: str, cfg: dict | None = None) -> dict:
                                           '-c', 'pack.writeBitmapHashCache=false', 'pack-objects', '--stdout',
                                           '--revs', '--delta-base-offset', '-q'],
                         stdin=f'{tip}\n^{base}\n'.encode(), stdout=fd)
+            os.fsync(fd)   # on the disk before the mark `exported` says it is there (the twelfth review)
         finally:
             os.close(fd)
         found['pack'] = path
@@ -820,6 +821,35 @@ def _quarantine_ref(common: str, run_id: str) -> str:
     return f'{prefix}{max(numbers, default=0) + 1}'
 
 
+def _sync_ref(common: str, ref: str) -> None:
+    """Flush a ref just written to the disk, whatever version of git wrote it, before the mark `removing` records
+    it (the twelfth review): its loose file and each directory from it up to the repository's, the packed refs, and
+    a reftable stack. Best effort: the ref exists, and a failed flush must not report it as not imported."""
+    names = [os.path.join(common, *ref.split('/')), os.path.join(common, 'packed-refs')]
+    reftable = os.path.join(common, 'reftable')
+    if os.path.isdir(reftable) and not os.path.islink(reftable):
+        names += [os.path.join(reftable, name) for name in os.listdir(reftable)]
+    directories = [reftable]
+    directory = os.path.dirname(names[0])
+    while _inside(directory, common):
+        directories.append(directory)
+        if os.path.normpath(directory) == os.path.normpath(common):
+            break
+        directory = os.path.dirname(directory)
+    for path in names:
+        try:
+            if os.path.isfile(path) and not os.path.islink(path):
+                _fsync(path)
+        except OSError:
+            pass
+    for path in directories:
+        try:
+            if os.path.isdir(path) and not os.path.islink(path):
+                _fsync(path, directory=True)
+        except OSError:
+            pass
+
+
 def import_pack(record: dict, exported: dict, cfg: dict | None = None) -> dict:
     """Store the run's verified commits under a quarantine ref of the developer's repository (design D15.5, D17.1).
     {'imported', 'head_after', 'quarantine_ref', 'new_commits', 'authorship', 'error', 'review_paths'}: `authorship`
@@ -865,12 +895,19 @@ def import_pack(record: dict, exported: dict, cfg: dict | None = None) -> dict:
         ref = _quarantine_ref(common, record.get('run') or '')
         pack_dir = os.path.join(common, 'objects', 'pack')
         incoming = os.path.join(quarantine, 'pack')
-        for name in sorted(os.listdir(incoming), key=lambda item: (item.endswith('.idx'), item)):
+        moved = sorted(os.listdir(incoming), key=lambda item: (item.endswith('.idx'), item))
+        for name in moved:
             os.rename(os.path.join(incoming, name), os.path.join(pack_dir, name))
+        # the objects are on the disk, under their names in the store, before a ref names them (the twelfth review)
+        for name in moved:
+            _fsync(os.path.join(pack_dir, name))
+        _fsync(pack_dir, directory=True)
         # One new ref outside refs/heads, created only if it does not exist (design D17.1): no branch moves, no
-        # checkout is detached or written, so nothing the run wrote is resolved, checked out or run.
-        G.git_output(['update-ref', '-m', 'fallback run import (quarantine)', ref, tip, '0' * len(tip)],
-                     git_dir=common)
+        # checkout is detached or written, so nothing the run wrote is resolved, checked out or run. Git flushes it
+        # (`core.fsync=reference`, a component older versions ignore with a warning), and so does `_sync_ref`.
+        G.git_output(['-c', 'core.fsync=reference', 'update-ref', '-m', 'fallback run import (quarantine)', ref, tip,
+                      '0' * len(tip)], git_dir=common)
+        _sync_ref(common, ref)
         found.update(imported=True, head_after=tip, quarantine_ref=ref)
     except (IsolationError, G.GuardError, OSError, subprocess.SubprocessError) as exc:
         found['error'] = str(exc)[:300]
