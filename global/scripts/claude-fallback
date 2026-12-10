@@ -198,7 +198,11 @@ def main(argv: list[str]) -> int:
     del caller_servers
     args = [arg for arg in args if arg != '--strict-mcp-config']
     denies = [*cfg['deny_tools'], *caller_denies]
-    temporary = tempfile.mkdtemp(prefix='fallback-cli-')
+    try:   # outside every Claude temporary root: those are denied to the run (design D13.3)
+        temporary = tempfile.mkdtemp(prefix='fallback-cli-', dir=B.temporary_base())
+    except ValueError as exc:
+        print(f'claude-fallback: {exc}; refusing to start', file=sys.stderr)
+        return 3
     identity = git_identity(os.getcwd())
     try:
         # The child gets a private home (design D12): from the user's home the CLI would load the global instruction
@@ -218,6 +222,7 @@ def main(argv: list[str]) -> int:
             'DISABLE_ERROR_REPORTING': '1',
             'HOME': private_home,
             'TMPDIR': temporary,
+            'CLAUDE_CODE_TMPDIR': temporary,   # the child's own temporary root, inside the run's directory
             # The private home would hide these from the gate that runs in the child: it still reads the machine's
             # config piece, keeps its records with the module's state and knows where the question queue lives. The
             # sandbox denies the config piece and the queue to the run itself.
