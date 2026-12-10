@@ -508,20 +508,28 @@ now defeats it; the probes were re-run against the final head.
    commit there a merge of a foreign commit. *Decision:* two layers. (a) The settings carry `denyWrite`
    (`sandbox.git_write_denials`): every top-level entry of the common directory except `objects`, `refs`, `logs`,
    `worktrees` and `packed-refs`; the state files git acts on, denied even when absent; `objects/info/alternates`
-   and the commit-graph; every other worktree's directory whole; the run's own `commondir`, `gitdir` and
+   and the commit-graph chain; every other worktree's directory whole; the run's own `commondir`, `gitdir` and
    `config.worktree`; and the worktree's `.git`. Measured with Claude Code 2.1.339: an existing path becomes
-   read-only (EROFS), an absent one gets an unreadable mask that the CLI removes; masking an absent `packed-refs`
-   breaks every ref operation and masking the common `commondir` breaks `git fsck`, so those two are left to the
-   second layer. With the list, commit, log, status, diff, stash, a rebase of the run's branch, the worktree list
-   and a push all work. (b) The runner records the state files of the common directory and of every other
+   read-only (EROFS); an absent one gets an unreadable mask, an empty file or directory that exists on the disk for
+   as long as the run works and that the CLI removes at its end. Masking an absent `packed-refs` breaks every ref
+   operation and masking the common `commondir` breaks `git fsck`, so those are left to the second layer. So are
+   the names whose mere empty presence changes the developer's git in the main checkout during the run (measured
+   one by one): `MERGE_HEAD` («still merging»), `BISECT_LOG` («bisecting»), `rebase-merge` and `rebase-apply` (a
+   rebase refused), `objects/info/commit-graph` (an error on every command) and `index` (fatal); every other name
+   denied while absent leaves git's behaviour unchanged when empty. With the list, commit, log, status, diff,
+   stash, a rebase of the run's branch, the worktree list and a push all work, and the main checkout shows nothing
+   under way while a run works. (b) The runner records the state files of the common directory and of every other
    worktree's directory (digests and content up to 256 KiB, directories expanded file by file) and the top-level
    listing; at the end a file the run created is moved into `runs/<id>/displaced/` (kept, never deleted), one it
-   changed or removed is written back, and the run fails with the new reason `git_state`. `index`, and a change to
-   an existing `ORIG_HEAD` or `FETCH_HEAD`, are reported only (the developer's own work in the main checkout
-   rewrites them); a new empty entry is the CLI's own mask and is left. A new top-level name of the common
-   directory cannot be denied by the first layer (the directory holds the refs a commit writes) and is moved aside
-   by the second. *Residual:* an empty file planted where git expects content (an empty `MERGE_HEAD`) is left as a
-   mask; it can make the next git command there fail, never run code or change history.
+   changed or removed is written back, and the run fails with the new reason `git_state`. `index`, `ORIG_HEAD` and
+   `FETCH_HEAD` are reported only (the developer's own work rewrites them, and the first layer refuses them to the
+   run). A new empty entry is the CLI's own mask and is left, except the names above, which the CLI never masks: an
+   empty one of those is the run's and is moved aside. A new top-level name of the common directory cannot be
+   denied by the first layer (the directory holds the refs a commit writes) and is moved aside by the second.
+   *Residual:* a merge, bisect or rebase the developer starts in another checkout of the same repository while a
+   run works is taken for the run's: it is moved aside (kept in the run's directory, the run fails `git_state`) and
+   the supervisor puts it back. The CLI's own masks (`config.worktree`, `NOTES_MERGE_WORKTREE`, `remotes`, empty
+   `.claude-sandbox-noreplace` folders) stay empty on the disk after a run; git ignores them.
 3. **Grafts, a shallow file and replace refs hid a foreign commit from the authorship check.** *Decision:* the walk
    is `rev-list --stdin` with the hardened call (no replace objects, no grafts, no shallow file, no commit-graph),
    from the run's branch and excluding the commit it started from plus every commit a ref named before the run (the
@@ -556,5 +564,7 @@ now defeats it; the probes were re-run against the final head.
    `HEAD` files and state files are compared with that record just before being written. A ref moved again is left
    as found and reported. A recovered run has no after-record: it is compared with the values found at recovery,
    so a legitimate move between the runner's death and the next dispatch can still be undone; `result.json` keeps
-   both values so it can be re-applied.
+   both values so it can be re-applied. A record of the older format (a run in flight when this version lands) still
+   has its refs put back, from the common directory found again and without touching remote-tracking refs, and its
+   commits fail the run (`authorship`): it holds no identity to check them against.
 8. **The model's sandbox saw the system `/tmp` and `/var/tmp`** (minor 3). Answered by 4.

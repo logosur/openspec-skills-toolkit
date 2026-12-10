@@ -274,13 +274,17 @@ the review and now defeats it.
   control that the plant runs a program for ordinary git),
   `RunGuardHardeningTests.test_run_guard_the_check_cannot_rewrite_the_worktrees_git_pointer` (probe test_c end to
   end), `RunGuardHardeningTests.test_run_guard_the_check_needs_a_git_pointer_and_gets_private_temporary_directories`,
-  `RunGuardHardeningTests.test_run_guard_a_snapshot_without_the_recorded_directories_fails_closed`.
+  `RunGuardHardeningTests.test_run_guard_a_snapshot_without_the_recorded_directories_fails_closed` (a record of the
+  older format: refs put back, remote-tracking refs left alone, commits not trusted).
 - [x] 15.2 The common git directory is written only where a run works (`denyWrite`), and files planted there are
   moved aside with reason `git_state` (D14.2). Check:
   `LauncherContextRealCliTests.test_launcher_real_cli_the_common_git_directory_is_written_only_where_a_run_works`
-  (the real CLI: commit, log, status, diff, stash, rebase, worktree list and push work; sixteen plants refused; the
-  main checkout's next commit has one parent),
-  `RunGuardHardeningTests.test_run_guard_files_planted_in_the_common_git_directory_are_moved_aside`.
+  (the real CLI: commit, log, status, diff, stash, rebase, worktree list and push work; fifteen plants refused by
+  the sandbox and the other two moved aside; the main checkout's next commit has one parent),
+  `RunGuardHardeningTests.test_run_guard_files_planted_in_the_common_git_directory_are_moved_aside`,
+  `LauncherContextRealCliTests.test_launcher_real_cli_the_main_checkout_stays_usable_while_a_run_works` (no mask
+  that makes git report a merge, bisect or rebase under way appears on the disk during a run; the developer's
+  `status`, `log`, `fsck` and `rebase` are clean after it).
 - [x] 15.3 The authorship check walks the history the objects hold and hashes every commit again (D14.3). Check:
   `RunGuardHardeningTests.test_run_guard_authorship_sees_the_history_the_objects_hold` (one subtest each for grafts,
   a shallow file and a replace ref, each with a control that the plant hides the commit from ordinary git).
