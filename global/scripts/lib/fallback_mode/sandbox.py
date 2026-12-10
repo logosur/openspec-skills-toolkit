@@ -77,6 +77,88 @@ def bwrap_path(env: dict) -> str | None:
     return os.path.realpath(found) if found else None
 
 
+MIB = 1 << 20
+# The private temporary file systems of every sandbox of a run (design D18.9). Each has a size, so the kernel refuses
+# a write past it (ENOSPC); the model's and the check's are as large as the run's configuration says, and its disk cap
+# counts them. A sandbox that only reads (a probe, the export's git) gets the scratch size; a hidden directory a page.
+TMPFS_MOUNTS = ('/tmp', '/var/tmp', '/dev/shm')
+SCRATCH_TMPFS_BYTES = 1 * MIB
+HIDDEN_TMPFS_BYTES = 4096
+
+
+def tmpfs_bytes(runs_cfg: dict) -> int:
+    """The size of each private temporary file system of the model's and the check's sandboxes: `runs.tmpfs_max_mib`,
+    at most an eighth of `runs.disk_max_mib`, in whole pages (one at least). The three of a sandbox never take more
+    than three eighths of the cap."""
+    size = int(min(runs_cfg['tmpfs_max_mib'] * MIB, runs_cfg['disk_max_mib'] * MIB / 8))
+    return max(4096, size - size % 4096)
+
+
+def tmpfs_reserve(runs_cfg: dict) -> int:
+    """What the private temporary file systems of one sandbox hold at most together: the part of the disk cap that
+    the watchdog leaves to them where it cannot measure them (design D18.9)."""
+    return len(TMPFS_MOUNTS) * tmpfs_bytes(runs_cfg)
+
+
+def private_tmpfs(size: int) -> list[str]:
+    """bubblewrap arguments for a sandbox's own `/tmp`, `/var/tmp` and `/dev/shm`, `size` bytes each at most."""
+    return [arg for mount in TMPFS_MOUNTS for arg in ('--size', str(size), '--tmpfs', mount)]
+
+
+def hidden_directory(path: str) -> list[str]:
+    """An empty directory over `path`: a one-page tmpfs that `read_only_view` makes read-only."""
+    return ['--size', str(HIDDEN_TMPFS_BYTES), '--tmpfs', path]
+
+
+def read_only_view(hidden=()) -> list[str]:
+    """The last mount arguments of a sandbox (design D18.9): its root and its `/dev`, file systems in memory that
+    bubblewrap makes without a size, and each directory in `hidden` read-only. Only the binds the caller made
+    writable and the sized private temporary file systems take a write."""
+    argv = ['--remount-ro', '/', '--remount-ro', '/dev']
+    for path in dict.fromkeys(hidden):
+        argv += ['--remount-ro', path]
+    return argv
+
+
+# Run inside a probe sandbox: whether a process there can still make a user namespace (and so mount a file system).
+_USERNS_PROBE = ('import os\ntry:\n    os.unshare(os.CLONE_NEWUSER)\nexcept OSError:\n    print("refused")\n'
+                 'else:\n    print("created")\n')
+_USERNS_LOCKS = {}
+
+
+class UsernsError(Exception):
+    """bubblewrap here cannot keep a sandbox from making user namespaces."""
+
+
+def userns_lock(bwrap: str) -> list[str]:
+    """bubblewrap arguments that keep every process of a sandbox from making a user namespace, so it can mount no file
+    system of its own (design D18.9): `--unshare-user --disable-userns` where bubblewrap supports it, none where a
+    sandbox here cannot make one anyway (a host that cannot nest them). Raises UsernsError otherwise: a sandbox that
+    could mount its own file systems is not started. Probed once per bubblewrap."""
+    if bwrap in _USERNS_LOCKS:
+        lock = _USERNS_LOCKS[bwrap]
+        if isinstance(lock, UsernsError):
+            raise lock
+        return list(lock)
+    true = shutil.which('true', path='/usr/bin:/bin') or '/bin/true'
+    lock = ['--unshare-user', '--disable-userns']
+    try:
+        done = subprocess.run([bwrap, *lock, '--ro-bind', '/', '/', '--', true], capture_output=True, timeout=20)
+        if done.returncode != 0:
+            nested = subprocess.run([bwrap, '--unshare-user', '--ro-bind', '/', '/', '--',
+                                     os.path.realpath(sys.executable), '-I', '-c', _USERNS_PROBE],
+                                    capture_output=True, text=True, timeout=20)
+            if nested.stdout.strip() == 'refused':
+                lock = []
+            else:
+                lock = UsernsError('bubblewrap here cannot keep the check from making user namespaces '
+                                   '(--disable-userns needs bubblewrap 0.8 or later, not setuid)')
+    except (OSError, subprocess.SubprocessError):
+        lock = UsernsError('bubblewrap could not be probed for --disable-userns')
+    _USERNS_LOCKS[bwrap] = lock
+    return userns_lock(bwrap)
+
+
 def dependency_problem(env: dict) -> str | None:
     """None only when both sandbox dependencies exist and their startup probes succeed."""
     path = absolute_path(env)
@@ -102,7 +184,8 @@ def nesting_problem(env: dict) -> str | None:
         return 'bubblewrap is not installed or not in PATH'
     true = shutil.which('true', path='/usr/bin:/bin') or '/bin/true'
     probe = outer_command([bwrap, '--die-with-parent', '--unshare-all', '--ro-bind', '/', '/', '--dev', '/dev',
-                           '--proc', '/proc', '--', true], '/', [], [bwrap], bwrap=bwrap)
+                           '--proc', '/proc', '--', true], '/', [], [bwrap], bwrap=bwrap,
+                          tmpfs_size=SCRATCH_TMPFS_BYTES)
     try:
         done = subprocess.run(probe, env=env, capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.SubprocessError):
@@ -120,24 +203,25 @@ def preflight(env: dict) -> str | None:
 
 
 def outer_command(command: list[str], cwd: str, writable, readable, bwrap: str,
-                  interactive: bool = False) -> list[str]:
+                  interactive: bool = False, tmpfs_size: int = SCRATCH_TMPFS_BYTES) -> list[str]:
     """The launcher's own sandbox around the whole process tree of the CLI, its hooks included (design D18, lever 2):
     the run's view of the system on an empty root (`system_view_args`), fresh `/proc`, `/dev` and temporary
     directories, every namespace unshared, the network too, and of the rest of the machine only `readable`
     (read-only) and `writable` (read-write), by their real paths. Nothing the CLI or a hook starts reaches the home,
     the developer's repositories, another run or a service of the host: the sandbox's network is a loopback of its
     own (no abstract socket of the desktop, no local daemon). The CLI reaches its provider through the socket the
-    launcher serves in a writable directory (`netrelay`)."""
+    launcher serves in a writable directory (`netrelay`). Its root and `/dev` are read-only and its temporary
+    directories are `tmpfs_size` bytes each (design D18.9): nothing it writes outside `writable` grows past them.
+    It cannot forbid user namespaces: the CLI's own sandbox needs one."""
     argv = [bwrap, '--die-with-parent', '--unshare-all',
-            *system_view_args(), '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/var/tmp',
-            '--tmpfs', '/dev/shm']
+            *system_view_args(), '--dev', '/dev', '--proc', '/proc', *private_tmpfs(tmpfs_size)]
     if not interactive:
         argv.append('--new-session')
     for path in sorted(dict.fromkeys(os.path.realpath(p) for p in readable if p and os.path.exists(p)), key=len):
         argv += ['--ro-bind', path, path]
     for path in sorted(dict.fromkeys(os.path.realpath(p) for p in writable if p), key=len):
         argv += ['--bind', path, path]
-    return [*argv, '--chdir', os.path.realpath(cwd), '--', *command]
+    return [*argv, *read_only_view(), '--chdir', os.path.realpath(cwd), '--', *command]
 
 
 def _real_paths(values) -> list[str]:

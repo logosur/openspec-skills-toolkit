@@ -1695,6 +1695,29 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         self.assertNotIn(os.path.realpath(self.home), writable)
         self.assertNotIn(os.path.realpath(self.state_dir), writable)
 
+    def test_launcher_the_outer_sandbox_has_temporary_directories_of_the_configured_size_and_a_read_only_root(self):
+        """Review eight, minor 2: the launcher's sandbox sizes `/tmp`, `/var/tmp` and `/dev/shm` from the run's
+        configuration (`runs.tmpfs_max_mib`, at most an eighth of `runs.disk_max_mib`), mounts no tmpfs without a
+        size, and makes its root and `/dev` read-only after every mount."""
+        self.patch_config({'runs': {'tmpfs_max_mib': 3}})
+        log = self.recording_bwrap()
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        calls = [json.loads(line) for line in slurp(log).splitlines()]
+        argv = next(call for call in calls if self.fake in call)
+        options = argv[:argv.index('--')]
+        for mount in ('/tmp', '/var/tmp', '/dev/shm'):
+            self.assertIn(['--size', str(3 * 1024 * 1024), '--tmpfs', mount],
+                          [options[i:i + 4] for i in range(len(options))])
+        for index, word in enumerate(options):
+            if word == '--tmpfs':
+                self.assertEqual(options[index - 2], '--size', options[index - 2:index + 2])
+        remounts = [options[i + 1] for i, word in enumerate(options) if word == '--remount-ro']
+        self.assertEqual(remounts, ['/', '/dev'])
+        last_mount = max(i for i, word in enumerate(options)
+                         if word in ('--bind', '--ro-bind', '--symlink', '--tmpfs', '--dev', '--proc', '--dir'))
+        self.assertGreater(options.index('--remount-ro'), last_mount)
+
     def test_launcher_refuses_with_exit_3_where_a_sandbox_cannot_start_inside_another(self):
         """Design D18: where bubblewrap cannot nest, the launcher starts nothing rather than drop either layer."""
         self.stub('bwrap', 'for a; do [ "$a" = --unshare-all ] && exit 1; done\nexit 0')
@@ -7429,6 +7452,231 @@ class RunDiskBoundTests(RunBase):
         self.assertEqual(B.temporary_run_id('fallback-cli-20261210-000000-0aaaa0x'), '')
         self.assertEqual(B.temporary_run_id('fallback-cli-x3'), '')
 
+    # ---- the sandboxes' own file systems and the memory a run writes in (review eight, minor 2)
+
+    SEALED = (
+        'import json, os, shutil, subprocess, sys\n'
+        'size = int(sys.argv[1])\n'
+        'report = {}\n'
+        'for place in ("/tmp", "/var/tmp", "/dev/shm"):\n'
+        '    written = 0\n'
+        '    try:\n'
+        '        for index in range(4 * size // 65536 + 4):\n'
+        '            with open(os.path.join(place, f"fill-{index}"), "wb") as fh:\n'
+        '                fh.write(b"\\1" * 65536)\n'
+        '            written += 65536\n'
+        '        report[place] = ["unbounded", written]\n'
+        '    except OSError as exc:\n'
+        '        report[place] = [exc.errno, written]\n'
+        'for place in ["/", "/dev", "/etc", *sys.argv[2:]]:\n'
+        '    try:\n'
+        '        open(os.path.join(place, "planted"), "wb").close()\n'
+        '        report[place] = "written"\n'
+        '    except OSError as exc:\n'
+        '        report[place] = exc.errno\n'
+        'try:\n'
+        '    os.unshare(os.CLONE_NEWUSER)\n'
+        '    report["userns"] = "created"\n'
+        'except OSError as exc:\n'
+        '    report["userns"] = exc.errno\n'
+        'if shutil.which("unshare"):\n'
+        '    done = subprocess.run(["unshare", "-Urm", "sh", "-c", "mount -t tmpfs none /tmp && echo mounted"],\n'
+        '                          capture_output=True, text=True)\n'
+        '    report["mount"] = done.stdout.strip() or done.returncode\n'
+        'print("SEALED " + json.dumps(report))\n')
+
+    def sealed(self, output):
+        line = next((line for line in output.splitlines() if line.startswith('SEALED ')), None)
+        self.assertIsNotNone(line, output)
+        return json.loads(line[len('SEALED '):])
+
+    def assert_sealed(self, report, size, hidden=()):
+        """Each private temporary file system refuses a write past `size` (ENOSPC), and the root, `/dev`, `/etc` and
+        every hidden directory refuse any write (EROFS)."""
+        for place in ('/tmp', '/var/tmp', '/dev/shm'):
+            with self.subTest(place=place):
+                self.assertEqual(report[place][0], errno.ENOSPC, report)
+                self.assertLessEqual(report[place][1], size, report)
+        for place in ('/', '/dev', '/etc', *hidden):
+            with self.subTest(place=place):
+                self.assertEqual(report[place], errno.EROFS, report)
+
+    def test_disk_every_tmpfs_of_the_launchers_the_checks_and_the_exports_sandbox_is_sized_and_the_rest_read_only(self):
+        """Review eight, minor 2: `/tmp`, `/var/tmp` and `/dev/shm` of the launcher's, the check's and the export's
+        sandboxes were tmpfs without a size (half the memory each), and their root, `/dev` and `/etc` took writes.
+        Each now has a size, the kernel refuses a write past it, and everything else of the sandbox but the writable
+        binds is read-only, the hidden directories too. The check cannot make a user namespace, so it cannot mount
+        a file system of its own (`unshare -Urm … mount -t tmpfs`)."""
+        bwrap = shutil.which('bwrap')
+        if not bwrap:
+            self.skipTest('bubblewrap is not installed')
+        size = RUN.MIB
+        scratch = os.path.join(self.tmp, 'sealed-scratch')
+        os.makedirs(scratch)
+        probe = os.path.join(scratch, 'sealed.py')
+        with open(probe, 'w') as fh:
+            fh.write(self.SEALED)
+        python = os.path.realpath(sys.executable)
+        # the launcher's sandbox around the CLI
+        argv = B.outer_command([python, '-I', probe, str(size)], scratch, [scratch], [python, probe],
+                               os.path.realpath(bwrap), tmpfs_size=size)
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+        self.assert_sealed(self.sealed(done.stdout + done.stderr), size)
+        # the check's, with a denied directory of the clone hidden
+        secret = os.path.join(self.tree, 'secret-dir')
+        os.makedirs(secret)
+        temporary = os.path.join(self.tmp, 'sealed-check')
+        os.makedirs(temporary)
+        shutil.copy(probe, temporary)
+        settings = {'sandbox': {'filesystem': {'denyRead': [secret], 'allowRead': [], 'allowWrite': []}}}
+        argv = G.check_command(settings, self.tree, temporary,
+                               f'{python} -I {os.path.join(temporary, "sealed.py")} {size} {secret}', tmpfs_size=size)
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+        report = self.sealed(done.stdout + done.stderr)
+        self.assert_sealed(report, size, [secret])
+        self.assertIn(report['userns'], (errno.EPERM, errno.ENOSPC), report)
+        if 'mount' in report:
+            self.assertNotEqual(report['mount'], 'mounted', report)
+        # the export's, where only the toolkit's git runs: the scratch size, and the emptied `objects/info` read-only
+        root = os.path.join(self.tmp, 'sealed-export')
+        clone = os.path.join(root, 'clone')
+        os.makedirs(clone)
+        subprocess.run(['git', 'init', '-q', clone], check=True)
+        os.makedirs(os.path.join(clone, '.git', 'objects', 'info'), exist_ok=True)
+        shutil.copy(probe, clone)
+        argv, env = I.export_command({'clone': clone, 'root': root}, ['version'])
+        info = os.path.join(clone, '.git', 'objects', 'info')
+        argv = [*argv[:argv.index('--') + 1], python, '-I', os.path.join(clone, 'sealed.py'),
+                str(B.SCRATCH_TMPFS_BYTES), info]
+        done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
+        self.assert_sealed(self.sealed(done.stdout + done.stderr), B.SCRATCH_TMPFS_BYTES, [info])
+
+    def test_disk_a_check_whose_user_namespaces_cannot_be_forbidden_is_not_run(self):
+        """Review eight, minor 2: where bubblewrap cannot forbid user namespaces (`--disable-userns`, bubblewrap 0.8)
+        and a sandbox here could still make one, the check is not run, with a message that says why. Where a sandbox
+        here cannot make one anyway (a host without nesting), the check runs without the option."""
+        bwrap = shutil.which('bwrap')
+        if not bwrap:
+            self.skipTest('bubblewrap is not installed')
+        real = os.path.realpath(bwrap)
+        old = os.path.join(self.tmp, 'old-bwrap', 'bwrap')
+        os.makedirs(os.path.dirname(old))
+        with open(old, 'w') as fh:
+            fh.write('#!/bin/sh\nfor a; do [ "$a" = --disable-userns ] && { echo "Unknown option" >&2; exit 1; }; done\n'
+                     f'exec {real} "$@"\n')
+        os.chmod(old, 0o755)
+        settings = {'sandbox': {'filesystem': {'denyRead': [], 'allowRead': [], 'allowWrite': []}}}
+        if B.userns_lock(real) == []:
+            self.skipTest('a sandbox cannot make a user namespace here: the refusal is not reachable')
+        with self.assertRaises(G.GuardError) as raised:
+            G.check_command(settings, self.tree, self.tmp, 'exit 0', bwrap=old)
+        self.assertIn('--disable-userns', str(raised.exception))
+        # the runner's check through that bubblewrap: not run, and the run's output says why
+        self.enable()
+        run_id = '20261210-000000-0eeee0'
+        clone = self.private_clone(run_id)
+        cfg = C.load()
+        cfg['runs'] = dict(cfg['runs'], disk_max_mib=8, disk_min_free_mib=0)
+        with mock.patch.dict(os.environ, {'PATH': os.path.dirname(old) + os.pathsep + os.environ['PATH']}):
+            code, output = RUN.run_check(run_id, {'check': 'exit 0'}, cfg, clone)
+        self.assertEqual(code, 126, output)
+        self.assertIn('--disable-userns', output)
+        # a host where no sandbox can make a user namespace: the check needs no option and runs
+        nested = os.path.join(self.tmp, 'no-nesting', 'bwrap')
+        os.makedirs(os.path.dirname(nested))
+        with open(nested, 'w') as fh:
+            fh.write('#!/bin/sh\nfor a; do [ "$a" = --disable-userns ] && exit 1; done\n'
+                     f'exec {real} --unshare-user --disable-userns "$@"\n')
+        os.chmod(nested, 0o755)
+        argv = G.check_command(settings, self.tree, self.tmp, 'exit 0', bwrap=nested)
+        self.assertNotIn('--disable-userns', argv)
+
+    def test_disk_without_its_own_cgroup_the_sized_tmpfs_take_their_size_off_the_cap(self):
+        """Review eight, minor 2: the cap counts the private temporary file systems. Where the run's memory cannot be
+        read as its own, their whole size comes off the cap: 8 MiB of cap with three 1 MiB tmpfs leaves 5 MiB on
+        disk, and 6 MiB written is stopped."""
+        runs_cfg = C.load()['runs']
+        self.assertEqual(B.tmpfs_bytes(dict(runs_cfg, disk_max_mib=8)), RUN.MIB)
+        self.assertEqual(B.tmpfs_bytes(dict(runs_cfg, disk_max_mib=4096, tmpfs_max_mib=2)), 2 * RUN.MIB)
+        self.assertEqual(B.tmpfs_bytes(dict(runs_cfg, disk_max_mib=1)), 128 * 1024)
+        self.assertEqual(B.tmpfs_reserve(dict(runs_cfg, disk_max_mib=8)), 3 * RUN.MIB)
+        with mock.patch.object(RUN, 'own_memory_cgroup', return_value=None):
+            taken, stopped, output = self.watched_run(
+                'import time\n'
+                'for index in range(6):\n'
+                '    with open(f"part-{index}.bin", "wb") as fh:\n'
+                '        fh.write(b"\\1" * (1024 * 1024))\n'
+                'time.sleep(60)\n'
+                'print("NOT-STOPPED")\n', disk_max_mib=8)
+        self.assertEqual(stopped, 'disk_cap', output)
+
+    def test_disk_in_the_runs_own_cgroup_files_in_memory_count_toward_the_cap(self):
+        """Review eight, minor 2: what a run writes in memory (a tmpfs of any layer, the CLI's own sandbox included,
+        shared memory, a memfd) is invisible to the walk. In the run's own unit the watchdog reads the memory-backed
+        files of its cgroup (`shmem`, and the swap they may be pushed to) every second, and their growth counts
+        toward the cap; a cgroup it can no longer read counts as past it."""
+        fake = os.path.join(self.tmp, 'fake-cgroup')
+        os.makedirs(fake)
+
+        def account(shmem, swap=0):
+            with open(os.path.join(fake, 'memory.stat'), 'w') as fh:
+                fh.write(f'anon 4096\nfile 8192\nshmem {shmem}\n')
+            with open(os.path.join(fake, 'memory.swap.current'), 'w') as fh:
+                fh.write(f'{swap}\n')
+
+        grow = ('import os, sys, time\n'
+                'time.sleep(1.5)\n'
+                f'stat, swap = {os.path.join(fake, "memory.stat")!r}, {os.path.join(fake, "memory.swap.current")!r}\n'
+                '{}\n'
+                'time.sleep(60)\n'
+                'print("NOT-STOPPED")\n')
+        cases = (('shmem', 'open(stat, "w").write("shmem %d\\n" % (4096 + 9 * 1024 * 1024))'),
+                 ('swap', 'open(swap, "w").write("%d\\n" % (9 * 1024 * 1024))'),
+                 ('unreadable', 'os.unlink(stat)'))
+        for name, change in cases:
+            with self.subTest(case=name):
+                account(4096)
+                with mock.patch.object(RUN, 'own_memory_cgroup', return_value=fake):
+                    taken, stopped, output = self.watched_run(grow.format(change), disk_max_mib=8)
+                self.assertEqual(stopped, 'disk_cap', output)
+                self.assertLess(taken, 20, 'seen at the 30-second walk, not at the poll of each second')
+        # unchanged, nothing stops the run: a memory reading is no reason by itself
+        account(4096, 7 * 1024 * 1024)
+        with mock.patch.object(RUN, 'own_memory_cgroup', return_value=fake):
+            taken, stopped, output = self.watched_run('import time\ntime.sleep(2.5)\nprint("DONE")\n',
+                                                      disk_max_mib=8)
+        self.assertIsNone(stopped, output)
+        self.assertIn('DONE', output)
+
+    def test_disk_a_runner_in_its_own_cgroup_counts_a_tmpfs_no_walk_sees(self):
+        """Review eight, minor 2, on the real kernel: a runner alone in its cgroup (a transient scope stands for the
+        run's unit) sees its memory accounting as its own, and a sandbox below it that fills a tmpfs without a size,
+        as the CLI's own sandbox makes them, is stopped for the cap."""
+        bwrap, systemd_run = shutil.which('bwrap'), shutil.which('systemd-run')
+        if not bwrap or not systemd_run:
+            self.skipTest('bubblewrap or systemd-run is not installed')
+        clone = os.path.join(self.tmp, 'scope-clone')
+        os.makedirs(clone)
+        child = (
+            'import json, sys\n'
+            f'sys.path.insert(0, {str(REPO_ROOT / "global/scripts/lib")!r})\n'
+            'from fallback_mode import config as C, runner as RUN\n'
+            'cfg = {"runs": dict(C.DEFAULTS["runs"], disk_max_mib=8, disk_min_free_mib=0)}\n'
+            'own = RUN.own_memory_cgroup()\n'
+            f'argv = [{bwrap!r}, "--die-with-parent", "--unshare-all", "--ro-bind", "/", "/", "--dev", "/dev",\n'
+            '        "--proc", "/proc", "--tmpfs", "/mnt", "--", "sh", "-c",\n'
+            '        "for i in 1 2 3 4 5 6; do head -c 2097152 /dev/zero > /mnt/f$i; done; sleep 60"]\n'
+            f'code, out, err, stopped = RUN.bounded_run(argv, 25, cwd={clone!r},\n'
+            f'                                          watchdog=RUN.disk_watchdog({clone!r}, cfg))\n'
+            'print("SCOPE " + json.dumps([own is not None, stopped]))\n')
+        done = subprocess.run([systemd_run, '--user', '--scope', '--quiet', '--', sys.executable, '-I', '-c', child],
+                              capture_output=True, text=True, timeout=90)
+        line = next((line for line in done.stdout.splitlines() if line.startswith('SCOPE ')), None)
+        if line is None:
+            self.skipTest(f'no transient scope of the user here: {done.stderr.strip()[-200:]}')
+        self.assertEqual(json.loads(line[len('SCOPE '):]), [True, 'disk_cap'], done.stdout + done.stderr)
+
+
 class HermeticGitTests(unittest.TestCase):
     """A cloud environment exports the owner's identity in `GIT_AUTHOR_*` and `GIT_COMMITTER_*` (and may name a
     configuration or a repository): the tests that failed there run here under such an environment, and pass."""
@@ -7864,7 +8112,7 @@ class ConfigTests(Base):
                                        'checkout_max_mib': 8192, 'checkout_max_entries': 1000000,
                                        'disk_max_mib': 4096, 'disk_min_free_mib': 2048, 'check_timeout_min': 30,
                                        'check_memory_max_mib': 8192, 'tasks_max': 1024,
-                                       'memory_swap_max_mib': 2048})
+                                       'memory_swap_max_mib': 2048, 'tmpfs_max_mib': 256})
         self.assertTrue(C.active(cfg))
 
     def test_config_wrong_type_keeps_the_default(self):
