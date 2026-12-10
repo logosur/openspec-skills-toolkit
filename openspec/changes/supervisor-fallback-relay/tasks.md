@@ -388,6 +388,8 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
   checkout without switching back),
   `LauncherContextRealCliTests.test_launcher_real_cli_the_developers_repository_is_out_of_the_runs_reach` (only the
   ref, the pack and the worktree's `HEAD` change).
+  *The branch move and the detached checkout are superseded by D17.1 (a quarantine ref only):
+  `RunIsolationTests.test_isolation_the_next_run_starts_from_the_published_branch_never_from_quarantine`.*
 - [x] 17.2 The supervisor publishes after review: `global/rules/proveedor-de-reserva.md` («commitea; la publica la
   supervisora tras revisarla») and `reference/modo-reserva.md` (diff without a checkout, `review_paths` first, the
   check in its sandbox or the cloud, never locally unsandboxed); the gate's push denial says so (D16.2). Check:
