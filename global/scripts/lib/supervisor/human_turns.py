@@ -155,7 +155,7 @@ def is_compact_summary(line):
 class Horizon:
     """Where a backwards scan of a transcript ends: the oldest time (`limit`, an epoch) that still matters.
 
-    `reads(line, ts)` says what to do with a raw line stamped `ts` (None when it has no stamp, which never ends a scan):
+    `reads(line, ts)` says what to do with a raw line stamped `ts` (None when it has no stamp, which never ends a scan unless a stale run already stands, see below):
     'keep' it (inside the window, or unstamped), 'skip' it (older than the window but not yet proof that the scan left
     it, so it cannot be what the scan looks for) or 'stop' (STALE_RUN_STOP stale records, or STALE_RUN_MAX_BYTES of them,
     in a row: the window is over).
@@ -168,6 +168,14 @@ class Horizon:
 
     def reads(self, line, ts):
         if ts is None:
+            # No stamp: never proof that the scan left the window, but once stale records have been read it is still
+            # more distance from the last record inside it, so its bytes count toward the byte cap (not the line count:
+            # unstamped records are interleaved everywhere). Without this a long unstamped stretch after a stale record
+            # is read to the end of the budget.
+            if self.run:
+                self.run_bytes += len(line)
+                if self.run_bytes >= STALE_RUN_MAX_BYTES:
+                    return 'stop'
             return 'keep'
         if ts >= self.limit:
             self.run = self.run_bytes = 0
