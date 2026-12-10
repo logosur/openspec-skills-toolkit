@@ -1,6 +1,7 @@
 """Declared subprojects: exact selection, validation and deterministic membership."""
 import fcntl
 import fnmatch
+import glob
 import json
 import os
 import re
@@ -332,18 +333,73 @@ def _read_assignments(project):
     return data if isinstance(data, dict) else {}
 
 
+def _lock_files_of(project):
+    """Every lock record (live or stale) of the repository of `project`, whatever its scope."""
+    from . import lock as lock_mod  # local: lock imports this module
+
+    return [owner for owner in lock_mod.all_lock_files()
+            if owner.get('common_dir') == project.get('common_dir') and owner.get('checkout') == project.get('checkout')]
+
+
+def _lock_session_ids(owner):
+    """The ids a lock record registers as its own: the owner, and its questions, closing and reports sessions."""
+    ids = [owner.get('session_id'), owner.get('mailbox'), owner.get('closer'), *util.reports_ids(owner)]
+    return [i for i in ids if isinstance(i, str) and i]
+
+
+def registered_scopes(project):
+    """{session id: scope ('main' or a declared id)} for every session a lock of this repository registers as its own
+    owner or helper. This is the census's counterpart of `projects._registered_subproject`: a supervisor opened at the
+    repository root is never assigned by the developer, and its directory says main, but its lock says its scope."""
+    found = {}
+    for owner in _lock_files_of(project):
+        scope = owner.get('subproject') or 'main'
+        for session in _lock_session_ids(owner):
+            found.setdefault(session, scope)
+    return found
+
+
+def sibling_session_ids(project):
+    """Ids of the sessions that own, or ever owned, a supervision lock of ANOTHER scope of this repository: the owner,
+    questions, closing and reports sessions of every other lock (live or stale), and the owner and questions session
+    of every lock another scope released (`closed/<key>.json`). Empty for a repository with no declared scopes.
+
+    Such a session is a supervisor or one of its helpers, never work of this scope: no census, closer or gate of this
+    scope lists it, whatever its directory says."""
+    if 'subproject' not in project:
+        return set()
+    from . import lock as lock_mod  # local: lock imports this module
+
+    own, base = project['key'], project.get('base_key') or project['key']
+    found = set()
+    for owner in _lock_files_of(project):
+        if lock_mod.subproject_of(owner) != project['subproject']:
+            found.update(_lock_session_ids(owner))
+    for path in glob.glob(os.path.join(util.home(), 'closed', glob.escape(base) + '*.json')):
+        key = os.path.basename(path)[:-len('.json')]
+        if key == own or not (key == base or key.startswith(base + '--')):
+            continue
+        for entry in util.tail_json_lines(path):
+            found.update(i for i in (entry.get('session'), entry.get('mailbox')) if isinstance(i, str) and i)
+    return found
+
+
 def scope_resolver(project):
     """A function row -> declared id or None (main), for census rows of this repository.
 
     Declarations and assignments are read once, and each directory is located once. A row is matched by its local id
-    and by its CLI id; a directory the repository does not own resolves to main."""
+    and by its CLI id; the order is the explicit assignment, then the scope of the lock that registers the session as
+    its owner or helper, then directory and branch. A directory the repository does not own resolves to main."""
     declared = declarations(project)
     assigned = _read_assignments(project)
+    registered = registered_scopes(project) if declared else {}
     located = {}
 
     def resolve(row):
-        explicit = next((assigned[i] for i in (row.get('id'), row.get('cli'))
-                         if i and isinstance(assigned.get(i), str)), None)
+        ids = [i for i in (row.get('id'), row.get('cli')) if i]
+        explicit = next((assigned[i] for i in ids if isinstance(assigned.get(i), str)), None)
+        if explicit is None:
+            explicit = next((registered[i] for i in ids if i in registered), None)
         cwd = row.get('cwd')
         if cwd not in located:
             try:
