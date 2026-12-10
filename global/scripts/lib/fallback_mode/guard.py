@@ -23,6 +23,7 @@ import shutil
 import subprocess
 
 from . import paths
+from . import sandbox as B
 
 AUTHORSHIP_GATE = 'commit-authorship-gate'
 KEPT_ENVIRONMENT = ('PATH', 'LANG', 'LANGUAGE', 'TERM', 'HEAVY_JOB_ID')
@@ -35,8 +36,14 @@ SAFE_CONFIG = (
     'log.showSignature=false', 'gpg.program=false', 'gpg.ssh.program=false', 'gpg.x509.program=false',
     'credential.helper=', 'protocol.allow=never', 'submodule.recurse=false', 'diff.external=', 'pager.log=false',
 )
-# A path that can never be a file (ENOTDIR): git finds no shallow file there.
+# Paths that can never be a file (ENOTDIR): git finds no shallow file and no grafts file there. A grafts file git
+# finds, even an empty one, makes it print a deprecation hint that used to fill the stored error (design D16.7).
 NO_SHALLOW = os.path.join(os.devnull, 'shallow')
+NO_GRAFTS = os.path.join(os.devnull, 'grafts')
+# How much of git's standard error a failure keeps: its last characters, where git says why (design D16.7).
+ERROR_TAIL = 600
+# A commit object larger than this is refused unread (design D16.4): no run needs one, and it is loaded in memory.
+COMMIT_MAX_BYTES = 1024 * 1024
 
 
 class GuardError(Exception):
@@ -48,7 +55,7 @@ def git_environment(git_dir: str | None = None, common: str | None = None, globa
     one only when asked (reading the developer's identity before the model starts), no replace refs, no grafts, no
     shallow file, and the git directories named when given."""
     env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
-    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_NO_REPLACE_OBJECTS='1', GIT_GRAFT_FILE=os.devnull,
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_NO_REPLACE_OBJECTS='1', GIT_GRAFT_FILE=NO_GRAFTS,
                GIT_SHALLOW_FILE=NO_SHALLOW, GIT_ATTR_NOSYSTEM='1', GIT_TERMINAL_PROMPT='0', GIT_OPTIONAL_LOCKS='0',
                GIT_PAGER='cat')
     if not global_config:
@@ -75,7 +82,7 @@ def _git(args, cwd=None, timeout=30, git_dir=None, common=None, global_config=Fa
     except (OSError, subprocess.SubprocessError) as exc:
         raise GuardError(f'git {args[0]}: {exc}') from None
     if done.returncode:
-        raise GuardError(f'git {" ".join(args[:3])}: {done.stderr.strip()[:200]}')
+        raise GuardError(f'git {" ".join(args[:3])}: {done.stderr.strip()[-ERROR_TAIL:]}')
     return done.stdout
 
 
@@ -162,13 +169,23 @@ def _cat_commits(shas: list[str], cwd=None, git_dir=None, timeout=30, extra=None
         return {}
     env = git_environment(git_dir, git_dir)
     env.update(extra or {})
+    request = ('\n'.join(shas) + '\n').encode()
+    try:
+        sizes = subprocess.run(git_argv(['cat-file', '--batch-check']), cwd=cwd, capture_output=True,
+                               timeout=timeout, input=request, env=env)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise GuardError(f'git cat-file: {exc}') from None
+    for line in sizes.stdout.decode(errors='replace').splitlines():
+        words = line.split()
+        if len(words) == 3 and words[1] == 'commit' and words[2].isdigit() and int(words[2]) > COMMIT_MAX_BYTES:
+            raise GuardError(f'git cat-file: the commit {words[0][:12]} is larger than {COMMIT_MAX_BYTES} bytes')
     try:
         done = subprocess.run(git_argv(['cat-file', '--batch']), cwd=cwd, capture_output=True, timeout=timeout,
-                              input=('\n'.join(shas) + '\n').encode(), env=env)
+                              input=request, env=env)
     except (OSError, subprocess.SubprocessError) as exc:
         raise GuardError(f'git cat-file: {exc}') from None
     if done.returncode:
-        raise GuardError(f'git cat-file: {done.stderr.decode(errors="replace").strip()[:200]}')
+        raise GuardError(f'git cat-file: {done.stderr.decode(errors="replace").strip()[-ERROR_TAIL:]}')
     out, found, offset = done.stdout, {}, 0
     while offset < len(out):
         end = out.index(b'\n', offset)
@@ -188,6 +205,9 @@ def _person(value: bytes) -> tuple[str, str]:
     return name, rest.split('>', 1)[0]
 
 
+UTF8_NAMES = ('utf-8', 'utf8')
+
+
 def _parse(raw: bytes) -> tuple[tuple[str, str], tuple[str, str], str]:
     header, _, message = raw.partition(b'\n\n')
     fields = {}
@@ -198,6 +218,35 @@ def _parse(raw: bytes) -> tuple[tuple[str, str], tuple[str, str], str]:
         fields.setdefault(key, value)
     return _person(fields.get(b'author', b'')), _person(fields.get(b'committer', b'')), \
         message.decode(errors='replace')
+
+
+def encoding_problem(raw: bytes) -> str | None:
+    """Why git could show the message of the raw commit `raw` otherwise than this check reads it, or None (design
+    D16.4): an `encoding` header other than UTF-8 makes `git log` re-encode the message (an IBM037 or UTF-7 message
+    hid an attribution trailer), bytes that are not strict UTF-8 are read differently by each tool, and a NUL ends
+    the message for some of them."""
+    header, _, message = raw.partition(b'\n\n')
+    for line in header.split(b'\n'):
+        key, _, value = line.partition(b' ')
+        if key == b'encoding' and value.strip().decode('ascii', 'replace').lower() not in UTF8_NAMES:
+            return 'the commit declares a message encoding other than UTF-8'
+    try:
+        raw.decode('utf-8', errors='strict')
+    except UnicodeDecodeError:
+        return 'the commit is not valid UTF-8'
+    if b'\0' in message:
+        return 'the commit message holds a NUL byte'
+    return None
+
+
+def carries_attribution(pattern, raw: bytes) -> bool:
+    """Whether the attribution pattern matches the commit however it is decoded (design D16.4): its message as
+    strict UTF-8 and in NFKC form, and the whole raw object read as Latin-1, one character per byte."""
+    import unicodedata
+    _header, _, message = raw.partition(b'\n\n')
+    text = message.decode('utf-8', errors='replace')
+    return any(pattern.search(candidate) for candidate in
+               (text, unicodedata.normalize('NFKC', text), raw.decode('latin-1')))
 
 
 def authorship_of(cwd, include: list[str], exclude: list[str], expected: tuple[str, str], git_dir=None,
@@ -226,7 +275,10 @@ def authorship_of(cwd, include: list[str], exclude: list[str], expected: tuple[s
         if hashlib.new(algorithm, b'commit %d\0' % len(content) + content).hexdigest() != sha:
             problems.append(f'{short}: the object store answers another commit for this name')
             continue
-        author, committer, message = _parse(content)
+        author, committer, _message = _parse(content)
+        encoding = encoding_problem(content)
+        if encoding:
+            problems.append(f'{short}: {encoding}')
         if tuple(expected) == ('', ''):
             problems.append(f'{short}: no identity is configured for this repository')
             continue
@@ -236,7 +288,7 @@ def authorship_of(cwd, include: list[str], exclude: list[str], expected: tuple[s
             problems.append(f'{short}: committer is not the repository identity')
         if pattern is None:
             problems.append(f'{short}: the authorship gate cannot be loaded to check the message')
-        elif pattern.search(message):
+        elif carries_attribution(pattern, content):
             problems.append(f'{short}: the message carries attribution')
     return problems
 
@@ -267,9 +319,9 @@ def check_command(settings: dict, cwd: str, temporary: str, command: str, bwrap:
         # bubblewrap follows a link at both ends of a bind: the run's link would show its target to the check.
         raise GuardError('the worktree or its .git is a symbolic link')
     os.makedirs(home, exist_ok=True)
-    argv = [bwrap, '--die-with-parent', '--new-session', '--unshare-all',
-            '--ro-bind', '/', '/', '--dev', '/dev', '--tmpfs', '/dev/shm', '--proc', '/proc', '--tmpfs', '/run',
-            '--tmpfs', '/tmp', '--tmpfs', '/var/tmp']
+    # The run's view of the system on an empty root (design D16.5), not `/` with holes in it.
+    argv = [bwrap, '--die-with-parent', '--new-session', '--unshare-all', *B.system_view_args(),
+            '--dev', '/dev', '--tmpfs', '/dev/shm', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/var/tmp']
 
     def hide(path):
         if os.path.isdir(path) and not os.path.islink(path):
@@ -280,7 +332,8 @@ def check_command(settings: dict, cwd: str, temporary: str, command: str, bwrap:
 
     denied = sorted(dict.fromkeys(filesystem['denyRead']), key=len)
     for path in denied:
-        argv += hide(path)
+        if B.in_system_view(path):   # only what the view shows needs hiding; the rest does not exist here
+            argv += hide(path)
     readable = [path for path in filesystem.get('allowRead') or [] if path not in (work, temp)]
     for path in sorted(dict.fromkeys(readable), key=len):
         if os.path.exists(path):

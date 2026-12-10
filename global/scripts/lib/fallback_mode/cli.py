@@ -311,14 +311,22 @@ def context_report(cfg: dict, report) -> list[str]:
         report(False, f'sandbox settings of a reserve run: {exc}')
         return 1
     gaps = set(B.context_gaps(settings, mandatory))
-    for label, _path in mandatory:
+    for label in dict.fromkeys(label for label, _path in mandatory):
         report(label not in gaps, f'context of the machine denied to a reserve run: {label}')
+    # The read view is an allow-list (design D16.5): the usual places of other data are outside it. Named by their
+    # system names only, never a path below them.
+    denied = settings['sandbox']['filesystem']['denyRead']
+    visible = [name for name in B.VIEW_PROBES
+               if os.path.lexists(name) and not os.path.islink(name)
+               and not any(B._covers(entry, os.path.realpath(name)) for entry in denied)]
+    report(not visible, 'the view of a reserve run is an allow-list: '
+           + (f'{", ".join(visible)} visible' if visible else f'{", ".join(B.VIEW_PROBES)} not visible'))
     # The home is denied whole, so every checkout under it is out of reach without an entry; the list only matters
     # for checkouts kept outside the home, which the module cannot find by itself.
     print('ok    checkouts under the home are denied with it; sandbox.other_checkouts names '
           + (f'{len(cfg["sandbox"]["other_checkouts"])} outside it' if cfg['sandbox']['other_checkouts']
              else 'none outside it'))
-    return len(gaps)
+    return len(gaps) + bool(visible)
 
 
 # ------------------------------------------------------------------ force
@@ -421,6 +429,7 @@ def cmd_run(args, cfg, now):
             print(f'{data["id"]} cancelled')
             return OK
         if args.run_command == 'logs':
+            print(runs.UNTRUSTED_NOTE)
             sys.stdout.write(runs.logs(args.id))
             return OK
         if args.run_command == 'result':
@@ -428,8 +437,8 @@ def cmd_run(args, cfg, now):
             if args.json:
                 print(json.dumps(result, indent=2, sort_keys=True))
             else:
-                print(f'{args.id} {result.get("outcome")}' +
-                      (f': {result["reason"]}' if result.get('reason') else ''))
+                reason = runs.safe_reason(result.get('reason'))
+                print(f'{args.id} {result.get("outcome")}' + (f': {reason}' if reason else ''))
             return OK
         if args.run_command == 'stop':
             data = runs.stop(args.id, now)
@@ -445,7 +454,8 @@ def cmd_run(args, cfg, now):
                 data = runs.load(args.id)
                 outcome = data.get('status')
                 if outcome in runs.FINISHED:
-                    print(f'{args.id} {outcome}' + (f': {data["reason"]}' if data.get('reason') else ''))
+                    reason = runs.safe_reason(data.get('reason'))
+                    print(f'{args.id} {outcome}' + (f': {reason}' if reason else ''))
                     return OK if outcome == 'done' else FAILED
                 if deadline is not None and time.monotonic() >= deadline:
                     print(f'{args.id} still {outcome}')
