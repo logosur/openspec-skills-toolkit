@@ -1239,10 +1239,25 @@ reached `.git`, the run ended `imported: false` with the good ref in place. `iso
 stop` or the runner, reads it first: with `removing` it only removes what is left and returns what was found before
 (the import is never repeated and no clone is read); with `exported` it imports the exported commit and does not read
 the clone again (a check or a settler killed after the export may have changed it); without a mark for that clone it
-does everything. A run the queue starts again gets a new clone, so the mark of the old one is ignored; an export's
-scratch directory left by a dead settler is removed before the next export. A settler that ended but was not reaped
-(a zombie, state `Z` or `X` in `/proc/<pid>/stat`) counts as dead. Checked with real SIGKILLs at each point
-(`RunGuardTests`, the reviewer's `killmid.py`).
+does everything. An export's scratch directory left by a dead settler is removed before the next export. A settler
+that ended but was not reaped (a zombie, state `Z` or `X` in `/proc/<pid>/stat`, with `/proc/<pid>/task` holding no
+other thread: a process whose main thread ended while another runs shows `Z` too and still lives) counts as dead.
+Checked with real SIGKILLs at each point (`RunGuardTests`, the reviewer's `killmid.py`).
+
+*The twelfth review.* The mark used to be tied to the clone's root alone, and `isolation.json` outlived its attempt:
+a run the queue started again whose runner died before `prepare` recorded the new clone was settled from the record
+and mark of the earlier attempt, and ended as if it had imported that attempt's commit (minor 1, a regression of
+this item). Before an attempt starts, the queue (`dispatch`, under its lock, before it marks the run `running`) and
+the runner (before `prepare`) now forget the earlier attempt's record, mark and export (`isolation.forget`, flushed
+with its directory); and the record carries the attempt that made it (`attempt`, the run's refusals for credit so
+far), so `settle` reads a record of another attempt, whoever marked the run `running`, as no clone at all. A signal
+that ends the settler after the export was recorded (`run stop`'s SIGTERM, raised as SystemExit during the check)
+leaves the mark `exported` and the pack in place and removes the clone: the next settler imports the exported commit,
+as after a SIGKILL at the same point; an error is still the settling's own end and is recorded as `removing`
+(minor 2). What each mark certifies reaches the disk before it: the export's pack before `exported`; the imported pack
+files and their directory before the ref, which git is asked to flush (`core.fsync=reference`) and which is flushed
+again with its directories, the packed refs or a reftable stack before `removing` (minor 3; deduced from the code,
+not checked with a real power cut).
 
 **The stop reason names the growth in memory (minor D).** When the growth of the run's files in memory counted
 toward the net loss rule, the reason says *plus N MiB its files in memory grew* after the figures of the disks;
@@ -1262,7 +1277,7 @@ and with it the walk that compares the growth with the cap.
 - *A settler killed inside the import*, after the new ref was written and before `removing` was, leaves the next
   settlement to import the same exported commit again: one more ref with the same commit for each settler killed in
   that window (two killed in a row leave `/1`, `/2` and the run's result in `/3`), never another tree. The ref the
-  result names is the last one; the others are harmless and the supervisor may delete them. Each settler killed
+  result names is the last one and the others are harmless. Each settler killed
   inside the import also left its quarantine directory (`tmp_objdir-fallback-<run>+…`, with the pack once
   `index-pack` ran) in the developer's object store; the next import of the same run removes them first (the twelfth
   review, minor 4). Only that run's: one process at a time settles a run, so they are no living process's; another
