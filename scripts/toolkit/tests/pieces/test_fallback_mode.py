@@ -6817,6 +6817,75 @@ printf 'model {escape} said\\nRESULT: done\\n'
         cfg['runs'] = dict(cfg['runs'], disk_max_mib=1024, disk_min_free_mib=10 ** 9)
         self.assertEqual(RUN.disk_watchdog(clone, cfg)(), 'disk_full')
 
+    def swap_tree(self, name):
+        """A walked tree `<name>/sub/small`, a 4 MiB directory outside it, and the swap a hostile run would race:
+        `sub` moved aside and a link to the outside directory put in its place."""
+        root = os.path.join(self.tmp, name)
+        sub = os.path.join(root, 'sub')
+        os.makedirs(sub)
+        write_file(os.path.join(sub, 'small'), 'x')
+        outside = os.path.join(self.tmp, f'{name}-outside')
+        os.makedirs(outside)
+        with open(os.path.join(outside, 'big'), 'wb') as fh:
+            fh.write(os.urandom(4 * 1024 * 1024))
+
+        def swap():
+            os.rename(sub, os.path.join(self.tmp, f'{name}-aside'))
+            os.symlink(outside, sub)
+        return root, swap
+
+    def test_run_output_the_disk_walk_follows_no_directory_swapped_for_a_link(self):
+        """Review seven, minor 2: the disk watchdog's walk opens every directory relative to its parent without
+        following a link, so a run that swaps a directory for a link to a large tree outside, at any point of the
+        walk, never gets that tree counted (or the walk led out of its own)."""
+        real_scandir = os.scandir
+
+        class SwapAtEnd:
+            def __init__(self, inner, swap):
+                self.inner, self.swap = inner, swap
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.inner.close()
+
+            def __iter__(self):
+                yield from self.inner
+                self.swap()
+
+        # the swap after the walk decided `sub` is a directory and before it lists it
+        root, swap = self.swap_tree('late')
+        calls = []
+
+        def late(target):
+            calls.append(target)
+            if len(calls) == 2:
+                swap()
+            return real_scandir(target)
+        with mock.patch.object(RUN.os, 'scandir', late):
+            used = RUN._disk_use(root, None, 1000)
+        self.assertEqual(len(calls), 2)
+        self.assertLess(used, 1024 * 1024)
+        # the swap right after the parent is listed, before `sub` is opened
+        root, swap = self.swap_tree('early')
+        calls = []
+
+        def early(target):
+            calls.append(target)
+            listing = real_scandir(target)
+            return SwapAtEnd(listing, swap) if len(calls) == 1 else listing
+        with mock.patch.object(RUN.os, 'scandir', early):
+            used = RUN._disk_use(root, None, 1000)
+        self.assertLess(used, 1024 * 1024)
+        # a root that is a link is not walked, and a tree deeper than the walk's bound is past the cap
+        self.assertEqual(RUN._disk_use(os.path.join(root, 'sub'), None, 1000), 0)
+        deep = os.path.join(self.tmp, 'deep')
+        os.makedirs(os.path.join(deep, *'abcde'))
+        with mock.patch.object(RUN, 'WALK_MAX_DEPTH', 3):
+            self.assertIsNone(RUN._disk_use(deep, None, 1000))
+            self.assertIsNotNone(RUN._disk_use(os.path.join(deep, 'a', 'b', 'c'), None, 1000))
+
     CHECK_LIMITS = ('import json, os, resource\n'
                     'print("LIMITS " + json.dumps([resource.getrlimit(resource.RLIMIT_FSIZE)[0], '
                     'resource.getrlimit(resource.RLIMIT_AS)[0]]), flush=True)\n')
