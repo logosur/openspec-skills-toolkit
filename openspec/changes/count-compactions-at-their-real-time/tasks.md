@@ -11,7 +11,8 @@ scripts.toolkit.tests.pieces.test_session_recycling_detector scripts.toolkit.tes
 - [x] 0.1 Survey what the app writes around a compaction (design F13). Check: `evidence/compaction_survey.py` prints
       aggregates only and its output is the one in `evidence/compaction-survey.md`.
 - [ ] 0.2 Re-run the survey on the day of the apply. Check: still no summary without a boundary before it, no
-      summary newer than its boundary, no record before a boundary newer than it. If any count is not 0, stop and
+      summary newer than its boundary, no record before a boundary newer than it, no assistant record between a
+      boundary and its summary. If any count is not 0, stop and
       revise D1 before task 2.1.
 
 ## 1. Tests first (every requirement of `specs/compaction-time/spec.md`)
