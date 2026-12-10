@@ -112,3 +112,12 @@ def title_refusal(title):
         return ('el título parece la salida de `supervisor-lock` (una línea de estado), no un nombre de sesión: '
                 f'«{clip(text, 80)}»')
     return None
+
+
+def reports_ids(owner):
+    """The reports session of a lock and its previous ones (`reports`, `reports_previous`): ids of helper sessions."""
+    if not isinstance(owner, dict):
+        return []
+    ids = [owner['reports']] if isinstance(owner.get('reports'), str) and owner['reports'] else []
+    previous = owner.get('reports_previous')
+    return ids + [i for i in (previous if isinstance(previous, list) else []) if isinstance(i, str) and i]

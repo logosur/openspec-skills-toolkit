@@ -28,6 +28,63 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
    que se lo envías.
 3. Esta entrada no lleva ningún paso manual.
 
+## 2026-12-06 (4): Informes de estado con su propia sesión
+
+1. Lee `informes.md` y, en `vigilancia.md`, las filas `REPORTDUE`, `REPORTLINT`, `REPORTCMD`, `REPORTUNSEEN`, `REPORTFULL`
+   y `SIN SESIÓN DE INFORMES`. La máquina genera tres informes al día; tu parte es abrir su sesión en tu primer turno
+   con el desarrollador y, cuando el hook de fin de turno te lo pida, mostrar el informe tú. Sin sesión de informes
+   nadie te despierta para eso.
+2. Una vez ahora, si `reports.enabled` está activa y el proyecto no está en pausa: `$L report --status --session <tu id>`.
+   Con `NOREPORTS`: si ya existe una sesión con el título de informes (también con el prefijo «<proyecto> · »),
+   regístrala con `$L beat --session <tu id> --reports <id>`. Si no existe, no la abras ahora: este aviso suele llegar
+   en un turno automático y la app solo abre una sesión en un turno del desarrollador. La abrirás en el primer turno
+   en que él te escriba, como dice «Abrirla y mantenerla» en `informes.md`.
+3. Pasa `$L report --lint`. Si sale `REPORTLINT`, reescribe esas celdas del registro en lenguaje llano y vuelve a pasarlo.
+   Si falta la tabla `## Objetivos`, créala con una fila por objetivo.
+
+## 2026-12-06 (3): esperas muertas, colas paradas y huecos acaparados
+
+1. Lee en `vigilancia.md` las filas `DEADWAIT`, `QUEUESTALL` y `SLOTHELD` y la columna Detector de «Plazos por defecto».
+   Hasta ahora nada miraba si una espera en segundo plano de una sesión (también hija) seguía teniendo sentido, ni si
+   un repositorio llevaba horas con todos los huecos mientras otros esperaban.
+2. Una vez ahora: `supervisor-lock waits`. Para cada sesión con una espera muerta, `supervisor-lock waits --text <id>`,
+   envía el texto con SendMessage y regístralo con `supervisor-lock waits --sent <id> --pid <pid> --delivery <resultado>`.
+3. Una vez ahora, con la cola de la máquina: `heavy-job status`. Para cada trabajo tuyo en cola desde hace más de
+   `queued_exit_after_min`, `supervisor-lock queue-exit --session <id> --job <pid o id> --exit <cloud|other-work|park>
+   --reason «…»`; para cada trabajo tuyo que tenga todos los huecos desde hace `slot_streak_decision_min`,
+   `supervisor-lock slot-decision --session <id> --job <pid o id> --decision <continue|yield|cloud|stop-own> --reason «…»`.
+   Sin esos registros, `QUEUESTALL` y `SLOTHELD` repiten y el fin de turno de la sesión se bloquea.
+
+## 2026-12-06: la tarea de reanimación ya no activa el Remote Control; lo activas tú
+
+1. Lee en `vigilancia.md` la fila `RCOFF`. La tarea `reanimar-supervisoras` solo observa el Remote Control y lo anota:
+   nunca lo activa ni marca una sesión como rechazada (en una sesión abierta por una programación la app le pediría
+   permiso al desarrollador). Lo activas tú, que no necesitas diálogo. Una sesión sin proceso (un reinicio de la app), se
+   anotara `on` u `off`, sale en `RCOFF` sin esperar la gracia, y sigue saliendo después de despertarla hasta que anotes
+   `on`. Una sesión sin proceso solo sale si pasa la admisión
+   de memoria y el cupo de despertares de la pasada (2 cada 2 minutos en toda la máquina; las de preguntas de todas las
+   supervisiones primero); las demás quedan aplazadas (`deferred=memory`, `cap`, `priority` o `settle`) y no son un fallo.
+   `RCOFF` sale una vez por episodio de pérdida: si recuperas la sesión (encendida y con proceso) y la pierde otra vez, vuelve
+   a salir en el acto, y mientras el episodio siga abierto se repite como mucho cada `rc_resignal_min` minutos (30).
+2. Una vez ahora, si `remote_control_always` está activa y el proyecto no está en pausa: ejecuta `supervisor-lock rc` y
+   activa el Remote Control de tus sesiones que no estén `on`, primero las que tienen proceso. Despierta solo las que
+   `RCOFF` o el hook de fin de turno te propongan. Una sesión con la marca `declined` (la ponía la tarea antes de este
+   cambio) no sale en `RCOFF` ni en el hook durante 24 horas; `rc` la muestra con `declined`. Esa marca no era una
+   negativa del desarrollador: actívale el Remote Control una vez a mano y anota `rc --report <id>=on`, que borra la
+   marca. Si `rc` dice `wake` (no tiene proceso), despertarla también es abrir una sesión local y pasa por el mismo
+   control de memoria que las demás: antes `~/.claude/scripts/heavy-job memory --need 3`; con GO la despiertas y con WAIT
+   no (esperas a que haya memoria), y de una en una: hasta que la anterior no tiene proceso y Remote Control, no
+   despiertas la siguiente.
+
+## 2026-12-06: la reanimación espera a la memoria
+
+1. La tarea de reanimación (`$L revive`) ya no despierta a nadie mientras `heavy-job memory` no da GO: verás
+   `HOLD-MEMORY` en su salida, y `DEFER` si la pieza `supervision` pone `revive_max_per_pass`. No es un fallo ni pide
+   nada tuyo: la siguiente pasada lo intenta otra vez sin gastar intentos. Pasados `revive_memory_hold_max_min` minutos
+   (30; 0 = sin tope) retenida por memoria, se deja pasar como mucho a una supervisora cada `revive_memory_release_window_min` minutos (10; `RELEASE-MEMORY`, y `DEFER` para el resto),
+   salvo que la presión supere `admission_psi_some_max_pct`; y el aviso del watchdog dice «retenida porque la memoria no
+   está libre, se despertará sola»: no hay que abrir la app. Este cambio no pide ningún paso al recargar.
+
 ## 2026-12-05 (6): reciclaje de sesiones con testigo (`recycle`, opción apagada por defecto)
 
 1. Lee en `vigilancia.md` las filas `RECYCLE` y `PICKUP-FAILED`, en `registro-y-cierre.md` «El testigo del reciclaje» y en

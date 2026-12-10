@@ -120,7 +120,8 @@
     reanudación: retomar trabajo, lanzar o escribir a sesiones o tocar rutinas por él.
 61. Dejar sesiones de tu supervisión sin Remote Control con `remote_control_always` activa («es una hija», «el desarrollador
     no mira»): vigilar a las sesiones de tu proyecto es responsabilidad tuya. Tampoco vale insistir sin fin con una que la
-    app rechaza (`rc --declined <id>`), ni activarlo en un proyecto en pausa.
+    app te rechaza a ti (`rc --declined <id>`), ni activarlo en un proyecto en pausa, ni despertar a la vez sesiones sin
+    proceso que `RCOFF` no te propuso (las aplazadas esperan a la memoria o a la siguiente pasada).
 62. Vaciarte con trabajo en vuelo (un subagente abierto, un despliegue o una integración, un hijo de shell, un diálogo sin
     contestar), o a una sesión que el desarrollador lleva en ese momento: `recycle --apply` lo detecta y se niega; no lo
     esquives vaciando por tu cuenta con `clear_session`.

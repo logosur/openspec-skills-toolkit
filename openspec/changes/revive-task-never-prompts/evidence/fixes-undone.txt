@@ -1,0 +1,59 @@
+Which test fails when a fix of the independent review is undone (section 7 of tasks.md).
+
+Each fix was undone in a fresh `git archive HEAD` copy outside the worktree and only the named tests were run
+(`python3 -m unittest <file> -k <name>`). Every line below failed in that copy and passes on the branch.
+
+7.1 lost = no process   is_lost back to "reported on and no process"
+    -> LostAndAdmissionTest: off_written_on_a_session_without_a_process_keeps_it_lost,
+       a_session_reported_off_without_a_process_is_lost_too, a_lost_session_woken_again_stays_lost_until_reported_on
+7.2 atomic machine cap  admit() of the reviewed commit (clock before the lock, grants written over a copy)
+    -> AtomicCapTest
+7.3 priority            no questions note of another supervision is honoured
+    -> PriorityTest: the_questions_sessions_are_back_within_12_5_minutes_of_their_supervisors,
+       a_lower_wake_waits_for_another_supervisions_questions_session
+7.4 hook budget         the hook waits as long as the watcher (15 s)
+    -> HookBudgetTest: a_slow_heavy_job_costs_the_hook_one_second_at_most
+7.5 block budget        the count restarts when the set changes
+    -> BlockBudgetTest: memory_that_goes_go_and_wait_does_not_restart_the_count
+7.6 structural gate     validate-toolkit.py of the reviewed commit (marker constant kept so the tests import)
+    -> test_validate_toolkit ScheduledTaskApproval: 14 failures in 11 tests, among them the four reviewer orders,
+       the short name, an English order and a prohibition in prose
+    scheduled brief     connectors_step ignores --scheduled
+    -> test_account_switch: the_scheduled_brief_names_no_tool_that_asks_for_approval
+7.7 written decisions   the known-limit sentence removed from account-switch-resume
+    -> test_account_switch: the_scheduled_task_says_what_it_no_longer_does
+7.8 deferred visible    the deferred mark expires after 10 minutes again
+    -> MinorFixesTest: a_deferred_wake_stays_visible_while_the_session_has_no_remote_control
+    clamp               no clamp of rc_wakes_per_pass
+    -> MinorFixesTest: a_cap_that_would_ask_for_more_than_the_ram_is_clamped_and_said
+    exit 2 said         the usage error is not logged
+    -> MinorFixesTest: a_need_heavy_job_can_never_answer_is_said_not_silent
+    changelog           the old declined sentence of cambios.md
+    -> MinorFixesTest: the_changelog_says_what_the_code_does_with_a_declined_mark
+    process start time  procStart ignored
+    -> MinorFixesTest: a_reused_pid_is_not_the_sessions_process
+
+Second review (points A to E), each fix undone in a copy of the commit outside the worktree
+(test files: scripts/toolkit/tests/pieces/test_remote_control_always.py, scripts/test_validate_toolkit.py)
+A1 episode end        the signal mark is never cleared when a session is seen recovered
+    -> EpisodeTest: a_second_loss_of_the_same_session_signals_again_at_once,
+       a_session_seen_recovered_by_the_watcher_ends_its_episode
+A2 resignal           an open episode is never repeated
+    -> EpisodeTest: an_open_episode_is_repeated_only_after_the_resignal_period
+A3 no silent grants   the watcher and the hook take grants for rows that no signal or block names
+    -> a_silent_pass_takes_no_place_of_the_cap,
+       a_session_that_used_its_blocks_takes_no_grant_in_the_hook
+C  name folding       names compared as written (no folding of backslashes, case, hyphens)
+    -> ScheduledTaskApproval: spelling_variants_of_a_name_are_the_name (5 cases),
+       inside_the_block_only_the_exact_form_of_the_list_is_an_item (2 cases)
+D  first pass         no hold on the first pass of a supervision
+    -> FirstPassTest: ten_supervisions_at_once_grant_only_questions_sessions,
+       a_lone_supervision_still_wakes_its_auxiliaries_after_one_window
+E1 future notes       a pending note dated in the future counts
+    -> FirstPassTest: a_pending_note_dated_in_the_future_holds_nobody_back
+E2 changelog          cambios.md as in the reviewed commit (wake declined sessions by hand)
+    -> MinorFixesTest: the_changelog_says_what_the_code_does_with_a_declined_mark
+B  time objective     the machine-wide grants drop to one per window
+    -> PriorityTest: the_questions_sessions_are_back_within_12_5_minutes_of_their_supervisors
+       (an earlier try, a budget of 1 per call, did not fail it: the cap counts grants machine-wide, so it was not
+       a valid undo and was replaced)

@@ -17,6 +17,13 @@ notes:
     One repository can have more than one supervisor only when the machine's private override declares `subprojects`
     for it (supervision config piece, shipped empty): up to N+1 locks for N declarations, never two for the same
     scope. Without declarations nothing changes. The detail is skills/supervisa-sesiones/reference/subproyectos.md.
+  - >-
+    Status reports (reports piece key in the supervision config, on by default for a running supervision): three reports a
+    day (02:00, 10:00 and 18:00 by default) written by `supervisor-lock` without any model, shown by a per-supervision
+    reports session whose only turn is to repeat the stored text, with a ladder when it cannot (the supervisor shows it,
+    then one desktop notice). A project may add one section of its own through the override key `reports_sections`
+    (a command its repository tracks). Paused projects, standby machines and `reports.enabled: false` change nothing.
+    The detail is skills/supervisa-sesiones/reference/informes.md.
   - No message exception is on until the supervision config piece lists it (message_exceptions).
   - account-switch comes with the accounts module; without it the account-switch exception and resumes do nothing.
   - >-
@@ -38,10 +45,19 @@ notes:
     app sessions to them (its own socket message is held by a session in bypass) and only nudges a session without
     an app record, which they cannot see. The same task also names every supervisor that has not reloaded the skill 15 minutes after a change (a paused
     project's too: the text only reloads, it never resumes) and, with remote_control_always on in the supervision piece
-    (off by default), turns Remote Control on for the sessions of a supervision and records the result with
-    `supervisor-lock rc --report`. The installer only writes its prompt: create the
+    (off by default), records which sessions of a supervision have Remote Control with `supervisor-lock rc --report`.
+    It never switches Remote Control on, and no scheduled task calls a tool that asks the developer for approval (rule
+    scheduled-task-approval of the catalog validator): the supervisor switches it on, told by RCOFF. The installer only writes its prompt: create the
     task in the desktop app every 15 minutes with that prompt, in each account (account-switch arm copies it to the
     inactive accounts).
+  - >-
+    app-relaunch brings the desktop app back by itself when it dies (the user-level OOM killer, a crash) while this
+    host holds a supervisor lock of a project that is not paused and the user has an active local graphical session:
+    after after_min minutes (3) it relaunches the app's desktop entry with gtk-launch inside a transient scope of its
+    own (systemd-run --user --scope), never a second instance, at most max_per_hour (3) times in any 60 minutes, then
+    one desktop notification. `app-relaunch --hold <min> --reason <text>` keeps it closed on purpose; `app-relaunch
+    status` says when it died and came back. Off in the toolkit (config piece app-relaunch, enabled false): until the
+    override turns it on, `services` writes no unit and the script does nothing.
   - >-
     supervisor-lock works without its optional pieces (cloud-tests, routines notify): cloud actions say the provider
     is unavailable and alerts do nothing.
@@ -67,10 +83,12 @@ files:
   - {src: global/hooks/ask-queue-prompt, dest: hooks/ask-queue-prompt, mode: "0755"}
   - {src: global/hooks/cross-project-message-gate, dest: hooks/cross-project-message-gate, mode: "0755"}
   - {src: global/hooks/actions-trigger-gate, dest: hooks/actions-trigger-gate, mode: "0755"}
+  - {src: global/hooks/wait-gate, dest: hooks/wait-gate, mode: "0755"}
   - {src: global/scripts/lib/workflow_triggers.py, dest: scripts/lib/workflow_triggers.py, mode: "0755"}
   - {src: global/scripts/project-pause, dest: scripts/project-pause, mode: "0755"}
   - {src: global/scripts/session-nudge, dest: scripts/session-nudge, mode: "0755"}
   - {src: global/scripts/handoff-guard, dest: scripts/handoff-guard, mode: "0755"}
+  - {src: global/scripts/app-relaunch, dest: scripts/app-relaunch, mode: "0755"}
   - {src: global/rules/proyectos-en-pausa.md, dest: rules/proyectos-en-pausa.md}
   - {src: global/scheduled-tasks/reanimar-supervisoras/SKILL.md, dest: scheduled-tasks/reanimar-supervisoras/SKILL.md}
   - {src: global/rules/mensajes-entre-sesiones-solo-mismo-proyecto.md, dest: rules/mensajes-entre-sesiones-solo-mismo-proyecto.md}
@@ -84,6 +102,7 @@ files:
   - {src: global/skills/supervisa-sesiones/reference/modo-reserva.md, dest: skills/supervisa-sesiones/reference/modo-reserva.md}
   - {src: global/skills/supervisa-sesiones/reference/f5-decisiones.md, dest: skills/supervisa-sesiones/reference/f5-decisiones.md}
   - {src: global/skills/supervisa-sesiones/reference/f6-f9.md, dest: skills/supervisa-sesiones/reference/f6-f9.md}
+  - {src: global/skills/supervisa-sesiones/reference/informes.md, dest: skills/supervisa-sesiones/reference/informes.md}
   - {src: global/skills/supervisa-sesiones/reference/modo-publicar-primero.md, dest: skills/supervisa-sesiones/reference/modo-publicar-primero.md}
   - {src: global/skills/supervisa-sesiones/reference/piezas-opcionales.md, dest: skills/supervisa-sesiones/reference/piezas-opcionales.md}
   - {src: global/skills/supervisa-sesiones/reference/subproyectos.md, dest: skills/supervisa-sesiones/reference/subproyectos.md}
@@ -104,4 +123,4 @@ hooks:
 # supervisa-sesiones/reference/piezas-opcionales.md. Only a default: a machine's own value, or its override's, wins.
 settings:
   - global/settings/base.supervision.json
-config: [supervision, session-nudge, handoff-guard]
+config: [supervision, session-nudge, handoff-guard, app-relaunch]

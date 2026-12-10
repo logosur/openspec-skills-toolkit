@@ -18,6 +18,11 @@ except ImportError:  # a copy of the package without the toolkit library: the de
     def _load_config(piece, defaults):
         return dict(defaults)
 try:
+    from toolkit_config import load as _load_raw
+except ImportError:  # a copy of the package without the toolkit library: the defaults
+    def _load_raw(piece, defaults=None):
+        return dict(defaults or {})
+try:
     from toolkit_config import load_minutes as _load_minutes
 except ImportError:  # a library older than `no-limit`, or none: the option is off
     def _load_minutes(piece, key):
@@ -57,6 +62,11 @@ DEFAULTS = {
     'titles_sync': True,
     'remote_control_always': False,
     'rc_off_grace_min': 30,
+    'rc_wake_need_pct': 3,
+    'rc_wakes_per_pass': 2,
+    'rc_wake_pass_min': 2,
+    'rc_block_window_min': 60,
+    'rc_resignal_min': 30,
     'actions_manual_only': False,
     'actions_exempt_paths': [],
     'skill_file': '~/.claude/skills/supervisa-sesiones/SKILL.md',
@@ -93,8 +103,113 @@ DEFAULTS = {
         'baton_max_bytes': 8192,
         'baton_registry_max_age_min': 30,
     },
+    'reports': {
+        'enabled': True,
+        'slots': ['02:00', '10:00', '18:00'],
+        'timezone': '',
+        'session_title': 'Informes de la supervisión de {project}',
+        'session_titles': ['informes de la supervisión'],
+        'previous_suffix': ' (anterior)',
+        'marker': '[informe de supervisión]',
+        'poll_s': 60,
+        'generate_grace_min': 15,
+        'deliver_grace_min': 45,
+        'notify_after_min': 120,
+        'retry_min': 15,
+        'max_attempts': 3,
+        'no_reports_grace_min': 10,
+        'declined_wait_min': 120,
+        'auto_adopt': True,
+        'wake_supervisor_without_session': False,
+        'full_tokens': 130000,
+        'max_chars': 6000,
+        'max_items': 8,
+        'objective_max_chars': 240,
+        'section_timeout_s': 60,
+        'section_max_chars': 4000,
+        'keep_days': 14,
+    },
+}
+# The task watchdog (specs session-wait-watchdog and machine-queue-fairness). Kept apart from DEFAULTS because a wrong
+# value of these is reported on stderr (`_checked`), where load_checked drops it without a word.
+WATCHDOG_DEFAULTS = {
+    'waits_poll_s': 60,
+    'wait_unbounded_after_min': 20,
+    'wait_max_bound_min': 120,
+    'wait_max_canonical_bound_min': 480,
+    'wait_stale_output_min': 10,
+    'deadwait_reannounce_min': 30,
+    'waits_stop_blocks_max': 2,
+    'developer_wait_paths': ['$XDG_DOWNLOAD_DIR', '$XDG_DESKTOP_DIR'],
+    'wait_gate_enabled': True,
+    'queued_exit_after_min': 60,
+    'queued_exit_renew_min': 120,
+    'slot_streak_decision_min': 120,
+    'slot_decision_renew_min': 120,
+    'streak_gap_s': 120,
 }
 CONFIG = _load_config('supervision', DEFAULTS)
+_RAW_CONFIG = _load_raw('supervision')
+
+
+def _watchdog_ok(key, value):
+    default = WATCHDOG_DEFAULTS[key]
+    if isinstance(default, bool):
+        return isinstance(value, bool)
+    if isinstance(default, list):
+        return isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
+    return (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+            and (not isinstance(default, int) or float(value).is_integer()))
+
+
+def watchdog_value(key, raw=None):
+    """The value of a watchdog key: the config piece's, or its default with one stderr line when it is of the wrong
+    type or out of range (zero, negative, not finite, a fraction where a count is meant)."""
+    default = WATCHDOG_DEFAULTS[key]
+    source = _RAW_CONFIG if raw is None else raw
+    if key not in source:
+        return default
+    value = source[key]
+    if _watchdog_ok(key, value):
+        return int(value) if isinstance(default, int) and not isinstance(default, bool) else value
+    print(f'supervisor-lock: config supervision.{key}={value!r} is not valid; using {default!r}', file=sys.stderr)
+    return default
+
+
+WAITS_POLL_S = watchdog_value('waits_poll_s')
+WAIT_UNBOUNDED_AFTER_MIN = watchdog_value('wait_unbounded_after_min')
+WAIT_MAX_BOUND_MIN = watchdog_value('wait_max_bound_min')
+WAIT_MAX_CANONICAL_BOUND_MIN = watchdog_value('wait_max_canonical_bound_min')
+WAIT_STALE_OUTPUT_MIN = watchdog_value('wait_stale_output_min')
+DEADWAIT_REANNOUNCE_MIN = watchdog_value('deadwait_reannounce_min')
+WAITS_STOP_BLOCKS_MAX = watchdog_value('waits_stop_blocks_max')
+DEVELOPER_WAIT_PATHS = tuple(watchdog_value('developer_wait_paths'))
+WAIT_GATE_ENABLED = watchdog_value('wait_gate_enabled')
+QUEUED_EXIT_AFTER_MIN = watchdog_value('queued_exit_after_min')
+QUEUED_EXIT_RENEW_MIN = watchdog_value('queued_exit_renew_min')
+SLOT_STREAK_DECISION_MIN = watchdog_value('slot_streak_decision_min')
+SLOT_DECISION_RENEW_MIN = watchdog_value('slot_decision_renew_min')
+STREAK_GAP_S = watchdog_value('streak_gap_s')
+
+
+def max_bound_min(cwd=None):
+    """The longest bound, in minutes, a background wait may have in the project of `cwd`: the machine's value, or the
+    project's own `wait_max_bound_min` when the machine's owner approved its override file (a key that relaxes a
+    control, class grant) and it is a positive whole number."""
+    value = project_get('supervision', 'wait_max_bound_min', cwd, None)
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return WAIT_MAX_BOUND_MIN
+
+
+def max_canonical_bound_min(cwd=None):
+    """The longest bound, in minutes, a wait through a canonical command (`heavy-job wait`, `cloud-tests wait`, …) may
+    have in the project of `cwd`. Such a wait ends by itself at its bound, so it may be longer than a hand-made loop (the
+    cloud-tests reference arms waits past the end of an account's usage limit); it is never shorter than the bound of a
+    hand-made wait of the same project."""
+    value = project_get('supervision', 'wait_max_canonical_bound_min', cwd, None)
+    own = value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else WAIT_MAX_CANONICAL_BOUND_MIN
+    return max(own, max_bound_min(cwd))
 
 # markers of automatic messages (the first one also tells an automatic turn from the developer's)
 ACCOUNT_SWITCH_MARKER = CONFIG['account_switch_marker']
@@ -179,6 +294,33 @@ TITLES_SYNC = CONFIG['titles_sync']
 # its supervisor is told.
 RC_ALWAYS = CONFIG['remote_control_always']
 RC_OFF_GRACE_MIN = _positive('rc_off_grace_min')
+# A session without a process must be woken before Remote Control can be switched on, and a wake starts a local process:
+# `rc_wake_need_pct` is the % of the RAM one woken session is counted at in `heavy-job memory --need`, and at most
+# `rc_wakes_per_pass` wakes are proposed machine-wide in each `rc_wake_pass_min` minutes.
+RC_WAKE_NEED_PCT = _positive('rc_wake_need_pct')
+# heavy-job answers a usage error (never GO) when `--need` plus its reserve (`memory_reserve_pct` of its piece) passes
+# 100, so the wakes of one pass are clamped to what it can still answer, and `rc` says so (RC_WAKES_NOTE).
+_HEAVY_JOB_RESERVE = _load_config('heavy-job', {'memory_reserve_pct': 15})['memory_reserve_pct']
+HEAVY_JOB_RESERVE_PCT = (float(_HEAVY_JOB_RESERVE) if isinstance(_HEAVY_JOB_RESERVE, (int, float))
+                         and 0 <= _HEAVY_JOB_RESERVE < 100 else 15.0)
+RC_WAKES_SET = max(1, int(_positive('rc_wakes_per_pass')))
+RC_WAKES_PER_PASS = max(1, min(RC_WAKES_SET, int((100 - HEAVY_JOB_RESERVE_PCT) // RC_WAKE_NEED_PCT)
+                               if RC_WAKE_NEED_PCT > 0 else RC_WAKES_SET))
+RC_WAKES_NOTE = (
+    f'rc_wake_need_pct {RC_WAKE_NEED_PCT:g} x 1 wake plus the heavy-job reserve {HEAVY_JOB_RESERVE_PCT:g} % passes 100: '
+    'heavy-job can never answer GO, so no wake is admitted until one of them is lowered'
+    if RC_WAKE_NEED_PCT + HEAVY_JOB_RESERVE_PCT > 100 else
+    f'rc_wakes_per_pass {RC_WAKES_SET} x rc_wake_need_pct {RC_WAKE_NEED_PCT:g} plus the heavy-job reserve '
+    f'{HEAVY_JOB_RESERVE_PCT:g} % passes 100: clamped to {RC_WAKES_PER_PASS} wakes per pass'
+    if RC_WAKES_PER_PASS < RC_WAKES_SET else None)
+RC_WAKE_PASS_MIN = _positive('rc_wake_pass_min')
+# The end-of-turn block names one session at most twice in each `rc_block_window_min` minutes.
+RC_BLOCK_WINDOW_MIN = _positive('rc_block_window_min')
+# `RCOFF` is announced once per episode of loss; while the episode stays open the watcher repeats it at most once per
+# `rc_resignal_min` minutes (0: never repeat it, a finite number >= 0; anything else is the default).
+_RESIGNAL = CONFIG['rc_resignal_min']
+RC_RESIGNAL_MIN = float(_RESIGNAL) if (isinstance(_RESIGNAL, (int, float)) and not isinstance(_RESIGNAL, bool)
+                                       and math.isfinite(_RESIGNAL) and _RESIGNAL >= 0) else float(DEFAULTS['rc_resignal_min'])
 # First words of the one-line message a supervisor sends to a session without a process so Remote Control can be turned
 # on. The transcript readers do not count a message that starts with it as the developer's input (`human_turns`), so the
 # turn it opens is never taken for an answer (`questions_wake`).
@@ -260,3 +402,62 @@ def recycle_config(raw=None):
 
 
 RECYCLE = recycle_config()
+
+
+# --- the reports session (status reports): one object of the piece, validated key by key -----------------------------
+# The installer merges a piece shallowly, so a machine that sets `reports` replaces the whole object: every key is
+# checked on its own and a wrong or missing one keeps its default (a wrong `enabled` is off, never on by accident).
+
+def _slot_ok(value):
+    """True for a time of day written `HH:MM` (00:00 to 23:59, two digits each)."""
+    if not isinstance(value, str) or len(value) != 5 or value[2] != ':':
+        return False
+    hh, mm = value[:2], value[3:]
+    return hh.isdigit() and mm.isdigit() and int(hh) < 24 and int(mm) < 60
+
+
+def _valid_reports(raw):
+    """The `reports` object with every key valid: wrong values keep the default of that key."""
+    default = DEFAULTS['reports']
+    raw = raw if isinstance(raw, dict) else {}
+    out = dict(default)
+    enabled = raw.get('enabled', default['enabled'])
+    out['enabled'] = enabled if isinstance(enabled, bool) else False
+    slots = raw.get('slots')
+    if (isinstance(slots, list) and slots and all(_slot_ok(v) for v in slots) and len(set(slots)) == len(slots)):
+        out['slots'] = sorted(slots)
+    for key in ('timezone',):
+        if isinstance(raw.get(key), str):
+            out[key] = raw[key].strip()
+    for key in ('session_title', 'previous_suffix', 'marker'):
+        if isinstance(raw.get(key), str) and raw[key].strip():
+            out[key] = raw[key]
+    if isinstance(raw.get('session_titles'), list) and raw['session_titles'] and all(
+            isinstance(v, str) and v.strip() for v in raw['session_titles']):
+        out['session_titles'] = list(raw['session_titles'])
+    for flag in ('auto_adopt', 'wake_supervisor_without_session'):
+        if isinstance(raw.get(flag), bool):
+            out[flag] = raw[flag]
+    bounds = {'poll_s': (5, 3600), 'generate_grace_min': (1, 720), 'deliver_grace_min': (1, 1440),
+              'notify_after_min': (1, 2880), 'retry_min': (1, 1440), 'max_attempts': (1, 20),
+              'no_reports_grace_min': (0, 1440), 'declined_wait_min': (0, 10080), 'full_tokens': (1000, 10 ** 7),
+              'max_chars': (500, 100000), 'max_items': (1, 100), 'objective_max_chars': (20, 5000),
+              'section_timeout_s': (1, 3600), 'section_max_chars': (100, 100000), 'keep_days': (1, 3650)}
+    for key, (low, high) in bounds.items():
+        value = raw.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and low <= value <= high:
+            out[key] = value
+    if out['notify_after_min'] <= out['deliver_grace_min']:   # the last resort comes after the supervisor's rung
+        out['deliver_grace_min'], out['notify_after_min'] = default['deliver_grace_min'], default['notify_after_min']
+    return out
+
+
+REPORTS = _valid_reports(CONFIG.get('reports'))
+REPORTS_ON = REPORTS['enabled']
+REPORTS_MARKER = REPORTS['marker']
+REPORTS_TITLES = tuple(str(t).lower() for t in REPORTS['session_titles'])
+
+
+def reports_title(project, label=None):
+    """The title a supervisor gives to the reports session of `project` (or its subproject `label`)."""
+    return REPORTS['session_title'].replace('{project}', scoped_project(project, label))

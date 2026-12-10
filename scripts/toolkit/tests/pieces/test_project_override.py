@@ -289,6 +289,7 @@ class Decided(Base):
         table = json.loads(self.cli('keys', '--json').stdout)
         self.assertEqual(table['supervision']['actions_auto_allowed']['class'], 'decide')
         self.assertEqual(table['supervision']['actions_auto_allowed']['shape'], 'list')
+        self.assertEqual(table['supervision']['wait_max_bound_min']['shape'], 'whole number')
         self.write('supervision', dict({'free_messages': True}, **DECIDED))
         out = self.cli('show').stdout
         self.assertIn('not approved', out)
@@ -460,7 +461,7 @@ class Table(unittest.TestCase):
     def test_every_key_has_a_shape_a_class_and_a_meaning(self):
         for piece, keys in po.KEYS.items():
             for key, (shape, kind, meaning) in keys.items():
-                self.assertIn(shape, (bool, dict, list), (piece, key))
+                self.assertIn(shape, (bool, int, dict, list), (piece, key))
                 self.assertIn(kind, (po.RESTRICT, po.DECLARE, po.DECIDE, po.GRANT), (piece, key))
                 self.assertTrue(meaning.strip(), (piece, key))
 

@@ -29,6 +29,16 @@
           "timeout": 10
         }
       ]
+    },
+    {
+      "matcher": "Bash|mcp__.*__run_in_terminal",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "python3 ~/.claude/hooks/wait-gate",
+          "timeout": 10
+        }
+      ]
     }
   ],
   "UserPromptSubmit": [
