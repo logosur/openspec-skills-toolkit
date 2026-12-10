@@ -2390,9 +2390,9 @@ owner = json.load(open(os.path.join(os.path.expanduser('~'), '.claude', 'supervi
 owner.setdefault('key', key)
 stop = lock._module('reports_stop')
 recycle = json.loads(%r)
-if recycle is not None:     # the double of session-recycling: the settings object that change adds when it is merged
+if recycle is not None:     # a double of the settings object session-recycling builds
     reports.settings.RECYCLE = recycle
-print(json.dumps({'covers': reports.recycling_covers(owner), 'full': reports.full_session(owner),
+print(json.dumps({'full': reports.full_session(owner),
                   'block': stop.full_block(owner, 'local_sup', [{'type': 'user', 'origin': {'kind': 'human'},
                        'message': {'role': 'user', 'content': 'hola'}, '_ts': 1.0}], 2.0),
                   'lines': [l for l in reports.slot_status(owner, 1.0)['lines'] if l.startswith('FULL')]}))
@@ -2401,27 +2401,24 @@ print(json.dumps({'covers': reports.recycling_covers(owner), 'full': reports.ful
     def recycling(self, recycle):
         return self.call(self.RECYCLING % (self.key, json.dumps(recycle)))
 
-    def test_without_session_recycling_nothing_covers_the_role(self):
+    def test_without_session_recycling_the_full_session_rotates(self):
         self.usage(0, 150000, 0)
         control = self.recycling(None)
-        self.assertFalse(control['covers'])
         self.assertEqual(control['full'], ['local_r', 150000])
         self.assertIn(self.TITLE, control['block'])
         self.assertEqual(len(control['lines']), 1)
 
-    def test_with_session_recycling_on_for_the_role_this_change_adds_no_block(self):
+    def test_session_recycling_never_clears_the_reports_session(self):
+        # `reports` is not a recycle role (settings.RECYCLE_ROLES), so whatever recycling is configured the full reports
+        # session keeps rotating through REPORTFULL: the block and the FULL line stay.
         self.usage(0, 150000, 0)
-        on = self.recycling({'enabled': True, 'roles': ['supervisor', 'reports']})
-        self.assertTrue(on['covers'])
-        self.assertIsNone(on['full'])
-        self.assertEqual((on['block'], on['lines']), ('', []))
-
-    def test_recycling_that_does_not_list_the_role_or_is_off_does_not_cover_it(self):
-        self.usage(0, 150000, 0)
-        for recycle in ({'enabled': True, 'roles': ['supervisor']}, {'enabled': False, 'roles': ['reports']},
-                        {'roles': ['reports']}, {'enabled': True, 'roles': 'reports'}, 'on', []):
+        for recycle in ({'enabled': True, 'roles': ['supervisor', 'questions', 'closer', 'child']},
+                        {'enabled': True, 'roles': ['reports']}, {'enabled': False, 'roles': ['supervisor']}, 'on', []):
             with self.subTest(recycle=recycle):
-                self.assertFalse(self.recycling(recycle)['covers'])
+                got = self.recycling(recycle)
+                self.assertEqual(got['full'], ['local_r', 150000])
+                self.assertIn(self.TITLE, got['block'])
+                self.assertEqual(len(got['lines']), 1)
 
 
 if __name__ == '__main__':
