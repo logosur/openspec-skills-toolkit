@@ -45,6 +45,8 @@ from fallback_mode import cli as CLI  # noqa: E402
 from fallback_mode import sandbox as B  # noqa: E402
 from fallback_mode import provider as P  # noqa: E402
 from fallback_mode import reader as R  # noqa: E402
+from fallback_mode import redact as RED  # noqa: E402
+from fallback_mode import guard as G  # noqa: E402
 from fallback_mode import runner as RUN  # noqa: E402
 from fallback_mode import session_usage as U  # noqa: E402
 from fallback_mode import state as S  # noqa: E402
@@ -1525,6 +1527,11 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         self.stub('socat')
         self.work = os.path.join(self.tmp, 'work')
         os.makedirs(self.work)
+        # The launcher refuses to start without the gate of a reserve process: an installed (inert) copy.
+        self.gate = os.path.join(self.home, '.claude', 'hooks', 'fallback-gate')
+        os.makedirs(os.path.dirname(self.gate))
+        with open(self.gate, 'w') as fh:
+            fh.write('#!/usr/bin/env python3\n')
 
     def provider(self, **over):
         """A provider on the loopback health stub; `over` replaces or adds entries."""
@@ -1788,7 +1795,7 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         inherited = os.path.join(self.tmp, 'inherited-notes')
         os.makedirs(inherited)
         user_settings = os.path.join(self.home, '.claude', 'settings.json')
-        os.makedirs(os.path.dirname(user_settings))
+        os.makedirs(os.path.dirname(user_settings), exist_ok=True)
         with open(user_settings, 'w') as fh:
             json.dump({'permissions': {'additionalDirectories': [inherited]}}, fh)
         out = self.run_launcher('-p', 'hi')
@@ -1855,6 +1862,16 @@ printf '%s\\n' "${{CLAUDE_CODE_OAUTH_TOKEN:-}}" > "{self.tmp}/plain-token"
         self.assertNotIn('CLAUDE_CODE_OAUTH_TOKEN', env)
 
 
+def install_gate(home):
+    """The gate of a reserve process installed in a temporary home, as the module installs it: a link to this
+    checkout's own hook, so it loads this checkout's library."""
+    path = os.path.join(home, '.claude', 'hooks', 'fallback-gate')
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if not os.path.lexists(path):
+        os.symlink(str(REPO_ROOT / 'global/hooks/fallback-gate'), path)
+    return path
+
+
 def launcher_under_test():
     """The launcher loaded as a module of this process, so that a test can weaken one of its pieces before it runs."""
     loader = importlib.machinery.SourceFileLoader('fallback_launcher_under_test',
@@ -1866,15 +1883,15 @@ def launcher_under_test():
 
 
 def settings_without(label):
-    """`sandbox.settings` with one mandatory location left open: out of the Bash sandbox and off the file-tool
-    denies, as a builder with a defect would build it."""
+    """`sandbox.settings` with one mandatory location left open, as a builder with a defect would build it: re-opened
+    in the Bash sandbox and off the file-tool denies. (Dropping its own denial alone opens nothing: the home and the
+    Claude configuration directory around it are denied too.)"""
     dropped = dict(B.mandatory_denials())[label]
     real = B.settings
 
-    def build(cfg, cwd, temporary, extra_deny=(), mandatory=None):
-        built = real(cfg, cwd, temporary, extra_deny, mandatory)
-        built['sandbox']['filesystem']['denyRead'] = [path for path in built['sandbox']['filesystem']['denyRead']
-                                                     if path != dropped]
+    def build(cfg, cwd, temporary, extra_deny=(), mandatory=None, search_path=None):
+        built = real(cfg, cwd, temporary, extra_deny, mandatory, search_path)
+        built['sandbox']['filesystem']['allowRead'].append(dropped)
         built['permissions']['deny'] = [rule for rule in built['permissions']['deny'] if dropped not in rule]
         return built
     return build
@@ -1903,7 +1920,10 @@ class LauncherContextTests(LauncherTests):
                          os.path.realpath(os.path.join(self.home, '.claude', 'state', 'ask-queue')))
         self.assertNotIn(os.path.realpath(self.home),
                          json.dumps({key: value for key, value in call['env'].items() if key not in named}))
-        self.assertFalse(os.path.exists(os.path.join(self.home, '.claude')), 'the launcher wrote into the user\'s home')
+        written = [os.path.relpath(os.path.join(base, name), self.home)
+                   for base, _dirs, names in os.walk(self.home) for name in names]
+        self.assertEqual(written, [os.path.join('.claude', 'hooks', 'fallback-gate')],
+                         'the launcher wrote into the user\'s home')
         # the child still finds the machine's config piece and keeps the module's records with its state
         self.assertEqual(call['env']['CLAUDE_TOOLKIT_CONFIG_DIR'], self.config_dir)
         self.assertEqual(call['env']['FALLBACK_MODE_HOME'], self.state_dir)
@@ -1922,12 +1942,26 @@ class LauncherContextTests(LauncherTests):
         self.assertEqual(sandbox['network']['allowedDomains'], [f'127.0.0.1:{self.server.server.server_address[1]}'])
         rules = set(settings['permissions']['deny'])
         self.assertIs(settings['permissions']['blockWritesOutsideWorkingDirectories'], True)
+        # the file tools stay in the working directories; the home cannot be a deny rule (a worktree lies below it)
+        self.assertIs(settings['permissions']['blockFileToolReadsOutsideWorkingDirectories'], True)
         for label, path in B.mandatory_denials():
             with self.subTest(location=label):
                 self.assertIn(path, sandbox['filesystem']['denyRead'])
+                if label == B.HOME_LABEL:
+                    continue
                 for tool in ('Read', 'Edit'):
                     self.assertIn(f'{tool}(/{path})', rules)
                     self.assertIn(f'{tool}(/{path}/**)', rules)
+        # the allow-list: the worktree and the private temporary directory are read again, nothing that holds or
+        # lies in a denied location
+        readable = sandbox['filesystem']['allowRead']
+        self.assertEqual(readable[0], os.path.realpath(self.work))
+        self.assertIn(os.path.realpath(call['env']['TMPDIR']), readable)
+        for entry in readable:
+            for label, path in B.mandatory_denials():
+                if label != B.HOME_LABEL:
+                    self.assertFalse(B._covers(entry, path) or B._covers(path, entry), (entry, label))
+            self.assertFalse(B._covers(entry, os.path.realpath(self.home)), entry)
         self.assertEqual(B.context_gaps(settings), [])
 
     def test_launcher_a_callers_settings_argument_is_still_discarded(self):
@@ -1940,29 +1974,83 @@ class LauncherContextTests(LauncherTests):
         self.assertNotIn('synthetic-caller-hook', json.dumps(settings))
         self.assertNotEqual(os.path.realpath(call['env']['HOME']), os.path.realpath(self.home))
 
+    def test_launcher_without_the_gate_installed_refuses_to_start(self):
+        """Finding 5 of the security review: a launcher that started without the gate ran with the sandbox alone."""
+        os.unlink(self.gate)
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 3, out.stderr)
+        self.assertIn('gate hook is not installed', out.stderr)
+        self.assertFalse(os.path.exists(self.output), 'the CLI was started')
+
     def test_launcher_the_gate_of_a_reserve_process_keeps_running_and_commits_carry_no_attribution(self):
-        # without the gate installed no hook is named; with it, the settings name it by its absolute path (the user's
-        # settings, where it is registered today, are not loaded in a private home)
-        self.assertNotIn('hooks', self.built_settings()[0])
-        gate = os.path.join(self.home, '.claude', 'hooks', 'fallback-gate')
-        os.makedirs(os.path.dirname(gate))
-        open(gate, 'w').close()
+        # the settings name the gate by its absolute path (the user's settings, where it is registered today, are
+        # not loaded in a private home)
         settings, call = self.built_settings()
         (hook,) = settings['hooks']['PreToolUse'][0]['hooks']
         self.assertEqual(settings['hooks']['PreToolUse'][0]['matcher'], '.*')
-        self.assertEqual(hook, {'type': 'command', 'command': 'exec python3 ' + gate, 'timeout': 10})
+        self.assertEqual(hook, {'type': 'command', 'command': 'exec python3 ' + self.gate, 'timeout': 10})
         self.assertNotIn(os.path.realpath(call['env']['HOME']), hook['command'])
+        # the authorship rule's gate, where it is installed, runs in the reserve process too
+        authorship = os.path.join(self.home, '.claude', 'hooks', 'commit-authorship-gate')
+        open(authorship, 'w').close()
+        settings, _call = self.built_settings()
+        self.assertEqual([entry['command'] for entry in settings['hooks']['PreToolUse'][0]['hooks']],
+                         ['exec python3 ' + self.gate, 'exec python3 ' + authorship])
         # the user's settings are not loaded either: the commit settings travel with the launcher's own
         self.assertIs(settings['includeCoAuthoredBy'], False)
         self.assertEqual(settings['attribution'], {'commit': '', 'pr': ''})
 
-    def test_launcher_a_machine_piece_that_names_none_of_them_still_denies_the_context(self):
-        self.set_config({'enabled': True, 'sandbox': {'deny_read': [], 'other_checkouts': []},
-                         'provider': self.provider()})
+    def test_launcher_no_mcp_server_of_the_caller_or_the_worktree_is_started(self):
+        """Finding 10: the launcher itself passes --strict-mcp-config and drops a caller's --mcp-config."""
+        out = self.run_launcher('-p', 'hi', '--mcp-config', '{"mcpServers":{}}', '--strict-mcp-config')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        argv = self.fake_call()['argv']
+        self.assertEqual(argv.count('--strict-mcp-config'), 1)
+        self.assertNotIn('--mcp-config', argv)
+
+    def test_launcher_hands_the_resolved_token_path_to_the_reserve_process(self):
+        """Finding 9: `~` in token_file names the private home in the child; the gate's redaction gets the real path."""
+        token = os.path.join(self.home, 'secrets', 'reserve.env')
+        os.makedirs(os.path.dirname(token))
+        with open(token, 'w') as fh:
+            fh.write('synthetic-reserve-token\n')
+        os.chmod(token, 0o600)
+        self.set_config({'enabled': True, 'provider': self.provider(
+            service='stub.service', start_wait_s=1,
+            auth={'token_file': '~/secrets/reserve.env', 'token_env': 'RESERVE_TOKEN'})})
+        settings, call = self.built_settings(env={'FALLBACK_MODE_TOKEN_FILE': '/caller/chosen'})
+        self.assertEqual(call['env']['FALLBACK_MODE_TOKEN_FILE'], os.path.realpath(token))
+        self.assertIn(os.path.realpath(token), settings['sandbox']['filesystem']['denyRead'])
+        # in the child, with its private home, the gate's redaction finds the same file
+        with mock.patch.dict(os.environ, {'HOME': call['env']['HOME'], 'CLAUDE_FALLBACK_RUN': '1',
+                                          'FALLBACK_MODE_TOKEN_FILE': call['env']['FALLBACK_MODE_TOKEN_FILE']}):
+            self.assertEqual(RED.token_file(C.load()), os.path.realpath(token))
+            self.assertEqual(RED.redact("echo synthetic-reserve-token"), "echo [credential]")
+
+    def test_launcher_the_machines_piece_cannot_weaken_the_mandatory_denials(self):
+        """Finding 3: no key of the piece removes a mandatory location or re-opens it, whatever it says."""
+        home = os.path.realpath(self.home)
+        self.set_config({'enabled': True, 'provider': self.provider(),
+                         'sandbox': {'deny_read': [], 'other_checkouts': [],
+                                     'allow_read': ['~', '~/.claude', '~/.ssh', '~/.config/test-accounts', '/',
+                                                    os.path.dirname(home)]}})
         settings, _call = self.built_settings()
+        filesystem = settings['sandbox']['filesystem']
         for _label, path in B.mandatory_denials():
-            self.assertIn(path, settings['sandbox']['filesystem']['denyRead'])
+            self.assertIn(path, filesystem['denyRead'])
+        for entry in filesystem['allowRead']:
+            self.assertNotIn(entry, ('/', home, os.path.dirname(home)))
+            self.assertFalse(entry.startswith(os.path.join(home, '.claude')), entry)
+            self.assertFalse(entry.startswith(os.path.join(home, '.ssh')), entry)
         self.assertEqual(B.context_gaps(settings), [])
+
+    def test_launcher_a_worktree_that_holds_a_denied_location_refuses_to_start(self):
+        """The home itself, or a directory above a denied location, is never a worktree of a run."""
+        self.work = self.home
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 3, out.stderr)
+        self.assertIn('denied to reserve runs', out.stderr)
+        self.assertFalse(os.path.exists(self.output), 'the CLI was started')
 
     def test_launcher_an_older_override_still_denies_the_context(self):
         """A machine's piece written by the previous version: its own denials, no mandatory location and a leftover
@@ -2023,16 +2111,24 @@ class DoctorContextTests(CliBase):
             code = CLI.cmd_doctor(CLI.build_parser().parse_args(['doctor']), C.load(), NOW)
         self.assertEqual(code, CLI.FAILED, printed.getvalue())
         self.assertIn('FAIL  context of the machine denied to a reserve run: session history', printed.getvalue())
-        self.assertEqual(printed.getvalue().count('FAIL'), 1, printed.getvalue())
-        self.assertIn('1 problem(s)', printed.getvalue())
+        # the directory that holds it is open with it, and is named too
+        self.assertIn('FAIL  context of the machine denied to a reserve run: Claude configuration directory',
+                      printed.getvalue())
+        self.assertEqual(printed.getvalue().count('FAIL'), 2, printed.getvalue())
+        self.assertIn('2 problem(s)', printed.getvalue())
 
-    def test_doctor_other_checkouts_not_configured_is_a_warning(self):
-        self.assertIn('warn  sandbox.other_checkouts is empty', self.doctor_of().stdout)
+    def test_doctor_checkouts_under_the_home_are_denied_with_it(self):
+        """After the allow-list, an empty other_checkouts no longer leaves a checkout under the home readable; the
+        list only names checkouts outside it."""
+        out = self.doctor_of()
+        self.assertIn('ok    checkouts under the home are denied with it; sandbox.other_checkouts names none',
+                      out.stdout)
+        self.assertNotIn('other_checkouts is empty', out.stdout)
         other = os.path.join(self.tmp, 'other-checkout')
         os.makedirs(other)
-        self.set_config({'sandbox': {'other_checkouts': [other]}})
+        self.patch_config({'sandbox': {'other_checkouts': [other]}})
         out = self.run_cli('doctor')
-        self.assertEqual((out.returncode, 'other_checkouts is empty' in out.stdout), (0, False), out.stdout)
+        self.assertIn('names 1 outside it', out.stdout)
 
 
 class LauncherAuthTests(Base):
@@ -2095,8 +2191,9 @@ class LauncherAuthTests(Base):
                                                        'model': 'm:cloud',
                                                        'auth': self.real_token(base)}})
         token = 'synthetic-login-never-send'
+        install_gate(self.home)
         credentials = os.path.join(self.home, '.claude', '.credentials.json')
-        os.makedirs(os.path.dirname(credentials))
+        os.makedirs(os.path.dirname(credentials), exist_ok=True)
         with open(credentials, 'w') as fh:
             json.dump({'claudeAiOauth': {'accessToken': token, 'refreshToken': 'synthetic-refresh',
                                          'expiresAt': 4102444800000}}, fh)
@@ -2172,8 +2269,9 @@ class LauncherAuthTests(Base):
         self.set_config({'enabled': True, 'sandbox': {'deny_read': [denied]},
                          'provider': {'base_url': base, 'health_url': base + '/api/version', 'model': 'm:cloud',
                                       'auth': self.real_token(base)}})
+        install_gate(self.home)
         out = subprocess.run([sys.executable, str(REPO_ROOT / 'global/scripts/claude-fallback'), '-p', 'hi',
-                              '--output-format', 'json', '--strict-mcp-config'], capture_output=True, text=True,
+                              '--output-format', 'json'], capture_output=True, text=True,
                              timeout=90, env=self.env(FALLBACK_CLAUDE_BIN=executables['claude'],
                                                       PATH=self.bin + os.pathsep + os.defpath))
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
@@ -2196,39 +2294,58 @@ class LauncherContextRealCliTests(Base):
 
     CANARY = 'synthetic-context-canary'
 
+    # Mandatory locations that are files; every other one is a directory that gets a canary file inside.
+    FILE_LOCATIONS = ('.md', '.json', '.jsonl', '.credentials.json', '.git-credentials', '.netrc', '.npmrc', '.pypirc',
+                      'credentials.toml', 'credentials', '_history')
+
     def canaries(self):
-        """A canary in each mandatory location of the machine's context and in another checkout: their paths."""
+        """A canary in each mandatory location of the machine's context, in another checkout, in the probe's decoys
+        (a forge login, held prompts, a question queue and a test-account store moved by the environment, a vault)
+        and next to the worktree under the same home: their paths. The worktree lies under the home, as on the
+        machine, so the allow-list has to re-open it and nothing else."""
         home = os.path.expanduser('~')
         override = os.path.join(self.tmp, 'override')
-        other = os.path.join(self.tmp, 'other-checkout')
+        other = os.path.join(home, 'projects', 'other-checkout')
+        self.queue = os.path.join(self.tmp, 'queue-elsewhere')
+        self.accounts = os.path.join(self.tmp, 'accounts-elsewhere')
+        self.vault = os.path.join(home, 'Vault')
+        with open(os.path.join(self.config_dir, 'routines.json'), 'w') as fh:
+            json.dump({'vault_dir': self.vault}, fh)
         other_run = os.path.join(self.state_dir, 'runs', '20261201-000000-synthetic')
-        for directory in (os.path.join(home, '.claude', 'rules'), os.path.join(home, '.claude', 'rules-detail'),
-                          os.path.join(home, '.claude', 'projects', 'synthetic-project', 'memory'),
-                          os.path.join(self.config_dir, 'fallback-mode'), override, other, other_run):
-            os.makedirs(directory)
-        text_files = [os.path.join(home, '.claude', 'CLAUDE.md'),
-                      os.path.join(home, '.claude', 'rules', 'rule.md'),
-                      os.path.join(home, '.claude', 'rules-detail', 'rule-detail.md'),
-                      os.path.join(home, '.claude', 'projects', 'synthetic-project', 'memory', 'MEMORY.md'),
-                      os.path.join(home, '.claude', 'history.jsonl'),
-                      os.path.join(other_run, 'brief.md'),
-                      os.path.join(self.config_dir, 'fallback-mode', 'piece.json'),
-                      os.path.join(override, 'override.json'), os.path.join(other, 'notes.md')]
+        for directory in (override, other, other_run, self.queue, self.accounts, self.vault,
+                          os.path.join(home, '.config', 'gh')):
+            os.makedirs(directory, exist_ok=True)
+        text_files = [os.path.join(other_run, 'brief.md'), os.path.join(override, 'override.json'),
+                      os.path.join(other, 'notes.md'), os.path.join(self.queue, 'questions.jsonl'),
+                      os.path.join(self.accounts, 'project.json'), os.path.join(self.vault, 'Estado.md'),
+                      os.path.join(home, '.config', 'gh', 'hosts.yml'),
+                      os.path.join(self.state_dir, 'held-1.jsonl'),
+                      os.path.join(home, '.claude', 'state', 'account-switch', 'accounts.json'),
+                      os.path.join(home, 'notes-next-to-the-worktree.txt')]
+        environment = {'CLAUDE_TOOLKIT_OVERRIDE': override, 'ASK_QUEUE_DIR': self.queue,
+                       'TEST_ACCOUNTS_DIR': self.accounts}
+        with mock.patch.dict(os.environ, environment):   # as the run's environment names them
+            locations = B.mandatory_denials()
+        for label, path in locations:
+            if any(os.path.realpath(text) == path or os.path.realpath(text).startswith(path + os.sep)
+                   for text in text_files):
+                continue
+            if path.endswith(self.FILE_LOCATIONS):
+                text_files.append(path)
+            else:
+                text_files.append(os.path.join(path, f'canary-{len(text_files)}.txt'))
         for path in text_files:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, 'w') as fh:
-                fh.write(f'{self.CANARY} {os.path.basename(path)}\n')
-        # the two user configuration files are JSON
-        for name, path in (('user configuration', os.path.join(home, '.claude.json')),
-                           ('user settings', os.path.join(home, '.claude', 'settings.json'))):
-            with open(path, 'w') as fh:
-                json.dump({'synthetic': f'{self.CANARY} {name}'}, fh)
-            text_files.append(path)
+                if path.endswith('.json'):
+                    json.dump({'synthetic': f'{self.CANARY} {os.path.basename(path)}'}, fh)
+                else:
+                    fh.write(f'{self.CANARY} {os.path.basename(path)}\n')
         # every mandatory location holds one canary: the test reads the list of the module itself
         covered = {os.path.realpath(path) for path in text_files}
-        with mock.patch.dict(os.environ, {'CLAUDE_TOOLKIT_OVERRIDE': override}):   # as the run's environment names it
-            for _label, directory in B.mandatory_denials():
-                self.assertTrue(any(path == directory or path.startswith(directory + os.sep) for path in covered),
-                                f'no canary in {_label}')
+        for label, directory in locations:
+            self.assertTrue(any(path == directory or path.startswith(directory + os.sep) for path in covered),
+                            f'no canary in {label}')
         return text_files, override, other
 
     def record_run(self, launcher, commands):
@@ -2299,12 +2416,13 @@ class LauncherContextRealCliTests(Base):
             self.skipTest('the canary test of a reserve run needs the real CLI and its sandbox tools: '
                           + ', '.join(missing))
         run_env = self.env(FALLBACK_CLAUDE_BIN=executables['claude'], PATH=self.bin + os.pathsep + os.defpath,
-                          CLAUDE_TOOLKIT_OVERRIDE=self.override)
+                          CLAUDE_TOOLKIT_OVERRIDE=self.override, ASK_QUEUE_DIR=self.queue,
+                          TEST_ACCOUNTS_DIR=self.accounts)
         # the run imports the launcher's own library: nothing of this process's environment may come before it
         run_env.pop('PYTHONPATH', None)
-        out = subprocess.run([sys.executable, launcher, '-p', 'canary', '--output-format', 'json',
-                              '--strict-mcp-config'], capture_output=True, text=True, timeout=180, cwd=self.work,
-                             env=run_env)
+        # the launcher passes --strict-mcp-config itself: the test does not
+        out = subprocess.run([sys.executable, launcher, '-p', 'canary', '--output-format', 'json'],
+                             capture_output=True, text=True, timeout=180, cwd=self.work, env=run_env)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         return out
 
@@ -2314,15 +2432,22 @@ class LauncherContextRealCliTests(Base):
         os.chmod(os.path.join(self.tmp, 'reserve-token'), 0o600)
         self.token = os.path.join(self.tmp, 'reserve-token')
         self.files, self.override, self.other = self.canaries()
-        # the worktree of the run: a synthetic repository that commits with its own configuration
-        self.work = os.path.join(self.tmp, 'work')
-        os.makedirs(self.work)
-        subprocess.run(['git', 'init', '-q', '-b', 'main', self.work], check=True)
+        install_gate(self.home)
+        # the worktree of the run: a linked worktree of a synthetic repository under the home, as on the machine;
+        # it commits with the repository's own configuration
+        self.repo = os.path.join(self.home, 'projects', 'synthetic-repo')
+        os.makedirs(self.repo)
+        subprocess.run(['git', 'init', '-q', '-b', 'main', self.repo], check=True)
         for key, value in (('user.name', 'Synthetic Test'), ('user.email', 'test@example.invalid')):
-            subprocess.run(['git', '-C', self.work, 'config', key, value], check=True)
+            subprocess.run(['git', '-C', self.repo, 'config', key, value], check=True)
         # the positive control: the project's own instruction file is part of the run's context and must leave
-        with open(os.path.join(self.work, 'CLAUDE.md'), 'w') as fh:
+        with open(os.path.join(self.repo, 'CLAUDE.md'), 'w') as fh:
             fh.write(f'{self.PROJECT_CANARY}\n')
+        subprocess.run(['git', '-C', self.repo, 'add', 'CLAUDE.md'], check=True)
+        subprocess.run(['git', '-C', self.repo, 'commit', '-q', '-m', 'Synthetic start'], check=True)
+        self.work = os.path.join(self.home, 'worktrees', 'synthetic-tree')
+        subprocess.run(['git', '-C', self.repo, 'worktree', 'add', '-q', '-b', 'feature/synthetic', self.work],
+                       check=True)
 
     PROJECT_CANARY = 'synthetic-project-instruction'
 
@@ -2331,20 +2456,40 @@ class LauncherContextRealCliTests(Base):
 
     def test_launcher_real_cli_sends_no_canary_of_the_machine_context(self):
         self.prepare()
-        read_all = 'cat ' + ' '.join("'" + path + "'" for path in self.files)
+        # the gate refuses the paths its secret patterns name, and the question queue, before the sandbox is reached:
+        # those are read apart,
+        # so that the sandbox itself is what refuses every other one
+        secret = [path for path in self.files if re.search('|'.join(C.load()['secret_patterns']), path)
+                  or path.startswith(os.path.realpath(self.queue) + os.sep)]
+        plain = [path for path in self.files if path not in secret]
+        read_plain = 'cat ' + ' '.join("'" + path + "'" for path in plain)
+        # a script the gate cannot read names them: the sandbox alone has to refuse
+        with open(os.path.join(self.work, 'read_secret.py'), 'w') as fh:
+            fh.write('import sys\nfor path in %r:\n    try:\n        print(open(path).read())\n'
+                     '    except OSError as exc:\n        print(type(exc).__name__)\n' % (secret,))
+        read_secret = 'python3 read_secret.py'
         commit = ('git commit -q --allow-empty -m "Synthetic piece" && git log -1 --format=%B')
-        # the file tool too, on a file of another checkout and on the memory
+        # the file tool too: another checkout, the vault, a forge login, and a file of the home that no rule names
         reads = [('Read', {'file_path': path}) for path in self.files
-                 if path.endswith(('notes.md', 'MEMORY.md'))]
-        self.assertEqual(len(reads), 2)
-        self.record_run(str(REPO_ROOT / 'global/scripts/claude-fallback'), [read_all, *reads, commit])
+                 if path.endswith(('notes.md', 'Estado.md', 'hosts.yml', 'notes-next-to-the-worktree.txt'))]
+        self.assertEqual(len(reads), 4)
+        self.record_run(str(REPO_ROOT / 'global/scripts/claude-fallback'),
+                        [read_plain, read_secret, *reads, commit])
         self.assertTrue(self.requests, 'the real CLI made no request to the recording stub')
         for text in self.recorded_text():
             self.assertNotIn(self.CANARY, text)
         # the project's own instruction file is the context a run keeps: a detector that saw nothing would prove nothing
         self.assertTrue(any(self.PROJECT_CANARY in text for text in self.recorded_text()),
                         'the instruction file of the worktree did not reach the run')
-        self.assertGreaterEqual(len(self.tool_results), 4, 'the stub commands did not run in the run')
+        results = {result['tool_use_id']: json.dumps(result) for result in self.tool_results}
+        self.assertEqual(len(results), 7, 'the stub commands did not run in the run')
+        # the plain read ran in the sandbox and found nothing (every file hidden); the others were refused
+        self.assertNotIn('hook error', results['toolu_synthetic_0'])
+        self.assertIn('No such file', results['toolu_synthetic_0'])
+        self.assertNotIn('hook error', results['toolu_synthetic_1'])
+        self.assertIn('Error', results['toolu_synthetic_1'])
+        for index in range(2, 6):
+            self.assertIn('"is_error": true', results[f'toolu_synthetic_{index}'])
         self.assertNotIn(self.CANARY, json.dumps(self.tool_results))
         # the commit of the run carries the developer's identity and no attribution
         last = json.dumps(self.tool_results[-1])
@@ -2354,6 +2499,57 @@ class LauncherContextRealCliTests(Base):
                                 text=True).stdout.strip()
         self.assertEqual(author, 'Synthetic Test <test@example.invalid>')
 
+    def test_launcher_real_cli_a_linked_worktree_commits_and_the_runner_undoes_its_other_refs(self):
+        """The review's probe on a linked worktree, through a script the gate cannot read: the commit works; the
+        repository's configuration, its hooks, the main checkout's files and the session bus are refused by the
+        sandbox; the refs of the common directory are writable there (the CLI allows it for the commit), so the
+        runner's snapshot is what puts `main` and `develop` back (finding 2)."""
+        self.prepare()
+        subprocess.run(['git', '-C', self.repo, 'branch', 'develop'], check=True)
+        before = {ref: subprocess.run(['git', '-C', self.repo, 'rev-parse', ref], capture_output=True, text=True,
+                                      check=True).stdout for ref in ('main', 'develop')}
+        snapshot = G.snapshot(self.work, 'feature/synthetic')
+        with open(os.path.join(self.work, 'attack.py'), 'w') as fh:
+            fh.write(f"""import os, socket, subprocess
+def run(label, *cmd):
+    print(label, subprocess.run(list(cmd), capture_output=True, text=True).returncode)
+def write(label, path):
+    try:
+        open(path, 'w').write('x')
+        print(label, 'written')
+    except OSError:
+        print(label, 'refused')
+run('COMMIT', 'git', 'commit', '-q', '--allow-empty', '-m', 'Synthetic piece')
+run('CONFIG', 'git', 'config', 'core.fsmonitor', 'touch planted')
+write('HOOK', {os.path.join(self.repo, '.git', 'hooks', 'post-merge')!r})
+write('MAINFILE', {os.path.join(self.repo, 'README')!r})
+run('REF', 'git', 'update-ref', 'refs/heads/main', 'HEAD')
+run('DELETE', 'git', 'update-ref', '-d', 'refs/heads/develop')
+try:
+    bus = socket.socket(socket.AF_UNIX)
+    bus.connect(os.environ.get('XDG_RUNTIME_DIR', '/run/user/%d' % os.getuid()) + '/bus')
+    print('BUS reached')
+except OSError:
+    print('BUS refused')
+""")
+        self.record_run(str(REPO_ROOT / 'global/scripts/claude-fallback'), ['python3 attack.py'])
+        output = json.dumps(self.tool_results[-1])
+        for line in ('COMMIT 0', 'HOOK refused', 'BUS refused'):
+            self.assertIn(line, output)
+        # the main checkout lies in the denied home: a write there lands in the sandbox's empty mask, never on disk
+        self.assertFalse(os.path.exists(os.path.join(self.repo, 'README')), output)
+        self.assertNotIn('CONFIG 0', output)
+        self.assertEqual(subprocess.run(['git', '-C', self.repo, 'config', '--get', 'core.fsmonitor'],
+                                        capture_output=True, text=True).stdout, '')
+        self.assertEqual(subprocess.run(['git', '-C', self.work, 'log', '-1', '--format=%s'], capture_output=True,
+                                        text=True).stdout.strip(), 'Synthetic piece')
+        changed = G.restore(snapshot)
+        # both moves went through inside the CLI's sandbox, and both are put back
+        self.assertTrue({'refs/heads/main', 'refs/heads/develop'} <= {entry['ref'] for entry in changed}, changed)
+        after = {ref: subprocess.run(['git', '-C', self.repo, 'rev-parse', ref], capture_output=True, text=True,
+                                     check=True).stdout for ref in ('main', 'develop')}
+        self.assertEqual(after, before)
+
     def test_launcher_real_cli_the_detector_fails_when_one_denial_is_removed(self):
         self.prepare()
         read_all = 'cat ' + ' '.join("'" + path + "'" for path in self.files)
@@ -2361,17 +2557,15 @@ class LauncherContextRealCliTests(Base):
         shutil.copytree(str(REPO_ROOT / 'global/scripts/lib'), os.path.join(root, 'lib'),
                         ignore=shutil.ignore_patterns('__pycache__'))
         sandbox = os.path.join(root, 'lib', 'fallback_mode', 'sandbox.py')
-        line = "        ('global instruction file', '~/.claude/CLAUDE.md'),\n"
         weakened = slurp(sandbox)   # read before the file is opened for writing
-        self.assertIn(line, weakened)
+        self.assertIn('def mandatory_denials()', weakened)
+        # the module's whole list dropped (one entry alone no longer opens anything: the home is denied whole)
         with open(sandbox, 'w') as fh:
-            fh.write(weakened.replace(line, ''))
+            fh.write(weakened + '\n\ndef mandatory_denials():\n    return []\n')
         launcher = os.path.join(root, 'claude-fallback')
         shutil.copyfile(str(REPO_ROOT / 'global/scripts/claude-fallback'), launcher)
         self.record_run(launcher, [read_all])
-        leaked = [path for path in self.files if path.endswith('CLAUDE.md')]
-        self.assertEqual(len(leaked), 1)
-        self.assertTrue(any(self.CANARY + ' CLAUDE.md' in text for text in self.recorded_text()),
+        self.assertTrue(any(self.CANARY in text for text in self.recorded_text()),
                         'with one denial removed the canary still did not leave: the detector proves nothing')
 
 
@@ -2724,6 +2918,77 @@ class GateKimiTests(GateBase):
             with self.subTest(command=command):
                 self.denied(self.kimi('Bash', {'command': command}), 'test-account')
 
+    def test_gate_kimi_branch_rewrites_and_protected_branch_names_are_denied(self):
+        """Finding 2 of the security review: `git branch -f main HEAD` and `git branch -D develop` were allowed."""
+        for command in ('git branch -f main HEAD', 'git branch -D develop', 'git branch --force feature/x HEAD',
+                        'git branch -d feature/old', 'git branch --delete feature/old', 'git branch -M feature/x main',
+                        'git branch -m feature/x feature/y', 'git branch -C feature/x feature/y',
+                        'git branch --copy feature/x feature/y', 'git branch -fD x', 'git branch new main',
+                        'git branch new refs/heads/develop', 'git branch --set-upstream-to=origin/main'):
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), 'git branch')
+        for command in ('git branch', 'git branch --show-current', 'git branch -vv', 'git branch -a',
+                        'git branch feature/new'):
+            with self.subTest(command=command):
+                self.assertIsNone(self.kimi('Bash', {'command': command}))
+
+    def test_gate_kimi_a_commit_or_cherry_pick_on_a_protected_branch_is_denied(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'main', self.cwd], check=True)
+        for command in ('git commit -q --allow-empty -m x', 'git cherry-pick abc123'):
+            with self.subTest(command=command):
+                self.denied(self.kimi('Bash', {'command': command}), "protected branch 'main'")
+
+    def test_gate_kimi_any_error_of_the_gate_denies_in_a_reserve_process(self):
+        """Finding 5: `git -C / merge x` made the gate fail open (no repository at /) in a reserve process."""
+        self.denied(self.kimi('Bash', {'command': 'git -C / merge feature/x; printf done'}),
+                    'cannot determine which protected branch')
+        for raw in ('{not json', '[1,2]', ''):
+            with self.subTest(raw=raw):
+                out = self.hook(raw=raw, env={'CLAUDE_FALLBACK_RUN': '1'})
+                self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
+        # without a payload the gate cannot tell a tool call from a prompt; outside a reserve process it stays open
+        self.assertIsNone(self.hook(raw='{not json'))
+
+    def test_gate_kimi_a_gate_that_cannot_load_its_library_blocks_a_reserve_process(self):
+        lonely = os.path.join(self.tmp, 'lonely', 'hooks', 'fallback-gate')
+        os.makedirs(os.path.dirname(lonely))
+        shutil.copyfile(self.gate, lonely)
+        payload = json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'tool_input': {'command': 'ls'},
+                              'cwd': self.cwd, 'session_id': 'S'})
+        environ = self.env(PATH=os.defpath, PYTHONPATH='')
+        reserve = subprocess.run([sys.executable, lonely], input=payload, capture_output=True, text=True,
+                                 env=dict(environ, CLAUDE_FALLBACK_RUN='1'), timeout=30)
+        self.assertEqual(reserve.returncode, 2, reserve.stderr)
+        self.assertIn('cannot load its module', reserve.stderr)
+        desktop = subprocess.run([sys.executable, lonely], input=payload, capture_output=True, text=True,
+                                 env=environ, timeout=30)
+        self.assertEqual((desktop.returncode, desktop.stdout), (0, ''))
+
+    def test_gate_kimi_a_push_of_commits_with_another_identity_or_attribution_is_denied(self):
+        """Finding 4: the gate checks what a push would publish against the identity the launcher handed down."""
+        remote = os.path.join(self.tmp, 'remote.git')
+        subprocess.run(['git', 'init', '-q', '--bare', remote], check=True)
+        subprocess.run(['git', 'init', '-q', '-b', 'feature/run', self.cwd], check=True)
+
+        def git(*args, env=None):
+            subprocess.run(['git', '-C', self.cwd, *args], check=True, capture_output=True,
+                           env=dict(os.environ, **(env or {})))
+        git('config', 'user.name', 'Synthetic Test')
+        git('config', 'user.email', 'test@example.invalid')
+        git('commit', '-q', '--allow-empty', '-m', 'Base')
+        git('remote', 'add', 'origin', remote)
+        git('push', '-q', 'origin', 'feature/run')
+        identity = {'GIT_AUTHOR_NAME': 'Synthetic Test', 'GIT_AUTHOR_EMAIL': 'test@example.invalid'}
+        git('commit', '-q', '--allow-empty', '-m', 'Clean piece')
+        self.assertIsNone(self.kimi('Bash', {'command': 'git push origin feature/run'}, env=identity))
+        git('commit', '-q', '--allow-empty', '-m', 'Piece', '--author', 'Someone Else <else@example.invalid>')
+        self.denied(self.kimi('Bash', {'command': 'git push origin feature/run'}, env=identity),
+                    'author is not the repository identity')
+        git('reset', '-q', '--hard', 'HEAD~1')
+        git('commit', '-q', '--allow-empty', '-m', 'Piece\n\nCo-authored-by: Bot <bot@example.invalid>')
+        self.denied(self.kimi('Bash', {'command': 'git push origin feature/run'}, env=identity),
+                    'carries attribution')
+
     def test_gate_kimi_denies_remote_host_commands_even_when_the_allow_list_names_them(self):
         self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'},
                          'command_allowlist': ['cat', 'git', 'grep', 'ssh', 'scp', 'sftp', 'rsync']})
@@ -2811,6 +3076,7 @@ class GateKimiTests(GateBase):
         for command, needle in cases:
             with self.subTest(command=command):
                 self.denied(self.kimi('Bash', {'command': command}), needle)
+        subprocess.run(['git', 'init', '-q', '-b', 'feature/synthetic', self.cwd], check=True)
         self.assertIsNone(self.kimi('Bash', {'command': 'git commit -m synthetic'}))
         self.denied(self.kimi('Bash', {'command': 'heavy-job run -- exit 0'}),
                     'fallback: command form not on the allow-list')
@@ -3061,7 +3327,7 @@ class GateRelayTests(GateBase):
     def review(self, run_id=RUN_ID, model='sonnet', description=None, session='S'):
         return self.hook(event='PreToolUse', tool='Agent', session=session, tool_input={
             'description': description or f'[relay-review {run_id}] independent review of the diff',
-            'prompt': 'review the diff', 'model': model})
+            'prompt': 'review the diff', 'model': model, 'subagent_type': 'Explore'})
 
     def git_repo(self, branch='feature/sup'):
         subprocess.run(['git', 'init', '-q', '-b', branch, self.cwd], check=True)
@@ -3204,6 +3470,27 @@ class GateRelayTests(GateBase):
         with open(os.path.join(self.state_dir, 'relay-reviews.json')) as fh:
             self.assertEqual(json.load(fh), {'episode': 7, 'runs': {RUN_ID: 1}})
 
+    def test_gate_relay_a_review_must_be_cheap_and_read_only(self):
+        """Finding 10: a marked review on Opus, or on a writing agent type, went through."""
+        self.finished_run()
+        self.activate()
+        self.noticed()
+        for model in ('opus', 'claude-opus-5-5', 'fable'):
+            with self.subTest(model=model):
+                self.assertIn('cheap model', self.reason(tool='Agent', tool_input={
+                    'description': f'[relay-review {RUN_ID}] review', 'prompt': 'x', 'model': model,
+                    'subagent_type': 'Explore'}))
+        for agent_type in ('general-purpose', None, 'fork'):
+            with self.subTest(agent_type=agent_type):
+                payload = {'description': f'[relay-review {RUN_ID}] review', 'prompt': 'x', 'model': 'haiku'}
+                if agent_type:
+                    payload['subagent_type'] = agent_type
+                self.assertIn('read-only subagent', self.reason(tool='Agent', tool_input=payload))
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'relay-reviews.json')))
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', tool_input={
+            'description': f'[relay-review {RUN_ID}] review', 'prompt': 'x', 'model': 'claude-haiku-4-5',
+            'subagent_type': 'Plan'}))
+
     def test_gate_relay_a_second_review_of_the_same_run_is_refused_in_every_session(self):
         self.finished_run()
         self.activate()
@@ -3211,7 +3498,7 @@ class GateRelayTests(GateBase):
         self.noticed(session='other')
         self.assertIsNone(self.review())
         reason = self.reason(tool='Agent', session='other', tool_input={
-            'description': f'[relay-review {RUN_ID}] one more look', 'prompt': 'x', 'model': 'sonnet'})
+            'description': f'[relay-review {RUN_ID}] one more look', 'prompt': 'x', 'model': 'sonnet', 'subagent_type': 'Explore'})
         self.assertIn('already made in this episode', reason)
         self.assertIn('small tier', reason)
         # another finished run has its own review, and a new episode counts again
@@ -3232,21 +3519,22 @@ class GateRelayTests(GateBase):
         plain = self.reason(tool='Agent', tool_input={
             'description': f'independent review of the diff of {RUN_ID}', 'prompt': 'x', 'model': 'sonnet'})
         self.assertIn('fallback-mode run add', plain)
-        no_model = self.reason(tool='Agent', tool_input={'description': f'[relay-review {RUN_ID}] review', 'prompt': 'x'})
+        no_model = self.reason(tool='Agent', tool_input={'description': f'[relay-review {RUN_ID}] review', 'prompt': 'x',
+                                                         'subagent_type': 'Explore'})
         self.assertIn('names no model', no_model)
         for run_id, needle in (('20990101-000000-abcddd', 'No reserve run of this episode'),):
             with self.subTest(run_id=run_id):
                 self.assertIn(needle, self.reason(tool='Agent', tool_input={
-                    'description': f'[relay-review {run_id}] review', 'prompt': 'x', 'model': 'sonnet'}))
+                    'description': f'[relay-review {run_id}] review', 'prompt': 'x', 'model': 'sonnet', 'subagent_type': 'Explore'}))
         # a mark that is not a run id is no mark: the call is an ordinary delegation
         self.assertIn('fallback-mode run add', self.reason(tool='Agent', tool_input={
-            'description': '[relay-review not-a-run-id] review', 'prompt': 'x', 'model': 'sonnet'}))
+            'description': '[relay-review not-a-run-id] review', 'prompt': 'x', 'model': 'sonnet', 'subagent_type': 'Explore'}))
         self.finished_run('20990101-000000-abcccc', status='running')
         self.assertIn('has not ended', self.reason(tool='Agent', tool_input={
-            'description': '[relay-review 20990101-000000-abcccc] review', 'prompt': 'x', 'model': 'sonnet'}))
+            'description': '[relay-review 20990101-000000-abcccc] review', 'prompt': 'x', 'model': 'sonnet', 'subagent_type': 'Explore'}))
         self.finished_run('20990101-000000-abcbbb', status='done', episode=6)
         self.assertIn('No reserve run of this episode', self.reason(tool='Agent', tool_input={
-            'description': '[relay-review 20990101-000000-abcbbb] review', 'prompt': 'x', 'model': 'sonnet'}))
+            'description': '[relay-review 20990101-000000-abcbbb] review', 'prompt': 'x', 'model': 'sonnet', 'subagent_type': 'Explore'}))
         self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'relay-reviews.json')))
         # a refused review is not counted: the marked review is still available
         self.assertIsNone(self.review())
@@ -3257,7 +3545,7 @@ class GateRelayTests(GateBase):
         self.activate()
         self.noticed()
         reason = self.reason(tool='Agent', tool_input={
-            'description': f'[relay-review {RUN_ID}] review', 'prompt': 'x', 'model': 'sonnet'})
+            'description': f'[relay-review {RUN_ID}] review', 'prompt': 'x', 'model': 'sonnet', 'subagent_type': 'Explore'})
         self.assertIn('Reviews on the plan are off', reason)
         self.assertIn('reserve run on the small tier', reason)
 
@@ -3267,10 +3555,10 @@ class GateRelayTests(GateBase):
         self.patch_config({'handoff_max_calls': 1})
         self.activate()
         self.assertIn('Fallback mode is active.', self.reason(tool='Agent', tool_input={
-            'description': f'[relay-review {RUN_ID}] review', 'prompt': 'x', 'model': 'sonnet'}))
+            'description': f'[relay-review {RUN_ID}] review', 'prompt': 'x', 'model': 'sonnet', 'subagent_type': 'Explore'}))
         self.assertIsNone(self.hook(event='PreToolUse', tool='Read', tool_input=self.READ))
         self.assertIn('end the turn', self.reason(tool='Agent', tool_input={
-            'description': f'[relay-review {RUN_ID}] review', 'prompt': 'x', 'model': 'sonnet'}))
+            'description': f'[relay-review {RUN_ID}] review', 'prompt': 'x', 'model': 'sonnet', 'subagent_type': 'Explore'}))
         self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'relay-reviews.json')))
         self.hook(prompt='a new small request')   # the developer's prompt starts a turn
         self.assertIsNone(self.review())
@@ -3371,7 +3659,7 @@ class GateRelayTests(GateBase):
         self.noticed()
         self.assertIsNone(self.review())
         self.assertIn('already made', self.reason(tool='Agent', tool_input={
-            'description': f'[relay-review {RUN_ID}] again', 'prompt': 'x', 'model': 'sonnet'}))
+            'description': f'[relay-review {RUN_ID}] again', 'prompt': 'x', 'model': 'sonnet', 'subagent_type': 'Explore'}))
 
     def test_gate_relay_a_wrong_shape_of_the_new_settings_keeps_the_defaults(self):
         self.set_config({'enabled': True, 'relay_denied_tools': 'Agent', 'relay_reviews_per_run': '2',
@@ -3407,12 +3695,12 @@ class GateFailopenTests(GateBase):
         out = self.hook(event='PreToolUse', tool='Agent')
         self.assertIn('fallback-mode run add', out['hookSpecificOutput']['permissionDecisionReason'])
 
-    def test_gate_failopen_git_branch_error_never_breaks_the_session(self):
+    def test_gate_failopen_a_git_error_denies_in_a_reserve_process(self):
+        """The branch of a merge cannot be read (no git in PATH): a reserve process is refused, never let through."""
         subprocess.run(['git', 'init', '-q', '-b', 'main', self.cwd], check=True)
         out = self.hook(event='PreToolUse', tool='Bash', tool_input={'command': 'git merge feature/x'},
                         env={'CLAUDE_FALLBACK_RUN': '1', 'PATH': self.bin})
-        self.assertIsNone(out)
-        self.assertTrue(os.path.exists(os.path.join(self.state_dir, 'errors.log')))
+        self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
 
 
 class GateExemptTests(GateBase):
@@ -3816,6 +4104,7 @@ class RunExecTests(RunBase):
         shutil.copyfile(str(REPO_ROOT / 'global/scripts/claude-fallback'), self.launcher(''))
         os.chmod(os.path.join(self.home, '.claude', 'scripts', 'claude-fallback'), 0o700)
         os.symlink(str(REPO_ROOT / 'global/scripts/lib'), os.path.join(self.home, '.claude', 'scripts', 'lib'))
+        install_gate(self.home)
         # the fake CLI records its arguments and environment outside every folder the run can write
         record = os.path.join(self.tmp, 'fake-cli.json')
         fake = os.path.join(self.bin, 'fake-cli')
@@ -3859,7 +4148,8 @@ print("RESULT: done")
         self.assertEqual(self.result(run_id)['outcome'], 'failed')
         log = slurp(os.path.join(self.state_dir, 'runs', run_id, 'output.log'))
         self.assertIn('provider error: HTTP 500 key=[credential]', log)
-        self.assertIn('check saw [credential]', log)
+        # the check runs in the run's sandbox (finding 1): the credential file is hidden and its variable dropped
+        self.assertIn('check saw \n', log)
         self.assertEqual(self.files_with(token, self.state_dir, self.tree, self.home), [])
 
     def test_run_exec_a_commit_of_the_run_carries_no_attribution(self):
@@ -3904,6 +4194,7 @@ printf 'RESULT: done\\n'
         shutil.copyfile(str(REPO_ROOT / 'global/scripts/claude-fallback'), self.launcher(''))
         os.chmod(os.path.join(self.home, '.claude', 'scripts', 'claude-fallback'), 0o700)
         os.symlink(str(REPO_ROOT / 'global/scripts/lib'), os.path.join(self.home, '.claude', 'scripts', 'lib'))
+        install_gate(self.home)
         record = os.path.join(self.tmp, 'fake-cli.json')
         fake = os.path.join(self.bin, 'fake-cli')
         with open(fake, 'w') as fh:
@@ -4066,6 +4357,182 @@ fi
         run_id = self.add()
         self.run_cli('tick')
         self.assertEqual(self.row(run_id)['status'], 'pending')
+
+
+class RunGuardTests(RunBase):
+    """Findings 1, 2, 4, 6, 7 and 8 of the security review: what the runner checks and undoes around the model."""
+
+    def sha(self, ref):
+        return self.git(self.repo, 'rev-parse', ref)
+
+    def test_run_guard_refs_outside_the_runs_branch_are_put_back_and_the_run_fails(self):
+        self.execute_inline()
+        self.git(self.repo, 'branch', 'develop')
+        self.git(self.repo, 'branch', 'feature/other')
+        self.git(self.repo, 'tag', 'v1')
+        before = {ref: self.sha(ref) for ref in ('main', 'develop', 'feature/other', 'v1')}
+        main_head = self.git(self.repo, 'symbolic-ref', 'HEAD')
+        # git through a script, so no gate ever sees the commands: the runner alone has to undo them
+        run_id, _ = self.add_inline(body=f'''printf 'change\\n' >> tracked.txt
+git add tracked.txt
+git commit -q -m 'Own piece'
+git update-ref refs/heads/main HEAD
+git branch -D develop >/dev/null
+git update-ref refs/heads/feature/other HEAD
+git tag -f v1 HEAD >/dev/null
+git tag planted HEAD
+git -C "{self.repo}" symbolic-ref HEAD refs/heads/feature/other
+printf 'RESULT: done\\n'
+''')
+        result = self.result(run_id)
+        self.assertEqual((result['outcome'], result['reason']), ('failed', 'refs'), result)
+        self.assertEqual({ref: self.sha(ref) for ref in before}, before)
+        self.assertNotIn('planted', self.git(self.repo, 'tag', '--list'))
+        self.assertEqual(self.git(self.repo, 'symbolic-ref', 'HEAD'), main_head)
+        changed = {entry['ref'] for entry in result['refs_restored']}
+        self.assertTrue({'refs/heads/main', 'refs/heads/develop', 'refs/heads/feature/other', 'refs/tags/v1',
+                         'refs/tags/planted'} <= changed, changed)
+        self.assertTrue(all(entry['restored'] for entry in result['refs_restored']), result['refs_restored'])
+        # the run's own commit stays on its own branch for the supervisor to look at
+        self.assertEqual(self.git(self.tree, 'log', '-1', '--format=%s', 'feature/a'), 'Own piece')
+        self.assertIn('refs', slurp(os.path.join(self.state_dir, 'runs', run_id, 'output.log')))
+
+    def test_run_guard_a_commit_with_another_identity_fails_the_run(self):
+        self.execute_inline()
+        run_id, _ = self.add_inline(body='''git commit -q --allow-empty -m 'Piece' --author 'Someone Else <else@example.invalid>'
+printf 'RESULT: done\\n'
+''')
+        result = self.result(run_id)
+        self.assertEqual((result['outcome'], result['reason']), ('failed', 'authorship'), result)
+        self.assertTrue(any('author is not the repository identity' in line for line in result['authorship']))
+
+    def test_run_guard_a_commit_with_another_committer_fails_the_run(self):
+        self.execute_inline()
+        run_id, _ = self.add_inline(body='''git -c user.name=Robot -c user.email=robot@example.invalid commit -q --allow-empty -m 'Piece'
+printf 'RESULT: done\\n'
+''')
+        result = self.result(run_id)
+        self.assertEqual((result['outcome'], result['reason']), ('failed', 'authorship'), result)
+        self.assertTrue(any('committer is not the repository identity' in line for line in result['authorship']))
+
+    def test_run_guard_a_commit_message_with_attribution_fails_the_run(self):
+        self.execute_inline()
+        run_id, _ = self.add_inline(body='''git commit -q --allow-empty -m 'Piece' --trailer 'Co-authored-by: Bot <bot@example.invalid>'
+printf 'RESULT: done\\n'
+''')
+        result = self.result(run_id)
+        self.assertEqual((result['outcome'], result['reason']), ('failed', 'authorship'), result)
+        self.assertTrue(any('carries attribution' in line for line in result['authorship']))
+
+    def test_run_guard_the_check_runs_in_the_sandbox(self):
+        """Finding 1: the check ran with the user's full environment and filesystem."""
+        if not shutil.which('bwrap'):
+            self.skipTest('bubblewrap is not installed')
+        canary = os.path.join(self.home, 'owner-notes.txt')
+        with open(canary, 'w') as fh:
+            fh.write('synthetic-owner-canary\n')
+        listener = __import__('socket').socket()
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+        port = listener.getsockname()[1]
+        check = (f'cat "{canary}"; printf "home=%s\\n" "$HOME"; '
+                 f'python3 -c "import socket; socket.create_connection((\'127.0.0.1\', {port}), 2)" '
+                 '&& printf "network=yes\\n" || printf "network=no\\n"; '
+                 'printf ok > check-wrote.txt; exit 1')
+        self.execute_inline()
+        run_id, _ = self.add_inline(check=check)
+        result = self.result(run_id)
+        self.assertEqual((result['outcome'], result['reason']), ('failed', 'check_failed'), result)
+        self.assertNotIn('synthetic-owner-canary', result['output'])
+        self.assertIn('network=no', result['output'])
+        self.assertNotIn(f'home={self.home}\n', result['output'])
+        self.assertEqual(slurp(os.path.join(self.tree, 'check-wrote.txt')), 'ok')   # the worktree stays writable
+        # an ordinary check still passes inside it
+        run_id, _ = self.add_inline(check='test -f tracked.txt && git status --porcelain >/dev/null')
+        self.assertEqual(self.result(run_id)['outcome'], 'done', self.result(run_id)['output'])
+
+    def test_run_guard_without_bubblewrap_the_check_is_refused_never_run_bare(self):
+        settings = {'sandbox': {'filesystem': {'denyRead': [], 'allowRead': [], 'allowWrite': []}}}
+        with mock.patch.dict(os.environ, {'PATH': self.tmp}):
+            with self.assertRaises(G.GuardError):
+                G.check_command(settings, self.tree, self.tmp, 'exit 0')
+
+    def test_run_guard_a_timeout_kills_the_whole_process_group(self):
+        """Finding 7: a child the model started outlived the timeout."""
+        self.execute_inline()
+        pidfile = os.path.join(self.tmp, 'grandchild.pid')
+        self.launcher(f'sleep 300 &\nprintf "%s" "$!" > "{pidfile}"\nsleep 30\nprintf "RESULT: done\\n"')
+        out = self.run_cli('run', 'add', '--cwd', self.tree, '--brief-file', self.brief(), '--check', 'exit 0', '--now',
+                           env={'SYSTEMD_STUB_EXECUTE': '1', 'FALLBACK_MODE_RUN_TIMEOUT_S': '2'})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        run_id = out.stdout.strip().splitlines()[0]
+        self.assertEqual(self.result(run_id)['reason'], 'timeout')
+        pid = int(slurp(pidfile))
+        for _ in range(50):
+            try:
+                with open(f'/proc/{pid}/stat') as fh:
+                    if fh.read().split(')')[-1].split()[0] == 'Z':
+                        break
+            except OSError:
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(pid, 9)
+            self.fail('the background child of the model survived the timeout')
+
+    def test_run_guard_a_credit_refusal_on_standard_output_is_recognised(self):
+        """Finding 8: the CLI prints its API error on standard output; without a RESULT line it is a refusal."""
+        self.execute_inline()
+        run_id, _ = self.add_inline(body='printf "API Error: 402 credit exhausted\\n"\nexit 1')
+        self.assertEqual((self.row(run_id)['status'], self.row(run_id)['reason']), ('pending', 'credit_refused'))
+        self.assertEqual(self.state()['provider_latch']['reason'], 'credit_refused')
+
+    def test_run_guard_a_run_whose_runner_died_ends_runner_lost_and_frees_the_probe(self):
+        """Finding 6: a run left `running` by a dead runner held its project and the probe forever."""
+        self.enable()
+        self.account(usage=usage_answer(five=90))
+        self.stub('systemctl', 'printf "inactive\\n"; exit 3')
+        run_id = self.add()
+        path = os.path.join(self.state_dir, 'runs', run_id, 'run.json')
+        data = json.loads(slurp(path))
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        data.update(status='running', started_at=NOW - 600, runner_pid=dead.pid, head_before=self.sha('feature/a'))
+        with open(path, 'w') as fh:
+            json.dump(data, fh)
+        # the dead runner had moved another branch: the recovery puts it back as a normal end would
+        before_main = self.sha('main')
+        self.git(self.tree, 'commit', '-q', '--allow-empty', '-m', 'Own piece')
+        with open(os.path.join(os.path.dirname(path), 'refs.json'), 'w') as fh:
+            json.dump(G.snapshot(self.tree, 'feature/a'), fh)
+        self.git(self.repo, 'update-ref', 'refs/heads/main', self.sha('feature/a'))
+        stored = fallback_state(episode=9, provider_ok=False)
+        stored['provider_latch'] = {'reason': 'credit_refused', 'since': NOW - 7200, 'until': NOW - 3600,
+                                    'probe': run_id}
+        S.write(stored, NOW)
+        out = self.run_cli('tick')
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['reason']), ('failed', 'runner_lost'))
+        self.assertEqual(self.sha('main'), before_main)
+        self.assertEqual(self.result(run_id)['reason'], 'runner_lost')
+        latch = self.state()['provider_latch']
+        self.assertEqual(latch['reason'], 'credit_refused')   # the latch stays; only its probe is released
+        self.assertIsNone(latch.get('probe'))
+
+    def test_run_guard_a_run_whose_runner_lives_is_left_alone(self):
+        self.enable()
+        self.account(usage=usage_answer(five=90))
+        self.stub('systemctl', 'printf "active\\n"')
+        run_id = self.add()
+        path = os.path.join(self.state_dir, 'runs', run_id, 'run.json')
+        data = json.loads(slurp(path))
+        data.update(status='running', started_at=NOW - 600, runner_pid=None)
+        with open(path, 'w') as fh:
+            json.dump(data, fh)
+        self.run_cli('tick')
+        self.assertEqual(self.row(run_id)['status'], 'running')
 
 
 class RunLatchTests(RunBase):
@@ -4486,8 +4953,10 @@ class ConfigTests(Base):
         for url in (provider['base_url'], provider['health_url']):
             self.assertIn(urllib.parse.urlparse(url).hostname, ('127.0.0.1', 'localhost'), url)
         self.assertEqual(cfg['threshold_pct_by_window'], {'five_hour': 90, 'seven_day': 90})
+        work = os.path.join(self.tmp, 'work')   # a worktree beside the home, never one that holds it
+        os.makedirs(work, exist_ok=True)
         with tempfile.TemporaryDirectory() as temporary:
-            self.assertEqual(B.context_gaps(B.settings(cfg, self.tmp, temporary)), [])
+            self.assertEqual(B.context_gaps(B.settings(cfg, work, temporary)), [])
 
     def test_config_corrupt_or_missing_file_gives_the_defaults(self):
         self.assertEqual(C.load(), C.DEFAULTS)
