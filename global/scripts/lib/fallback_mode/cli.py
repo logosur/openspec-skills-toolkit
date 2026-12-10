@@ -8,6 +8,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 
@@ -286,8 +287,28 @@ def cmd_doctor(args, cfg, now):
                                                               ' (asleep: the launcher starts it when needed)'),
                fails=needed)
     report(os.path.isfile(os.path.join(paths.claude_dir(), 'scripts', LAUNCHER)), f'launcher scripts/{LAUNCHER} installed')
+    context_report(cfg, report)   # `report` counts each line that fails
     print('fallback-mode doctor: ' + ('all good' if not problems else f'{len(problems)} problem(s)'))
     return OK if not problems else FAILED
+
+
+def context_report(cfg: dict, report) -> list[str]:
+    """The context check (design D12): the settings the launcher builds for a run, one line per mandatory location of
+    the machine's context, denied to the run or not. Returns how many are not."""
+    try:
+        with tempfile.TemporaryDirectory(prefix='fallback-doctor-') as temporary:
+            settings = B.settings(cfg, os.getcwd(), temporary, extra_deny=[R.token_file(cfg)])
+    except ValueError:
+        # No host for the sandbox network allow-list: no run can start, which doctor reports on the base URL line.
+        print('warn  the context of a reserve run is not checked without a provider base URL: no run can start')
+        return 0
+    gaps = set(B.context_gaps(settings))
+    for label, _path in B.mandatory_denials():
+        report(label not in gaps, f'context of the machine denied to a reserve run: {label}')
+    if not cfg['sandbox']['other_checkouts']:
+        print('warn  sandbox.other_checkouts is empty: no other checkout of this machine is denied to a reserve run; '
+              'name them in the machine\'s piece')
+    return len(gaps)
 
 
 # ------------------------------------------------------------------ force

@@ -112,12 +112,80 @@ def _host(url: str) -> str:
     return f'{host}:{port}'
 
 
-def settings(cfg: dict, cwd: str, temporary: str, extra_deny=()) -> dict:
+def _mandatory_directories() -> tuple[str, str]:
+    """(installed config pieces, private override directory) of the toolkit, as the launcher's own environment names
+    them. A private home for the child means the child itself cannot resolve them: the launcher does it here."""
+    try:
+        from toolkit_config import config_dir, override_dir
+        return str(config_dir()), str(override_dir())
+    except Exception:   # no helper: the shipped layout
+        return os.path.expanduser('~/.claude/toolkit/config'), os.path.expanduser('~/.config/claude-toolkit')
+
+
+def mandatory_denials() -> list[tuple[str, str]]:
+    """(label, real path) of what no reserve run may read of this machine, whatever its piece says (design D12).
+
+    A reserve run is a worker of one brief: it sends the brief, the files of its worktree and the output of the
+    commands the allow-list admits, and nothing else of the machine. So the global instruction file, rules and rule
+    details, the memory and the transcripts, the session history, the user's configuration and settings, the
+    installed and the private configuration of the toolkit, and the folders of every reserve run (the briefs and logs
+    of other projects) are denied to its Bash sandbox and to its file tools. The labels are roles, never paths: they
+    are what `doctor` and the launcher print."""
+    installed, override = _mandatory_directories()
+    return [(label, os.path.realpath(os.path.expanduser(path))) for label, path in (
+        ('global instruction file', '~/.claude/CLAUDE.md'),
+        ('global rules', '~/.claude/rules'),
+        ('global rule details', '~/.claude/rules-detail'),
+        ('memory and transcripts', '~/.claude/projects'),
+        ('session history', '~/.claude/history.jsonl'),
+        ('user configuration', '~/.claude.json'),
+        ('user settings', '~/.claude/settings.json'),
+        ('installed toolkit configuration', installed),
+        ('private toolkit configuration', override),
+        ('reserve runs of every project', os.path.join(paths.state_dir(), 'runs')),
+    )]
+
+
+def _covers(denied: str, path: str) -> bool:
+    """Whether one denied entry closes `path`: itself, or a directory above it."""
+    return path == denied or path.startswith(denied.rstrip(os.sep) + os.sep)
+
+
+def _tool_closes(rules, tool: str, path: str) -> bool:
+    """Whether a permission rule of `tool` closes `path`: `tool(/path)`, `tool(/path/**)`, or the same on a directory
+    above it. The leading slash is the CLI's own."""
+    for tool, end in ((f'{tool}(/', ')'), (f'{tool}(/', '/**)')):
+        for rule in rules:
+            if rule.startswith(tool) and rule.endswith(end) and _covers(rule[len(tool):-len(end)], path):
+                return True
+    return False
+
+
+def context_gaps(settings: dict, mandatory=None) -> list[str]:
+    """The mandatory locations that `settings`, as built for a run, leaves readable: not closed in the Bash sandbox
+    or open to `Read` or `Edit`. Empty means the context of the machine cannot be read by the run. `mandatory` is the
+    list of locations the settings were built with (`mandatory_denials()`), for a caller whose environment changed
+    in between."""
+    denied = settings['sandbox']['filesystem']['denyRead']
+    rules = settings['permissions']['deny']
+    gaps = []
+    for label, path in (mandatory if mandatory is not None else mandatory_denials()):
+        if not any(_covers(entry, path) for entry in denied) \
+                or not all(_tool_closes(rules, tool, path) for tool in ('Read', 'Edit')):
+            gaps.append(label)
+    return gaps
+
+
+def settings(cfg: dict, cwd: str, temporary: str, extra_deny=(), mandatory=None) -> dict:
     """CLI settings whose containment keys are authoritative over every caller-supplied settings argument.
-    `extra_deny` names paths the caller adds to the read denials (the credential file of the provider)."""
+    `extra_deny` names paths the caller adds to the read denials (the credential file of the provider). `mandatory`
+    is the list of locations of the machine's context to deny (`mandatory_denials()` by default)."""
     sandbox = cfg['sandbox']
-    # An empty entry (no credential file configured) denies nothing.
-    denied = _real_paths(value for value in (*sandbox['deny_read'], *sandbox['other_checkouts'], *extra_deny)
+    # An empty entry (no credential file configured) denies nothing. The mandatory locations of the machine's context
+    # are denied whatever the piece says.
+    denied = _real_paths(value for value in (*sandbox['deny_read'], *sandbox['other_checkouts'], *extra_deny,
+                                            *(path for _label, path in (mandatory if mandatory is not None
+                                                                       else mandatory_denials())))
                          if isinstance(value, str) and value.strip())
     file_denied = list(dict.fromkeys([*denied, *_inherited_additional_directories()]))
     work = os.path.realpath(cwd)
