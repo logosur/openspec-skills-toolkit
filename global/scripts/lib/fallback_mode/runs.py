@@ -348,13 +348,15 @@ def _clear_probe(cfg: dict, now: float, run_id: str) -> None:
 def _process_start(pid) -> int | None:
     """The start time of process `pid` (clock ticks since boot), or None when there is no such process or it has
     ended and only waits to be reaped (a zombie, state `Z` or `X`: the eleventh review): with its pid it names one
-    living process, never a later one that got the same pid."""
+    living process, never a later one that got the same pid. A process whose main thread ended while another of its
+    threads runs shows `Z` too: it counts as dead only when `/proc/<pid>/task` holds no other thread (the twelfth
+    review)."""
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return None
     try:
         with open(f'/proc/{pid}/stat', 'rb') as fh:
             fields = fh.read().rsplit(b')', 1)[1].split()
-        if fields[0] in (b'Z', b'X'):
+        if fields[0] in (b'Z', b'X') and len(os.listdir(f'/proc/{pid}/task')) <= 1:
             return None
         return int(fields[19])
     except (OSError, ValueError, IndexError):
