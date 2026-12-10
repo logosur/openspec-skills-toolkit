@@ -1,4 +1,5 @@
-"""Execution of one detached fallback run (design D9). This code never merges, integrates or deploys."""
+"""Execution of one detached fallback run (design D9, D15). This code never merges, integrates or deploys; the only
+branch it moves and pushes is the run's own."""
 from __future__ import annotations
 
 import json
@@ -12,32 +13,35 @@ import time
 from . import notify as N
 from . import config as C
 from . import guard as G
+from . import isolation as I
 from . import paths, redact as R, runs
 from . import sandbox as B
 from . import state as S
 
-PREAMBLE = """You are one detached fallback-model run. Work only in the supplied git worktree and only on its brief.
+PREAMBLE = """You are one detached fallback-model run. Work only in the supplied git repository and only on its brief.
 You must not merge or integrate branches, deploy, answer queued questions, pause projects, change their priorities,
-read credentials or secret files, or use a test-account store. You may commit and push only your own current feature
-branch; never a protected branch, and never create, move, rename or delete any other branch or ref: the runner puts
-every other ref back and fails the run. Stop and report a decision that the available documents do not settle instead of
-guessing. Run no integration or deployment after your check.
+read credentials or secret files, or use a test-account store. The repository is a private copy of one feature
+branch of the developer: commit your work on its current branch and nowhere else. Never push, and never create, move,
+rename or delete any other branch or ref; when you end, the runner checks every new commit of this branch and brings
+only those commits back, and everything else of the copy, uncommitted work included, is thrown away. Stop and report a
+decision that the available documents do not settle instead of guessing. Run no integration or deployment after your
+check.
 End your answer with exactly RESULT: done when the brief and its check are complete, or RESULT: blocked <why> when a
 documented decision or a hard limit prevents completion.
 
-You load none of the instructions, rules or memory of this machine outside the worktree: the brief and the files of
-the worktree are your context, and the instruction files of the worktree are the ones you follow. Your commits carry the
-identity of the developer of the repository, which the launcher provides; never invent one, and if git refuses to
-commit because none is configured, end with RESULT: blocked <why>. Add no co-author trailer and no line, emoji or
-mention that credits a tool or an AI.
+You load none of the instructions, rules or memory of this machine outside the repository: the brief and the files of
+the repository are your context, and the instruction files of the repository are the ones you follow. Your commits
+carry the identity of the developer of the repository, which the launcher provides; never invent one, and if git
+refuses to commit because none is configured, end with RESULT: blocked <why>. Add no co-author trailer and no line,
+emoji or mention that credits a tool or an AI.
 
 The brief follows below.
 """
 
 # Added to the brief of a run that was cut by a refusal for credit and is run again.
-RETRY_LINE = ('A previous attempt at this brief was cut before it ended. Look at the worktree first (git status, '
-              'git log, git diff): keep the work that is correct, finish or undo the rest, and do not repeat work '
-              'that is already committed.\n')
+RETRY_LINE = ('A previous attempt at this brief was cut before it ended. Look at the branch first (git log, '
+              'git show): the commits of that attempt are on it; keep the work that is correct, finish or undo the '
+              'rest, and do not repeat work that is already committed.\n')
 
 # Endings that count against a provider without a health URL: the model or its launcher failed and no result line
 # was produced.
@@ -141,9 +145,9 @@ def check_command(run_id: str, command: str, sandboxed: list[str] | None = None)
     return inner
 
 
-def run_check(run_id: str, data: dict, cfg: dict) -> tuple[int, str]:
-    """(exit status, output) of the run's check, run in the sandbox of the run (design D12). A check that cannot be
-    sandboxed is not run and fails."""
+def run_check(run_id: str, data: dict, cfg: dict, work: str) -> tuple[int, str]:
+    """(exit status, output) of the run's check, run in the sandbox of the run (design D12) in the run's private
+    clone `work` (design D15.9). A check that cannot be sandboxed is not run and fails."""
     try:
         temporary = B.run_temporary('fallback-check-')
     except (ValueError, OSError) as exc:
@@ -151,12 +155,12 @@ def run_check(run_id: str, data: dict, cfg: dict) -> tuple[int, str]:
     try:
         try:
             token = R.token_file(cfg)
-            settings = B.settings(cfg, data['cwd'], temporary, extra_deny=[os.path.realpath(token)] if token else [])
-            argv = G.check_command(settings, data['cwd'], temporary, data['check'])
+            settings = B.settings(cfg, work, temporary, extra_deny=[os.path.realpath(token)] if token else [])
+            argv = G.check_command(settings, work, temporary, data['check'])
         except (ValueError, G.GuardError, OSError) as exc:
             return 126, f'runner: the check was not run: it cannot be sandboxed ({exc})\n'
         try:
-            checked = subprocess.run(check_command(run_id, data['check'], argv), cwd=data['cwd'], capture_output=True,
+            checked = subprocess.run(check_command(run_id, data['check'], argv), cwd=temporary, capture_output=True,
                                      text=True)
         except OSError as exc:
             return 127, f'runner: cannot execute the check: {exc}\n'
@@ -197,51 +201,6 @@ def run_model(launcher: list[str], cwd: str, prompt: str, timeout: float, env: d
     # Whatever the CLI left behind in the group goes with it.
     _kill_group(process, grace=2.0)
     return (124 if timed_out else process.returncode), _text(out), _text(err), timed_out
-
-
-def settle(data: dict) -> dict:
-    """The guard's findings for a run that has ended, however it ended: refs and git state files put back, and commits
-    with another identity, with attribution or whose content does not match their name. Reads the record taken
-    before the model started and, when the runner wrote it, the one taken the moment the model ended (design D14.7);
-    without the first nothing can be put back or checked, and every git call uses the directories it recorded."""
-    findings = {'refs_restored': [], 'authorship': [], 'head_after': None}
-    base = runs.run_dir(data['id'])
-    snapshot = runs.read_json(os.path.join(base, 'refs.json'))
-    if isinstance(snapshot, dict) and 'refs' in snapshot and snapshot.get('version') != G.SNAPSHOT_VERSION:
-        # A record of the older format (a run in flight when the module was updated): its refs are still put back,
-        # with the common directory found again, and its commits are not trusted.
-        try:
-            legacy = dict(snapshot, common=G.common_dir(data['cwd']), branch=data['branch'], version=None)
-            left = G.after(legacy)
-            for key in ('refs', 'symbolic'):   # that format did not record remote-tracking refs
-                left[key] = {name: value for name, value in left[key].items() if not name.startswith(G.REMOTE_PREFIX)}
-            findings['refs_restored'] = G.restore(legacy, left)
-        except (G.GuardError, OSError, KeyError) as exc:
-            findings['refs_restored'] = [{'kind': 'ref', 'ref': '(all)', 'before': None, 'after': None,
-                                          'restored': False, 'error': str(exc)[:200]}]
-        snapshot = None
-    if not snapshot or snapshot.get('version') != G.SNAPSHOT_VERSION:
-        findings['authorship'] = ['no record of the repository was taken before the model started; '
-                                  'its commits were not checked']
-        return findings
-    left = runs.read_json(os.path.join(base, 'refs-after.json'))
-    try:
-        findings['refs_restored'] = G.restore(snapshot, left if isinstance(left, dict) and left.get('refs') is not None
-                                              else None, displaced=os.path.join(base, 'displaced'))
-    except (G.GuardError, OSError) as exc:
-        findings['refs_restored'] = [{'kind': 'ref', 'ref': '(all)', 'before': None, 'after': None, 'restored': False,
-                                      'error': str(exc)[:200]}]
-    common = snapshot['common']
-    head_after = G.rev_parse(common, f'refs/heads/{data["branch"]}')
-    findings['head_after'] = head_after
-    if head_after:
-        try:
-            findings['authorship'] = G.authorship_problems(common, data['head_before'], head_after,
-                                                           snapshot.get('identity') or ('', ''),
-                                                           snapshot.get('boundary') or ())
-        except G.GuardError as exc:
-            findings['authorship'] = [f'cannot read the new commits: {str(exc)[:200]}']
-    return findings
 
 
 def latch_seconds(cfg: dict) -> float:
@@ -287,8 +246,9 @@ def record_end(refused: bool, reason, now: float, cfg: dict | None = None) -> st
 
 
 def execute(run_id: str, cfg: dict, now: float) -> dict:
-    """Run the model and its check, then atomically record both. The only git writes are the model's own commits in its
-    feature worktree, and the runner's own when it puts back a ref the run changed (design D12)."""
+    """Run the model in a private clone of its branch, export and check what it left, import its verified commits,
+    push them when the run is done, and atomically record the end (design D9, D15). The only writes to the
+    developer's repository are the import of the run's own branch and the runner's push of it."""
     data = runs.load(run_id)
     if data.get('status') not in ('pending', 'running'):
         return data
@@ -306,21 +266,27 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
     launcher = [launcher_path(), '-p', '--permission-mode', 'bypassPermissions']
     if data.get('tier') == 'small':
         launcher += ['--fallback-tier', 'small']
-    snapshot_error = None
-    try:
-        runs.write_json(os.path.join(base, 'refs.json'), G.snapshot(data['cwd'], data['branch']))
-    except (G.GuardError, OSError) as exc:
-        snapshot_error = str(exc)[:200]
     stdout_text = ''
-    if snapshot_error:
-        # Without the record of the refs nothing could be put back: the model does not start.
-        model_exit, reason = 127, 'refs'
-        model_output = redact(f'runner: cannot record the refs of the repository: {snapshot_error}\n', cfg)
+    try:
+        record = I.prepare(run_id, data)
+        prepare_error = None
+    except I.IsolationError as exc:
+        record, prepare_error = None, str(exc)[:300]
+    check_exit, check_output = 126, 'runner: the check was not run\n'
+    if prepare_error:
+        # Without its own repository the model does not start: it never works in the developer's.
+        model_exit, reason = 127, 'isolation'
+        model_output = redact(f'runner: {prepare_error}\n', cfg)
+        found = {'imported': False, 'head_after': None, 'new_commits': [], 'authorship': [], 'error': None,
+                 'clone_removed': True}
     else:
+        data['head_before'] = record['base']
+        runs.write_json(runs.metadata_path(run_id), data)
         try:
-            # The gate of the run reads the run's record by this id: the boundary of a push's commits (D14.5).
+            # The launcher checks by this id that it starts in the run's own clone (design D15.8).
             model_exit, stdout_text, stderr_text, timed_out = run_model(
-                launcher, data['cwd'], prompt, timeout_seconds(cfg), env=dict(os.environ, FALLBACK_MODE_RUN_ID=run_id))
+                launcher, record['clone'], prompt, timeout_seconds(cfg),
+                env=dict(os.environ, FALLBACK_MODE_RUN_ID=run_id))
             provider_error = redact(stderr_text, cfg)
             stdout_text = redact(stdout_text, cfg)
             model_output = stdout_text + provider_error
@@ -331,45 +297,24 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
             model_exit = 127
             reason = 'launcher_error'
             model_output = redact(f'runner: cannot execute the launcher: {exc}\n', cfg)
+        checked = {}
 
-    if not snapshot_error:
-        # What the run left, recorded at once: the restore swaps back only from these values (D14.7).
-        try:
-            runs.write_json(os.path.join(base, 'refs-after.json'),
-                            G.after(runs.read_json(os.path.join(base, 'refs.json'))))
-        except (G.GuardError, OSError, TypeError, KeyError) as exc:
-            model_output += redact(f'\nrunner: cannot record what the run left: {str(exc)[:200]}\n', cfg)
+        def check(rec):
+            checked['result'] = run_check(run_id, data, cfg, rec['clone'])
+        found = I.settle(run_id, between=check)
+        if 'result' in checked:
+            check_exit, check_output = checked['result']
+            check_output = redact(check_output, cfg)
     line = result_line(model_output)
-    findings = settle(data) if not snapshot_error else {'refs_restored': [], 'authorship': [], 'head_after': None}
-    if snapshot_error:
-        check_exit, check_output = 126, 'runner: the check was not run\n'
-    else:
-        check_exit, check_output = run_check(run_id, data, cfg)
-        check_output = redact(check_output, cfg)
-    with open(os.path.join(base, 'output.log'), 'w') as fh:
-        fh.write(model_output)
-        if check_output:
-            fh.write('\n--- check ---\n' + check_output)
-        for change in findings['refs_restored']:
-            what = 'git state' if change.get('kind') == 'file' else 'ref'
-            fh.write(f'\nrunner: {what} {change["ref"]} changed by the run '
-                     f'({"put back" if change["restored"] else "NOT put back"}'
-                     f'{"; " + change["note"] if change.get("note") else ""})\n')
-        for problem in findings['authorship']:
-            fh.write(f'\nrunner: authorship: {problem}\n')
-    os.chmod(os.path.join(base, 'output.log'), 0o600)
 
     # A refusal for credit may reach stdout in print mode; it counts there only when no result line was produced.
     refused = credit_refused(provider_error, cfg) or (line is None and credit_refused(stdout_text, cfg))
-    failing = G.failing(findings['refs_restored'])
-    if any(entry.get('kind') != 'file' for entry in failing):
-        outcome, reason = 'failed', 'refs'
-    elif failing:   # a git file of another checkout planted or changed (design D14.2)
-        outcome, reason = 'failed', 'git_state'
-    elif findings['authorship']:
-        outcome, reason = 'failed', 'authorship'
-    elif snapshot_error:
+    if prepare_error:
         outcome = 'failed'
+    elif found['authorship']:
+        outcome, reason = 'failed', 'authorship'
+    elif found['error']:
+        outcome, reason = 'failed', 'import'
     elif refused:
         # The work waits: the run goes back to the queue until its attempts are used up (design D6).
         attempts += 1
@@ -385,21 +330,24 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
         outcome = 'failed'
         if reason is None:
             reason = 'check_failed' if check_exit else 'model_failed' if model_exit else 'missing_result'
+    # Only a finished run is published, by the runner, with the developer's own configuration (design D15.6).
+    found['push'] = I.push(record) if outcome == 'done' and found['imported'] and found['new_commits'] else None
 
-    head_after = findings['head_after']
-    new_commits = []
-    if head_after:
-        try:   # with the directories recorded before the model started, never through the worktree's `.git`
-            new_commits = G.rev_list(runs.read_json(os.path.join(base, 'refs.json'))['common'], [head_after],
-                                     [data['head_before']])
-        except (G.GuardError, TypeError, KeyError):
-            new_commits = []
+    with open(os.path.join(base, 'output.log'), 'w') as fh:
+        fh.write(model_output)
+        if check_output:
+            fh.write('\n--- check ---\n' + check_output)
+        for text in I.describe(found):
+            fh.write('\n' + redact(text, cfg) + '\n')
+    os.chmod(os.path.join(base, 'output.log'), 0o600)
+
     result = {'id': run_id, 'outcome': outcome, 'reason': reason, 'model_exit': model_exit,
               'result_line': 'RESULT: ' + line if line else None, 'branch': data['branch'],
-              'head_before': data['head_before'], 'head_after': head_after, 'new_commits': new_commits,
+              'head_before': data['head_before'], 'head_after': found['head_after'],
+              'new_commits': found['new_commits'], 'imported': found['imported'], 'import_error': found['error'],
+              'clone_removed': found['clone_removed'], 'push': found['push'],
               'check_exit': check_exit, 'output': check_output[-2000:], 'model_output': model_output[-2000:],
-              'started_at': data['started_at'], 'ended_at': now,
-              'refs_restored': findings['refs_restored'], 'authorship': findings['authorship']}
+              'started_at': data['started_at'], 'ended_at': now, 'authorship': found['authorship']}
     data.update(status=outcome, outcome=outcome, reason=reason, attempts=attempts,
                 ended_at=now if outcome != 'pending' else None, runner_pid=None)
     runs.write_json(runs.metadata_path(run_id), data)
