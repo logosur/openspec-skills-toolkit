@@ -19,6 +19,7 @@ output below is copied from it unchanged.
  "summary_older_than_previous_boundary": 0,
  "record_before_boundary_newer_than_it": 0,
  "summary_newer_than_its_boundary": 0,
+ "assistant_between_boundary_and_summary": 0,
  "lines_from_boundary_to_summary": {"n": 814, "min": 1, "p50": 5, "p90": 5, "max": 10},
  "boundary_minus_summary_s": {"n": 814, "min": 0.0, "p50": 0.7, "p90": 289.5, "max": 24278.4},
  "boundary_minus_summary_buckets": {">0s": 814, ">60s": 93, ">300s": 79, ">3600s": 33}
@@ -33,6 +34,8 @@ output below is copied from it unchanged.
   (9.7 %), by more than an hour in 33, and by 6 h 44 min at most.
 - No stamped record before a boundary is newer than the boundary, so the boundary's stamp is the newest moment read
   at the compaction.
+- No main-chain assistant record sits between a boundary and its summary, so the newest boundary or assistant stamp
+  read before a summary is its own boundary's stamp.
 - Within one transcript a summary is never older than the previous summary or the previous boundary.
 - The summary's `parentUuid` is its boundary's `uuid` in only 69 of 814, so the pair cannot be matched by id.
 

@@ -1,3 +1,11 @@
+## Purpose
+
+Session recycling counts the compactions of a session since its last recycle and looks at the context right after
+the latest one. This capability fixes when a compaction is counted: at the moment it happened, read from the records
+written before its summary, not at the summary's own stamp, which the app sets to the time of what it summarizes. It
+keeps the identity of each compaction (its episode key) on the summary's stamp, so nothing already answered is
+announced again, and it changes nothing while recycling is off.
+
 ## ADDED Requirements
 
 ### Requirement: A compaction is counted at the moment it happened, not at its summary's stamp
