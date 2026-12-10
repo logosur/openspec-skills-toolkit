@@ -6094,6 +6094,85 @@ except OSError:
         self.assertTrue(second['clone_removed'])
         self.assertFalse(os.path.lexists(again['root']))
 
+    def test_run_guard_an_attempt_that_dies_before_its_clone_never_settles_as_the_earlier_one(self):
+        """Review twelve, minor 1 (a regression of 19.23): the settling mark was tied to the clone's root in
+        `isolation.json`, which nobody removed between attempts. A run the queue started again whose runner died
+        before `prepare` recorded its own clone was settled from the earlier attempt's record and mark, and ended as
+        if it had imported that attempt's commit. The queue now forgets both before it starts an attempt."""
+        self.enable()
+        self.account(usage=usage_answer(five=90))
+        self.stub('systemctl', 'printf "inactive\\n"; exit 3')
+        lost, record = self.lost_run()
+        write_file(os.path.join(record['clone'], 'own.txt'), 'own\n')
+        write_file(os.path.join(record['clone'], I.MESSAGE_FILE), 'Own piece\n')
+        with mock.patch.dict(os.environ, {'PATH': self.bin + os.pathsep + os.defpath}):
+            first = I.settle(lost)
+        self.assertEqual(first['quarantine_ref'], f'refs/fallback/{lost}/1')
+        path = os.path.join(self.state_dir, 'runs', lost, 'run.json')
+
+        def rewrite(**fields):
+            data = json.loads(slurp(path))
+            data.update(fields)
+            with open(path, 'w') as fh:
+                json.dump(data, fh)
+        # attempt 1 was refused for credit: back to the queue; the next tick starts attempt 2, whose runner never runs
+        rewrite(status='pending', reason='credit_refused', attempts=1, started_at=None)
+        out = self.run_cli('tick')
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(runs.load(lost)['status'], 'running')
+        self.assertIn(f'--unit=fallback-run-{lost}', self.systemd_calls()[-1])
+        self.assertFalse(os.path.lexists(I.record_path(lost)))
+        self.assertFalse(os.path.lexists(os.path.join(runs.run_dir(lost), I.SETTLED)))
+        # its runner died before `prepare`: a later tick takes the run over
+        rewrite(started_at=NOW - 600)
+        out = self.run_cli('tick')
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        row = runs.load(lost)
+        self.assertEqual((row['status'], row['reason']), ('failed', 'runner_lost'))
+        result = self.result(lost)
+        self.assertEqual((result['imported'], result['quarantine_ref'], result['new_commits'], result['import_error']),
+                         (False, None, [], I.NO_RECORD), result)
+        self.assertEqual(list(self.refs_of(lost)), [f'refs/fallback/{lost}/1'])
+
+    def test_run_guard_a_record_of_an_earlier_attempt_is_never_settled_as_this_one(self):
+        """Review twelve, minor 1, whatever started the attempt: the record carries the attempt that made it, and a
+        record (with its mark) left by an earlier attempt is settled as no clone at all, never as that attempt's
+        import (the reviewer's `stale.sh`, which marks the run `running` again by hand)."""
+        self.enable()
+        lost, record = self.lost_run()
+        self.assertEqual(record['attempt'], 0)
+        write_file(os.path.join(record['clone'], 'own.txt'), 'own\n')
+        write_file(os.path.join(record['clone'], I.MESSAGE_FILE), 'Own piece\n')
+        with mock.patch.dict(os.environ, {'PATH': self.bin + os.pathsep + os.defpath}):
+            first = I.settle(lost)
+            data = runs.load(lost)
+            data.update(status='running', attempts=1)
+            runs.write_json(runs.metadata_path(lost), data)
+            again = I.settle(lost)
+        self.assertEqual(first['quarantine_ref'], f'refs/fallback/{lost}/1')
+        self.assertEqual((again['imported'], again['quarantine_ref'], again['new_commits'], again['error']),
+                         (False, None, [], I.NO_RECORD), again)
+        self.assertEqual(list(self.refs_of(lost)), [f'refs/fallback/{lost}/1'])
+
+    def test_run_guard_the_runner_forgets_the_earlier_attempt_before_it_makes_its_clone(self):
+        """Review twelve, minor 1: the runner forgets an earlier attempt's record and settling mark before
+        `prepare`, so a run it starts outside the queue's own start (an older tick) cannot inherit them either."""
+        self.enable()
+        lost, record = self.lost_run()
+        self.addCleanup(B.remove_tree, record['root'])
+        settled = os.path.join(runs.run_dir(lost), I.SETTLED)
+        write_file(settled, json.dumps({'version': I.VERSION, 'root': record['root'], 'phase': 'removing'}))
+        seen = {}
+
+        def prepare(run_id, data, cfg=None):
+            seen.update(record=os.path.lexists(I.record_path(run_id)), mark=os.path.lexists(settled))
+            raise I.IsolationError('stop here')
+        with mock.patch.dict(os.environ, {'PATH': self.bin + os.pathsep + os.defpath}), \
+                mock.patch.object(I, 'prepare', side_effect=prepare):
+            result = RUN.execute(lost, C.load(), NOW)
+        self.assertEqual(seen, {'record': False, 'mark': False})
+        self.assertEqual((result['outcome'], result['reason'], result['imported']), ('failed', 'isolation', False))
+
     def test_run_guard_an_export_its_settler_left_half_made_does_not_fail_the_next_one(self):
         """Review eleven, major A: a settler killed during the export leaves the export's scratch directory in the
         run's private one; the process that takes the run over exports again instead of failing on it."""

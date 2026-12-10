@@ -478,6 +478,7 @@ def dispatch(cfg: dict, now: float, script: str) -> list[str]:
     Metadata is marked running before systemd-run returns, which also makes synchronous test stubs safe. A unit-start
     error restores pending; a model's eventual exit status is never mistaken for systemd-run's startup status.
     """
+    from . import isolation
     started = []
     # a lost run is claimed under the queue's lock, settled outside it (removing a large clone takes time, and the
     # claim keeps every other tick and `stop` off it) and ended under it again (review ten, minor 2)
@@ -518,6 +519,12 @@ def dispatch(cfg: dict, now: float, script: str) -> list[str]:
             if row.get('project') in busy_projects or row.get('cwd') in busy_trees:
                 continue
             run_id = row['id']
+            try:
+                # an earlier attempt's record and settling mark never belong to this one (the twelfth review)
+                isolation.forget(run_id)
+            except isolation.IsolationError as exc:
+                print(f'fallback-mode: {run_id} not started: {exc}'[:300], file=sys.stderr)
+                continue
             if phase == 'probe':
                 release_probe(cfg, now, run_id)
             row.update(status='running', started_at=now, ended_at=None, reason=None)
