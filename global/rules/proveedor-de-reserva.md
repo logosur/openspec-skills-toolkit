@@ -20,17 +20,22 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
 - **Siguen en el plan:** los prompts escritos por el desarrollador, el final de los turnos ya abiertos, los turnos de
   entrega y las sesiones de la nube que ya corrían. La integración y el despliegue esperan a la supervisora en el plan.
 - **No hay asesor, subagentes ni sesiones nuevas en los modelos del plan:** esas llamadas se sustituyen por runs del
-  proveedor de reserva. El desarrollador puede abrir `claude-fallback` en una terminal.
+  proveedor de reserva. El desarrollador puede abrir `claude-fallback` en una terminal, fuera de todo repositorio
+  (dentro de uno se niega a arrancar).
 
 ## Runs del proveedor de reserva
 - Se encolan con `fallback-mode run add`; el lanzador los ejecuta desacoplados y `run wait`, `logs` y `result` permiten
   seguirlos. Son secuenciales por proyecto y no comparten worktree; los pendientes esperan al terminar el modo.
 - **La credencial sale de un fichero** (configuración del módulo, `provider.auth.token_file`): el lanzador la entrega
   al proceso en su variable y nunca en una orden, un registro ni un texto.
-- **Lo que un run envía al proveedor:** su brief, los ficheros de su worktree que lee (con las reglas de su proyecto) y
+- **Cada run trabaja en una copia privada de su rama** (un clon en un directorio temporal suyo) y nunca ve el
+  repositorio del desarrollador. Al terminar, el lanzador importa solo esa rama, tras comprobar los objetos, la
+  identidad del desarrollador y la ausencia de atribución en cada commit, y borra la copia.
+- **Lo que un run envía al proveedor:** su brief, los ficheros de su copia que lee (con las reglas de su proyecto) y
   la salida de las órdenes permitidas. No envía las reglas ni la memoria de la máquina ni otras copias del código.
-- **Un run no puede** leer secretos ni el almacén de cuentas de prueba, hacer push o merge a ramas protegidas,
-  desplegar, usar `ask-queue` o su almacenamiento directo, ni pausar proyectos. Sí puede commitear y publicar su rama.
+- **Un run no puede** leer secretos ni el almacén de cuentas de prueba, hacer push, hacer merge a ramas protegidas,
+  desplegar, usar `ask-queue` o su almacenamiento directo, ni pausar proyectos. Sí puede commitear en su rama; la
+  publica el lanzador cuando el run acaba `done` y pasa las comprobaciones.
 - Los proyectos excluidos por privacidad no encolan runs y los límites duros siguen siendo duros. Nadie recarga crédito.
 
 ## La app y los datos
