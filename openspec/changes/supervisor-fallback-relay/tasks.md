@@ -384,6 +384,8 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
   Check: `RunIsolationTests.test_isolation_the_import_moves_the_ref_only_and_nothing_the_run_wrote_runs` (in-tree
   `core.hooksPath`, a required filter, a remote, the developer's own push afterwards: no marker),
   `RunIsolationTests.test_isolation_a_failed_run_reaches_the_ref_only_too`,
+  `RunIsolationTests.test_isolation_the_next_brief_goes_on_the_checkout_an_import_detached` (queued on the detached
+  checkout without switching back),
   `LauncherContextRealCliTests.test_launcher_real_cli_the_developers_repository_is_out_of_the_runs_reach` (only the
   ref, the pack and the worktree's `HEAD` change).
 - [x] 17.2 The supervisor publishes after review: `global/rules/proveedor-de-reserva.md` («commitea; la publica la
@@ -410,8 +412,10 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
 - [x] 17.6 A new gitlink or `.gitmodules` is refused against each parent; removing one is allowed (minor 6, D16.6).
   Check: `RunIsolationTests.test_isolation_a_submodule_of_the_run_is_never_imported`.
 - [x] 17.7 The gate reads a `.git` file through 4 KiB; index-pack is bounded (memory, CPU, input size, one thread);
-  git's errors keep their last 600 characters and the grafts hint is gone (minors 1, 2, 4; D16.7). Check:
+  git's errors keep their last 600 characters and the grafts hint is gone; the runner's unit has `MemoryHigh`, never
+  `MemoryMax` (minors 1, 2, 4; D16.7). Check:
   `RunIsolationTests.test_isolation_the_gate_reads_a_bounded_git_file`,
+  `RunExecTests.test_run_exec_add_now_probes_the_provider_and_starts_immediately_in_anthropic_mode`,
   `RunIsolationTests.test_isolation_index_pack_is_bounded_and_git_keeps_its_reason` (a 64 KiB pack whose delta
   expands to 6 GiB).
 - [x] 17.8 The launcher's refusal is tested with a valid provider configuration and for the isolation reason itself:

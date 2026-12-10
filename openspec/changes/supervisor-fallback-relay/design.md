@@ -730,7 +730,9 @@ and becomes files only when the supervisor, after reviewing the diff, checks it 
    with `symbolic-ref`. `result.json` lists the detached checkouts (`detached`); attaching one again (`git switch
    <branch>`) is a checkout of the run's content and therefore the supervisor's, after the review below. A run that
    ended `failed`, `blocked`, `refused` or by a timeout is still imported when it passes the checks (a retry starts
-   from it, D15.5): it reaches only the ref, never a file.
+   from it, D15.5): it reaches only the ref, never a file. The next brief of the piece is queued on the same detached
+   checkout: `run add` takes the branch from the latest ended run whose result detached that checkout at its current
+   commit, and the new run starts from the branch tip; a detached checkout no run left is refused.
 2. **The runner does not push (B1).** `isolation.push` is deleted; nothing of the runner, the queue or `recover_lost`
    publishes. The supervisor publishes a run's branch after reviewing its diff, **before** anything of it is checked
    out or executed: the hook directories (the in-tree path the developer's `core.hooksPath` names, `.githooks`,
@@ -782,7 +784,9 @@ and becomes files only when the supervisor, after reviewing the diff, checks it 
    limit, `--threads=1`, an address-space limit of 2 GiB, a CPU limit and its timeout, and small pack-window and
    delta-cache settings, so a delta bomb ends in an error, not in the runner's memory. The grafts file is a path under
    `/dev/null` (as the shallow file already is): git finds none and prints no deprecation hint, and git's errors keep
-   their last 600 characters instead of the first 200.
+   their last 600 characters instead of the first 200. The runner's unit gets `MemoryHigh=50%` (the machine's rule:
+   throttled, never `MemoryMax`, which would kill an import half done), so the model and the import together cannot
+   take the machine's memory either.
 8. **Still in force.** Everything D15 kept: the private clone without alternates (D15.1-3), the export in its
    sandbox with the real-directory checks (D15.4), the quarantine, `index-pack --strict`, ancestry and the raw
    authorship walk (D15.5), the gate's denial of every push, destruction (D15.7), the launcher's refusal outside a

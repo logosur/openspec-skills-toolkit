@@ -66,7 +66,8 @@ prompts los rechaza.
    `[relay-review <id>]`. Es la única delegación que la puerta admite durante un episodio.
 4. **Publica e integra lo que pasó**, según las reglas del proyecto: el push de la rama lo hace la supervisora, con
    los hooks del desarrollador y después de la revisión; el lanzador nunca publica.
-5. **Encola el brief siguiente de esa pieza** y anota el resultado.
+5. **Encola el brief siguiente de esa pieza** y anota el resultado. Se encola en el mismo checkout aunque esté
+   separado: la cola toma la rama de la ejecución anterior y parte de su punta, sin volver a la rama antes de tiempo.
 6. **Rearma el vigilante y termina el turno.**
 
 ### Una ejecución que no llegó: `FALLBACK_RUN … failed`, `blocked` o `stopped`
