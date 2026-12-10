@@ -1,8 +1,15 @@
 {
   "enabled": true,
+  "threshold_pct_by_window": {"five_hour": 90, "seven_day": 90},
   "provider": {
     "base_url": "http://127.0.0.1:11434",
     "health_url": "http://127.0.0.1:11434/api/version",
-    "model": "example-model:cloud"
-  }
+    "service": "",
+    "model": "example-model:cloud",
+    "model_small": "example-model:small",
+    "auth": {"token_file": "", "token_env": ""}
+  },
+  "handoff_max_calls": 40,
+  "relay_reviews_per_run": 1,
+  "sandbox": {"other_checkouts": ["~/checkouts/another-project"]}
 }

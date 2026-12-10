@@ -2,7 +2,8 @@
 # Setup of the cloud suites of this repository (.claude/cloud-tests.json): `full` and `stress` need what the GitHub
 # Ubuntu runner used to bring, and a cloud session may not have it. This installs, only when missing and idempotently:
 #   - socat, sqlite3, zstd and bubblewrap (apt; the fallback launcher's tests need `bwrap`), and PyYAML (pip; apt's
-#     python3-yaml when pip refuses an externally managed Python).
+#     python3-yaml when pip refuses an externally managed Python);
+#   - best effort, never fatal: the Claude Code CLI (npm), for the real-CLI canary tests of the fallback launcher.
 # It also checks, without installing anything, what the suites cannot work without: git and Python 3 (3.12 is the
 # version the retired CI used; an older one only gets a warning). The android and network probes prepare what they
 # measure themselves.
@@ -43,6 +44,23 @@ if ! python3 -c 'import yaml' >/dev/null 2>&1; then
     { [ "$(id -u)" -eq 0 ] && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-yaml >/dev/null 2>&1; } ||
     fail "could not install PyYAML"
   python3 -c 'import yaml' >/dev/null 2>&1 || fail "PyYAML installed but cannot be imported"
+fi
+
+# The real Claude Code CLI: the fallback launcher's canary tests drive it against a loopback stub (never a provider)
+# and skip without it. Best effort and never fatal: an absent CLI is a measured gap the suite's skip lines name.
+# Pinned to the version the sandbox settings were validated with (permissions.blockFileToolReadsOutsideWorkingDirectories,
+# sandbox.filesystem.allowRead).
+cli_version="2.1.339"
+if ! command -v claude >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+  npm install -g --silent "@anthropic-ai/claude-code@$cli_version" >/dev/null 2>&1 ||
+    { [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && sudo -n npm install -g --silent \
+        "@anthropic-ai/claude-code@$cli_version" >/dev/null 2>&1; } ||
+    echo "cloud setup: warning: the Claude Code CLI could not be installed; its canary tests will be skipped" >&2
+fi
+if command -v claude >/dev/null 2>&1; then
+  echo "cloud setup: claude $(claude --version 2>/dev/null | head -1)"
+else
+  echo "cloud setup: claude absent (the real-CLI canary tests of the fallback launcher are skipped)"
 fi
 
 # One diagnostic line: who runs the suite and whether bubblewrap can create the namespaces the sandbox tests need.
