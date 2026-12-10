@@ -660,6 +660,24 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
   `RunDiskBoundTests.test_disk_in_the_runs_own_cgroup_files_in_memory_count_toward_the_cap`. Evidence: the reviewer's
   `killmid.py` (tick and `run stop`, SIGKILL during the removal), before a second ref deleting the project's files or
   `imported: false`, after the first ref as the run's result and no second one. The whole suite runs in the cloud.
+- [x] 19.24 The twelfth review (D18.10): an attempt the queue starts again never settles as the earlier one (the queue
+  and the runner forget its record, mark and export before the attempt starts, and the record carries its attempt:
+  minor 1, a regression of 19.23); a signal after the export leaves the export to the next settler (minor 2); the
+  export's pack, the imported pack files with their directory and the new ref reach the disk before the mark that
+  certifies them (minor 3); the quarantines a dead settler of the run left are removed by its next import, and D18.10
+  counts one more ref for each settler killed after the ref (minor 4); a `Z` process counts as dead only with a single
+  thread left (minor 5). Check: `RunGuardTests.test_run_guard_an_attempt_that_dies_before_its_clone_never_settles_as_the_earlier_one`,
+  `…_a_record_of_an_earlier_attempt_is_never_settled_as_this_one`,
+  `…_the_runner_forgets_the_earlier_attempt_before_it_makes_its_clone`,
+  `…_a_sigterm_after_the_export_leaves_the_export_to_the_next_settler`,
+  `…_what_each_settling_mark_certifies_is_on_the_disk_before_it`,
+  `…_the_quarantines_a_dead_settler_of_the_run_left_are_swept_by_its_next_import` and
+  `…_a_settler_whose_main_thread_ended_while_another_runs_still_lives` (each fails against the code before its fix),
+  with `…_an_error_after_the_export_still_ends_the_settling` as the guard that passes on both. Evidence: the
+  reviewer's `stale.sh` (before `imported: True` with the earlier attempt's ref, after `imported: False`, no clone
+  recorded), `sigterm.sh` (before `imported: False` and no ref, after the commit in `/1`) and `point.sh
+  after_update_ref 2` (before two quarantine directories left, after none; `/1`, `/2`, `/3` both times). The whole
+  suite runs in the cloud.
 
 ## 13. On the context, on a real reserve provider
 
