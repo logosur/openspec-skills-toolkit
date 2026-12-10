@@ -110,13 +110,23 @@ lose shared history. One lock with several owner fields would make heartbeat, re
 **Decision.** A pure `resolve_membership(declaration, relative_directory, branch, explicit_assignment)` applies:
 
 1. explicit `assign --session <id> --subproject <id|main>` state;
+1b. the scope of the lock that registers the session as its owner or as its questions, closing or reports session (the
+   census counterpart of the registered-helper lookup in `resolve_supervision`);
 2. session directory relative to its own checkout/worktree inside a declared path;
 3. current worktree branch starting with a declared prefix;
 4. main.
 
 The I/O wrapper `session_subproject` resolves the checkout, reads assignment and branch, and supplies those values to the
 pure function. `assign` records the caller's deliberate choice; no watcher rewrites it when the session later moves.
-`beat --mailbox` and `beat --closer` implicitly assign the registered helper to the beaten lock.
+`beat --mailbox` and `beat --closer` implicitly assign the registered helper to the beaten lock. The owner itself is
+not assigned by `acquire`: step 1b covers it, so a supervisor opened at the repository root never reads as main. As a
+second line of defence `closable` and the idle-block check also skip every session that owns or ever owned a lock of
+another scope (live, stale or in the release history) and every session titled as a supervisor of the repository that
+no lock registers: closing a supervisor is the business of itself and the developer, never of a sibling scope. The title
+rule skips the caller's own scope, so a superseded supervisor of that scope stays a candidate and `release` can finish.
+Limits: the release history is read only in its last 256 KiB (a very old supervisor may become a candidate again) and
+records only the owner and the questions session (a closing or reports session of a released lock is not covered). A
+session two locks register resolves to the live one.
 
 `collect_sessions`, `open`, `closable`, closer operations, watcher signals, Stop and ask gates and cloud ownership all
 use this resolver. `sessions --all-subprojects` lists all repository sessions with a `subproject` column/field; a
