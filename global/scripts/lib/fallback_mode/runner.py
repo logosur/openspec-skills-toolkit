@@ -145,8 +145,11 @@ def check_command(run_id: str, command: str, sandboxed: list[str] | None = None)
 # What the runner keeps of each output stream of the model and of the check (design D18): their head, decoded with
 # replacement characters; the rest is read and dropped so that a process never blocks on a full pipe.
 OUTPUT_MAX_BYTES = 4 * 1024 * 1024
-# How often the runner measures what a working run has written.
+# How often the runner measures what a working run has written (design D18.9): the free space of its disks every
+# `DISK_FAST_S` seconds, a full walk every `DISK_POLL_S` seconds, and a walk at once when its disks lost more than
+# the room the run had left at the last walk.
 DISK_POLL_S = 30
+DISK_FAST_S = 1
 MIB = 1024 * 1024
 
 
@@ -184,8 +187,9 @@ def bounded_run(argv: list[str], timeout: float, cwd: str | None = None, env: di
                 stdin_text: str | None = None, cap: int = OUTPUT_MAX_BYTES, watchdog=None, preexec_fn=None
                 ) -> tuple[int, str, str, str | None]:
     """(exit status, stdout, stderr, why it was stopped) of a process in a group of its own (design D18): each
-    stream bounded to its first `cap` bytes, the whole group stopped at `timeout` seconds or when `watchdog()`, polled
-    every `DISK_POLL_S` seconds, names a reason. Nothing of the group outlives the call."""
+    stream bounded to its first `cap` bytes, the whole group stopped at `timeout` seconds or when the disk
+    `watchdog` (a `DiskWatchdog`) names a reason: its free space every `DISK_FAST_S` seconds, a full walk every
+    `DISK_POLL_S` seconds (design D18.9). Nothing of the group outlives the call."""
     process = subprocess.Popen(argv, cwd=cwd, env=env,
                                stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
@@ -200,15 +204,19 @@ def bounded_run(argv: list[str], timeout: float, cwd: str | None = None, env: di
                 pass
         threading.Thread(target=feed, daemon=True).start()
     deadline = time.monotonic() + timeout
-    next_poll = time.monotonic() + DISK_POLL_S
+    fast = min(DISK_FAST_S, DISK_POLL_S)
+    next_poll, next_walk = time.monotonic() + fast, time.monotonic() + DISK_POLL_S
     stopped = None
     while process.poll() is None:
         now = time.monotonic()
         if now >= deadline:
             stopped = 'timeout'
         elif watchdog is not None and now >= next_poll:
-            next_poll = now + DISK_POLL_S
-            stopped = watchdog()
+            walk = now >= next_walk
+            stopped = watchdog.poll(process.pid, walk)
+            next_poll = time.monotonic() + fast
+            if walk:
+                next_walk = time.monotonic() + DISK_POLL_S
         if stopped:
             _kill_group(process)
             break
@@ -224,36 +232,126 @@ def bounded_run(argv: list[str], timeout: float, cwd: str | None = None, env: di
 DISK_STOPS = ('disk_cap', 'disk_full')
 
 
-def disk_watchdog(clone: str, cfg: dict, others=()):
-    """A watchdog for `bounded_run`: the reason to stop a process that has written more than `runs.disk_max_mib`
-    into its clone and the directories `others` names beyond their size when it was made, or after which the disk of
-    any of them keeps less than `runs.disk_min_free_mib` free (design D18). `others` is a list of directories, or a
-    callable that names them at each poll (a directory made after the watchdog counts from zero). Each is walked
-    without following a link and no further than its bound."""
-    runs_cfg = cfg['runs']
-    entries_cap = runs_cfg['checkout_max_entries'] + runs_cfg['import_max_growth_entries']
+class DiskWatchdog:
+    """The disk watchdog of `bounded_run` (design D18, D18.9): the reason to stop a process that has written more
+    than `runs.disk_max_mib` into its clone and the directories `others` names beyond their size when it was made,
+    or after which the disk of any of them keeps less than `runs.disk_min_free_mib` free. `others` is a list of
+    directories, or a callable that names them at each poll (a directory made after the watchdog counts from zero).
+    Each is walked without following a link and no further than its bound; the files the process and its
+    descendants hold open after deleting them count too. What the watchdog cannot measure counts as past the cap."""
 
-    def roots():
-        named = others() if callable(others) else others
-        return list(dict.fromkeys([clone, *named]))
-    start = sum(_disk_use(root, None, entries_cap) or 0 for root in roots())
-    limit = start + runs_cfg['disk_max_mib'] * MIB
+    def __init__(self, clone: str, cfg: dict, others=()):
+        runs_cfg = cfg['runs']
+        self.clone, self.others = clone, others
+        self.entries_cap = runs_cfg['checkout_max_entries'] + runs_cfg['import_max_growth_entries']
+        self.floor = runs_cfg['disk_min_free_mib'] * MIB
+        seen = set()
+        start = sum(_disk_use(root, None, self.entries_cap, seen) or 0 for root in self.roots())
+        self.limit = start + runs_cfg['disk_max_mib'] * MIB
+        self.room = None        # what the run could still write at the last walk
+        self.free_then = {}     # the free bytes of each root's disk just before that walk
 
-    def check():
-        present = [root for root in roots() if os.path.isdir(root)]
+    def roots(self) -> list[str]:
+        named = self.others() if callable(self.others) else self.others
+        return list(dict.fromkeys([self.clone, *named]))
+
+    def __call__(self, pid: int | None = None) -> str | None:
+        return self.poll(pid, True)
+
+    def poll(self, pid: int | None, walk: bool) -> str | None:
+        """The reason to stop the process `pid` (with its descendants), or None. Without `walk`, only the free
+        space of the disks is read, and the tree is walked only when they lost more than the run's room since the
+        last walk (another process may have written it: the walk tells)."""
+        present = [root for root in self.roots() if os.path.isdir(root)]
         try:
-            if any(I.free_bytes(root) < runs_cfg['disk_min_free_mib'] * MIB for root in present):
-                return 'disk_full'
+            free = {root: I.free_bytes(root) for root in present}
         except OSError:
             return None
-        total = 0
+        if any(value < self.floor for value in free.values()):
+            return 'disk_full'
+        if not walk and self.room is not None:
+            lost = max((self.free_then.get(root, value) - value for root, value in free.items()), default=0)
+            if lost <= self.room:
+                return None
+        total, seen = 0, set()
         for root in present:
-            used = _disk_use(root, limit - total, entries_cap)
+            used = _disk_use(root, self.limit - total, self.entries_cap, seen)
             if used is None:
                 return 'disk_cap'
             total += used
+        if pid is not None:
+            try:
+                devices = {os.stat(root).st_dev for root in present}
+            except OSError:
+                return 'disk_cap'
+            held = _held_deleted(pid, devices, seen)
+            if held is None:
+                return 'disk_cap'
+            total += held
+        if total > self.limit:
+            return 'disk_cap'
+        self.room, self.free_then = self.limit - total, free
         return None
-    return check
+
+
+def disk_watchdog(clone: str, cfg: dict, others=()) -> DiskWatchdog:
+    return DiskWatchdog(clone, cfg, others)
+
+
+def _process_tree(pid: int) -> list[int]:
+    """`pid` and every process descending from it now (a sandbox's own processes stay below its first process: an
+    orphan inside it goes to that process, never out of the tree)."""
+    children = {}
+    for name in os.listdir('/proc'):
+        if not name.isdigit():
+            continue
+        try:
+            with open(f'/proc/{name}/stat', 'rb') as fh:
+                parent = int(fh.read().rsplit(b')', 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        children.setdefault(parent, []).append(int(name))
+    tree, todo = [], [pid]
+    while todo:
+        current = todo.pop()
+        tree.append(current)
+        todo.extend(children.get(current, ()))
+    return tree
+
+
+def _held_deleted(pid: int, devices: set, seen: set) -> int | None:
+    """The blocks of the regular files on `devices` that `pid` or a descendant (any of their threads, which may
+    hold a file table of their own) keeps open after deleting them, each once per `seen`; None when a file table
+    cannot be read (a process that made itself non-dumpable hides it, design D18.9)."""
+    total = 0
+    for process in _process_tree(pid):
+        try:
+            threads = os.listdir(f'/proc/{process}/task')
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        for thread in threads:
+            table = f'/proc/{process}/task/{thread}/fd'
+            try:
+                descriptors = os.listdir(table)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return None
+            for descriptor in descriptors:
+                try:
+                    info = os.stat(f'{table}/{descriptor}')
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    return None
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink or info.st_dev not in devices:
+                    continue
+                if (info.st_dev, info.st_ino) not in seen:
+                    seen.add((info.st_dev, info.st_ino))
+                    total += info.st_blocks * 512
+    return total
 
 
 def resource_limits(file_cap: int | None, memory_cap: int | None = None):
@@ -441,6 +539,7 @@ def _kill_group(process: subprocess.Popen, grace: float = 10.0) -> None:
             return
         deadline = time.monotonic() + wait
         while time.monotonic() < deadline:
+            process.poll()   # a stopped leader not yet reaped would keep its group alive to `killpg` until the grace ends
             try:
                 os.killpg(process.pid, 0)
             except (ProcessLookupError, PermissionError):
