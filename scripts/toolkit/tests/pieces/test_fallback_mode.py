@@ -4405,7 +4405,7 @@ printf 'RESULT: done\\n'
         self.assertNotRegex(RUN.PREAMBLE, r'/')
         self.assertEqual(self.result(run_id)['outcome'], 'done')
 
-    def test_run_exec_the_child_gets_the_identity_of_the_repository(self):
+    def test_run_exec_the_child_gets_the_identity_of_the_repository(self, runner_env=None):
         """With a private home the child has no global git configuration: the launcher reads the identity the
         repository commits with and hands it over in the environment, never on a command line."""
         self.enable()
@@ -4428,16 +4428,32 @@ print("RESULT: done")
 ''')
         os.chmod(fake, 0o700)
         out = self.run_cli('run', 'add', '--cwd', self.tree, '--brief-file', self.brief(), '--check', 'exit 0', '--now',
-                           env={'SYSTEMD_STUB_EXECUTE': '1', 'FALLBACK_CLAUDE_BIN': fake, 'FALLBACK_MODE_FAKE_OUT': record})
+                           env={'SYSTEMD_STUB_EXECUTE': '1', 'FALLBACK_CLAUDE_BIN': fake, 'FALLBACK_MODE_FAKE_OUT': record,
+                                **(runner_env or {})})
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         run_id = out.stdout.strip().splitlines()[0]
         self.assertEqual(self.result(run_id)['outcome'], 'done', self.result(run_id)['model_output'])
         call = json.loads(slurp(record))
-        self.assertEqual((call['env']['GIT_AUTHOR_NAME'], call['env']['GIT_COMMITTER_NAME']), ('Synthetic Test',) * 2)
-        self.assertEqual((call['env']['GIT_AUTHOR_EMAIL'], call['env']['GIT_COMMITTER_EMAIL']),
-                         ('test@example.invalid',) * 2)
-        self.assertNotIn('Synthetic Test', json.dumps(call['argv']))   # the environment only, never an argument
+        name, email = (('Cloud Owner', 'owner@example.invalid') if runner_env
+                       else ('Synthetic Test', 'test@example.invalid'))
+        self.assertEqual((call['env']['GIT_AUTHOR_NAME'], call['env']['GIT_COMMITTER_NAME']), (name,) * 2)
+        self.assertEqual((call['env']['GIT_AUTHOR_EMAIL'], call['env']['GIT_COMMITTER_EMAIL']), (email,) * 2)
+        # no other git variable of the runner's environment reaches the child (design D15.1)
+        self.assertEqual(sorted(key for key in call['env'] if key.startswith('GIT_')),
+                         ['GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_NAME'])
+        self.assertNotIn(name, json.dumps(call['argv']))   # the environment only, never an argument
         self.assertTrue(call['stdin'].startswith(RUN.PREAMBLE))
+
+    def test_run_exec_git_variables_of_the_runners_environment_never_reach_the_child(self):
+        """The supervisor's question for the cloud: a runner whose environment exports the owner's identity in
+        `GIT_AUTHOR_*` (and a committer, a configuration, a git directory and an object directory of its own) runs
+        the run with that identity as author and committer, and hands the child no other `GIT_*` variable."""
+        self.test_run_exec_the_child_gets_the_identity_of_the_repository(runner_env={
+            'GIT_AUTHOR_NAME': 'Cloud Owner', 'GIT_AUTHOR_EMAIL': 'owner@example.invalid',
+            'GIT_COMMITTER_NAME': 'Cloud Committer', 'GIT_COMMITTER_EMAIL': 'committer@example.invalid',
+            'GIT_DIR': os.path.join(self.tmp, 'nowhere'), 'GIT_OBJECT_DIRECTORY': os.path.join(self.tmp, 'objects'),
+            'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'core.fsmonitor', 'GIT_CONFIG_VALUE_0': 'false',
+            'GIT_CONFIG_GLOBAL': os.path.join(self.tmp, 'nowhere.cfg')})
 
     def test_run_exec_orders_projects_and_enforces_parallel_and_per_project_limits(self):
         self.enable()
@@ -5025,6 +5041,35 @@ printf 'RESULT: done\\n'
                          result)
         self.assertTrue(any('author is not the repository identity' in line for line in result['authorship']))
         self.assertEqual(self.sha('feature/a'), before)
+        self.fsck()
+
+    def test_isolation_a_git_file_or_link_in_place_of_the_clones_git_directory_is_never_read(self):
+        """Review of D15.4: a run that turns its clone's `.git` into a `gitdir:` file or a symbolic link would make
+        the export read a git directory of its choosing (its own alternates and configuration, past the emptied
+        `objects/info`). The export reads only a real directory, so nothing is imported and the branch stays."""
+        self.execute_inline()
+        plants = {
+            'a gitdir file': 'mv .git .real && printf "gitdir: ./.real\\n" > .git',
+            'a symbolic link': 'mv .git .real && ln -s .real .git',
+            'objects as a symbolic link': 'mv .git/objects .git/objects-real && ln -s objects-real .git/objects',
+            'objects/info as a symbolic link': ('mkdir -p .git/objects/info && mv .git/objects/info .git/objects/inf2'
+                                                ' && ln -s inf2 .git/objects/info'),
+        }
+        for label, plant in plants.items():
+            with self.subTest(label):
+                before = self.sha('feature/a')
+                packs = sorted(os.listdir(os.path.join(self.repo, '.git', 'objects', 'pack')))
+                run_id, _ = self.add_inline(body=f'''git commit -q --allow-empty -m "Synthetic piece"
+{plant}
+printf 'RESULT: done\\n'
+''')
+                result = self.result(run_id)
+                self.assertEqual((result['outcome'], result['reason'], result['imported']), ('failed', 'import', False),
+                                 result)
+                self.assertIn('not a directory', result['import_error'])
+                self.assertEqual(self.sha('feature/a'), before)
+                self.assertEqual(sorted(os.listdir(os.path.join(self.repo, '.git', 'objects', 'pack'))), packs)
+                self.assertTrue(result['clone_removed'])
         self.fsck()
 
     def test_isolation_a_poisoned_or_malformed_object_of_the_run_is_refused(self):
