@@ -74,10 +74,8 @@ def bwrap_path(env: dict) -> str | None:
     return os.path.realpath(found) if found else None
 
 
-def preflight(env: dict) -> str | None:
-    """None only when both sandbox dependencies exist, their startup probes succeed and bubblewrap can start a
-    sandbox inside another (design D18: the launcher's own sandbox holds the CLI, whose Bash sandbox is the inner
-    one). A machine where nesting fails is refused: a run never starts with only one of the two layers."""
+def dependency_problem(env: dict) -> str | None:
+    """None only when both sandbox dependencies exist and their startup probes succeed."""
     path = absolute_path(env)
     for label, executable, option in DEPENDENCIES:
         found = shutil.which(executable, path=path)
@@ -89,7 +87,16 @@ def preflight(env: dict) -> str | None:
             return f'required sandbox dependency {label} could not be probed'
         if done.returncode != 0:
             return f'required sandbox dependency {label} failed its startup probe'
+    return None
+
+
+def nesting_problem(env: dict) -> str | None:
+    """None only when bubblewrap can start a sandbox inside another (design D18: the launcher's own sandbox holds the
+    CLI, whose Bash sandbox is the inner one). A machine where nesting fails is refused: a run never starts with only
+    one of the two layers. The one check of the launcher and of the tests that need both layers for real."""
     bwrap = bwrap_path(env)
+    if not bwrap:
+        return 'bubblewrap is not installed or not in PATH'
     true = shutil.which('true', path='/usr/bin:/bin') or '/bin/true'
     probe = outer_command([bwrap, '--die-with-parent', '--unshare-all', '--ro-bind', '/', '/', '--dev', '/dev',
                            '--proc', '/proc', '--', true], '/', [], [bwrap], bwrap=bwrap)
@@ -101,6 +108,12 @@ def preflight(env: dict) -> str | None:
         return ('bubblewrap cannot start a sandbox inside another here (nested user namespaces); a reserve run needs '
                 'both layers')
     return None
+
+
+def preflight(env: dict) -> str | None:
+    """Both checks in order: the dependencies, then nesting. The launcher runs them apart (dependencies before any
+    provider work, nesting after its own configuration is validated, design D18.5)."""
+    return dependency_problem(env) or nesting_problem(env)
 
 
 def outer_command(command: list[str], cwd: str, writable, readable, bwrap: str, interactive: bool = False,

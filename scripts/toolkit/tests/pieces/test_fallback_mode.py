@@ -142,6 +142,16 @@ class Base(unittest.TestCase):
         env.update(extra)
         return env
 
+    def skip_without_nested_sandboxes(self, env=None):
+        """Skip a test that needs both sandbox layers for real (design D18) where, by the launcher's own check
+        (`sandbox.nesting_problem`), bubblewrap cannot start a sandbox inside another. The launcher refuses to start
+        there with exit 3, which `LauncherTests.test_launcher_refuses_with_exit_3_where_a_sandbox_cannot_start_inside_another`
+        and its real-bubblewrap twin check on every host."""
+        problem = B.nesting_problem(env if env is not None else self.env(PATH=self.bin + os.pathsep + os.defpath))
+        if problem:
+            self.skipTest(f'a reserve run needs both sandbox layers for real, and this host cannot nest bubblewrap '
+                          f'(the launcher refuses to start here): {problem}')
+
 
 def slurp(path):
     with open(path) as fh:
@@ -1648,7 +1658,40 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         out = self.run_launcher('-p', 'hi')
         self.assertEqual(out.returncode, 3, out.stdout + out.stderr)
         self.assertIn('inside another', out.stderr)
-        self.assertFalse(os.path.exists(self.output))
+        self.assertIn('nested user namespaces', out.stderr)
+        self.assertIn('refusing to run unsandboxed', out.stderr)
+        self.assertFalse(os.path.exists(self.output), 'the CLI was started')
+        self.assertEqual(self.server.requests, [], 'the provider was touched before the refusal')
+        self.assertIn('inside another', B.error() or '')
+        # the same refusal when the check itself is forced to say no, whatever bubblewrap the host has
+        module = launcher_under_test()
+        errors = io.StringIO()
+        here = os.getcwd()
+        os.chdir(self.work)
+        self.addCleanup(os.chdir, here)
+        self.stub('bwrap')
+        with mock.patch.object(B, 'nesting_problem', return_value='forced: nesting is not available'), \
+                contextlib.redirect_stderr(errors):
+            code = module.main(['-p', 'hi'])
+        self.assertEqual(code, 3, errors.getvalue())
+        self.assertIn('forced: nesting is not available; refusing to run unsandboxed', errors.getvalue())
+        self.assertFalse(os.path.exists(self.output), 'the CLI was started')
+        self.assertEqual(self.server.requests, [], 'the provider was touched before the refusal')
+
+    def test_launcher_with_the_hosts_own_bubblewrap_refuses_with_exit_3_where_it_cannot_nest(self):
+        """The same refusal through the real bubblewrap of a host that cannot nest (a container, a cloud runner):
+        there the launcher must still exit 3 and start nothing. Where nesting works the stub test above stands for it."""
+        real = shutil.which('bwrap', path=os.defpath)
+        if not real:
+            self.skipTest('bubblewrap is not installed')
+        if B.nesting_problem(self.env(PATH=os.defpath)) is None:
+            self.skipTest('this host can nest bubblewrap, so there is no refusal to observe with the real one')
+        os.unlink(os.path.join(self.bin, 'bwrap'))
+        os.symlink(real, os.path.join(self.bin, 'bwrap'))
+        out = self.run_launcher('-p', 'hi', env={'PATH': self.bin + os.pathsep + os.defpath})
+        self.assertEqual(out.returncode, 3, out.stdout + out.stderr)
+        self.assertIn('nested user namespaces', out.stderr)
+        self.assertFalse(os.path.exists(self.output), 'the CLI was started')
 
     def test_launcher_relays_the_gates_records_to_the_module_bounded(self):
         """Design D18: the gate of a reserve process writes its records in the launcher's temporary directory, out of
@@ -2341,6 +2384,7 @@ class LauncherAuthTests(Base):
         real_cli = shutil.which('claude')
         if not real_cli:
             self.skipTest('real CLI absent; launcher_auth is skipped (the variable path needs that executable)')
+        self.skip_without_nested_sandboxes()
         outer = self
         self.requests = []
 
@@ -2406,6 +2450,7 @@ class LauncherAuthTests(Base):
         missing = [name for name, path in executables.items() if not path]
         if missing:
             self.skipTest('real CLI sandbox test needs ' + ', '.join(missing))
+        self.skip_without_nested_sandboxes()
         denied = os.path.join(self.tmp, 'denied')
         os.makedirs(denied)
         with open(os.path.join(denied, 'synthetic.txt'), 'w') as fh:
@@ -2630,9 +2675,7 @@ class LauncherContextRealCliTests(Base):
                           CLAUDE_TOOLKIT_OVERRIDE=self.override, ASK_QUEUE_DIR=self.queue,
                           TEST_ACCOUNTS_DIR=self.accounts)
         # design D18: the launcher refuses to start where bubblewrap cannot nest its sandbox around the CLI's own
-        unavailable = B.preflight(run_env)
-        if unavailable and 'inside another' in unavailable:
-            self.skipTest(f'a reserve run needs nested bubblewrap sandboxes, unavailable here: {unavailable}')
+        self.skip_without_nested_sandboxes(run_env)
         run_env.update(env or {})
         # the run imports the launcher's own library: nothing of this process's environment may come before it
         run_env.pop('PYTHONPATH', None)
