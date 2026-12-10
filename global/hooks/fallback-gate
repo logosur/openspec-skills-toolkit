@@ -16,6 +16,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,9 @@ ENTRY = os.path.realpath(__file__)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(ENTRY)), 'scripts', 'lib'))
 
 RESERVE_PROCESS = os.environ.get('CLAUDE_FALLBACK_RUN') == '1'
+# A detached run in its private clone (design D15, D18), as its launcher marks it; a reserve session the developer
+# opens in a terminal on his own checkout is a reserve process but not a run.
+ISOLATED_RUN = RESERVE_PROCESS and bool(os.environ.get('FALLBACK_MODE_WORK_ROOT'))
 
 try:
     from fallback_mode import config as C  # noqa: E402
@@ -75,12 +79,19 @@ def notice_text(current) -> str:
             f'do not start subagents or new desktop sessions. {extra_sentence(current)}')
 
 
+def log_dir():
+    """Where the gate keeps its error and refusal logs: in a reserve process, the place its launcher named in its own
+    sandbox (design D18; the launcher appends it to the module's logs when the CLI ends), else the module's state."""
+    named = os.environ.get('FALLBACK_MODE_GATE_LOG')
+    return named if RESERVE_PROCESS and named else paths.state_dir()
+
+
 def log_text(text):
     """One line in the gate's error log; the provider's credential, if a text echoes it, never reaches the file."""
     try:
         text = R.redact(text)
-        os.makedirs(paths.state_dir(), exist_ok=True)
-        with open(os.path.join(paths.state_dir(), 'errors.log'), 'a') as fh:
+        os.makedirs(log_dir(), exist_ok=True)
+        with open(os.path.join(log_dir(), 'errors.log'), 'a') as fh:
             fh.write(datetime.now(timezone.utc).isoformat(timespec='seconds') + ' ' + text.rstrip() + '\n')
     except OSError:
         pass
@@ -94,8 +105,8 @@ def log_denial(session, tool, kind):
     """One line per refusal in the gate's own log: when, which session, which tool and why (never a prompt or a
     tool input). The log stays absent while the module is off: nothing is refused then."""
     try:
-        os.makedirs(paths.state_dir(), exist_ok=True)
-        with open(os.path.join(paths.state_dir(), 'denials.log'), 'a') as fh:
+        os.makedirs(log_dir(), exist_ok=True)
+        with open(os.path.join(log_dir(), 'denials.log'), 'a') as fh:
             name = re.sub(r'[^A-Za-z0-9_.-]', '_', tool or '')
             fh.write(f'{datetime.now(timezone.utc).isoformat(timespec="seconds")} session={session_name(session)} '
                      f'tool={name or "-"} kind={kind}\n')
@@ -394,6 +405,18 @@ def allowed_after_cap(tool, tool_input):
 GIT_FILE_MAX = 4096
 
 
+def read_regular(path, limit):
+    """At most `limit` bytes of a regular file opened without following a link and without blocking (design D18): a
+    link, a FIFO or a device a run left is refused, never followed or waited on."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError('not a regular file')
+        return os.read(fd, limit)
+    finally:
+        os.close(fd)
+
+
 def git_dir(cwd):
     """The git administrative directory of a checkout or linked worktree, found without a subprocess."""
     current = os.path.realpath(cwd or os.getcwd())
@@ -401,10 +424,9 @@ def git_dir(cwd):
         marker = os.path.join(current, '.git')
         if os.path.isdir(marker):
             return marker
-        if os.path.isfile(marker):
+        if os.path.lexists(marker):
             # Read through at most GIT_FILE_MAX bytes (design D16.7): a run can leave a huge `.git` file in a tree.
-            with open(marker, 'rb') as fh:
-                raw = fh.read(GIT_FILE_MAX + 1)
+            raw = read_regular(marker, GIT_FILE_MAX + 1)
             if len(raw) > GIT_FILE_MAX:
                 raise ValueError('the .git file is too large')
             text = raw.decode(errors='replace').strip()
@@ -653,8 +675,7 @@ def current_branch(cwd):
     directory = git_dir(cwd or os.getcwd())
     if not directory:
         raise RuntimeError('not inside a git repository')
-    with open(os.path.join(directory, 'HEAD')) as fh:
-        head = fh.read(4096).strip()
+    head = read_regular(os.path.join(directory, 'HEAD'), 4096).decode(errors='replace').strip()
     if head.startswith('ref:'):
         ref = head[len('ref:'):].strip()
         return ref[len('refs/heads/'):] if ref.startswith('refs/heads/') else ref
@@ -687,9 +708,9 @@ def branch_rewrite(words, cfg):
             if word.split('=', 1)[0] in BRANCH_REWRITE_LONG:
                 return f'{word.split("=", 1)[0]} rewrites a branch'
         elif word.startswith('-') and any(letter in word[1:] for letter in 'fdDmMcCtu'):
-            return f'{word} forces, deletes, renames, copies or re-tracks a branch'
+            return 'an option of it forces, deletes, renames, copies or re-tracks a branch'
         elif names_protected(word, cfg):
-            return f'names protected branch {word!r}'
+            return 'it names a protected branch'
     return None
 
 
@@ -829,17 +850,63 @@ def command_allowlist_violation(command, cwd, cfg):
 
 def resolve_checkout(cwd, directory):
     """Resolve one -C or cd directory, or reject it when the effective checkout cannot be established."""
+    # The reasons name no directory (design D18): a refusal says nothing of what exists on the machine.
     if not directory or directory == '-':
-        raise GitTargetUnknown(f'cannot resolve directory {directory!r}')
+        raise GitTargetUnknown('a directory it names cannot be resolved')
     path = os.path.expanduser(directory)
     if not os.path.isabs(path):
         if cwd is None:
-            raise GitTargetUnknown(f'cannot resolve relative directory {directory!r} without a base directory')
+            raise GitTargetUnknown('a directory it names cannot be resolved')
         path = os.path.join(cwd, path)
+    if ISOLATED_RUN and not inside_work_root(os.path.normpath(path)):
+        raise GitTargetUnknown('a directory it names lies outside the run\'s work tree')
     path = os.path.realpath(path)
+    if ISOLATED_RUN and not inside_work_root(path):
+        raise GitTargetUnknown('a directory it names lies outside the run\'s work tree')
     if not os.path.isdir(path):
-        raise GitTargetUnknown(f'directory {directory!r} is not usable')
+        raise GitTargetUnknown('a directory it names cannot be resolved')
     return path
+
+
+def work_root():
+    """The work tree of a reserve process, as its launcher named it, else the gate's own working directory."""
+    return os.path.realpath(os.environ.get('FALLBACK_MODE_WORK_ROOT') or os.getcwd())
+
+
+def inside_work_root(path):
+    root = work_root()
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+# What git may do in a reserve process (design D18): read. A run's git directory is read-only to it; it edits the
+# work tree and the runner commits the final tree with the message the run writes to the message file.
+RESERVE_GIT_READS = frozenset((
+    'status', 'diff', 'log', 'show', 'blame', 'annotate', 'grep', 'ls-files', 'ls-tree', 'rev-parse', 'cat-file',
+    'describe', 'shortlog', 'help', 'version', 'check-ignore', 'check-attr', 'diff-tree', 'diff-files', 'diff-index',
+    'merge-base', 'rev-list', 'name-rev', 'whatchanged', 'for-each-ref', 'show-ref', 'count-objects', 'var', 'apply',
+    'restore', 'branch',
+))
+RESERVE_APPLY_WRITES = ('--index', '--cached', '--3way', '-3', '--intent-to-add', '-N')
+RESERVE_RESTORE_WRITES = ('--staged', '-S', '--source', '-s')
+RESERVE_BRANCH_READS = frozenset(('--list', '-l', '-a', '--all', '-r', '--remotes', '-v', '-vv', '--verbose',
+                                  '--show-current', '--no-color', '--color', '--no-column', '--column'))
+RESERVE_GIT_REFUSAL = ('fallback-gate: a reserve run does not change git state (no commit, staging, stash, branch, '
+                       'merge, rebase, reset, tag, push or new repository). Edit the files of the work tree and write '
+                       'the message of your work to .fallback-commit-message at its top: the runner commits the '
+                       'final tree after the run.')
+
+
+def reserve_git_write(operation, words):
+    """Whether a git operation in a reserve process may write git state (design D18)."""
+    if operation not in RESERVE_GIT_READS:
+        return True
+    if operation == 'apply':
+        return any(word in RESERVE_APPLY_WRITES or word.startswith(('--index=', '--cached=')) for word in words)
+    if operation == 'restore':
+        return any(word in RESERVE_RESTORE_WRITES or word.startswith(('--source=', '-s')) for word in words)
+    if operation == 'branch':
+        return any(word not in RESERVE_BRANCH_READS for word in words)
+    return False
 
 
 def git_arguments(words, cwd):
@@ -857,7 +924,7 @@ def git_arguments(words, cwd):
             raise GitTargetUnknown('git -c can change push defaults and repository behaviour')
         if word in ('--git-dir', '--work-tree', '--namespace') or \
                 any(word.startswith(option + '=') for option in ('--git-dir', '--work-tree', '--namespace')):
-            raise GitTargetUnknown(f'{word} makes the effective checkout ambiguous')
+            raise GitTargetUnknown('--git-dir, --work-tree and --namespace make the effective checkout ambiguous')
         if word == '-C':
             if start + 1 >= len(words):
                 raise GitTargetUnknown('-C has no directory')
@@ -930,6 +997,12 @@ def fallback_process_decision(payload, cfg):
                                      or any(word.startswith('--priority-order=') for word in segment)):
             deny('fallback-gate: fallback processes may not change heavy-job priority.')
             return
+    # git in a reserve process only reads its own work tree (design D18): no git variable is set, no directory
+    # outside the work tree is named, and nothing writes git state. No refusal names a path or a branch.
+    if ISOLATED_RUN and any(re.match(r'^GIT_[A-Za-z0-9_]*=', word) for segment in segments for word in segment):
+        deny('fallback-gate: git environment variables are not set in a reserve run; git reads the run\'s own work '
+             'tree only.')
+        return
     effective_cwd = payload.get('cwd') or os.getcwd()
     for segment in segments:
         if segment and os.path.basename(segment[0]) == 'cd':
@@ -945,36 +1018,49 @@ def fallback_process_decision(payload, cfg):
             continue
         try:
             operation, words, command_cwd = git_arguments(segment, effective_cwd)
+            if operation is None:
+                continue
+            if ISOLATED_RUN:
+                if command_cwd is None:
+                    raise GitTargetUnknown('an earlier cd left the run\'s work tree or did not resolve')
+                if not inside_work_root(os.path.realpath(command_cwd)):
+                    raise GitTargetUnknown('it would run outside the run\'s work tree')
+            if operation == 'push':
+                # The run's repository has no remote; its work waits in a quarantine ref, and the supervisor
+                # publishes the branch after reviewing it (design D17.1).
+                deny('fallback-gate: fallback processes do not push; the run\'s work waits unreviewed for the '
+                     'supervisor, who publishes the branch after reviewing it.')
+                return
+            if ISOLATED_RUN:
+                if reserve_git_write(operation, words):
+                    deny(RESERVE_GIT_REFUSAL)
+                    return
+                continue
+            # A reserve session on the developer's own checkout: it commits on its branch, never integrates.
             if operation in ('switch', 'checkout', 'worktree'):
-                deny(f'fallback-gate: git {operation} can change the effective checkout; fallback runs stay in their '
-                     'own worktree and on their own branch.')
+                deny(f'fallback-gate: git {operation} can change the effective checkout; fallback processes stay in '
+                     'their own worktree and on their own branch.')
                 return
             if operation == 'branch':
                 problem = branch_rewrite(words, cfg)
                 if problem:
-                    deny(f'fallback-gate: git branch {problem}; a fallback run only creates and moves its own branch '
-                         'by committing on it.')
+                    deny(f'fallback-gate: this git branch call is refused ({problem}); a fallback process only '
+                         'creates and moves its own branch by committing on it.')
                     return
-            if operation == 'push':
-                # The run's repository has no remote; its commits wait in a quarantine ref, and the supervisor
-                # fast-forwards and publishes the branch after reviewing them (design D17.1).
-                deny('fallback-gate: fallback processes do not push; the run\'s commits wait unreviewed for the '
-                     'supervisor, who publishes the branch after reviewing them.')
-                return
-            if operation in ('merge', 'rebase', 'cherry-pick', 'commit') and command_cwd is None:
-                raise GitTargetUnknown('an earlier cd did not resolve to a usable directory')
             if operation in ('merge', 'rebase', 'cherry-pick', 'commit'):
+                if command_cwd is None:
+                    raise GitTargetUnknown('an earlier cd did not resolve to a usable directory')
                 try:
                     branch = current_branch(command_cwd)
-                except (OSError, RuntimeError, ValueError) as exc:
-                    raise GitTargetUnknown(str(exc)) from None
+                except (OSError, RuntimeError, ValueError):
+                    raise GitTargetUnknown('the current branch cannot be read') from None
                 if branch in cfg['protected_branches']:
-                    deny(f'fallback-gate: git {operation} is forbidden while protected branch {branch!r} is current; '
+                    deny(f'fallback-gate: git {operation} is forbidden while a protected branch is current; '
                          'integration waits for the supervisor.')
                     return
         except GitTargetUnknown as exc:
-            deny(f'fallback-gate: cannot determine which protected branch this git command touches ({exc}); '
-                 'an ambiguous operation is forbidden in a fallback process.')
+            deny(f'fallback-gate: this git command is refused in a fallback process ({exc}); an ambiguous '
+                 'operation is forbidden.')
             return
     try:
         offending = command_allowlist_violation(command, payload.get('cwd') or os.getcwd(), cfg)
