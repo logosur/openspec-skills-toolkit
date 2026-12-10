@@ -560,24 +560,25 @@ project. The notification SHALL NOT mark the slot published.
 - **THEN** one notification names both projects and marks only the one without a session as such, and the next report
   turn sends one notification again
 
-### Requirement: A full reports session is recycled when recycling is on
+### Requirement: Session recycling does not cover the reports session
 
-With `session-recycling` enabled and `reports` in `recycle.roles`, the reports session SHALL be recycled by that change
-as a helper without a baton, and this change SHALL NOT add a block of its own for a full session.
+`session-recycling` has no `reports` role (its roles are `supervisor`, `questions`, `closer` and `child`), so whatever
+its configuration, it SHALL NOT clear the reports session, and this change SHALL NOT switch its own full-session
+handling off because recycling is on.
 
-**Detector**: `session-recycling`'s own context reading.
-**Signal**: that change's signals.
-**Gate**: that change's gate.
-**Test**: a full reports session with recycling on returns no block from this change.
+**Detector**: none: the reports session is outside `session-recycling`'s roles.
+**Signal**: `FULL` and `REPORTFULL`, below.
+**Gate**: the developer-turn Stop block, below.
+**Test**: with recycling on, off or listing other roles, a full reports session still gets the `FULL` line and the block.
 
 #### Scenario: Recycling on
-- **GIVEN** recycling enabled with `reports` in its roles
+- **GIVEN** recycling enabled with any valid roles
 - **WHEN** the reports session is at 140 000 tokens and the owner ends a developer turn
-- **THEN** no rotation block of this change is returned
+- **THEN** the rotation block of this change is returned all the same
 
-### Requirement: A full reports session is rotated in a developer turn when recycling is off
+### Requirement: A full reports session is rotated in a developer turn
 
-Otherwise, when the reports session's context (prompt tokens of its latest assistant record) reaches `full_tokens`, the
+When the reports session's context (prompt tokens of its latest assistant record) reaches `full_tokens`, the
 owner's Stop hook SHALL block once in a developer turn asking to open a new session with the same title and register
 it. `beat --reports <new>` SHALL move the old id to `reports_previous`; `titles` SHALL rename it with `previous_suffix`;
 it SHALL be archived only under the archive authorisation of F4b, else one `ask-queue` item `reports-previous:<key>`.
@@ -587,8 +588,8 @@ it SHALL be archived only under the archive authorisation of F4b, else one `ask-
 **Gate**: the developer-turn Stop block; nothing is forced outside a developer turn.
 **Test**: synthetic transcripts with usage records; `beat --reports` twice; `titles`.
 
-#### Scenario: Full with recycling off, developer turn
-- **GIVEN** recycling off, the reports session's latest assistant record at 140 000 prompt tokens, and a developer turn
+#### Scenario: Full, developer turn
+- **GIVEN** the reports session's latest assistant record at 140 000 prompt tokens, and a developer turn
 - **WHEN** the owner's Stop hook runs
 - **THEN** it blocks once asking for a new reports session with the same title
 

@@ -1,6 +1,7 @@
 ---
 name: account-switch-resume
 description: Tras un cambio de cuenta en la app, reanuda las sesiones que paró la cuenta anterior (account-switch); los conectores que faltan solo los anota en su resumen y no usa ninguna herramienta que pida permiso al desarrollador.
+model: sonnet
 ---
 
 Tarea de account-switch (regla ~/.claude/rules/cambio-de-cuenta.md). El desarrollador acaba de cambiar de cuenta de Claude en la app y quiere que sea transparente para él.
