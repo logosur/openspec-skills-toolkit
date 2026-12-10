@@ -43,6 +43,8 @@ How it works (all from Bash, so it also works in a supervisor's automated tick, 
     the cloud during it gets a whole new deadline from the end of the limit (plus LIMIT_RESUME_GRACE_MIN): a cut
     session may carry on by itself. If it stays silent past that, it is a mute runner as usual. The queue clock starts
     again at the end of the limit, and the pump stays alive until after a long limit.
+    Turns refused before the machine's last account switch (account-switch's event.json) belong to the account left
+    behind and never count (2026-12-10: a fresh account was held for minutes by the old one's refused turns).
   * A run that expires (deadline twice, launch failure, or too long in the queue) is EXPIRED: the caller runs it locally
     with heavy-job and records it with `record-local`.
   * No redundant local run: a suite that runs in the cloud is not run locally too, and a local copy already running
@@ -499,22 +501,43 @@ def send_followup(proj, session, line):
 
 # ------------------------------------------------------------------------------------------- the account's usage limit
 
+_ACCOUNT_SWITCH_LOADED = {}
+
+
 def _account_switch():
-    import importlib.machinery
-    import importlib.util
-    loader = importlib.machinery.SourceFileLoader('account_switch_for_cloud_tests', ACCOUNT_SWITCH)
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
+    """account-switch loaded as a module, once per process: executing it costs ~20 ms and every read of the limit cache
+    during a hold checks the last switch (a failed load is not remembered: it is tried again)."""
+    module = _ACCOUNT_SWITCH_LOADED.get(ACCOUNT_SWITCH)
+    if module is None:
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader('account_switch_for_cloud_tests', ACCOUNT_SWITCH)
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        _ACCOUNT_SWITCH_LOADED[ACCOUNT_SWITCH] = module
     return module
+
+
+def _last_switch_at(acct, now):
+    """The epoch of the machine's last account switch (account-switch's event.json, read through its own `load`), or
+    None when it is unknown, unreadable or dated in the future: the old behaviour, never a guess. That `at` is when
+    `account-switch detect` noticed the switch, not the switch itself: a turn the NEW account had refused between the
+    two instants is discarded too (accepted: it only delays a hold until the next refused turn or the usage answer)."""
+    try:
+        at = float((acct.load(acct.EVENT, None) or {}).get('at'))
+    except Exception:
+        return None
+    return at if 0 < at <= now else None
 
 
 def _limit_from_account(now):
     """{until, what, source} while the account the CLI launches cloud sessions with is out of usage, else None.
     The usage endpoint (the CLI's own account) decides; a desktop turn refused with usage_limit_reached in the last
     LIMIT_FRESH_429_S still counts when it says «not limited» (it can read 99 % while turns are already refused), and
-    the refused turns of the last LIMIT_LOOKBACK_S decide when it does not answer. Any failure means «not limited»:
-    the old behaviour, never a hold on a guess."""
+    the refused turns of the last LIMIT_LOOKBACK_S decide when it does not answer. Turns refused before the last
+    account switch belong to the account that was left and never count (cached_transcript_limit clamps the window).
+    Any failure means «not limited»: the old behaviour, never a hold on a guess."""
     try:
         acct = _account_switch()
     except (Exception, SystemExit):  # absent, or a copy that exits while loading: never take the account for limited
@@ -542,14 +565,18 @@ def cached_transcript_limit(acct, now, lookback):
     the usage endpoint says «not limited» (the normal case) every waiter of every project asked for it again each time
     the 120 s cache of the answer lapsed. Its own cache (TRANSCRIPT_CACHE_S, per lookback) and one scan at a time (a
     flock: the others wait for the scan that is running and take its result) keep it from piling up. A limit that
-    already ended is not returned. Any failure means «no limit found»."""
+    already ended is not returned. The window never starts before the last account switch (refused turns of the account
+    that was left are not this account's), and a cached entry made under another switch is not reused. Any failure
+    means «no limit found»."""
     path = os.path.join(STATE_DIR, 'transcript-limit.json')
+    switch = _last_switch_at(acct, now)
 
     def read():
         try:
             with open(path) as f:
                 entry = (json.load(f) or {}).get(str(lookback))
-            if isinstance(entry, dict) and 0 <= now - entry.get('time', 0) < TRANSCRIPT_CACHE_S:
+            if isinstance(entry, dict) and 0 <= now - entry.get('time', 0) < TRANSCRIPT_CACHE_S \
+                    and entry.get('switch') == switch:
                 lim = entry.get('limit')
                 return True, (lim if isinstance(lim, dict) and lim.get('until', 0) > now else None)
         except (OSError, ValueError, AttributeError, TypeError):
@@ -571,7 +598,7 @@ def cached_transcript_limit(acct, now, lookback):
             if hit:
                 return lim
         try:
-            lim = acct.transcript_limit(now - lookback)
+            lim = acct.transcript_limit(max(now - lookback, switch or 0))
         except Exception:
             lim = None
         try:
@@ -582,7 +609,7 @@ def cached_transcript_limit(acct, now, lookback):
                     store = {}
             except (OSError, ValueError):
                 store = {}
-            store[str(lookback)] = {'time': now, 'limit': lim}
+            store[str(lookback)] = {'time': now, 'limit': lim, 'switch': switch}
             tmp = f'{path}.{os.getpid()}.tmp'
             with open(tmp, 'w') as f:
                 json.dump(store, f)
@@ -593,6 +620,16 @@ def cached_transcript_limit(acct, now, lookback):
     finally:
         if lock:
             lock.close()
+
+
+def _switched_since(cached_at, now):
+    """True when the machine switched account after `cached_at`: a hold cached before it (from any source) is the left
+    account's, so it is dropped and asked again; one computed after the switch stays valid. A failure means «no»."""
+    try:
+        switch = _last_switch_at(_account_switch(), now)
+    except (Exception, SystemExit):
+        return False
+    return switch is not None and switch > cached_at
 
 
 def account_limit(now):
@@ -610,8 +647,11 @@ def account_limit(now):
             cached = json.load(f)
         if 0 <= now - cached.get('time', 0) < LIMIT_CACHE_S:
             lim = cached.get('limit')
-            return lim if lim and lim.get('until', 0) > now else None
-    except (OSError, ValueError, AttributeError):
+            if not lim or lim.get('until', 0) <= now:
+                return None
+            if not _switched_since(cached['time'], now):
+                return lim   # (a hold that predates a switch falls through: asked again)
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
         pass
     lim = _limit_from_account(now)
     try:

@@ -124,26 +124,92 @@ def iter_lines_reverse(path, chunk=1 << 20):
             yield carry
 
 
+# A backwards scan ends when it leaves its time window, which assumes file order is time order. A compaction breaks
+# that: the app appends the summary of the compacted conversation (a user record flagged `isCompactSummary`) stamped
+# with the time of what it summarizes, minutes to hours before the records beside it, and in some app versions the
+# attachments re-sent with it are stamped minutes old too. Ending at the first such record hid everything written
+# before it (a skill load, the developer's last message). So a scan ends only after STALE_RUN_STOP stale-stamped records
+# in a row, never at the summary, and any record inside the window starts the count again. The longest run seen after a
+# compaction was 8 records; 64 leaves a wide margin and costs at most 63 more timestamped lines in the ordinary case.
+# The run is also capped in bytes: a transcript whose old records are huge (tool outputs of a megabyte or more) would
+# otherwise be read 64 lines deep, which is hundreds of megabytes and a scan over its budget instead of a plain None.
+# 8 MB of stale records in a row is far more than the stale block of the compactions surveyed (the summary is 15-26 KB) and degrades to the
+# old behaviour (stop at the old record) when a single record is that large.
+STALE_RUN_STOP = 64
+STALE_RUN_MAX_BYTES = 8 << 20
+_RE_COMPACT_SUMMARY = re.compile(rb'"isCompactSummary"\s*:\s*true')
+_SUMMARY_KEY = b'"isCompactSummary"'
+_SUMMARY_EDGE = 2048   # the flag sits after the (long) summary text, 0.5 KB from the end of the record in every one seen
+
+
+def is_compact_summary(line):
+    """True for the user record the app writes with the summary of a compaction. The flag is a short key at the edge of
+    the record, so only its first and last 2 KB are searched: searching a whole megabyte-long line costs a pass over it
+    for each of up to STALE_RUN_STOP lines."""
+    for edge in (line[-_SUMMARY_EDGE:], line[:_SUMMARY_EDGE]):
+        if _SUMMARY_KEY in edge and _RE_COMPACT_SUMMARY.search(edge):
+            return True
+    return False
+
+
+class Horizon:
+    """Where a backwards scan of a transcript ends: the oldest time (`limit`, an epoch) that still matters.
+
+    `reads(line, ts)` says what to do with a raw line stamped `ts` (None when it has no stamp, which never ends a scan unless a stale run already stands, see below):
+    'keep' it (inside the window, or unstamped), 'skip' it (older than the window but not yet proof that the scan left
+    it, so it cannot be what the scan looks for) or 'stop' (STALE_RUN_STOP stale records, or STALE_RUN_MAX_BYTES of them,
+    in a row: the window is over).
+    """
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.run = 0
+        self.run_bytes = 0
+
+    def reads(self, line, ts):
+        if ts is None:
+            # No stamp: never proof that the scan left the window, but once stale records have been read it is still
+            # more distance from the last record inside it, so its bytes count toward the byte cap (not the line count:
+            # unstamped records are interleaved everywhere). Without this a long unstamped stretch after a stale record
+            # is read to the end of the budget.
+            if self.run:
+                self.run_bytes += len(line)
+                if self.run_bytes >= STALE_RUN_MAX_BYTES:
+                    return 'stop'
+            return 'keep'
+        if ts >= self.limit:
+            self.run = self.run_bytes = 0
+            return 'keep'
+        if is_compact_summary(line):
+            return 'skip'   # stamped with the time of what it summarizes, not with the time it was written
+        self.run += 1
+        self.run_bytes += len(line)
+        return 'stop' if self.run >= STALE_RUN_STOP or self.run_bytes >= STALE_RUN_MAX_BYTES else 'skip'
+
+
 def last_human_input(path, cutoff, with_text=False):
     """Epoch seconds of the newest genuine developer input at or after `cutoff`, else None.
 
     With `with_text` it returns (epoch, text) instead: the text of that newest message ('' for an answered dialog).
 
-    Reads the transcript backwards and stops at the first record older than the window (5 min of slack for records
-    written out of order), so a 50 MB transcript costs only the last few minutes of it. An AskUserQuestion that the
-    developer answered counts too: its non-error tool_result is the proof. Raises TimeoutError past the budget.
+    Reads the transcript backwards and stops once it is past the window (5 min of slack for records written out of
+    order; see `Horizon` for what the compaction summary does to that), so a 50 MB transcript costs only the last few
+    minutes of it. An AskUserQuestion that the developer answered counts too: its non-error tool_result is the proof.
+    Raises TimeoutError past the budget.
     """
     deadline = time.monotonic() + ask_gate.ASK_GATE_BUDGET_S
     seen, answered = 0, {}
+    horizon = Horizon(cutoff - 300)
     for line in iter_lines_reverse(path):
         seen += len(line)
         if time.monotonic() > deadline or seen > ask_gate.ASK_GATE_MAX_BYTES:
             raise TimeoutError('transcript scan over budget')
         stamp = _RE_TS.findall(line[-2048:]) or _RE_TS.findall(line)
         ts = util.parse_ts(stamp[-1].decode()) if stamp else None
-        if ts is not None and ts < cutoff - 300:
+        verdict = horizon.reads(line, ts)
+        if verdict == 'stop':
             return None
-        if ts is None:
+        if verdict == 'skip' or ts is None:
             continue
         if b'tool_result' in line and b'"user"' in line:
             if b'"is_error":true' not in line:
@@ -182,16 +248,18 @@ def last_dialog_answer(path, cutoff):
     """
     deadline = time.monotonic() + ask_gate.ASK_GATE_BUDGET_S
     seen, answered = 0, {}
+    horizon = Horizon(cutoff - 900)
     for line in iter_lines_reverse(path):
         seen += len(line)
         if time.monotonic() > deadline or seen > ask_gate.ASK_GATE_MAX_BYTES:
             raise TimeoutError('transcript scan over budget')
         stamp = _RE_TS.findall(line[-2048:]) or _RE_TS.findall(line)
         ts = util.parse_ts(stamp[-1].decode()) if stamp else None
-        if ts is None:
-            continue
-        if ts < cutoff - 900:
+        verdict = horizon.reads(line, ts)
+        if verdict == 'stop':
             return None
+        if verdict == 'skip' or ts is None:
+            continue
         if b'tool_result' in line and b'"user"' in line:
             if b'"is_error":true' not in line and b'"is_error": true' not in line and ts >= cutoff:
                 for tid in _RE_RESULT_ID.findall(line):
