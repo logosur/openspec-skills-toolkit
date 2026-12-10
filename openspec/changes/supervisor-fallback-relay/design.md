@@ -948,8 +948,9 @@ each of which alone contains the vectors, so that one can fail without the other
 4. **Disk.** `prepare` refuses to start below twice the base tree plus `runs.disk_max_mib` (4096) free, the export and
    the import check free space before writing, and while the model works a watchdog walks the clone every 30 s
    without following links: past `disk_max_mib` written, or below `runs.disk_min_free_mib` (2048) free, the whole
-   process group is stopped (`disk_cap`, `disk_full`). No file the CLI writes may pass `disk_max_mib`
-   (`RLIMIT_FSIZE`).
+   process group is stopped (`disk_cap`, `disk_full`). No file the CLI writes may grow past `disk_max_mib` by
+   writing (`RLIMIT_FSIZE`); blocks reserved with `fallocate` and `FALLOC_FL_KEEP_SIZE` escape that limit and are
+   counted by the watchdog (D18.9, item 10).
 5. **Lever 2: the whole CLI runs inside an outer bubblewrap of the launcher's.** `claude-fallback` starts the CLI, its
    hooks and its own sandbox inside `sandbox.outer_command`: the system view on an empty root, no network of the
    host (since D18.8 the provider is reached through a socket relay), private `/tmp`, `/var/tmp` and `/dev/shm`,
@@ -1078,8 +1079,71 @@ and import is left until the next `recover_lost` settles that run.
      the memory bounds them. `memory.swap.current` counts anonymous memory pushed to swap too: under memory pressure a
      run can be stopped for the cap without writing a file (fail closed). The launcher's own sandbox cannot forbid user
      namespaces, because the CLI builds its sandbox inside it. A non-dumpable process outside any user namespace of the
-     run and a library replaced under a running process count as past the cap (fail closed); a file moved from one
+     run and a library replaced under a running process count as past the cap (fail closed) where the runner cannot read its file table; a runner that can (root, as in the cloud: item 10) measures it like any other; a file moved from one
      directory to another during a walk can escape that walk, and the next one sees it. An argument that only looks like an absolute path outside (a search text for `grep` in `Bash`, an `awk`
      program) is refused like a path; the text points to the Grep tool. Under a directory a run reaches (only a piece
      that puts the queue under `/tmp` does, as the tests do), the queue's path stays an exact comparison, where a
      wrong guess passes; the run's sandbox does not show that directory anyway.
+10. **The ninth review and the cloud failure (2026-12-10): the free space bounds what no walk sees, and no cleanup
+   stops the queue.**
+   - *Measured in the cloud* (suite `disk-probe`, run 20261210-182808-3da0 at 62439fb): Linux 6.18.44 in a
+     Firecracker VM, not gVisor; Python 3.13.18; the probe runs as real root (uid 0, `CapEff` 000001fffeffffff, the
+     identity uid map). The temporary directory, the clone and the checkout are one ext4 (`st_dev` 254:0, `mnt_id`
+     28), and a deleted file held open reports that same device. A 3 MiB write took 3072 KiB of free space before
+     `fsync`. The table of a thread that unshared its files is listed under `/proc/PID/task/TID/fd` only, and
+     `pidfd_getfd` copies its descriptors; the watchdog counted 4 MiB held and stopped at a 1 MiB cap. As root, the
+     probe listed the file table of a child that made itself non-dumpable.
+   - *Why run 20261210-172934-7544 failed.* The failing assertion was the second part of
+     `test_disk_files_held_open_after_deletion_count_toward_the_cap`: a non-dumpable process that holds nothing,
+     expected to be stopped because an unprivileged runner cannot read its table. Root reads it, finds nothing held,
+     and the process rightly ran to its deadline (`timeout`); the held-open part of that test had passed. It was not
+     a fail-open, and stopping every non-dumpable process would stop every real run (the CLI's `apply-seccomp`). The
+     test now holds both outcomes strictly, by what the environment allows (it lists the table of a non-dumpable
+     child): readable, the process ends untouched; unreadable, `disk_cap`.
+   - *Major A: what no walk names counts against the cap.* Reproduced here: on an overlay whose upper layer is a
+     tmpfs and whose lower layer is an ext4, a directory reports the overlay's device and a regular file its upper
+     layer's (0:141 and 0:142), so a held deleted file was filtered out and a 3 MiB file passed a 1 MiB cap
+     (`timeout`); a descriptor living only in an `SCM_RIGHTS` message nobody received is in no table at all. The rule
+     in `DiskWatchdog.poll`: what the run's disks lost since the watchdog was made, less what the walk measures the
+     run wrote since then (held deleted files included), was written by nobody the walk can name; past
+     `runs.disk_max_mib` at `DISK_UNEXPLAINED_POLLS` (2) polls in a row, the run is stopped with `disk_cap`, and its
+     output says why (*its disks lost N MiB since it started, M MiB more than the walk measured it wrote*). The poll of
+     each second walks as soon as that difference passes the cap, so the second poll comes a second later. The sums
+     are signed: deleting what the run had at its start gives it nothing. The held-file count stays as the
+     attribution, and the devices the walk saw on regular files join the devices it accepts (an overlay's upper
+     layer). A poll that fails in any other way counts as past the cap. The poll of each second also reads the free
+     entries (`f_favail`): more entries made since the last walk than the run had left walks at once (minor B).
+   - *Margin and residual.* The margin is the cap itself over two consecutive polls: one poll can be another
+     process's burst, a loss larger than the whole cap that persists and that no walk explains is the run's to answer
+     for. Residual: another process of the machine that writes more than `disk_max_mib` to the same file system during
+     a run, and keeps it, stops the run for the cap (fail closed; the reason text gives the figures). That includes a
+     second run of the queue on the same disk (`max_parallel` 2): what one writes counts against the other. Measured
+     on the development machine on 2026-12-10 (disk at 98 %, other sessions busy), the free space of `/` fell by up to
+     67 MiB within three minutes before others freed 1.6 GiB, and by up to 28 MiB within five seconds: far below the
+     default 4096 MiB, but a run of hours next to large downloads, images or another run can reach it. The tests that
+     expect no stop keep caps of 64 MiB and seconds of runtime, or hold the free space still where that rule is not
+     what they test. Rejected:
+     `/proc/PID/io` as the run's own count of writes (it misses tmpfs and `fallocate` and cannot be read for a
+     non-dumpable process: it would fail open).
+   - *The CLI's `TMPDIR` on a sized tmpfs (evaluated, not adopted).* It would give that directory a kernel bound and
+     leave nothing behind, but it moves up to its size per run from the disk into memory, where the unit's
+     `MemoryHigh` throttles the whole run, and the CLI's inner sandbox mounts its own tmpfs without a size over
+     `/tmp` anyway (residual of item 9). With the rule above, what is written on the disk is bounded already.
+   - *Major B: no cleanup stops a run's end or the queue.* `sandbox.remove_tree` is iterative: one descriptor open
+     at a time, back up through `..` checked against the directory it left, never through a link, never into
+     another file system, each directory widened through an `O_PATH` descriptor of itself; what cannot be removed is
+     skipped once. A chain of 1200 directories (past Python's recursion limit) goes with a limit of 64 descriptors.
+     Every cleanup path catches any exception: the removal of the CLI's temporary directories, `settle` in the
+     runner (the run records its end, the error kept as *settling the run failed*), `recover_lost` and `stop` (the
+     run still ends `failed` or `stopped`), the queue's sweep (each directory and the whole), the tick and the
+     import's quarantine.
+   - *Minor A.* The sweep opens a directory as itself (`O_PATH`, no link), widens it to open it for the lock and
+     puts its modes back while its maker holds it. The runner leaves through `SystemExit` on SIGTERM (`run stop`), so
+     `bounded_run` stops the group it started and each phase removes its own directory, whatever its modes.
+   - *Minor C.* `RLIMIT_FSIZE` does not stop `fallocate` with `FALLOC_FL_KEEP_SIZE` (the reviewer reserved 512 MiB
+     with `st_size` 0 under a 64 MiB limit): such blocks count in the walk (`st_blocks`) and in the free-space rule;
+     item 4 says so now.
+   - *Tests without the clock.* The tests of the second-by-second poll set `DISK_POLL_S` past the run's deadline, so
+     a stop can only come from that poll, instead of timing it; `DiskWatchdogPollTests` drive `poll` with a fake
+     `statvfs` and no process. The other deadlines are derived from the runner's constants (`KILL_GRACE_S`,
+     `LEFTOVER_GRACE_S`) plus a start-up margin, and lie below the sleep of the process they bound.
