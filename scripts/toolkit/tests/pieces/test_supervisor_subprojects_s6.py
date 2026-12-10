@@ -17,6 +17,7 @@ from scripts.toolkit.tests.pieces import test_supervisor_lock as base
 ENTRY = base.ENTRY
 LOADER = base.LOADER
 SCOPES = ('main', 'app-web', 'marketing')
+START = 'FALLBACK 7 five_hour=unknown seven_day=unknown paid=unknown extra=unknown'   # a reading without figures
 
 
 def iso_ago(seconds):
@@ -260,7 +261,7 @@ class SubprojectFallbackTest(base.SubprojectSessionsBase):
         self.acquire_all()
         self.write_state()
         outs = {scope: self.finish(self.watcher(scope)) for scope in SCOPES}
-        self.assertEqual(outs, {scope: 'FALLBACK 7' for scope in SCOPES})
+        self.assertEqual(outs, {scope: START for scope in SCOPES})
         self.assertEqual(self.markers(), sorted(f'{self.base["key"]}{"" if s == "main" else "--" + s}.json' for s in SCOPES))
         with open(os.path.join(self.state_dir, 'state.json')) as fh:
             self.assertEqual(json.load(fh)['episode'], 7)
@@ -286,9 +287,19 @@ class SubprojectFallbackTest(base.SubprojectSessionsBase):
         self.write_state()
         procs = {scope: self.watcher(scope) for scope in SCOPES}
         for scope in SCOPES:
-            self.assertEqual(self.finish(procs[scope]), 'FALLBACK 7')
-        waiting = {scope: self.watcher(scope) for scope in SCOPES}
+            self.assertEqual(self.finish(procs[scope]), START)
+        # while the episode lasts each lock hears only of the runs that ended in its own scope, one per wake; a run
+        # of another scope is never its signal (the main lock has none)
+        self.assertEqual(self.finish(self.watcher('app-web')), 'FALLBACK_RUN 20261201-000001-aaaaaa done')
+        self.assertEqual(self.finish(self.watcher('marketing')), 'FALLBACK_RUN 20261201-000003-cccccc failed')
+        waiting = {scope: self.watcher(scope) for scope in SCOPES}   # nothing is repeated: the three hold
         time.sleep(0.4)
+        for scope in SCOPES:
+            self.assertIsNone(waiting[scope].poll(), scope)
+        self.session('local_app', os.path.join(self.repo_path, 'app'))   # a child ends its turn: still no other signal
+        time.sleep(0.4)
+        for scope in SCOPES:
+            self.assertIsNone(waiting[scope].poll(), scope)
         self.write_state(mode='anthropic')
         outs = {scope: self.finish(waiting[scope]) for scope in SCOPES}
         self.assertEqual(outs['app-web'], 'FALLBACK_END 7 runs=20261201-000001-aaaaaa:done held=local_app')
@@ -307,7 +318,8 @@ class SubprojectFallbackTest(base.SubprojectSessionsBase):
             for sid in ('local_a', 'local_b'):
                 fh.write(json.dumps({'session_id': sid}) + '\n')
         self.write_state()
-        self.assertEqual(self.finish(self.run_wait()), 'FALLBACK 7')
+        self.assertEqual(self.finish(self.run_wait()), START)
+        self.assertEqual(self.finish(self.run_wait()), 'FALLBACK_RUN 20261201-000001-aaaaaa done')
         waiting = self.run_wait()
         time.sleep(0.4)
         self.write_state(mode='anthropic')

@@ -13,8 +13,11 @@ from contextlib import contextmanager
 from . import paths
 
 STATE_FIELDS = ('mode', 'episode', 'since', 'reason', 'entered_key', 'reading_at', 'reading_source', 'reading_summary',
-                'trusted', 'problem',
-                'provider_ok', 'provider_notified_episode', 'provider_credit_refused', 'forced', 'written_at')
+                'usage', 'extra', 'trusted', 'problem',
+                'provider_ok', 'provider_notified_episode', 'provider_latch', 'run_fail_streak', 'forced',
+                'written_at')
+LATCH_REASONS = ('credit_refused', 'failed_runs')   # why no reserve run starts: the provider refused for credit, or
+# its runs kept failing and it has no health URL to ask
 
 
 def state_file() -> str:
@@ -89,6 +92,23 @@ def fresh_raw(now: float, max_age_s: float):
     if raw is None or _view(raw, problem, now, max_age_s)['unusable']:
         return None
     return raw
+
+
+def latch(state: dict):
+    """The unavailable latch of the reserve provider: `{'reason', 'since', 'until'[, 'probe']}` or None. `until` is
+    when a probe may be released; `probe` is the pending run released as that probe, while it is active."""
+    value = state.get('provider_latch')
+    return value if isinstance(value, dict) and value.get('reason') in LATCH_REASONS else None
+
+
+def latch_phase(state: dict, now: float) -> str | None:
+    """'waiting' while the latch lasts, 'probe' once it has expired (one pending run may then be released), and None
+    when the provider is not latched."""
+    value = latch(state)
+    if value is None:
+        return None
+    until = value.get('until')
+    return 'waiting' if isinstance(until, (int, float)) and not isinstance(until, bool) and until > now else 'probe'
 
 
 def forced_in_force(state: dict, now: float) -> bool:

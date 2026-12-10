@@ -43,13 +43,72 @@ def window(usage: dict, key: str):
     return {}
 
 
-def capped_extra(usage: dict) -> dict | None:
-    """The extra-usage block when it is an approved budget: enabled, its spend limit not reached and a positive
-    monthly limit. Enabled without a cap counts as disabled: an uncapped spend is not an approved budget."""
-    extra = usage.get('extra_usage')
-    if not isinstance(extra, dict) or not extra.get('is_enabled') or extra.get('spend_limit_reached'):
-        return None
-    return extra if number(extra.get('monthly_limit')) > 0 else None
+def threshold(cfg: dict, window: str) -> float:
+    """The entry threshold of one counted window: its own, else the single threshold."""
+    return float((cfg.get('threshold_pct_by_window') or {}).get(window) or cfg['threshold_pct'])
+
+
+def _flag(value):
+    return value if isinstance(value, bool) else None
+
+
+def _figure(value):
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def extra_summary(usage: dict) -> dict:
+    """What the reading says of extra usage: `enabled`, `limit_reached`, `utilization`, `monthly_limit`, each None
+    when the answer has no such field. The block is reported, never obeyed: extra usage is billed, not plan."""
+    extra = (usage or {}).get('extra_usage')
+    extra = extra if isinstance(extra, dict) else {}
+    enabled = _flag(extra.get('is_enabled'))
+    if enabled is None:
+        enabled = _flag(extra.get('enabled'))
+    reached = _flag(extra.get('spend_limit_reached'))
+    if reached is None:
+        reached = _flag(extra.get('limit_reached'))
+    utilization = _figure(extra.get('utilization'))
+    if utilization is None:
+        utilization = _figure(extra.get('percentUsed'))
+    return {'enabled': enabled, 'limit_reached': reached, 'utilization': utilization,
+            'monthly_limit': _figure(extra.get('monthly_limit'))}
+
+
+def paid_extra(extra) -> str:
+    """'on', 'off' or 'unknown'. A reading whose source kept no extra-usage block is unknown, never off."""
+    extra = extra if isinstance(extra, dict) else {}
+    enabled = extra.get('enabled')
+    return ('on' if enabled else 'off') if isinstance(enabled, bool) else 'unknown'
+
+
+def figure(value) -> str:
+    """A figure as read: no decimals when it has none."""
+    return f'{float(value):.10g}'
+
+
+def extra_text(extra) -> str:
+    """The sentence every piece prints about extra usage, with the figures as the answer gives them. No price is
+    computed from them."""
+    status = paid_extra(extra)
+    extra = extra if isinstance(extra, dict) else {}
+    if status == 'on':
+        text = 'paid extra usage is on: every turn of a session on the plan is billed'
+        used = extra.get('utilization')
+        if used is not None:
+            text += f'; used {figure(used)} % of the extra budget'
+        if extra.get('limit_reached'):
+            text += '; its limit is reached'
+        limit = extra.get('monthly_limit')
+        if limit is not None:
+            text += f'; limit as returned by the API: {figure(limit)}'
+        return text
+    if status == 'off':
+        return 'paid extra usage is off'
+    text = 'paid extra usage is unknown'
+    used = extra.get('utilization')
+    if used is not None:   # a source may know the use and not whether extra usage is enabled
+        text += f'; used {figure(used)} % of the extra budget'
+    return text
 
 
 def counted(usage: dict, cfg: dict, now: float) -> list[dict]:
@@ -68,23 +127,20 @@ def counted(usage: dict, cfg: dict, now: float) -> list[dict]:
 
 
 def entering(usage: dict, cfg: dict, now: float) -> dict | None:
-    """The reason to be in fallback according to the windows, or None."""
-    threshold = cfg['threshold_pct']
-    over = [r for r in counted(usage, cfg, now) if r['live'] and r['raw_utilization'] >= threshold]
+    """The reason to be in fallback according to the windows, or None. Each window is compared with its own
+    threshold; an enabled extra usage, capped or not, no longer cancels the entry (it is billed, not plan)."""
+    over = [r for r in counted(usage, cfg, now) if r['live'] and r['raw_utilization'] >= threshold(cfg, r['window'])]
     if not over:
         return None
-    extra = capped_extra(usage)
-    if extra is not None and number(extra.get('utilization')) < threshold:
-        return None   # the account keeps answering past 100 % and the budget has room
     top = max(over, key=lambda r: r['raw_utilization'])
     return {'kind': 'window', 'window': top['window'], 'utilization': top['raw_utilization'],
             'resets_at': top['resets_at']}
 
 
 def recovered(usage: dict, cfg: dict, now: float) -> bool:
-    """Every counted window below the exit threshold (a window that already reset counts as 0)."""
-    limit = cfg['threshold_pct'] - cfg['exit_margin_pct']
-    return all(r['utilization'] < limit for r in counted(usage, cfg, now))
+    """Every counted window below its own exit threshold (a window that already reset counts as 0)."""
+    return all(r['utilization'] < threshold(cfg, r['window']) - cfg['exit_margin_pct']
+               for r in counted(usage, cfg, now))
 
 
 def base_state(state) -> dict:
@@ -93,6 +149,8 @@ def base_state(state) -> dict:
             'episode': int(number(st.get('episode'))), 'since': st.get('since'), 'reason': st.get('reason'),
             'entered_key': st.get('entered_key'), 'reading_at': st.get('reading_at'),
             'reading_source': st.get('reading_source'), 'reading_summary': st.get('reading_summary'),
+            'usage': st.get('usage') if isinstance(st.get('usage'), dict) else None,
+            'extra': st.get('extra') if isinstance(st.get('extra'), dict) else None,
             'forced': st.get('forced') if isinstance(st.get('forced'), dict) else None}
 
 
@@ -103,7 +161,8 @@ def decide(reading, refusal, state, cfg, now) -> dict:
     forced = st['forced']
     if forced and number(forced.get('until')) <= now:
         forced = None
-    out = dict(st, forced=forced, event=None, trusted=False, problem=None)
+    out = dict(st, forced=forced, event=None, trusted=False, problem=None,
+               usage=st.get('usage'), extra=st.get('extra'))   # the last trusted reading's figures
     reading = reading if isinstance(reading, dict) else {}
 
     if not cfg.get('enabled') or not (cfg.get('provider') or {}).get('model', '').strip():
@@ -126,6 +185,8 @@ def decide(reading, refusal, state, cfg, now) -> dict:
         out['reading_source'] = reading.get('source') or 'cli'
         top = max(counted(usage, cfg, now), key=lambda r: r['raw_utilization'], default=None)
         out['reading_summary'] = {'window': top['window'], 'utilization': top['raw_utilization']} if top else None
+        out['usage'] = {row['window']: row['utilization'] for row in counted(usage, cfg, now)}
+        out['extra'] = extra_summary(usage)
     key = reading.get('key')
 
     refused = refusal if isinstance(refusal, dict) and number(refusal.get('until')) > now else None

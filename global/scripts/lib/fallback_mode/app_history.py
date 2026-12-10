@@ -4,7 +4,8 @@ On a machine whose CLI is logged into another organisation than the app, account
 the wrong account and there is no trusted reading. The app keeps a history of its account's usage, one sample about
 every 15 minutes: `{t: epoch ms, org: <organisation id>, u: {fh: five-hour %, sd: seven-day %, xu: extra-usage %}}`.
 This module turns the newest sample of the app's organisation into a usage answer shaped like the endpoint's, without
-reset times. `xu` is ignored (an extra-usage budget is not a counted window). It is read-only, never raises, and
+reset times. `xu` (extra usage used, in percent) is not a counted window: it is kept as the reading's extra-usage
+summary, with `enabled` unknown. It is read-only, never raises, and
 never returns or logs an organisation id: the reading's key is a short hash of it.
 """
 from __future__ import annotations
@@ -62,7 +63,7 @@ def inspect(cfg: dict, org, now: float) -> dict:
         if t is None or (fh_pct is None and sd_pct is None):
             continue
         if best is None or t > best[0]:
-            best = (t, fh_pct, sd_pct)
+            best = (t, fh_pct, sd_pct, dict(sample['u']))
     if best is None:
         return dict(out, status='no-sample')
     at = _seconds(best[0])
@@ -75,6 +76,11 @@ def inspect(cfg: dict, org, now: float) -> dict:
         usage['five_hour'] = {'utilization': best[1]}
     if best[2] is not None:
         usage['seven_day'] = {'utilization': best[2]}
+    xu = _num(best[3].get('xu'))
+    if xu is not None:
+        # `xu` is the extra-usage percentage the app records. The history says whether it was used, not whether
+        # extra usage is enabled: that field stays unknown.
+        usage['extra_usage'] = {'utilization': xu}
     out['status'] = 'fresh'
     out['reading'] = {'usage': usage, 'trusted': True, 'key': key_of(org), 'at': min(at, now), 'problem': None,
                       'source': SOURCE, 'max_age_s': float(cfg['app_usage_max_age_s'])}
