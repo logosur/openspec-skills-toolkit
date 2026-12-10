@@ -7931,6 +7931,36 @@ class RunDiskBoundTests(RunBase):
         self.assertFalse(os.path.lexists(top))
         self.assertEqual(slurp(os.path.join(outside, 'keep')), 'kept\n')
 
+    def test_disk_removal_of_a_wide_directory_lists_each_directory_a_bounded_number_of_times(self):
+        """Review ten, minor 2: a directory with 20 000 subdirectories is removed in linear time. Each directory is
+        listed once for its subdirectories, kept by name, and once more when they are done, never again after each
+        one (which made 100 000 subdirectories take two minutes of the queue's lock). Counted in listings, so the
+        bound does not depend on the speed of the machine; modes, files and depth below it go as before."""
+        wide = 20000
+        top = os.path.join(self.tmp, 'wide-top')
+        middle = os.path.join(top, 'wide')
+        os.makedirs(middle)
+        for index in range(wide):
+            os.mkdir(os.path.join(middle, f'd{index:05d}'))
+        write_file(os.path.join(middle, 'd00007', 'file'), 'x')
+        os.makedirs(os.path.join(middle, 'd00011', 'deeper', 'deepest'))
+        os.chmod(os.path.join(middle, 'd00011', 'deeper'), 0)
+        listings, real = {}, os.scandir
+
+        def counted(target='.'):
+            if isinstance(target, int):
+                info = os.fstat(target)
+                key = (info.st_dev, info.st_ino)
+                listings[key] = listings.get(key, 0) + 1
+            return real(target)
+        identity = os.lstat(middle)
+        with mock.patch.object(B.os, 'scandir', counted):
+            self.assertTrue(B.remove_tree(top))
+        self.assertFalse(os.path.lexists(top))
+        self.assertLessEqual(listings[(identity.st_dev, identity.st_ino)], 2)
+        self.assertLessEqual(max(listings.values()), 2)
+        self.assertLessEqual(sum(listings.values()), 2 * (wide + 4))
+
     def test_disk_the_sweep_removes_a_temporary_directory_left_mode_000(self):
         """Review nine, minor A: a check that took every permission away from its own temporary directory (its
         root, not only what is inside) is removed by the queue's sweep once nobody holds it; while its maker holds
