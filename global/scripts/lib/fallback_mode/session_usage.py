@@ -40,9 +40,11 @@ def _plan(response):
 
 # (the name the summary uses, [the other names the desktop answer may use]): only these four fields are kept
 # (booleans and numbers); anything else in the block could be account data and is dropped. A field no name of
-# which is present simply stays out: the summary then says «unknown» for it.
+# which is present simply stays out: the summary then says «unknown» for it. A live desktop answer names its block
+# `extraUsage` with `enabled`, `percentUsed`, `spent`, `monthlyLimit` and `currency` (design H2): the money spent and
+# its currency are dropped, the limit is kept as the figure the answer gives.
 EXTRA_FIELDS = (('is_enabled', 'enabled'), ('spend_limit_reached', 'limit_reached'),
-                ('utilization', 'percentUsed', 'percent_used'), ('monthly_limit',))
+                ('utilization', 'percentUsed', 'percent_used'), ('monthly_limit', 'monthlyLimit'))
 EXTRA_KEYS = ('extraUsage', 'extra_usage')
 
 

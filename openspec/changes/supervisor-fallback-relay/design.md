@@ -65,8 +65,11 @@ The probe lives in the piece tests as the canary test of D12; its canaries are s
 
 Choices taken where the tasks left room:
 
-- **U1 stays unknown.** Every text says «used N % of the extra budget» and, when the answer has it, «limit as returned
-  by the API»; the toolkit computes no price.
+- **U1, answered by H2.** The desktop answer carries the money spent (`spent`) and the unit of the limit
+  (`currency`). The capture still keeps only the four fields of D2 (the limit as the figure the answer gives) and drops
+  the money spent and its currency: they are account data, and every text keeps saying «used N % of the extra
+  budget» and «limit as returned by the API»; the toolkit computes no price. `monthlyLimit` is read as the limit
+  (task 0.2).
 - **Task 2.1.** A captured `get_usage` answer is kept under the names the endpoint uses: `is_enabled` (or `enabled`),
   `spend_limit_reached` (or `limit_reached`), `utilization` (or `percentUsed`) and `monthly_limit`. Anything else in
   the block is dropped: it could be account data.
