@@ -173,7 +173,7 @@ def temporary_base() -> str:
 RUNS_TEMP_LABEL = 'temporary files of every reserve run'
 SYSTEM_TEMP_LABEL = 'system temporary directory'
 SYSTEM_TEMP_DIRS = ('/tmp', '/var/tmp', '/dev/shm')
-# Denied whole, with the run's own places below them re-opened (an allow-list), like the home (design D14.5).
+# Denied whole, with the run's own places below them re-opened (an allow-list), like the home (design D14.4).
 ALLOW_LIST_ROOTS = (HOME_LABEL, RUNS_TEMP_LABEL, SYSTEM_TEMP_LABEL)
 
 
@@ -325,15 +325,17 @@ def _git_directories(work: str) -> list[str]:
 # worktree's directory, and `packed-refs` (masking it absent makes every ref operation fatal; the refs it holds are
 # recorded and put back by the runner).
 GIT_WRITABLE = ('objects', 'refs', 'logs', 'worktrees', 'packed-refs')
-# Denied even when absent (the CLI masks an absent path): what git acts on in another checkout or in every one.
-# `commondir` and `gitdir` of the common directory are left to the runner's record: a mask there breaks `git fsck`.
+# Denied even when absent: what git acts on in another checkout or in every one. The CLI masks an absent path with an
+# empty file or directory that exists on the disk while the run works, so a name whose mere empty presence changes
+# what the developer's git does there (`MERGE_HEAD`: «still merging»; `BISECT_LOG`: «bisecting»; `rebase-merge`,
+# `rebase-apply`: a rebase refused; `objects/info/commit-graph`: an error on every command; `index`: fatal) is not
+# masked: the runner's record moves it aside when the run creates it (design D14.2). `commondir` and `gitdir` of
+# the common directory are left to the record too: a mask there breaks `git fsck`.
 GIT_ABSENT_DENIALS = (
-    'MERGE_HEAD', 'MERGE_MSG', 'MERGE_MODE', 'MERGE_RR', 'MERGE_AUTOSTASH', 'ORIG_HEAD', 'FETCH_HEAD',
-    'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD', 'AUTO_MERGE', 'SQUASH_MSG', 'BISECT_LOG', 'BISECT_START',
-    'BISECT_TERMS', 'BISECT_HEAD', 'BISECT_EXPECTED_REV', 'shallow', 'index', 'info', 'hooks', 'config',
-    'config.worktree', 'modules', 'rebase-merge', 'rebase-apply', 'sequencer', 'rr-cache', 'description',
-    'objects/info/alternates', 'objects/info/http-alternates', 'objects/info/commit-graph',
-    'objects/info/commit-graphs')
+    'MERGE_MSG', 'MERGE_MODE', 'MERGE_RR', 'MERGE_AUTOSTASH', 'ORIG_HEAD', 'FETCH_HEAD', 'CHERRY_PICK_HEAD',
+    'REVERT_HEAD', 'REBASE_HEAD', 'AUTO_MERGE', 'SQUASH_MSG', 'BISECT_START', 'BISECT_TERMS', 'BISECT_HEAD',
+    'BISECT_EXPECTED_REV', 'shallow', 'info', 'hooks', 'config', 'config.worktree', 'modules', 'sequencer', 'rr-cache',
+    'description', 'objects/info/alternates', 'objects/info/http-alternates', 'objects/info/commit-graphs')
 # Of the run's own worktree directory: the pointers that say where its common directory and checkout are, and its
 # own configuration.
 GIT_OWN_DENIALS = ('commondir', 'gitdir', 'config.worktree')
