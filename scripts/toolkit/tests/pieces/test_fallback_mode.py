@@ -1732,6 +1732,24 @@ os.symlink("/etc/hostname", os.path.join(log, "stray.log"))
         self.assertEqual(env['FALLBACK_MODE_VISIBLE'], 'yes')
         self.assertNotIn('synthetic-oauth', json.dumps(env))
 
+    DESKTOP = {'DISPLAY': ':1', 'WAYLAND_DISPLAY': 'wayland-0', 'XAUTHORITY': '/synthetic/run/xauth',
+               'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/synthetic/run/bus', 'XDG_RUNTIME_DIR': '/synthetic/run',
+               'XDG_CONFIG_HOME': '/synthetic/config'}
+
+    def test_launcher_the_cli_gets_no_variable_of_the_desktop_session(self):
+        """Review seven, major 2 and minor 3: no variable of the desktop session (the X server and its cookie, the
+        Wayland and D-Bus sockets, the runtime directory they live in) and no XDG location of the user reaches the
+        CLI. They are off the shipped allow-list, and a machine piece that lists them again changes nothing."""
+        self.assertFalse({'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS'}
+                         & set(C.load()['env_keep']))
+        self.patch_config({'env_keep': [*C.load()['env_keep'], 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_*']})
+        out = self.run_launcher('-p', 'hi', env=self.DESKTOP)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        env = self.fake_call()['env']
+        for key in self.DESKTOP:
+            self.assertNotIn(key, env, key)
+        self.assertNotIn('/synthetic/run', json.dumps(env))
+
     def test_launcher_never_passes_the_ssh_agent_socket(self):
         self.assertNotIn('SSH_AUTH_SOCK', C.load()['env_keep'])
         out = self.run_launcher('-p', 'hi', env={'SSH_AUTH_SOCK': '/synthetic/agent.sock'})
