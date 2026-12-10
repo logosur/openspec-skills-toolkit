@@ -51,6 +51,8 @@ synthetic transcripts; at most 5 test files per command and no full suite (the c
 
 ## 5. Not done here
 
-- [ ] 5.1 `ctxread` counts a compaction at its summary's stale stamp (design D6). Own change; it alters when sessions are
-      recycled.
-- [ ] 5.2 Run in the cloud and integration into the main branch: the supervisor's.
+- [x] ~~5.1 `ctxread` counts a compaction at its summary's stale stamp (design D6). Own change; it alters when sessions are
+      recycled.~~ *(moved to change `count-compactions-at-their-real-time` on 2026-12-11)*
+- [x] 5.2 Run in the cloud and integration into the main branch: the supervisor's.
+      Evidence: cloud suite `5b45` green, 4507 tests, 0 failures (tree `6a45390`); merged by #178 into develop
+      (`721d9a1`) and #179 into main (`70dfc7b`).
