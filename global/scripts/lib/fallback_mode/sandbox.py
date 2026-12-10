@@ -6,6 +6,7 @@ keeps launch failures outside state.json so an old episode is never revived by a
 """
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import fnmatch
 import json
@@ -504,39 +505,108 @@ def writable_directory(path: str) -> bool:
         os.close(fd)
 
 
-def _removal_retry(function, path, _info):
-    """`rmtree`'s error handler: a run may have taken the permissions away from any directory it wrote; the
-    directory that holds `path` and `path` itself are made usable again, without following a link, and the step is
-    repeated once."""
-    for directory in (os.path.dirname(path), path):
-        if os.path.isdir(directory) and not os.path.islink(directory):
-            writable_directory(directory)
+_DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _widen_entry(name: str, parent: int) -> None:
+    """Give the directory `name` of the directory open as `parent` its owner's read, write and search permissions,
+    through an `O_PATH` descriptor of that entry itself (a link is never followed). A failure is left to the step
+    that needs the permissions."""
     try:
-        if function in (os.rmdir, os.unlink) or getattr(function, '__name__', '') in ('rmdir', 'unlink'):
-            function(path)
-        elif os.path.isdir(path) and not os.path.islink(path):
-            shutil.rmtree(path, **REMOVAL_HANDLER)
+        fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+    except OSError:
+        return
+    try:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            os.chmod(f'/proc/self/fd/{fd}', 0o700)
     except OSError:
         pass
+    finally:
+        os.close(fd)
 
 
-REMOVAL_HANDLER = {'onexc': _removal_retry} if sys.version_info >= (3, 12) else {'onerror': _removal_retry}
+def _empty_directory(top: int) -> bool:
+    """Remove everything below the directory open as `top`, at any depth and whatever modes the run left, without
+    recursion (review nine, major B: a chain of a thousand directories overflowed `rmtree`'s stack) and with one
+    descriptor open at a time (a deep chain would pass the descriptor limit): a link is never followed and another
+    file system is never entered (a mount point stays, as with `rm --one-file-system`). The way back up goes through
+    `..`, checked against the directory it left. What cannot be removed is skipped once, never retried in a loop.
+    True when the directory is empty."""
+    device = os.fstat(top).st_dev
+    current, skip = os.dup(top), set()
+    path = []   # for each directory below `top` we are in: its name, its parent's skipped names and its parent's id
+    try:
+        while True:
+            sub = None
+            with os.scandir(current) as listing:
+                for entry in listing:
+                    if entry.name in skip:
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            sub = entry.name
+                            break
+                        os.unlink(entry.name, dir_fd=current)
+                    except OSError:
+                        skip.add(entry.name)
+            if sub is not None:
+                _widen_entry(sub, current)
+                try:
+                    child = os.open(sub, _DIRECTORY_FLAGS, dir_fd=current)
+                except OSError:
+                    skip.add(sub)
+                    continue
+                if os.fstat(child).st_dev != device:
+                    os.close(child)
+                    skip.add(sub)
+                    continue
+                here = os.fstat(current)
+                path.append((sub, skip, (here.st_dev, here.st_ino)))
+                os.close(current)
+                current, skip = child, set()
+                continue
+            if not path:
+                return not skip
+            name, parent_skip, parent_id = path.pop()
+            left = bool(skip)
+            parent = os.open('..', _DIRECTORY_FLAGS, dir_fd=current)
+            os.close(current)
+            current, skip = parent, parent_skip
+            here = os.fstat(current)
+            if (here.st_dev, here.st_ino) != parent_id:
+                return False   # moved while it was being removed: nothing more is touched
+            if left:
+                skip.add(name)
+                continue
+            try:
+                os.rmdir(name, dir_fd=current)
+            except OSError:
+                skip.add(name)
+    finally:
+        os.close(current)
 
 
 def remove_tree(path: str) -> bool:
-    """Remove the directory `path` and everything in it, never through a link, whatever modes the run left (design
-    D15.7, D18.9), and drop this process's hold on it. True when it is gone."""
+    """Remove the directory `path` and everything in it, never through a link, whatever modes and depth the run left
+    (design D15.7, D18.9), and drop this process's hold on it. True when it is gone. It never raises: what stays is
+    reported by the result, and the caller's cleanup goes on (review nine, major B)."""
     try:
         for _attempt in range(3):
             if not os.path.lexists(path):
                 break
-            if os.path.islink(path) or not os.path.isdir(path):
-                os.unlink(path)
+            try:
+                if os.path.islink(path) or not os.path.isdir(path):
+                    os.unlink(path)
+                    continue
+                writable_directory(path)
+                fd = os.open(path, _DIRECTORY_FLAGS)
+                try:
+                    _empty_directory(fd)
+                finally:
+                    os.close(fd)
+                os.rmdir(path)
+            except Exception:
                 continue
-            writable_directory(path)
-            shutil.rmtree(path, **REMOVAL_HANDLER)
-    except OSError:
-        pass
     finally:
         fd = _HELD.pop(path, None)
         if fd is not None:
@@ -546,16 +616,37 @@ def remove_tree(path: str) -> bool:
 
 def sweep_temporary(path: str) -> bool | None:
     """Remove a run temporary directory that no living process holds: None (and nothing touched) while its maker
-    holds it, else whether it is gone. The lock is taken without waiting and kept while it is removed."""
+    holds it, else whether it is gone. The lock is taken without waiting and kept while it is removed. The directory
+    is opened as itself (`O_PATH`, a link is never followed) and widened before it is opened for the lock: a run
+    that left it mode 000 does not keep it on the disk (review nine, minor A)."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        handle = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError:
         return not os.path.lexists(path)
+    itself, mode = f'/proc/self/fd/{handle}', None
     try:
+        try:
+            fd = os.open(itself, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        except PermissionError:
+            try:
+                mode = stat.S_IMODE(os.fstat(handle).st_mode)
+                os.chmod(itself, 0o700)
+                fd = os.open(itself, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            except OSError:
+                return False
+        except OSError:
+            return not os.path.lexists(path)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
+            if mode is not None:   # its maker holds it: it gets back the modes it had
+                with contextlib.suppress(OSError):
+                    os.chmod(itself, mode)
+            os.close(fd)
             return None
+    finally:
+        os.close(handle)
+    try:
         return remove_tree(path)
     finally:
         os.close(fd)

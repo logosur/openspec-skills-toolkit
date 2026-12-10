@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -106,13 +107,13 @@ def cmd_tick(args, cfg, now):
         try:
             for run_id in runs.cancel_ordinary_pending(now):
                 S.log_flip(now, 'run-cancelled', decision['episode'], f'{run_id}: mode_not_fallback')
-        except (OSError, runs.RunError) as exc:
+        except Exception as exc:   # the tick goes on to report the state (review nine, major B)
             print(f'fallback-mode: cannot cancel pending runs: {exc}', file=sys.stderr)
             return FAILED
     if C.active(cfg):
         try:
             runs.dispatch(cfg, now, args.script)
-        except (OSError, runs.RunError) as exc:
+        except Exception as exc:   # nothing a run left may stop every later tick (review nine, major B)
             print(f'fallback-mode: cannot dispatch runs: {exc}', file=sys.stderr)
             return FAILED
     print(status_line(status_data(cfg, now)))
@@ -475,6 +476,9 @@ def cmd_run(args, cfg, now):
 
 def cmd_internal_run(args, cfg, now):
     from . import runner
+    # A stop (`run stop`, a killed unit) leaves through SystemExit, so the check's and the launcher's temporary
+    # directories go with the runner as they do with the launcher (review nine, minor A).
+    signal.signal(signal.SIGTERM, runner.terminated)
     result = runner.execute(args.id, cfg, now)
     outcome = result.get('outcome') or result.get('status')
     print(f'{args.id} {outcome}')
