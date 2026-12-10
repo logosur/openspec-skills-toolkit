@@ -7235,15 +7235,15 @@ class RunDiskBoundTests(RunBase):
         cfg = C.load()
         self.assertEqual(runs.unit_bounds(cfg), ['--property=TasksMax=77', '--property=MemorySwapMax=0M'])
 
-    def watched_run(self, script, timeout=40, **runs_over):
+    def watched_run(self, script, timeout=40, prefix=(), **runs_over):
         """`script` (Python) run by `bounded_run` in a fresh clone under its disk watchdog, with the runner's own
-        poll intervals: (seconds taken, why it was stopped, output)."""
+        poll intervals, after the words of `prefix` (a sandbox): (seconds taken, why it was stopped, output)."""
         clone = os.path.join(self.tmp, f'clone-{len(os.listdir(self.tmp))}')
         os.makedirs(clone)
         cfg = C.load()
         cfg['runs'] = dict(cfg['runs'], **dict({'disk_max_mib': 1, 'disk_min_free_mib': 0}, **runs_over))
         started = time.monotonic()
-        code, out, err, stopped = RUN.bounded_run([sys.executable, '-c', script], timeout, cwd=clone,
+        code, out, err, stopped = RUN.bounded_run([*prefix, sys.executable, '-c', script], timeout, cwd=clone,
                                                   watchdog=RUN.disk_watchdog(clone, cfg))
         return time.monotonic() - started, stopped, out + err
 
@@ -7290,6 +7290,46 @@ class RunDiskBoundTests(RunBase):
         # a plain process that holds nothing deleted is not stopped
         taken, stopped, output = self.watched_run('import time\ntime.sleep(3)\nprint("ENDED")\n', disk_max_mib=64)
         self.assertEqual((stopped, output.strip()), (None, 'ENDED'))
+
+    NOT_DUMPABLE = 'import ctypes\nctypes.CDLL(None).prctl(4, 0, 0, 0, 0)   # PR_SET_DUMPABLE 0\n'
+
+    def test_disk_a_process_not_dumpable_in_a_user_namespace_is_measured_through_its_descriptors(self):
+        """Review eight, follow-up of the held-open count: a process that is not dumpable has its `/proc` file table
+        owned by a root, and the real CLI runs every command under one (its `apply-seccomp`), in user namespaces this
+        user owns; the watchdog reads such a table through `pidfd_getfd`, so the run is neither stopped for nothing
+        nor lets such a process hide what it holds. A deleted file a process only maps (no descriptor shows its
+        size) counts as past the cap."""
+        bwrap = shutil.which('bwrap')
+        if not bwrap:
+            self.skipTest('bubblewrap is not installed')
+        sandbox = (bwrap, '--unshare-user', '--dev-bind', '/', '/')
+        with self.subTest('holds nothing'):
+            taken, stopped, output = self.watched_run(
+                self.NOT_DUMPABLE + 'import time\ntime.sleep(3)\nprint("ENDED")\n', prefix=sandbox, disk_max_mib=64)
+            self.assertEqual((stopped, output.strip()), (None, 'ENDED'))
+        with self.subTest('holds a deleted file'):
+            taken, stopped, output = self.watched_run(
+                'import os, time\n'
+                'fd = os.open("held.bin", os.O_CREAT | os.O_RDWR)\n'
+                'os.unlink("held.bin")\n'
+                'os.write(fd, b"\\1" * (3 * 1024 * 1024))\n' + self.NOT_DUMPABLE +
+                'time.sleep(60)\nprint("NOT-STOPPED")\n', prefix=sandbox)
+            self.assertEqual(stopped, 'disk_cap', output)
+            self.assertLess(taken, 35)
+        with self.subTest('maps a deleted file'):
+            taken, stopped, output = self.watched_run(
+                'import ctypes, os, time\n'
+                'libc = ctypes.CDLL(None)\n'
+                'libc.mmap.restype = ctypes.c_void_p\n'
+                'libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int,\n'
+                '                      ctypes.c_long]\n'
+                'fd = os.open("mapped.bin", os.O_CREAT | os.O_RDWR)\n'
+                'os.write(fd, b"\\1" * 4096)\n'
+                'assert libc.mmap(None, 4096, 3, 1, fd, 0) not in (None, 2 ** 64 - 1)\n'
+                'os.close(fd)\nos.unlink("mapped.bin")\n'
+                'time.sleep(60)\nprint("NOT-STOPPED")\n', disk_max_mib=64)
+            self.assertEqual(stopped, 'disk_cap', output)
+            self.assertLess(taken, 35)
 
     def own_temp_root(self):
         """The run temporaries' root moved into this test's directory: the machine's own is never swept here."""
