@@ -21,12 +21,12 @@ Labels: **FACT** read in the code or measured; **INFERENCE** follows from facts;
 | F12 | The census and the closable logic skip the owner, `mailbox` and `closer` (`census.py` `mine`, `closing.is_helper_row`); the watcher hides the questions and closing sessions only through the `--exclude` flags the skill tells the supervisor to pass | FACT | `census.py`, `closing.py`, `vigilancia.md` §W |
 | F13 | The supervision piece's titles are templates with `{project}` and folded-substring recognition lists (`questions_session_titles`, `closer_session_titles`) | FACT | `settings.py` |
 | F14 | Another project already uses a working session whose title contains «sesión de informes» for unrelated work | FACT | the developer's vault, decisions of that project (anonymised) |
-| F15 | `session-recycling` (not merged) clears idle helper sessions without a baton, chosen by role (`recycle.roles`), off by default | FACT | `git show origin/feature/session-recycling:openspec/changes/session-recycling/design.md` D6, D10, D12 |
+| F15 | `session-recycling` (not merged) clears idle helper sessions without a baton, chosen by role (`recycle.roles`: `supervisor`, `questions`, `closer`, `child`; no `reports`), off by default | FACT | `git show origin/feature/session-recycling:openspec/changes/session-recycling/design.md` D6, D10, D12 |
 | F16 | A cold wake costs about the context size in cache writes; a fresh session's fixed base is about 90 000 tokens; on the default model 100 000 tokens of cache write cost 0.40 units, about 0.07 of a plan point | FACT | `session-recycling` evidence M1, M2 |
 | F17 | The core `SKILL.md` is 13 746 characters today; `skill-lint` caps it at 17 500 | FACT | `wc`, `SKILL.md` «Núcleo y referencias» |
 | H1 | `start_session` works in a turn the developer opened even after a Stop-hook block reopened that turn | UNKNOWN | task 0.1 |
 | H2 | The app shows a long message from another session in full in the receiving session | UNKNOWN | task 0.2 |
-| H3 | A supervisor can `clear_session` a reports session that the developer started | UNKNOWN | task 0.3 (only with recycling on) |
+| H3 | A supervisor can `clear_session` a reports session that the developer started | UNKNOWN | task 0.3 (only if a supervisor were to clear it) |
 
 ## Goals / Non-Goals
 
@@ -37,7 +37,7 @@ Labels: **FACT** read in the code or measured; **INFERENCE** follows from facts;
 - Three reports a day by default, at configured fixed times, each produced by code from the real state, the same shape
   every time, short and in plain language, with the objectives first.
 - No report depends on a session remembering to do something, on a process staying alive, or on a model writing it.
-- A full reports session gets a fresh context, with or without `session-recycling`.
+- A full reports session gets a fresh context through its own rotation; `session-recycling` does not cover it.
 - Agnostic: nothing of any project in the toolkit; a project adds its own sections through its override.
 
 **Non-goals**
@@ -280,18 +280,18 @@ the cross-session form; this is a second guard).
   least `full_tokens` (130 000). *Why:* that change makes a helper due when the saving reaches 30 000 tokens over a fresh
   base of about 93 000 (90 000 + 3 000 pick-up), i.e. around 123 000; 130 000 keeps both rules close. INFERENCE: one
   slot adds about 4 000–5 000 tokens (the message and the reply), so a session fills in about three days.
-- **With `session-recycling` on and `reports` in `recycle.roles`:** that change recycles it as a helper (its D6): the
-  supervisor clears it; no baton (D7: each wake carries the whole job); no pick-up beyond its role text. This change
-  adds the role to its table and default `roles` (task 9.1), and `full_tokens` is not used.
-- **With it off (or the role not listed):** `report --status` prints `FULL <key> <id> ctx=<n>`, `beat` prints
+- **`session-recycling` does not cover it:** its roles are `supervisor`, `questions`, `closer` and `child`, with no
+  `reports`, and its config drops a role list that holds an unknown role. Adding the role would be new functionality
+  with no spec, so it is not added: the reports session always rotates as below, whether recycling is on or off.
+- **The rotation:** `report --status` prints `FULL <key> <id> ctx=<n>`, `beat` prints
   `REPORTFULL`, and in a developer turn the supervisor's Stop gate (once per turn) asks for a rotation: open a new
   session with the same title, `beat --reports <new>` (the old id moves to `reports_previous`), the old one is renamed
   with `reports_previous_suffix` (« (anterior)») by `titles`, and archived only under the same authorisation as any
   finished session (F4b); without it, one `ask-queue` item per lock (`--key reports-previous:<key>`, default «Dejarla
   sin archivar», blocks «nada»). Outside a developer turn nothing is forced: the app's own compaction bounds the
   session, and its state is all on disk.
-- *Rejected: the supervisor clears it with `clear_session` when recycling is off.* That is recycling under another
-  name, against the machine's choice to leave it off.
+- *Rejected: the supervisor clears it with `clear_session`.* That is recycling under another name, and the app refuses
+  a supervisor clearing a session it did not start (task 0.3).
 
 ### D12 — Pause, fallback, standby, no usage, a silent supervisor
 
@@ -413,8 +413,8 @@ or empty give the default list.
   «no `REPORTDUE` for a paused project» is proved by the watcher still sleeping; `due_slots` also returns nothing.
 - **`FULL` is a second line, not a replacement.** `report --status` prints it after the lock's `OK` or `DUE` line and
   it never makes the exit code 1 (a full session still delivers).
-- **Recycling link.** `session-recycling` is not in `develop`, so there is no module to detect by name. The link reads
-  `settings.RECYCLE` (the object that change adds): enabled and listing `reports`. Without it, rotation is the path.
+- **No recycling link.** `session-recycling` has no `reports` role, so `full_session` does not look at recycling at
+  all: rotation is the only path (the former `recycling_covers` branch could never be true and was removed).
 - **Watchdog adoption wins over a test fixture.** A live, non-archived session with the exact title is adopted by the
   watchdog on its own pass (task 5.4), so tests that need «no session» archive the fixture first.
 
@@ -435,6 +435,5 @@ or empty give the default list.
 
 ## Notes for the override maintainer
 
-The machine's private override may set: `reports.slots`, `reports.timezone`, `reports.enabled` (to switch it off), and
-`recycle.roles` to include `reports` once `session-recycling` is merged. No private value is needed for the feature to
-work.
+The machine's private override may set: `reports.slots`, `reports.timezone` and `reports.enabled` (to switch it off).
+No private value is needed for the feature to work.
