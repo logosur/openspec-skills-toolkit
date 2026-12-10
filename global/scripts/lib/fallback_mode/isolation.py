@@ -92,6 +92,12 @@ def load(run_id: str) -> dict | None:
     return data if isinstance(data, dict) and data.get('version') == VERSION else None
 
 
+def attempt_of(data: dict) -> int:
+    """Which attempt of its run a run's metadata describes: the refusals for credit it has had (design D6)."""
+    attempts = data.get('attempts')
+    return attempts if isinstance(attempts, int) and not isinstance(attempts, bool) else 0
+
+
 def _inside(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
@@ -159,7 +165,7 @@ def prepare(run_id: str, data: dict, cfg: dict | None = None) -> dict:
     clone = os.path.join(root, _name(data.get('project') or work))
     record = {'version': VERSION, 'run': run_id, 'common': common, 'git_dir': git_dir, 'worktree': work,
               'branch': branch, 'base': base, 'identity': list(identity), 'object_format': algorithm, 'root': root,
-              'clone': clone}
+              'clone': clone, 'attempt': attempt_of(data)}
     runs.write_json(record_path(run_id), record)
     try:
         # Objects and refs only: no file of the tree is written outside the sandbox (design D17.4).
@@ -961,6 +967,33 @@ def _settled_path(run_id: str) -> str:
     return os.path.join(runs.run_dir(run_id), SETTLED)
 
 
+def forget(run_id: str) -> None:
+    """Forget, durably, what an earlier attempt of the run recorded: its record, how far settling its clone went and
+    its export (design D18.10, the twelfth review). The queue calls it before it marks the run `running` again, and
+    the runner before `prepare`: an attempt that dies before `prepare` records its own clone is then settled as a run
+    with no clone, never as the earlier attempt, whose commit was imported already. Raises IsolationError when one of
+    them cannot be removed."""
+    base = runs.run_dir(run_id)
+    try:
+        for name in (RECORD, SETTLED, PACK, TIP):   # the record first: without it nothing else is read
+            try:
+                os.unlink(os.path.join(base, name))
+            except FileNotFoundError:
+                pass
+        _fsync(base, directory=True)
+    except OSError as exc:
+        raise IsolationError(f'cannot forget the earlier attempt of the run: {exc}') from None
+
+
+def _fsync(path: str, directory: bool = False) -> None:
+    """Flush `path` (a file, or a directory and so its entries) to the disk."""
+    fd = os.open(path, os.O_RDONLY | (os.O_DIRECTORY if directory else 0) | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _mark(run_id: str, record: dict, phase: str, **fields) -> None:
     """Record, durably, that settling the clone of `record` reached `phase`: `exported` (the run's commit and pack are
     in the run's directory: nothing of the clone is read again) or `removing` (what was imported is `found`, or the
@@ -993,7 +1026,8 @@ def _stored_export(run_id: str, exported) -> dict | None:
 
 def settled_mark(run_id: str, record: dict) -> dict | None:
     """What an earlier settling of this clone recorded (`_mark`), checked; None when nothing was recorded for this
-    very clone (a run the queue started again has a new one). A `removing` mark whose result cannot be read keeps its
+    very clone (an attempt the queue starts again forgets the earlier one's, and `settle` never reads the record of
+    an earlier attempt: the twelfth review). A `removing` mark whose result cannot be read keeps its
     phase with an error instead: the clone may be half removed and is never read again."""
     data = runs.read_json(_settled_path(run_id))
     if not data or data.get('version') != VERSION or data.get('root') != record.get('root'):
@@ -1026,6 +1060,8 @@ def settle(run_id: str, between=None, cfg: dict | None = None, export_work: bool
     settler that died mid-way (`claim_lost`) imports what was exported, or only removes what is left and returns what
     was found before, so a half-removed clone never becomes a commit."""
     record = load(run_id)
+    if record is not None and 'attempt' in record and record['attempt'] != attempt_of(runs.load(run_id)):
+        record = None   # the record, and so the mark, of an earlier attempt: this one made no clone (the twelfth review)
     if record is None:
         return {'imported': False, 'head_after': None, 'quarantine_ref': None, 'new_commits': [], 'authorship': [],
                 'error': NO_RECORD, 'review_paths': [], 'clone_removed': True}

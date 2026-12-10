@@ -955,6 +955,7 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
     stdout_text = ''
     structured = None
     try:
+        I.forget(run_id)   # what an earlier attempt recorded never stands for this one's clone (the twelfth review)
         record = I.prepare(run_id, data, cfg)
         prepare_error = None
     except I.IsolationError as exc:
