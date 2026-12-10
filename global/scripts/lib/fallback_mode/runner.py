@@ -442,7 +442,8 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
             # The launcher checks by this id that it starts in the run's own clone (design D15.8).
             model_exit, stdout_text, stderr_text, stopped = run_model(
                 launcher, record['clone'], prompt, timeout_seconds(cfg),
-                env=dict(os.environ, FALLBACK_MODE_RUN_ID=run_id), watchdog=disk_watchdog(record['clone'], cfg),
+                env=dict(os.environ, FALLBACK_MODE_RUN_ID=run_id),
+                watchdog=disk_watchdog(record['clone'], cfg, lambda: B.cli_temporaries(run_id)),
                 file_cap=cfg['runs']['disk_max_mib'] * MIB)
             timed_out = stopped == 'timeout'
             if stopped in ('disk_cap', 'disk_full'):
