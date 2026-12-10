@@ -10,6 +10,7 @@ real usage endpoint are never touched. All values are synthetic.
 """
 import copy
 import contextlib
+import errno
 import importlib.machinery
 import importlib.util
 import io
@@ -7080,6 +7081,116 @@ printf 'model {escape} said\\nRESULT: done\\n'
         self.assertEqual(result['outcome'], 'done', result)
         self.assertEqual(result['output'], B.SYNTHETIC_HOSTS)
 
+
+
+class RunDiskBoundTests(RunBase):
+    """The eighth review (invariant 4, design D18.9): what a run writes is measured whole or counts as past its cap,
+    its temporary directories never outlive it, and the kernel bounds what the walk cannot see."""
+
+    def blocks(self, root):
+        """The allocated bytes of every file and directory under `root`, each multi-linked file once (the walk's
+        expected measure, computed independently)."""
+        total, seen = os.lstat(root).st_blocks * 512, set()
+        for directory, dirs, files in os.walk(root):
+            for name in dirs + files:
+                info = os.lstat(os.path.join(directory, name))
+                if info.st_nlink > 1 and not stat.S_ISDIR(info.st_mode):
+                    if (info.st_dev, info.st_ino) in seen:
+                        continue
+                    seen.add((info.st_dev, info.st_ino))
+                total += info.st_blocks * 512
+        return total
+
+    def hidden_tree(self, name, mode=0, parent=None):
+        """`<name>/hidden/` holding 2 MiB, with `mode` (a run hides what it wrote with `chmod 000`)."""
+        root = os.path.join(parent or self.tmp, name)
+        hidden = os.path.join(root, 'hidden', 'deeper')
+        os.makedirs(hidden)
+        with open(os.path.join(hidden, 'data.bin'), 'wb') as fh:
+            fh.write(os.urandom(2 * RUN.MIB))
+        expected = self.blocks(root)
+        os.chmod(os.path.join(root, 'hidden'), mode)
+        self.addCleanup(os.chmod, os.path.join(root, 'hidden'), 0o700)
+        return root, expected
+
+    def test_disk_a_directory_hidden_with_chmod_is_measured_or_counts_as_past_the_cap(self):
+        """Review eight, major 1: a directory whose owner bits deny listing or reaching its entries (`chmod 000`,
+        `0400`, `0100`) is measured whole, through a descriptor of that directory, and left with the mode it had; one
+        that still cannot be measured makes the walk count the tree as past its cap, never as empty."""
+        for mode in (0, 0o400, 0o100):
+            with self.subTest(mode=oct(mode)):
+                root, expected = self.hidden_tree(f'hidden-{mode:o}', mode)
+                self.assertEqual(RUN._disk_use(root, None, 1000), expected)
+                self.assertEqual(stat.S_IMODE(os.lstat(os.path.join(root, 'hidden')).st_mode), mode)
+        # the watchdog of a run that writes 2 MiB under a 1 MiB cap and hides them
+        watched = os.path.join(self.tmp, 'watched')
+        os.makedirs(watched)
+        cfg = C.load()
+        cfg['runs'] = dict(cfg['runs'], disk_max_mib=1, disk_min_free_mib=0)
+        check = RUN.disk_watchdog(watched, cfg)
+        self.assertIsNone(check())
+        self.hidden_tree('tree', parent=watched)
+        self.assertEqual(check(), 'disk_cap')
+        root, _expected = self.hidden_tree('watched-root')
+        # the root itself hidden: the same
+        os.chmod(root, 0)
+        self.addCleanup(os.chmod, root, 0o700)
+        self.assertEqual(RUN._disk_use(root, None, 1000), _expected)
+        self.assertEqual(stat.S_IMODE(os.lstat(root).st_mode), 0)
+        os.chmod(root, 0o700)
+        # what cannot be widened (another owner's directory, a race with the run) is past the cap
+        root, _expected = self.hidden_tree('stuck')
+        with mock.patch.object(RUN.os, 'chmod', side_effect=PermissionError(13, 'denied')):
+            self.assertIsNone(RUN._disk_use(root, None, 1000))
+        # an entry that cannot be measured is past the cap as well, one that went away is skipped
+        root = os.path.join(self.tmp, 'entries')
+        os.makedirs(root)
+
+        class Entry:
+            name = 'a'
+
+            def __init__(self, error):
+                self.error = error
+
+            def stat(self, follow_symlinks=True):
+                raise OSError(self.error, os.strerror(self.error))
+
+        class Listing:
+            def __init__(self, error):
+                self.error = error
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def __iter__(self):
+                yield Entry(self.error)
+        for error, expected_use in ((errno.EACCES, None), (errno.EIO, None),
+                                    (errno.ENOENT, os.lstat(root).st_blocks * 512)):
+            with self.subTest(errno=error), mock.patch.object(RUN.os, 'scandir', lambda fd, e=error: Listing(e)):
+                self.assertEqual(RUN._disk_use(root, None, 1000), expected_use)
+
+    def test_disk_the_walk_counts_directories_once_per_hard_link_and_blocks_of_sparse_files(self):
+        """Review eight, other ways to fool the count: a directory's own blocks count (one with many entries grows),
+        a file with several links counts once, and a sparse file counts the blocks it holds, not its length."""
+        root = os.path.join(self.tmp, 'shapes')
+        many = os.path.join(root, 'many')
+        os.makedirs(many)
+        for index in range(3000):
+            os.close(os.open(os.path.join(many, f'entry-with-a-long-name-{index:05d}'), os.O_CREAT | os.O_WRONLY))
+        self.assertGreater(os.lstat(many).st_blocks * 512, 4096)
+        with open(os.path.join(root, 'data.bin'), 'wb') as fh:
+            fh.write(os.urandom(RUN.MIB))
+        os.link(os.path.join(root, 'data.bin'), os.path.join(root, 'again.bin'))
+        os.link(os.path.join(root, 'data.bin'), os.path.join(many, 'again.bin'))
+        with open(os.path.join(root, 'sparse.bin'), 'wb') as fh:
+            fh.truncate(512 * RUN.MIB)
+        used = RUN._disk_use(root, None, 10000)
+        self.assertEqual(used, self.blocks(root))
+        self.assertGreater(used, RUN.MIB + os.lstat(many).st_blocks * 512 - 1)
+        self.assertLess(used, 2 * RUN.MIB + os.lstat(many).st_blocks * 512)
 
 class HermeticGitTests(unittest.TestCase):
     """A cloud environment exports the owner's identity in `GIT_AUTHOR_*` and `GIT_COMMITTER_*` (and may name a

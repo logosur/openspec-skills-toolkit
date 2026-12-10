@@ -3,6 +3,7 @@ pushes or deploys, and moves no branch: a run's verified commits reach only a qu
 publishes them after review."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -272,60 +273,123 @@ def resource_limits(file_cap: int | None, memory_cap: int | None = None):
 # The deepest directory the disk walk descends to: each level holds one open descriptor (design D18).
 WALK_MAX_DEPTH = 256
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_PATH_FLAGS = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+# What the walk skips: an entry that went away, or was replaced by something that is not a directory, while it was
+# measured. Every other error means the walk cannot measure the tree, and the tree counts as past the cap (design
+# D18.9): an unreadable directory never counts as empty.
+_GONE = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
+# The bits the walk needs on a directory of the run: its owner may list it and reach its entries.
+_WALK_BITS = stat.S_IRUSR | stat.S_IXUSR
 
 
-def _disk_use(root: str, limit: int | None, entries_cap: int) -> int | None:
-    """The bytes the files under `root` occupy, or None past `limit`, `entries_cap` entries or `WALK_MAX_DEPTH`
-    levels. The walk cannot be led out of the tree by a run that swaps a directory for a link while it is measured:
+class _Unmeasurable(Exception):
+    """The walk met something it cannot measure."""
+
+
+def _open_walked(name: str, dir_fd: int | None) -> tuple[int, tuple[int, int] | None] | None:
+    """(descriptor to list `name`, what to put back when done) or None when it is gone or not a directory. `name` is
+    opened relative to `dir_fd` without following a link. A directory of the run whose owner bits deny listing or
+    reaching its entries (a run that hides what it wrote with `chmod 000`, design D18.9) is opened all the same: its
+    mode is widened through a descriptor of that very directory, never by its path, and the walk puts it back when it
+    leaves it. What still cannot be opened raises `_Unmeasurable`."""
+    try:
+        handle = os.open(name, _PATH_FLAGS, dir_fd=dir_fd)
+    except OSError as exc:
+        if exc.errno in _GONE:
+            return None
+        raise _Unmeasurable(exc) from exc
+    restore = None
+    try:
+        info = os.stat(handle)
+        mode = stat.S_IMODE(info.st_mode)
+        if info.st_uid == os.getuid() and mode & _WALK_BITS != _WALK_BITS:
+            os.chmod(f'/proc/self/fd/{handle}', mode | _WALK_BITS)
+            restore = (handle, mode)
+        # the descriptor names the inode it was opened on: reopening it through /proc resolves no path again
+        fd = os.open(f'/proc/self/fd/{handle}', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError as exc:
+        _put_back(restore)
+        if restore is None:
+            os.close(handle)
+        raise _Unmeasurable(exc) from exc
+    if restore is None:
+        os.close(handle)
+    return fd, restore
+
+
+def _put_back(restore: tuple[int, int] | None) -> None:
+    """Give a directory the walk widened its mode back, and close the descriptor that names it."""
+    if restore is None:
+        return
+    handle, mode = restore
+    try:
+        os.chmod(f'/proc/self/fd/{handle}', mode)
+    except OSError:
+        pass
+    finally:
+        os.close(handle)
+
+
+def _disk_use(root: str, limit: int | None, entries_cap: int, seen: set | None = None) -> int | None:
+    """The bytes the files and directories under `root` occupy (their allocated blocks, so a sparse file counts what
+    it holds), or None past `limit`, `entries_cap` entries or `WALK_MAX_DEPTH` levels, or when part of the tree cannot
+    be measured (design D18.9). A file with several links counts once per `seen` (shared by the roots of one
+    measure). The walk cannot be led out of the tree by a run that swaps a directory for a link while it is measured:
     each directory is opened relative to its parent's descriptor without following a link (`O_NOFOLLOW`,
     `O_DIRECTORY`) and listed and measured through that descriptor. A directory that can no longer be opened (gone,
-    or replaced by something else) is skipped; a link is measured as the link it is."""
-    try:
-        fd = os.open(root, _DIRECTORY_FLAGS)
-    except OSError:
-        return 0
+    or replaced by something else) is skipped; a link is measured as the link it is; a root that is not a directory
+    measures 0."""
+    seen = set() if seen is None else seen
     total = entries = 0
-    frames = []   # (descriptor of an open directory, names of its subdirectories still to walk)
+    frames = []   # (descriptor of an open directory, names of its subdirectories still to walk, mode to put back)
     try:
+        opened = _open_walked(root, None)
+        if opened is None:
+            return 0
         while True:
-            if fd is not None:
+            if opened is not None:
+                fd, restore = opened
+                opened = None
                 names = []
-                try:
-                    with os.scandir(fd) as listing:
-                        for entry in listing:
-                            entries += 1
-                            try:
-                                info = entry.stat(follow_symlinks=False)
-                            except OSError:
-                                continue
-                            if stat.S_ISDIR(info.st_mode):
-                                names.append(entry.name)
-                            else:
-                                total += info.st_blocks * 512
-                            if (limit is not None and total > limit) or entries > entries_cap:
-                                return None
-                except OSError:
-                    names = []
-                frames.append((fd, names))
-                fd = None
+                frames.append((fd, names, restore))
                 if len(frames) > WALK_MAX_DEPTH:
                     return None
+                total += os.stat(fd).st_blocks * 512
+                with os.scandir(fd) as listing:
+                    for entry in listing:
+                        entries += 1
+                        try:
+                            info = entry.stat(follow_symlinks=False)
+                        except OSError as exc:
+                            if exc.errno in _GONE:
+                                continue
+                            raise _Unmeasurable(exc) from exc
+                        if stat.S_ISDIR(info.st_mode):
+                            names.append(entry.name)
+                        elif info.st_nlink < 2 or (info.st_dev, info.st_ino) not in seen:
+                            if info.st_nlink > 1:
+                                seen.add((info.st_dev, info.st_ino))
+                            total += info.st_blocks * 512
+                        if (limit is not None and total > limit) or entries > entries_cap:
+                            return None
             if not frames:
                 return total
-            parent, names = frames[-1]
+            parent, names, _restore = frames[-1]
             if not names:
                 frames.pop()
                 os.close(parent)
+                _put_back(_restore)
                 continue
-            try:
-                fd = os.open(names.pop(), _DIRECTORY_FLAGS, dir_fd=parent)
-            except OSError:
-                fd = None
+            opened = _open_walked(names.pop(), parent)
+    except (_Unmeasurable, OSError):
+        return None
     finally:
-        if fd is not None:
-            os.close(fd)
-        for parent, _names in frames:
+        if opened is not None:
+            os.close(opened[0])
+            _put_back(opened[1])
+        for parent, _names, restore in reversed(frames):
             os.close(parent)
+            _put_back(restore)
 
 
 # What the output of a check says when the runner stopped it.
