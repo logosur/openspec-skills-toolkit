@@ -5860,6 +5860,70 @@ except OSError:
         self.assertIn('settling the run failed: RecursionError', self.result(lost)['import_error'])
         self.assertFalse(self.result(lost)['clone_removed'])
 
+    def test_run_guard_a_lost_run_is_settled_outside_the_queue_lock_and_taken_once(self):
+        """Review ten, minor 2: removing a very large clone kept the queue's lock for as long as it took. The tick
+        claims the lost run under the lock (`settling`, by this process), settles it outside the lock and ends it
+        under the lock again: meanwhile another tick takes the lock, and neither it nor `stop` takes the run."""
+        import fcntl
+        self.enable()
+        self.stub('systemctl', 'printf "inactive\\n"; exit 3')
+        lost, record = self.lost_run()
+        real, seen = I.settle, {'calls': 0}
+
+        def settling(run_id, *args, **kwargs):
+            seen['calls'] += 1
+            with open(os.path.join(self.state_dir, 'runs', '.lock'), 'a+') as fh:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)   # BlockingIOError if the queue's lock were held
+                fcntl.flock(fh, fcntl.LOCK_UN)
+            seen['status'] = self.row(run_id)['status']
+            with runs.locked():
+                seen['claimed'] = runs.claim_lost(C.load(), NOW, runs.all_runs())
+            with self.assertRaises(runs.RunError) as raised:
+                runs.stop(run_id, NOW)
+            seen['stop'] = str(raised.exception)
+            return real(run_id, *args, **kwargs)
+        with mock.patch.dict(os.environ, {'PATH': self.bin + os.pathsep + os.defpath}), \
+                mock.patch.object(I, 'settle', side_effect=settling):
+            runs.dispatch(C.load(), NOW, SCRIPT)
+        self.assertEqual((seen['calls'], seen['status'], seen['claimed']), (1, 'settling', []))
+        self.assertIn('is settling', seen['stop'])
+        row = self.row(lost)
+        self.assertEqual((row['status'], row['reason']), ('failed', 'runner_lost'))
+        self.assertNotIn('settler', row)
+        self.assertTrue(self.result(lost)['clone_removed'])
+        self.assertFalse(os.path.lexists(record['root']))
+
+    def test_run_guard_a_run_whose_settler_died_is_settled_by_a_later_tick(self):
+        """Review ten, minor 2: a run left `settling` by a process that died (killed while it removed the clone) is
+        taken over by the next tick, which removes what is left and ends the run as it was to end; one whose settler
+        lives is left to it."""
+        self.enable()
+        self.stub('systemctl', 'printf "inactive\\n"; exit 3')
+        lost, record = self.lost_run()
+        path = os.path.join(self.state_dir, 'runs', lost, 'run.json')
+
+        def mark(settler):
+            data = json.loads(slurp(path))
+            data.update(status='settling', settler=settler, settle_as=runs.STOPPED_END)
+            with open(path, 'w') as fh:
+                json.dump(data, fh)
+        with mock.patch.dict(os.environ, {'PATH': self.bin + os.pathsep + os.defpath}):
+            mark({'pid': os.getpid(), 'start': runs._process_start(os.getpid())})
+            runs.dispatch(C.load(), NOW, SCRIPT)
+            self.assertEqual(self.row(lost)['status'], 'settling')
+            self.assertTrue(os.path.lexists(record['root']))
+            dead = subprocess.Popen(['true'])
+            dead.wait()
+            mark({'pid': dead.pid, 'start': 1})
+            runs.dispatch(C.load(), NOW, SCRIPT)
+        row = self.row(lost)
+        self.assertEqual((row['status'], row['reason']), ('stopped', 'stopped'))
+        self.assertNotIn('settler', row)
+        self.assertNotIn('settle_as', row)
+        self.assertEqual(self.result(lost)['outcome'], 'stopped')
+        self.assertTrue(self.result(lost)['clone_removed'])
+        self.assertFalse(os.path.lexists(record['root']))
+
     def test_run_guard_a_run_whose_runner_lives_is_left_alone(self):
         self.enable()
         self.account(usage=usage_answer(five=90))

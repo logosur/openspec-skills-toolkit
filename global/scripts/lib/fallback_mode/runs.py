@@ -27,7 +27,9 @@ except ImportError:  # copied without the toolkit lib: a project then declares n
         return False
 
 ID_RE = re.compile(r'^\d{8}-\d{6}-[0-9a-f]{6}$')
-ACTIVE = ('pending', 'running')
+# `settling`: a run that ended without its runner recording it (lost, or stopped by `run stop`) while its clone is
+# exported, imported and removed outside the queue's lock (review ten, minor 2); `settler` names the process doing it.
+ACTIVE = ('pending', 'running', 'settling')
 FINISHED = ('done', 'failed', 'blocked', 'stopped', 'cancelled')
 UNIT_PREFIX = 'fallback-run-'
 # A running run whose runner is gone is recovered by the tick only this long after it started: systemd-run may still be
@@ -333,14 +335,55 @@ def _clear_probe(cfg: dict, now: float, run_id: str) -> None:
             S.sync_flag(stored, now)
 
 
-def recover_lost(cfg: dict, now: float, rows: list[dict]) -> list[str]:
-    """End `failed` (reason `runner_lost`) every running run whose runner died without recording its end: a crash, a
-    reboot, a killed unit. Its private repository is read, its commits imported with every check of a normal end and
-    the repository removed (design D15, D16; nothing is checked out or pushed), and if it was the probe of an expired latch, the probe is
-    released so the queue does not wait for it forever. Called under the queue lock."""
-    from . import isolation
-    lost = []
+def _process_start(pid) -> int | None:
+    """The start time of process `pid` (clock ticks since boot), or None when there is no such process: with its pid
+    it names one process, never a later one that got the same pid."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    try:
+        with open(f'/proc/{pid}/stat', 'rb') as fh:
+            return int(fh.read().rsplit(b')', 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _settler() -> dict:
+    return {'pid': os.getpid(), 'start': _process_start(os.getpid())}
+
+
+def settler_alive(row: dict) -> bool:
+    """Whether the process that marked the run `settling` still lives."""
+    settler = row.get('settler')
+    if not isinstance(settler, dict):
+        return False
+    start = _process_start(settler.get('pid'))
+    return start is not None and start == settler.get('start')
+
+
+# What a settled run ends as, by how it ended.
+LOST_END = {'status': 'failed', 'reason': 'runner_lost'}
+STOPPED_END = {'status': 'stopped', 'reason': 'stopped'}
+
+
+def _claim(row: dict, end: dict) -> dict:
+    """Mark `row` `settling` by this process, to end as `end` (under the queue lock)."""
+    row.update(status='settling', settler=_settler(), settle_as=dict(end))
+    write_json(metadata_path(row['id']), row)
+    return row
+
+
+def claim_lost(cfg: dict, now: float, rows: list[dict]) -> list[dict]:
+    """Under the queue lock: mark `settling` by this process every running run whose runner died without recording
+    its end (a crash, a reboot, a killed unit), and take over every `settling` run whose settler died (its clone is
+    settled again, so its removal is never lost and the queue never waits for it). Nothing is settled here: the
+    removal of a large clone happens outside the lock (`settle_claimed`), and while it lasts no other tick or `stop`
+    takes the run, whose settler lives. The rows claimed."""
+    claimed = []
     for row in rows:
+        if row.get('status') == 'settling':
+            if not settler_alive(row):
+                claimed.append(_claim(row, row.get('settle_as') or LOST_END))
+            continue
         if row.get('status') != 'running':
             continue
         started = row.get('started_at')
@@ -348,21 +391,59 @@ def recover_lost(cfg: dict, now: float, rows: list[dict]) -> list[str]:
             continue
         if runner_alive(row) is not False:
             continue
-        try:
-            found = isolation.settle(row['id'], cfg=cfg)
-        except Exception as exc:   # the run ends failed whatever its cleanup met (review nine, major B)
-            found = isolation.unsettled(row['id'], exc)
-        row.update(status='failed', outcome='failed', reason='runner_lost', ended_at=now, runner_pid=None)
-        write_json(metadata_path(row['id']), row)
-        write_json(os.path.join(run_dir(row['id']), 'result.json'),
-                   {'id': row['id'], 'outcome': 'failed', 'reason': 'runner_lost', 'branch': row.get('branch'),
-                    'head_before': row.get('head_before'), 'head_after': found['head_after'],
-                    'new_commits': found['new_commits'], 'imported': found['imported'],
-                    'import_error': found['error'], 'clone_removed': found['clone_removed'],
-                    'authorship': found['authorship'], 'ended_at': now, **import_fields(found)})
-        _clear_probe(cfg, now, row['id'])
-        lost.append(row['id'])
-    return lost
+        claimed.append(_claim(row, LOST_END))
+    return claimed
+
+
+def _settle(run_id: str, cfg: dict | None) -> dict:
+    from . import isolation
+    try:
+        return isolation.settle(run_id, cfg=cfg)
+    except Exception as exc:   # the run ends whatever its cleanup met (review nine, major B)
+        return isolation.unsettled(run_id, exc)
+
+
+def settle_claimed(cfg: dict | None, claimed: list[dict]) -> list[tuple[str, dict]]:
+    """Outside the queue lock: export, import with every check into a quarantine ref and remove the clone of each
+    claimed run (design D15, D16; nothing is checked out or pushed). (run id, what settling found) for each."""
+    return [(row['id'], _settle(row['id'], cfg)) for row in claimed]
+
+
+def _finish(cfg: dict | None, run_id: str, found: dict, now: float) -> dict | None:
+    """Under the queue lock: end the run this process settled as its claim said, with its result; None when the run
+    is no longer this process's to end."""
+    latest = load(run_id)
+    if latest.get('status') != 'settling' or latest.get('settler') != _settler():
+        return None
+    end = latest.pop('settle_as', None) or LOST_END
+    latest.pop('settler', None)
+    status, reason = end['status'], end['reason']
+    latest.update(status=status, outcome=status, reason=reason, ended_at=now, runner_pid=None)
+    write_json(metadata_path(run_id), latest)
+    written = {'id': run_id, 'outcome': status, 'reason': reason, 'ended_at': now,
+               'head_before': latest.get('head_before'), 'head_after': found['head_after'],
+               'new_commits': found['new_commits'], 'imported': found['imported'], 'import_error': found['error'],
+               'clone_removed': found['clone_removed'], 'authorship': found['authorship'], **import_fields(found)}
+    if reason == 'runner_lost':
+        written['branch'] = latest.get('branch')
+    write_json(os.path.join(run_dir(run_id), 'result.json'), written)
+    if reason == 'runner_lost' and cfg is not None:
+        _clear_probe(cfg, now, run_id)
+    return latest
+
+
+def finish_settled(cfg: dict, now: float, settled: list[tuple[str, dict]]) -> list[str]:
+    """Under the queue lock: end each settled run. The ids ended."""
+    return [run_id for run_id, found in settled if _finish(cfg, run_id, found, now) is not None]
+
+
+def recover_lost(cfg: dict, now: float, rows: list[dict]) -> list[str]:
+    """End `failed` (reason `runner_lost`) every running run whose runner died without recording its end, and every
+    `settling` run whose settler died: its private repository is read, its commits imported with every check of a
+    normal end and the repository removed, and if it was the probe of an expired latch, the probe is released so the
+    queue does not wait for it forever. All of it in one go, called under the queue lock; the tick (`dispatch`) does
+    the same with the removal outside the lock."""
+    return finish_settled(cfg, now, settle_claimed(cfg, claim_lost(cfg, now, rows)))
 
 
 def unit_bounds(cfg: dict) -> list[str]:
@@ -384,13 +465,19 @@ def dispatch(cfg: dict, now: float, script: str) -> list[str]:
     error restores pending; a model's eventual exit status is never mistaken for systemd-run's startup status.
     """
     started = []
+    # a lost run is claimed under the queue's lock, settled outside it (removing a large clone takes time, and the
+    # claim keeps every other tick and `stop` off it) and ended under it again (review ten, minor 2)
     with locked():
+        claimed = claim_lost(cfg, now, all_runs())
+    settled = settle_claimed(cfg, claimed)
+    with locked():
+        finish_settled(cfg, now, settled)
         rows = all_runs()
-        recover_lost(cfg, now, rows)
         stored = S.read(now, cfg['state_max_age_s'])
         phase = S.latch_phase(stored, now)
         provider_ok = stored.get('provider_ok')
-        running = [row for row in rows if row.get('status') == 'running']
+        # a run another process is settling still holds its project, its worktree and its place
+        running = [row for row in rows if row.get('status') in ('running', 'settling')]
         busy_projects = {row.get('project') for row in running}
         busy_trees = {row.get('cwd') for row in running}
         for row in rows:
@@ -606,7 +693,9 @@ def logs(run_id: str) -> str:
 
 
 def stop(run_id: str, now: float) -> dict:
-    """Stop only this run's uniquely named transient unit, never a process pattern or another session."""
+    """Stop only this run's uniquely named transient unit, never a process pattern or another session. The run is
+    claimed under the queue's lock, its clone settled outside it and the run ended under it again (review ten,
+    minor 2): a large clone never keeps the queue waiting, and no tick takes the run meanwhile."""
     with locked():
         data = load(run_id)
         if data.get('status') != 'running':
@@ -619,19 +708,11 @@ def stop(run_id: str, now: float) -> dict:
         if out.returncode:
             raise RunError(f'fallback-mode: cannot stop {data["unit"]}: {out.stderr.strip()[:240]}', 1)
         latest = load(run_id)
-        if latest.get('status') == 'running':
-            from . import isolation
-            try:
-                found = isolation.settle(run_id)
-            except Exception as exc:   # the run ends stopped whatever its cleanup met (review nine, major B)
-                found = isolation.unsettled(run_id, exc)
-            # A stopped run keeps its outcome; its verified commits reach a quarantine ref only (design D17.1).
-            latest.update(status='stopped', outcome='stopped', reason='stopped', ended_at=now, runner_pid=None)
-            write_json(metadata_path(run_id), latest)
-            write_json(os.path.join(run_dir(run_id), 'result.json'),
-                       {'id': run_id, 'outcome': 'stopped', 'reason': 'stopped', 'ended_at': now,
-                        'head_before': latest.get('head_before'), 'head_after': found['head_after'],
-                        'new_commits': found['new_commits'], 'imported': found['imported'],
-                        'import_error': found['error'], 'clone_removed': found['clone_removed'],
-                        'authorship': found['authorship'], **import_fields(found)})
-        return latest
+        if latest.get('status') != 'running':
+            return latest
+        # A stopped run keeps its outcome; its verified commits reach a quarantine ref only (design D17.1).
+        _claim(latest, STOPPED_END)
+    found = _settle(run_id, None)
+    with locked():
+        ended = _finish(None, run_id, found, now)
+        return ended if ended is not None else load(run_id)
