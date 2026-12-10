@@ -2190,6 +2190,9 @@ class LauncherContextTests(LauncherTests):
                 self.assertFalse(os.path.exists(self.output), 'the CLI was started')
         # controls with the same configuration: outside every repository it starts, and in the run's own clone
         self.assertEqual(self.run_launcher('-p', 'hi').returncode, 0)
+        # a session opened by hand has a bare temporary directory; a queued run's carries its id (design D18)
+        self.assertRegex(os.path.basename(os.path.dirname(self.fake_call()['env']['TMPDIR'])),
+                         r'^fallback-cli-[a-z0-9_]{8}$')
         os.unlink(self.output)
         environ = self.env(FALLBACK_CLAUDE_BIN=self.fake, FALLBACK_MODE_FAKE_OUT=self.output,
                            FALLBACK_MODE_RUN_ID=run_id)
@@ -2200,6 +2203,8 @@ class LauncherContextTests(LauncherTests):
                              capture_output=True, text=True, env=environ, timeout=30, cwd=record['clone'])
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertTrue(os.path.exists(self.output), 'the CLI did not start in the run\'s own clone')
+        self.assertTrue(os.path.basename(os.path.dirname(self.fake_call()['env']['TMPDIR']))
+                        .startswith(f'fallback-cli-{run_id}-'), self.fake_call()['env']['TMPDIR'])
 
     def test_launcher_the_gate_of_a_reserve_process_keeps_running_and_commits_carry_no_attribution(self):
         # the settings name the gate by its absolute path (the user's settings, where it is registered today, are
@@ -6885,6 +6890,38 @@ printf 'model {escape} said\\nRESULT: done\\n'
         self.assertTrue(result['clone_removed'])
         self.assertEqual(self.git(self.repo, 'for-each-ref', 'refs/fallback'), '')
         self.assertFalse(os.path.exists(os.path.join(runs.run_dir(run_id), I.TIP)))
+
+    def test_run_output_what_the_model_writes_in_its_cli_temporary_directory_counts_toward_the_cap(self):
+        """Review seven, minor 1: the launcher's temporary directory (the CLI's `TMPDIR` and private home) carries
+        the run id, and the model's disk watchdog counts it with the clone: a model that fills only its `TMPDIR` is
+        stopped with `disk_cap` like one that fills its clone."""
+        self.enable()
+        root = B.runs_temp_root()
+        self.launcher(f'd="{root}/fallback-cli-$FALLBACK_MODE_RUN_ID-test"\n'
+                      'mkdir -p "$d"\n'
+                      'for i in 1 2 3 4 5 6; do head -c 524288 /dev/zero > "$d/part-$i.bin"; done\n'
+                      'printf "model output\\nRESULT: done\\n"\nsleep 20')
+        run_id = self.add(check='echo CHECK-RAN')
+        self.addCleanup(shutil.rmtree, os.path.join(root, f'fallback-cli-{run_id}-test'), True)
+        self.patch_config({'runs': {'disk_max_mib': 1, 'disk_min_free_mib': 1}})
+        cfg = C.load()
+        started = time.monotonic()
+        with mock.patch.object(RUN, 'DISK_POLL_S', 0.2):
+            result = RUN.execute(run_id, cfg, NOW)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual((result['outcome'], result['reason']), ('failed', 'disk_cap'), result)
+        self.assertNotIn('CHECK-RAN', result['output'])
+        # only the run's own: another run's temporary directory, and a link with the run's prefix, are not its
+        other = os.path.join(root, 'fallback-cli-20261210-000000-0ffff0-x')
+        os.makedirs(other, exist_ok=True)
+        self.addCleanup(shutil.rmtree, other, True)
+        link = os.path.join(root, f'fallback-cli-{run_id}-link')
+        os.symlink(self.tmp, link)
+        self.addCleanup(os.unlink, link)
+        self.assertEqual(B.cli_temporaries(run_id), [os.path.join(root, f'fallback-cli-{run_id}-test')])
+        self.assertEqual(B.cli_temporaries('../x'), [])
+        self.assertEqual(B.cli_temporary_prefix('../x'), 'fallback-cli-')
+        self.assertEqual(B.cli_temporary_prefix(run_id), f'fallback-cli-{run_id}-')
 
     def test_run_output_logs_prints_a_bounded_regular_file_only(self):
         run_id = self.add()
