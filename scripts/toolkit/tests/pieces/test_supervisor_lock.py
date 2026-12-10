@@ -3505,13 +3505,46 @@ class SubprojectClosingTest(SubprojectSessionsBase):
             self.assertNotIn('local_old_marketing_box', found, scope)
         self.assertIn('local_main_worker', self.closable('main')[1])
 
-    def test_a_supervisor_whose_scope_cannot_be_resolved_is_closable_by_no_scope(self):
-        # titled as a supervisor of a sibling scope, but registered in no lock and assigned to nothing
-        self.session('local_ghost', title='Supervisora de demo-repo \u00b7 marketing')
-        for scope in ('main', 'marketing', 'app-web'):
+    def test_a_session_that_owns_a_live_lock_of_another_scope_is_never_closable_by_the_assigned_scope(self):
+        # the explicit assignment wins the resolver, so only the id-based defence keeps the owner of the live
+        # `marketing` lock out of `app-web`'s closable list
+        self.session('local_marketing')
+        r = self.run_cli('assign', '--dir', self.repo_path, '--session', 'local_marketing', '--subproject', 'app-web')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('local_marketing', self.ids('app-web'))
+        self.assertNotIn('local_marketing', self.closable('app-web')[1])
+        self.assertNotIn('local_marketing', self.closable('main')[1])
+
+    def test_a_ghost_supervisor_is_closable_only_by_the_scope_it_is_titled_for(self):
+        # titled as a supervisor of `marketing`, but registered in no lock and assigned to nothing: a superseded
+        # supervisor of that scope. Its own scope may close it (or `release` would count it open for ever); no other can.
+        self.session('local_ghost', title='Supervisora de demo-repo \u00b7 marketing', cwd=os.path.join(self.repo_path, 'marketing'))
+        self.assertIn('local_ghost', self.closable('marketing')[1])
+        for scope in ('main', 'app-web'):
             self.assertNotIn('local_ghost', self.closable(scope)[1], scope)
-        # a plain worker is still closable: only a supervision title is protected
+        # the root title belongs to main
+        self.session('local_root_ghost', title='Supervisora de demo-repo')
+        self.assertIn('local_root_ghost', self.closable('main')[1])
+        for scope in ('marketing', 'app-web'):
+            self.assertNotIn('local_root_ghost', self.closable(scope)[1], scope)
+        # a plain worker is still closable
         self.assertIn('local_main_worker', self.closable('main')[1])
+
+    def test_an_id_registered_by_two_locks_belongs_to_the_live_one(self):
+        old = (datetime.now().timestamp() - 3600)
+        stale_stamp = datetime.fromtimestamp(old).astimezone().isoformat(timespec='seconds')
+        for stale_scope, live_scope in (('app-web', 'marketing'), ('marketing', 'app-web')):
+            for scope in (stale_scope, live_scope):
+                record = self.scoped_record(scope)
+                record['closer'] = 'local_shared'
+                record['heartbeat'] = stale_stamp if scope == stale_scope else datetime.now().astimezone().isoformat(timespec='seconds')
+                self.write_scoped_record(scope, record)
+            r = self.module_run(f"""
+lock = load('supervisor_lock')
+p = lock._module('projects').resolve({self.repo_path!r})
+print(lock._module('subprojects').registered_scopes(p)['local_shared'])
+""")
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, live_scope), r.stderr)
 
     def test_the_closable_cache_of_a_scope_never_holds_a_sibling_supervisor(self):
         self.session('local_app-web')

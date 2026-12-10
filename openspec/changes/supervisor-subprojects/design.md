@@ -122,7 +122,11 @@ pure function. `assign` records the caller's deliberate choice; no watcher rewri
 not assigned by `acquire`: step 1b covers it, so a supervisor opened at the repository root never reads as main. As a
 second line of defence `closable` and the idle-block check also skip every session that owns or ever owned a lock of
 another scope (live, stale or in the release history) and every session titled as a supervisor of the repository that
-no lock registers: closing a supervisor is the business of itself and the developer, never of a sibling scope.
+no lock registers: closing a supervisor is the business of itself and the developer, never of a sibling scope. The title
+rule skips the caller's own scope, so a superseded supervisor of that scope stays a candidate and `release` can finish.
+Limits: the release history is read only in its last 256 KiB (a very old supervisor may become a candidate again) and
+records only the owner and the questions session (a closing or reports session of a released lock is not covered). A
+session two locks register resolves to the live one.
 
 `collect_sessions`, `open`, `closable`, closer operations, watcher signals, Stop and ask gates and cloud ownership all
 use this resolver. `sessions --all-subprojects` lists all repository sessions with a `subproject` column/field; a
