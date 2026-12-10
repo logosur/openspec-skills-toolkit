@@ -6,6 +6,7 @@ keeps launch failures outside state.json so an old episode is never revived by a
 """
 from __future__ import annotations
 
+import fcntl
 import fnmatch
 import json
 import os
@@ -13,6 +14,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from urllib.parse import urlparse
 
@@ -369,7 +371,8 @@ def runs_temp_root() -> str:
 
 def run_temporary(prefix: str) -> str:
     """A new private directory for one run (or its check) under `runs_temp_root()`, created 0700 in a 0700 parent
-    owned by the user; ValueError when the parent is not one."""
+    owned by the user and held by this process until `remove_tree` (design D18.9); ValueError when the parent is not
+    one."""
     root = runs_temp_root()
     try:
         os.mkdir(root, 0o700)
@@ -380,13 +383,122 @@ def run_temporary(prefix: str) -> str:
         raise ValueError(f'the temporary root of reserve runs is not a directory of this user: {root}')
     if stat.S_IMODE(info.st_mode) != 0o700:
         os.chmod(root, 0o700)
-    return os.path.realpath(tempfile.mkdtemp(prefix=prefix, dir=root))
+    path = os.path.realpath(tempfile.mkdtemp(prefix=prefix, dir=root))
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as exc:
+        raise ValueError(f'cannot hold the new temporary directory: {exc}') from exc
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        os.close(fd)
+        raise ValueError(f'cannot hold the new temporary directory: {exc}') from exc
+    _HELD[path] = fd
+    return path
+
+
+# The temporary directories this process made, each held by an exclusive lock on an open descriptor of it (closed on
+# exec, so no child holds it): the lock goes when the process ends however it ends, and a directory nobody holds is
+# one no living process uses (design D18.9).
+_HELD: dict[str, int] = {}
+
+
+def writable_directory(path: str) -> bool:
+    """Make the directory `path` itself (never a link's target) readable, writable and searchable by its owner: a
+    descriptor opened with `O_PATH | O_NOFOLLOW | O_DIRECTORY` names that directory only (it opens even when the
+    run left it mode 000), and the change goes through that descriptor's `/proc/self/fd` entry."""
+    try:
+        fd = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return False
+    try:
+        os.chmod(f'/proc/self/fd/{fd}', 0o700)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def _removal_retry(function, path, _info):
+    """`rmtree`'s error handler: a run may have taken the permissions away from any directory it wrote; the
+    directory that holds `path` and `path` itself are made usable again, without following a link, and the step is
+    repeated once."""
+    for directory in (os.path.dirname(path), path):
+        if os.path.isdir(directory) and not os.path.islink(directory):
+            writable_directory(directory)
+    try:
+        if function in (os.rmdir, os.unlink) or getattr(function, '__name__', '') in ('rmdir', 'unlink'):
+            function(path)
+        elif os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, **REMOVAL_HANDLER)
+    except OSError:
+        pass
+
+
+REMOVAL_HANDLER = {'onexc': _removal_retry} if sys.version_info >= (3, 12) else {'onerror': _removal_retry}
+
+
+def remove_tree(path: str) -> bool:
+    """Remove the directory `path` and everything in it, never through a link, whatever modes the run left (design
+    D15.7, D18.9), and drop this process's hold on it. True when it is gone."""
+    try:
+        for _attempt in range(3):
+            if not os.path.lexists(path):
+                break
+            if os.path.islink(path) or not os.path.isdir(path):
+                os.unlink(path)
+                continue
+            writable_directory(path)
+            shutil.rmtree(path, **REMOVAL_HANDLER)
+    except OSError:
+        pass
+    finally:
+        fd = _HELD.pop(path, None)
+        if fd is not None:
+            os.close(fd)
+    return not os.path.lexists(path)
+
+
+def sweep_temporary(path: str) -> bool | None:
+    """Remove a run temporary directory that no living process holds: None (and nothing touched) while its maker
+    holds it, else whether it is gone. The lock is taken without waiting and kept while it is removed."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return not os.path.lexists(path)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return None
+        return remove_tree(path)
+    finally:
+        os.close(fd)
 
 
 # The launcher's own temporary directory (the CLI's private home and its `TMPDIR`). A queued run's carries the run id,
-# so the runner's disk watchdog finds it and counts it with the clone (design D18).
+# so the runner's disk watchdog finds it and counts it with the clone (design D18). The check's carries it too, and
+# the runner removes both when the phase ends; the queue sweeps what a killed process left (design D18.9).
 CLI_TEMPORARY_PREFIX = 'fallback-cli-'
+CHECK_TEMPORARY_PREFIX = 'fallback-check-'
 _RUN_ID = re.compile(r'^\d{8}-\d{6}-[0-9a-f]{6}$')
+_RUN_ID_LENGTH = 22
+
+
+def check_temporary_prefix(run_id: str = '') -> str:
+    """The prefix of a check's temporary directory: `fallback-check-<run id>-` for a queued run, else the bare one."""
+    return f'{CHECK_TEMPORARY_PREFIX}{run_id}-' if _RUN_ID.match(run_id or '') else CHECK_TEMPORARY_PREFIX
+
+
+def temporary_run_id(name: str) -> str:
+    """The run id a launcher or check temporary directory's name carries, or ''."""
+    for prefix in (CLI_TEMPORARY_PREFIX, CHECK_TEMPORARY_PREFIX):
+        if name.startswith(prefix):
+            tag = name[len(prefix):len(prefix) + _RUN_ID_LENGTH]
+            if _RUN_ID.match(tag) and name[len(prefix) + _RUN_ID_LENGTH:len(prefix) + _RUN_ID_LENGTH + 1] == '-':
+                return tag
+    return ''
 
 
 def cli_temporary_prefix(run_id: str = '') -> str:

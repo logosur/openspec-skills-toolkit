@@ -10,6 +10,7 @@ real usage endpoint are never touched. All values are synthetic.
 """
 import copy
 import contextlib
+import functools
 import errno
 import importlib.machinery
 import importlib.util
@@ -1959,6 +1960,24 @@ os.symlink("/etc/hostname", os.path.join(log, "stray.log"))
                          [f'127.0.0.1:{self.server.server.server_address[1]}'])
         self.assertNotEqual(call['env']['TMPDIR'], self.tmp)
         self.assertFalse(os.path.exists(call['env']['TMPDIR']), 'the private temporary directory is removed on exit')
+
+    def test_launcher_removes_its_temporary_directory_whatever_modes_the_cli_left(self):
+        """Review eight, major 2: the launcher removes its temporary directory with the module's removal (modes
+        restored through a descriptor, without following a link), so a CLI that leaves a `chmod 000` directory in its
+        `TMPDIR` leaves nothing behind."""
+        self.set_config({'enabled': True, 'provider': self.provider()})
+        with open(self.fake, 'a') as fh:
+            fh.write('hidden = os.path.join(os.environ["TMPDIR"], "hidden")\n'
+                     'os.makedirs(os.path.join(hidden, "deeper"))\n'
+                     'open(os.path.join(hidden, "deeper", "data"), "w").write("x" * 4096)\n'
+                     'os.chmod(os.path.join(hidden, "deeper"), 0)\n'
+                     'os.chmod(hidden, 0)\n')
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        temporary = os.path.dirname(self.fake_call()['env']['TMPDIR'])
+        self.assertTrue(os.path.basename(temporary).startswith(B.CLI_TEMPORARY_PREFIX), temporary)
+        self.addCleanup(lambda: os.path.lexists(temporary) and B.remove_tree(temporary))
+        self.assertFalse(os.path.lexists(temporary), 'the launcher left its temporary directory')
 
     def test_launcher_file_tool_denies_cover_configured_paths_and_write_boundary(self):
         denied = os.path.join(self.tmp, 'denied-store')
@@ -7046,6 +7065,9 @@ printf 'model {escape} said\\nRESULT: done\\n'
         self.assertLess(time.monotonic() - started, 15)
         self.assertEqual((result['outcome'], result['reason']), ('failed', 'disk_cap'), result)
         self.assertNotIn('CHECK-RAN', result['output'])
+        # the runner removed it once the model's group was gone (review eight, major 2)
+        self.assertEqual(B.cli_temporaries(run_id), [])
+        os.makedirs(os.path.join(root, f'fallback-cli-{run_id}-test'))
         # only the run's own: another run's temporary directory, and a link with the run's prefix, are not its
         other = os.path.join(root, 'fallback-cli-20261210-000000-0ffff0-x')
         os.makedirs(other, exist_ok=True)
@@ -7268,6 +7290,104 @@ class RunDiskBoundTests(RunBase):
         # a plain process that holds nothing deleted is not stopped
         taken, stopped, output = self.watched_run('import time\ntime.sleep(3)\nprint("ENDED")\n', disk_max_mib=64)
         self.assertEqual((stopped, output.strip()), (None, 'ENDED'))
+
+    def own_temp_root(self):
+        """The run temporaries' root moved into this test's directory: the machine's own is never swept here."""
+        base = os.path.join(self.tmp, 'temp-base')
+        os.makedirs(base)
+        patch = mock.patch.object(B, 'temporary_base', return_value=base)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return B.runs_temp_root()
+
+    HIDE_IN = ('mkdir -p "$1/hidden/deeper" "$1/many"\n'
+               'i=0; while [ $i -lt 400 ]; do : > "$1/many/f$i"; i=$((i+1)); done\n'
+               'head -c 65536 /dev/zero > "$1/hidden/deeper/data"\n'
+               'chmod 000 "$1/hidden/deeper" "$1/hidden"\n')
+
+    def test_disk_the_runner_removes_what_the_launcher_and_the_check_left_whatever_their_modes(self):
+        """Review eight, major 2: when the model's process group is gone (a stop, a launcher killed with SIGKILL),
+        the runner removes the launcher's temporary directory, and after the check its own, whatever modes they
+        left: nothing of the run stays under the run temporaries' root."""
+        if not shutil.which('bwrap'):
+            self.skipTest('bubblewrap is not installed')
+        self.enable()
+        root = self.own_temp_root()
+        for ending, body in (('killed', 'kill -KILL $$'), ('stopped', 'trap "" TERM; sleep 30')):
+            with self.subTest(ending=ending):
+                self.launcher(f'hide() {{\n{self.HIDE_IN}}}\n'
+                              f'd="{root}/fallback-cli-$FALLBACK_MODE_RUN_ID-test"\n'
+                              'mkdir -p "$d" && hide "$d"\n'
+                              'printf "Hide\\n" > .fallback-commit-message\n'
+                              f'printf "model output\\nRESULT: done\\n"\n{body}')
+                run_id = self.add(check='mkdir -p "$TMPDIR/hidden/deeper"; : > "$TMPDIR/hidden/deeper/f"; '
+                                        'chmod 000 "$TMPDIR/hidden/deeper" "$TMPDIR/hidden"; echo CHECK-RAN')
+                cfg = C.load()
+                cfg['runs'] = dict(cfg['runs'], timeout_min=0.05)
+                with mock.patch.object(RUN, '_kill_group', functools.partial(RUN._kill_group, grace=0.5)) \
+                        if ending == 'stopped' else contextlib.nullcontext():
+                    result = RUN.execute(run_id, cfg, NOW)
+                if ending == 'killed':
+                    self.assertIn('CHECK-RAN', result['output'])   # the check ran, and left its hidden directory
+                self.assertEqual(B.cli_temporaries(run_id), [])
+                self.assertEqual([name for name in os.listdir(root) if run_id in name], [])
+                self.finish(run_id, result['outcome'])
+
+    def test_disk_the_queue_sweeps_temporaries_no_living_process_holds(self):
+        """Review eight, major 2: the queue's sweep removes a launcher or check temporary directory of one of its
+        runs that has ended once no living process holds it (the runner killed outright left it), whatever modes it
+        has; never one its maker still holds, one younger than its grace, one of a running run, one of a run this
+        queue does not know (another queue's, a test's), one without a run id (an interactive launcher's) or a
+        private clone."""
+        root = self.own_temp_root()
+        old = NOW - runs.TEMP_SWEEP_GRACE_S - 10
+
+        def made(name, age=old):
+            path = os.path.join(root, name)
+            os.makedirs(os.path.join(path, 'hidden'))
+            write_file(os.path.join(path, 'hidden', 'data'), 'x')
+            os.chmod(os.path.join(path, 'hidden'), 0)
+            self.addCleanup(lambda: os.path.lexists(path) and B.remove_tree(path))
+            os.utime(path, (age, age))
+            return path
+        os.makedirs(root, mode=0o700)
+        ended = made('fallback-cli-20261210-000000-0aaaa0-x1')
+        check = made('fallback-check-20261210-000000-0aaaa0-x2')
+        bare = made('fallback-cli-x3')
+        running = made('fallback-cli-20261210-000000-0bbbb0-x4')
+        young = made('fallback-check-20261210-000000-0aaaa0-x5', age=NOW - 5)
+        clone = made('fallback-repo-20261210-000000-0aaaa0-x6')
+        unknown = made('fallback-cli-20261210-000000-0dddd0-x8')
+        held = B.run_temporary(B.cli_temporary_prefix('20261210-000000-0cccc0'))   # held by this process
+        os.utime(held, (old, old))
+        holder = subprocess.Popen([sys.executable, '-c', 'import fcntl, os, sys, time\n'
+                                   'fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)\n'
+                                   'fcntl.flock(fd, fcntl.LOCK_EX)\nprint("HELD", flush=True)\ntime.sleep(60)',
+                                   made('fallback-check-20261210-000000-0cccc0-x7')], stdout=subprocess.PIPE,
+                                  text=True)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline().strip(), 'HELD')
+        rows = [{'id': '20261210-000000-0aaaa0', 'status': 'failed'},
+                {'id': '20261210-000000-0bbbb0', 'status': 'running'},
+                {'id': '20261210-000000-0cccc0', 'status': 'pending'}]
+        with mock.patch.object(runs.time, 'time', return_value=NOW):
+            removed = runs.sweep_temporaries(rows)
+        self.assertEqual(removed, sorted(os.path.basename(path) for path in (ended, check)))
+        for path in (ended, check):
+            self.assertFalse(os.path.lexists(path), path)
+        held_by_another = os.path.join(root, 'fallback-check-20261210-000000-0cccc0-x7')
+        for path in (bare, running, young, clone, unknown, held, held_by_another):
+            self.assertTrue(os.path.isdir(path), path)
+        # the holder gone, its directory goes at the next sweep; ours goes with `remove_tree`
+        holder.kill()
+        holder.wait()
+        with mock.patch.object(runs.time, 'time', return_value=NOW):
+            self.assertEqual(runs.sweep_temporaries(rows), ['fallback-check-20261210-000000-0cccc0-x7'])
+        self.assertTrue(B.remove_tree(held))
+        self.assertEqual(B.temporary_run_id('fallback-check-20261210-000000-0aaaa0-x2'), '20261210-000000-0aaaa0')
+        self.assertEqual(B.temporary_run_id('fallback-cli-20261210-000000-0aaaa0x'), '')
+        self.assertEqual(B.temporary_run_id('fallback-cli-x3'), '')
 
 class HermeticGitTests(unittest.TestCase):
     """A cloud environment exports the owner's identity in `GIT_AUTHOR_*` and `GIT_COMMITTER_*` (and may name a
