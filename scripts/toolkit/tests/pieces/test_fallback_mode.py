@@ -1608,6 +1608,23 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         with open(self.output) as fh:
             return json.load(fh)
 
+    @staticmethod
+    def gate_assignments(settings):
+        """The variables the gate's hook command sets for the gate alone (`env [-u NAME]… NAME=value… <bound> …`)."""
+        words = shlex.split(settings['hooks']['PreToolUse'][0]['hooks'][0]['command'])
+        assert words[0] == 'env', words[:3]
+        found, index = {}, 1
+        while index < len(words):
+            if words[index] == '-u':
+                index += 2
+                continue
+            name, equals, value = words[index].partition('=')
+            if not equals or name.startswith('/'):
+                break
+            found[name] = value
+            index += 1
+        return found
+
     def test_launcher_configures_the_provider_model_on_every_tier(self):
         out = self.run_launcher('-p', 'hi')
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -1710,7 +1727,9 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         """Design D18: the gate of a reserve process writes its records in the launcher's temporary directory, out of
         the run's reach; the launcher appends them to the module's logs once the CLI ends, each at most 256 KiB."""
         with open(self.fake, 'a') as fh:
-            fh.write('''log = os.environ["FALLBACK_MODE_GATE_LOG"]
+            fh.write('''import shlex
+hook = json.loads(sys.argv[sys.argv.index("--settings") + 1])["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+(log,) = [word.split("=", 1)[1] for word in shlex.split(hook) if word.startswith("FALLBACK_MODE_GATE_LOG=")]
 with open(os.path.join(log, "denials.log"), "w") as fh:
     fh.write("synthetic denial\\n")
 with open(os.path.join(log, "errors.log"), "w") as fh:
@@ -2078,20 +2097,24 @@ class LauncherContextTests(LauncherTests):
         # its own directory next to the run's temporary one (design D17.3: outside every place the run may write)
         self.assertEqual(os.path.dirname(home), os.path.dirname(os.path.realpath(call['env']['TMPDIR'])))
         self.assertNotEqual(home, os.path.realpath(call['env']['TMPDIR']))
-        # only the three locations the gate of the child needs name the user's side of the machine (in a real install
-        # they are under the user's home); the sandbox denies the run the config piece and the question queue
-        named = {'CLAUDE_TOOLKIT_CONFIG_DIR', 'FALLBACK_MODE_HOME', 'ASK_QUEUE_DIR'}
-        self.assertEqual(call['env']['ASK_QUEUE_DIR'],
+        # no variable of the CLI names the user's side of the machine (review seven, minor 3): the locations the
+        # gate needs (in a real install under the user's home) reach only its hook command, even when the caller's
+        # environment carries them (here FALLBACK_MODE_HOME and CLAUDE_TOOLKIT_CONFIG_DIR, both on the allow-list)
+        self.assertEqual(os.environ['FALLBACK_MODE_HOME'], self.state_dir)
+        self.assertNotIn(os.path.realpath(self.home), json.dumps(call['env']))
+        gate_only = {'CLAUDE_TOOLKIT_CONFIG_DIR', 'FALLBACK_MODE_HOME', 'ASK_QUEUE_DIR', 'FALLBACK_MODE_GATE_LOG',
+                     'FALLBACK_MODE_TOKEN_FILE', 'FALLBACK_MODE_WORK_ROOT', 'FALLBACK_MODE_RUN_ID', 'XDG_RUNTIME_DIR'}
+        self.assertFalse(gate_only & set(call['env']), sorted(call['env']))
+        gate = self.gate_assignments(settings)
+        self.assertEqual(gate['ASK_QUEUE_DIR'],
                          os.path.realpath(os.path.join(self.home, '.claude', 'state', 'ask-queue')))
-        self.assertNotIn(os.path.realpath(self.home),
-                         json.dumps({key: value for key, value in call['env'].items() if key not in named}))
         written = [os.path.relpath(os.path.join(base, name), self.home)
                    for base, _dirs, names in os.walk(self.home) for name in names]
         self.assertEqual(written, [os.path.join('.claude', 'hooks', 'fallback-gate')],
                          'the launcher wrote into the user\'s home')
-        # the child still finds the machine's config piece and keeps the module's records with its state
-        self.assertEqual(call['env']['CLAUDE_TOOLKIT_CONFIG_DIR'], self.config_dir)
-        self.assertEqual(call['env']['FALLBACK_MODE_HOME'], self.state_dir)
+        # the gate in the child still finds the machine's config piece and keeps the module's records with its state
+        self.assertEqual(gate['CLAUDE_TOOLKIT_CONFIG_DIR'], self.config_dir)
+        self.assertEqual(gate['FALLBACK_MODE_HOME'], self.state_dir)
         for key in ('ANTHROPIC_MODEL', 'ANTHROPIC_BASE_URL', 'CLAUDE_FALLBACK_RUN', 'PATH'):
             self.assertIn(key, call['env'])
 
@@ -2215,16 +2238,25 @@ class LauncherContextTests(LauncherTests):
         # bounded by `timeout` well inside the hook's own limit, and blocking whenever the gate does not answer in
         # time (the CLI lets a call through when a hook outlives its timeout: design D14.6)
         bound = shutil.which('timeout', path=os.pathsep.join([call['env']['PATH'], os.defpath]))
-        gate_command = (f'{bound} -k 5 60 python3 -I {self.gate} || {{ echo \'fallback-gate: the gate did not decide '
-                        'within 60s or failed; in a reserve process an unjudged call is forbidden.\' >&2; exit 2; }')
+
+        def expected(call):
+            # the locations only the gate needs are its hook's own assignments, never the CLI's (review seven, minor 3)
+            assignments = {'CLAUDE_TOOLKIT_CONFIG_DIR': self.config_dir, 'FALLBACK_MODE_HOME': self.state_dir,
+                           'ASK_QUEUE_DIR': os.path.realpath(os.path.join(self.home, '.claude', 'state', 'ask-queue')),
+                           'FALLBACK_MODE_TOKEN_FILE': '',
+                           'FALLBACK_MODE_GATE_LOG': os.path.join(os.path.dirname(call['env']['TMPDIR']), 'gate-log')}
+            return ('env ' + ' '.join(shlex.quote(f'{key}={value}') for key, value in assignments.items())
+                    + f' {bound} -k 5 60 python3 -I {self.gate} || {{ echo \'fallback-gate: the gate did not decide '
+                    'within 60s or failed; in a reserve process an unjudged call is forbidden.\' >&2; exit 2; }')
+        gate_command = expected(call)
         self.assertEqual(hook, {'type': 'command', 'command': gate_command, 'timeout': 120})
         self.assertNotIn(os.path.realpath(call['env']['HOME']), hook['command'])
         # the authorship rule's gate, where it is installed, runs in the reserve process too
         authorship = os.path.join(self.home, '.claude', 'hooks', 'commit-authorship-gate')
         open(authorship, 'w').close()
-        settings, _call = self.built_settings()
+        settings, call = self.built_settings()
         commands = [entry['command'] for entry in settings['hooks']['PreToolUse'][0]['hooks']]
-        self.assertEqual(commands[0], gate_command)
+        self.assertEqual(commands[0], expected(call))
         self.assertEqual(len(commands), 2)
         # isolated Python, and the git it runs for a reused message reads no system or global configuration and
         # gets the relay's safe settings over the clone's own (design D17, consumer table)
@@ -2303,11 +2335,12 @@ class LauncherContextTests(LauncherTests):
             service='stub.service', start_wait_s=1,
             auth={'token_file': '~/secrets/reserve.env', 'token_env': 'RESERVE_TOKEN'})})
         settings, call = self.built_settings(env={'FALLBACK_MODE_TOKEN_FILE': '/caller/chosen'})
-        self.assertEqual(call['env']['FALLBACK_MODE_TOKEN_FILE'], os.path.realpath(token))
+        self.assertNotIn('FALLBACK_MODE_TOKEN_FILE', call['env'])   # the gate's alone, in its hook command
+        self.assertEqual(self.gate_assignments(settings)['FALLBACK_MODE_TOKEN_FILE'], os.path.realpath(token))
         self.assertIn(os.path.realpath(token), settings['sandbox']['filesystem']['denyRead'])
         # in the child, with its private home, the gate's redaction finds the same file
         with mock.patch.dict(os.environ, {'HOME': call['env']['HOME'], 'CLAUDE_FALLBACK_RUN': '1',
-                                          'FALLBACK_MODE_TOKEN_FILE': call['env']['FALLBACK_MODE_TOKEN_FILE']}):
+                                          'FALLBACK_MODE_TOKEN_FILE': os.path.realpath(token)}):
             self.assertEqual(RED.token_file(C.load()), os.path.realpath(token))
             self.assertEqual(RED.redact("echo synthetic-reserve-token"), "echo [credential]")
 

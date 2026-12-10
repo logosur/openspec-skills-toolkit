@@ -47,8 +47,8 @@ DEFAULTS = {
         # `body_regex` is not empty, a body that matches it. 402 is provisional (evidence/probes.md, 0.4).
         'credit_refusal_pattern': {'statuses': [402], 'body_regex': ''},
     },
-    # The launcher's own environment. The CLI's is narrower: no variable of the desktop session reaches it whatever
-    # this list says (claude-fallback, NEVER_IN_CHILD; design D18).
+    # The launcher's own environment. The CLI's is narrower: no variable of the desktop session and no location only
+    # the gate needs reaches it whatever this list says (claude-fallback, NEVER_IN_CHILD; design D18).
     'env_keep': ['HOME', 'USER', 'LOGNAME', 'PATH', 'SHELL', 'LANG', 'LC_*', 'TERM', 'COLORTERM', 'TMPDIR', 'XDG_*',
                  'HEAVY_JOB_ID', 'CLAUDE_TOOLKIT_CONFIG_DIR', 'FALLBACK_MODE_*'],
     'sandbox': {
