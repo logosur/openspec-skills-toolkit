@@ -496,7 +496,8 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
   works, `RLIMIT_FSIZE` (P3; D18.4). Check: `RunOutputTests.test_run_output_a_run_that_fills_its_clone_is_stopped`.
 - [x] 19.4 Lever 2: the whole CLI inside the launcher's bubblewrap with the network shared; the nested probe refuses
   with exit 3 where nesting fails; the gate's records relayed bounded (P4; D18.5). Check:
-  `LauncherTests.test_launcher_runs_the_whole_cli_inside_an_outer_sandbox_with_the_network_shared`,
+  `LauncherTests.test_launcher_runs_the_whole_cli_inside_an_outer_sandbox_without_the_host_network` (the network
+  shared until 19.10),
   `LauncherTests.test_launcher_refuses_with_exit_3_where_a_sandbox_cannot_start_inside_another`,
   `LauncherTests.test_launcher_relays_the_gates_records_to_the_module_bounded`,
   `LauncherContextRealCliTests.test_launcher_real_cli_sends_no_canary_of_the_machine_context` (both layers) and
@@ -523,6 +524,47 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
   (stub, forced check, no provider request) and
   `LauncherTests.test_launcher_with_the_hosts_own_bubblewrap_refuses_with_exit_3_where_it_cannot_nest` (real
   bubblewrap, skipped where it can nest). Evidence: the three failures of the cloud run 20261210-121135-6f3e.
+- [x] 19.9 The seventh review, major 1: the check runs under the disk watchdog (clone and its temporary directory),
+  `RLIMIT_FSIZE` and `RLIMIT_AS` (`runs.check_memory_max_mib`); after a disk stop of the model nothing is checked,
+  exported or imported (D18.8). Check: `RunOutputTests.test_run_output_the_check_writes_no_file_past_the_cap_and_has_a_memory_bound`,
+  `RunOutputTests.test_run_output_a_check_that_fills_the_disk_is_stopped`,
+  `RunOutputTests.test_run_output_a_run_stopped_for_disk_is_not_checked_exported_or_imported` (each fails without
+  its change). Evidence: the reviewer's disk1 and disk2 scenarios, before `written_mib 700` and reason `import`,
+  after `EFBIG` at 64 MiB and `disk_cap` with `check_exit 126`, nothing imported, clone removed.
+- [x] 19.10 The seventh review, major 2: `GIT_ALLOW_PROTOCOL` set in every hardened git; no variable of the desktop
+  session reaches the CLI; the outer sandbox has no network of the host and reaches the provider through the
+  launcher's socket relay (D18.8). Check:
+  `LauncherContextTests.test_launcher_the_authorship_hook_git_runs_no_transport_the_clone_allows`,
+  `LauncherContextTests.test_launcher_the_hardened_git_of_the_hooks_and_the_runner_runs_no_transport`,
+  `LauncherTests.test_launcher_the_cli_gets_no_variable_of_the_desktop_session`,
+  `LauncherTests.test_launcher_runs_the_whole_cli_inside_an_outer_sandbox_without_the_host_network`,
+  `ProviderRelayTests.test_relay_reaches_the_provider_and_nothing_else`,
+  `ProviderRelayTests.test_relay_the_outer_sandbox_reaches_no_service_of_the_host_and_the_provider_through_the_relay`
+  (each fails without its change) and `LauncherContextRealCliTests` (11 tests, the real CLI through the relay).
+  Evidence: the reviewer's `chain.py … outer`, before two markers (`Seccomp: 0`, X11 `ACCEPTED`), after none; with
+  the git change removed the markers come back with X11 `Connection refused`.
+- [x] 19.11 The seventh review, minor 1: a queued run's launcher directory carries the run id and the model's
+  watchdog counts it (D18.8). Check:
+  `RunOutputTests.test_run_output_what_the_model_writes_in_its_cli_temporary_directory_counts_toward_the_cap`,
+  `LauncherContextTests.test_launcher_refuses_to_start_in_a_repository_outside_its_runs_clone`. Evidence: the
+  reviewer's disk1 (`model-tmpdir`), before 400 MiB written and 70 s unstopped, after `disk_cap` at the first poll.
+- [x] 19.12 The seventh review, minor 2: the disk walk opens each directory with `O_NOFOLLOW | O_DIRECTORY`
+  relative to its parent and lists it through the descriptor (D18.8). Check:
+  `RunOutputTests.test_run_output_the_disk_walk_follows_no_directory_swapped_for_a_link` (a mocked swap; the
+  previous walk counted the 4 MiB outside tree).
+- [x] 19.13 The seventh review, minor 3: the locations only the gate needs reach its hook command alone (D18.8).
+  Check: `LauncherContextTests.test_launcher_the_childs_home_is_the_private_one`,
+  `LauncherContextTests.test_launcher_the_gate_of_a_reserve_process_keeps_running_and_commits_carry_no_attribution`,
+  `LauncherContextTests.test_launcher_hands_the_resolved_token_path_to_the_reserve_process`,
+  `LauncherTests.test_launcher_relays_the_gates_records_to_the_module_bounded`. Evidence: the reviewer's env1, before
+  `ASK_QUEUE_DIR`, `CLAUDE_TOOLKIT_CONFIG_DIR`, `FALLBACK_MODE_HOME`, `XDG_RUNTIME_DIR`, `DISPLAY`, `XAUTHORITY`
+  and `DBUS_SESSION_BUS_ADDRESS` in the CLI's environment, after none of them; the gate still refuses the real
+  question queue.
+- [x] 19.14 The seventh review, minor 4: the module's 0755 entry points committed executable; the export keeps a
+  bounded tail of its git's output; a failed check's commit stays in quarantine, written in D18.8. Check:
+  `InstallTests.test_install_every_entry_point_the_module_installs_executable_is_executable_in_git`,
+  `RunOutputTests.test_run_output_the_export_keeps_a_bounded_tail_of_its_gits_output` (544 MB peak before, bounded
+  after).
 
 ## 13. On the context, on a real reserve provider
 
