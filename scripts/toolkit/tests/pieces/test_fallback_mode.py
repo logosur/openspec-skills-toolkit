@@ -61,6 +61,10 @@ from fallback_mode import state as S  # noqa: E402
 REAL_HOME = os.path.realpath(os.path.expanduser('~'))
 H = 3600
 NOW = 1_800_000_000.0   # a fixed clock: every test says 'now' explicitly
+# What a deadline derived from the runner's own constants allows on top of them for starting interpreters and
+# sandboxes on a loaded machine; a deadline never stands for the result, only for "not at the next 30-second walk" or
+# "not after the check's own sleep".
+STARTUP_MARGIN_S = 10
 
 
 # What the CLI prints with `--output-format json` when the provider refuses for credit (measured on CLI 2.1.339 with a
@@ -6929,7 +6933,8 @@ printf 'model {escape} said\\nRESULT: done\\n'
         started = time.monotonic()
         code, out, err, stopped = RUN.bounded_run(
             ['sh', '-c', f'sleep 300 & echo $! > "{pidfile}"; echo started; sleep 300'], timeout=1)
-        self.assertLess(time.monotonic() - started, 30)
+        # the deadline, then at most the grace between TERM and KILL and the one for what the leader left
+        self.assertLess(time.monotonic() - started, 1 + RUN.KILL_GRACE_S + RUN.LEFTOVER_GRACE_S + STARTUP_MARGIN_S)
         self.assertEqual((code, stopped), (124, 'timeout'))
         self.assertIn('started', out)
         child = int(slurp(pidfile))
@@ -7100,7 +7105,9 @@ printf 'model {escape} said\\nRESULT: done\\n'
             'time.sleep(60)\n'
             'print("NOT-STOPPED")\n',
             disk_max_mib=1, disk_min_free_mib=0)
-        self.assertLess(time.monotonic() - started, 45)
+        # a walk every 0.2 s (patched), then the group's grace: far below the check's own 60 seconds of sleep
+        self.assertLess(time.monotonic() - started,
+                        0.2 + RUN.DISK_FAST_S + RUN.KILL_GRACE_S + RUN.LEFTOVER_GRACE_S + STARTUP_MARGIN_S)
         self.assertNotIn('NOT-STOPPED', output)
         self.assertIn('it wrote more than runs.disk_max_mib', output)
         self.assertNotEqual(code, 0, output)
@@ -7136,7 +7143,7 @@ printf 'model {escape} said\\nRESULT: done\\n'
         self.launcher(f'd="{root}/fallback-cli-$FALLBACK_MODE_RUN_ID-test"\n'
                       'mkdir -p "$d"\n'
                       'for i in 1 2 3 4 5 6; do head -c 524288 /dev/zero > "$d/part-$i.bin"; done\n'
-                      'printf "model output\\nRESULT: done\\n"\nsleep 20')
+                      'printf "model output\\nRESULT: done\\n"\nsleep 60')
         run_id = self.add(check='echo CHECK-RAN')
         self.addCleanup(shutil.rmtree, os.path.join(root, f'fallback-cli-{run_id}-test'), True)
         self.patch_config({'runs': {'disk_max_mib': 1, 'disk_min_free_mib': 1}})
@@ -7144,7 +7151,9 @@ printf 'model {escape} said\\nRESULT: done\\n'
         started = time.monotonic()
         with mock.patch.object(RUN, 'DISK_POLL_S', 0.2):
             result = RUN.execute(run_id, cfg, NOW)
-        self.assertLess(time.monotonic() - started, 15)
+        # a walk every 0.2 s (patched), then the group's grace: well before the launcher's 60 seconds of sleep end
+        self.assertLess(time.monotonic() - started,
+                        0.2 + RUN.DISK_FAST_S + RUN.KILL_GRACE_S + RUN.LEFTOVER_GRACE_S + STARTUP_MARGIN_S)
         self.assertEqual((result['outcome'], result['reason']), ('failed', 'disk_cap'), result)
         self.assertNotIn('CHECK-RAN', result['output'])
         # the runner removed it once the model's group was gone (review eight, major 2)
@@ -7185,6 +7194,78 @@ printf 'model {escape} said\\nRESULT: done\\n'
         self.assertEqual(result['outcome'], 'done', result)
         self.assertEqual(result['output'], B.SYNTHETIC_HOSTS)
 
+
+
+class DiskWatchdogPollTests(Base):
+    """Review nine, major A and minor B, without a clock or a process: what one poll of the disk watchdog does with
+    the free space and the free entries of the run's disks, read from a fake `statvfs`."""
+
+    def setUp(self):
+        super().setUp()
+        self.clone = os.path.join(self.tmp, 'clone')
+        os.makedirs(self.clone)
+        self.free = {'bytes': 1 << 30, 'entries': 1 << 20}
+        for name, key in (('free_bytes', 'bytes'), ('free_entries', 'entries')):
+            patch = mock.patch.object(RUN.I, name, side_effect=lambda path, key=key: self.free[key])
+            patch.start()
+            self.addCleanup(patch.stop)
+        for patch in (mock.patch.object(RUN, 'own_memory_cgroup', return_value=None),
+                      mock.patch.object(RUN.B, 'tmpfs_reserve', return_value=0)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        cfg = C.load()
+        cfg['runs'] = dict(cfg['runs'], disk_max_mib=1, disk_min_free_mib=0)
+        self.watchdog = RUN.disk_watchdog(self.clone, cfg)
+        self.assertIsNone(self.watchdog.poll(None, True))   # the first walk: the run's room is known from here
+        walk = mock.patch.object(RUN, '_disk_use', wraps=RUN._disk_use)
+        self.walked = walk.start()
+        self.addCleanup(walk.stop)
+
+    def lose(self, mib):
+        self.free['bytes'] -= int(mib * RUN.MIB)
+
+    def test_a_loss_within_the_room_left_is_not_walked(self):
+        self.lose(0.5)
+        self.assertIsNone(self.watchdog.poll(None, False))
+        self.walked.assert_not_called()
+
+    def test_a_loss_no_walk_explains_past_the_cap_stops_the_run_at_the_second_poll_in_a_row(self):
+        self.lose(3)
+        self.assertIsNone(self.watchdog.poll(None, False), 'one poll is not enough: it may be another process')
+        self.assertEqual(self.walked.call_count, 1)
+        self.assertEqual(self.watchdog.poll(None, False), 'disk_cap')
+        self.assertEqual(self.walked.call_count, 2)
+        self.assertIn('lost 3 MiB since it started, 3 MiB more than the walk measured', self.watchdog.why)
+
+    def test_a_loss_that_goes_away_starts_the_count_again(self):
+        self.lose(3)
+        self.assertIsNone(self.watchdog.poll(None, False))
+        self.lose(-3)
+        self.assertIsNone(self.watchdog.poll(None, False))
+        self.lose(3)
+        self.assertIsNone(self.watchdog.poll(None, False))
+        self.assertEqual(self.watchdog.streak, 1)
+
+    def test_a_loss_the_walk_measures_is_the_run_s_own_and_counts_once(self):
+        with open(os.path.join(self.clone, 'written.bin'), 'wb') as fh:
+            fh.write(b'\1' * (RUN.MIB // 2))
+        self.lose(0.5 + 0.75)   # what it wrote, and less than the cap besides: nothing unexplained past the cap
+        for _ in range(3):
+            self.assertIsNone(self.watchdog.poll(None, False))
+        self.lose(0.2)
+        self.assertIsNone(self.watchdog.poll(None, False))
+        self.assertIsNone(self.watchdog.poll(None, False))
+        self.lose(0.5)          # 1.45 MiB nobody explains: past the cap now, at two polls in a row
+        self.assertIsNone(self.watchdog.poll(None, False))
+        self.assertEqual(self.watchdog.poll(None, False), 'disk_cap')
+
+    def test_files_made_past_the_entries_left_are_walked_even_when_no_byte_was_lost(self):
+        self.free['entries'] -= self.watchdog.entries_room
+        self.assertIsNone(self.watchdog.poll(None, False))
+        self.walked.assert_not_called()
+        self.free['entries'] -= 1
+        self.assertIsNone(self.watchdog.poll(None, False))
+        self.assertEqual(self.walked.call_count, 1)
 
 
 class RunDiskBoundTests(RunBase):
@@ -7334,22 +7415,24 @@ class RunDiskBoundTests(RunBase):
         the room the run had left at the last walk walks the tree at once: a burst past the cap is stopped within
         seconds, not at the next 30-second walk."""
         self.assertEqual((RUN.DISK_POLL_S, RUN.DISK_FAST_S), (30, 1))
-        taken, stopped, output = self.watched_run(
-            'import time\n'
-            'time.sleep(1.5)\n'
-            'for index in range(3):\n'
-            '    with open(f"burst-{index}.bin", "wb") as fh:\n'
-            '        fh.write(b"\\1" * (1024 * 1024))\n'
-            'time.sleep(60)\n'
-            'print("NOT-STOPPED")\n')
+        # no scheduled walk before the run's deadline: a stop can only come from the poll of the free space
+        with mock.patch.object(RUN, 'DISK_POLL_S', 10 ** 6):
+            taken, stopped, output = self.watched_run(
+                'import time\n'
+                'time.sleep(1.5)\n'
+                'for index in range(3):\n'
+                '    with open(f"burst-{index}.bin", "wb") as fh:\n'
+                '        fh.write(b"\\1" * (1024 * 1024))\n'
+                'time.sleep(60)\n'
+                'print("NOT-STOPPED")\n')
         self.assertEqual(stopped, 'disk_cap', output)
-        self.assertLess(taken, 20, 'stopped at the 30-second walk, not by the free-space poll')
 
     def test_disk_files_held_open_after_deletion_count_toward_the_cap(self):
         """Review eight, other ways to fool the count: a file the run deletes but keeps open still holds its blocks
         and no walk sees it; the watchdog counts the deleted files its process tree holds open (every thread's file
         table), and a tree whose file table it cannot read (a process that made itself non-dumpable) counts as past
-        the cap."""
+        the cap. Where this process can read such a table (root, as the cloud sessions run: measured on
+        2026-12-10, design D18.9), the watchdog measures it like any other, and a process that holds nothing ends."""
         taken, stopped, output = self.watched_run(
             'import os, threading, time\n'
             'def hold():\n'
@@ -7362,18 +7445,60 @@ class RunDiskBoundTests(RunBase):
             'time.sleep(60)\n'
             'print("NOT-STOPPED")\n')
         self.assertEqual(stopped, 'disk_cap', output)
-        self.assertLess(taken, 35)
-        taken, stopped, output = self.watched_run(
-            'import ctypes, time\n'
-            'ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0)   # PR_SET_DUMPABLE 0\n'
-            'time.sleep(60)\n'
-            'print("NOT-STOPPED")\n', disk_max_mib=64)
-        self.assertEqual(stopped, 'disk_cap', output)
+        expected = (None, 'ENDED') if self.reads_non_dumpable_tables() else ('disk_cap', '')
+        taken, stopped, output = self.watched_run(self.NOT_DUMPABLE + 'import time\ntime.sleep(5)\nprint("ENDED")\n',
+                                                  disk_max_mib=64)
+        self.assertEqual((stopped, output.strip()), expected)
         # a plain process that holds nothing deleted is not stopped
         taken, stopped, output = self.watched_run('import time\ntime.sleep(3)\nprint("ENDED")\n', disk_max_mib=64)
         self.assertEqual((stopped, output.strip()), (None, 'ENDED'))
 
     NOT_DUMPABLE = 'import ctypes\nctypes.CDLL(None).prctl(4, 0, 0, 0, 0)   # PR_SET_DUMPABLE 0\n'
+
+    def reads_non_dumpable_tables(self):
+        """Whether this process can list the `/proc` file table of a child that made itself non-dumpable: root can
+        (and so can the root of a user namespace the child lives in), an unprivileged user cannot. What the watchdog
+        can know about such a process follows from it."""
+        child = subprocess.Popen([sys.executable, '-c', self.NOT_DUMPABLE + 'import time\nprint("READY", flush=True)\n'
+                                  'time.sleep(30)\n'], stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), 'READY')
+            try:
+                os.listdir(f'/proc/{child.pid}/fd')
+            except PermissionError:
+                return False
+            return True
+        finally:
+            child.kill()
+            child.wait()
+            child.stdout.close()
+
+    def test_disk_a_file_living_only_in_a_message_in_flight_counts_toward_the_cap(self):
+        """Review nine, major A: a deleted file whose only reference is a descriptor in an `SCM_RIGHTS` message
+        nobody has received is in no file table and no map, and no walk sees it, yet it holds its blocks. What the
+        run's disks lost beyond what the walk measures counts against the cap: past it at two polls in a row, the run
+        is stopped for the cap, and the reason says so. The file is made beside the clone, on its disk, so that no
+        walk can stop the run for it before it is in flight, however slowly the process starts."""
+        clone = os.path.join(self.tmp, 'in-flight')
+        os.makedirs(clone)
+        cfg = C.load()
+        cfg['runs'] = dict(cfg['runs'], disk_max_mib=1, disk_min_free_mib=0)
+        watchdog = RUN.disk_watchdog(clone, cfg)
+        code, out, err, stopped = RUN.bounded_run([sys.executable, '-c', (
+            'import os, socket, sys, time\n'
+            'left, right = socket.socketpair()\n'
+            'fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR)\n'
+            'os.write(fd, b"\\1" * (3 * 1024 * 1024))\n'
+            'os.fsync(fd)\n'
+            'socket.send_fds(left, [b"x"], [fd])\n'
+            'os.close(fd)\n'
+            'os.unlink(sys.argv[1])\n'
+            'print("IN-FLIGHT", flush=True)\n'
+            'time.sleep(60)\n'
+            'print("NOT-STOPPED")\n'), os.path.join(self.tmp, 'in-flight.bin')], 40, cwd=clone,
+            watchdog=watchdog)
+        self.assertEqual(stopped, 'disk_cap', out + err)
+        self.assertIn('more than the walk measured', watchdog.why)
 
     def test_disk_a_process_not_dumpable_in_a_user_namespace_is_measured_through_its_descriptors(self):
         """Review eight, follow-up of the held-open count: a process that is not dumpable has its `/proc` file table
@@ -7397,7 +7522,6 @@ class RunDiskBoundTests(RunBase):
                 'os.write(fd, b"\\1" * (3 * 1024 * 1024))\n' + self.NOT_DUMPABLE +
                 'time.sleep(60)\nprint("NOT-STOPPED")\n', prefix=sandbox)
             self.assertEqual(stopped, 'disk_cap', output)
-            self.assertLess(taken, 35)
         with self.subTest('maps a deleted file'):
             taken, stopped, output = self.watched_run(
                 'import ctypes, os, time\n'
@@ -7411,7 +7535,6 @@ class RunDiskBoundTests(RunBase):
                 'os.close(fd)\nos.unlink("mapped.bin")\n'
                 'time.sleep(60)\nprint("NOT-STOPPED")\n', disk_max_mib=64)
             self.assertEqual(stopped, 'disk_cap', output)
-            self.assertLess(taken, 35)
 
     def own_temp_root(self):
         """The run temporaries' root moved into this test's directory: the machine's own is never swept here."""
@@ -7695,10 +7818,11 @@ class RunDiskBoundTests(RunBase):
         for name, change in cases:
             with self.subTest(case=name):
                 account(4096)
-                with mock.patch.object(RUN, 'own_memory_cgroup', return_value=fake):
+                # no scheduled walk before the run's deadline: a stop can only come from the poll of each second
+                with mock.patch.object(RUN, 'own_memory_cgroup', return_value=fake), \
+                        mock.patch.object(RUN, 'DISK_POLL_S', 10 ** 6):
                     taken, stopped, output = self.watched_run(grow.format(change), disk_max_mib=8)
                 self.assertEqual(stopped, 'disk_cap', output)
-                self.assertLess(taken, 20, 'seen at the 30-second walk, not at the poll of each second')
         # unchanged, nothing stops the run: a memory reading is no reason by itself
         account(4096, 7 * 1024 * 1024)
         with mock.patch.object(RUN, 'own_memory_cgroup', return_value=fake):

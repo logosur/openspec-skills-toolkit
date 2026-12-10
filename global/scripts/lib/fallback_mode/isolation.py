@@ -116,6 +116,11 @@ def free_bytes(path: str) -> int:
     return info.f_bavail * info.f_frsize
 
 
+def free_entries(path: str) -> int:
+    """The files an unprivileged process may still create on the file system of `path` (0 where it keeps no count)."""
+    return os.statvfs(path).f_favail
+
+
 def need_space(path: str, wanted: int, caps: dict, what: str) -> None:
     """Refuse `what` unless the file system of `path` keeps `runs.disk_min_free_mib` free after `wanted` more bytes
     (design D18: no quota exists without root, so every step that writes checks first)."""
