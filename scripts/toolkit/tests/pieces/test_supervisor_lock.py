@@ -3479,6 +3479,50 @@ class SubprojectClosingTest(SubprojectSessionsBase):
         self.assertEqual(self.closable('marketing'), (base + '--marketing', ['local_mkt']))
         self.assertEqual(self.closable('main'), (base, ['local_main_worker']))
 
+    def test_a_root_opened_supervisor_is_never_listed_by_a_sibling_scope(self):
+        # the owner of `app-web` was opened at the repository root and never assigned: its directory says main
+        self.session('local_app-web')
+        for scope in ('main', 'marketing', 'app-web'):
+            self.assertNotIn('local_app-web', self.closable(scope)[1], scope)
+        self.assertNotIn('local_app-web', self.ids('main'))
+        self.assertNotIn('local_app-web', self.ids('marketing'))
+        self.assertIn('local_app-web', self.ids('app-web'))
+        listed = {r['id']: r['subproject'] for r in self.census('sessions', '--all-subprojects')}
+        self.assertEqual(listed['local_app-web'], 'app-web')
+
+    def test_a_session_that_owned_another_scope_is_never_closable_by_a_sibling(self):
+        closed = os.path.join(self.home, '.claude', 'supervisor', 'closed')
+        os.makedirs(closed, exist_ok=True)
+        with open(os.path.join(closed, self.base['key'] + '--marketing.json'), 'w') as fh:
+            fh.write(json.dumps({'key': self.base['key'] + '--marketing', 'session': 'local_old_marketing',
+                                 'mailbox': 'local_old_marketing_box', 'subproject': 'marketing',
+                                 'time': '2020-01-01T00:00:00+00:00', 'verdict': 'x'}) + '\n')
+        self.session('local_old_marketing')
+        self.session('local_old_marketing_box')
+        for scope in ('main', 'app-web'):
+            found = self.closable(scope)[1]
+            self.assertNotIn('local_old_marketing', found, scope)
+            self.assertNotIn('local_old_marketing_box', found, scope)
+        self.assertIn('local_main_worker', self.closable('main')[1])
+
+    def test_a_supervisor_whose_scope_cannot_be_resolved_is_closable_by_no_scope(self):
+        # titled as a supervisor of a sibling scope, but registered in no lock and assigned to nothing
+        self.session('local_ghost', title='Supervisora de demo-repo \u00b7 marketing')
+        for scope in ('main', 'marketing', 'app-web'):
+            self.assertNotIn('local_ghost', self.closable(scope)[1], scope)
+        # a plain worker is still closable: only a supervision title is protected
+        self.assertIn('local_main_worker', self.closable('main')[1])
+
+    def test_the_closable_cache_of_a_scope_never_holds_a_sibling_supervisor(self):
+        self.session('local_app-web')
+        r = self.run_cli('wait', '--dir', self.repo_path, '--owner', 'local_main', '--timeout', '1',
+                         '--interval', '0.2', '--all-idle-after', '0', '--subproject', 'main')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        path = os.path.join(self.home, '.claude', 'supervisor', 'closable', self.base['key'] + '.json')
+        with open(path) as fh:
+            cache = json.load(fh)
+        self.assertEqual([e['id'] for e in cache['closable']], ['local_main_worker'])
+
     def test_a_root_closer_finds_its_registered_lock_in_wait_closer(self):
         for scope, closer in (('app-web', 'local_app_closer'), ('marketing', 'local_mkt_closer')):
             r = self.run_cli('beat', '--dir', self.repo_path, '--session', 'local_' + scope, '--closer', closer)
