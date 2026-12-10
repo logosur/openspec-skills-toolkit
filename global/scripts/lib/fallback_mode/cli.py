@@ -294,20 +294,30 @@ def cmd_doctor(args, cfg, now):
 
 def context_report(cfg: dict, report) -> list[str]:
     """The context check (design D12): the settings the launcher builds for a run, one line per mandatory location of
-    the machine's context, denied to the run or not. Returns how many are not."""
+    the machine's context, denied to the run or not. Returns how many are not. The settings are built for a neutral
+    worktree in a temporary directory: doctor's own directory may be the home, which no run may have as worktree."""
+    mandatory = B.mandatory_denials()
     try:
         with tempfile.TemporaryDirectory(prefix='fallback-doctor-') as temporary:
-            settings = B.settings(cfg, os.getcwd(), temporary, extra_deny=[R.token_file(cfg)])
-    except ValueError:
-        # No host for the sandbox network allow-list: no run can start, which doctor reports on the base URL line.
-        print('warn  the context of a reserve run is not checked without a provider base URL: no run can start')
-        return 0
-    gaps = set(B.context_gaps(settings))
-    for label, _path in B.mandatory_denials():
+            work = os.path.join(temporary, 'work')
+            os.makedirs(work)
+            settings = B.settings(cfg, work, os.path.join(temporary, 'tmp'), extra_deny=[R.token_file(cfg) or ''],
+                                  mandatory=mandatory)
+    except ValueError as exc:
+        if 'provider URL' in str(exc):
+            # No host for the sandbox network allow-list: no run can start, which doctor reports on the base URL line.
+            print('warn  the context of a reserve run is not checked without a provider base URL: no run can start')
+            return 0
+        report(False, f'sandbox settings of a reserve run: {exc}')
+        return 1
+    gaps = set(B.context_gaps(settings, mandatory))
+    for label, _path in mandatory:
         report(label not in gaps, f'context of the machine denied to a reserve run: {label}')
-    if not cfg['sandbox']['other_checkouts']:
-        print('warn  sandbox.other_checkouts is empty: no other checkout of this machine is denied to a reserve run; '
-              'name them in the machine\'s piece')
+    # The home is denied whole, so every checkout under it is out of reach without an entry; the list only matters
+    # for checkouts kept outside the home, which the module cannot find by itself.
+    print('ok    checkouts under the home are denied with it; sandbox.other_checkouts names '
+          + (f'{len(cfg["sandbox"]["other_checkouts"])} outside it' if cfg['sandbox']['other_checkouts']
+             else 'none outside it'))
     return len(gaps)
 
 

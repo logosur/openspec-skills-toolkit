@@ -12,8 +12,17 @@ _cache = {'key': None, 'secret': None}
 MIN_LENGTH = 8
 
 
+TOKEN_FILE_VAR = 'FALLBACK_MODE_TOKEN_FILE'
+
+
 def token_file(cfg: dict | None):
-    """The configured token file with `~` expanded, or None when the provider needs no credential."""
+    """The configured token file with `~` expanded, or None when the provider needs no credential.
+
+    In a reserve process the home is a private one, where `~` names another file: the launcher resolves the path in
+    the user's own environment and hands it down in FALLBACK_MODE_TOKEN_FILE, which wins there (an empty value: no
+    credential configured)."""
+    if os.environ.get('CLAUDE_FALLBACK_RUN') == '1' and TOKEN_FILE_VAR in os.environ:
+        return os.environ[TOKEN_FILE_VAR] or None
     try:
         cfg = cfg if cfg is not None else _load()
         value = (cfg.get('provider') or {}).get('auth', {}).get('token_file')
