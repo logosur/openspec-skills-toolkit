@@ -902,8 +902,8 @@ anything a run wrote:
 | CLI's own home (user settings, hot reload, memory, plugins) | files the run could write into `$HOME` | home outside the run's writable and readable places; empty setting sources (D17.3) |
 | The gate and the authorship hook | `$HOME`, `PYTHON*`, the tool input, the clone's `.git` file and `HEAD` | inside the launcher's outer bubblewrap (D18.5); `python3 -I`; home not writable; tool input parsed as data; `.git` and `HEAD` opened without following a link, as regular files, through 4 KiB (D16.7, D18.7); git in a run only reads, inside the clone; refusals name no path or branch (D18.7); records relayed bounded by the launcher (D18.5) |
 | The authorship hook's `git log` of a reused message | the clone's config and objects | inside the outer sandbox, the credential variable unset, `GIT_DIR` pinned to the clone, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL=/dev/null` and the relay's safe settings as `GIT_CONFIG_*` overrides; the clone's config cannot be written by the run (D18.1) |
-| The check (`run_check`) | the run's tree, its scripts | its own bubblewrap sandbox (D15.9); time limit and bounded output with its whole process group stopped (D18.6); its output is data |
-| The model's output and the disk it fills (`run_model`) | stdout, stderr, files in the clone | bounded streams decoded with replacement; disk watchdog and `RLIMIT_FSIZE`; free-space checks before prepare, export and import (D18.4, D18.6) |
+| The check (`run_check`) | the run's tree, its scripts | its own bubblewrap sandbox (D15.9); time limit and bounded output with its whole process group stopped (D18.6); the disk watchdog over the clone and its temporary directory, `RLIMIT_FSIZE` and `RLIMIT_AS` (D18.4, D18.8); not run after a disk stop; its output is data |
+| The model's output and the disk it fills (`run_model`) | stdout, stderr, files in the clone and in the CLI's temporary directory | bounded streams decoded with replacement; disk watchdog over the clone and the CLI's temporary directory, walked through directory descriptors, and `RLIMIT_FSIZE`; free-space checks before prepare, export and import (D18.4, D18.6, D18.8) |
 | Credit detection and the latch | the CLI's output | structured result fields only (D17.5) |
 | Failure streak (D5) | whether the run ended `failed` | a run can always fail itself; *residual:* with no health URL, `fail_streak` failures in a row latch the provider for `credit_retry_min` (availability only, no code or data crosses) |
 | Result line, `blocked_why`, reasons | the model's text | tokens or capped data, `untrusted_fields` (D16.3) |
@@ -951,8 +951,9 @@ each of which alone contains the vectors, so that one can fail without the other
    process group is stopped (`disk_cap`, `disk_full`). No file the CLI writes may pass `disk_max_mib`
    (`RLIMIT_FSIZE`).
 5. **Lever 2: the whole CLI runs inside an outer bubblewrap of the launcher's.** `claude-fallback` starts the CLI, its
-   hooks and its own sandbox inside `sandbox.outer_command`: the system view on an empty root, the network shared
-   (the CLI talks to the provider), private `/tmp`, `/var/tmp` and `/dev/shm`, read-only binds of exactly the
+   hooks and its own sandbox inside `sandbox.outer_command`: the system view on an empty root, no network of the
+   host (since D18.8 the provider is reached through a socket relay), private `/tmp`, `/var/tmp` and `/dev/shm`,
+   read-only binds of exactly the
    programs and files the CLI needs (its executable, `bwrap`, `socat`, the gate and its library, `timeout`, the config
    piece, the credential file, the authorship hook) and read-write binds of the launcher's temporary directory and the
    working directory only. A program a run plants and some host process later runs can only see what that sandbox
@@ -989,7 +990,43 @@ ordinary `git status`).
 
 **Residuals.** A filter or `fsmonitor` program planted in the clone's configuration from outside runs inside the
 export's or the check's sandbox (no network, no home, nothing writable but the scratch directory): contained, not
-prevented. The outer sandbox shares the network, as the CLI must; what crosses it is D12's. `--attr-source` is not
+prevented. Since D18.8 the outer sandbox has no network of the host: only the provider's authority crosses, through
+the launcher's relay. `--attr-source` is not
 used, so the work tree's `.gitattributes` still applies built-in conversions (end of line); filter drivers exist
 only in the clone's configuration, which the run cannot write. The `export.pack` of a runner killed between export
 and import is left until the next `recover_lost` settles that run.
+
+8. **The seventh review (2026-12-10).**
+   - *The check is bounded like the model (major 1).* `run_check` runs under the disk watchdog over the clone and its
+     own temporary directory, with `RLIMIT_FSIZE` at `disk_max_mib` and `RLIMIT_AS` at `runs.check_memory_max_mib`
+     (8192). After a disk stop of the model (`disk_cap`, `disk_full`) the check does not run, nothing is exported or
+     imported, the clone is removed and the run keeps that reason.
+   - *No git transport in the hooks or the runner (major 2).* Every hardened git (`guard.git_environment`, the
+     authorship hook's, the clone made by `prepare`, which allows only `file`) sets `GIT_ALLOW_PROTOCOL`, which no
+     repository configuration overrides: a promisor remote with an `ext::` URL never runs its command on a lazy fetch.
+   - *No desktop session (major 2).* `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `DBUS_*` and `XDG_*` are off the
+     shipped `env_keep`, and the launcher drops them from the CLI's environment whatever the piece says
+     (`NEVER_IN_CHILD`).
+   - *No network of the host (major 2).* The outer bubblewrap no longer passes `--share-net`, so a run reaches no
+     loopback service and no abstract socket of the host (the X server's among them). The launcher serves a Unix socket
+     in its temporary directory (`netrelay.Relay`) that relays only proxy requests (`CONNECT`, absolute-form `http://`)
+     for the provider's authority; inside, `netrelay.py` listens on the sandbox's own loopback, forwards to that socket
+     and sets the CLI's proxy variables. The real CLI with its inner sandbox works through it (the real-CLI tests and the
+     reviewer's hostile scenario). *Residual:* `sandbox.network_allowed_domains` (empty as shipped) is not relayed; with
+     a loopback provider the inner proxy refused a `Bash` request before and after the change alike, and a remote
+     domain could not be tried here.
+   - *The CLI's temporary directory counts (minor 1).* A queued run's launcher directory (the CLI's `TMPDIR` and
+     private home) is named `fallback-cli-<run id>-…`, and the model's watchdog walks it with the clone.
+   - *A walk that cannot be led out (minor 2).* `_disk_use` opens every directory relative to its parent's descriptor
+     with `O_NOFOLLOW | O_DIRECTORY` and lists it through that descriptor; a tree deeper than 256 levels counts as past
+     the cap.
+   - *Only what the CLI needs (minor 3).* The config piece, the module's state, the question queue, the gate's record
+     directory, the credential file and the run's clone and id reach only the gate's hook command (`env NAME=value …`),
+     never the CLI or a command of the run. What stays: the private `HOME`, `TMPDIR` and `CLAUDE_CODE_TMPDIR`, `PATH`,
+     the locale and user names, the provider's variables, the proxy variables of the relay, `GIT_CONFIG_NOSYSTEM` (git
+     stops on a system configuration it cannot read) and `CLAUDE_FALLBACK_RUN`, which the gate and the toolkit's
+     commands read to know they run in a reserve process.
+   - *Minor 4.* The entry points the module installs with mode 0755 are committed executable. The export keeps only the
+     last 64 KiB of each stream of its git, read as they come. A failed check still imports the run's one commit to
+     its `refs/fallback/…` quarantine ref, as a failed run always has: the ref is inert data the supervisor reviews,
+     and the outcome says the check failed.
