@@ -55,11 +55,12 @@ All of it extends the `provider-fallback` module and the supervision skill; no n
   project finishes, fails or is held for credit, so it integrates and queues the next brief during the episode.
 - **The context of a reserve run.** Today the launcher controls the environment, the network and three read
   denials; whether a reserve run also sends the machine's global rules, its memory or the data of other projects has
-  not been measured. From now on a run sends only its brief, a private copy of its branch and the rules of its
-  project: the launch loads nothing else, the sandbox denies the rest, and `fallback-mode doctor` checks it. The run
-  works in that private repository and never sees the developer's; only its own branch ref comes back, through
-  checks, nothing outside a sandbox checks out or runs what it wrote, and the supervisor publishes it after review
-  (design D15, D16).
+  not been measured. From now on a run sends only its brief, a private copy of its published branch and the rules of
+  its project as the reviewed branch holds them: the launch loads no setting source and nothing of its copy, the
+  sandbox denies the rest, and `fallback-mode doctor` checks it. The run works in that private repository and never
+  sees the developer's; its commits come back, through checks, to a quarantine ref and no branch: nothing it wrote is
+  checked out, run, loaded as configuration or fed to the next run before the supervisor reviews it, fast-forwards
+  the branch and publishes it (design D15, D16, D17).
 - **Skill.** `reference/modo-reserva.md` is rewritten without a provider name (one appears only as an example) and
   without fixed percentages; the manual procedure without the module is removed; new rows in `vigilancia.md`; one
   entry in `cambios.md` for running supervisors.
