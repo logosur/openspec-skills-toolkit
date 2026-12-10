@@ -7562,28 +7562,33 @@ class RunDiskBoundTests(RunBase):
         """Review nine, major A: a deleted file whose only reference is a descriptor in an `SCM_RIGHTS` message
         nobody has received is in no file table and no map, and no walk sees it, yet it holds its blocks. What the
         run's disks lost beyond what the walk measures counts against the cap: past it at two polls in a row, the run
-        is stopped for the cap, and the reason says so. The file is made beside the clone, on its disk, so that no
-        walk can stop the run for it before it is in flight, however slowly the process starts."""
+        is stopped for the cap, and the reason says so. The file is in the clone before the watchdog is made, so
+        nothing can stop the run before it is in flight: until then the disks lost nothing and the walk measures what
+        it measured at the start (a file written by the run could be stopped by a walk first, while its `fsync` is
+        slow). Once it is in flight, the walk measures 3 MiB less and the disk lost nothing back."""
         clone = os.path.join(self.tmp, 'in-flight')
         os.makedirs(clone)
+        with open(os.path.join(clone, 'in-flight.bin'), 'wb') as fh:
+            fh.write(b'\1' * (3 * RUN.MIB))
+            os.fsync(fh.fileno())
         cfg = C.load()
         cfg['runs'] = dict(cfg['runs'], disk_max_mib=1, disk_min_free_mib=0)
         watchdog = RUN.disk_watchdog(clone, cfg)
-        code, out, err, stopped = RUN.bounded_run([sys.executable, '-c', (
-            'import os, socket, sys, time\n'
-            'left, right = socket.socketpair()\n'
-            'fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR)\n'
-            'os.write(fd, b"\\1" * (3 * 1024 * 1024))\n'
-            'os.fsync(fd)\n'
-            'socket.send_fds(left, [b"x"], [fd])\n'
-            'os.close(fd)\n'
-            'os.unlink(sys.argv[1])\n'
-            'print("IN-FLIGHT", flush=True)\n'
-            'time.sleep(60)\n'
-            'print("NOT-STOPPED")\n'), os.path.join(self.tmp, 'in-flight.bin')], 40, cwd=clone,
-            watchdog=watchdog)
-        self.assertEqual(stopped, 'disk_cap', out + err)
+        # a walk every 2 seconds instead of 30: the deletion is only seen by a walk, as in a real run
+        with mock.patch.object(RUN, 'DISK_POLL_S', 2):
+            code, out, err, stopped = RUN.bounded_run([sys.executable, '-c', (
+                'import os, socket, time\n'
+                'left, right = socket.socketpair()\n'
+                'fd = os.open("in-flight.bin", os.O_RDONLY)\n'
+                'socket.send_fds(left, [b"x"], [fd])\n'
+                'os.close(fd)\n'
+                'os.unlink("in-flight.bin")\n'
+                'print("IN-FLIGHT", flush=True)\n'
+                'time.sleep(60)\n'
+                'print("NOT-STOPPED")\n')], 40, cwd=clone, watchdog=watchdog)
+        self.assertEqual((stopped, out.strip()), ('disk_cap', 'IN-FLIGHT'), err)
         self.assertIn('more than the walk measured', watchdog.why)
+        self.assertEqual(os.listdir(clone), [])
 
     def test_disk_a_process_not_dumpable_in_a_user_namespace_is_measured_through_its_descriptors(self):
         """Review eight, follow-up of the held-open count: a process that is not dumpable has its `/proc` file table
@@ -7994,9 +7999,12 @@ class RunDiskBoundTests(RunBase):
                         mock.patch.object(RUN, 'DISK_POLL_S', 10 ** 6):
                     taken, stopped, output = self.watched_run(grow.format(change), disk_max_mib=8)
                 self.assertEqual(stopped, 'disk_cap', output)
-        # unchanged, nothing stops the run: a memory reading is no reason by itself
+        # unchanged, nothing stops the run: a memory reading is no reason by itself. The free space is held still:
+        # other processes of this machine wrote up to 28 MiB to its disk within 5 seconds (measured on 2026-12-10),
+        # more than this cap, and the rule of what no walk explains is not what this part tests
         account(4096, 7 * 1024 * 1024)
-        with mock.patch.object(RUN, 'own_memory_cgroup', return_value=fake):
+        with mock.patch.object(RUN, 'own_memory_cgroup', return_value=fake), \
+                mock.patch.object(RUN.I, 'free_bytes', return_value=10 ** 12):
             taken, stopped, output = self.watched_run('import time\ntime.sleep(2.5)\nprint("DONE")\n',
                                                       disk_max_mib=8)
         self.assertIsNone(stopped, output)
