@@ -62,12 +62,16 @@ def other_supervision(project):
 
     `ids`: sessions that own or ever owned a lock of another scope, with their helpers (a supervisor opened at the
     repository root reads as main by directory, but its lock says whose it is). `titles`: the folded supervisor titles
-    of every scope of the repository (main and each declared label): a session titled so that no lock registers cannot
-    have its scope resolved, and nobody but itself and the developer closes it. Both empty without declared scopes."""
+    of every OTHER scope of the repository (main and each declared label, never the caller's own): a session titled so
+    that no lock registers cannot have its scope resolved, and the scope it is titled for is the one that may close it.
+    A superseded supervisor of the caller's own scope stays a close candidate, or `release` would count it as open for
+    ever. Both empty without declared scopes."""
     if 'subproject' not in project:
         return set(), set()
-    labels = [None] + [spec['label'] for spec in subprojects.declarations(project).values()]
-    titles = {util.fold_text(' '.join(settings.supervisor_title(project['name'], label).split())) for label in labels}
+    own = project['subproject']
+    scopes = {None: None, **{key: spec['label'] for key, spec in subprojects.declarations(project).items()}}
+    titles = {util.fold_text(' '.join(settings.supervisor_title(project['name'], label).split()))
+              for key, label in scopes.items() if key != own}
     return subprojects.sibling_session_ids(project), titles
 
 

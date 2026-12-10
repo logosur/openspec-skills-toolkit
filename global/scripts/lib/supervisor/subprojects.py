@@ -351,11 +351,17 @@ def registered_scopes(project):
     """{session id: scope ('main' or a declared id)} for every session a lock of this repository registers as its own
     owner or helper. This is the census's counterpart of `projects._registered_subproject`: a supervisor opened at the
     repository root is never assigned by the developer, and its directory says main, but its lock says its scope."""
-    found = {}
+    from . import lock as lock_mod  # local: lock imports this module
+
+    found, from_live = {}, set()
     for owner in _lock_files_of(project):
-        scope = owner.get('subproject') or 'main'
+        scope, live = owner.get('subproject') or 'main', not lock_mod.is_stale(owner)
         for session in _lock_session_ids(owner):
-            found.setdefault(session, scope)
+            # an id in two locks belongs to the live one; among equals, the first in file-name order
+            if session not in found or (live and session not in from_live):
+                found[session] = scope
+            if live:
+                from_live.add(session)
     return found
 
 

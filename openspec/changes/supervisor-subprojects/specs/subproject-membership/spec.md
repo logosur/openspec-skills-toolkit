@@ -28,7 +28,8 @@ read them. `lock.cmd_beat` SHALL implicitly assign `--mailbox` and `--closer` he
 ### Requirement: A lock's owner and helpers belong to its scope
 
 `subprojects.scope_resolver` SHALL resolve the owner and the questions, closing and reports sessions of a lock to that
-lock's scope, after an explicit assignment and before directory and branch.
+lock's scope, after an explicit assignment and before directory and branch. A session that two locks register belongs to
+the live one (among equals, the first in file-name order).
 
 #### Scenario: A root-opened supervisor belongs to the scope of its lock
 
@@ -94,7 +95,8 @@ resolve that lock even when its cwd is the repository root.
 
 `closable.closable_report` and `backlog.idle_block` SHALL leave a supervisor of another scope out of a scope's closable
 candidates, cache, closer announcements and Stop reasons: a session that owns or ever owned a lock of another scope, or
-titled as a supervisor of the repository with no lock registering it. Only itself and the developer close it.
+titled as the supervisor of another scope with no lock registering it. A supervisor titled for the caller's own scope
+stays a candidate. (Limits of the release history: see design D3.)
 
 #### Scenario: A root-opened sibling supervisor is not closable by main
 
@@ -108,11 +110,19 @@ titled as a supervisor of the repository with no lock registering it. Only itsel
 - **WHEN** `closable` runs for `main` and `app-web`
 - **THEN** neither that session nor its recorded questions session is a candidate
 
-#### Scenario: A supervisor with no resolvable scope is closable by nobody
+#### Scenario: A supervisor with no lock is closable only by the scope it is titled for
 
-- **GIVEN** an idle root session titled as the `marketing` supervisor that no lock registers and nothing assigns
+- **GIVEN** an idle session titled as the `marketing` supervisor, under `marketing/`, that no lock registers and nothing
+  assigns, and an idle session titled as the repository's root supervisor, also unregistered
 - **WHEN** `closable` runs for `main`, `marketing` and `app-web`
-- **THEN** it is a candidate of none of them, while an ordinary idle worker of `main` still is
+- **THEN** the first is a candidate of `marketing` only and the second of `main` only, while an ordinary idle worker of
+  `main` still is
+
+#### Scenario: A session that owns a live lock of another scope is not closable by its assigned scope
+
+- **GIVEN** the owner of the live `marketing` lock is explicitly assigned to `app-web`
+- **WHEN** `closable` runs for `app-web` and `main`
+- **THEN** that session is a candidate of neither
 
 ### Requirement: Stop and question gates select the session's own lock
 
