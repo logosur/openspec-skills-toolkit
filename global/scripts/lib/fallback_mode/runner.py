@@ -301,10 +301,12 @@ DISK_WHY = {
                             'What no walk can see (a deleted file kept open or in flight) counts against them, and so '
                             'do the files other processes made on the same disks meanwhile'),
     'unexplained': ('its disks lost {lost} MiB since it started, {unexplained} MiB more than the walk measured it '
-                    'wrote ({measured} MiB), past the {budget} MiB runs.disk_max_mib and runs.disk_foreign_margin_mib '
-                    'allow together: what no walk can see (a deleted file kept open or in flight) counts against '
-                    'them, and so does what other processes wrote to the same disks meanwhile (if the unexplained '
-                    'part is theirs, the stop may be false)'),
+                    'wrote ({measured} MiB){growth}, past the {budget} MiB runs.disk_max_mib and '
+                    'runs.disk_foreign_margin_mib allow together: what no walk can see (a deleted file kept open or in '
+                    'flight) counts against them, and so does what other processes wrote to the same disks meanwhile '
+                    '(if the unexplained part is theirs, the stop may be false)'),
+    # the growth of the run's files in memory, when it counted toward the stop above
+    'growth': ', plus {growth} MiB its files in memory grew',
 }
 
 
@@ -475,7 +477,8 @@ class DiskWatchdog:
         if self.streak >= DISK_UNEXPLAINED_POLLS:
             return self._stop('disk_cap', DISK_WHY['unexplained'].format(
                 lost=lost // MIB, unexplained=(lost - self.measured) // MIB, measured=self.measured // MIB,
-                budget=self.loss_limit // MIB))
+                budget=self.loss_limit // MIB,
+                growth=DISK_WHY['growth'].format(growth=-(-growth // MIB)) if growth > 0 else ''))
         self.entries_streak = self.entries_streak + 1 if entries_over else 0
         if self.entries_streak >= DISK_UNEXPLAINED_POLLS:
             made = found.entries - self.entries_start
