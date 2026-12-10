@@ -218,23 +218,55 @@ def bounded_run(argv: list[str], timeout: float, cwd: str | None = None, env: di
     return code, out.text(), err.text(), stopped
 
 
-def disk_watchdog(clone: str, cfg: dict):
-    """A watchdog for `bounded_run`: the reason to stop a run that has written more than `runs.disk_max_mib` beyond
-    the size of its checkout into its clone, or after which the disk keeps less than `runs.disk_min_free_mib` free
-    (design D18). The clone is walked without following a link and no further than its bound."""
+# The reasons the disk watchdog stops a process with (design D18): after one of them the model's work is not checked,
+# exported or imported, and the reason stays the run's.
+DISK_STOPS = ('disk_cap', 'disk_full')
+
+
+def disk_watchdog(clone: str, cfg: dict, others=()):
+    """A watchdog for `bounded_run`: the reason to stop a process that has written more than `runs.disk_max_mib`
+    into its clone and the directories `others` names beyond their size when it was made, or after which the disk of
+    any of them keeps less than `runs.disk_min_free_mib` free (design D18). `others` is a list of directories, or a
+    callable that names them at each poll (a directory made after the watchdog counts from zero). Each is walked
+    without following a link and no further than its bound."""
     runs_cfg = cfg['runs']
     entries_cap = runs_cfg['checkout_max_entries'] + runs_cfg['import_max_growth_entries']
-    start = _disk_use(clone, None, entries_cap)
-    limit = (start or 0) + runs_cfg['disk_max_mib'] * MIB
+
+    def roots():
+        named = others() if callable(others) else others
+        return list(dict.fromkeys([clone, *named]))
+    start = sum(_disk_use(root, None, entries_cap) or 0 for root in roots())
+    limit = start + runs_cfg['disk_max_mib'] * MIB
 
     def check():
+        present = [root for root in roots() if os.path.isdir(root)]
         try:
-            if I.free_bytes(clone) < runs_cfg['disk_min_free_mib'] * MIB:
+            if any(I.free_bytes(root) < runs_cfg['disk_min_free_mib'] * MIB for root in present):
                 return 'disk_full'
         except OSError:
             return None
-        return 'disk_cap' if _disk_use(clone, limit, entries_cap) is None else None
+        total = 0
+        for root in present:
+            used = _disk_use(root, limit - total, entries_cap)
+            if used is None:
+                return 'disk_cap'
+            total += used
+        return None
     return check
+
+
+def resource_limits(file_cap: int | None, memory_cap: int | None = None):
+    """A `preexec_fn`: no file the process tree writes larger than `file_cap` bytes (`RLIMIT_FSIZE`) and, when given,
+    no process of it with an address space past `memory_cap` bytes (`RLIMIT_AS`). None when there is nothing to set."""
+    if not file_cap and not memory_cap:
+        return None
+
+    def apply():
+        if file_cap:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (file_cap, file_cap))
+        if memory_cap:
+            resource.setrlimit(resource.RLIMIT_AS, (memory_cap, memory_cap))
+    return apply
 
 
 def _disk_use(root: str, limit: int | None, entries_cap: int) -> int | None:
@@ -261,9 +293,19 @@ def _disk_use(root: str, limit: int | None, entries_cap: int) -> int | None:
     return total
 
 
+# What the output of a check says when the runner stopped it.
+CHECK_STOP_NOTES = {
+    'timeout': 'runner: the check was stopped at its time limit',
+    'disk_cap': 'runner: the check was stopped: it wrote more than runs.disk_max_mib',
+    'disk_full': 'runner: the check was stopped: the disk kept less than runs.disk_min_free_mib free',
+}
+
+
 def run_check(run_id: str, data: dict, cfg: dict, work: str) -> tuple[int, str]:
     """(exit status, output) of the run's check, run in the sandbox of the run (design D12) in the run's private
-    clone `work` (design D15.9). A check that cannot be sandboxed is not run and fails."""
+    clone `work` (design D15.9). A check that cannot be sandboxed is not run and fails. It is bounded like the model
+    (design D18): its time, its output, no file past `runs.disk_max_mib`, no process past `runs.check_memory_max_mib`
+    of address space, and the disk watchdog over the clone and its own temporary directory."""
     try:
         temporary = B.run_temporary('fallback-check-')
     except (ValueError, OSError) as exc:
@@ -275,13 +317,18 @@ def run_check(run_id: str, data: dict, cfg: dict, work: str) -> tuple[int, str]:
             argv = G.check_command(settings, work, temporary, data['check'])
         except (ValueError, G.GuardError, OSError) as exc:
             return 126, f'runner: the check was not run: it cannot be sandboxed ({exc})\n'
+        runs_cfg = cfg['runs']
         try:
-            code, out, err, stopped = bounded_run(check_command(run_id, data['check'], argv),
-                                                  cfg['runs']['check_timeout_min'] * 60, cwd=temporary)
+            code, out, err, stopped = bounded_run(
+                check_command(run_id, data['check'], argv), runs_cfg['check_timeout_min'] * 60, cwd=temporary,
+                watchdog=disk_watchdog(work, cfg, [temporary]),
+                preexec_fn=resource_limits(runs_cfg['disk_max_mib'] * MIB, runs_cfg['check_memory_max_mib'] * MIB))
         except OSError as exc:
             return 127, f'runner: cannot execute the check: {exc}\n'
-        note = '\nrunner: the check was stopped at its time limit\n' if stopped == 'timeout' else ''
-        return code, out + err + note
+        note = CHECK_STOP_NOTES.get(stopped)
+        if stopped and not code:
+            code = 125   # stopped, never a pass
+        return code, out + err + (f'\n{note}\n' if note else '')
     finally:
         shutil.rmtree(temporary, ignore_errors=True)
 
@@ -307,10 +354,8 @@ def run_model(launcher: list[str], cwd: str, prompt: str, timeout: float, env: d
     """(exit status, stdout, stderr, why it was stopped) of the launcher, started in a process group of its own so
     that a timeout or the disk watchdog stops the CLI and everything it started, not only the launcher. Its output is
     bounded (`bounded_run`) and no file it writes may be larger than `file_cap` bytes."""
-    def limits():
-        resource.setrlimit(resource.RLIMIT_FSIZE, (file_cap, file_cap))
     return bounded_run(launcher, timeout, cwd=cwd, env=env, stdin_text=prompt, watchdog=watchdog,
-                       preexec_fn=limits if file_cap else None)
+                       preexec_fn=resource_limits(file_cap))
 
 
 def latch_seconds(cfg: dict) -> float:
@@ -418,15 +463,23 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
 
         def check(rec):
             checked['result'] = run_check(run_id, data, cfg, rec['clone'])
-        found = I.settle(run_id, between=check, cfg=cfg)
+        if reason in DISK_STOPS:
+            # What a run stopped for disk left is neither checked nor exported: its clone is only removed.
+            check_output = f'runner: the check was not run: the model was stopped ({reason})\n'
+            found = I.settle(run_id, cfg=cfg, export_work=False)
+        else:
+            found = I.settle(run_id, between=check, cfg=cfg)
         if 'result' in checked:
             check_exit, check_output = checked['result']
             check_output = redact(check_output, cfg)
     # The result line is read from what the model wrote; a refusal for credit only from the CLI's structured
     # result, never from that text (design D17.5).
     line = result_line(stdout_text)
-    refused = credit_refused(structured, cfg)
+    refused = credit_refused(structured, cfg) and reason not in DISK_STOPS
     if prepare_error:
+        outcome = 'failed'
+    elif reason in DISK_STOPS:
+        # The first reason stays: nothing that runs after the stop replaces it (design D18).
         outcome = 'failed'
     elif found['authorship']:
         outcome, reason = 'failed', 'authorship'

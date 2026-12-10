@@ -93,11 +93,12 @@ DEFAULTS = {
     # the growth of a new commit's tree over the run's base (blob bytes and entries, counted with multiplicity), and
     # the whole tree `prepare` checks out. `disk_max_mib`: what a run may write in its clone and temporary directory
     # before it is stopped; `disk_min_free_mib`: the free space a run, its export and its import always leave on the
-    # disk (design D18). `check_timeout_min`: the bound of the runner's check.
+    # disk (design D18). `check_timeout_min`: the bound of the runner's check. `check_memory_max_mib`: the address
+    # space of each process of the check (`RLIMIT_AS`); its files and its disk are bounded like the model's.
     'runs': {'max_parallel': 2, 'timeout_min': 240, 'fail_streak': 3, 'max_attempts': 5, 'credit_retry_min': 60,
              'import_max_blob_mib': 64, 'import_max_growth_mib': 256, 'import_max_growth_entries': 20000,
              'checkout_max_mib': 8192, 'checkout_max_entries': 1000000, 'disk_max_mib': 4096,
-             'disk_min_free_mib': 2048, 'check_timeout_min': 30},
+             'disk_min_free_mib': 2048, 'check_timeout_min': 30, 'check_memory_max_mib': 8192},
     'excluded_projects': [],   # machine list; a project declares `excluded` in its own toolkit-override instead
     'bin_dir': '~/.local/bin',
     'bin_links': [],
@@ -117,7 +118,7 @@ NESTED_POSITIVE = {'provider': ('start_wait_s',),
                    'runs': ('max_parallel', 'timeout_min', 'fail_streak', 'max_attempts', 'credit_retry_min',
                             'import_max_blob_mib', 'import_max_growth_mib', 'import_max_growth_entries',
                             'checkout_max_mib', 'checkout_max_entries', 'disk_max_mib', 'disk_min_free_mib',
-                            'check_timeout_min')}
+                            'check_timeout_min', 'check_memory_max_mib')}
 
 
 def _number(value) -> bool:
