@@ -16,6 +16,14 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-10 (3): `beat --skill-seen` ya no se rechaza por una compactación
+
+1. Si tras invocar la skill la app compactó la conversación y el `beat --skill-seen` salió con `SKILL SEEN REFUSED`,
+   la causa era el lector de la transcripción (cortaba en el resumen de la compactación, que lleva una hora antigua) y no
+   un fallo tuyo. Con este cambio la carga se ve; el rechazo por una carga anterior al último cambio, de otra skill o con
+   error sigue igual.
+2. Esta entrada no lleva ningún paso manual.
+
 ## 2026-12-10 (2): el reciclaje de sesiones tras su revisión independiente
 
 1. Lee en `vigilancia.md` las filas `RECYCLE`, `RECYCLE-EXPIRED`, `RECYCLE-ROLE` y `PICKUP-FAILED`. Con la opción
