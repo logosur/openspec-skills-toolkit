@@ -37,6 +37,7 @@ try:
     from fallback_mode import decide as D  # noqa: E402
     from fallback_mode import paths  # noqa: E402
     from fallback_mode import redact as R  # noqa: E402
+    from fallback_mode import sandbox as B  # noqa: E402
     from fallback_mode import state as S  # noqa: E402
     from toolkit_config import load_checked  # noqa: E402
 except Exception:
@@ -646,25 +647,89 @@ def interpreter_one_liner(command):
 
 
 def question_queue_hit(values, cwd):
-    """Whether a call invokes ask-queue or names its default or explicitly configured storage."""
+    """Whether a call invokes ask-queue (`'name'`) or names its default or explicitly configured storage (`'path'`);
+    an empty string when it does neither."""
     root = os.path.realpath(os.path.expanduser(os.environ.get('ASK_QUEUE_DIR', '~/.claude/state/ask-queue')))
     for value in values:
         if re.search(r'(?:^|[/\s])ask-queue(?=$|[/\s])', value):
-            return True
+            return 'name'
         if interpreter_one_liner(value) and root in value:
-            return True   # a path embedded in interpreter source is not a standalone shell word
+            return 'path'   # a path embedded in interpreter source is not a standalone shell word
         try:
             words = shlex.split(value)
         except ValueError:
             words = [value]
         if any(os.path.basename(word) == 'ask-queue' for word in words):
-            return True
+            return 'name'
         for word in words:
             path = os.path.expanduser(word)
             if not os.path.isabs(path):
                 path = os.path.join(cwd or os.getcwd(), path)
             path = os.path.realpath(path)
             if path == root or path.startswith(root + os.sep):
+                return 'path'
+    return ''
+
+
+# What a reserve run reaches (design D18.9): its work tree, the temporary directories of its sandbox and the system's
+# programs as its sandbox shows them. Every path a call of a run names elsewhere gets this one refusal, whatever the
+# path is and whichever check would have caught it, so that no answer of the gate tells one location outside from
+# another (the eighth review's minor 4: the question queue's path was refused and a wrong guess let through).
+RUN_SCRATCH_ROOTS = ('/tmp', '/var/tmp', '/dev', '/proc')
+RUN_REACH_REFUSAL = ('fallback-gate: a reserve run reaches only its own work tree, its temporary directories and the '
+                     'system\'s programs; this call names a path outside them, or inline interpreter source the gate '
+                     'cannot read, and is refused. To search for text that starts with a slash, use the Grep tool.')
+# A path inside a word: after `=` (`--file=/x`), `:` (`PATH=/a:/b`) or a redirection (`>/x`); `//` (a URL) is not one.
+EMBEDDED_PATH = re.compile(r'[=:<>](/[\w.~-][^\s:]*|~[\w.-]*(?:/[^\s:]*)?)')
+
+
+def run_path_values(tool, tool_input):
+    """What a call of a run names as paths: the command of `Bash`, and the path arguments of the other tools. Grep's
+    `pattern` is text to search for, never a file the call opens."""
+    if tool == 'Bash':
+        value = tool_input.get('command')
+        return [value] if isinstance(value, str) else []
+    keys = ('file_path', 'path', 'notebook_path', 'glob') + (('pattern',) if tool == 'Glob' else ())
+    return [tool_input[key] for key in keys if isinstance(tool_input.get(key), str)]
+
+
+def run_reachable(word, cwd):
+    """Whether a path a run names lies inside what it reaches, both as written and with its links resolved."""
+    path = os.path.expanduser(word)
+    if not os.path.isabs(path):
+        path = os.path.join(cwd, path)
+    roots = [work_root(), *RUN_SCRATCH_ROOTS, os.path.realpath(tempfile.gettempdir())]
+    if os.environ.get('TMPDIR'):
+        roots.append(os.path.realpath(os.path.expanduser(os.environ['TMPDIR'])))
+    for candidate in (os.path.normpath(path), os.path.realpath(path)):
+        if not (any(candidate == root or candidate.startswith(root.rstrip(os.sep) + os.sep) for root in roots)
+                or B.in_system_view(candidate)):
+            return False
+    return True
+
+
+def run_names_outside(tool, tool_input, cwd):
+    """Whether a call of a run names a path outside what it reaches, or carries inline interpreter source, where a
+    path hides from the words the gate reads (design D18.9). Every word counts, a path or not: an argument that only
+    looks like a path outside is refused like one."""
+    for value in run_path_values(tool, tool_input):
+        if tool == 'Bash':
+            if interpreter_one_liner(value):
+                return True
+            try:
+                words = shlex.split(value)
+            except ValueError:
+                words = [value]
+            try:
+                words += [word for segment in shell_segments(value) for word in segment]
+            except (ValueError, TypeError):
+                pass   # the command is refused further on as one the gate cannot tokenize
+        else:
+            words = [value]
+        for word in words:
+            if not run_reachable(word, cwd):
+                return True
+            if any(not run_reachable(match.group(1), cwd) for match in EMBEDDED_PATH.finditer(word)):
                 return True
     return False
 
@@ -953,11 +1018,20 @@ def fallback_process_decision(payload, cfg):
     if not isinstance(tool, str) or not isinstance(tool_input, dict):
         raise ValueError('malformed PreToolUse payload')
     values = secret_values(tool, tool_input)
+    cwd = payload.get('cwd') or os.getcwd()
+    # In a run, a path outside what it reaches is refused before any other check, with one text for all (D18.9).
+    if ISOLATED_RUN and run_names_outside(tool, tool_input, cwd):
+        deny(RUN_REACH_REFUSAL)
+        return
     if tool in ('Read', 'Grep', 'Glob', 'Bash') and secret_hit(values, cfg):
         deny('fallback-gate: this call matches a configured secret path; fallback processes may not read secrets '
              '(best-effort pattern check).')
         return
-    if question_queue_hit(values, payload.get('cwd') or os.getcwd()):
+    queue = question_queue_hit(run_path_values(tool, tool_input) if ISOLATED_RUN else values, cwd)
+    if queue == 'path' and ISOLATED_RUN:
+        deny(RUN_REACH_REFUSAL)   # a queue a piece put inside what a run reaches: the same text as any other path
+        return
+    if queue:
         deny('fallback-gate: fallback processes may not use ask-queue, answer questions, or read or write the '
              'question queue directly.')
         return

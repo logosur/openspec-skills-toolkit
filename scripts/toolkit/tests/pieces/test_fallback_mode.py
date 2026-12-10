@@ -4026,6 +4026,65 @@ class GateKimiTests(GateBase):
         # the developer's own reserve session (no work root): a commit on a feature branch passes
         self.assertIsNone(self.kimi('Bash', {'command': 'git commit -q --allow-empty -m x'}))
 
+    def test_gate_kimi_a_run_gets_one_refusal_for_every_path_outside_what_it_reaches(self):
+        """Review eight, minor 4: in a run the question queue's path was refused and a wrong guess of it let through,
+        so the gate's answer told where the queue lives. A run now gets one refusal, the same text, for every path
+        outside its work tree, its temporary directories and the system's programs, whatever the path and however it
+        is written (a word, after `=` or `>`, `..`, `~user`, a link of the tree), and for inline interpreter source;
+        the text names no path. What a run reaches still passes, and the `ask-queue` command keeps its own refusal."""
+        subprocess.run(['git', 'init', '-q', '-b', 'feature/run', self.cwd], check=True)
+        queue = '/synthetic-state-0d19/ask-queue'   # the machine's queue lies outside what a run reaches
+        os.symlink('/synthetic-elsewhere-0d19', os.path.join(self.cwd, 'link-out'))
+        run = {'FALLBACK_MODE_WORK_ROOT': self.cwd, 'ASK_QUEUE_DIR': queue}
+        escape = '../' * (self.cwd.count('/') + 2)
+        cases = [('Bash', {'command': f'cat {queue}/questions.jsonl'}),
+                 ('Bash', {'command': 'cat /wrong-guess-0d19/questions.jsonl'}),
+                 ('Bash', {'command': f'cat {escape}synthetic-elsewhere-0d19/questions.jsonl'}),
+                 ('Bash', {'command': 'cat link-out/questions.jsonl'}),
+                 ('Bash', {'command': 'grep -r x --include=/synthetic-elsewhere-0d19/y .'}),
+                 ('Bash', {'command': 'cat notes.txt >/synthetic-elsewhere-0d19/y'}),
+                 ('Bash', {'command': 'ls ~root'}),
+                 ('Bash', {'command': 'python3 -c "print(1)"'}),
+                 ('Read', {'file_path': f'{queue}/questions.jsonl'}),
+                 ('Read', {'file_path': '/wrong-guess-0d19/questions.jsonl'}),
+                 ('Grep', {'pattern': 'synthetic', 'path': '/wrong-guess-0d19'}),
+                 ('Glob', {'pattern': '/wrong-guess-0d19/*.jsonl'}),
+                 ('Write', {'file_path': '/srv/synthetic-0d19/notes.txt', 'content': 'x'}),
+                 ('NotebookEdit', {'notebook_path': '/wrong-guess-0d19/n.ipynb', 'new_source': 'x'})]
+        reasons = set()
+        for tool, tool_input in cases:
+            with self.subTest(tool=tool, tool_input=tool_input):
+                out = self.kimi(tool, tool_input, env=run)
+                self.denied(out, 'reaches only its own work tree')
+                reasons.add(out['hookSpecificOutput']['permissionDecisionReason'])
+        # a queue a piece puts under a directory the run reaches is still refused, with the same text
+        near = os.path.join(self.tmp, 'queue-under-tmp')
+        os.makedirs(near)
+        out = self.kimi('Bash', {'command': f'cat {near}/questions.jsonl'}, env=dict(run, ASK_QUEUE_DIR=near))
+        self.denied(out, 'reaches only its own work tree')
+        reasons.add(out['hookSpecificOutput']['permissionDecisionReason'])
+        self.assertEqual(len(reasons), 1, reasons)
+        for leaked in (queue, 'wrong-guess', 'synthetic-elsewhere', near, self.cwd):
+            self.assertNotIn(leaked, next(iter(reasons)))
+        # the command keeps its own refusal: it names a program, not a location
+        self.denied(self.kimi('Bash', {'command': 'ask-queue list'}, env=run), 'question queue')
+        # what a run reaches still passes
+        os.makedirs(os.path.join(self.cwd, 'src'))
+        write_file(os.path.join(self.cwd, 'src', 'a.py'), 'route = "/api/users"\n')
+        for tool, tool_input in (('Bash', {'command': 'cat src/a.py'}),
+                                 ('Bash', {'command': f'cat {self.cwd}/src/a.py'}),
+                                 ('Bash', {'command': 'ls /tmp /var/tmp'}),
+                                 ('Bash', {'command': 'cat /usr/lib/os-release'}),
+                                 ('Bash', {'command': 'grep -n api src/a.py'}),
+                                 ('Read', {'file_path': os.path.join(self.cwd, 'src', 'a.py')}),
+                                 ('Grep', {'pattern': '/api/users', 'path': self.cwd}),
+                                 ('Glob', {'pattern': 'src/*.py'})):
+            with self.subTest(allowed=tool_input):
+                self.assertIsNone(self.kimi(tool, tool_input, env=run))
+        # the developer's own reserve session on his checkout is not a run: a path outside passes as before
+        self.assertIsNone(self.kimi('Bash', {'command': 'cat /wrong-guess-0d19/questions.jsonl'},
+                                    env={'ASK_QUEUE_DIR': queue}))
+
     def test_gate_kimi_any_error_of_the_gate_denies_in_a_reserve_process(self):
         """Finding 5: `git -C / merge x` made the gate fail open (no repository at /) in a reserve process."""
         self.denied(self.kimi('Bash', {'command': 'git -C / merge feature/x; printf done'}),
