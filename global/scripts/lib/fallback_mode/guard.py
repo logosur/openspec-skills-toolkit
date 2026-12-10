@@ -362,14 +362,21 @@ def _inside(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
-def check_command(settings: dict, cwd: str, temporary: str, command: str, bwrap: str | None = None) -> list[str]:
+def check_command(settings: dict, cwd: str, temporary: str, command: str, bwrap: str | None = None,
+                  tmpfs_size: int = B.SCRATCH_TMPFS_BYTES) -> list[str]:
     """The bubblewrap command that runs `command` with the run's own denials: the run's `denyRead` hidden, its
     `allowRead` shown read-only, writes only to the worktree and `temporary`, no network, a private home and private
-    `/tmp`, `/var/tmp` and `/dev/shm`. The worktree's `.git` stays read-only. Raises GuardError without bubblewrap,
-    or when the worktree has no `.git` or is reached through a symbolic link: an unsandboxed check is never run."""
+    `/tmp`, `/var/tmp` and `/dev/shm` of `tmpfs_size` bytes each, a read-only root and `/dev`, and no user namespace
+    of its own, so no file system it mounts (design D18.9). The worktree's `.git` stays read-only. Raises GuardError
+    without bubblewrap, when bubblewrap cannot forbid user namespaces here, or when the worktree has no `.git` or is
+    reached through a symbolic link: an unsandboxed check is never run."""
     bwrap = bwrap or shutil.which('bwrap')
     if not bwrap:
         raise GuardError('bubblewrap is not installed')
+    try:
+        lock = B.userns_lock(bwrap)
+    except B.UsernsError as exc:
+        raise GuardError(str(exc)) from None
     filesystem = settings['sandbox']['filesystem']
     work = os.path.realpath(cwd)
     temp = os.path.realpath(temporary)
@@ -383,12 +390,14 @@ def check_command(settings: dict, cwd: str, temporary: str, command: str, bwrap:
         raise GuardError('the worktree or its .git is a symbolic link')
     os.makedirs(home, exist_ok=True)
     # The run's view of the system on an empty root (design D16.5), not `/` with holes in it.
-    argv = [bwrap, '--die-with-parent', '--new-session', '--unshare-all', *B.system_view_args(),
-            '--dev', '/dev', '--tmpfs', '/dev/shm', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/var/tmp']
+    argv = [bwrap, '--die-with-parent', '--new-session', '--unshare-all', *lock, *B.system_view_args(),
+            '--dev', '/dev', '--proc', '/proc', *B.private_tmpfs(tmpfs_size)]
+    hidden = []
 
     def hide(path):
         if os.path.isdir(path) and not os.path.islink(path):
-            return ['--tmpfs', path]
+            hidden.append(path)
+            return B.hidden_directory(path)
         if os.path.lexists(path):
             return ['--ro-bind', '/dev/null', path]
         return []
@@ -408,6 +417,7 @@ def check_command(settings: dict, cwd: str, temporary: str, command: str, bwrap:
     for path in denied:
         if any(_inside(path, root) and path != root for root in shown):
             argv += hide(path)
+    argv += B.read_only_view(hidden)
     for name in os.environ:
         if name not in KEPT_ENVIRONMENT and not name.startswith('LC_'):
             argv += ['--unsetenv', name]
