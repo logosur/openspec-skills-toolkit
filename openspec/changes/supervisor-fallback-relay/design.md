@@ -437,7 +437,9 @@ re-run with the review's probes against a loopback endpoint.
    Without bubblewrap the check is not run (exit 126, `check_failed`), never run bare.
 2. **A run could move or delete protected branches.** The gate denied `merge`, `rebase` and `push` to a protected
    branch but let `git branch -f main HEAD` and `git branch -D develop` through, and a script can call
-   `git update-ref` where no gate sees it. *Decision:* two layers. The gate denies, in a reserve process, every
+   `git update-ref` where no gate sees it. *(The runner's snapshot and restore below are superseded by D15: a run
+   works in a clone of its own and no ref of the developer's repository is ever restored. The gate's denials stay.)*
+   *Decision:* two layers. The gate denies, in a reserve process, every
    `git branch` with a force, delete, move, copy or upstream flag, any `git branch` word that names a protected
    branch, and `commit` or `cherry-pick` on a protected branch. The runner is the guarantee: before the model starts
    it snapshots every ref of the common git directory except the run's own branch and the remote-tracking refs,
@@ -459,7 +461,8 @@ re-run with the review's probes against a loopback endpoint.
    down, and the message must not match the `FORBIDDEN` pattern of the machine's `commit-authorship-gate` (loaded
    from the installed hook, else from the toolkit copy; when neither loads, every commit is a problem). A violation
    ends the run `failed` with reason `authorship`. The launcher also wires `commit-authorship-gate` into the child's
-   hooks when it is installed, and the gate denies a push whose unpublished commits break the same rule.
+   hooks when it is installed, and the gate denies a push whose unpublished commits break the same rule. *(The push
+   check is superseded by D15: the gate denies every push and the runner pushes after its own checks.)*
 5. **The gate failed open in a reserve process.** An exception (no repository, an import failure) let the call
    through. *Decision:* with `CLAUDE_FALLBACK_RUN=1` every error of the gate is a denial (exit 2 when its own
    library cannot load), and the launcher refuses to start (exit 3) when the gate is not installed. Outside a reserve
@@ -502,7 +505,8 @@ now defeats it; the probes were re-run against the final head.
    protocols) overridden on the command line. The record taken before the model starts (`refs.json`, version 2)
    keeps the git directory, the common directory and the identity; after the model only those recorded values are
    used, never a discovery through `.git`, and a record without them fails the run closed.
-2. **The common git directory was writable.** On a linked worktree the CLI's sandbox let the run write `index`,
+2. **The common git directory was writable.** *(Superseded by D15: the `denyWrite` list, the record of state files
+   and `displaced/` are deleted; the run never sees the common directory.)* On a linked worktree the CLI's sandbox let the run write `index`,
    `MERGE_HEAD`, `MERGE_MSG`, `ORIG_HEAD`, `FETCH_HEAD`, `info/grafts`, `shallow`, `info/attributes`, the
    configuration and the hooks of the main checkout: a planted `MERGE_HEAD` made the supervisor's next ordinary
    commit there a merge of a foreign commit. *Decision:* two layers. (a) The settings carry `denyWrite`
@@ -543,7 +547,8 @@ now defeats it; the probes were re-run against the final head.
    0700 by a helper that refuses a parent which is not the user's own directory (`sandbox.run_temporary`). That
    parent and the system temporary directories are mandatory denials of a new kind, denied whole like the home,
    with the run's own places re-opened by the allow-list (`ALLOW_LIST_ROOTS`).
-5. **Remote-tracking refs were neither recorded nor put back** (minor 1), which also let a run forge the boundary of
+5. *(Superseded by D15: no ref is recorded or put back, and the gate denies every push.)* **Remote-tracking refs
+   were neither recorded nor put back** (minor 1), which also let a run forge the boundary of
    the gate's push check (`--not --remotes`). *Decision:* the record includes `refs/remotes/*` except
    `refs/remotes/<remote>/<run's branch>` (its own push or pull refreshes it); a remote-tracking ref the run moved is
    put back without failing the run (a fetch is ordinary). The runner hands the run its id
@@ -557,7 +562,7 @@ now defeats it; the probes were re-run against the final head.
    the bound. `FALLBACK_MODE_GATE_DEADLINE_S`, read from the launcher's environment, can only shorten the bound
    (tests use it). *Residual:* if the shell itself cannot start before the hook's 120 s, the CLI lets the call
    through; the runner's checks after the model (refs, state files, authorship) remain the backstop.
-7. **The restore could undo legitimate work** (minor 2): it set a ref back to its value before the run even when
+7. *(Superseded by D15: there is no restore.)* **The restore could undo legitimate work** (minor 2): it set a ref back to its value before the run even when
    someone had moved it after the run ended, notably in `recover_lost`, minutes later. *Decision:* the runner writes
    `refs-after.json` the moment the model ends, and the restore is compare-and-swap against it
    (`update-ref --no-deref <ref> <before> <after>`, `-d <ref> <after>`, the zero oid to recreate); symbolic refs,
@@ -568,3 +573,121 @@ now defeats it; the probes were re-run against the final head.
    has its refs put back, from the common directory found again and without touching remote-tracking refs, and its
    commits fail the run (`authorship`): it holds no identity to check them against.
 8. **The model's sandbox saw the system `/tmp` and `/var/tmp`** (minor 3). Answered by 4.
+
+### D15 — Each run in a repository of its own (2026-12-10): the structural answer to the third review
+
+A third independent review found that a run working in a linked worktree could still reach the developer's
+repository: it rewrote a loose or packed object of the common directory (the content behind a name the developer
+trusts), wrote `MERGE_HEAD` there while the developer worked, renamed its own worktree directory so that the runner's
+restore wrote through a planted pointer, left the CLI's empty masks on the disk, moved a protected branch through a
+symbolic ref that the compare-and-swap restore then followed, and the launcher started in a main checkout with no
+record at all. Each was a hole in a layer that tried to make a shared git directory safe after the fact. D15 removes
+the sharing instead: **a run never sees the developer's repository**. It works in a private clone; the runner moves
+back only the run's own branch, through checks that compute every object name themselves.
+
+1. **The run's repository.** Before the model starts, the runner (`fallback_mode/isolation.py`) creates one
+   directory per run with `sandbox.run_temporary('fallback-repo-')`: 0700, under the run temporaries' root
+   (`<tmp>/fallback-runs-<uid>`, denied whole to every other run, D14.4). The clone is `<that directory>/<project
+   name>`, made with hardened git from the common directory of the queued worktree: `clone --no-local --no-hardlinks
+   --single-branch --branch <run's branch> --no-tags --template=` with `protocol.file.allow=always` as the only
+   protocol. Then the runner removes the `origin` remote, writes the developer's identity into the clone's
+   configuration. That identity is the one git itself would give the developer's next commit there, read before anything runs: `GIT_AUTHOR_NAME` and
+   `GIT_AUTHOR_EMAIL` of the runner's environment when both are set (the cloud environments export the owner's
+   identity that way, and those variables win over any configuration), else `user.name` and `user.email` of the
+   queued worktree with its global configuration. The launcher hands that same pair down as author and committer, and
+   the authorship check compares against the recorded pair, never against a value read back from the clone. The
+   runner checks that the clone's branch is the branch's current tip and records `isolation.json` in the run's state directory: the developer's
+   common directory, worktree and branch, the starting commit, the identity, the object format, the clone and its
+   directory. The run's starting commit is the branch tip at that moment (a retried run starts from what the earlier
+   attempt imported). Uncommitted and ignored files of the developer's worktree are not in the clone (the preamble
+   says so).
+2. **Its object store.** The clone has no alternate: not even a read-only one. A read-only alternate would show the
+   run the developer's whole object store (other branches, stashes, unreachable blobs); `--single-branch --no-tags`
+   gives it the history of its own branch and nothing else, and `--no-local --no-hardlinks` copies every object
+   through a pack, so no file of the clone shares an inode with the developer's store. Cost: one copy of the branch's
+   history per run, on the temporary file system (ext4 on this machine; on a tmpfs it costs memory).
+3. **The run.** The launcher starts in the clone (the runner passes `FALLBACK_MODE_RUN_ID`). The CLI's sandbox lets it
+   write the clone whole, `.git` included: nothing there is trusted afterwards. The settings carry no `denyWrite`
+   for git any more.
+4. **Export, inside a sandbox.** When the model ends, the runner reads the clone through git only inside bubblewrap
+   (`isolation.export_command`): `--unshare-all`, `/` read-only, the home, `/tmp`, `/var/tmp`, `/run` and `/dev/shm`
+   empty, the mandatory denials hidden, the clone bound read-only, its `objects/info` (alternates, commit-graph) under
+   an empty tmpfs, a stripped environment with the hardened git variables and `GIT_DIR` named. First
+   `rev-parse --verify refs/heads/<branch>^{commit}`; then `pack-objects --stdout --revs --thin <tip> ^<start>`,
+   whose standard output goes to a file the runner opened in the run's state directory, with a timeout and a file
+   size limit. The export runs before the check, so the check's code cannot change what is imported. Without
+   bubblewrap nothing is exported and the run fails `import`. The runner never runs git on the clone outside that
+   sandbox: no `fetch` from it (that would run its `upload-pack` and read its alternates), no discovery through its
+   `.git`.
+5. **Import, in the developer's repository.** The tip must be a full hexadecimal name. The pack goes into a
+   quarantine directory under the developer's `objects` (`GIT_OBJECT_DIRECTORY` there, the real store as an
+   alternate, `GIT_QUARANTINE_PATH` set so no ref can move meanwhile) through hardened
+   `index-pack --stdin --fix-thin --strict`: git computes every object's name from its content, runs fsck on every
+   object (a malformed commit, a tree entry `.git`, a bad `.gitmodules` are refused; measured), refuses an object that
+   collides with one it already has, and refuses a pack whose objects are not connected. Then, in the quarantine
+   view: the tip is a commit, the starting commit is its ancestor (`merge-base --is-ancestor`), `rev-list --objects
+   <tip> ^<start>` walks every object, and the raw-object authorship check of D14.3 (`rev-list --stdin`,
+   `cat-file --batch`, each commit hashed again and parsed) passes for every commit in `<tip> ^<start>`. Only then do
+   the pack files move into `objects/pack` (the index last) and the branch moves: `merge --ff-only <tip>` in the
+   queued worktree when it still has the branch checked out (hardened, with the developer's global configuration for
+   filters; a dirty file it would overwrite stops it), else `update-ref refs/heads/<branch> <tip> <start>`
+   (compare-and-swap). A branch the developer moved meanwhile is not touched: the import fails, the pack stays in the
+   run's directory. The quarantine is removed whatever happens. Failing reasons: `isolation` (no clone, the model did
+   not start), `import` (export or integrity) and `authorship`; `refs` and `git_state` are gone. A run that ends
+   `failed`, `blocked` or by a timeout is imported too when it passes the checks (its commits were kept before D15
+   as well); a refused one is not.
+6. **Push, by the runner.** The gate denies every `git push` in a reserve process (the clone has no remote anyway),
+   and `push_boundary`, `push_authorship` and `push_refs` are gone. After an import whose run ended `done`, the runner
+   pushes `refs/heads/<branch>:refs/heads/<branch>` to the branch's configured remote (else `origin`, else nothing)
+   from the developer's worktree, with the developer's configuration, credentials and hooks (the repository is
+   trusted again: the run never wrote it), no inherited `GIT_*` variable, no prompt, no force, and a timeout. The
+   result goes to `result.json` (`push`); a failed push does not change the outcome. Pushing a run that ended
+   otherwise is the supervisor's decision.
+7. **Destruction.** In a `finally`, the clone's directory is removed with `rmtree` (which never follows a symlink)
+   and an error handler that makes a directory writable through a descriptor opened with `O_NOFOLLOW`, so a
+   `chmod 000` of the run cannot keep it and a planted symlink cannot redirect the `chmod`. `result.json` records
+   whether it is gone. `runs.recover_lost` and `runs.stop` call the same settle: export, import with every check, no
+   push, destroy.
+8. **m3: the launcher outside a run's clone.** `claude-fallback` refuses to start (exit 3) when its directory is
+   inside a git repository, unless `FALLBACK_MODE_RUN_ID` names a run whose recorded clone is that directory, under
+   the run temporaries' root. It also refuses a directory that holds a repository within three levels below it. A
+   reserve session the developer opens by hand therefore runs outside every repository; work on a repository goes
+   through `fallback-mode run add`. *Residual:* a hand-opened session in a folder whose repositories lie deeper than
+   three levels can write them; the gate's protected-branch denials remain its only git limit.
+9. **The check.** It runs, after the export, in the clone with the sandbox of D13.1. Its git directories are not
+   discovered (no git runs in the clone to build its settings), and a `.git` that the run turned into a symlink is
+   refused before bubblewrap would follow it: the check is not run and the run fails `check_failed`.
+10. **Why the findings vanish by construction.** *B1, objects poisoned in place (loose and packed) and stray lock
+    files:* the developer's `.git` is neither writable nor readable in the run's sandbox (the home is denied, the
+    clone shares no inode), and what comes back enters only under names index-pack computed from the content.
+    *B2, `MERGE_HEAD` written while the developer works:* that path does not exist in the run's world. *B3, the run's
+    own worktree directory renamed so the restore wrote through a planted pointer:* there is no linked worktree and
+    no restore; the runner never runs git on the clone outside a sandbox. *m1, masks left on the disk:* there are no
+    `denyWrite` entries, so the CLI creates no mask. *m2, a protected branch moved through a symbolic ref the
+    restore followed:* no ref of the developer's repository but the run's branch is ever written, and that one only
+    as a fast-forward of verified commits. *m3:* item 8.
+11. **What the sandbox writes that an unsandboxed process later reads or executes**, each with why it is safe:
+    - *The clone* (work tree and `.git`). Read outside a sandbox only as plain files: the gate reads `HEAD` through
+      the `.git` it finds (no git runs), and `rmtree` unlinks without following links. Git runs on it only in the
+      export sandbox and the check sandbox. Then it is deleted.
+    - *The exported pack and tip.* Written by git in the export sandbox into a file the runner opened, size- and
+      time-bounded; the tip is accepted only as a full hexadecimal name, the pack only through `index-pack --strict`
+      in a quarantine. Kept in the run's directory as data.
+    - *The imported commits and the fast-forward of the run's branch.* Run-authored code: the supervisor will build
+      and run it outside any sandbox, as it does any contributor's branch. It reaches the developer's repository only
+      as a fast-forward of the run's own feature branch, fsck-checked and with the developer's identity and no
+      attribution on every commit, and the supervisor reviews it before any merge. Nothing else of the clone
+      (configuration, hooks, `info/`, alternates, other refs, state files) is ever read by the developer's git.
+    - *The model's output, the check's output, `output.log` and `result.json`.* Text, redacted for the credential,
+      read by the supervisor as data.
+    - *The CLI's private home and temporary directory, and the check's.* Inside the run's temporary directory,
+      removed by the launcher and by the runner; never read by another process.
+    - *The gate's own records* (its journal and denial log in the module's state). Written by the gate, outside the
+      sandbox, from the tool inputs of the run: text, never executed.
+12. **What D15 replaces.** D13.2 (the runner's snapshot and restore of refs), D13.4's push check in the gate, D14.2
+    (the `denyWrite` list and the record of state files with `displaced/`), D14.5 (remote-tracking refs and the
+    push boundary) and D14.7 (`refs-after.json` and the compare-and-swap restore) are superseded and their code is
+    deleted. Still in force: D13.1, 3, 5 to 10; D14.1 (every git call the runner, the queue and the gate make is
+    hardened, the import and the export included), D14.3 (the raw-object authorship walk, now in the quarantine
+    view), D14.4, D14.6 and D14.8. The gate keeps its `git branch` denials, its protected-branch check before a commit
+    (reading `HEAD` as a file) and its refusal of `switch`, `checkout` and `worktree`.
