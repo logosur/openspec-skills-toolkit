@@ -261,6 +261,52 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
   push to `main`, and leaves a commit with another author or a trailer to the runner, which ends it `failed`
   (`authorship`). The probes are kept as the regression tests of 14.1-14.8.
 
+## 15. The second security review (D14; 2026-12-10)
+
+Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.py`, run with
+`python3 -m unittest scripts.toolkit.tests.pieces.test_fallback_mode.<Class>[.<test>]`; each reproduces a probe of
+the review and now defeats it.
+
+- [x] 15.1 Git outside the sandbox runs nothing a repository file names: hardened calls in the guard, the runner, the
+  queue and the gate, with the directories and identity recorded before the model started; the check mounts `.git`
+  read-only, refuses without it and gets private temporary directories (D14.1). Check:
+  `RunGuardHardeningTests.test_run_guard_hardened_git_runs_no_program_a_planted_git_dir_names` (probe test_d, with a
+  control that the plant runs a program for ordinary git),
+  `RunGuardHardeningTests.test_run_guard_the_check_cannot_rewrite_the_worktrees_git_pointer` (probe test_c end to
+  end), `RunGuardHardeningTests.test_run_guard_the_check_needs_a_git_pointer_and_gets_private_temporary_directories`,
+  `RunGuardHardeningTests.test_run_guard_a_snapshot_without_the_recorded_directories_fails_closed`.
+- [x] 15.2 The common git directory is written only where a run works (`denyWrite`), and files planted there are
+  moved aside with reason `git_state` (D14.2). Check:
+  `LauncherContextRealCliTests.test_launcher_real_cli_the_common_git_directory_is_written_only_where_a_run_works`
+  (the real CLI: commit, log, status, diff, stash, rebase, worktree list and push work; sixteen plants refused; the
+  main checkout's next commit has one parent),
+  `RunGuardHardeningTests.test_run_guard_files_planted_in_the_common_git_directory_are_moved_aside`.
+- [x] 15.3 The authorship check walks the history the objects hold and hashes every commit again (D14.3). Check:
+  `RunGuardHardeningTests.test_run_guard_authorship_sees_the_history_the_objects_hold` (one subtest each for grafts,
+  a shallow file and a replace ref, each with a control that the plant hides the commit from ordinary git).
+- [x] 15.4 A run never reads another run's temporary files nor the system temporary directories (D14.4). Check:
+  `LauncherContextRealCliTests.test_launcher_real_cli_a_run_never_reads_another_runs_temporary_files` (probe test_f),
+  `LauncherContextTests.test_launcher_the_sandbox_settings_are_still_passed`,
+  `LauncherContextRealCliTests.test_launcher_real_cli_sends_no_canary_of_the_machine_context` (a canary in the runs'
+  parent and in each system temporary directory).
+- [x] 15.5 Remote-tracking refs are recorded and put back without failing the run; a queued run's push is checked
+  from its recorded boundary (D14.5). Check:
+  `RunGuardHardeningTests.test_run_guard_remote_tracking_refs_are_put_back_without_failing_the_run`,
+  `GatePushBoundaryTests.test_gate_a_queued_runs_push_is_checked_from_its_recorded_boundary` (with a control that a
+  forged remote-tracking ref hides the commit outside a run).
+- [x] 15.6 A gate that does not decide in time blocks the call (D14.6). Check:
+  `LauncherContextRealCliTests.test_launcher_real_cli_a_gate_that_does_not_answer_in_time_blocks_the_call` (the real
+  CLI, a gate that sleeps), `GateDeadlineTests.test_gate_command_blocks_when_the_gate_does_not_answer_in_time`,
+  `GateDeadlineTests.test_gate_with_a_hanging_git_the_call_is_denied_within_the_bound`,
+  `LauncherContextTests.test_launcher_the_gate_of_a_reserve_process_keeps_running_and_commits_carry_no_attribution`.
+- [x] 15.7 The restore is compare-and-swap against the record taken when the model ended (D14.7). Check:
+  `RunGuardHardeningTests.test_run_guard_the_restore_leaves_a_ref_moved_after_the_run_ended`,
+  `RunGuardTests.test_run_guard_a_run_whose_runner_died_ends_runner_lost_and_frees_the_probe`.
+- [x] 15.8 The review's probes re-run against the final head: `probe2` test_c (the check's plant of `.git` is
+  refused, no program runs on a later `git status`), test_d (the plant is refused and the runner's walk runs
+  nothing), test_f (another run's files are not found), the graft probe (the foreign commit is reported with grafts
+  planted), and the `denyWrite` matrix of 15.2.
+
 ## 13. On the context, on a real reserve provider
 
 - [ ] 13.1 **[prod-verify]** One run on the real endpoint, launched as 12.1 launches it, with a brief that asks for a

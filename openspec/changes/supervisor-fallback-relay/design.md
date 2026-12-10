@@ -483,3 +483,78 @@ re-run with the review's probes against a loopback endpoint.
     marked review needs a cheap model and a read-only agent type (D8.3). The cloud suite installs the CLI best-effort
     (`scripts/cloud/setup.sh`, pinned to the validated version); when it cannot, the real-CLI tests skip and the
     setup prints `claude absent`: a measured gap, not a pass.
+
+### D14 — The second security review (2026-12-10): four blockers and four minors
+
+A second independent review of D13 found that the guard itself could be turned against the user. Each answer has a
+regression test in `test_fallback_mode.py` (named in `tasks.md`, section 15) that reproduces the review's probe and
+now defeats it; the probes were re-run against the final head.
+
+1. **Git outside the sandbox ran what the worktree named.** The check could write the worktree's `.git` pointer, so
+   the runner's own `git log` (and a later `git status` of the developer) read a planted git directory whose
+   `log.showSignature` with `gpg.program`, or `core.fsmonitor`, ran a program as the user. *Decision:* two layers.
+   The check's sandbox mounts the worktree's `.git` read-only (and refuses to run when the worktree has none:
+   bubblewrap would create the mount point on disk), and gets private `/tmp`, `/var/tmp` and `/dev/shm`. Every git
+   call of the guard, the runner, the queue and the gate is hardened (`guard.git_argv`, `guard.git_environment`):
+   no inherited `GIT_*`, no system or global configuration (the global one is read only for the identity, before
+   the model starts), `--no-replace-objects`, no grafts or shallow file, and every key that starts a program
+   (`core.fsmonitor`, hooks, `log.showSignature`, `gpg.*`, pagers, ssh, credential helpers, `diff.external`,
+   protocols) overridden on the command line. The record taken before the model starts (`refs.json`, version 2)
+   keeps the git directory, the common directory and the identity; after the model only those recorded values are
+   used, never a discovery through `.git`, and a record without them fails the run closed.
+2. **The common git directory was writable.** On a linked worktree the CLI's sandbox let the run write `index`,
+   `MERGE_HEAD`, `MERGE_MSG`, `ORIG_HEAD`, `FETCH_HEAD`, `info/grafts`, `shallow`, `info/attributes`, the
+   configuration and the hooks of the main checkout: a planted `MERGE_HEAD` made the supervisor's next ordinary
+   commit there a merge of a foreign commit. *Decision:* two layers. (a) The settings carry `denyWrite`
+   (`sandbox.git_write_denials`): every top-level entry of the common directory except `objects`, `refs`, `logs`,
+   `worktrees` and `packed-refs`; the state files git acts on, denied even when absent; `objects/info/alternates`
+   and the commit-graph; every other worktree's directory whole; the run's own `commondir`, `gitdir` and
+   `config.worktree`; and the worktree's `.git`. Measured with Claude Code 2.1.339: an existing path becomes
+   read-only (EROFS), an absent one gets an unreadable mask that the CLI removes; masking an absent `packed-refs`
+   breaks every ref operation and masking the common `commondir` breaks `git fsck`, so those two are left to the
+   second layer. With the list, commit, log, status, diff, stash, a rebase of the run's branch, the worktree list
+   and a push all work. (b) The runner records the state files of the common directory and of every other
+   worktree's directory (digests and content up to 256 KiB, directories expanded file by file) and the top-level
+   listing; at the end a file the run created is moved into `runs/<id>/displaced/` (kept, never deleted), one it
+   changed or removed is written back, and the run fails with the new reason `git_state`. `index`, and a change to
+   an existing `ORIG_HEAD` or `FETCH_HEAD`, are reported only (the developer's own work in the main checkout
+   rewrites them); a new empty entry is the CLI's own mask and is left. A new top-level name of the common
+   directory cannot be denied by the first layer (the directory holds the refs a commit writes) and is moved aside
+   by the second. *Residual:* an empty file planted where git expects content (an empty `MERGE_HEAD`) is left as a
+   mask; it can make the next git command there fail, never run code or change history.
+3. **Grafts, a shallow file and replace refs hid a foreign commit from the authorship check.** *Decision:* the walk
+   is `rev-list --stdin` with the hardened call (no replace objects, no grafts, no shallow file, no commit-graph),
+   from the run's branch and excluding the commit it started from plus every commit a ref named before the run (the
+   recorded boundary); each commit is then read raw with `cat-file --batch`, its content hashed again (SHA-1 or
+   SHA-256 per `rev-parse --show-object-format`) and parsed for author, committer and message. An object store that
+   answers another commit for a name is a problem too.
+4. **One run could read another's temporary files.** With `max_parallel: 2`, a run read the private home and tool
+   output of a concurrent run under the shared temporary directory, and the system `/tmp`, `/var/tmp` and
+   `/dev/shm`. The owner's constraint: a run never sees the briefs or the logs of other projects. *Decision:* every
+   run's temporary directory (the launcher's and the check's) lies in one parent, `<tmp>/fallback-runs-<uid>`, made
+   0700 by a helper that refuses a parent which is not the user's own directory (`sandbox.run_temporary`). That
+   parent and the system temporary directories are mandatory denials of a new kind, denied whole like the home,
+   with the run's own places re-opened by the allow-list (`ALLOW_LIST_ROOTS`).
+5. **Remote-tracking refs were neither recorded nor put back** (minor 1), which also let a run forge the boundary of
+   the gate's push check (`--not --remotes`). *Decision:* the record includes `refs/remotes/*` except
+   `refs/remotes/<remote>/<run's branch>` (its own push or pull refreshes it); a remote-tracking ref the run moved is
+   put back without failing the run (a fetch is ordinary). The runner hands the run its id
+   (`FALLBACK_MODE_RUN_ID`, kept by `env_keep`); the gate checks a push from the recorded boundary of that run, and
+   denies when the record cannot be read. A reserve session the developer typed has no run and keeps
+   `--not --remotes`.
+6. **A hook that outlived its timeout let the call through** (minor 4, measured: a gate sleeping 15 s with a 10 s
+   timeout, and the call ran). *Decision:* the gate's hook command is `timeout -k 5 60 python3 <gate> || { echo …
+   >&2; exit 2; }` with a hook timeout of 120 s, so a gate that hangs or crashes blocks the call; `timeout` is
+   resolved to an absolute path and the launcher refuses to start without it. The gate's own git calls stay below
+   the bound. `FALLBACK_MODE_GATE_DEADLINE_S`, read from the launcher's environment, can only shorten the bound
+   (tests use it). *Residual:* if the shell itself cannot start before the hook's 120 s, the CLI lets the call
+   through; the runner's checks after the model (refs, state files, authorship) remain the backstop.
+7. **The restore could undo legitimate work** (minor 2): it set a ref back to its value before the run even when
+   someone had moved it after the run ended, notably in `recover_lost`, minutes later. *Decision:* the runner writes
+   `refs-after.json` the moment the model ends, and the restore is compare-and-swap against it
+   (`update-ref --no-deref <ref> <before> <after>`, `-d <ref> <after>`, the zero oid to recreate); symbolic refs,
+   `HEAD` files and state files are compared with that record just before being written. A ref moved again is left
+   as found and reported. A recovered run has no after-record: it is compared with the values found at recovery,
+   so a legitimate move between the runner's death and the next dispatch can still be undone; `result.json` keeps
+   both values so it can be re-applied.
+8. **The model's sandbox saw the system `/tmp` and `/var/tmp`** (minor 3). Answered by 4.
