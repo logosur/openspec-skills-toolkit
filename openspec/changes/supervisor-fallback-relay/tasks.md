@@ -355,8 +355,8 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
   `LauncherContextRealCliTests.test_launcher_real_cli_the_developers_repository_is_out_of_the_runs_reach`,
   `LauncherContextRealCliTests.test_launcher_real_cli_the_main_checkout_stays_usable_while_a_run_works`.
 - [x] 16.5 The gate denies every push; the runner pushes a `done` run with new commits and nothing else (D15.6).
-  Check: `GateKimiTests.test_gate_kimi_every_push_is_denied_the_runner_publishes`,
-  `RunIsolationTests.test_isolation_the_runner_pushes_a_done_run_and_nothing_else`.
+  *Superseded by 17.1 (D16.2): the runner no longer pushes.* Check:
+  `GateKimiTests.test_gate_kimi_every_push_is_denied_the_runner_publishes`.
 - [x] 16.6 The launcher refuses to start inside a repository outside its run's clone (m3, D15.8). Check:
   `LauncherContextTests.test_launcher_refuses_to_start_in_a_repository_outside_its_runs_clone`.
 - [x] 16.7 The identity comes from `GIT_AUTHOR_*` when the environment names it, else from the configuration; no
@@ -375,6 +375,52 @@ Every check below is a test of `scripts/toolkit/tests/pieces/test_fallback_mode.
   `RunIsolationTests.test_isolation_a_git_file_or_link_in_place_of_the_clones_git_directory_is_never_read` (with a
   control: without the check, the symbolic links were followed and the run was imported),
   `RunExecTests.test_run_exec_git_variables_of_the_runners_environment_never_reach_the_child`.
+
+## 17. The fourth security review: nothing outside a sandbox runs what a run wrote (D16; 2026-12-10)
+
+- [x] 17.1 The import moves the branch ref only, by a compare-and-swap `update-ref`; a checkout on the branch is
+  detached at the starting commit with its index and files unchanged; the runner never pushes; the result lists the
+  detached checkouts and the paths to review; a failed run is imported the same way (B1, B2, minor 3; D16.1-2).
+  Check: `RunIsolationTests.test_isolation_the_import_moves_the_ref_only_and_nothing_the_run_wrote_runs` (in-tree
+  `core.hooksPath`, a required filter, a remote, the developer's own push afterwards: no marker),
+  `RunIsolationTests.test_isolation_a_failed_run_reaches_the_ref_only_too`,
+  `LauncherContextRealCliTests.test_launcher_real_cli_the_developers_repository_is_out_of_the_runs_reach` (only the
+  ref, the pack and the worktree's `HEAD` change).
+- [x] 17.2 The supervisor publishes after review: `global/rules/proveedor-de-reserva.md` («commitea; la publica la
+  supervisora tras revisarla») and `reference/modo-reserva.md` (diff without a checkout, `review_paths` first, the
+  check in its sandbox or the cloud, never locally unsandboxed); the gate's push denial says so (D16.2). Check:
+  `GateKimiTests.test_gate_kimi_every_push_is_denied_the_runner_publishes`.
+- [x] 17.3 A commit with an `encoding` header other than UTF-8, bytes that are not strict UTF-8, a NUL in its
+  message or more than 1 MiB is refused; the attribution pattern is matched on the message, its NFKC form and the
+  raw object (B3, D16.4). Check:
+  `RunIsolationTests.test_isolation_a_message_encoding_cannot_hide_an_attribution_trailer` (IBM037 with a `git log`
+  control, UTF-7, Latin-1 bytes, NUL).
+- [x] 17.4 The read view is an allow-list: the CLI sandbox denies every other entry of `/` and `/etc`; the export and
+  the check build the view on an empty root; `doctor` checks that `/home`, `/root`, `/mnt`, `/media`, `/srv`,
+  `/opt`, `/var` and `/run` are outside it, and its FAIL test no longer depends on the host (B4, D16.5). Check:
+  `LauncherContextRealCliTests.test_launcher_real_cli_the_read_view_is_an_allow_list` (fails on the deny-list: a
+  canary in `/run/user/<uid>`, `/etc/passwd`, `/etc/hostname`, listed `/mnt`),
+  `DoctorContextTests.test_doctor_every_location_is_denied`,
+  `DoctorContextTests.test_doctor_a_system_place_left_visible_fails`,
+  `DoctorContextTests.test_doctor_one_location_not_denied_fails_and_names_it`.
+- [x] 17.5 What a run wrote reaches a model as data: `untrusted_fields` in the result, a first line of `run logs`,
+  `blocked_why` for a blocked run's text, token-only reasons in `run result`, `run wait` and `FALLBACK_RUN`
+  (minor 5, D16.3). Check: `RunIsolationTests.test_isolation_what_the_run_wrote_reaches_a_model_as_data`,
+  `FallbackWatchTest.test_a_reason_the_run_wrote_never_reaches_the_signal`.
+- [x] 17.6 A new gitlink or `.gitmodules` is refused against each parent; removing one is allowed (minor 6, D16.6).
+  Check: `RunIsolationTests.test_isolation_a_submodule_of_the_run_is_never_imported`.
+- [x] 17.7 The gate reads a `.git` file through 4 KiB; index-pack is bounded (memory, CPU, input size, one thread);
+  git's errors keep their last 600 characters and the grafts hint is gone (minors 1, 2, 4; D16.7). Check:
+  `RunIsolationTests.test_isolation_the_gate_reads_a_bounded_git_file`,
+  `RunIsolationTests.test_isolation_index_pack_is_bounded_and_git_keeps_its_reason` (a 64 KiB pack whose delta
+  expands to 6 GiB).
+- [x] 17.8 The launcher's refusal is tested with a valid provider configuration and for the isolation reason itself:
+  a main checkout, a folder of it or above it, a run id without a clone, the run id in the main checkout or in the
+  developer's worktree, a link to the worktree; controls start outside every repository and in the run's own clone
+  (minor 7). Check: `LauncherContextTests.test_launcher_refuses_to_start_in_a_repository_outside_its_runs_clone`.
+- [x] 17.9 The review's probes re-run against D16 with bubblewrap (`r4_plumb` T1-T8 and T4b, `probe_r4` a, b, d,
+  f): each attack fails. The probes were throwaway scripts; their results are in the project's `Estado.md` entry of
+  2026-12-10 in the vault, and the tests of 17.1-17.8 are their regression tests.
 
 ## 13. On the context, on a real reserve provider
 
