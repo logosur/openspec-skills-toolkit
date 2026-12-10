@@ -1030,3 +1030,56 @@ and import is left until the next `recover_lost` settles that run.
      last 64 KiB of each stream of its git, read as they come. A failed check still imports the run's one commit to
      its `refs/fallback/…` quarantine ref, as a failed run always has: the ref is inert data the supervisor reviews,
      and the outcome says the check failed.
+
+9. **The eighth review (2026-12-10): every phase of a run bounded in time, output, disk, memory and processes.** The
+   class behind its findings: the cap counted only what a walk every 30 seconds could see, so whatever the walk could
+   not see (a directory hidden by its mode, a file deleted while still open, a burst between two walks, a file system
+   in memory) passed it. The answer: a limit the kernel enforces wherever one exists; where none exists, the watchdog
+   measures and counts what it cannot measure as past the cap.
+   - *Kernel limits.* `RLIMIT_FSIZE` at `disk_max_mib` on the model and the check (D18.8). Every tmpfs of the
+     launcher's, the check's and the export's sandboxes has a size (`--size`): `/tmp`, `/var/tmp` and `/dev/shm` take
+     `runs.tmpfs_max_mib` (256) but never more than an eighth of `disk_max_mib`, so the three never pass 3/8 of the cap;
+     the empty directories that hide paths take 4 KiB; the export and the launcher's nesting probe take 1 MiB. Once
+     mounted, everything else of those sandboxes is read-only (`--remount-ro` of `/`, `/dev` and every hiding tmpfs):
+     only the binds made writable on purpose take writes. The check runs with `--unshare-user --disable-userns`, so
+     it cannot make a user namespace and therefore cannot mount a file system of its own; where bubblewrap cannot
+     forbid them (older than 0.8, or setuid) and a sandbox here could still make one, the check is not run (`cannot be
+     sandboxed`, exit 126) and the message names `--disable-userns`; where no sandbox can make one, the option is not
+     needed. A run's unit carries `TasksMax` (`runs.tasks_max`, 1024) and `MemorySwapMax` (`runs.memory_swap_max_mib`,
+     2048) besides `MemoryHigh=50%`.
+   - *The watchdog, for what has no kernel limit.* It reads the free space of the run's file systems every second
+     (`DISK_FAST_S`) and walks at once when they lost more than the room the run had left at the last walk; it walks
+     every 30 seconds anyway. A walk widens a directory whose mode denies listing through a descriptor of that very
+     directory and puts the mode back; anything it still cannot open or list counts as past the cap; directory blocks
+     count and a file with several links counts once. Files the run's processes hold open after deleting them count,
+     read from `/proc/PID/fd`, or copied one by one with `pidfd_getfd` for a non-dumpable process in a user namespace
+     (the CLI's `apply-seccomp`), every thread's table included; a deleted file that is only mapped, whose size no
+     unprivileged reader can learn, counts as unmeasurable. In a cgroup of its own (the run's unit, which holds only
+     the runner's process tree), the watchdog also reads every second the memory-backed files of that cgroup (`shmem`
+     of `memory.stat` plus `memory.swap.current`) and counts their growth toward the cap: a tmpfs of any layer, the
+     CLI's own sandbox included, SysV shared memory and memfd files. A cgroup it can no longer read counts as past the
+     cap. Outside a cgroup of its own (a run started by hand, the tests), the size of the three tmpfs comes off the cap
+     instead.
+   - *Nothing left behind (major 2).* Every removal of the launcher, the check and the runner restores the modes
+     through a descriptor and retries. The runner removes the launcher's directory once the model's group is gone,
+     also after a SIGKILL of the launcher, and the check's own directory after it. Each directory is locked by the
+     process that made it, and the queue sweeps the tagged directories of its own ended runs that no living process
+     holds; nothing else in the shared temporary directory is touched.
+   - *One refusal for every path outside (minor 4).* In a run, the gate refuses with one text, before any other check,
+     every call that names a path outside the work tree, the temporary directories (`/tmp`, `/var/tmp`, `TMPDIR`),
+     `/dev`, `/proc` and the system's view, as written or as its links resolve: a word, a path after `=`, `:` or a
+     redirection, `..`, `~user`. Inline interpreter source gets the same text, since a path hides there from the words
+     the gate reads. The queue's path, should a piece put it inside what a run reaches, gets the same text as well, and
+     the `ask-queue` command keeps its own. Grep's `pattern` is text to search for, not a path. The text names no
+     path. The developer's own reserve session on his checkout is not a run and keeps the earlier rule.
+   - *Residuals.* The CLI's inner sandbox mounts its own tmpfs without a size (`/home`, `/var`, `/tmp`, `/dev/shm`,
+     `/dev`) and its bubblewrap is not ours to wrap: in the run's unit the cgroup's accounting counts them every second,
+     so the overshoot is what a run writes in about a second, and `MemoryHigh` throttles it; outside such a unit only
+     the memory bounds them. `memory.swap.current` counts anonymous memory pushed to swap too: under memory pressure a
+     run can be stopped for the cap without writing a file (fail closed). The launcher's own sandbox cannot forbid user
+     namespaces, because the CLI builds its sandbox inside it. A non-dumpable process outside any user namespace of the
+     run and a library replaced under a running process count as past the cap (fail closed); a file moved from one
+     directory to another during a walk can escape that walk, and the next one sees it. An argument that only looks like an absolute path outside (a search text for `grep` in `Bash`, an `awk`
+     program) is refused like a path; the text points to the Grep tool. Under a directory a run reaches (only a piece
+     that puts the queue under `/tmp` does, as the tests do), the queue's path stays an exact comparison, where a
+     wrong guess passes; the run's sandbox does not show that directory anyway.
