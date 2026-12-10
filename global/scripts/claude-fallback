@@ -220,7 +220,7 @@ def main(argv: list[str]) -> int:
         # The gate's time bound is coreutils' `timeout`: without it a slow gate would let a call through.
         print('claude-fallback: the timeout command is not installed; refusing to start', file=sys.stderr)
         return 3
-    try:   # outside every Claude temporary root, in the parent denied to every other run (design D13.3, D14.5)
+    try:   # outside every Claude temporary root, in the parent denied to every other run (design D13.3, D14.4)
         temporary = B.run_temporary('fallback-cli-')
     except (ValueError, OSError) as exc:
         print(f'claude-fallback: {exc}; refusing to start', file=sys.stderr)
