@@ -5,8 +5,11 @@ import argparse
 import json
 import os
 import re
+import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 
@@ -14,7 +17,7 @@ from . import config as C
 from . import sandbox as B
 from . import decide as D
 from . import notify as N
-from . import paths, provider, reader, runs
+from . import paths, provider, reader, redact as R, runs
 from . import state as S
 
 OK, FAILED, USAGE, REFUSED = 0, 1, 2, 3
@@ -73,40 +76,44 @@ def cmd_tick(args, cfg, now):
             provider_ok = prev.get('provider_ok')
             notified = prev.get('provider_notified_episode')
             change = None
+            # The latch and the failure streak belong to the provider, so they survive every tick of an episode and
+            # go when the episode ends: the next one starts with a clean count.
+            latched = S.latch_phase(prev, now) == 'waiting'
+            episode_over = decision['mode'] != 'fallback' and not S.forced_in_force(decision, now)
+            latch = None if episode_over else S.latch(prev)
+            streak = 0 if episode_over else prev.get('run_fail_streak')
             watching = C.active(cfg) and (decision['mode'] == 'fallback' or S.forced_in_force(decision, now)
                                           or runs_queued())
-            if watching and not prev.get('provider_credit_refused'):
+            if watching and not latched:
                 provider_ok = provider.check(cfg)['ok']
                 change = provider.change(prev.get('provider_ok'), provider_ok, decision['episode'], notified)
                 if change == 'down':
                     notified = decision['episode']
-            elif prev.get('provider_credit_refused'):
-                provider_ok = False
 
-            new = dict(decision, provider_ok=provider_ok, provider_notified_episode=notified,
-                       provider_credit_refused=bool(prev.get('provider_credit_refused')))
+            new = dict(decision, provider_ok=provider_ok, provider_notified_episode=notified, provider_latch=latch,
+                       run_fail_streak=streak)
             S.write(new, now)
             S.sync_flag(new, now)
     except OSError as exc:
         print(f'fallback-mode: cannot write the state: {exc}', file=sys.stderr)
         return FAILED
     if decision['event']:
-        N.announce(decision['event'], now, decision['episode'], decision['reason'])
+        N.announce(decision['event'], now, decision['episode'], decision['reason'], decision.get('extra'))
     if change == 'down':
-        N.announce('provider-down', now, decision['episode'])
+        N.announce('provider-down', now, decision['episode'], service=bool(cfg['provider']['service'].strip()))
     elif change == 'up':
         S.log_flip(now, 'provider-up', decision['episode'], 'the provider answers again')
     if C.active(cfg) and decision['mode'] == 'anthropic' and not S.forced_in_force(decision, now):
         try:
             for run_id in runs.cancel_ordinary_pending(now):
                 S.log_flip(now, 'run-cancelled', decision['episode'], f'{run_id}: mode_not_fallback')
-        except (OSError, runs.RunError) as exc:
+        except Exception as exc:   # the tick goes on to report the state (review nine, major B)
             print(f'fallback-mode: cannot cancel pending runs: {exc}', file=sys.stderr)
             return FAILED
     if C.active(cfg):
         try:
             runs.dispatch(cfg, now, args.script)
-        except (OSError, runs.RunError) as exc:
+        except Exception as exc:   # nothing a run left may stop every later tick (review nine, major B)
             print(f'fallback-mode: cannot dispatch runs: {exc}', file=sys.stderr)
             return FAILED
     print(status_line(status_data(cfg, now)))
@@ -120,13 +127,19 @@ def status_data(cfg: dict, now: float) -> dict:
     active = C.active(cfg)
     reading_at = st.get('reading_at')
     return {
-        'mode': st['mode'], 'enabled': bool(cfg['enabled']), 'model_configured': C.model_set(cfg),
+        'mode': st['mode'], 'now': now, 'enabled': bool(cfg['enabled']), 'model_configured': C.model_set(cfg),
         'active': active, 'episode': st.get('episode', 0), 'since': st.get('since'), 'reason': st.get('reason'),
         'unusable': st.get('unusable'), 'state_age_s': st.get('age'), 'stored_mode': st.get('stored_mode'),
         'reading_trusted': st.get('trusted'), 'reading_at': reading_at, 'problem': st.get('problem'),
         'reading_source': st.get('reading_source'), 'reading_summary': st.get('reading_summary'),
+        'usage': st.get('usage') if isinstance(st.get('usage'), dict) else None,
+        'extra': st.get('extra') if isinstance(st.get('extra'), dict) else None,
+        'paid_extra': D.paid_extra(st.get('extra')),
+        'threshold_pct': cfg['threshold_pct'], 'threshold_pct_by_window': cfg['threshold_pct_by_window'],
         'reading_age_s': now - reading_at if isinstance(reading_at, (int, float)) else None,
-        'provider_ok': st.get('provider_ok'), 'forced': st.get('forced') if S.forced_in_force(st, now) else None,
+        'provider_ok': st.get('provider_ok'),
+        'provider_latch': S.latch(st), 'provider_waiting': S.latch_phase(st, now) == 'waiting',
+        'run_fail_streak': st.get('run_fail_streak'), 'forced': st.get('forced') if S.forced_in_force(st, now) else None,
         'in_fallback': S.in_fallback(st, now), 'launcher_error': B.error(),
     }
 
@@ -163,12 +176,19 @@ def status_line(s: dict) -> str:
         parts.append('anthropic' + (f' (episode {s["episode"]} ended)' if s['episode'] else ''))
     if s['reading_trusted']:
         parts.append(reading_text(s))
+        parts.append(D.extra_text(s['extra']))
     else:
         why = s['problem'] and reader.PROBLEMS.get(s['problem'], s['problem'])
         parts.append(f'reading unknown since {stamp(s["reading_at"]) if s["reading_at"] else "ever"}'
                      + (f' ({why})' if why else ''))
     if s['provider_ok'] is not None:
         parts.append('provider ' + ('ok' if s['provider_ok'] else 'NOT answering'))
+    latch = S.latch(s)
+    if latch:
+        phase = S.latch_phase(s, s['now'])
+        why = 'out of credit' if latch.get('reason') == 'credit_refused' else 'not answering'
+        parts.append(f'reserve provider {why}: the work waits' + (
+            f' (a probe is released after {stamp(latch["until"])})' if phase == 'waiting' else ' (one run is released as a probe)'))
     if s['forced']:
         scope = f', session {s["forced"]["session"]}' if s['forced'].get('session') else ''
         parts.append(f'forced until {stamp(s["forced"]["until"])}{scope}')
@@ -204,6 +224,32 @@ def cmd_doctor(args, cfg, now):
         if not ok and fails:
             problems.append(text)
 
+    report(bool(C.base_url(cfg)), 'provider base URL configured' if C.base_url(cfg) else
+           'no provider base URL is configured (provider.base_url): no run can start')
+    leftover = (C._raw_nested().get('provider') or {})
+    leftover = leftover.get('auth_token') if isinstance(leftover, dict) else None
+    if leftover is not None:
+        print('warn  provider.auth_token is ignored: the credential is never a configuration value; put it in a file '
+              'and name the file in auth.token_file (and its variable in auth.token_env)')
+    token_file = R.token_file(cfg)
+    token_env = (cfg['provider'].get('auth') or {}).get('token_env', '').strip()
+    if token_file:
+        if not token_env:
+            print('warn  provider.auth.token_env is empty: the launcher refuses to start until it names the variable '
+                  'that receives the credential')
+        try:
+            mode = stat.S_IMODE(os.stat(token_file).st_mode)
+        except OSError:
+            mode = None
+        if mode is None:
+            report(False, f'the credential file ({os.path.basename(token_file)}) does not exist: the launcher refuses '
+                          'to start until it does', fails=False)
+        elif mode & 0o077:
+            print(f'warn  the credential file is readable by other users (mode {mode:04o}); use 0600')
+        else:
+            report(True, f'the credential file is private (mode {mode:04o})')
+    else:
+        print('ok    no credential file configured: the provider needs none')
     report(os.path.isfile(reader.account_switch_path()), 'accounts module (account-switch script) present')
     history = reader.app_history_status(cfg, now)
     if history['status'] != 'disabled':
@@ -232,14 +278,56 @@ def cmd_doctor(args, cfg, now):
         report(False, f'state is {st["unusable"]}: run `fallback-mode tick`')
     res = systemctl('is-active', TIMER)
     report(bool(res and res.stdout.strip() == 'active'), f'timer {TIMER} active')
-    answering = provider.probe(cfg['provider']['health_url'])
-    needed = st.get('mode') == 'fallback' or runs_queued()
-    report(answering, 'provider answers its health URL' + ('' if answering or needed else
-                                                          ' (asleep: the launcher starts it when needed)'),
-           fails=needed)
+    if not cfg['provider']['health_url'].strip():
+        # Optional by design (D5): a provider without a health URL counts as available and is known by its runs.
+        print('ok    provider health URL not configured: the provider is known by its runs')
+    else:
+        answering = provider.probe(cfg['provider']['health_url'])
+        needed = st.get('mode') == 'fallback' or runs_queued()
+        report(answering, 'provider answers its health URL' + ('' if answering or needed else
+                                                              ' (asleep: the launcher starts it when needed)'),
+               fails=needed)
     report(os.path.isfile(os.path.join(paths.claude_dir(), 'scripts', LAUNCHER)), f'launcher scripts/{LAUNCHER} installed')
+    context_report(cfg, report)   # `report` counts each line that fails
     print('fallback-mode doctor: ' + ('all good' if not problems else f'{len(problems)} problem(s)'))
     return OK if not problems else FAILED
+
+
+def context_report(cfg: dict, report) -> list[str]:
+    """The context check (design D12): the settings the launcher builds for a run, one line per mandatory location of
+    the machine's context, denied to the run or not. Returns how many are not. The settings are built for a neutral
+    worktree in a temporary directory: doctor's own directory may be the home, which no run may have as worktree."""
+    mandatory = B.mandatory_denials()
+    try:
+        with tempfile.TemporaryDirectory(prefix='fallback-doctor-') as temporary:
+            work = os.path.join(temporary, 'work')
+            os.makedirs(work)
+            settings = B.settings(cfg, work, os.path.join(temporary, 'tmp'), extra_deny=[R.token_file(cfg) or ''],
+                                  mandatory=mandatory)
+    except ValueError as exc:
+        if 'provider URL' in str(exc):
+            # No host for the sandbox network allow-list: no run can start, which doctor reports on the base URL line.
+            print('warn  the context of a reserve run is not checked without a provider base URL: no run can start')
+            return 0
+        report(False, f'sandbox settings of a reserve run: {exc}')
+        return 1
+    gaps = set(B.context_gaps(settings, mandatory))
+    for label in dict.fromkeys(label for label, _path in mandatory):
+        report(label not in gaps, f'context of the machine denied to a reserve run: {label}')
+    # The read view is an allow-list (design D16.5): the usual places of other data are outside it. Named by their
+    # system names only, never a path below them.
+    denied = settings['sandbox']['filesystem']['denyRead']
+    visible = [name for name in B.VIEW_PROBES
+               if os.path.lexists(name) and not os.path.islink(name)
+               and not any(B._covers(entry, os.path.realpath(name)) for entry in denied)]
+    report(not visible, 'the view of a reserve run is an allow-list: '
+           + (f'{", ".join(visible)} visible' if visible else f'{", ".join(B.VIEW_PROBES)} not visible'))
+    # The home is denied whole, so every checkout under it is out of reach without an entry; the list only matters
+    # for checkouts kept outside the home, which the module cannot find by itself.
+    print('ok    checkouts under the home are denied with it; sandbox.other_checkouts names '
+          + (f'{len(cfg["sandbox"]["other_checkouts"])} outside it' if cfg['sandbox']['other_checkouts']
+             else 'none outside it'))
+    return len(gaps) + bool(visible)
 
 
 # ------------------------------------------------------------------ force
@@ -301,8 +389,8 @@ def prepare_immediate_run(cfg, now):
     """An --now run does not wait for the timer: probe once, persist the health and let dispatch start it at once."""
     with S.locked():
         stored = S.fresh_raw(now, cfg['state_max_age_s'])
-        if stored and stored.get('provider_credit_refused'):
-            return
+        if stored and S.latch_phase(stored, now) == 'waiting':
+            return   # the provider is latched: `--now` does not get around the wait
         new = dict(stored or D.base_state(None))
         provider_ok = provider.check(cfg)['ok']
         episode = new.get('episode', 0)
@@ -313,13 +401,13 @@ def prepare_immediate_run(cfg, now):
         S.write(new, now)
         S.sync_flag(new, now)
     if change == 'down':
-        N.announce('provider-down', now, episode)
+        N.announce('provider-down', now, episode, service=bool(cfg['provider']['service'].strip()))
 
 
 def cmd_run(args, cfg, now):
     try:
         if args.run_command == 'add':
-            data = runs.add(args.cwd, args.brief_file, args.check, args.label or '', args.now, cfg, now)
+            data = runs.add(args.cwd, args.brief_file, args.check, args.label or '', args.now, cfg, now, args.tier)
             print(data['id'])
             if args.now:
                 if not C.active(cfg):
@@ -342,15 +430,21 @@ def cmd_run(args, cfg, now):
             print(f'{data["id"]} cancelled')
             return OK
         if args.run_command == 'logs':
-            sys.stdout.write(runs.logs(args.id))
+            # Escapes and control characters removed: the log is printed as plain text only (design D17.6).
+            print(runs.UNTRUSTED_NOTE)
+            sys.stdout.write(runs.printable(runs.logs(args.id)))
+            return OK
+        if args.run_command == 'commits':
+            print(runs.UNTRUSTED_NOTE)
+            sys.stdout.write(runs.commits(args.id))
             return OK
         if args.run_command == 'result':
             result = runs.result(args.id)
             if args.json:
-                print(json.dumps(result, indent=2, sort_keys=True))
+                print(json.dumps(runs.printable_result(result), indent=2, sort_keys=True, ensure_ascii=True))
             else:
-                print(f'{args.id} {result.get("outcome")}' +
-                      (f': {result["reason"]}' if result.get('reason') else ''))
+                reason = runs.safe_reason(result.get('reason'))
+                print(f'{args.id} {result.get("outcome")}' + (f': {reason}' if reason else ''))
             return OK
         if args.run_command == 'stop':
             data = runs.stop(args.id, now)
@@ -366,7 +460,8 @@ def cmd_run(args, cfg, now):
                 data = runs.load(args.id)
                 outcome = data.get('status')
                 if outcome in runs.FINISHED:
-                    print(f'{args.id} {outcome}' + (f': {data["reason"]}' if data.get('reason') else ''))
+                    reason = runs.safe_reason(data.get('reason'))
+                    print(f'{args.id} {outcome}' + (f': {reason}' if reason else ''))
                     return OK if outcome == 'done' else FAILED
                 if deadline is not None and time.monotonic() >= deadline:
                     print(f'{args.id} still {outcome}')
@@ -381,6 +476,9 @@ def cmd_run(args, cfg, now):
 
 def cmd_internal_run(args, cfg, now):
     from . import runner
+    # A stop (`run stop`, a killed unit) leaves through SystemExit, so the check's and the launcher's temporary
+    # directories go with the runner as they do with the launcher (review nine, minor A).
+    signal.signal(signal.SIGTERM, runner.terminated)
     result = runner.execute(args.id, cfg, now)
     outcome = result.get('outcome') or result.get('status')
     print(f'{args.id} {outcome}')
@@ -422,6 +520,8 @@ def build_parser():
     a.add_argument('--check', required=True, help='shell command the runner executes after the model exits')
     a.add_argument('--label', help='short human-readable label')
     a.add_argument('--now', action='store_true', help='start even outside fallback mode, as soon as the provider answers')
+    a.add_argument('--tier', choices=['main', 'small'], default='main',
+                   help='model tier of the run: main (default) or small (a review, a summary, a classification)')
     l = rs.add_parser('list', help='list runs without reading their briefs or check commands')
     l.add_argument('--project', help='only runs of the project containing this directory')
     l.add_argument('--json', action='store_true')
@@ -430,7 +530,8 @@ def build_parser():
     w = rs.add_parser('wait', help='wait for a run; 0 done, 1 unsuccessful, 124 timeout')
     w.add_argument('id')
     w.add_argument('--timeout', type=float, help='maximum seconds to wait')
-    for name, help_text in (('logs', 'print a run\'s combined model and check output'),
+    for name, help_text in (('logs', 'print a run\'s combined model and check output, as plain text'),
+                            ('commits', 'print the commits a run left in its quarantine ref, as plain text'),
                             ('result', 'print a run\'s current or finished result'),
                             ('stop', 'stop only this run\'s unique systemd user unit')):
         command = rs.add_parser(name, help=help_text)

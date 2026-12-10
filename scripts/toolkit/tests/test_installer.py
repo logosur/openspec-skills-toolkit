@@ -542,5 +542,21 @@ class SupervisorSubprojectContractTest(Sandbox):
             self.assertEqual((ran, len(failures)), (1, 1))
 
 
+class ProviderFallbackContractTest(Sandbox):
+    """The fallback-mode and fallback-gate contract probes (supervisor-fallback-relay, 9.2), run on an isolated
+    installed copy (sandbox HOME only)."""
+    PIECES = ('scripts/fallback-mode', 'hooks/fallback-gate')
+
+    def test_every_probe_passes_against_an_isolated_install(self):
+        self.assertEqual(self.run_cli('install')[0], 0)
+        manifest = plan_mod.read_manifest(self.target)
+        wanted = [c for c in contracts.load_all() if c['dest'] in self.PIECES]
+        self.assertEqual(sorted(c['dest'] for c in wanted), sorted(self.PIECES))
+        with unittest.mock.patch.object(contracts, 'load_all', return_value=wanted):
+            ran, failures = contracts.run_probes(self.target, None, manifest)
+        self.assertEqual([f.render() for f in failures], [])
+        self.assertEqual(ran, sum(len(c['probes']) for c in wanted))
+
+
 if __name__ == '__main__':
     unittest.main()

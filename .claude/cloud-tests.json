@@ -31,6 +31,11 @@
       "timeout_min": 10,
       "equivalent_to": "nothing local: reports which hosts the cloud session reaches; not a gate"
     },
+    "disk-probe": {
+      "command": "bash scripts/cloud/setup.sh && python3 scripts/cloud/disk-probe.py",
+      "timeout_min": 15,
+      "equivalent_to": "nothing local: measures what the fallback runner's disk watchdog relies on in a cloud session, then runs its RunDiskBoundTests; not a gate"
+    },
     "android-build-probe": {
       "command": "ANDROID_PROBE_OUT=build-out bash scripts/cloud/android-probe.sh",
       "timeout_min": 75,
