@@ -25,6 +25,18 @@ read them. `lock.cmd_beat` SHALL implicitly assign `--mailbox` and `--closer` he
 - **WHEN** the same session id is examined in an unrelated repository
 - **THEN** it grants no membership there and D3 continues with that repository's directory and branch evidence
 
+### Requirement: A lock's owner and helpers belong to its scope
+
+`subprojects.scope_resolver` SHALL resolve the owner and the questions, closing and reports sessions of a lock to that
+lock's scope, after an explicit assignment and before directory and branch.
+
+#### Scenario: A root-opened supervisor belongs to the scope of its lock
+
+- **GIVEN** the live `app-web` lock is owned by a session opened at the `demo-repo` root that was never assigned
+- **WHEN** `sessions`, `sessions --all-subprojects` and `open` run for `main`, `marketing` and `app-web`
+- **THEN** the session appears only in the `app-web` census, where `--all-subprojects` names it `app-web`, and never in
+  the census of `main` or `marketing`
+
 ### Requirement: Census and open sessions are partitioned by membership
 
 `collect_sessions`, `open_sessions`, `cmd_sessions` and `session_line` in
@@ -77,6 +89,30 @@ resolve that lock even when its cwd is the repository root.
 - **GIVEN** registered closers for `app-web` and `marketing`, both at the repository root
 - **WHEN** each runs `wait-closer`
 - **THEN** lock registration selects the correct scoped lock and each watcher reports only that scope's closable sessions
+
+### Requirement: A supervisor is never closable by another scope
+
+`closable.closable_report` and `backlog.idle_block` SHALL leave a supervisor of another scope out of a scope's closable
+candidates, cache, closer announcements and Stop reasons: a session that owns or ever owned a lock of another scope, or
+titled as a supervisor of the repository with no lock registering it. Only itself and the developer close it.
+
+#### Scenario: A root-opened sibling supervisor is not closable by main
+
+- **GIVEN** the live `app-web` lock is owned by a session opened at the repository root and never assigned, idle for hours
+- **WHEN** `closable` and the closable cache run for `main`, `marketing` and `app-web`
+- **THEN** that session is a candidate of none of them
+
+#### Scenario: A session that owned another scope is not closable by a sibling
+
+- **GIVEN** a `marketing` supervisor whose lock was released, recorded in `closed/<key>--marketing.json`, and a sibling lock of `main`
+- **WHEN** `closable` runs for `main` and `app-web`
+- **THEN** neither that session nor its recorded questions session is a candidate
+
+#### Scenario: A supervisor with no resolvable scope is closable by nobody
+
+- **GIVEN** an idle root session titled as the `marketing` supervisor that no lock registers and nothing assigns
+- **WHEN** `closable` runs for `main`, `marketing` and `app-web`
+- **THEN** it is a candidate of none of them, while an ordinary idle worker of `main` still is
 
 ### Requirement: Stop and question gates select the session's own lock
 
