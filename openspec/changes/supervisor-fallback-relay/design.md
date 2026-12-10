@@ -960,8 +960,13 @@ each of which alone contains the vectors, so that one can fail without the other
    a directory of the launcher's temporary one; the launcher appends them to the module's logs when the CLI ends, at
    most 256 KiB each, regular files only. The authorship hook runs with the credential variable unset and its git
    pinned to the clone (`GIT_DIR`, `GIT_CEILING_DIRECTORIES`). Nesting was measured to work (bubblewrap 0.9.0, the CLI
-   2.1.339). `sandbox.preflight` starts a nested bubblewrap before anything else; where it cannot, the launcher exits
+   2.1.339). `sandbox.nesting_problem` starts a nested bubblewrap; where it cannot, the launcher exits
    3 («bubblewrap cannot start a sandbox inside another here») and starts nothing: it never drops either layer.
+   On a host without nesting (the cloud test runner is one) the probe runs after the refusals that need no sandbox
+   (a sandbox dependency, a mandatory denial the settings leave open) and before the provider is touched, so those
+   refusals are the same on every host; the tests that need both layers for real skip there, naming the cause, by the
+   launcher's own check, while the exit-3 refusal is checked on every host, with a stub and with the host's own
+   bubblewrap where it cannot nest.
 6. **Bounds on everything a run makes the runner read (P2).** The model and the check run through
    `runner.bounded_run`: a process group of their own, the head of each stream kept (4 MiB), the rest drained,
    UTF-8 decoded with replacement characters, and the whole group stopped at its limit (`runs.timeout_min` for the
