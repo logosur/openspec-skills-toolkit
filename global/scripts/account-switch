@@ -48,6 +48,16 @@ What happens on a switch (claude-sessions-sync calls `detect` on every pass; it 
      lock: kind "tasks", the lowest priority, with tasks_text(). They stay pending like a watcher: until they
      receive a resume or run a turn after the switch. Every resume text now says that the process and all it ran in
      the background died, and to check what was in flight before continuing.
+  4f. Every project, paused ones included (2026-12-10, his order: «no se limite solo a las sesiones de supervision,
+     sino a todos los proyectos, todas las sesiones»). Until then a paused project was left out whole, and on
+     2026-12-10 at 02:13, with every project but one paused, only one supervisor was resumed; a session of a paused
+     project cut mid-turn on his order waited until he typed «Try again». In a paused project only his own orders run
+     (project-pause blocks every automated prompt), so its sessions cut mid-turn (hard, soft), its "tasks" sessions and
+     its questions sessions are listed like any other, marked `paused`, and their text adds PAUSED_NOTE: finish only
+     what he asked in that session. Its watchers are left out: during a pause `supervisor-lock wait` only sleeps, and
+     `project-pause resume` wakes the supervisor anyway, so waking each paused supervisor on every switch would only
+     cost a turn. project-pause's hook lets exactly this message through to a session listed in the live event
+     (`switch_notice`), and blocks any other automated prompt as before.
   5. Nothing starts a session by itself after a switch, so `arm` leaves the app's own scheduled task
      `account-switch-resume` ready in the scheduled-tasks.json of every account/org folder except the active one:
      one-shot, enabled, never run, fireAt already past, saved in Bypass permissions. The app loads the new
@@ -507,8 +517,7 @@ def stopped_sessions(folder, own_session=None):
         quiet = now() - (rec.get("lastActivityAt") or 0) / 1000 > LOOKBACK
         if quiet and not role and not asked:
             continue  # a supervisor on guard may be quiet for hours: its lock heartbeat says it is alive
-        if paused_project(rec.get("cwd")):
-            continue  # 2026-11-13: a project the developer paused is resumed only by his order (project-pause)
+        paused = paused_project(rec.get("cwd"))
         if asked:
             # an open dialog moves neither the activity time nor the transcript, and a cut one needs this kind too:
             # only questions_text() asks it to present the questions again
@@ -517,9 +526,13 @@ def stopped_sessions(folder, own_session=None):
             kind = None if quiet else stop_kind(transcript_tail(rec["cliSessionId"]))
             if not kind and role:
                 kind = "watcher"   # idle between turns on a background watcher the switch killed
+        if kind == "watcher" and paused:
+            continue  # 2026-12-10 (4f): a paused supervisor's watcher only sleeps, and the project's resume wakes it
         if kind:
             row = {"sessionId": rec["sessionId"], "cliSessionId": rec["cliSessionId"],
                    "title": rec.get("title") or "?", "cwd": rec.get("cwd"), "kind": kind}
+            if paused:
+                row["paused"] = True   # 2026-12-10 (4f): listed like any other, its text says the pause still holds
             if asked:
                 row["asked"] = asked
             if rec.get("sessionId") in scopes:
@@ -555,9 +568,10 @@ def torn_down_sessions():
 def refresh_tasks(event, own_cli=None):
     """Add to event["sessions"] the sessions the app log says were closed with live background tasks around this switch
     and that no other kind lists, and return True when it added any. The caller holds the event lock and saves.
-    A row qualifies like any pending one: not archived, not a run of a scheduled task, not in a paused project, not
-    `own_cli` (the claimer), no resume in its transcript yet and no turn since the switch. Quiet sessions qualify: that
-    is the point of this kind."""
+    A row qualifies like any pending one: not archived, not a run of a scheduled task, not `own_cli` (the claimer), no
+    resume in its transcript yet and no turn since the switch. Quiet sessions qualify: that is the point of this kind.
+    A session of a paused project qualifies too, marked `paused` (2026-12-10, 4f): what died in its background ran on
+    his order, since the pause blocks every automated prompt."""
     if not event or not event.get("to") or len(event["to"]) < 2:
         return False
     torn = torn_down_sessions()
@@ -570,13 +584,15 @@ def refresh_tasks(event, own_cli=None):
             continue
         rec = load(os.path.join(APP_SESSIONS, event["to"][0], event["to"][1], sid + ".json"), {})
         cli = rec.get("cliSessionId")
-        if not cli or cli == own_cli or rec.get("isArchived") or is_scheduled_run(rec) \
-                or paused_project(rec.get("cwd")):
+        if not cli or cli == own_cli or rec.get("isArchived") or is_scheduled_run(rec):
             continue
         if delivered_at(cli, event["at"]) is not None or ran_turn_since(cli, event["at"]):
             continue
-        event["sessions"].append({"sessionId": sid, "cliSessionId": cli, "title": rec.get("title") or "?",
-                                  "cwd": rec.get("cwd"), "kind": "tasks"})
+        row = {"sessionId": sid, "cliSessionId": cli, "title": rec.get("title") or "?", "cwd": rec.get("cwd"),
+               "kind": "tasks"}
+        if paused_project(rec.get("cwd")):
+            row["paused"] = True
+        event["sessions"].append(row)
         added = True
     if added:
         event["sessions"].sort(key=lambda s: (s["kind"], s["title"]))
@@ -1220,6 +1236,11 @@ def tasks_text():
             "preguntar si continuar.")
 
 
+# 2026-12-10 (4f): what a session of a paused project gets after its resume or tasks text.
+PAUSED_NOTE = (" Tu proyecto sigue en pausa por orden del desarrollador: termina solo lo que él te pidió en esta sesión, "
+               "no empieces nada más, no despiertes otras sesiones del proyecto y no lo reanudes (eso lo ordena él).")
+
+
 def questions_text(ids, scope=ANY_SCOPE):
     """What a questions session receives: its own ids, so each one has its own text. resume_text() is left out on
     purpose: «sin repetir lo hecho» would contradict the request. `scope` (a subproject id, None for main) makes
@@ -1369,6 +1390,8 @@ def session_line(s):
                          + ", ".join(s.get("asked") or []) + ")",
             "watcher": watcher,
             "tasks": " (no se cortó, pero sus tareas en segundo plano murieron: lleva el texto de tareas)"}.get(s["kind"], "")
+    if s.get("paused"):
+        note += " (proyecto en pausa)"
     return f"{s['sessionId']} · {s['title']}{note}"
 
 
@@ -1376,11 +1399,16 @@ def send_blocks(sessions):
     """The lines that say what to send to whom: one block per text, the exact text between «» and the sessions that
     take it after it (`   - id · title`). The first block is introduced as the main one, the others as «Y a estas». Only
     `mine` prints them, so the list a sender acts on is always computed at the moment it asks."""
-    normal = [x for x in sessions if x["kind"] not in ("watcher", "questions", "tasks")]
+    normal = [x for x in sessions if x["kind"] not in ("watcher", "questions", "tasks") and not x.get("paused")]
+    normal_paused = [x for x in sessions if x["kind"] not in ("watcher", "questions", "tasks") and x.get("paused")]
     watchers = [x for x in sessions if x["kind"] == "watcher"]
-    tasks = [x for x in sessions if x["kind"] == "tasks"]
+    tasks = [x for x in sessions if x["kind"] == "tasks" and not x.get("paused")]
+    tasks_paused = [x for x in sessions if x["kind"] == "tasks" and x.get("paused")]
     # (text, sessions, how it is introduced when it is not the first block)
-    blocks = [(resume_text(), normal, "")]
+    blocks = [(resume_text(), normal, ""),
+              (resume_text() + PAUSED_NOTE, normal_paused,
+               "Y a estas otras, que se cortaron igual pero son de un proyecto en pausa, exactamente este otro texto, no "
+               "el anterior")]
     # one watcher block per scope: the watchers of different subprojects rearm different commands, so they never share a text
     scopes = list(dict.fromkeys(x.get("subproject") for x in watchers))
     blocks += [(watcher_text(scope), [x for x in watchers if x.get("subproject") == scope],
@@ -1389,6 +1417,9 @@ def send_blocks(sessions):
                for scope in scopes]
     blocks.append((tasks_text(), tasks, "Y a estas otras, que no se cortaron ni vigilan nada, pero tenían tareas en segundo "
                    "plano que murieron con el cambio, exactamente este otro texto, no los anteriores"))
+    blocks.append((tasks_text() + PAUSED_NOTE, tasks_paused,
+                   "Y a estas otras, de un proyecto en pausa, que tenían tareas en segundo plano que murieron con el "
+                   "cambio, exactamente este otro texto, no los anteriores"))
     blocks += [(questions_text(x.get("asked") or [], x["subproject"] if "subproject" in x else ANY_SCOPE), [x],
                 "Y a esta sesión de preguntas, exactamente su propio texto, no el de otra")
                for x in sessions if x["kind"] == "questions"]
