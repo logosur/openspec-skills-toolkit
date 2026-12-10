@@ -148,9 +148,12 @@ COMMON_FILES = ('shallow', 'info', 'hooks', 'config', 'objects/info/alternates',
                 'objects/info/commit-graph', 'objects/info/commit-graphs', 'modules')
 # Changed by the developer's own work in the main checkout during a run: recorded, never put back, never a failure.
 INFORMATIONAL = ('index',)
-# Rewritten by the developer's own fetches and resets: a change is reported only, but one the run created is moved
-# aside like any other planted file.
+# Written by the developer's own fetches, merges and resets in the main checkout during a run: reported only, never
+# put back (the first layer, the CLI's denyWrite, already refuses them to the run).
 REPORTED_WHEN_CHANGED = ('ORIG_HEAD', 'FETCH_HEAD')
+# Names whose mere empty presence changes what git does in a checkout; the CLI never masks them (an empty one is the
+# run's, never a mask) and the record moves them aside even empty.
+HARMFUL_WHEN_EMPTY = ('MERGE_HEAD', 'BISECT_LOG', 'rebase-merge', 'rebase-apply', os.path.join('info', 'commit-graph'))
 # Top-level entries of the common directory a run writes legitimately (its commits, its branch, its worktree).
 WRITABLE_ENTRIES = ('objects', 'refs', 'logs', 'worktrees', 'packed-refs')
 MAX_KEPT = 256 * 1024
@@ -425,10 +428,10 @@ def _restore_state(before: dict, left: dict, displaced: str | None) -> list[dict
         entry = {'kind': 'file', 'ref': path, 'before': old, 'after': new, 'restored': False}
         changes.append(entry)
         name = os.path.basename(path)
-        if name in INFORMATIONAL or (name in REPORTED_WHEN_CHANGED and old is not None):
+        if name in INFORMATIONAL or name in REPORTED_WHEN_CHANGED:
             entry.update(informational=True, note='the developer may have changed it; left as found')
             continue
-        if old is None and _empty(path):
+        if old is None and _empty(path) and not path.endswith(tuple(os.sep + name for name in HARMFUL_WHEN_EMPTY)):
             entry.update(informational=True, note='an empty entry (a sandbox mask); left as found')
             continue
         if _current(path) != new:

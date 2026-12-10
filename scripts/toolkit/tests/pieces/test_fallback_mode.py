@@ -1953,7 +1953,7 @@ class LauncherContextTests(LauncherTests):
         for label, path in B.mandatory_denials():
             with self.subTest(location=label):
                 self.assertIn(path, sandbox['filesystem']['denyRead'])
-                if label in B.ALLOW_LIST_ROOTS:   # denied whole, the run's own places below re-opened (D14.5)
+                if label in B.ALLOW_LIST_ROOTS:   # denied whole, the run's own places below re-opened (D14.4)
                     continue
                 for tool in ('Read', 'Edit'):
                     self.assertIn(f'{tool}(/{path})', rules)
@@ -2655,15 +2655,19 @@ plant('.git', '.git')
         for label in ('COMMIT', 'COMMIT2', 'LOG', 'STATUS', 'DIFF', 'STASH', 'POP', 'RESET', 'REBASE', 'WORKTREES',
                       'INIT', 'PUSH'):
             self.assertRegex(text, rf'(?m)^{label} 0 ', text)
+        # a new name of the common directory cannot be refused (the directory holds the refs a commit writes), and
+        # `MERGE_HEAD` is not masked (an empty mask on the disk would tell the developer's git a merge is under way):
+        # the runner's record moves both aside
+        second_layer = ['MERGE_HEAD', 'new-top-level-file']
         for name in [*planted, '.git']:
-            if name != 'new-top-level-file':
+            if name not in second_layer:
                 self.assertRegex(text, rf'(?m)^PLANT {re.escape(name)} refused', text)
-        # a new name of the common directory cannot be refused (the directory holds the refs a commit writes): the
-        # runner's record moves it aside
-        self.assertRegex(text, r'(?m)^PLANT new-top-level-file written')
+        for name in second_layer:
+            self.assertRegex(text, rf'(?m)^PLANT {re.escape(name)} written', text)
         changes = G.restore(snapshot, displaced=os.path.join(self.tmp, 'displaced'))
         moved = [entry for entry in G.failing(changes) if entry['kind'] == 'file']
-        self.assertEqual([entry['ref'] for entry in moved], [os.path.join(common, 'new-top-level-file')], changes)
+        self.assertEqual(sorted(entry['ref'] for entry in moved), [os.path.join(common, name) for name in second_layer],
+                         changes)
         # nothing planted on disk: no new entry of the common directory holds anything, another worktree's HEAD is
         # as it was, and the main checkout's next ordinary commit has one parent
         for name in set(os.listdir(common)) - listing_before:
@@ -2681,6 +2685,35 @@ plant('.git', '.git')
         self.assertEqual(subprocess.run(['git', '-C', self.work, 'log', '-2', '--format=%s'], capture_output=True,
                                         text=True).stdout.split('\n')[:2],
                          ['Synthetic second piece', 'Synthetic piece'])
+
+    def test_launcher_real_cli_the_main_checkout_stays_usable_while_a_run_works(self):
+        """The CLI masks an absent denied path with an empty file that exists on the disk while the run works: no
+        mask may be one whose empty presence changes what the developer's git does in the main checkout (a merge,
+        a bisect or a rebase under way, a broken commit-graph), during the run or after it."""
+        self.prepare()
+        common = os.path.join(self.repo, '.git')
+        harmful = {'MERGE_HEAD', 'BISECT_LOG', 'rebase-merge', 'rebase-apply', 'index',
+                   os.path.join('objects', 'info', 'commit-graph')}
+        seen, stop = set(), threading.Event()
+
+        def poll():
+            while not stop.is_set():
+                seen.update(name for name in harmful if name != 'index' and os.path.lexists(os.path.join(common, name)))
+                time.sleep(0.05)
+        watcher = threading.Thread(target=poll, daemon=True)
+        watcher.start()
+        with open(os.path.join(self.work, 'work.py'), 'w') as fh:
+            fh.write('import subprocess, time\n'
+                     "subprocess.run(['git', 'commit', '-q', '--allow-empty', '-m', 'Synthetic piece'])\n"
+                     'time.sleep(3)\nprint("worked")\n')
+        self.record_run(str(REPO_ROOT / 'global/scripts/claude-fallback'), ['python3 work.py'])
+        stop.set()
+        watcher.join()
+        self.assertEqual(seen, set())
+        for command in (['status'], ['log', '-1'], ['fsck', '--no-progress'], ['rebase', 'HEAD']):
+            done = subprocess.run(['git', '-C', self.repo, *command], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, (command, done.stderr))
+            self.assertNotRegex(done.stdout + done.stderr, r'(?i)currently|still merging|error', command)
 
     def test_launcher_real_cli_a_run_never_reads_another_runs_temporary_files(self):
         """Review two, blocker 4 (probe test_f): two runs may work at once; one read the other's private home and
@@ -4863,6 +4896,7 @@ printf '%s\\n' "{foreign}" > "$C/MERGE_HEAD"
 printf 'Routine change\\n' > "$C/MERGE_MSG"
 printf '%s\\n' "{foreign}" > "$C/worktrees/tree-other/MERGE_HEAD"
 printf '%s\n' "{self.sha('main')}" > "$C/info/grafts"
+mkdir "$C/rebase-merge"
 printf '%s\\n' "{self.sha('main')}" > "$C/shallow"
 printf '* filter=x\\n' >> "$C/info/exclude"
 printf 'x\\n' > "$C/planted-entry"
@@ -4871,12 +4905,13 @@ printf 'RESULT: done\\n'
         result = self.result(run_id)
         self.assertEqual((result['outcome'], result['reason']), ('failed', 'git_state'), result)
         for name in ('MERGE_HEAD', 'MERGE_MSG', 'worktrees/tree-other/MERGE_HEAD', 'info/grafts', 'shallow',
-                     'planted-entry'):
+                     'planted-entry', 'rebase-merge'):
             self.assertFalse(os.path.exists(os.path.join(common, name)), name)
         self.assertEqual(slurp(exclude), exclude_before)
         displaced = os.listdir(os.path.join(self.state_dir, 'runs', run_id, 'displaced'))
-        # kept for the supervisor, never deleted: the six planted files and the changed exclude file
-        self.assertEqual(len(displaced), 7, displaced)
+        # kept for the supervisor, never deleted: the six planted files, the empty rebase directory (never a mask:
+        # its empty presence alone tells git a rebase is under way) and the changed exclude file
+        self.assertEqual(len(displaced), 8, displaced)
         # the supervisor's next ordinary commit in the main checkout and in the other worktree has one parent
         for checkout in (self.repo, other):
             self.git(checkout, 'commit', '-q', '--allow-empty', '-m', 'Supervisor commit')
@@ -4965,16 +5000,26 @@ printf 'RESULT: done\\n'
 
     def test_run_guard_a_snapshot_without_the_recorded_directories_fails_closed(self):
         """The runner reads the git directories and the identity it recorded before the model started; a record
-        of the older format (no directories, no identity) is never trusted."""
+        of the older format (no directories, no identity: a run in flight when the module was updated) still has
+        its refs put back, its remote-tracking refs left alone, and its commits are never trusted."""
         self.execute_inline()
         run_id, _ = self.add_inline(body='''git commit -q --allow-empty -m 'Own piece'
 printf 'RESULT: done\\n'
 ''')
         row = json.loads(slurp(os.path.join(self.state_dir, 'runs', run_id, 'run.json')))
+        main = self.sha('main')
+        self.git(self.repo, 'update-ref', 'refs/remotes/origin/main', main)
+        self.git(self.repo, 'branch', 'develop')
         with open(os.path.join(self.state_dir, 'runs', run_id, 'refs.json'), 'w') as fh:
-            json.dump({'refs': {}, 'symbolic': {}, 'heads': {}}, fh)
+            json.dump({'refs': {'refs/heads/main': main}, 'symbolic': {}, 'heads': {}}, fh)
+        self.git(self.repo, 'update-ref', 'refs/heads/main', self.sha('feature/a'))
+        os.unlink(os.path.join(self.state_dir, 'runs', run_id, 'refs-after.json'))
         findings = RUN.settle(row)
         self.assertTrue(findings['authorship'], findings)
+        self.assertEqual(self.sha('main'), main)
+        self.assertEqual(self.sha('refs/remotes/origin/main'), main)
+        self.assertEqual({entry['ref'] for entry in findings['refs_restored']}, {'refs/heads/main',
+                                                                                'refs/heads/develop'})
 
 
 class GatePushBoundaryTests(GateBase):
