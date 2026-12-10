@@ -1,17 +1,17 @@
 ---
-description: "Top layer — drive one OpenSpec change from idea to a published branch unattended (prepara → repasa → gap-closure loop → confirm → tests → regression → commit + push), then stop at a deploy-approval dialog"
+description: "Top layer — drive one OpenSpec change from idea to a published branch unattended (prepara → repasa → gap-closure loop → confirm → tests → regression → commit + push), then deploy to pre-production with the project's documented command, asking nothing — in a supervised or excluded project it ends at READY TO DEPLOY"
 argument-hint: "[slug] [--no-deploy] [--max-iter N]"
 ---
 
 # Build spec (OpenSpec top-level loop)
 
-You are running **run-spec**: take a plain description and drive it to a deployed feature **unattended**, stopping only on a real blocker.
+You are running **run-spec**: take a plain description and drive it to a feature deployed to pre-production **unattended**, stopping only on a real blocker.
 
 ## Mandatory (this turn)
 
 1. Read **`.claude/skills/run-spec/SKILL.md`** in the same turn **before** executing any phase.
 2. Create or resume the state file **`openspec/changes/<slug>/RUN-LOOP.md`**.
-3. Execute phases P0 → P8 in order, one at a time, each delegated to its canonical skill in a fresh-context subagent (publish and the deploy gate run in the main agent).
+3. Execute phases P0 → P8 in order, one at a time, each delegated to its canonical skill in a fresh-context subagent (publish and the pre-production deploy run in the main agent).
 4. Close with the mandatory report and the canonical last line `Run-spec verdict: <VERDICT>`.
 
 ## Invocation
@@ -44,7 +44,7 @@ The third form is **resume mode**: the change already exists, so no description 
 | Field | Rule |
 |-------|------|
 | `slug` | First whitespace-separated token after `run-spec` (optional leading `/`, no `:`). MUST be kebab-case. |
-| `--no-deploy` | Skip the deploy gate and end at `READY TO DEPLOY`. P7 still commits and pushes the current branch. |
+| `--no-deploy` | Skip the deploy and end at `READY TO DEPLOY`. P7 still commits and pushes the current branch. |
 | `--max-iter N` | Gap-closure budget, `1 ≤ N ≤ 5` (above 5 clamps to 5 and is logged). Default **3**. |
 | description | All lines after line 1, verbatim. Flags are never part of it. |
 
@@ -62,7 +62,7 @@ Ask **once** and stop when: the slug is missing or not kebab-case; or the descri
 | P5 | Feature tests | `/ejecuta-tests-reporte <slug>` | exit 0 |
 | P6 | Regression | project full tests + E2E | exit 0 (none documented → downgrades P7) |
 | P7 | Publish | `git commit` + `git push -u origin <branch>` | branch pushed (or nothing to publish) |
-| P8 | Deploy gate | **approval dialog** → the project's deploy command (override `## Deploy`) | approved and deploy succeeded → `DEPLOYED` |
+| P8 | Deploy (pre-production) | the project's deploy command (override `## Deploy`; nothing is asked) | deploy succeeded and verified from outside → `DEPLOYED (pre-production)` |
 
 Inner "stop here, run the next command in a new message" lines of the delegated skills are **overridden** inside this loop — same pipeline override as `/repasa-spec`.
 
@@ -76,18 +76,18 @@ The gap-closure gate is read from disk, never from an agent's prose:
 
 ## Git and deploy
 
-**Publish (P7) is automatic; deploy (P8) is not.**
+**Publish (P7) and the pre-production deploy (P8) are both automatic, with the exceptions below.**
 
 Invoking `/run-spec` authorizes exactly **one** git mutation: committing the pending work and pushing the **current** branch (`git push -u origin <branch>`). The loop never merges, rebases, tags, force-pushes, or pushes another branch, and it makes no git mutation at all on the project's production branch.
 
-The deploy is then **gated**: the loop stops and opens one `AskUserQuestion` dialog — *deploy now, unattended* / *stop here* — after laying out the pushed commit, the test and regression results, the residual `[prod-verify]` work and what the project's deploy command will actually do. It may add up to three genuine doubts about this deploy. Approval is never inferred from the invocation and silence is never a yes. On approval the project's own deploy command (override `## Deploy`) runs untouched, keeping its internal dialogs.
+P8 opens **no dialog**. A project's "deploy to production" is, by the developer's standing order, a deploy to **pre-production**, and that order (kept in the developer's global rules or in the project's docs, never in this toolkit) is the approval. If the session is **supervised** (a supervisor owns the deploy), the project is **excluded** from unattended deploys, no standing order covers it, or `--no-deploy` is set, the loop ends at `READY TO DEPLOY` and the deploy is left to whoever owns it. Otherwise it runs the project's documented deploy command (override `## Deploy`) with its own safeguards (backup, dry run, runbook, any lock on a shared host, verification from outside). If the deploy fails it goes back to the last deployed commit and quotes the decisive log line.
 
 | Situation | Verdict |
 |-----------|---------|
-| Developer approves and the deploy succeeds | `DEPLOYED` |
-| Developer stops at the gate, or `--no-deploy` | `READY TO DEPLOY` |
-| No dialog channel (non-interactive, background, paced tick) | `AWAITING DEPLOY APPROVAL` |
-| No project deploy command | `BLOCKED (no deploy command)` |
+| Deploy succeeded and verified from outside | `DEPLOYED (pre-production)` |
+| Supervised session, excluded project, no standing order, or `--no-deploy` | `READY TO DEPLOY` |
+| Deploy failed and was reverted | `BLOCKED (deploy failed, reverted)` |
+| No project deploy command | `READY TO DEPLOY (no deploy command)` |
 
 ## Paced mode
 
@@ -98,14 +98,14 @@ The deploy is then **gated**: the loop stops and opens one `AskUserQuestion` dia
 `## Run loop — <slug>` (phase table) → `## Verification` → `## Residual` → `## Resumen`, and the last line, verbatim:
 
 ```text
-Run-spec verdict: DEPLOYED | READY TO DEPLOY | AWAITING DEPLOY APPROVAL | BLOCKED (<reason>) | NO PROGRESS
+Run-spec verdict: DEPLOYED (pre-production) | READY TO DEPLOY | BLOCKED (<reason>) | NO PROGRESS
 ```
 
 ## Relation
 
 | Command | Role |
 |---------|------|
-| `/run-spec <slug>` | **Top layer** — idea → published branch, unattended, stopping at the deploy gate |
+| `/run-spec <slug>` | **Top layer** — idea → published branch, unattended, deployed to pre-production (or `READY TO DEPLOY` if supervised or excluded) |
 | `/repasa-spec <slug>` | Layer below — one review-and-apply cycle (P2/P3/P4 here) |
 | `/prepara-tarea`, `/gaps-spec`, `/mejora-tarea`, `/aplica-tarea` | Individual phases — do not chain them by hand while `run-spec` is running |
 | `/ejecuta-tests-reporte`, `/verifica-tarea`, `/harness-spec` | Tests and deeper verification |
