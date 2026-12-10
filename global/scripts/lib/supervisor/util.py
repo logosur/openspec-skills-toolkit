@@ -50,6 +50,30 @@ def parse_ts(stamp):
         return None
 
 
+TAIL_BYTES = 256 << 10
+
+
+def tail_json_lines(path, limit=TAIL_BYTES):
+    """The JSON objects of the last `limit` bytes of a one-object-per-line history file; lines that do not parse (the
+    cut first one included) and a file that cannot be read are skipped. Never raises."""
+    try:
+        with open(path, 'rb') as fh:
+            size = fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, size - limit))
+            data = fh.read()
+    except OSError:
+        return []
+    found = []
+    for line in data.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            found.append(entry)
+    return found
+
+
 def write_json_atomic(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + f'.{os.getpid()}.tmp'
