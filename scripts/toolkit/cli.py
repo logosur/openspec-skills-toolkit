@@ -117,11 +117,22 @@ def cmd_install(args) -> int:
               '--overwrite-edited (each one is copied to the backups folder first).')
         if not args.dry_run:
             return 4
+    from . import behavior_check
+    findings, inventory = behavior_check.install_gate(target)
+    for f in findings:
+        if f.level != 'WARN' or args.verbose:
+            print(f.render())
+    if behavior_check.red(findings):
+        print(f'{"note    " if args.dry_run else "install refused:"} a behaviour that worked before is no longer protected '
+              '(lines RED above; scripts/toolkit/behaviors/README.md says how to fix it, or how the developer waives it)')
+        if not args.dry_run:
+            return 5
     if args.dry_run:
         print('dry run: nothing written')
         return 0
     if not p.changes() and p.previous:
         print('already installed: nothing to do')
+        behavior_check.record_snapshot(target, inventory, toolkit_version())
         _record_bases(p, ov)
         report_access_setup(p)
         return 0
@@ -136,6 +147,7 @@ def cmd_install(args) -> int:
             return 3
     target.mkdir(parents=True, exist_ok=True)
     apply_mod.install(p, toolkit_version())
+    behavior_check.record_snapshot(target, inventory, toolkit_version())
     print(f'installed into {target}')
     _record_bases(p, ov)
     report_access_setup(p)
@@ -144,6 +156,12 @@ def cmd_install(args) -> int:
 
 def cmd_uninstall(args) -> int:
     target = resolve_target(args.target)
+    from .behavior_check import SNAPSHOT_REL
+    snapshot = target / SNAPSHOT_REL
+    if snapshot.is_file() and apply_mod.read_manifest(target):
+        print(f'remove    {SNAPSHOT_REL}')
+        if not args.dry_run:
+            snapshot.unlink()
     for line in apply_mod.uninstall(target, dry_run=args.dry_run):
         print(line)
     if args.dry_run:

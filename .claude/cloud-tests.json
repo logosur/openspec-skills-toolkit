@@ -55,7 +55,9 @@
       "python3 -m unittest scripts/test_validate_toolkit.py",
       "python3 scripts/validate-toolkit.py",
       "python3 -m unittest scripts/test_privacy_check.py",
-      "python3 scripts/privacy-check.py"
+      "python3 scripts/privacy-check.py",
+      "python3 -m scripts.toolkit.behavior_check check --base origin/main --cloud",
+      "python3 -m scripts.toolkit.behavior_check run --base origin/main"
     ],
     "full_on": [
       "install.sh",
