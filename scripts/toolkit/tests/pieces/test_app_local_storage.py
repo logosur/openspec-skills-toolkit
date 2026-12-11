@@ -293,10 +293,8 @@ class Planning(unittest.TestCase):
         self.assertEqual(writes, [(ORIGIN, PREFIX + A, good)])
 
 
-class WhatComesBack(unittest.TestCase):
-    """The order the service kept comes back to every account, except when the developer removed it himself.
-    2026-12-11: after a switch of account the app had deleted the other accounts' items (consecutive tombstones) and
-    the old rule read that as 'he removed the order'. These are the cases, on storages built by hand."""
+class PlanFixture:
+    """A hand-built storage and the plan made from it."""
 
     ACCOUNTS = [A, B, C]
 
@@ -305,11 +303,18 @@ class WhatComesBack(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.folder = Folder(self.tmp.name)
 
-    def plan(self, saved=None, active=A, accounts=None):
-        return store.plan_from_snapshot(store.Snapshot(self.folder.path), PREFIX, accounts or self.ACCOUNTS, saved, active)
+    def plan(self, saved=None, active=A, accounts=None, **extra):
+        return store.plan_from_snapshot(store.Snapshot(self.folder.path), PREFIX, accounts or self.ACCOUNTS, saved, active,
+                                        **extra)
 
     def kept(self, text, sequence, active=A):
         return {'origin': ORIGIN.decode(), 'text': text, 'sequence': sequence, 'active': active}
+
+
+class WhatComesBack(PlanFixture, unittest.TestCase):
+    """The order the service kept comes back to every account, except when the developer removed it himself.
+    2026-12-11: after a switch of account the app had deleted the other accounts' items (consecutive tombstones) and
+    the old rule read that as 'he removed the order'. These are the cases, on storages built by hand."""
 
     def test_the_sign_in_clean_up_does_not_stop_the_copy(self):
         """The app deletes the items of the other accounts and keeps the one that signed in: both get it back."""
@@ -398,6 +403,73 @@ class WhatComesBack(unittest.TestCase):
         self.folder.put(10, PREFIX + A, value(['x'], 1))
         self.folder.delete(11, PREFIX + A)
         self.assertEqual(store.Snapshot(self.folder.path).removed(PREFIX), {PREFIX + A: 11})
+
+
+class HeldBack(PlanFixture, unittest.TestCase):
+    """A kept order NEWER than every live value is never replaced by an older live copy on one sighting of a removal
+    (2026-12-11 review). B signed in with an old copy (timestamp 100); the app deleted the items of A and C; the kept
+    order (timestamp 200) was last seen on A."""
+
+    NEW, OLD = value(['newest'], 200), value(['old'], 100)
+
+    def after_the_sign_in(self):
+        self.folder.put(10, PREFIX + B, self.OLD)
+        self.folder.delete(20, PREFIX + A)
+        self.folder.delete(21, PREFIX + C)
+        return self.kept(self.NEW, 15, active=A)
+
+    def test_a_stale_open_account_with_a_tombstone_holds_the_newer_order_on_one_read(self):
+        plan = self.plan(self.after_the_sign_in(), active=A, certain=False)
+        self.assertEqual(tuple(plan), ([], None, False))
+        self.assertEqual((plan.hold, plan.mark), (store.UNCONFIRMED_REMOVAL, [A, 20]))
+
+    def test_once_the_config_names_the_account_that_signed_in_every_account_gets_the_newer_order(self):
+        writes, newest, removed = self.plan(self.after_the_sign_in(), active=B, certain=False, removal_seen=[A, 20])
+        self.assertEqual({w[1] for w in writes}, {PREFIX + A, PREFIX + B, PREFIX + C})
+        self.assertEqual({w[2] for w in writes}, {self.NEW})
+        self.assertEqual((newest['text'], newest['active'], removed), (self.NEW, B, False))
+
+    def test_the_same_stale_picture_seen_twice_one_read_apart_is_taken_as_his_removal(self):
+        kept = self.after_the_sign_in()
+        plan = self.plan(kept, active=A, certain=False, removal_seen=[A, 20])
+        writes, newest, removed = plan
+        self.assertTrue(removed)
+        self.assertIsNone(plan.hold)
+        self.assertEqual(newest['text'], self.OLD)
+        self.assertEqual({w[1] for w in writes}, {PREFIX + A, PREFIX + C})
+        for other in ([B, 20], [A, 19], None):               # another account or another tombstone starts again
+            self.assertEqual(self.plan(kept, active=A, certain=False, removal_seen=other).hold,
+                             store.UNCONFIRMED_REMOVAL, other)
+
+    def test_read_while_the_app_is_closed_one_sighting_is_enough(self):
+        writes, newest, removed = self.plan(self.after_the_sign_in(), active=A, certain=True)
+        self.assertTrue(removed)
+        self.assertEqual(newest['text'], self.OLD)
+
+    def test_a_removal_of_a_kept_order_that_is_not_newer_than_a_live_copy_needs_no_confirmation(self):
+        kept = self.after_the_sign_in()
+        self.folder.put(30, PREFIX + C, value(['live'], 300))
+        plan = self.plan(kept, active=A, certain=False)
+        self.assertIsNone(plan.hold)
+        self.assertEqual(plan[1]['text'], value(['live'], 300))
+        self.assertEqual({w[2] for w in plan[0]}, {value(['live'], 300)})
+
+    def test_an_unknown_open_account_leaves_a_newer_kept_order_and_an_older_live_copy_alone(self):
+        kept = self.after_the_sign_in()
+        for active in (None, 'not-an-account'):
+            for certain in (True, False):
+                plan = self.plan(kept, active=active, certain=certain)
+                self.assertEqual((tuple(plan), plan.hold, plan.mark), (([], None, False), store.UNKNOWN_ACCOUNT, None),
+                                 (active, certain))
+        self.assertEqual(len(self.plan(kept, active=B)[0]), 3, 'known again: the normal rule applies')
+
+    def test_an_unknown_open_account_does_not_stop_the_copy_of_a_newer_live_value(self):
+        self.folder.put(10, PREFIX + A, value(['live'], 300))
+        plan = self.plan(self.kept(self.NEW, 5, active=A), active=None)
+        self.assertIsNone(plan.hold)
+        self.assertEqual({w[1] for w in plan[0]}, {PREFIX + B, PREFIX + C})
+        self.assertEqual(plan[1]['text'], value(['live'], 300))
+        self.assertEqual(plan[1]['active'], None)
 
 
 if __name__ == '__main__':

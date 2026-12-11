@@ -39,8 +39,9 @@ records which log was added to and its size before (`app_storage.undo`).
 The newest order is also kept in the state file, and kept current by READING the storage while the app runs (never
 writing it): when an account signs in the app deletes the items of the other accounts, so the order may live only in
 that file until the next closed window. It is given back to every account, except when the developer removed it
-himself (`kept_value` in lib/app_local_storage.py says how the two are told apart). `status` says how many accounts
-have the newest order.
+himself (`plan_from_snapshot` in lib/app_local_storage.py says how the two are told apart, and that a removal seen
+under a running app must be seen twice, and that nothing changes while the open account is not known). `status` says
+how many accounts have the newest order, or that it is being held back.
 """
 
 import argparse
@@ -381,6 +382,7 @@ class Syncer:
         self.storage_warned = False    # the "Local Storage is not a LevelDB folder" line was logged
         self.storage_busy = False      # the last storage pass found the folder held by somebody
         self.observed = (None, float("-inf"))   # (fingerprint, monotonic time) of the last read made under a running app
+        self.unknown_logged = set()    # item names whose "open account not known" line was logged and not yet cleared
 
     def _load_state(self):
         try:
@@ -557,41 +559,49 @@ class Syncer:
             seen["backup_day"] = today
         return store.fingerprint(folder) == snap.fingerprint
 
-    def plan_app_storage(self, store, snap, accounts, seen):
-        """What to write and what to keep, per item name, from one read of the storage. Pure: it changes nothing.
-        Returns (writes, kept, removed, active): kept is {prefix: value to keep or None}; removed lists the prefixes
-        whose order the developer himself removed (lib/app_local_storage.py, `kept_value`); active is the open
-        account, None when it is not known."""
+    def open_account(self, store):
+        """The account the app has open, or None when it is not known (the rule for that is the lib's)."""
         active = self.active_account()
-        if not (isinstance(active, str) and store.ACCOUNT_ID_RE.match(active)):
-            active = None
-        writes, kept, removed = [], {}, []
-        for prefix in APP_STORAGE_ITEMS:
-            wanted, newest, gone = store.plan_from_snapshot(snap, prefix, accounts,
-                                                            seen.get("newest", {}).get(prefix), active)
-            writes += wanted
-            kept[prefix] = newest
-            if gone:
-                removed.append(prefix)
-        return writes, kept, removed, active
+        return active if isinstance(active, str) and store.ACCOUNT_ID_RE.match(active) else None
 
-    def keep_newest(self, seen, snap, store_prefixes_kept, removed, active, certain):
-        """Put the kept values in the state. A value is dropped only when the developer's own removal of the order
-        was seen (`removed`). Read while the app is closed (`certain`) that is enough. Read under a running app it
-        has to be seen twice, at least one read apart and on the same account and tombstone: while an account signs
-        in, the app's own deletions and its config.json need not change at the same instant."""
+    def plan_app_storage(self, store, snap, accounts, seen, certain):
+        """What to do, per item name, from one read of the storage. Pure: it changes nothing. Returns ({prefix: Plan},
+        active): the decision is the lib's (`plan_from_snapshot`); `certain` says the app is closed, `active` is the
+        open account, None when it is not known."""
+        active = self.open_account(store)
+        marks = seen.get("removal_seen", {})
+        plans = {prefix: store.plan_from_snapshot(snap, prefix, accounts, seen.get("newest", {}).get(prefix), active,
+                                                  certain, marks.get(prefix))
+                 for prefix in APP_STORAGE_ITEMS}
+        return plans, active
+
+    def keep_newest(self, seen, plans):
+        """Put what the plans decided about the kept values in the state: the newest value replaces it, a confirmed
+        removal drops it, and a held one stays exactly as it is (an unconfirmed removal only leaves its mark, for the
+        next read to confirm)."""
         marks = seen.setdefault("removal_seen", {})
-        for prefix, newest in store_prefixes_kept.items():
+        for prefix, plan in plans.items():
+            _, newest, removed = plan
+            if plan.hold:
+                if plan.mark:
+                    marks[prefix] = plan.mark
+                continue
+            if removed:
+                seen.get("newest", {}).pop(prefix, None)
             if newest:
                 seen.setdefault("newest", {})[prefix] = newest
+            if removed or newest:
                 marks.pop(prefix, None)
-            elif prefix in removed and active is not None:
-                mark = [active, snap.removed(prefix).get(prefix + active)]
-                if certain or marks.get(prefix) == mark:
-                    seen.get("newest", {}).pop(prefix, None)
-                    marks.pop(prefix, None)
-                else:
-                    marks[prefix] = mark
+
+    def note_holds(self, store, plans):
+        """Say once in the log that the kept order is left alone because the open account is not known."""
+        for prefix, plan in plans.items():
+            if plan.hold != store.UNKNOWN_ACCOUNT:
+                self.unknown_logged.discard(prefix)
+            elif prefix not in self.unknown_logged:
+                self.unknown_logged.add(prefix)
+                log("app preferences left alone: the open account is not known (config.json), and the order kept "
+                    "is newer than any the app has")
 
     def observe_app_storage(self):
         """While the app runs: read the storage (read-only, 0.3 s, at most every APP_STORAGE_OBSERVE_SECONDS and only
@@ -612,8 +622,9 @@ class Syncer:
         accounts = sorted({key.split("/")[0] for key in self.account_dirs()})
         seen = self.state.setdefault("app_storage", {})
         before = json.dumps([seen.get("newest", {}), seen.get("removal_seen", {})], sort_keys=True)
-        _, kept, removed, active = self.plan_app_storage(store, snap, accounts, seen)
-        self.keep_newest(seen, snap, kept, removed, active, certain=False)
+        plans, _ = self.plan_app_storage(store, snap, accounts, seen, certain=False)
+        self.keep_newest(seen, plans)
+        self.note_holds(store, plans)
         self.observed = (snap.fingerprint, time.monotonic())
         if json.dumps([seen.get("newest", {}), seen.get("removal_seen", {})], sort_keys=True) == before:
             return False
@@ -636,13 +647,16 @@ class Syncer:
             return False
         accounts = sorted({key.split("/")[0] for key in self.account_dirs()})
         seen = self.state.setdefault("app_storage", {})
-        if seen.get("checked") == [store.fingerprint(folder), accounts]:
-            return False
+        if seen.get("checked") == [store.fingerprint(folder), accounts, self.open_account(store)]:
+            return False                         # the open account is part of it: config.json is not in the folder
         copied = 0
+        active = self.open_account(store)
         try:
             snap = store.Snapshot(folder)
-            writes, kept, removed, active = self.plan_app_storage(store, snap, accounts, seen)
-            self.keep_newest(seen, snap, kept, removed, active, certain=True)
+            plans, active = self.plan_app_storage(store, snap, accounts, seen, certain=True)
+            writes = [item for plan in plans.values() for item in plan[0]]
+            self.keep_newest(seen, plans)
+            self.note_holds(store, plans)
             if writes and self.dry_run:
                 log(f"would copy app preferences to other accounts: {len(writes)} items")
             elif writes:
@@ -651,7 +665,7 @@ class Syncer:
                 seen["undo"] = {"log": snap.log_path.name, "size_before": snap.log_path.stat().st_size}
                 store.append_items(snap, writes, still_closed=lambda: not self.app_running())
                 copied = len(writes)
-                for newest in kept.values():     # the kept order is now also in the batch just added
+                for _, newest, _ in plans.values():   # the kept order is now also in the batch just added
                     if newest:
                         newest["sequence"] = max(newest["sequence"], snap.last_sequence + copied)
                 seen["last_copy"] = dt.datetime.now().isoformat(timespec="seconds")
@@ -661,7 +675,7 @@ class Syncer:
             return False                         # the app is starting or writing: the next pass tries again
         except store.Unsupported as exc:
             log(f"app preferences not copied, the app's storage is left alone: {exc}")
-        seen["checked"] = [store.fingerprint(folder), accounts]
+        seen["checked"] = [store.fingerprint(folder), accounts, active]
         self._save_state()
         return bool(copied)
 
@@ -697,8 +711,18 @@ class Syncer:
         running = self.app_running()
         lines = []
         for prefix in APP_STORAGE_ITEMS:
-            writes, newest, _ = store.plan_from_snapshot(snap, prefix, accounts, seen.get("newest", {}).get(prefix),
-                                                         self.active_account())
+            # No earlier sighting passed in: a status is not a second read that confirms a removal.
+            plan = store.plan_from_snapshot(snap, prefix, accounts, seen.get("newest", {}).get(prefix),
+                                            self.open_account(store), certain=not running)
+            writes, newest, _ = plan
+            if plan.hold == store.UNKNOWN_ACCOUNT:
+                lines.append("project order: the newest order is kept aside and nothing is copied, because the "
+                             "account the app has open is not known (config.json)")
+                continue
+            if plan.hold:
+                lines.append("project order: the newest order is kept aside and not copied yet: the open account's "
+                             "item looks removed, and the next read of the storage has to confirm it")
+                continue
             if not newest:
                 lines.append("project order: no account has one")
                 continue
