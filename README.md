@@ -555,14 +555,18 @@ the message gate) and the guarantee itself (`behavior-contracts`).
 `python3 -m scripts.toolkit.behavior_check check --base origin/main` fails in these cases:
 
 - a behaviour has no test, or a named test is missing, skipped or an expected failure;
-- compared with the merge-base, a behaviour disappeared, lost a test, or had its assertions removed wholesale.
+- compared with the merge-base, a behaviour disappeared, lost a test, or had its assertions removed wholesale;
+- compared with the merge-base, any test of the suite (`scripts/test_validate_toolkit.py`, `scripts/test_privacy_check.py`
+  and `scripts/toolkit/tests`) is gone, newly skipped or has lost its assertions. This ratchet needs no registry entry.
+  A test that only moved to another file is a warning.
 
 The gates:
 
 - Every affected cloud run runs that check, then every test of the contracts the change touches. A skipped test
   counts as a failure there.
 - The full suite runs both.
-- `./install.sh install` refuses with exit code 5 before writing anything.
+- `./install.sh install` refuses with exit code 5 before writing anything, also when a suite test of the last install is gone,
+  skipped or hollowed.
 
 Only the developer can waive a removal, by approving the exact waiver in a session where he has just written. How to
 add a behaviour, how each gate fails and how to waive one: [`scripts/toolkit/behaviors/README.md`](scripts/toolkit/behaviors/README.md).

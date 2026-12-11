@@ -28,3 +28,12 @@
 
 - [x] 4.1 Failing test for Remote Control after a switch, in its own last commit (`test_account_switch_remote_control_regression.py`)
 - [ ] 4.2 The owner of `account-switch` makes it pass
+
+## 5. Suite ratchet
+
+- [x] 5.1 Inventory of every suite test at a tree or a commit, read with one `ls-tree` and one `cat-file --batch` (`SuiteInventory`)
+- [x] 5.2 Diff rules: gone, moved, newly skipped, hollowed, legacy skips counted, no double report (`SuiteRatchet`)
+- [x] 5.3 Waivers for a suite test, with the same approval (`SuiteWaivers`)
+- [x] 5.4 Install snapshot carries the suite and an old snapshot only records it (`SuiteGate`)
+- [x] 5.5 Docs, registry entries `BC-SUITE-*`, the invariant in `CLAUDE.md`
+- [x] 5.6 Audit of the real history, read only: the ratchet against an old base, with the commit behind each finding

@@ -71,5 +71,62 @@ class BehaviorGate(ti.Sandbox):
         self.assertEqual([p.name for p in self.target.iterdir()], [])
 
 
+SUITE_FILE = ('import unittest\n\n\nclass Probe(unittest.TestCase):\n'
+              '    def test_alpha(self):\n        self.assertEqual(1, 1)\n        self.assertTrue(True)\n\n'
+              '    def test_beta(self):\n        self.assertTrue(True)\n')
+
+
+class SuiteGate(ti.Sandbox):
+    """The suite ratchet at install: a test the last install knew must still be there, running and asserting."""
+
+    registry_root = BehaviorGate.registry_root
+    install = BehaviorGate.install
+
+    def suite_root(self, body=SUITE_FILE):
+        root = self.registry_root({'PB-ONE': ['probe/test_probe.py::Probe::test_one']})
+        folder = root / 'scripts' / 'toolkit' / 'tests'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / '__init__.py').write_text('')
+        (folder / 'test_suite_probe.py').write_text(body)
+        return root
+
+    def snapshot(self):
+        return json.loads((self.target / bc.SNAPSHOT_REL).read_text())
+
+    def test_the_snapshot_records_every_suite_test_with_its_assertions_and_status(self):
+        self.assertEqual(self.install(self.suite_root())[0], 0)
+        tests = self.snapshot()['suite']['tests']
+        self.assertEqual(tests['scripts/toolkit/tests/test_suite_probe.py::Probe::test_alpha'], [2, 'ok'])
+        self.assertEqual(sorted(tests), ['scripts/toolkit/tests/test_suite_probe.py::Probe::test_alpha',
+                                         'scripts/toolkit/tests/test_suite_probe.py::Probe::test_beta'])
+
+    def test_a_suite_test_gone_since_the_last_install_refuses_the_next_one(self):
+        self.assertEqual(self.install(self.suite_root())[0], 0)
+        before = (self.target / bc.SNAPSHOT_REL).read_text()
+        code, out = self.install(self.suite_root(SUITE_FILE.replace('    def test_beta(self):\n        self.assertTrue(True)\n', '')))
+        self.assertEqual(code, 5, out)
+        self.assertIn('test_beta: the test is gone since the last install', out)
+        self.assertEqual((self.target / bc.SNAPSHOT_REL).read_text(), before)
+
+    def test_a_suite_test_newly_skipped_or_hollowed_refuses_the_next_install(self):
+        self.assertEqual(self.install(self.suite_root())[0], 0)
+        code, out = self.install(self.suite_root(SUITE_FILE.replace('    def test_beta', "    @unittest.skip('x')\n    def test_beta")))
+        self.assertEqual(code, 5, out)
+        self.assertIn('test_beta: ran before and is now skipped since the last install', out)
+        code, out = self.install(self.suite_root(SUITE_FILE.replace('        self.assertEqual(1, 1)\n        self.assertTrue(True)\n',
+                                                                    '        pass\n')))
+        self.assertEqual(code, 5, out)
+        self.assertIn('test_alpha: its assertions went from 2 to 0 since the last install', out)
+
+    def test_a_snapshot_from_before_the_ratchet_installs_and_records_the_suite(self):
+        self.assertEqual(self.install(self.suite_root())[0], 0)
+        old = self.snapshot()
+        del old['suite']
+        (self.target / bc.SNAPSHOT_REL).write_text(json.dumps(old))
+        code, out = self.install(self.suite_root(SUITE_FILE.replace('    def test_beta(self):\n        self.assertTrue(True)\n', '')))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(list(self.snapshot()['suite']['tests']), ['scripts/toolkit/tests/test_suite_probe.py::Probe::test_alpha'])
+
+
 if __name__ == '__main__':
     unittest.main()

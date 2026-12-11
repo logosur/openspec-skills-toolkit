@@ -5,6 +5,7 @@ either without the developer's approval.
     python3 -m scripts.toolkit.behavior_check run (--base REF | --all | CONTRACT ...)
     python3 -m scripts.toolkit.behavior_check list [CONTRACT ...]
     python3 -m scripts.toolkit.behavior_check waive --contract C --behavior B [--test ID] --reason TEXT [--base REF]
+    python3 -m scripts.toolkit.behavior_check waive --suite-test ID [--skip | --assertions] --reason TEXT --order TEXT
     python3 -m scripts.toolkit.behavior_check approve WAIVER_ID --note '<his order>'
 
 Registry: scripts/toolkit/behaviors/<contract>.yaml (one file per piece or module; see behaviors/README.md):
@@ -21,6 +22,13 @@ Registry: scripts/toolkit/behaviors/<contract>.yaml (one file per piece or modul
 `check` fails (exit 1) when (a) a behaviour has no test, or a named test does not exist, is skipped or is an expected
 failure; (b) with --base, against the merge-base of REF and HEAD: a behaviour or a whole contract disappeared, a
 behaviour lost a test, or a listed test lost more than half of its assertions (or all of them), unless a waiver names it.
+
+The suite ratchet covers everything else: with --base, every unittest method the cloud full suite runs (SUITE_ROOTS) is
+compared with its state at the merge-base. A test that is gone (unless the same Class::method moved to another file with
+at least half of its assertions: a warning), one that ran and is now skipped or an expected failure, and one whose
+assertions went to none or below half are red, unless a waiver names that test. A test already skipped at the base is only
+counted (`legacy_skips`). A test a registered behaviour names is reported once, by its behaviour. The install gate keeps
+the same inventory in its snapshot.
 
 A waiver (behaviors/waivers.yaml) is an entry anyone can write, and is valid only while the developer approved its exact
 content: `approve` records its digest in the machine's state, and only when he wrote in the calling Claude session within
@@ -62,7 +70,12 @@ ID_RE = re.compile(r'^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$')
 CONTRACT_KEYS = {'contract', 'summary', 'paths', 'behaviors'}
 BEHAVIOR_KEYS = {'id', 'statement', 'since', 'tests'}
 WAIVER_KEYS = {'id', 'contract', 'behavior', 'what', 'test', 'reason', 'order', 'statement', 'tests'}
-WAIVER_WHAT = ('behavior', 'test', 'assertions')
+SUITE_KINDS = ('suite-test', 'suite-skip', 'suite-assertions')
+WAIVER_WHAT = ('behavior', 'test', 'assertions') + SUITE_KINDS
+# What the cloud full suite runs (scripts/cloud/full-suite.sh): the ratchet protects every test method found here. A name
+# ending in `/` is a discovery root (`unittest discover`: test*.py files, only inside packages); any other is one file.
+# A new place that holds tests goes here, and in full-suite.sh.
+SUITE_ROOTS = ('scripts/test_validate_toolkit.py', 'scripts/test_privacy_check.py', 'scripts/toolkit/tests/')
 SKIP_DECORATORS = {'skip', 'skipIf', 'skipUnless'}
 
 
@@ -86,6 +99,45 @@ class Tree:
                 r = subprocess.run(['git', '-C', str(self.root), 'show', f'{self.rev}:{rel}'], capture_output=True)
                 self._cache[rel] = r.stdout.decode('utf-8', 'replace') if r.returncode == 0 else None
         return self._cache[rel]
+
+    def files(self, roots) -> list[str]:
+        """Every file under the roots (a name ending in `/` is a folder, any other a file), as a sorted list of paths."""
+        if self.rev is None:
+            found = set()
+            for root in roots:
+                if root.endswith('/'):
+                    for folder, dirs, names in os.walk(self.root / root.rstrip('/')):
+                        dirs[:] = [d for d in dirs if d != '__pycache__']
+                        found.update(str(Path(folder, n).relative_to(self.root)) for n in names)
+                elif (self.root / root).is_file():
+                    found.add(root)
+            return sorted(found)
+        r = subprocess.run(['git', '-C', str(self.root), 'ls-tree', '-r', '-z', '--name-only', self.rev, '--',
+                            *[root.rstrip('/') for root in roots]], capture_output=True)
+        return sorted(p for p in r.stdout.decode('utf-8', 'replace').split('\0') if p) if r.returncode == 0 else []
+
+    def prefetch(self, paths) -> None:
+        """Read many files of a commit with one `git cat-file --batch` instead of one `git show` each."""
+        todo = [p for p in dict.fromkeys(paths) if p not in self._cache]
+        if self.rev is None or not todo:
+            return
+        r = subprocess.run(['git', '-C', str(self.root), 'cat-file', '--batch'], capture_output=True,
+                           input=''.join(f'{self.rev}:{p}\n' for p in todo).encode('utf-8'))
+        data, pos, got = r.stdout, 0, {}
+        try:
+            for p in todo:
+                end = data.index(b'\n', pos)
+                header = data[pos:end].split()
+                pos = end + 1
+                if len(header) == 3 and header[1] == b'blob':
+                    size = int(header[2])
+                    got[p] = data[pos:pos + size].decode('utf-8', 'replace')
+                    pos += size + 1
+                else:
+                    got[p] = None
+        except ValueError:
+            return   # unreadable answer: the files are read one by one when asked for
+        self._cache.update(got)
 
     def list(self, rel_dir: str) -> list[str]:
         if self.rev is None:
@@ -209,7 +261,8 @@ def waiver_problem(w) -> str:
         return 'a waiver must be a mapping'
     if set(w) - WAIVER_KEYS:
         return f'{w.get("id")}: unknown keys {sorted(set(w) - WAIVER_KEYS)}'
-    for key in ('id', 'contract', 'behavior', 'what', 'reason', 'order'):
+    suite = w.get('what') in SUITE_KINDS   # a suite waiver names a test of the suite, no contract or behaviour
+    for key in ('id', 'what', 'reason', 'order') + (() if suite else ('contract', 'behavior')):
         if not isinstance(w.get(key), str) or not w[key].strip():
             return f'{w.get("id", "?")}: `{key}` is missing'
     if w['what'] not in WAIVER_WHAT:
@@ -269,6 +322,33 @@ def _calls_skip(fn) -> tuple[bool, bool]:
     return top, anywhere
 
 
+def _class_chain(cls, classes: dict) -> list:
+    """The class, then its bases defined in the same file, in order."""
+    chain, todo = [], [cls]
+    while todo:
+        current = todo.pop(0)
+        if current in chain:
+            continue
+        chain.append(current)
+        for base in current.bases:
+            if isinstance(base, ast.Name) and base.id in classes:
+                todo.append(classes[base.id])
+    return chain
+
+
+def _method_info(chain, fn) -> TestInfo:
+    decorators = _decorator_names(fn) | set().union(*(_decorator_names(c) for c in chain))
+    info = TestInfo(True, asserts=_count_asserts(fn))
+    top, anywhere = _calls_skip(fn)
+    if decorators & SKIP_DECORATORS or top:
+        info.status = 'skipped'
+    elif 'expectedFailure' in decorators:
+        info.status = 'xfail'
+    elif anywhere:
+        info.status = 'may-skip'
+    return info
+
+
 class TestIndex:
     def __init__(self, tree: Tree):
         self.tree = tree
@@ -279,7 +359,7 @@ class TestIndex:
             text = self.tree.read(path)
             try:
                 self._modules[path] = ast.parse(text) if text is not None else None
-            except SyntaxError:
+            except (SyntaxError, ValueError):
                 self._modules[path] = None
         return self._modules[path]
 
@@ -296,30 +376,12 @@ class TestIndex:
         cls = classes.get(m['cls'])
         if cls is None:
             return TestInfo(False, 'missing', detail=f'no class {m["cls"]}')
-        chain, todo = [], [cls]
-        while todo:   # the class, then its bases defined in the same file, in order
-            current = todo.pop(0)
-            if current in chain:
-                continue
-            chain.append(current)
-            for base in current.bases:
-                if isinstance(base, ast.Name) and base.id in classes:
-                    todo.append(classes[base.id])
+        chain = _class_chain(cls, classes)
         for owner in chain:
             fn = next((n for n in owner.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                        and n.name == m['method']), None)
-            if fn is None:
-                continue
-            decorators = _decorator_names(fn) | set().union(*(_decorator_names(c) for c in chain))
-            info = TestInfo(True, asserts=_count_asserts(fn))
-            top, anywhere = _calls_skip(fn)
-            if decorators & SKIP_DECORATORS or top:
-                info.status = 'skipped'
-            elif 'expectedFailure' in decorators:
-                info.status = 'xfail'
-            elif anywhere:
-                info.status = 'may-skip'
-            return info
+            if fn is not None:
+                return _method_info(chain, fn)
         external = [b for c in chain for b in c.bases if not (isinstance(b, ast.Name) and b.id in classes)
                     and not (isinstance(b, ast.Attribute) and b.attr == 'TestCase')
                     and not (isinstance(b, ast.Name) and b.id == 'TestCase')]
@@ -327,6 +389,27 @@ class TestIndex:
         if external:
             why += ' (a base from another module is not followed: name the class that defines it)'
         return TestInfo(False, 'missing', detail=why)
+
+    def test_methods(self, path: str) -> dict[str, TestInfo] | None:
+        """Every test method of a file as `Class::method` -> info, or None when the file does not parse. A class counts
+        when its chain reaches a base that is not defined in the file (TestCase or a shared base of another module); a
+        method is listed under the class that defines it, and again under each subclass of the same file."""
+        mod = self.module(path)
+        if mod is None:
+            return None
+        classes = {n.name: n for n in mod.body if isinstance(n, ast.ClassDef)}
+        out = {}
+        for name, cls in classes.items():
+            chain = _class_chain(cls, classes)
+            if not any(not (isinstance(b, ast.Name) and (b.id in classes or b.id == 'object'))
+                       for c in chain for b in c.bases):
+                continue   # a class that never reaches a test case base does not run by itself
+            for owner in chain:
+                for fn in owner.body:
+                    if (isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name.startswith('test')
+                            and f'{name}::{fn.name}' not in out):
+                        out[f'{name}::{fn.name}'] = _method_info(chain, fn)
+        return out
 
 
 # ---------------------------------------------------------------------------------------------------------- checking
@@ -390,6 +473,112 @@ def diff_findings(base: Registry, head: Registry, base_index: TestIndex, head_in
     return out
 
 
+# ------------------------------------------------------------------------------------------------------ suite ratchet
+
+@dataclass
+class Suite:
+    """Every test method the suite runs at a tree: `path::Class::method` -> info, and the test files that do not parse."""
+    tests: dict[str, TestInfo] = field(default_factory=dict)
+    broken: set[str] = field(default_factory=set)
+
+    def to_dict(self) -> dict:
+        return {'tests': {tid: [i.asserts, i.status] for tid, i in sorted(self.tests.items())},
+                'broken': sorted(self.broken)}
+
+    @classmethod
+    def from_dict(cls, data) -> 'Suite | None':
+        if not isinstance(data, dict) or not isinstance(data.get('tests'), dict):
+            return None
+        tests = {tid: TestInfo(True, status=str(v[1]), asserts=int(v[0])) for tid, v in data['tests'].items()
+                 if isinstance(v, list) and len(v) == 2 and isinstance(v[0], int)}
+        return cls(tests, set(data.get('broken') or []))
+
+
+def suite_files(tree: Tree, roots) -> list[str]:
+    """The test files `unittest discover` finds under the roots: `test*.py`, and only inside packages."""
+    listing = tree.files(roots)
+    packages = {os.path.dirname(p) for p in listing if os.path.basename(p) == '__init__.py'}
+    found = []
+    for root in roots:
+        if not root.endswith('/'):
+            if root in listing:
+                found.append(root)
+            continue
+        top = root.rstrip('/')
+        for path in listing:
+            if not path.startswith(top + '/') or not fnmatch.fnmatchcase(os.path.basename(path), 'test*.py'):
+                continue
+            folder = os.path.dirname(path)
+            while folder in packages and folder != top:
+                folder = os.path.dirname(folder)
+            if folder == top and top in packages:
+                found.append(path)
+    return sorted(dict.fromkeys(found))
+
+
+def suite_inventory(tree: Tree, index: TestIndex | None = None, roots=None) -> Suite:
+    """The inventory of the suite at a tree: what the ratchet compares between two of them."""
+    roots = roots or SUITE_ROOTS
+    index = index or TestIndex(tree)
+    files = suite_files(tree, roots)
+    tree.prefetch(files)
+    suite = Suite()
+    for path in files:
+        methods = index.test_methods(path)
+        if methods is None:
+            suite.broken.add(path)
+            continue
+        for key, info in methods.items():
+            suite.tests[f'{path}::{key}'] = info
+    return suite
+
+
+def suite_diff(base: Suite, head: Suite, registered: set[str], since: str = '') -> tuple[list[Finding], int]:
+    """(findings, legacy skips) of the suite at the head against the base. A test a registered behaviour names is that
+    behaviour's finding, not this one. `since` closes each line when the base is the last install, not a commit."""
+    out, legacy = [], 0
+    by_name: dict[str, list[str]] = {}
+    for tid in head.tests:
+        by_name.setdefault(tid.split('::', 1)[1], []).append(tid)
+    for path in sorted(head.broken - set(base.broken)):
+        n = sum(t.startswith(path + '::') for t in base.tests)
+        cannot = f' ({n} tests of the base cannot run)' if n else ''
+        out.append(Finding('RED', 'suite', '', f'{path}: does not parse{cannot}{since}', kind='suite-test', test=path))
+    for tid, before in sorted(base.tests.items()):
+        if tid in registered or tid.split('::', 1)[0] in head.broken:
+            continue
+        after = head.tests.get(tid)
+        if after is None:
+            path, name = tid.split('::', 1)
+            moved = sorted(c for c in by_name.get(name, []) if c.split('::', 1)[0] != path and c not in base.tests
+                           and head.tests[c].asserts * 2 >= before.asserts)
+            if not moved:
+                out.append(Finding('RED', 'suite', '', f'{tid}: the test is gone{since}', kind='suite-test', test=tid))
+                continue
+            after = head.tests[moved[0]]
+            out.append(Finding('WARN', 'suite', '', f'{tid}: moved to {moved[0].split("::", 1)[0]}'))
+        ran = before.status in ('ok', 'may-skip')
+        if after.status in ('skipped', 'xfail'):
+            if ran:
+                out.append(Finding('RED', 'suite', '', f'{tid}: ran before and is now '
+                                   f'{"skipped" if after.status == "skipped" else "an expected failure"}{since}',
+                                   kind='suite-skip', test=tid))
+            else:
+                legacy += 1
+        elif after.status == 'may-skip' and before.status == 'ok':
+            out.append(Finding('WARN', 'suite', '', f'{tid}: can now skip itself'))
+        if before.asserts and (after.asserts == 0 or after.asserts * 2 < before.asserts):
+            out.append(Finding('RED', 'suite', '', f'{tid}: its assertions went from {before.asserts} to {after.asserts}{since}',
+                               kind='suite-assertions', test=tid))
+        elif after.asserts < before.asserts:
+            out.append(Finding('WARN', 'suite', '', f'{tid}: its assertions went from {before.asserts} to {after.asserts}'))
+    return out, legacy
+
+
+def registered_tests(reg: Registry) -> set[str]:
+    return {t for c in reg.contracts.values() for b in c['behaviors'].values() for t in b['tests']}
+
+
 def approvals_path() -> Path:
     """The developer's approvals live in the machine's state, outside the repository: no commit can carry one. There is
     deliberately no variable to point elsewhere."""
@@ -404,6 +593,13 @@ def read_approvals() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _waives(w: dict, f: Finding) -> bool:
+    if f.kind in SUITE_KINDS:
+        return w['what'] == f.kind and w.get('test') == f.test
+    return (w.get('contract') == f.contract and w.get('behavior') == f.behavior and w['what'] == f.kind
+            and (f.kind == 'behavior' or w.get('test') == f.test))
+
+
 def apply_waivers(findings: list[Finding], reg: Registry, base: Registry | None, strict: bool) -> list[Finding]:
     """Turn each RED diff finding a valid waiver names into WAIVED (strict: approved by the developer) or UNVERIFIED
     (not strict: the cloud cannot read his approvals). A waiver must also still describe what the base had."""
@@ -413,8 +609,7 @@ def apply_waivers(findings: list[Finding], reg: Registry, base: Registry | None,
         if f.level != 'RED' or not f.kind:
             out.append(f)
             continue
-        match = next((w for w in reg.waivers if w['contract'] == f.contract and w['behavior'] == f.behavior
-                      and w['what'] == f.kind and (f.kind == 'behavior' or w.get('test') == f.test)), None)
+        match = next((w for w in reg.waivers if _waives(w, f)), None)
         if match is None:
             out.append(f)
             continue
@@ -438,13 +633,22 @@ def apply_waivers(findings: list[Finding], reg: Registry, base: Registry | None,
     return out
 
 
-def check(head_tree: Tree, base_tree: Tree | None, strict: bool) -> list[Finding]:
+def check(head_tree: Tree, base_tree: Tree | None, strict: bool, stats: dict | None = None,
+          roots=None) -> list[Finding]:
+    """The findings of the head, and of the head against the base. `stats`, when given, receives `suite_tests` (how many
+    test methods the head suite holds) and `legacy_skips` (tests skipped at the base too, not this change's fault)."""
     head = load_registry(head_tree)
     head_index = TestIndex(head_tree)
     findings = static_findings(head, head_index)
+    head_suite = suite_inventory(head_tree, head_index, roots) if base_tree is not None or stats is not None else None
+    legacy = 0
     if base_tree is not None:
         base = load_registry(base_tree)
-        findings += apply_waivers(diff_findings(base, head, TestIndex(base_tree), head_index), head, base, strict)
+        base_index = TestIndex(base_tree)
+        suite_found, legacy = suite_diff(suite_inventory(base_tree, base_index, roots), head_suite, registered_tests(base))
+        findings += apply_waivers(diff_findings(base, head, base_index, head_index) + suite_found, head, base, strict)
+    if stats is not None:
+        stats.update(suite_tests=len(head_suite.tests), legacy_skips=legacy)
     return findings
 
 
@@ -462,8 +666,10 @@ def inventory(tree: Tree) -> dict:
             for name, c in reg.contracts.items()}
 
 
-def snapshot_findings(snapshot: dict, head_tree: Tree, strict: bool = True) -> list[Finding]:
-    """The diff checks against the inventory the last install recorded, instead of a git base."""
+def snapshot_findings(snapshot: dict, head_tree: Tree, strict: bool = True, suite: dict | None = None,
+                      roots=None) -> list[Finding]:
+    """The diff checks against the inventory the last install recorded, instead of a git base. `suite` is the suite part
+    of that record; a snapshot from before the ratchet has none, and then only the contracts are compared."""
     head, head_index = load_registry(head_tree), TestIndex(head_tree)
     out = []
     base = Registry()
@@ -486,12 +692,19 @@ def snapshot_findings(snapshot: dict, head_tree: Tree, strict: bool = True) -> l
                 if after.exists and before and (after.asserts == 0 or after.asserts * 2 < before):
                     out.append(Finding('RED', cname, bid, f'{test}: its assertions went from {before} to {after.asserts} '
                                                           'since the last install', kind='assertions', test=test))
+    recorded = Suite.from_dict(suite)
+    if recorded is not None:
+        registered = {t for c in snapshot.values() for b in c.get('behaviors', {}).values() for t in b['tests']}
+        found, _ = suite_diff(recorded, suite_inventory(head_tree, head_index, roots), registered,
+                              ' since the last install')
+        out += found
     return apply_waivers(out, head, base, strict)
 
 
-def install_gate(target: Path, root: Path | None = None) -> tuple[list[Finding], dict]:
+def install_gate(target: Path, root: Path | None = None, roots=None) -> tuple[list[Finding], dict]:
     """(findings, the inventory to record after a successful install) for installing the tree at `root` (this
-    repository) into `target`: the static checks, and the diff against what the last install recorded there."""
+    repository) into `target`: the static checks, and the diff against what the last install recorded there. The
+    inventory is `{'contracts': …, 'suite': …}`."""
     tree = Tree(root or REPO_ROOT)
     findings = static_findings(load_registry(tree), TestIndex(tree))
     snap_file = Path(target) / SNAPSHOT_REL
@@ -500,16 +713,16 @@ def install_gate(target: Path, root: Path | None = None) -> tuple[list[Finding],
     except (OSError, ValueError):
         previous = None
     if isinstance(previous, dict) and isinstance(previous.get('contracts'), dict):
-        findings += snapshot_findings(previous['contracts'], tree)
-    return findings, inventory(tree)
+        findings += snapshot_findings(previous['contracts'], tree, suite=previous.get('suite'), roots=roots)
+    return findings, {'contracts': inventory(tree), 'suite': suite_inventory(tree, roots=roots).to_dict()}
 
 
 def record_snapshot(target: Path, inv: dict, version: str) -> None:
     path = Path(target) / SNAPSHOT_REL
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps({'toolkit_version': version, 'contracts': inv}, indent=1, sort_keys=True) + '\n',
-                   encoding='utf-8')
+    tmp.write_text(json.dumps({'toolkit_version': version, 'contracts': inv['contracts'], 'suite': inv['suite']},
+                              indent=1, sort_keys=True) + '\n', encoding='utf-8')
     os.replace(tmp, path)
 
 
@@ -593,11 +806,41 @@ def approve(waiver_id: str, note: str, tree: Tree, presence=developer_present) -
     return True, f'{waiver_id}: approved'
 
 
+def waive_suite(args, root: Path, since: str) -> tuple[bool, str]:
+    """One entry per suite test (or per test file that does not parse), each naming an id the base has."""
+    base = suite_inventory(Tree(root, since))
+    what = 'suite-skip' if args.skip else 'suite-assertions' if args.assertions else 'suite-test'
+    unknown = [t for t in args.suite_test if t not in base.tests and t not in base.broken
+               and not (what == 'suite-test' and any(k.startswith(t + '::') for k in base.tests))]
+    if unknown:
+        return False, f'not a test of the suite at {args.base}: {", ".join(unknown)}'
+    path = root / REGISTRY_REL / WAIVERS_NAME
+    try:
+        data = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+    except OSError:
+        data = {}
+    known = {w.get('id') for w in data.get('waivers') or [] if isinstance(w, dict)}
+    written = []
+    for tid in dict.fromkeys(args.suite_test):
+        wid = f'SUITE-{what[6:].upper()}-{hashlib.sha1(tid.encode("utf-8")).hexdigest()[:8]}-{time.strftime("%Y%m%d")}'
+        if wid not in known:
+            data.setdefault('waivers', []).append({'id': wid, 'what': what, 'test': tid, 'reason': args.reason,
+                                                   'order': args.order})
+            written.append(wid)
+    path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False, width=120), encoding='utf-8')
+    return True, (f'{", ".join(written) or "nothing new"}: written; each counts only once he approves it '
+                  '(`approve <id> --note ...`)')
+
+
 def waive(args, root: Path) -> tuple[bool, str]:
     """Append a waiver entry with the statement and tests copied from the base, ready for his approval."""
     since = merge_base(root, args.base)
     if since is None:
         return False, f'base {args.base} not found here (fetch it first)'
+    if args.suite_test:
+        return waive_suite(args, root, since)
+    if not args.contract or not args.behavior:
+        return False, 'name --contract and --behavior, or --suite-test'
     old = load_registry(Tree(root, since)).behavior(args.contract, args.behavior)
     if old is None:
         return False, f'{args.contract}/{args.behavior} is not in the registry at {args.base}'
@@ -633,10 +876,12 @@ def main(argv=None, root: Path | None = None, presence=None) -> int:
     p = sub.add_parser('list')
     p.add_argument('contracts', nargs='*')
     p = sub.add_parser('waive')
-    p.add_argument('--contract', required=True)
-    p.add_argument('--behavior', required=True)
+    p.add_argument('--contract')
+    p.add_argument('--behavior')
     p.add_argument('--test')
+    p.add_argument('--suite-test', action='append', help='a test of the suite, path::Class::method (repeat it)')
     p.add_argument('--assertions', action='store_true')
+    p.add_argument('--skip', action='store_true', help='with --suite-test: waive its being skipped')
     p.add_argument('--reason', required=True)
     p.add_argument('--order', required=True, help="his order, in his words")
     p.add_argument('--base', default='origin/main')
@@ -654,14 +899,16 @@ def main(argv=None, root: Path | None = None, presence=None) -> int:
                 print(f'behavior-check: base {args.base} not found here (fetch it first)', file=sys.stderr)
                 return 2
             base_tree = Tree(root, since)
-        findings = check(Tree(root), base_tree, strict=not args.cloud)
+        stats: dict = {}
+        findings = check(Tree(root), base_tree, strict=not args.cloud, stats=stats)
         for f in findings:
             print(f.render())
         reg = load_registry(Tree(root))
         n = sum(len(c['behaviors']) for c in reg.contracts.values())
         verdict = 'RED' if red(findings) else 'GREEN'
-        print(f'behavior-check: {verdict} contracts={len(reg.contracts)} behaviors={n} '
-              f'findings={sum(f.level == "RED" for f in findings)}' + (f' base={args.base}' if args.base else ''))
+        legacy = f' legacy_skips={stats["legacy_skips"]}' if stats['legacy_skips'] else ''
+        print(f'behavior-check: {verdict} contracts={len(reg.contracts)} behaviors={n} suite_tests={stats["suite_tests"]}'
+              f'{legacy} findings={sum(f.level == "RED" for f in findings)}' + (f' base={args.base}' if args.base else ''))
         return 1 if red(findings) else 0
 
     reg = load_registry(Tree(root))
@@ -692,6 +939,9 @@ def main(argv=None, root: Path | None = None, presence=None) -> int:
             return 0
         return 0 if run_tests(tests, root) else 1
     if args.cmd == 'waive':
+        if args.skip and not args.suite_test:
+            print('--skip goes with --suite-test')
+            return 1
         ok, msg = waive(args, root)
         print(msg)
         return 0 if ok else 1
