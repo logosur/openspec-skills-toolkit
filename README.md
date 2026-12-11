@@ -527,12 +527,17 @@ python3 -m unittest discover -s scripts/toolkit/tests -t .
 | Suite | What it does |
 |-------|--------------|
 | `full` | `scripts/cloud/full-suite.sh`: the validator and its tests, the privacy check and its tests, the `discover -s scripts/toolkit/tests -t .` suite above, and `bash examples/override-full/try.sh`. Every step runs even when an earlier one failed, and the last line sums up tests, failures and errors |
+| `affected` | Generated per change by `cloud-tests request --affected`: `scripts/cloud/setup.sh`, then one `unittest` run of the selected test files, the selected contract probes (`scripts/cloud/contract-probes.py`, which installs the toolkit into a throwaway `HOME` and probes only the named pieces) or `try.sh`, and the validator and privacy check with their tests. Every step runs; the run fails if any failed. Its green covers those tests only |
 | `stress` | `scripts/stress-selftest.sh 6 4`: the `supervisor-lock` self-test, several copies at once next to busy loops. It refuses to run outside a cloud session, so it never runs on a laptop |
 | `android-probe`, `network-probe` | Measurements of what a cloud session can build and reach (`scripts/cloud/README.md`). Not gates |
 | `disk-probe` | `scripts/cloud/disk-probe.py`: what the fallback runner's disk watchdog relies on in a cloud session, then its `RunDiskBoundTests`. Not a gate |
 
+By default only the tests a change reaches run. The recipe's `affected` section maps each file to its tests and probes: a piece in `global/scripts/` or `global/hooks/` to `test_<piece>*.py` and `scripts/cloud/contract-probes.py <piece>`, a contract or config piece to its piece, a library to the pieces that load it, plus any test file that names the file. The validator and the privacy check always run. A change to shared infrastructure (`install.sh`, `scripts/toolkit/**`, `global/modules/**`, the cloud recipe and scripts…) or to a file nothing is mapped to escalates to `full`, and says why.
+
 ```bash
-~/.claude/scripts/cloud-tests request --suite full --ref <pushed branch>   # queue the run; it prints a run id
+~/.claude/scripts/cloud-tests affected                                      # what this branch's change would run, and why
+~/.claude/scripts/cloud-tests request --affected --ref <pushed branch>      # queue only those tests; it prints a run id
+~/.claude/scripts/cloud-tests request --suite full --why "<reason>" --ref <pushed branch>   # the full suite, with a reason
 ~/.claude/scripts/cloud-tests wait <run>                                    # wait for the result (run it in the background)
 ~/.claude/scripts/cloud-tests result <run>                                  # the stored result, to cite it
 ```

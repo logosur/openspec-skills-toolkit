@@ -42,6 +42,223 @@
       "equivalent_to": "nothing local: builds a throwaway Android bundle in the cloud and keeps it in build-out/"
     }
   },
+  "affected": {
+    "note": "Only the tests a change reaches run by default (cloud-tests request --affected); the full suite only when this map escalates, or with --why.",
+    "full_suite": "full",
+    "base": "origin/main",
+    "setup": "bash scripts/cloud/setup.sh",
+    "tests": [
+      "scripts/toolkit/tests/**/test_*.py"
+    ],
+    "run": "python3 -m unittest {tests}",
+    "always": [
+      "python3 -m unittest scripts/test_validate_toolkit.py",
+      "python3 scripts/validate-toolkit.py",
+      "python3 -m unittest scripts/test_privacy_check.py",
+      "python3 scripts/privacy-check.py"
+    ],
+    "full_on": [
+      "install.sh",
+      "scripts/toolkit/**",
+      "global/modules/**",
+      "global/settings/**",
+      "global/systemd/**",
+      "global/scripts/lib/toolkit_config.py",
+      "global/scripts/lib/project_override.py",
+      ".claude/cloud-tests.json",
+      "scripts/cloud/setup.sh",
+      "scripts/cloud/full-suite.sh",
+      "scripts/cloud/contract-probes.py"
+    ],
+    "map": [
+      {
+        "note": "a piece: its own test modules and its contract probes",
+        "paths": [
+          "global/scripts/*",
+          "global/hooks/*"
+        ],
+        "tests": [
+          "scripts/toolkit/tests/pieces/test_{stem_}.py",
+          "scripts/toolkit/tests/pieces/test_{stem_}_*.py"
+        ],
+        "commands": [
+          "python3 scripts/cloud/contract-probes.py {name}"
+        ]
+      },
+      {
+        "note": "a library of one or two pieces: their tests, plus its own test modules when it has them",
+        "paths": [
+          "global/scripts/lib/*.py"
+        ],
+        "tests": [
+          "scripts/toolkit/tests/pieces/test_{stem_}.py",
+          "scripts/toolkit/tests/pieces/test_{stem_}_*.py"
+        ]
+      },
+      {
+        "note": "the supervisor-lock package: its two test families and what names the script",
+        "paths": [
+          "global/scripts/lib/supervisor/**"
+        ],
+        "tests": [
+          "scripts/toolkit/tests/pieces/test_supervisor_*.py",
+          "scripts/toolkit/tests/pieces/test_session_recycling_*.py"
+        ],
+        "as": [
+          "global/scripts/supervisor-lock"
+        ]
+      },
+      {
+        "paths": [
+          "global/scripts/lib/fallback_mode/**"
+        ],
+        "as": [
+          "global/scripts/fallback-mode",
+          "global/scripts/claude-fallback"
+        ]
+      },
+      {
+        "paths": [
+          "global/scripts/lib/usage_watch/**"
+        ],
+        "as": [
+          "global/scripts/usage-watch",
+          "global/hooks/usage-apply-gate"
+        ]
+      },
+      {
+        "paths": [
+          "global/scripts/lib/access/**"
+        ],
+        "as": [
+          "global/scripts/access-setup",
+          "global/scripts/mailbox",
+          "global/scripts/stores"
+        ]
+      },
+      {
+        "paths": [
+          "global/scripts/lib/heavy_job_classifier.py",
+          "global/scripts/lib/app_build_policy.py"
+        ],
+        "as": [
+          "global/scripts/heavy-job",
+          "global/hooks/heavy-job-gate"
+        ]
+      },
+      {
+        "paths": [
+          "global/scripts/lib/developer_presence.py"
+        ],
+        "as": [
+          "global/scripts/heavy-job",
+          "global/scripts/project-pause"
+        ]
+      },
+      {
+        "paths": [
+          "global/scripts/lib/workflow_triggers.py"
+        ],
+        "as": [
+          "global/scripts/cloud-tests",
+          "global/hooks/actions-trigger-gate"
+        ]
+      },
+      {
+        "paths": [
+          "global/scripts/lib/machine_role.py"
+        ],
+        "as": [
+          "global/scripts/machine-role",
+          "global/scripts/routines"
+        ]
+      },
+      {
+        "paths": [
+          "global/scripts/lib/app_local_storage.py"
+        ],
+        "as": [
+          "global/scripts/claude-sessions-sync"
+        ]
+      },
+      {
+        "paths": [
+          "global/scripts/lib/cloud_tests_kit.py"
+        ],
+        "as": [
+          "global/scripts/cloud-tests"
+        ]
+      },
+      {
+        "note": "a contract or a config piece: the piece it belongs to (its tests and its probes)",
+        "paths": [
+          "global/contracts/*.yaml",
+          "global/config/*.json"
+        ],
+        "as": [
+          "global/scripts/{stem}",
+          "global/hooks/{stem}"
+        ]
+      },
+      {
+        "paths": [
+          "global/skills/supervisa-sesiones/**",
+          "global/commands/supervisa-sesiones.md"
+        ],
+        "as": [
+          "global/skills/supervisa-sesiones"
+        ]
+      },
+      {
+        "paths": [
+          "global/skills/cuentas-externas/**"
+        ],
+        "as": [
+          "global/skills/cuentas-externas"
+        ]
+      },
+      {
+        "paths": [
+          "global/skills/panel-de-decision/**"
+        ],
+        "as": [
+          "global/skills/panel-de-decision"
+        ]
+      },
+      {
+        "note": "the example overrides: the installer tests and the from-zero try-out",
+        "paths": [
+          "examples/**"
+        ],
+        "tests": [
+          "scripts/toolkit/tests/test_installer.py"
+        ],
+        "commands": [
+          "bash examples/override-full/try.sh"
+        ]
+      }
+    ],
+    "none": [
+      "global/rules/**",
+      "global/skills/**",
+      "global/commands/**",
+      "global/scheduled-tasks/**",
+      "global/CLAUDE.md",
+      ".claude/**",
+      ".cursor/**",
+      "docs/**",
+      "openspec/**",
+      "*.md",
+      "LICENSE",
+      ".gitignore",
+      "scripts/*.py",
+      "scripts/*.yaml",
+      "scripts/stress-selftest.sh",
+      "scripts/cloud/README.md"
+    ],
+    "max_tests": 60,
+    "timeout_min": 30
+  },
   "builds": {
     "android-probe": {
       "suite": "android-build-probe",

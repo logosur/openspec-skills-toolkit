@@ -87,7 +87,15 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   de espera y auditoría de `heavy-job memory --help` (encargo: `--brief --need <%>`).
 - **Tests en la nube:** en un proyecto con `.claude/cloud-tests.json`, las suites que declara se piden con
   `~/.claude/scripts/cloud-tests request --suite <suite>` y se esperan con `cloud-tests wait <run>` en segundo plano.
-  Las dos cosas son ligeras, porque la suite no corre en esta máquina. Se vuelve a `heavy-job` si contesta `LOCAL`,
+  Las dos cosas son ligeras, porque la suite no corre en esta máquina.
+- **Solo los tests afectados (2026-12-11, «solo hay que correr las que estén afectadas por el cambio, no todas»):**
+  si la receta declara `affected`, la comprobación normal de un cambio es `cloud-tests request --affected` (lo que se
+  correrá lo dice antes `cloud-tests affected`). Un verde de esos tests no vale como verde de la suite completa. La
+  completa corre sola cuando el selector la pide (`FULL_NEEDED`: infraestructura compartida o un fichero sin tests
+  asignados), en la rama o el modo que la receta o la supervisora declaran (`full_allowed_on`, publicar primero) o con un
+  motivo escrito: `--suite full --why "<motivo>"`; sin él se redirige a los afectados (`REDIRECTED`). En local,
+  `heavy-job` la rechaza con 79 sobre un cambio acotado salvo `CLOUD_TESTS_FULL_WHY='<motivo>' heavy-job run …`, y un
+  79 no se reintenta igual: se piden los afectados o se escribe el motivo. Se vuelve a `heavy-job` si contesta `LOCAL`,
   `LAUNCH_FAILED`, `EXPIRED` o `MISMATCH`, y el resultado local se anota con `record-local`. `QUEUED` es esperar turno,
   y `PREFLIGHT_FAILED` (6) se arregla y se vuelve a pedir, nunca en local. Mientras la misma suite corre en la nube
   para el mismo código, o si ya pasó en verde, `heavy-job` no la lanza (sale con 76): un 76 no se reintenta, se

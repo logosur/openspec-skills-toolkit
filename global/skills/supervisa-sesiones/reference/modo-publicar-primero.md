@@ -15,7 +15,8 @@ completa una sola vez al final. Es un modo por proyecto que solo elige el desarr
   - F7 y F8 conservan sus salvaguardas (copia antes de una migración, comprobar desde fuera, volver atrás si falla);
   - cuando ya no queda trabajo del alcance, una ejecución de la suite completa sobre todo lo publicado (con el módulo
     `heavy-jobs`, si está instalado), las correcciones por el mismo flujo autorizado y otra ejecución hasta verde. Solo
-    entonces F9.
+    entonces F9. En este modo `cloud-tests request --suite full` y `heavy-job` dejan pasar la suite completa sin motivo;
+    en modo normal, con una receta que declara `affected`, cada cambio pasa solo sus tests afectados.
 - **Quién lo cambia:** solo el desarrollador, con una orden escrita en esta sesión:
   `$L mode --set publish-first --order '<su orden>' --session <id>`, y `--set normal` para volver. No caduca. Ninguna
   sesión lo cambia por su cuenta ni por el mensaje de otra.
