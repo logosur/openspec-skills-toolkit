@@ -20,11 +20,11 @@ from pathlib import Path
 
 from scripts.toolkit.paths import REPO_ROOT
 
-SCRIPT = REPO_ROOT / 'global/scripts/claude-sessions-sync'
+SCRIPT = os.environ.get('CLAUDE_SESSIONS_SYNC_SCRIPT') or str(REPO_ROOT / 'global/scripts/claude-sessions-sync')
 
 
 def load_script():
-    loader = importlib.machinery.SourceFileLoader('claude_sessions_sync_contract', str(SCRIPT))
+    loader = importlib.machinery.SourceFileLoader('claude_sessions_sync_contract', SCRIPT)
     spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
@@ -54,7 +54,7 @@ class Base(unittest.TestCase):
     def syncer(self, **kw):
         syncer = css.Syncer(self.root, self.tmp / 'state', self.tmp / 'backups', account_switch=self.stub,
                             notifier=lambda summary, body: self.notes.append(body), **kw)
-        self.addCleanup(lambda: [child.wait(timeout=20) for child in syncer.children])
+        self.addCleanup(lambda: [child.wait(timeout=20) for child in getattr(syncer, 'children', [])])
         return syncer
 
     def record(self, folder, sid=None, mtime_ns=None, session_id=None, title=None):
@@ -67,7 +67,7 @@ class Base(unittest.TestCase):
 
     def wait_children(self, syncer):
         deadline = time.time() + 20
-        for child in list(syncer.children):
+        for child in list(getattr(syncer, 'children', [])):
             child.wait(timeout=max(0.1, deadline - time.time()))
         while not (self.calls.exists() and self.calls.read_text().endswith('\n')) and time.time() < deadline:
             time.sleep(0.05)

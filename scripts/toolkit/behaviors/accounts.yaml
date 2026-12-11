@@ -71,7 +71,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_claude_sessions_sync_contract.py::ProjectOrder::test_the_newest_order_wins_in_every_account
 - id: CSS-ORDER-UNDO
   statement: The app's storage is copied before it is written, and the write can be undone.
-  since: c47d789 2026-12-04
+  since: 6cc61ec 2026-12-04
   tests:
   - scripts/toolkit/tests/pieces/test_claude_sessions_sync_contract.py::ProjectOrder::test_the_storage_is_copied_before_the_write_and_the_write_can_be_undone
 - id: AS-DETECT-FIRST
