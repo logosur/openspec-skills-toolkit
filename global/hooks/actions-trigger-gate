@@ -9,10 +9,14 @@ What it denies: a Write, Edit or MultiEdit of `<anything>/.github/workflows/<fil
 a trigger in its top-level `on` other than `workflow_dispatch` and `workflow_call`. The resulting content is the written
 text, or the file with the edits applied; an edit that removes the automatic triggers passes. A workflow the project's
 supervisor declared in the project's own override (`actions_auto_allowed` in
-`<project>/.claude/toolkit-override/supervision.json`, a `decide` key with a real reason, in force as written: nobody
-approves it) passes. A file with no readable `on` passes.
+`<project>/.claude/toolkit-override/supervision.json`, a `grant-each` key with a real reason) passes only once the
+developer approved that entry (`project-override approve`, on his order only; the entries already declared when approval
+became necessary keep working, see `project_override`). A declared entry that waits for him does not pass: the workflow
+stays manual meanwhile. A file with no readable `on` passes.
 
-Who declares it: the project's supervisor (or the session itself where nobody supervises the project). A Write, Edit or
+Who declares it: the project's supervisor (or the session itself where nobody supervises the project); who approves it:
+the developer. Before any write of the override, the hook asks the library for the project's entries, so the baseline
+of the entries declared before approval became necessary is taken from the file as it was. A Write, Edit or
 MultiEdit of `<anything>/.claude/toolkit-override/supervision.json` that changes the value of `actions_auto_allowed` is
 denied unless the file's project has no supervisor with a live (or recently stale) lock, or the writing session is the
 owner of that very lock. It is the project OF THE FILE, found from the file's own folder (a worktree is its checkout),
@@ -62,14 +66,18 @@ STATE_DIR = os.environ.get('ACTIONS_TRIGGER_GATE_STATE') or os.path.expanduser('
 REASON = ('actions-trigger-gate: {path} would start on its own ({triggers}). CI workflows run by hand: keep only '
           '`workflow_dispatch` (or `workflow_call`) in `on:`, run routine checks (tests, lint) locally or with '
           '`cloud-tests`, and publish with the project\'s normal flow. An automatic trigger is kept only when what the '
-          'workflow does has no other means, and the project\'s supervisor decides it: it declares the workflow in '
+          'workflow does has no other means: the project\'s supervisor declares it in '
           '`.claude/toolkit-override/supervision.json` as `actions_auto_allowed` ([{{"workflow": "{name}", "why": '
-          '"<what it does that nothing else can>"}}]), in force as soon as it is written. A session under a supervisor '
-          'tells its supervisor which workflow and why, and leaves the workflow manual meanwhile.')
-DECLARER_REASON = ('actions-trigger-gate: whether a workflow of this project keeps an automatic trigger is decided by the '
-                   'project\'s supervisor, not by this session: leave `actions_auto_allowed` in {path} as it is. Say in '
-                   'your report which workflow needs it and why (what it does that nothing else can); the supervisor '
-                   'decides and declares it. Meanwhile the workflow stays manual.')
+          '"<what it does that nothing else can>"}}]) and it is in force only once the developer approves that entry '
+          '(`project-override approve --entry {name}`, run only on his order; the supervision registers the request '
+          'for his final '
+          'batch). A session under a supervisor tells its supervisor which workflow and why, and leaves the workflow '
+          'manual meanwhile.')
+DECLARER_REASON = ('actions-trigger-gate: whether a workflow of this project asks to keep an automatic trigger is '
+                   'decided by the project\'s supervisor, who declares it for the developer to approve, not by this '
+                   'session: leave '
+                   '`actions_auto_allowed` in {path} as it is. Say in your report which workflow needs it and why (what '
+                   'it does that nothing else can); the supervisor declares it. Meanwhile the workflow stays manual.')
 OVERRIDE_TAIL = '/.claude/toolkit-override/supervision.json'
 KEY = 'actions_auto_allowed'
 
@@ -193,6 +201,16 @@ def decide_declaration(payload, tool, tool_input, path):
     deny(DECLARER_REASON.format(path=path))
 
 
+def take_baseline(path):
+    """Read the project's entries through the library before the file changes, so that the first sight of a project
+    (the baseline of the entries declared before approval became necessary) is the file as it was. Never raises."""
+    try:
+        from project_override import entries_state
+        entries_state('supervision', KEY, nearest_dir(path) or os.getcwd())
+    except Exception:
+        log_error()
+
+
 def decide(payload):
     tool = payload.get('tool_name')
     tool_input = payload.get('tool_input')
@@ -212,6 +230,7 @@ def decide(payload):
     if cfg.get('actions_manual_only') is not True:
         return
     if override:
+        take_baseline(real)
         decide_declaration(payload, tool, tool_input, real)
         return
     exempt = cfg.get('actions_exempt_paths')
