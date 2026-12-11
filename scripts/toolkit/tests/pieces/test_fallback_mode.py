@@ -5680,9 +5680,8 @@ fi
         self.assertIsNone(self.state()['provider_latch'])
 
     def test_run_exec_a_refusal_of_an_older_episode_latches_the_newer_fresh_state_and_nothing_else(self):
-        # The latch is a fact about the reserve provider, not about an episode: a credit refusal seen minutes ago is
-        # still true in the next one, so it is kept (discarding it would only send one more run to be refused).
-        # `record_end` takes no episode: whatever fresh state exists is the one that learns of the refusal.
+        # `record_end` takes no episode: it records a credit refusal on whatever fresh state exists, so a refusal
+        # from a run of an older episode latches the newer state (the tick that ends the episode clears the latch).
         newer = fallback_state(episode=10, provider_ok=True)
         S.write(newer, NOW - 60)
         S.sync_flag(newer, NOW - 60)

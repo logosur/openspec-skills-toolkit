@@ -85,13 +85,13 @@ A run is `done` only when the model exited 0, the `RESULT` line says done and th
 
 - **GIVEN** a run that outlived its timer and stale fallback episode 9 with an active flag
 - **WHEN** the runner records a provider credit refusal
-- **THEN** it writes anthropic episode 0 with the refusal latched and removes the active flag instead of reviving episode 9
+- **THEN** it writes nothing (the state file is not rewritten), leaves the active flag untouched, sets no provider latch and does not revive episode 9
 
 #### Scenario: Credit refusal of an older episode while a newer one is fresh
 
 - **GIVEN** fresh fallback state of episode 10 with its active flag, and a run of episode 9 that the provider refused for credit
 - **WHEN** the runner records the refusal
-- **THEN** the `credit_refused` provider latch is set on the fresh state, because the latch describes the provider and not an episode, and its episode, active flag and other fields are unchanged
+- **THEN** the runner, which carries no episode, records the refusal on whatever fresh state exists: the `credit_refused` provider latch is set on it, and its episode, active flag and other fields are unchanged
 
 ### Requirement: Runs can be waited on, read and stopped
 
