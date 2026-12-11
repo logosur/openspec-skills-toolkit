@@ -419,7 +419,7 @@ def developer_fresh(path, now):
 def first_blocker(role, sid, lock, facts, record, now, caller, project_dir=None):
     """The id of the first blocker (D5) that holds the recycle of this session, else None."""
     c = cfg()
-    if providers.pause_of(lock.get('checkout')) or providers.fallback_of():
+    if providers.pause_of(lock.get('checkout')) or providers.fallback_of(project=lock.get('checkout')):
         return 'B1'
     path = facts.get('path')
     if developer_fresh(path, now):
@@ -565,7 +565,7 @@ def events(project, wait_timeout=None):
     """`RECYCLE …` lines for `wait`, once per session and trigger episode (persisted: a cycle watcher does not repeat and a
     guard watcher exits once per idle stretch). [] when off, paused or on a failure."""
     try:
-        if not enabled() or providers.pause_of(project.get('checkout')) or providers.fallback_of():
+        if not enabled() or providers.pause_of(project.get('checkout')) or providers.fallback_of(project=project.get('checkout')):
             return []
         from . import cloud  # lazily: cloud imports this package's lock module
         lock = lock_mod.Store().read(project['key'])
@@ -683,7 +683,7 @@ def stop_rows(lock, local, now):
     """The runnable rows the Stop hook may block on, without reading any other session's transcript (review defect 2):
     its own session evaluated now, the others as the last full evaluation (`wait`, `recycle`, `beat`) left them, if it
     is at most `LAST_ROW_MAX_S` old and no apply came after it. `--apply` re-evaluates in full before acting."""
-    if providers.pause_of(lock.get('checkout')) or providers.fallback_of():
+    if providers.pause_of(lock.get('checkout')) or providers.fallback_of(project=lock.get('checkout')):
         return []
     rows = [r for r in evaluate(lock, now, caller=local, only=[local]) if r['runnable']]
     with state_locked() as data:

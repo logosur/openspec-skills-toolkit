@@ -161,7 +161,7 @@ def read_cache(key, now=None):
 def quiet(owner):
     """Paused projects and fallback episodes keep every session still: nothing is asked of them."""
     from . import providers
-    return bool(providers.pause_of((owner or {}).get('checkout')) or providers.fallback_of())
+    return bool(providers.pause_of((owner or {}).get('checkout')) or providers.fallback_of(project=(owner or {}).get('checkout')))
 
 
 def queue_block(owner, local, now=None):

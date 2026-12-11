@@ -152,6 +152,7 @@
     "disk_foreign_margin_mib": 1024
   },
   "excluded_projects": [],
+  "plan_projects": [],
   "bin_dir": "~/.local/bin",
   "bin_links": [],
   "desktop": {
