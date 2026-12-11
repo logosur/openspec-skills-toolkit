@@ -1,1 +1,1 @@
-{"task_cwd": "~", "task_name": "Reanudar las sesiones tras un cambio de cuenta"}
+{"task_cwd": "~", "task_name": "Reanudar las sesiones tras un cambio de cuenta", "remote": {"recent_h": 72, "max_per_switch": 6, "per_pass": 2, "pass_min": 2, "need_pct": 3, "loop_min": 15, "skip_on_small_plan": true}, "sidebar": {"apply_grace_min": 30, "claim_min": 15}}

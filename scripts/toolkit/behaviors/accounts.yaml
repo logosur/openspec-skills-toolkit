@@ -1,0 +1,494 @@
+# Behaviour contract of the accounts module. How to add one, how the gates fail, how a waiver works: README.md here.
+contract: accounts
+summary: Switching Claude account keeps every session, the project order and the work in flight, transparently.
+paths:
+- global/scripts/account-switch
+- global/scripts/claude-sessions-sync
+- global/scripts/lib/app_local_storage.py
+- global/scheduled-tasks/account-switch-resume/**
+- global/scheduled-tasks/reanimar-supervisoras/**
+- global/rules/cambio-de-cuenta.md
+- global/modules/accounts.yaml
+- global/settings/hooks.accounts.json
+- global/config/account-switch.json
+- global/hooks/cross-project-message-gate
+- global/scripts/project-pause
+- global/scripts/lib/supervisor/revival.py
+behaviors:
+- id: CSS-COPY
+  statement: A session record reaches every other account/organisation folder as a private regular file with its mtime.
+  since: bf2e5b2 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync_contract.py::SessionRecords::test_a_session_reaches_every_other_account_folder_with_its_mtime_as_a_private_file
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ClaudeSessionsSync::test_self_test_passes_and_leaves_home_untouched
+- id: CSS-NEWEST
+  statement: The newest copy of a record wins in every folder, keeps its mtime and does not bounce back.
+  since: bf2e5b2 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync_contract.py::SessionRecords::test_the_newest_copy_wins_everywhere_and_nothing_bounces_back
+- id: CSS-DELETE
+  statement: A record deleted in one folder goes to the trash in every folder, is tombstoned and is never copied back.
+  since: bf2e5b2 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync_contract.py::SessionRecords::test_a_deletion_goes_to_the_trash_everywhere_and_is_never_copied_back
+- id: CSS-RECREATE
+  statement: A record recreated newer than its deletion syncs again.
+  since: bf2e5b2 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync_contract.py::SessionRecords::test_a_session_recreated_after_its_deletion_syncs_again
+- id: CSS-ONLY-VALID
+  statement: Only valid local_<id>.json records in account/organisation folders are copied; symlinks, hard links, mismatched
+    ids and other folders are left alone.
+  since: bf2e5b2 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync_contract.py::SessionRecords::test_only_valid_session_records_in_account_folders_are_copied
+- id: CSS-BACKUP
+  statement: The first run backs up the whole sessions folder, once.
+  since: bf2e5b2 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync_contract.py::SessionRecords::test_the_first_run_backs_up_the_sessions_folder_once
+- id: CSS-DRY-RUN
+  statement: A dry run copies nothing and keeps the state.
+  since: bf2e5b2 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync_contract.py::SessionRecords::test_dry_run_copies_nothing_and_keeps_the_state
+- id: CSS-DETECT
+  statement: The account (and organisation) the app has open is handed to `account-switch detect` once per change.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync_contract.py::AccountSwitchHandOff::test_the_open_account_is_handed_to_account_switch_detect_once_per_change
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::DetectChildren::test_finished_detect_processes_are_collected
+- id: CSS-NOTIFY
+  statement: Sessions new to the open account are notified.
+  since: bf2e5b2 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync_contract.py::AccountSwitchHandOff::test_a_session_new_to_the_open_account_is_notified
+- id: CSS-ORDER
+  statement: The Code tab's project order is read while the app runs and reaches every account, written only once the app
+    is closed.
+  since: c47d789 2026-12-04
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync_contract.py::ProjectOrder::test_the_project_order_reaches_every_account_only_while_the_app_is_closed
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync_contract.py::ProjectOrder::test_the_newest_order_wins_in_every_account
+- id: CSS-ORDER-UNDO
+  statement: The app's storage is copied before it is written, and the write can be undone.
+  since: 6cc61ec 2026-12-04
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync_contract.py::ProjectOrder::test_the_storage_is_copied_before_the_write_and_the_write_can_be_undone
+- id: AS-DETECT-FIRST
+  statement: The first detect records the account, arms the resume task in the other folders and writes no event.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_contract.py::DetectTest::test_first_run_records_the_account_arms_the_other_folders_and_writes_no_event
+- id: AS-DETECT-SWITCH
+  statement: A change of account or organisation writes the event with the sessions the old account stopped and starts on-switch
+    once.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_contract.py::DetectTest::test_a_real_switch_writes_the_event_with_the_stopped_sessions_and_starts_on_switch
+  - scripts/toolkit/tests/pieces/test_account_switch_contract.py::DetectTest::test_a_second_switch_replaces_the_event_of_the_first
+- id: AS-DETECT-SAME
+  statement: The same account and organisation again changes nothing.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_contract.py::DetectTest::test_the_same_account_and_organisation_again_changes_nothing
+- id: AS-DETECT-ORG
+  statement: Without an organisation, the account's only folder is taken; with two, nothing is guessed.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_contract.py::DetectTest::test_without_an_organisation_the_only_folder_of_the_account_is_taken
+  - scripts/toolkit/tests/pieces/test_account_switch_contract.py::DetectTest::test_an_account_with_two_organisations_and_none_named_is_not_guessed
+- id: AS-SELECT
+  statement: Cut sessions are listed (hard/soft); archived sessions and scheduled-task runs never are.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_hands_stopped_sessions_to_one_desktop_session
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_archived_sessions_and_resume_task_runs_are_left_alone
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_run_of_any_scheduled_task_is_never_resumed_but_an_ordinary_session_is
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_run_of_a_scheduled_task_is_not_refreshed_and_is_left_alone
+- id: AS-WATCHER
+  statement: An idle lock owner or closer whose watcher died is listed as a watcher and gets the watcher text (with the sidebar
+    sentence unless its project is paused).
+  since: 7791dc9 2026-11-27
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_an_idle_lock_owner_and_closer_are_selected_as_watchers_but_an_ordinary_session_is_not
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_watcher_quiet_for_hours_is_still_selected_while_its_heartbeat_is_fresh
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_only_watchers_get_one_block_with_the_watcher_text
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_hard_or_soft_cut_keeps_its_kind_over_watcher
+- id: AS-QUESTIONS
+  statement: A questions session with unanswered questions is listed and gets its own text with its ids.
+  since: 51af4d1 2026-11-28
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_questions_selection_lists_a_dialog_open_and_quiet_for_hours
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_questions_selection_wins_over_a_cut_by_the_limit
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_questions_steps_give_each_questions_session_its_own_text
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_questions_pending_partly_answered_keeps_only_the_unanswered_id
+- id: AS-TASKS
+  statement: An idle session the app closed with live background tasks is listed with the tasks text.
+  since: 82efdde 2026-12-03
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_an_idle_session_the_app_closed_with_live_tasks_is_listed_when_the_list_is_served
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_late_log_line_is_found_by_mine_and_status_and_persisted_for_a_second_claimer
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_tasks_stay_out_without_a_log_or_with_a_line_outside_the_window_or_without_live_tasks
+- id: AS-LOST-TASKS-TEXT
+  statement: Every resume text says the background work died and what to check.
+  since: 82efdde 2026-12-03
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_every_resume_text_says_the_background_tasks_died_and_what_to_check
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_resume_text_names_only_the_scripts_installed_next_to_it
+- id: AS-PAUSED
+  statement: A paused project's sessions are still listed, marked, and get the text with the pause note.
+  since: 089c7f5 2026-12-10
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_paused_project_keeps_its_cut_sessions_and_its_watcher_marked
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_paused_session_gets_its_own_text_with_the_pause_note
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_tasks_keep_a_paused_session_marked_and_leave_out_archived_resume_task_and_own_sessions
+- id: AS-NOTICE-FORMS
+  statement: notice_forms accept exactly the text mine prints for each row.
+  since: 4ebf373 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_notice_forms_accept_exactly_the_text_mine_prints_for_each_row
+- id: AS-SUBPROJECTS
+  statement: Each declared subproject lock gets its own watcher and questions texts in its own block.
+  since: 730dc52 2026-12-10
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::SubprojectAccountSwitchTest::test_three_owners_and_two_closers_are_all_watchers_of_their_own_scope
+  - scripts/toolkit/tests/pieces/test_account_switch.py::SubprojectAccountSwitchTest::test_each_scope_gets_its_own_watcher_text_in_its_own_block
+  - scripts/toolkit/tests/pieces/test_account_switch.py::SubprojectAccountSwitchTest::test_the_questions_row_of_a_scoped_lock_sends_its_scoped_text
+  - scripts/toolkit/tests/pieces/test_account_switch.py::SubprojectAccountSwitchTest::test_a_repository_without_scoped_locks_keeps_the_legacy_rows_and_texts
+- id: AS-ARM
+  statement: The resume task (and the revive task once) is armed in every folder but the active one.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_arm_writes_the_task_everywhere_but_the_active_folder
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_arm_adds_the_revive_task_once_and_keeps_a_paused_one
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_arm_leaves_the_active_account_alone_when_its_org_is_unknown
+  - scripts/toolkit/tests/pieces/test_account_switch_contract.py::DetectTest::test_first_run_records_the_account_arms_the_other_folders_and_writes_no_event
+- id: AS-CLAIM
+  statement: One session claims the event (hook or brief); routines, terminals and listed sessions never do; bypass sessions
+    go first when some were cut by the error.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_fresh_event_is_left_to_the_task_unless_the_session_is_in_bypass
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_brief_claims_even_after_a_hook_and_prints_the_steps
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_routine_or_terminal_never_claims
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_listed_session_does_not_claim
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_bypass_session_gets_first_minutes_when_some_were_cut_by_the_error
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_after_the_wait_any_desktop_session_claims
+- id: AS-NO-DOUBLE
+  statement: 'A session never gets the resume twice: delivered, working or turned since the switch drops it.'
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_resumed_sessions_drop_out_and_nothing_left_closes_the_event
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_working_session_is_not_resumed_twice
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_claim_drops_the_sessions_that_already_hold_the_resume
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_mine_leaves_out_a_session_that_ran_a_turn_since_the_switch_whatever_its_kind
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_refused_attempt_after_the_switch_is_not_a_turn
+- id: AS-MINE
+  statement: mine says yes only to the fresh claimant, lists who is left with their texts and never writes the event.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_mine_says_yes_to_the_fresh_claimant_and_lists_who_is_left
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_mine_says_no_with_the_reason
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_mine_never_writes_the_event
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_mine_done_and_release_recognise_the_claimant_by_its_local_id
+- id: AS-DONE-RELEASE
+  statement: done closes only for the claimant (or forced); release hands the claim back only from the claimant.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_done_from_another_session_leaves_the_event_open
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_done_from_the_claimant_closes_it
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_release_by_the_claimant_frees_the_event_for_the_next_session
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_release_from_anyone_else_changes_nothing
+- id: AS-STALE
+  statement: A stale or finished event is ignored.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_stale_or_finished_event_is_ignored
+- id: AS-NOT-BEFORE
+  statement: While the new account has no usage nobody is woken; the event ages from not_before.
+  since: 9eeb699 2026-11-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_hook_session_gets_nothing_while_the_account_has_no_usage
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_hook_session_takes_it_once_not_before_has_passed
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_event_ages_from_not_before
+- id: AS-AFTER-RESET
+  statement: after-reset and recheck lift, move or close the limit and tell him only what he must do.
+  since: 9eeb699 2026-11-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_after_reset_with_sessions_still_stopped_tells_him_to_write_in_any_session
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_after_reset_with_nothing_left_closes_the_event_quietly
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_recheck_lifts_the_limit_when_the_usage_endpoint_shows_room
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_after_reset_early_with_the_limit_lifted_tells_him_the_sessions_wait
+- id: AS-RESCUE
+  statement: An event the resume task left unclaimed is rescued by the revive task, never over a live claim.
+  since: 4ebf373 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_rescue_due_follows_what_became_of_the_resume_task
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_rescue_due_never_takes_a_live_claim_a_limited_account_or_a_finished_event
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_brief_rescue_claims_an_event_nobody_took_and_gives_the_steps
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_rescue_check_tells_him_only_when_the_rescue_failed_too
+- id: AS-WATCHDOG
+  statement: An unclaimed event is left to the revive task, and he is told only when no rescue can work.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_the_watchdog_leaves_it_to_the_revive_task_and_schedules_the_last_resort
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_the_watchdog_tells_him_at_once_when_no_revive_task_can_rescue
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_the_watchdog_says_nothing_when_a_session_claimed_the_event
+- id: AS-ON-SWITCH
+  statement: on-switch ticks the fallback mode first, says when the new account has no usage and arms the resume.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_on_switch_runs_fallback_tick_fresh_before_arming_resume
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_on_switch_without_fallback_script_still_arms_resume
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_on_switch_with_the_new_account_out_of_usage_says_so_first_and_schedules_the_check
+- id: AS-LOGINS
+  statement: 'CLI and routines logins: an expiring CLI token is refreshed by the CLI, never by hand; routines only when installed.'
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_an_expired_cli_token_is_refreshed_by_the_cli
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_a_valid_cli_token_does_not_call_the_cli
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_without_the_routines_engine_no_routines_login_is_asked
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_with_the_routines_engine_its_token_is_checked
+- id: AS-USAGE
+  statement: Usage is read from the endpoint with a shared cache and back-off, never across accounts, with transcripts as
+    fallback.
+  since: 397d0a0 2026-12-02
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_a_fresh_answer_is_served_without_the_network
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_a_429_serves_the_last_good_answer_and_sets_the_back_off
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_the_answer_of_another_account_is_never_served
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_a_failed_usage_request_falls_back_to_the_transcripts
+- id: AS-CONNECTORS
+  statement: The missing connectors of the new account are offered in the steps.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_brief_offers_the_missing_connectors_even_with_no_session_stopped
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_resume_steps_carry_the_connectors_step
+- id: AS-SCHEDULED-TASK
+  statement: The resume task runs the scheduled brief and names no tool that asks for approval.
+  since: a6f084d 2026-12-06
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_scheduled_task_runs_the_scheduled_brief
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_scheduled_brief_names_no_tool_that_asks_for_approval
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_scheduled_task_says_what_it_no_longer_does
+- id: AS-STATUS-DOCTOR
+  statement: status rechecks the limit and says when it cannot; doctor reports every piece and changes nothing.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_status_says_the_limit_was_lifted_when_the_usage_endpoint_shows_room
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_status_says_it_could_not_check_when_the_cli_is_in_another_organization
+  - scripts/toolkit/tests/pieces/test_account_switch_contract.py::DoctorTest::test_doctor_reports_every_piece_and_changes_nothing
+- id: AS-MODULE
+  statement: The module installs both scripts and the resume task and registers the SessionStart hook; the helpers other pieces
+    import exist.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_contract.py::ModuleWiringTest::test_the_module_installs_the_sync_the_switch_and_the_resume_task_and_registers_the_hook
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_the_helpers_other_pieces_import_are_there
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_routines_import_leaves_the_app_tasks_of_this_piece_in_the_app
+- id: XPG-RESUME
+  statement: cross-project-message-gate lets the fresh claimant send the exact resume to listed sessions of other projects,
+    and nothing else.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_cross_project_message_gate.py::CrossProjectGateTest::test_claimant_with_fresh_claim_may_send_to_a_listed_session_of_another_project
+  - scripts/toolkit/tests/pieces/test_cross_project_message_gate.py::CrossProjectGateTest::test_another_claimant_is_denied
+  - scripts/toolkit/tests/pieces/test_cross_project_message_gate.py::CrossProjectGateTest::test_claim_older_than_the_window_is_denied
+  - scripts/toolkit/tests/pieces/test_cross_project_message_gate.py::CrossProjectGateTest::test_recipient_not_listed_is_denied
+  - scripts/toolkit/tests/pieces/test_cross_project_gate_options.py::FreeProjectsTest::test_a_valid_account_switch_resume_still_passes_and_is_logged_as_itself
+- id: XPG-ONCE
+  statement: A second send after a delivery, or to a session that ran a turn (but questions), is denied; a refused attempt
+    is not a turn.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_cross_project_message_gate.py::CrossProjectGateTest::test_second_send_after_a_delivery_in_the_idle_shape_is_denied
+  - scripts/toolkit/tests/pieces/test_cross_project_message_gate.py::CrossProjectGateTest::test_a_delivery_from_a_previous_switch_does_not_count
+  - scripts/toolkit/tests/pieces/test_cross_project_message_gate.py::CrossProjectGateTest::test_every_kind_but_questions_is_refused_after_a_turn_and_questions_keeps_its_resume
+  - scripts/toolkit/tests/pieces/test_cross_project_message_gate.py::CrossProjectGateTest::test_a_refused_attempt_after_the_switch_is_not_a_turn
+- id: XPG-KINDS
+  statement: The watcher and questions texts pass for their listed sessions; the event ages from not_before.
+  since: 7791dc9 2026-11-27
+  tests:
+  - scripts/toolkit/tests/pieces/test_cross_project_message_gate.py::CrossProjectGateTest::test_a_watcher_session_listed_by_the_event_may_receive_the_resume_with_its_extra_sentence
+  - scripts/toolkit/tests/pieces/test_cross_project_message_gate.py::CrossProjectGateTest::test_a_questions_session_listed_by_the_event_may_receive_its_own_text
+  - scripts/toolkit/tests/pieces/test_cross_project_message_gate.py::CrossProjectGateTest::test_an_old_event_ages_from_not_before_when_the_usage_came_back_later
+- id: XPG-NEVER-ASK
+  statement: The gate never asks for a resume it denies, and the toolkit default lets no marker through.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_cross_project_message_gate.py::CrossProjectGateTest::test_the_denial_is_never_an_ask_in_any_mode
+  - scripts/toolkit/tests/pieces/test_cross_project_message_gate.py::DefaultsTest::test_shipped_defaults_allow_no_marker
+- id: PP-SWITCH-PASSES
+  statement: The pause brake lets through the exact switch text to a listed session of a paused project, reminding it of the
+    pause.
+  since: 089c7f5 2026-12-10
+  tests:
+  - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::SwitchNoticeBrake::test_the_exact_resume_to_a_listed_session_of_a_paused_project_passes_with_the_pause_reminder
+  - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::SwitchNoticeBrake::test_the_tasks_and_watcher_texts_pass_for_their_kinds
+- id: PP-SWITCH-BLOCKS
+  statement: Any other text with the marker, an unlisted session, an expired or missing event is blocked.
+  since: 089c7f5 2026-12-10
+  tests:
+  - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::SwitchNoticeBrake::test_another_text_with_the_marker_is_blocked
+  - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::SwitchNoticeBrake::test_a_session_the_event_does_not_list_is_blocked
+  - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::SwitchNoticeBrake::test_an_expired_event_lets_nothing_through
+  - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::SwitchNoticeBrake::test_without_an_event_the_marker_is_blocked
+- id: SL-REVIVE-SWITCH
+  statement: supervisor-lock revive reports an unclaimed switch with its rescue command, and the revive task runs it first.
+  since: 4ebf373 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_lock.py::ReviveAccountSwitchTest::test_a_pending_switch_is_reported_with_its_command
+  - scripts/toolkit/tests/pieces/test_supervisor_lock.py::ReviveAccountSwitchTest::test_the_real_account_switch_reports_an_unclaimed_event
+  - scripts/toolkit/tests/pieces/test_supervisor_lock.py::ReviveAccountSwitchTest::test_the_revive_task_runs_the_rescue_before_its_targets
+- id: SL-RCOFF
+  statement: A supervised session left without Remote Control is signalled to its supervisor (RCOFF) once.
+  since: a6f084d 2026-12-06
+  tests:
+  - scripts/toolkit/tests/pieces/test_remote_control_always.py::SignalAndGateTest::test_a_session_off_past_the_grace_ends_the_wait_with_rcoff_once
+- id: CT-AFTER-SWITCH
+  statement: cloud-tests drops limits and cached results from before the last switch.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_cloud_tests.py::TestLimitOutsideTheLock::test_a_refused_turn_before_the_last_account_switch_does_not_hold
+  - scripts/toolkit/tests/pieces/test_cloud_tests.py::TestLimitOutsideTheLock::test_a_cached_pre_switch_result_is_not_reused_after_a_switch
+  - scripts/toolkit/tests/pieces/test_cloud_tests.py::TestLimitOutsideTheLock::test_a_usage_hold_cached_before_a_switch_is_dropped_after_it
+- id: HJ-HOLD-DIES
+  statement: A heavy-job hold dies with the session that launched it, also across a switch.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_scope.py::GuardTest::test_hold_dies_with_the_session_that_launched_it
+- id: SN-WITHOUT-SWITCH
+  statement: Without account-switch, session-nudge waits for the limit reset.
+  since: 208a9ba 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_session_nudge.py::TestOptionalPieces::test_without_account_switch_a_limit_waits_for_its_reset
+- id: AS-REMOTE-CONTROL
+  statement: After a switch an open idle session that only lost Remote Control gets one short notice (its turn makes the app link it again), last, most recent first, a few per pass; none for a session its supervisor restores, on a small plan, under memory pressure or past the cap, and a deferred one is not a difference in the audit.
+  since: 80c4d9d 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_an_open_idle_session_that_lost_remote_control_is_listed_and_gets_the_short_text_last
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_session_whose_supervisor_restores_remote_control_is_deferred_and_the_rest_stays_a_candidate
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_supervised_rc_ids_are_exactly_what_supervisor_lock_rc_covers
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_wakes_go_most_recent_first_at_most_six_and_old_ones_never
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_next_hands_out_two_per_pass_with_a_fake_clock_and_ends_with_none
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_next_stops_after_its_time_and_leaves_the_rest_deferred
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_next_asks_heavy_job_and_a_wait_defers_by_memory_and_sends_nothing
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_no_remote_wake_at_all_on_a_small_plan_or_an_account_without_usage
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_audit_counts_a_deferred_remote_row_as_kept_and_only_a_sent_one_without_rc_as_a_difference
+- id: AS-REMOTE-CANDIDATES
+  statement: "Only a session that lost Remote Control at that switch is a candidate: not one the app already re-linked, one that ran a turn or holds the resume, an archived or scheduled one, or one he switched off."
+  since: 338d82f 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_stays_out_once_the_app_gave_it_back_unless_that_toggle_failed
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_is_anchored_on_the_logout_and_survives_a_slow_sign_in
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_follows_the_apps_setting_and_leaves_out_archived_scheduled_and_own_sessions
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_remote_session_is_dropped_once_rc_is_back_or_it_ran_a_turn_or_holds_the_resume
+- id: AS-REMOTE-PAUSED
+  statement: A paused project's remote session gets the short notice with the pause sentence, and the pause brake accepts exactly that text.
+  since: 338d82f 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_paused_remote_session_gets_the_pause_sentence_and_the_brake_accepts_exactly_that
+- id: AS-REMOTE-KEYS
+  statement: The admission keys come from the account-switch config piece (a wrong value keeps its default), and a switch to a small plan is recorded so no remote session is woken.
+  since: 80c4d9d 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_admission_keys_come_from_the_piece_and_a_wrong_value_keeps_its_default
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_on_switch_records_a_small_plan_so_no_remote_session_is_woken
+- id: AS-AUDIT
+  statement: "account-switch audit compares what a switch must keep with the state before it: exit 0 when equal, 1 on a difference, 2 when it could not check (never a crash), and it notifies only with --notify."
+  since: 338d82f 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_audit_says_equal_when_everything_is_as_before_and_status_shows_it
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_audit_reports_each_difference_in_plain_words_and_notifies_only_when_asked
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_audit_says_it_could_not_check_and_never_crashes_on_what_it_cannot_read
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_audit_waits_for_a_remote_session_just_sent_its_short_text
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_audit_is_asked_once_after_the_view_fix_in_a_task_and_after_done_elsewhere
+- id: AS-SIDEBAR-PLAN-READS
+  statement: "sidebar-plan without --claim only reads: it lists what to create (his section, its sessions, the grouping), plans only what is missing and says when it cannot tell."
+  since: 338d82f 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_sidebar_compare_finds_his_section_its_sessions_and_the_grouping_and_plans_only_what_is_missing
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_sidebar_plan_lists_what_to_create_and_says_when_it_cannot_tell
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_sidebar_plan_goes_to_one_session_at_a_time_expires_and_is_closed_by_its_claimant
+- id: AS-SIDEBAR-CLAIM
+  statement: The sidebar plan is claimed by one session at a time, the claim expires and only its claimant closes it, and a section of the same name is reused, not created again.
+  since: 80c4d9d 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_sidebar_plan_goes_to_one_session_at_a_time_expires_and_is_closed_by_its_claimant
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_sidebar_plan_reuses_a_section_of_the_same_name_and_skips_what_is_filed
+- id: AS-SIDEBAR-SUPERVISOR
+  statement: A supervisor gets the sidebar sentence with its watcher text and a paused one does not; the pause brake accepts exactly those texts.
+  since: 80c4d9d 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_supervisor_gets_the_sidebar_sentence_and_a_paused_one_does_not
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_paused_session_gets_its_own_text_with_the_pause_note
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_rule_and_the_tasks_say_who_applies_the_sidebar
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_tasks_apply_only_the_view_and_audit_after_done
+- id: AS-SIDEBAR-GRACE
+  statement: The developer is notified of a sidebar difference only after its grace, once per switch and with the claim command, and never when a supervisor applied it in time.
+  since: 80c4d9d 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_sidebar_is_notified_only_after_its_grace_once_and_with_the_command
+- id: CSS-ORDER-READ-ONLY
+  statement: While the app runs the project order is only read (never written), a storage that cannot be read is skipped, and reading is throttled to a changed storage.
+  since: 13849c5 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_what_the_app_does_while_it_runs_is_only_read
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_a_storage_that_cannot_be_read_under_the_running_app_is_skipped
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_reading_under_the_app_is_throttled_and_only_when_the_storage_changed
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_the_sign_in_clean_up_is_undone_when_the_app_is_closed
+- id: CSS-ORDER-ON-CLOSE
+  statement: The newest kept order is copied to every account once the app lets go of its storage, also after a switch, and a held storage is tried again a few times and never written while the app is back.
+  since: 13849c5 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_after_a_switch_the_account_that_signed_in_gets_the_newest_order_not_its_old_copy
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_the_config_may_change_after_the_deletions_without_losing_the_order
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_the_sign_in_clean_up_does_not_stop_the_copy
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_after_the_switch_the_kept_order_beats_the_old_copy_of_the_account_that_signed_in
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_a_live_value_is_copied_whatever_the_kept_value_says
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ClosedWindow::test_a_held_storage_is_tried_again_a_few_times_and_never_written_while_the_app_is_back
+- id: CSS-ORDER-UNKNOWN-ACCOUNT
+  statement: While the open account is unknown the kept order is not brought back and nothing is written, the app running or closed, but a newer live order still copies; the order returns once the account is known.
+  since: cd00de6 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_an_unknown_open_account_brings_nothing_back_from_the_kept_copy
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_an_unknown_open_account_changes_nothing_while_the_app_runs_and_says_so_once
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_an_unknown_open_account_writes_nothing_when_closed_and_the_order_returns_once_it_is_known
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_an_unknown_open_account_does_not_stop_the_copy_when_a_live_order_is_newer
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_an_unknown_open_account_never_brings_a_kept_value_back
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::HeldBack::test_an_unknown_open_account_leaves_a_newer_kept_order_and_an_older_live_copy_alone
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::HeldBack::test_an_unknown_open_account_does_not_stop_the_copy_of_a_newer_live_value
+- id: CSS-ORDER-HELD-REMOVAL
+  statement: "A newer kept order is held back until a removal is confirmed: a stale picture seen twice, one read apart, is taken as his removal; one sighting is enough once the app is closed."
+  since: cd00de6 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_after_a_switch_the_first_read_sees_the_stale_config_and_the_order_survives
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_a_stale_config_seen_twice_one_read_apart_is_taken_as_his_removal
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_the_app_closing_after_a_stale_read_with_the_config_caught_up_keeps_the_order
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_a_removal_seen_twice_under_a_running_app_drops_the_kept_order
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::HeldBack::test_a_stale_open_account_with_a_tombstone_holds_the_newer_order_on_one_read
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::HeldBack::test_once_the_config_names_the_account_that_signed_in_every_account_gets_the_newer_order
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::HeldBack::test_the_same_stale_picture_seen_twice_one_read_apart_is_taken_as_his_removal
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::HeldBack::test_read_while_the_app_is_closed_one_sighting_is_enough
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::HeldBack::test_a_removal_of_a_kept_order_that_is_not_newer_than_a_live_copy_needs_no_confirmation
+- id: CSS-ORDER-HIS-REMOVAL
+  statement: "Only the open account's own removal counts as his: an order he removed everywhere is not brought back, and the sign-in clean-up of a switch is not a removal."
+  since: 13849c5 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_an_order_he_removed_is_not_brought_back
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_a_switch_that_tombstones_every_account_is_not_a_removal
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_an_order_removed_from_every_account_is_not_brought_back
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_only_the_open_accounts_deletion_counts_as_his
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_the_sign_in_clean_up_is_not_a_removal_even_when_it_tombstones_the_open_account
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_an_old_deletion_of_the_open_account_does_not_hide_a_newer_order
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_the_removal_is_read_from_every_origin_and_the_newest_tombstone
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_a_storage_the_app_made_anew_has_no_older_history
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_a_storage_made_anew_gives_the_kept_value_back
+- id: CSS-ORDER-STATUS
+  statement: status says how many accounts have the newest project order and never claims it while a removal is unconfirmed or the open account unknown.
+  since: 13849c5 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_status_says_how_many_accounts_have_the_newest_order
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_status_with_no_order_anywhere
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_status_does_not_claim_the_newest_order_while_a_removal_is_unconfirmed

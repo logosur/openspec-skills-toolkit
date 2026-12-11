@@ -1,0 +1,124 @@
+# The guarantee protects itself. See README.md here.
+contract: behavior-contracts
+summary: 'The guarantee itself: the checker, its waivers and its gates cannot be removed silently.'
+paths:
+- scripts/toolkit/behavior_check.py
+- scripts/toolkit/behaviors/**
+- scripts/toolkit/cli.py
+- .claude/cloud-tests.json
+- scripts/cloud/setup.sh
+- scripts/cloud/full-suite.sh
+behaviors:
+- id: BC-STATIC
+  statement: A behaviour without a test, or with a missing, skipped or expected-failure test, is red.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::StaticChecks::test_a_behaviour_without_tests_is_red
+  - scripts/toolkit/tests/test_behavior_check.py::StaticChecks::test_a_missing_file_class_or_method_is_red
+  - scripts/toolkit/tests/test_behavior_check.py::StaticChecks::test_a_skipped_or_expected_failure_test_is_red_and_a_conditional_skip_warns
+  - scripts/toolkit/tests/test_behavior_check.py::StaticChecks::test_a_method_inherited_from_a_class_in_the_same_file_resolves
+  - scripts/toolkit/tests/test_behavior_check.py::StaticChecks::test_malformed_registries_are_red
+- id: BC-DIFF
+  statement: Against the merge-base, a removed behaviour or contract, a dropped or renamed test and assertions removed wholesale
+    are red.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::DiffWithTheBase::test_a_removed_behaviour_is_red
+  - scripts/toolkit/tests/test_behavior_check.py::DiffWithTheBase::test_a_removed_contract_file_is_red_for_each_of_its_behaviours
+  - scripts/toolkit/tests/test_behavior_check.py::DiffWithTheBase::test_a_test_dropped_from_a_behaviour_is_red
+  - scripts/toolkit/tests/test_behavior_check.py::DiffWithTheBase::test_a_test_renamed_away_is_red
+  - scripts/toolkit/tests/test_behavior_check.py::DiffWithTheBase::test_assertions_removed_wholesale_are_red_and_a_small_drop_warns
+  - scripts/toolkit/tests/test_behavior_check.py::DiffWithTheBase::test_the_base_is_the_merge_base_so_later_work_on_main_is_not_a_removal
+  - scripts/toolkit/tests/test_behavior_check.py::DiffWithTheBase::test_a_base_that_does_not_exist_is_an_error_never_a_pass
+- id: BC-WAIVER
+  statement: A waiver counts only with the developer's approval of its exact content, given with his presence.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::Waivers::test_an_unapproved_waiver_is_red_on_the_machine_and_unverified_in_the_cloud
+  - scripts/toolkit/tests/test_behavior_check.py::Waivers::test_approve_needs_his_presence_and_then_the_removal_is_waived
+  - scripts/toolkit/tests/test_behavior_check.py::Waivers::test_an_approval_does_not_survive_a_change_of_the_waiver
+  - scripts/toolkit/tests/test_behavior_check.py::Waivers::test_a_behaviour_waiver_must_copy_what_it_removes
+  - scripts/toolkit/tests/test_behavior_check.py::Waivers::test_waive_writes_an_entry_that_copies_the_base
+- id: BC-RUN
+  statement: A change runs every test of each contract it touches, and a skip fails the run.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::RunAndSelection::test_a_change_selects_every_contract_whose_paths_tests_or_registry_it_touches
+  - scripts/toolkit/tests/test_behavior_check.py::RunAndSelection::test_run_passes_when_every_test_passes_and_fails_on_a_skip
+- id: BC-CLOUD-GATE
+  statement: Every affected cloud run and the full suite run the check and the contract tests.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::ShippedGates::test_every_affected_cloud_run_checks_the_contracts_and_runs_the_touched_ones
+- id: BC-INSTALL-GATE
+  statement: The installer refuses (exit 5) before writing anything when a contract is red, and compares with what the last
+    install recorded.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::ShippedGates::test_the_installer_runs_the_gate_before_it_writes
+  - scripts/toolkit/tests/test_behavior_check.py::InstallSnapshot::test_the_install_gate_compares_with_what_the_last_install_recorded
+  - scripts/toolkit/tests/test_behavior_check.py::InstallSnapshot::test_without_a_snapshot_only_the_static_checks_run
+  - scripts/toolkit/tests/test_installer_behavior_gate.py::BehaviorGate::test_a_behaviour_without_its_test_refuses_the_install_before_writing_anything
+  - scripts/toolkit/tests/test_installer_behavior_gate.py::BehaviorGate::test_a_behaviour_removed_since_the_last_install_refuses_the_next_one
+  - scripts/toolkit/tests/test_installer_behavior_gate.py::BehaviorGate::test_a_green_install_records_the_snapshot_and_uninstall_removes_it
+  - scripts/toolkit/tests/test_installer_behavior_gate.py::BehaviorGate::test_a_dry_run_reports_the_broken_behaviour_and_writes_nothing
+- id: BC-REGISTRY-GREEN
+  statement: The registry shipped in this repository is green.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::ShippedRegistry::test_the_registry_of_this_repository_is_green
+- id: BC-SUITE-INVENTORY
+  statement: The ratchet inventories every test method the cloud full suite runs, at the working tree and at a commit, the way unittest discover finds them, and reads a commit without one git show per file.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteInventory::test_the_inventory_of_the_working_tree_and_of_a_commit_agree
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteInventory::test_it_follows_what_unittest_discover_finds
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteInventory::test_a_file_root_and_a_missing_one
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteInventory::test_status_and_assertions_are_read_from_the_code
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteInventory::test_reading_a_commit_does_not_run_one_git_show_per_file
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteInventory::test_a_file_that_does_not_parse_is_listed_as_broken
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteInventory::test_the_real_roots_are_the_ones_the_cloud_full_suite_runs
+- id: BC-SUITE-LOST
+  statement: A test method of the base that is gone at the head is red, and a file that stops parsing is one red.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteRatchet::test_a_deleted_test_is_red
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteRatchet::test_a_deleted_file_loses_each_of_its_tests
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteRatchet::test_a_file_that_stops_parsing_is_one_red_not_one_per_test
+- id: BC-SUITE-MOVED
+  statement: A test that moved to another file with at least half of its assertions is only a warning.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteRatchet::test_a_test_that_moved_to_another_file_is_only_a_warning
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteRatchet::test_a_moved_test_that_lost_half_its_assertions_is_gone
+- id: BC-SUITE-SKIP
+  statement: A test that ran at the base and is skipped or an expected failure at the head is red; a skip that was already there is only counted.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteRatchet::test_a_test_that_ran_and_is_now_skipped_or_an_expected_failure_is_red
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteRatchet::test_a_test_that_was_already_skipped_is_counted_not_reported
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteRatchet::test_a_test_that_can_now_skip_itself_only_warns
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteRatchet::test_the_summary_line_counts_the_suite_and_the_legacy_skips
+- id: BC-SUITE-ASSERTS
+  statement: A suite test whose assertions go to none or below half is red; a smaller drop warns; a test a registered behaviour names is reported once.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteRatchet::test_assertions_to_zero_or_below_half_are_red_and_a_smaller_drop_warns
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteRatchet::test_a_test_a_behaviour_names_is_reported_once_by_the_behaviour
+- id: BC-SUITE-WAIVER
+  statement: A suite finding is waived only by an entry naming that test and kind, and only with the developer's approval of its exact content.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteWaivers::test_an_unapproved_suite_waiver_is_red_on_the_machine_and_unverified_in_the_cloud
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteWaivers::test_an_approved_suite_waiver_waives_it_and_a_changed_entry_loses_the_approval
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteWaivers::test_a_waiver_for_one_test_does_not_cover_another_or_another_kind
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteWaivers::test_a_suite_waiver_keeps_the_strict_keys_and_names_its_test
+  - scripts/toolkit/tests/test_behavior_check.py::SuiteWaivers::test_waive_writes_one_entry_per_suite_test_and_refuses_an_unknown_one
+- id: BC-SUITE-SNAPSHOT
+  statement: The installer records the suite inventory and refuses (exit 5) when a test of the last install is gone, newly skipped or hollowed; a snapshot from before the ratchet only records.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_installer_behavior_gate.py::SuiteGate::test_the_snapshot_records_every_suite_test_with_its_assertions_and_status
+  - scripts/toolkit/tests/test_installer_behavior_gate.py::SuiteGate::test_a_suite_test_gone_since_the_last_install_refuses_the_next_one
+  - scripts/toolkit/tests/test_installer_behavior_gate.py::SuiteGate::test_a_suite_test_newly_skipped_or_hollowed_refuses_the_next_install
+  - scripts/toolkit/tests/test_installer_behavior_gate.py::SuiteGate::test_a_snapshot_from_before_the_ratchet_installs_and_records_the_suite

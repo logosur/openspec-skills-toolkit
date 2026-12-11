@@ -16,6 +16,11 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-11 (4): tras un cambio de cuenta, la barra lateral la aplicas tú
+
+1. El aviso «[cambio de cuenta]» que rearma tu vigilante trae una frase más: ejecuta `account-switch sidebar-plan
+   --claim` y, si devuelve algo, aplícalo con las herramientas de la barra lateral y cierra con `--applied`.
+
 ## 2026-12-11 (3): solo los tests afectados, la suite completa con motivo
 
 1. Relee en `piezas-opcionales.md` el párrafo del corredor de pruebas en la nube y, en la regla global

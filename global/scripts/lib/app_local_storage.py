@@ -3,7 +3,8 @@
 The app keeps some interface preferences (the order the Code tab's projects were dragged into, for one) in its
 Chromium Local Storage, one item per account: `<name>.<account id>`. After a switch of account the app reads the
 item of the new account, which does not exist or is older, so the preference looks lost. `plan_account_copies`
-decides which accounts should get the newest value; `append_items` writes them.
+decides which accounts should get the newest value; `append_items` writes them. `plan_from_snapshot` is the whole
+decision, including the one that matters most: when a value the service kept must NOT come back (see its docstring).
 
 Local Storage is a LevelDB folder. This module reads it whole (manifest, tables, write-ahead logs) and writes only
 by appending one batch to the newest log, which LevelDB replays the next time the folder is opened. It never
@@ -415,6 +416,32 @@ class Snapshot:
         return sorted(out)
 
 
+    def items_with_sequence(self, name_prefix):
+        """Like `items`, but each one carries the sequence number of its write: (origin, name, text, sequence)."""
+        out = []
+        for key, (sequence, value) in self.entries.items():
+            cut = key.find(KEY_SEPARATOR)
+            if value is None or not key.startswith(b"_") or cut < 0:
+                continue
+            name = key[cut + len(KEY_SEPARATOR):].decode("latin-1")
+            text = decode_text(value)
+            if name.startswith(name_prefix) and text is not None:
+                out.append((key[:cut], name, text, sequence))
+        return sorted(out)
+
+    def removed(self, name_prefix):
+        """{name: sequence} of the items whose newest operation is a deletion (a tombstone; a later write hides it)."""
+        out = {}
+        for key, (sequence, value) in self.entries.items():
+            cut = key.find(KEY_SEPARATOR)
+            if value is not None or not key.startswith(b"_") or cut < 0:
+                continue
+            name = key[cut + len(KEY_SEPARATOR):].decode("latin-1")
+            if name.startswith(name_prefix):
+                out[name] = max(out.get(name, 0), sequence)
+        return out
+
+
 def decode_text(value):
     """The string stored as an item's value: one byte says how it is encoded."""
     try:
@@ -515,3 +542,101 @@ def plan_account_copies(found, name_prefix, accounts, saved=None):
     writes = [(origin, name_prefix + account, text) for account in sorted(set(accounts))
               if ACCOUNT_ID_RE.match(account) and current.get((origin, account)) != text]
     return writes, {"origin": origin.decode("latin-1"), "text": text}
+
+
+UNKNOWN_ACCOUNT = "open account unknown"          # kept_value's doubt, and a Plan's hold, when config.json says nothing
+UNCONFIRMED_REMOVAL = "removal not confirmed yet"   # a Plan's hold: his removal was seen once, under a running app
+
+
+def kept_value(snap, name_prefix, saved, active):
+    """What the value the service kept (`saved`) stands for in this read. Returns (value, doubt).
+
+    `value` is `saved` as it stands now (None when nothing was kept). `doubt` says whether it may NOT come back:
+    None (it may), UNKNOWN_ACCOUNT, or the mark [account, tombstone sequence] of a removal by the developer seen in
+    this read. Acting on a doubt is `plan_from_snapshot`'s job, because it depends on whether a live value is newer.
+
+    The rule, which tells the app's routine clean-up from a removal by the developer:
+    - When an account signs in, the app deletes the items of the OTHER accounts, in one batch (a run of consecutive
+      tombstones; 2026-12-11, on the real storage). A tombstone on an account that is not the open one therefore
+      says nothing about what the developer wants, and the kept value comes back to it.
+    - Only the item of the account he has open (`active`, the app's lastKnownAccountUuid) can be removed by him. That
+      is a removal (the mark) only when THAT item is a tombstone newer than the kept value, and no change of account
+      was seen since it was kept (a change of account is where the app's own clean-up happens).
+    - The open account is unknown (None): UNKNOWN_ACCOUNT. Unknown means leave alone, never resurrect and never
+      replace.
+    - A tombstone older than the kept value (the item was deleted, then a newer order was dragged elsewhere) does not
+      count, and a storage the app made anew (its sequence numbers start again, below the kept one) has none of the
+      kept value's history: any tombstone of the open account in it is newer.
+    `saved` is {"origin", "text", "sequence", "active"}; "sequence" is where the value was last seen in the storage."""
+    if not saved:
+        return None, None
+    if active is None or not ACCOUNT_ID_RE.match(active):
+        return saved, UNKNOWN_ACCOUNT
+    kept_sequence = saved.get("sequence", 0)
+    if snap.last_sequence < kept_sequence:
+        kept_sequence = 0
+    if saved.get("active") != active:
+        return dict(saved, active=active, sequence=max(kept_sequence, snap.last_sequence)), None
+    tombstone = snap.removed(name_prefix).get(name_prefix + active)
+    if tombstone is not None and tombstone > kept_sequence:
+        return dict(saved, sequence=kept_sequence), [active, tombstone]
+    return dict(saved, sequence=kept_sequence), None
+
+
+class Plan(tuple):
+    """What `plan_from_snapshot` decided. Unpacks as (writes, newest, removed); `hold` and `mark` are extra.
+
+    writes: the (origin, name, text) items to add. newest: the value to keep in the state, {"origin", "text",
+    "sequence", "active"}, or None. removed: True when his removal of the kept value was confirmed and it was left
+    out. hold: None, or why the kept value is held back (UNKNOWN_ACCOUNT, UNCONFIRMED_REMOVAL): then writes is empty,
+    newest is None and the caller changes nothing about the kept value. mark: with UNCONFIRMED_REMOVAL, the sighting
+    to remember and to pass back as `removal_seen` on the next read."""
+
+    def __new__(cls, writes, newest, removed, hold=None, mark=None):
+        plan = super().__new__(cls, (writes, newest, removed))
+        plan.hold, plan.mark = hold, mark
+        return plan
+
+
+def plan_from_snapshot(snap, name_prefix, accounts, saved, active, certain=True, removal_seen=None):
+    """What to do with the per-account item `name_prefix` in the storage read as `snap`. Returns a `Plan`.
+
+    The kept value (`saved`) comes back to every account, a tombstoned one as much as one that never had the item,
+    unless it is dropped or held back. A kept value that is not newer (by the `timestamp` inside it) than the newest
+    live value never matters: the live one is copied and the kept one is replaced by it. Only a kept value NEWER than
+    every live value needs the rule, and then:
+    - the open account is unknown (`kept_value`): everything is left alone, whether the app runs or not: no writes,
+      the kept value unchanged (hold UNKNOWN_ACCOUNT). It is decided again once the account is known.
+    - his removal of the open account's item was seen (`kept_value`): read while the app is closed (`certain`) that
+      is enough and the kept value is dropped (removed True). Read under a running app it is held back (hold
+      UNCONFIRMED_REMOVAL, with its `mark`) until the same mark comes back as `removal_seen` from an earlier read:
+      same open account, same tombstone, two reads. While an account signs in, the app's own deletions and its
+      config.json need not change at the same instant; a single sighting must never replace the newer order with an
+      older live copy.
+    - otherwise it comes back to every account.
+    `newest["sequence"]` is where the value was last seen in the storage (the caller moves it past its own write)."""
+    kept, doubt = kept_value(snap, name_prefix, saved, active)
+    live = snap.items_with_sequence(name_prefix)
+    found = [(o, n, t) for o, n, t, _ in live]
+    writes, newest = plan_account_copies(found, name_prefix, accounts)
+    removed = False
+    if kept is not None:
+        stamp, live_stamp = _timestamp(kept["text"]), _timestamp(newest["text"]) if newest else None
+        if stamp is not None and (live_stamp is None or stamp > live_stamp):
+            if doubt == UNKNOWN_ACCOUNT:
+                return Plan([], None, False, UNKNOWN_ACCOUNT)
+            if doubt is None:
+                writes, newest = plan_account_copies(found, name_prefix, accounts, kept)
+            elif certain or removal_seen == doubt:
+                removed = True
+            else:
+                return Plan([], None, False, UNCONFIRMED_REMOVAL, doubt)
+        elif doubt is not None:
+            kept = None                          # not newer: whatever was seen about it changes nothing
+    if newest:
+        sequences = [s for o, n, t, s in live if t == newest["text"] and o.decode("latin-1") == newest["origin"]]
+        if kept and kept.get("text") == newest["text"]:
+            sequences.append(kept.get("sequence", 0))
+        newest["sequence"] = max(sequences or [0])
+        newest["active"] = active
+    return Plan(writes, newest, removed)
