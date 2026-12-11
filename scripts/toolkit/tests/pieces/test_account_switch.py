@@ -113,7 +113,10 @@ class AccountSwitchTest(unittest.TestCase):
                    HOME=self.home, ASK_QUEUE_DIR=self.queue, ASK_QUEUE_BIN=self.queue_bin,
                    ACCOUNT_SWITCH_TASK_FILE=os.path.join(self.tasks, 'resume.md'),
                    ACCOUNT_SWITCH_FALLBACK_SCRIPT=os.path.join(self.tasks, 'no-fallback-mode'),   # module not installed
-                   ACCOUNT_SWITCH_REVIVE_TASK_FILE=os.path.join(self.tasks, 'revive.md'))
+                   ACCOUNT_SWITCH_REVIVE_TASK_FILE=os.path.join(self.tasks, 'revive.md'),
+                   # no supervision module and no heavy-job unless a test installs them: nothing of the machine is read
+                   ACCOUNT_SWITCH_SUPERVISOR_LIB=os.path.join(self.tasks, 'no-supervision'),
+                   ACCOUNT_SWITCH_HEAVY_JOB=os.path.join(self.tasks, 'no-heavy-job'))
         env.update(extra)
         return env
 
@@ -311,8 +314,9 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertRegex(task, r'Las sesiones de una supervisión lo recuperan con su supervisora[^.]*RCOFF')
         self.assertIn('restored by their supervisor', design)
         # Sessions outside any supervision: until 2026-12-11 nobody (a known limit of that change's design); now the
-        # short "remote" text of `mine`, whose turn makes the app re-link it.
-        self.assertRegex(task, r'no son de ninguna supervisión y solo lo perdieron[^.]*solo perdió el Remote Control')
+        # short "remote" text, handed out a few at a time by `remote-next` (step 6b), whose turn makes the app re-link it.
+        self.assertRegex(task, r'no son de ninguna supervisión y solo lo perdieron[^.]*no salen en `mine`')
+        self.assertIn('account-switch remote-next` hasta que empiece por NONE', task)
         self.assertIn('restored by nobody after an account switch', design)
 
     def test_resume_steps_carry_the_connectors_step(self):
@@ -995,7 +999,7 @@ class AccountSwitchTest(unittest.TestCase):
                 {'sessionId': 'local_d', 'cliSessionId': 'd', 'title': 'd', 'kind': 'watcher'},
                 {'sessionId': 'local_e', 'cliSessionId': 'e', 'title': 'e', 'kind': 'watcher', 'paused': True}]
         lines = mod.send_blocks(rows)
-        self.assertEqual(self.sent_text(lines, 'local_d'), mod.watcher_text())
+        self.assertEqual(self.sent_text(lines, 'local_d'), mod.supervisor_text())
         self.assertEqual(self.sent_text(lines, 'local_e'), mod.watcher_text() + mod.PAUSED_WATCHER_NOTE)
         self.assertEqual(self.sent_text(lines, 'local_a'), mod.resume_text())
         self.assertEqual(self.sent_text(lines, 'local_b'), mod.resume_text() + mod.PAUSED_NOTE)
@@ -1655,8 +1659,8 @@ class AccountSwitchTest(unittest.TestCase):
             json.dump(data, fh)
         lines = self.hook(mode='bypassPermissions').splitlines()
         mod = self.module()
-        self.assertEqual(self.sent_text(lines, 'local_boss'), mod.watcher_text())
-        self.assertEqual(self.sent_text(lines, 'local_closer'), mod.watcher_text())
+        self.assertEqual(self.sent_text(lines, 'local_boss'), mod.supervisor_text())
+        self.assertEqual(self.sent_text(lines, 'local_closer'), mod.supervisor_text())
         self.assertEqual(self.sent_text(lines, 'local_hard1'), mod.resume_text())
         self.assertEqual(self.sent_text(lines, 'local_box'), mod.questions_text([item]))
         self.assertEqual(sum(line.startswith('   - local_box ') for line in lines), 1)
@@ -1900,18 +1904,30 @@ class AccountSwitchTest(unittest.TestCase):
         text = self.hook(mode='bypassPermissions')
         self.assertEqual({s['sessionId']: s['kind'] for s in self.saved_event()['sessions']},
                          {'local_idle1': 'remote', 'local_hard1': 'hard'})
-        lines = text.splitlines()
         mod = self.module()
-        self.assertEqual(self.sent_text(lines, 'local_idle1'), mod.remote_text())
-        self.assertEqual(self.sent_text(lines, 'local_hard1'), mod.resume_text())
-        self.assertIn('solo perdió el Remote Control', next(l for l in lines if l.startswith('   - local_idle1')))
-        # the short text goes last, after every real resume, and asks for nothing but one word
-        blocks = [l for l in lines if l.lstrip().startswith(('Envía a estas', 'Y a estas'))]
-        self.assertIn(mod.remote_text(), blocks[-1])
+        # `mine` hands out the real resumes only; the short texts come after, a few at a time, from remote-next
+        self.assertEqual(self.sent_text(text.splitlines(), 'local_hard1'), mod.resume_text())
+        self.assertNotIn(mod.remote_text(), text)
+        self.assertNotIn('   - local_idle1', text)
+        self.assertIn('1 que solo perdieron el Remote Control', text)
+        self.assertIn('account-switch remote-next', text)
+        self.assertLess(text.index('remote-next'), text.rindex('account-switch done'))   # the loop goes before done
+        rc, out = self.run_rc('remote-next', '--wait', '0', sid='claimer')
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(out.startswith('SEND:'), out)
+        self.assertEqual(self.sent_text(out.splitlines(), 'local_idle1'), mod.remote_text())
+        self.assertIn('solo perdió el Remote Control', next(l for l in out.splitlines() if l.startswith('   - local_idle1')))
         self.assertTrue(mod.remote_text().startswith(mod.MARKER))
         self.assertIn('contesta con una sola palabra', mod.remote_text())
         self.assertNotIn('segundo plano', mod.remote_text())
         self.assertIn('remote   local_idle1', self.run_cmd('status'))
+        self.assertIn('avisada a las', self.run_cmd('status'))
+        rc, out = self.run_rc('remote-next', '--wait', '0', sid='claimer')
+        self.assertTrue(out.startswith('NONE:'), out)
+        self.assertIn('1 avisadas', out)
+        rc, out = self.run_rc('remote-next', '--wait', '0', sid='someone-else')
+        self.assertEqual(rc, 1)
+        self.assertIn('lo lleva otra sesión', out)
 
     def test_remote_stays_out_once_the_app_gave_it_back_unless_that_toggle_failed(self):
         self.remote_scene()
@@ -1966,17 +1982,21 @@ class AccountSwitchTest(unittest.TestCase):
         self.event([], at=time.time() - 60, claimed_by='me', claimed_at=time.time() - 30)
         rc, out = self.run_rc('mine', sid='me')
         self.assertEqual(rc, 0, out)
-        self.assertIn(f'«{self.module().remote_text()}»', out)
+        self.assertNotIn(self.module().remote_text(), out)   # never in the list sent at once
+        self.assertIn('1 que solo perdieron el Remote Control', out)
+        self.assertIn('No falta ninguna de las paradas', out)
+        self.assertLess(out.index('remote-next'), out.index('account-switch done'))
         self.rc_log(self.rc_off('local_idle1'), self.rc_on('local_idle1', 10))   # he opened it from his phone
-        rc, out = self.run_rc('mine', sid='me')
-        self.assertIn('No falta ninguna', out)
-        self.rc_log(self.rc_off('local_idle1'))
-        self.transcript('idle1', [user('x'), self.stamped(answer('Hecho.'), 20)])
-        rc, out = self.run_rc('mine', sid='me')
-        self.assertIn('No falta ninguna', out)
-        self.transcript('idle1', [user('x'), self.delivery()])
-        rc, out = self.run_rc('mine', sid='me')
-        self.assertIn('No falta ninguna', out)
+        rc, out = self.run_rc('remote-next', '--wait', '0', sid='me')
+        self.assertTrue(out.startswith('NONE:'), out)
+        self.assertIn('1 lo recuperaron solas', out)
+        for scene in ('turn', 'delivered'):
+            self.rc_log(self.rc_off('local_idle1'))
+            self.event([], at=time.time() - 60, claimed_by='me', claimed_at=time.time() - 30)
+            self.transcript('idle1', [user('x'), self.stamped(answer('Hecho.'), 20) if scene == 'turn' else self.delivery()])
+            rc, out = self.run_rc('remote-next', '--wait', '0', sid='me')
+            self.assertTrue(out.startswith('NONE:'), (scene, out))
+            self.assertNotIn('local_idle1', out)
 
     def test_a_paused_remote_session_gets_the_pause_sentence_and_the_brake_accepts_exactly_that(self):
         mod = self.module()
@@ -1996,6 +2016,226 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertFalse(accepts(rows[0], mod.resume_text()))
         self.assertFalse(accepts(rows[2], mod.remote_text()))
         self.assertFalse(accepts(rows[0], mod.remote_text() + ' Y retoma tu trabajo.'))
+
+    # --- admission of the "remote" wakes (2026-12-11, R1/R2: never all at once) ---------------------------------------
+
+    def many_remote(self, hours, **event):
+        """Open sessions r0, r1… idle for `hours[i]` hours, that lost Remote Control at a switch a minute ago, the event
+        claimed by `me`."""
+        lines = []
+        for i, h in enumerate(hours):
+            self.idle(f'r{i}', ago=h * 3600)
+            self.record(f'r{i}', lastActivityAt=(time.time() - h * 3600) * 1000)
+            lines.append(self.rc_off(f'local_r{i}'))
+        self.rc_log(*lines)
+        self.event([], at=time.time() - 60, claimed_by='me', claimed_at=time.time() - 30, **event)
+
+    def wakes(self):
+        return {s['sessionId']: (s.get('wake'), s.get('why')) for s in self.saved_event()['sessions']
+                if s['kind'] == 'remote'}
+
+    def next_remote(self, mod, clock, wait=0):
+        """`remote-next --json` in-process as the claimant `me`, with the clock `clock[0]` (pause() moves it)."""
+        buf = io.StringIO()
+        with mock.patch.object(mod, 'now', lambda: clock[0]), mock.patch.object(mod, 'paused_project', lambda cwd: False), \
+                mock.patch.object(mod, 'pause', lambda s: clock.__setitem__(0, clock[0] + s)), redirect_stdout(buf), \
+                mock.patch.object(sys, 'argv', ['account-switch', 'remote-next', '--json', '--wait', str(wait),
+                                                '--session', 'me']):
+            code = mod.main()
+        return code, json.loads(buf.getvalue())
+
+    def fake_heavy_job(self, code):
+        """A heavy-job whose `memory` answers with exit `code` and logs its arguments."""
+        self.hj_log = os.path.join(self.tasks, 'heavy-job.log')
+        path = os.path.join(self.tasks, 'fake-heavy-job')
+        with open(path, 'w') as fh:
+            fh.write(f'#!{sys.executable}\nimport sys\nopen({self.hj_log!r}, "a").write(" ".join(sys.argv[1:]) + "\\n")\n'
+                     f'sys.exit({code})\n')
+        os.chmod(path, 0o755)
+        return path
+
+    def test_the_admission_keys_come_from_the_piece_and_a_wrong_value_keeps_its_default(self):
+        mod = self.module()
+        self.assertEqual(mod.REMOTE, {'recent_h': 72, 'max_per_switch': 6, 'per_pass': 2, 'pass_min': 2, 'need_pct': 3,
+                                      'loop_min': 15, 'skip_on_small_plan': True})
+        self.assertEqual(mod.SIDEBAR, {'apply_grace_min': 30, 'claim_min': 15})
+        with open(REPO_ROOT / 'global/config/account-switch.json', encoding='utf-8') as fh:
+            shipped = json.load(fh)
+        self.assertEqual((shipped['remote'], shipped['sidebar']), (mod.REMOTE, mod.SIDEBAR))
+        folder = os.path.join(self.home, '.claude', 'toolkit', 'config')
+        os.makedirs(folder)
+        with open(os.path.join(folder, 'account-switch.json'), 'w') as fh:
+            json.dump({'remote': {'per_pass': 1, 'need_pct': 'x', 'skip_on_small_plan': 0, 'max_per_switch': -1},
+                       'sidebar': {'apply_grace_min': 45}}, fh)
+        mod = self.module()
+        self.assertEqual((mod.REMOTE['per_pass'], mod.REMOTE['need_pct'], mod.REMOTE['skip_on_small_plan'],
+                          mod.REMOTE['max_per_switch'], mod.SIDEBAR['apply_grace_min'], mod.SIDEBAR['claim_min']),
+                         (1, 3, True, 6, 45, 15))
+
+    def test_remote_wakes_go_most_recent_first_at_most_six_and_old_ones_never(self):
+        self.many_remote([8, 1, 7, 2, 6, 3, 5, 4, 100])
+        mod = self.module()
+        with mock.patch.object(mod, 'paused_project', lambda cwd: False):
+            event = self.saved_event()
+            mod.refresh_remote(event)
+        wakes = {s['sessionId']: (s.get('wake'), s.get('why')) for s in event['sessions']}
+        queued = [s['sessionId'] for s in mod.remote_queue(event)]
+        self.assertEqual(queued, ['local_r1', 'local_r3', 'local_r5', 'local_r7', 'local_r6', 'local_r4'])
+        self.assertEqual({k for k, v in wakes.items() if v == ('deferred', 'cap')}, {'local_r2', 'local_r0'})
+        self.assertEqual(wakes['local_r8'], ('deferred', 'old'))   # idle for more than 72 h before the switch
+        self.assertEqual(len(wakes), 9)   # every one stays in the event, with its reason
+
+    def test_remote_next_hands_out_two_per_pass_with_a_fake_clock_and_ends_with_none(self):
+        self.many_remote([1, 2, 3])
+        mod = self.module()
+        clock = [time.time()]
+        code, out = self.next_remote(mod, clock)
+        self.assertEqual((code, out['status']), (0, 'send'))
+        self.assertEqual([r['sessionId'] for r in out['rows']], ['local_r0', 'local_r1'])
+        self.assertEqual({r['text'] for r in out['rows']}, {mod.remote_text()})
+        # the same window: nothing more, and no row is sent twice
+        code, out = self.next_remote(mod, clock)
+        self.assertEqual((out['status'], out['rows']), ('wait', []))
+        self.assertAlmostEqual(out['next_at'], clock[0] + 120, delta=2)
+        code, out = self.next_remote(mod, clock)
+        self.assertEqual(out['status'], 'wait')
+        # one call that may wait waits inside, bounded, for the next pass
+        code, out = self.next_remote(mod, clock, wait=200)
+        self.assertEqual([r['sessionId'] for r in out['rows']], ['local_r2'])
+        code, out = self.next_remote(mod, clock)
+        self.assertEqual((out['status'], out['deferred']), ('none', {'sent': 3}))
+        self.assertEqual({v for v in self.wakes().values()}, {('sent', None)})
+
+    def test_remote_next_stops_after_its_time_and_leaves_the_rest_deferred(self):
+        self.many_remote([1, 2, 3, 4])
+        mod = self.module()
+        clock = [time.time()]
+        self.assertEqual(len(self.next_remote(mod, clock)[1]['rows']), 2)
+        clock[0] += 16 * 60   # past remote.loop_min
+        code, out = self.next_remote(mod, clock)
+        self.assertEqual((out['status'], out['deferred']), ('none', {'sent': 2, 'time': 2}))
+        self.assertIn('se acabó el tiempo', self.run_cmd('status'))
+        # the claim's own window ends it too: past it the message gate would refuse every text
+        self.many_remote([1, 2])
+        event = self.saved_event()
+        event['claimed_at'] = time.time() - 29 * 60
+        with open(os.path.join(self.state, 'event.json'), 'w') as fh:
+            json.dump(event, fh)
+        mod = self.module()
+        clock = [time.time() + 2 * 60]
+        code, out = self.next_remote(mod, clock)
+        self.assertEqual((out['status'], out['deferred']), ('none', {'time': 2}))
+
+    def test_remote_next_asks_heavy_job_and_a_wait_defers_by_memory_and_sends_nothing(self):
+        self.many_remote([1, 2, 3])
+        mod = self.module()
+        mod.HEAVY_JOB = self.fake_heavy_job(75)
+        clock = [time.time()]
+        code, out = self.next_remote(mod, clock)
+        self.assertEqual((code, out['status'], out['rows']), (0, 'wait', []))
+        self.assertEqual(self.wakes()['local_r0'], ('deferred', 'memory'))
+        self.assertEqual(self.wakes()['local_r1'], ('deferred', 'memory'))
+        self.assertEqual(self.wakes()['local_r2'], ('queued', None))
+        with open(self.hj_log) as fh:
+            self.assertEqual(fh.read().splitlines(), ['memory --need 6'])   # 3 % per session of the pass
+        self.next_remote(mod, clock)   # the same window: heavy-job is not asked again
+        with open(self.hj_log) as fh:
+            self.assertEqual(len(fh.read().splitlines()), 1)
+        self.assertIn('aplazada: aplazada por memoria', self.run_cmd('status'))
+        # memory is back: the same sessions, most recent first
+        mod.HEAVY_JOB = self.fake_heavy_job(0)
+        clock[0] += 121
+        code, out = self.next_remote(mod, clock)
+        self.assertEqual([r['sessionId'] for r in out['rows']], ['local_r0', 'local_r1'])
+        # without heavy-job the pacing alone holds
+        mod.HEAVY_JOB = os.path.join(self.tasks, 'no-heavy-job')
+        self.assertEqual(mod.remote_memory(3), 'GO')
+
+    def test_no_remote_wake_at_all_on_a_small_plan_or_an_account_without_usage(self):
+        for extra, why in (({'small_plan': True}, 'plan'), ({'not_before': time.time() + 3600}, 'limit')):
+            self.many_remote([1, 2], **extra)
+            mod = self.module()
+            code, out = self.next_remote(mod, [time.time()])
+            self.assertEqual((out['status'], out['rows'], out['deferred']), ('none', [], {why: 2}), why)
+        # the key that turns the small-plan rule off
+        self.many_remote([1, 2], small_plan=True)
+        mod = self.module()
+        with mock.patch.dict(mod.REMOTE, skip_on_small_plan=False):
+            self.assertEqual(len(self.next_remote(mod, [time.time()])[1]['rows']), 2)
+
+    def test_a_session_whose_supervisor_restores_remote_control_is_deferred_and_the_rest_stays_a_candidate(self):
+        self.many_remote([1, 2])
+        mod = self.module()
+        with mock.patch.object(mod, 'supervised_rc_ids', lambda: {'local_r0'}):
+            code, out = self.next_remote(mod, [time.time()])
+        self.assertEqual([r['sessionId'] for r in out['rows']], ['local_r1'])
+        self.assertEqual(self.wakes()['local_r0'], ('deferred', 'supervisor'))
+        self.assertIn('su supervisora le devuelve el Remote Control', self.run_cmd('status'))
+        # an answer that could not be had is not a supervisor: the session stays a candidate, as before this check
+        self.many_remote([1])
+        mod = self.module()
+        with mock.patch.object(mod, 'supervised_rc_ids', lambda: None):
+            self.assertEqual(len(self.next_remote(mod, [time.time()])[1]['rows']), 1)
+
+    def supervised_scene(self):
+        """A real supervision in a throwaway HOME (the scene of test_remote_control_always: its lock, its four sessions,
+        `remote_control_always` on), reused without inheriting its tests."""
+        from scripts.toolkit.tests.pieces import test_remote_control_always as rca
+        scene = rca.WantedTest('test_the_option_is_off_by_default')
+        scene.setUp()
+        self.addCleanup(scene.doCleanups)
+        return scene
+
+    def test_supervised_rc_ids_are_exactly_what_supervisor_lock_rc_covers(self):
+        scene = self.supervised_scene()
+        lib = str(REPO_ROOT / 'global/scripts/lib')
+        mod = self.module()
+        with mock.patch.dict(os.environ, scene.env), mock.patch.object(mod, 'SUPERVISOR_LIB', lib):
+            self.assertEqual(mod.supervised_rc_ids(), set(scene.wanted()))
+            self.assertEqual(mod.supervised_rc_ids(), {'local_sup', 'local_box', 'local_closer', 'local_child'})
+            scene.pause()                                       # a paused project: its supervisor does not do it
+            self.assertEqual(mod.supervised_rc_ids(), set())
+            os.unlink(os.path.join(scene.pause_home, 'demo.json'))
+            scene.write_config()                                # the option off: nobody does it
+            self.assertEqual(mod.supervised_rc_ids(), set())
+        # the supervision module is not installed: nobody, never an error
+        self.assertEqual(mod.supervised_rc_ids(), set())
+        broken = os.path.join(self.tasks, 'broken-lib')
+        os.makedirs(os.path.join(broken, 'supervisor'))
+        with open(os.path.join(broken, 'supervisor', 'rc.py'), 'w') as fh:
+            fh.write('raise ImportError("broken")\n')
+        with mock.patch.object(mod, 'SUPERVISOR_LIB', broken):
+            self.assertIsNone(mod.supervised_rc_ids())
+
+    def test_audit_counts_a_deferred_remote_row_as_kept_and_only_a_sent_one_without_rc_as_a_difference(self):
+        items = self.audit_scene()
+        self.rc_log(self.rc_off('local_s2'), init=(70, 2))
+        event = self.saved_event()
+        row = {'sessionId': 'local_s2', 'cliSessionId': 's2', 'title': 's2', 'cwd': '/work/demo', 'kind': 'remote',
+               'active_at': time.time() - 3600, 'wake': 'deferred', 'why': 'cap'}
+        event['sessions'].append(row)
+        with open(os.path.join(self.state, 'event.json'), 'w') as fh:
+            json.dump(event, fh)
+        code, out, _ = self.audit(items, '--notify')
+        self.assertEqual(code, 0, out)
+        self.assertIn('aplazada, fuera del cupo de avisos de este cambio: s2 (local_s2)', out)
+        self.assertIn('0 de 1 sesiones abiertas lo recuperaron', out)
+        self.assertFalse(self.notified.called)
+        # sent its text, past the grace, and still without Remote Control: that is a difference
+        row.update(wake='sent', sent_at=time.time() - 600)
+        row.pop('why')
+        with open(os.path.join(self.state, 'event.json'), 'w') as fh:
+            json.dump(event, fh)
+        code, out, _ = self.audit(items, '--notify')
+        self.assertEqual(code, 1, out)
+        self.assertIn('y sigue sin Remote Control: s2 (local_s2)', out)
+        self.assertTrue(self.notified.called)
+        # just sent: not yet
+        row.update(sent_at=time.time() - 30)
+        with open(os.path.join(self.state, 'event.json'), 'w') as fh:
+            json.dump(event, fh)
+        code, out, _ = self.audit(items)
+        self.assertEqual(code, 2, out)
 
     # --- account-switch audit and sidebar-plan (2026-12-11) ---------------------------------------------------------
 
@@ -2041,7 +2281,7 @@ class AccountSwitchTest(unittest.TestCase):
         differences, plan = mod.sidebar_compare(before, self.scope([('demo', ['local_s1'])], group_by='folder'),
                                                 {'local_s1', 'local_s2'})
         self.assertEqual(differences, ['en la sección «demo» faltan 1 de sus 2 sesiones'])
-        self.assertEqual(plan['sections'], [{'name': 'demo', 'exists': True, 'sessions': ['local_s2']}])
+        self.assertEqual(plan['sections'], [{'name': 'demo', 'exists': True, 'id': 'cg-demo-0', 'sessions': ['local_s2']}])
         self.assertEqual(plan['view'], {})
         # equal: nothing to say, nothing to do; a view never chosen before is not a difference
         same = self.scope([('demo', ['local_s1', 'local_s2'])], group_by='folder')
@@ -2085,9 +2325,10 @@ class AccountSwitchTest(unittest.TestCase):
         mod = self.module()
         buf = io.StringIO()
         with mock.patch.object(mod, 'read_storage', lambda: items), mock.patch.object(mod, 'notify') as notified, \
-                redirect_stdout(buf), mock.patch.object(sys, 'argv', ['account-switch', 'audit', *args]):
+                mock.patch.object(mod, 'schedule_late_audit') as late, redirect_stdout(buf), \
+                mock.patch.object(sys, 'argv', ['account-switch', 'audit', *args]):
             code = mod.main()
-        self.notified = notified
+        self.notified, self.late_audit = notified, late
         return code, buf.getvalue(), mod
 
     def test_audit_says_equal_when_everything_is_as_before_and_status_shows_it(self):
@@ -2113,14 +2354,16 @@ class AccountSwitchTest(unittest.TestCase):
         code, out, _ = self.audit(items)
         self.assertEqual(code, 1, out)
         for text in ('DIFERENCIA', 'a la carpeta a/b le faltan 1 registros', 'la app cargó 1 sesiones',
-                     'no reanudada: s1', 'sin Remote Control: s2 (local_s2)', 'falta la sección «demo» con sus 2 sesiones',
+                     'no reanudada: s1', 'sin Remote Control y sin aviso: s2 (local_s2)',
+                     'falta la sección «demo» con sus 2 sesiones',
                      'la lista de sesiones se agrupaba por carpeta y ahora por nada', 'la cuenta nueva no lo tiene'):
             self.assertIn(text, out)
         self.assertFalse(self.notified.called)
-        code, out, _ = self.audit(items, '--notify')
+        code, out, mod = self.audit(items, '--notify')
         self.assertEqual(code, 1)
         self.assertTrue(self.notified.called)
-        self.assertIn('sidebar-plan', self.notified.call_args[0][1])
+        self.assertNotIn('sidebar-plan', self.notified.call_args[0][1])   # the sidebar waits for its grace
+        self.assertNotIn('barra lateral', self.notified.call_args[0][1])
         self.assertIn('Auditado: 6 diferencias', self.run_cmd('status'))
 
     def test_audit_says_it_could_not_check_and_never_crashes_on_what_it_cannot_read(self):
@@ -2167,7 +2410,8 @@ class AccountSwitchTest(unittest.TestCase):
             self.assertEqual(mod.main(), 0)
         plan = json.loads(buf.getvalue())
         self.assertEqual((plan['sections'], plan['view'], plan['empty']),
-                         ([{'name': 'demo', 'exists': True, 'sessions': ['local_s2']}], {'group_by': 'project'}, False))
+                         ([{'name': 'demo', 'exists': True, 'id': 'cg-demo-0', 'sessions': ['local_s2']}],
+                          {'group_by': 'project'}, False))
         out = subprocess.run([sys.executable, SCRIPT, 'sidebar-plan', '--json'], capture_output=True, text=True,
                              timeout=60, env=self.env(ACCOUNT_SWITCH_APP_STORAGE=os.path.join(self.state, 'none')))
         self.assertEqual(out.returncode, 2, out.stderr)
@@ -2196,6 +2440,136 @@ class AccountSwitchTest(unittest.TestCase):
             self.assertIn('`mcp__ccd_sidebar__move_sessions`', block)
             self.assertNotIn('move_sessions', task[:task.index('Prohibido en esta tarea')])
 
+
+    # --- the sidebar comes back without him: a supervisor claims the plan (2026-12-11, R3) -----------------------------
+
+    def sidebar_cmd(self, items, *args, clock=None):
+        """(exit code, stdout) of `sidebar-plan` in-process with the given storage items and clock."""
+        mod = self.module()
+        buf = io.StringIO()
+        with mock.patch.object(mod, 'read_storage', lambda: items), mock.patch.object(mod, 'now', lambda: clock[0]), \
+                mock.patch.dict(os.environ, self.env(), clear=True), redirect_stdout(buf), \
+                mock.patch.object(sys, 'argv', ['account-switch', 'sidebar-plan', *args]):
+            code = mod.main()
+        return code, buf.getvalue()
+
+    def test_the_sidebar_plan_goes_to_one_session_at_a_time_expires_and_is_closed_by_its_claimant(self):
+        self.audit_scene()
+        before = self.scope([('demo', ['local_s1', 'local_s2'])], group_by='folder')
+        items = self.storage_items(before, self.scope(group_by='folder'))
+        clock = [time.time()]
+        code, out = self.sidebar_cmd(items, '--json', clock=clock)   # read-only without --claim
+        self.assertEqual(json.loads(out)['sections'][0]['name'], 'demo')
+        self.assertNotIn('sidebar', self.saved_event())
+        code, out = self.sidebar_cmd(items, '--claim', '--session', 'sup-a', clock=clock)
+        self.assertEqual(code, 0)
+        self.assertIn('créala con mcp__ccd_sidebar__create_section', out)
+        self.assertIn('local_s1, local_s2', out)
+        self.assertIn('sidebar-plan --applied', out)
+        code, out = self.sidebar_cmd(items, '--claim', '--json', '--session', 'sup-b', clock=clock)
+        plan = json.loads(out)
+        self.assertEqual((plan['sections'], plan['view'], plan['empty']), ([], {}, True))
+        self.assertIn('la está aplicando sup-a hasta las', plan['holder'])
+        self.assertIn('Barra lateral: la está aplicando sup-a', self.run_cmd('status'))
+        self.assertEqual(self.sidebar_cmd(items, '--applied', '--session', 'sup-b', clock=clock)[0], 1)
+        # claimed and never applied: offered again once the claim expires
+        clock[0] += 16 * 60
+        code, out = self.sidebar_cmd(items, '--claim', '--json', '--session', 'sup-b', clock=clock)
+        self.assertEqual(json.loads(out)['sections'][0]['sessions'], ['local_s1', 'local_s2'])
+        self.assertEqual(self.sidebar_cmd(items, '--applied', '--session', 'sup-a', clock=clock)[0], 1)
+        code, out = self.sidebar_cmd(items, '--applied', '--session', 'sup-b', clock=clock)
+        self.assertEqual(code, 0, out)
+        code, out = self.sidebar_cmd(items, '--claim', '--session', 'sup-c', clock=clock)
+        self.assertIn('Nada que hacer: ya la aplicó sup-b', out)
+        self.assertIn('Barra lateral: aplicada por sup-b', self.run_cmd('status'))
+        # a claim needs to know who asks
+        self.assertEqual(self.sidebar_cmd(items, '--claim', clock=clock)[0], 1)
+
+    def test_the_sidebar_plan_reuses_a_section_of_the_same_name_and_skips_what_is_filed(self):
+        self.audit_scene()
+        before = self.scope([('demo', ['local_s1', 'local_s2'])], group_by='folder')
+        items = self.storage_items(before, self.scope([('demo', ['local_s1'])], group_by='folder'))
+        code, out = self.sidebar_cmd(items, '--claim', '--session', 'sup-a', clock=[time.time()])
+        self.assertIn('ya existe (id cg-demo-0): no la crees otra vez', out)
+        self.assertNotIn('create_section', out)
+        self.assertIn('solo estas: local_s2', out)
+        # nothing missing: the claim closes itself, nothing to apply
+        items = self.storage_items(before, before)
+        self.event([('s1', 'soft')], at=time.time() - 60, claimed_by='me', claimed_at=time.time() - 50, done=True)
+        code, out = self.sidebar_cmd(items, '--claim', '--session', 'sup-a', clock=[time.time()])
+        self.assertIn('nada que hacer', out)
+        self.assertEqual(self.saved_event()['sidebar']['applied_by'], 'sup-a')
+
+    def test_a_supervisor_gets_the_sidebar_sentence_and_a_paused_one_does_not(self):
+        mod = self.module()
+        text = mod.supervisor_text()
+        self.assertEqual(text, mod.watcher_text() + mod.SIDEBAR_NOTE)
+        for part in ('account-switch sidebar-plan --claim', 'mcp__ccd_sidebar__create_section',
+                     'mcp__ccd_sidebar__move_sessions', 'mcp__ccd_sidebar__set_view', 'nunca borres ni renombres',
+                     'account-switch sidebar-plan --applied'):
+            self.assertIn(part, text)
+        self.assertNotIn('\n', text)
+        rows = [{'sessionId': 'local_s', 'cliSessionId': 's', 'title': 's', 'kind': 'watcher'},
+                {'sessionId': 'local_p', 'cliSessionId': 'p', 'title': 'p', 'kind': 'watcher', 'paused': True}]
+        lines = mod.send_blocks(rows)
+        self.assertEqual(self.sent_text(lines, 'local_s'), text)
+        self.assertEqual(self.sent_text(lines, 'local_p'), mod.watcher_text() + mod.PAUSED_WATCHER_NOTE)
+
+        def accepts(row, sent):
+            return any(form.fullmatch(sent) for form in mod.notice_forms(row))
+        # the brake: what it passed before, plus the new sentence; nothing else
+        self.assertTrue(accepts(rows[0], text))
+        self.assertTrue(accepts(rows[0], mod.watcher_text()))
+        self.assertTrue(accepts(rows[0], mod.watcher_text() + mod.PAUSED_WATCHER_NOTE))
+        self.assertFalse(accepts(rows[0], text + ' Y reanuda el proyecto.'))
+        self.assertFalse(accepts(rows[1], text))
+        self.assertFalse(accepts(rows[1], mod.watcher_text() + mod.PAUSED_WATCHER_NOTE + mod.SIDEBAR_NOTE))
+        self.assertTrue(accepts(rows[1], mod.watcher_text() + mod.PAUSED_WATCHER_NOTE))
+
+    def test_the_sidebar_is_notified_only_after_its_grace_once_and_with_the_command(self):
+        items = self.audit_scene()
+        before = self.scope([('demo', ['local_s1', 'local_s2'])], group_by='folder')
+        items = self.storage_items(before, self.scope(group_by='folder'))
+        code, out, _ = self.audit(items, '--notify')
+        self.assertEqual(code, 1, out)
+        self.assertFalse(self.notified.called)                    # a supervisor may still apply it
+        self.assertEqual(self.late_audit.call_count, 1)           # and a timer audits again after the grace
+        self.assertGreaterEqual(self.late_audit.call_args[0][1], 25 * 60)
+        self.audit(items, '--notify')
+        self.assertFalse(self.late_audit.called)                  # one timer per switch
+        event = self.saved_event()
+        event['at'] = time.time() - 31 * 60                       # the grace is over and nobody applied it
+        with open(os.path.join(self.state, 'event.json'), 'w') as fh:
+            json.dump(event, fh)
+        code, out, _ = self.audit(items, '--notify', '--event', event['id'])
+        self.assertTrue(self.notified.called)
+        self.assertIn('sidebar-plan --claim', self.notified.call_args[0][1])
+        self.audit(items, '--notify')
+        self.assertFalse(self.notified.called)                    # told once per switch
+        code, out, _ = self.audit(items, '--notify', '--event', 'another-switch')
+        self.assertEqual((code, out), (0, ''))                    # a late timer of an earlier switch does nothing
+        # applied by a supervisor in time: never told
+        event = self.saved_event()
+        event.pop('audit_notified')
+        event['sidebar'] = {'claimed_by': 'sup-a', 'claimed_at': time.time(), 'applied_at': time.time(),
+                            'applied_by': 'sup-a'}
+        with open(os.path.join(self.state, 'event.json'), 'w') as fh:
+            json.dump(event, fh)
+        self.audit(items, '--notify')
+        self.assertFalse(self.notified.called)
+
+    def test_the_rule_and_the_tasks_say_who_applies_the_sidebar(self):
+        rule = (REPO_ROOT / 'global/rules/cambio-de-cuenta.md').read_text(encoding='utf-8')
+        self.assertIn('la supervisora que recibe el aviso (`sidebar-plan --claim`)', rule)
+        self.assertNotIn('Bypass permissions con `account-switch sidebar-plan`', rule)
+        for name in ('account-switch-resume', 'reanimar-supervisoras'):
+            task = (REPO_ROOT / f'global/scheduled-tasks/{name}/SKILL.md').read_text(encoding='utf-8')
+            self.assertIn('las aplica una supervisora', task)
+            # remote-next before done: once the switch is done the message gate refuses its texts
+            self.assertLess(task.index('account-switch remote-next'), task.index('account-switch done'))
+            self.assertLess(task.index('account-switch done'), task.index('account-switch audit --notify'))
+        changes = (REPO_ROOT / 'global/skills/supervisa-sesiones/reference/cambios.md').read_text(encoding='utf-8')
+        self.assertIn('sidebar-plan\n   --claim', changes)
 
 class SubprojectAccountSwitchTest(unittest.TestCase):
     """Where a repository declares subprojects, every lock is one supervisor: its owner, closer and questions session are
@@ -2249,12 +2623,12 @@ class SubprojectAccountSwitchTest(unittest.TestCase):
             json.dump(data, fh)
         lines = self.hook(mode='bypassPermissions').splitlines()
         mod = self.module()
-        self.assertEqual(self.sent_text(lines, 'local_boss'), mod.watcher_text())
-        self.assertEqual(self.sent_text(lines, 'local_closer'), mod.watcher_text())
-        self.assertEqual(self.sent_text(lines, 'local_web'), mod.watcher_text('app-web'))
-        self.assertEqual(self.sent_text(lines, 'local_web_closer'), mod.watcher_text('app-web'))
-        self.assertEqual(self.sent_text(lines, 'local_mkt'), mod.watcher_text('marketing'))
-        self.assertEqual(self.sent_text(lines, 'local_mkt_closer'), mod.watcher_text('marketing'))
+        self.assertEqual(self.sent_text(lines, 'local_boss'), mod.supervisor_text())
+        self.assertEqual(self.sent_text(lines, 'local_closer'), mod.supervisor_text())
+        self.assertEqual(self.sent_text(lines, 'local_web'), mod.supervisor_text('app-web'))
+        self.assertEqual(self.sent_text(lines, 'local_web_closer'), mod.supervisor_text('app-web'))
+        self.assertEqual(self.sent_text(lines, 'local_mkt'), mod.supervisor_text('marketing'))
+        self.assertEqual(self.sent_text(lines, 'local_mkt_closer'), mod.supervisor_text('marketing'))
         self.assertEqual(sum(line.startswith('   - local_web ') for line in lines), 1)
 
     def test_a_scoped_watcher_text_rearms_its_own_wait_and_main_keeps_the_legacy_text(self):
@@ -2722,13 +3096,13 @@ class ModuleTest(unittest.TestCase):
         with open(os.path.join(self.state, 'event.json')) as fh:
             return json.load(fh)
 
-    def on_switch(self, limits, logins=(), run=None, arm=None):
+    def on_switch(self, limits, logins=(), run=None, arm=None, warning=""):
         """Run cmd_on_switch with `limits` as the successive answers of account_limit; (notifications, subprocess
         argument lists)."""
         notes, scheduled = [], []
         self.mod.notify = lambda title, text, urgency="normal": notes.append((title, text, urgency))
         self.mod.needed_logins = lambda org: list(logins)
-        self.mod.plan_warning = lambda: ""
+        self.mod.plan_warning = lambda: warning
         self.mod.missing_connectors = lambda org: None
         self.mod.account_limit = mock.Mock(side_effect=list(limits))
         self.mod.cmd_arm = arm or (lambda args: 0)
@@ -2831,6 +3205,14 @@ class ModuleTest(unittest.TestCase):
         self.assertEqual(scheduled, [])
         self.assertNotIn('not_before', self.saved_event())
         self.assertEqual(notes[-1][0], 'Claude: el cambio de cuenta no se ha completado solo')
+
+    def test_on_switch_records_a_small_plan_so_no_remote_session_is_woken(self):
+        self.write_event()
+        self.on_switch([None, None], warning='La cuenta nueva es de un plan pequeño.')
+        self.assertIs(self.saved_event()['small_plan'], True)
+        self.write_event()
+        self.on_switch([None, None])
+        self.assertIs(self.saved_event()['small_plan'], False)
 
     def test_on_switch_that_needs_a_login_does_not_ask_for_the_limit_yet(self):
         self.write_event()
