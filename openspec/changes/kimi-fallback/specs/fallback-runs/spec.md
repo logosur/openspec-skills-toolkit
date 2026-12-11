@@ -125,3 +125,42 @@ the plan's sessions.
 - **GIVEN** mode `anthropic` with a forced fallback in force and a pending run
 - **WHEN** tick runs
 - **THEN** the run is not cancelled
+
+### Requirement: A run that did not start says why, and a credential problem is not retried
+
+A run whose model exits with an error and leaves no commits SHALL end `failed` with reason `model_failed`, never
+`check_failed` (the check of an empty tree says nothing about the model). When such a start is the CLI's login failure
+("Not logged in", HTTP 401 or 403), the run SHALL end `blocked` with reason `credential`: waiting or retrying cannot
+help. The first line of what the model printed, redacted and made printable, SHALL be kept as data (`model_error`) in the
+run's metadata and result and shown by `run list`; the `FALLBACK_RUN` signal carries only the reason token.
+
+The provider credential MAY be an env file: with `provider.auth.token_env` set, the line `NAME=value` (optional `export`,
+optional quotes, comments and blank lines ignored) whose NAME is that variable gives the token; a file with one bare line
+keeps working. No reason, log or message SHALL include the value. A refusal for credit MAY carry its reason as the CLI's
+error text (an HTTP 429 "usage limit reached"): `credit_refusal_pattern.body_regex` is matched against the CLI's error
+type or error text, and only inside an error object the CLI set itself.
+
+#### Scenario: Not logged in
+
+- **GIVEN** a run whose model prints "Not logged in" and exits 1 without commits
+- **WHEN** it ends
+- **THEN** it is `blocked credential`, no provider latch is set, and `run list` shows the first line as data
+
+#### Scenario: Model failure with a failing check
+
+- **GIVEN** a run whose model exits 1 without commits and whose check also fails
+- **WHEN** it ends
+- **THEN** its reason is `model_failed`
+
+#### Scenario: Usage limit as a credit refusal
+
+- **GIVEN** `credit_refusal_pattern` of `{"statuses": [402, 429], "body_regex": "usage limit reached"}` and a CLI error object
+  with status 429 and that text
+- **WHEN** the run ends
+- **THEN** it goes back to the queue as `pending credit_refused` and an ordinary 429 does not
+
+#### Scenario: Doctor
+
+- **GIVEN** a base URL and no credential, or a token file with no line for `token_env`
+- **WHEN** `fallback-mode doctor` runs
+- **THEN** it warns, without revealing any content of the file

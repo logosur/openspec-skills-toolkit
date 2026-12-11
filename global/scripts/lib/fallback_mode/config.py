@@ -40,7 +40,9 @@ DEFAULTS = {
     # The reserve provider is any compatible endpoint, defined by the machine's override. The shipped defaults are
     # empty for the URL, the health URL and the service, so the module is inert as shipped. The credential is never
     # a value here: `auth.token_file` names a file the launcher reads when a run starts and `auth.token_env` the
-    # variable of the child's environment that receives it (an endpoint that needs none leaves both empty).
+    # variable of the child's environment that receives it (an endpoint that needs none leaves both empty). With
+    # `token_env` set, the file may be a bare one-line token or an env file whose `NAME=value` line for that variable
+    # holds it (other lines are ignored and never read for their values).
     'provider': {
         'base_url': '',
         'health_url': '',
@@ -50,7 +52,9 @@ DEFAULTS = {
         'auth': {'token_file': '', 'token_env': ''},
         'start_wait_s': 4,
         # How the provider's refusal for lack of credit looks: an HTTP status in `statuses`, and, when
-        # `body_regex` is not empty, a body that matches it. 402 is provisional (evidence/probes.md, 0.4).
+        # `body_regex` is not empty, a body that matches it (the CLI's error type or error text). 402 is provisional
+        # (evidence/probes.md, 0.4). A provider that answers a spent quota with HTTP 429 and "usage limit reached":
+        # {'statuses': [402, 429], 'body_regex': 'usage limit reached'}; a bare 429 is an ordinary rate limit.
         'credit_refusal_pattern': {'statuses': [402], 'body_regex': ''},
     },
     # The launcher's own environment. The CLI's is narrower: no variable of the desktop session and no location only
