@@ -57,6 +57,37 @@ How it works (all from Bash, so it also works in a supervisor's automated tick, 
         already running or queued in heavy-job are stopped: the wrapper's whole process tree and, for `ddev exec` /
         `docker exec`, the matching exec in the container. The wrapper prints why and exits 76.
 
+Only the affected tests (2026-12-11, his order «solo hay que correr las que estén afectadas por el cambio, no todas»):
+a recipe may declare an `affected` section that maps changed files to the tests they reach. `affected` prints the
+selection for the files changed since the merge-base with the project's base branch; `request --affected` sends only
+those tests to the cloud (suite `affected`: one generated command that runs every step and fails if any failed, so
+`wait`, `result` and the dedup work as for any suite). An affected green covers those tests only: it is never reused
+for the full suite. The full suite runs when the selector escalates (a file in `full_on`, a file no test is mapped to,
+more than `max_tests` test files, no usable base, no or a broken map), on a branch in `full_allowed_on`, in the
+supervisor's publish-first mode, or with a reason (`request --suite full --why "<reason>"`; locally the environment
+variable CLOUD_TESTS_FULL_WHY). Otherwise `request --suite <full suite>` is redirected to the affected tests
+(REDIRECTED line) and heavy-job refuses the full suite's local commands with exit 79 (`local-guard` exit 4,
+[AFFECTED_ONLY]). Projects without the section keep the previous behaviour.
+  {"affected": {
+     "full_suite": "full",              the recipe suite it stands for (default `full`)
+     "base": "origin/main",             the branch it compares with (default: origin/HEAD, origin/main, origin/master)
+     "setup": "<command>",              run first in the cloud; a failure there is exit 97
+     "tests": ["tests/**/test_*.py"],   what a test file is (required)
+     "run": "pytest {tests}",           how to run test files (required; {tests} = the shell-quoted list)
+     "always": ["<command>", ...],      run on every affected run (lint, the catalogue validator...)
+     "full_on": ["<glob>", ...],        shared infrastructure: a change there needs the full suite
+     "map": [{"paths": ["<glob>"], "tests": ["<glob>"], "commands": ["<command>"], "as": ["<path>"], "note": ""}],
+     "none": ["<glob>", ...],           files no test reaches (docs): only the `always` commands
+     "max_tests": 60,                   more test files than this: the full suite
+     "full_allowed_on": ["main"],       branches whose full run needs no reason
+     "timeout_min": 30, "preflight": [...], "note": "..."}}
+  Globs: `**` any depth, `*` and `?` inside one path part, a pattern without `/` matches the file name anywhere. Map
+  templates take {path} {dir} {name} {stem} {stem_} (stem with - and . as _; shell-quoted in `commands`, so do not
+  quote them). Each changed path (renames: both sides) is, in order: a test file (it runs, and so do the test files
+  that import it); in `full_on`; mapped by every matching map entry (`as` paths are mapped again, one level); named by
+  test files (its path, an `as` path, or its file name when unique). A path that is none of these and not in `none`
+  escalates.
+
 App builds (2026-12-02): an Android build is a cloud-session request like a suite (recipe section `builds`: {"<target>":
 {"suite": "<recipe suite>", "artifacts": ["<glob>", ...], "platform": "android", "timeout_min": 60, "allow_public": false,
 "note": "<text>"}}). The runner compiles it in the cloud, packs the files into parts of at most PART_BYTES and pushes them
@@ -69,7 +100,13 @@ exit 77) and are unsigned or debug: signing stays local, on the downloaded file.
 
 Commands (run inside the project's checkout or a worktree of it, or pass --repo):
   check                         ELIGIBLE <owner/name> (exit 0) or LOCAL <reason> (exit 3)
-  request --suite S [--ref BR] [--skip-preflight]
+  affected [--base REF] [--ref REF | --worktree] [--json]
+                                the tests the change reaches: AFFECTED tests=N steps=N files=N base=B@sha, or FULL
+                                suite=S why="..."; then FILE / TEST / RUN lines (exit 0); LOCAL (3) outside a repository
+  request --affected [--base REF] [--ref BR] [--skip-preflight]
+  request --suite S [--why TEXT] [--ref BR] [--skip-preflight]
+                                with --affected, or --suite <full suite> in a project with an `affected` map, first an
+                                AFFECTED, REDIRECTED, FULL_NEEDED or FULL_ALLOWED line; then
                                 SENT|QUEUED|WAIT|REUSE <run> ... (exit 0); LOCAL (3); NOT_PUSHED (4); LAUNCH_FAILED (5);
                                 PREFLIGHT_FAILED (6: fix the code and request again, never run the suite locally because
                                 of it). Run states: queued sent done local expired mismatch superseded
@@ -89,7 +126,9 @@ Commands (run inside the project's checkout or a worktree of it, or pass --repo)
                                 0 BUILD_DONE, 1 BUILD_FAILED, 8 BUILD_NO_ARTIFACT, 75 BUILD_TIMEOUT (run in background)
   build-fetch ID [--target T] [--dir D] [--keep-branch]
                                 verifies and brings the build files; prints sha256, size and path of each one
-  local-guard [--cwd D] -- CMD  exit 3 + why when CMD here is redundant with a cloud run (heavy-job calls it), else 0
+  local-guard [--cwd D] -- CMD  exit 3 + why when CMD here is redundant with a cloud run; exit 4 + why
+                                ([AFFECTED_ONLY]) when CMD is the full suite and the change reaches only some tests
+                                (heavy-job calls it: 76 and 79); else 0
   stop-local [RUN...]           stop the redundant local jobs of these runs (of all in-flight runs without RUN)
   brief                         the runner brief (what the cloud session is told; BRIEF_VERSION says which one)
   pump                          (hidden) keeps the queue moving until nothing is queued or sent
@@ -909,22 +948,30 @@ def held_note(data):
     return f" held_by_limit_until={hhmm(lim.get('until'))}" if lim else ''
 
 
+def scope_note(e):
+    """' scope=affected tests=N' for a run of the affected tests only: its green covers those tests, never the suite."""
+    if e.get('scope') != 'affected':
+        return ''
+    return f" scope=affected tests={len((e.get('selection') or {}).get('tests') or [])}"
+
+
 def describe(rid, e, now, data=None):
     st = e.get('state')
     if st in ('done', 'local'):
         r = e.get('result') or {}
         src = 'local' if st == 'local' else 'cloud'
         return (f"DONE {rid} exit={r.get('exit')} source={src} suite={e['suite']} sha={e['sha'][:12]} "
-                f"duration_s={r.get('duration_s')} summary={json.dumps(r.get('summary', ''), ensure_ascii=False)}")
+                f"duration_s={r.get('duration_s')} summary={json.dumps(r.get('summary', ''), ensure_ascii=False)}"
+                + scope_note(e))
     held = held_note(data)
     if st == 'sent':
         return (f"PENDING {rid} suite={e['suite']} sha={e['sha'][:12]} age_min={int((now - e['created']) / 60)} "
-                f"deadline_in_min={int((e['deadline'] - now) / 60)}{held}")
+                f"deadline_in_min={int((e['deadline'] - now) / 60)}{held}" + scope_note(e))
     if st == 'queued':
         pos = queued_ids(data).index(rid) + 1 if data is not None and rid in queued_ids(data) else '?'
         return (f"QUEUED {rid} suite={e['suite']} sha={e['sha'][:12]} position={pos} "
                 f"age_min={int((now - e['created']) / 60)}{held}"
-                + (f" limit_cuts={e['limit_cuts']}" if e.get('limit_cuts') else ''))
+                + (f" limit_cuts={e['limit_cuts']}" if e.get('limit_cuts') else '') + scope_note(e))
     if st == 'superseded':
         return f"SUPERSEDED {rid} by {e.get('superseded_by')} suite={e['suite']} sha={e['sha'][:12]}"
     return f"{st.upper()} {rid} suite={e['suite']} sha={e['sha'][:12]}" + \
@@ -1314,6 +1361,393 @@ def blocking(e, now):
     return False
 
 
+# --------------------------------------------------------------------------------------------------- affected tests
+# 2026-12-11, the developer's order: «solo hay que correr las que estén afectadas por el cambio, no todas». A change
+# runs only the tests its files reach plus the project's always-run gate commands. The full suite runs only when the
+# selector itself asks for it (shared infrastructure, a file nothing maps, too many tests), on a branch the project
+# names, in publish-first mode, or with a written reason (`--why`). The map is the project's own, in the recipe section
+# `affected`; this script knows no project. A recipe without that section keeps the old behaviour: no selection, no
+# gate.
+
+AFFECTED_SUITE = 'affected'
+AFFECTED_KEYS = {'full_suite', 'base', 'setup', 'tests', 'run', 'always', 'map', 'none', 'full_on', 'full_allowed_on',
+                 'max_tests', 'timeout_min', 'preflight', 'note'}
+AFFECTED_MAP_KEYS = {'paths', 'tests', 'commands', 'as', 'note'}
+AFFECTED_LIST_KEYS = ('tests', 'always', 'none', 'full_on', 'full_allowed_on')
+AFFECTED_DEFAULT_BASES = ('origin/HEAD', 'origin/main', 'origin/master')
+AFFECTED_SETUP_EXIT = 97   # the setup failed: the code the runner reports for "could not run the suite"
+SUPERVISOR_LOCK_BIN = os.environ.get('CLOUD_TESTS_SUPERVISOR_LOCK', os.path.expanduser('~/.claude/scripts/supervisor-lock'))
+FULL_WHY_ENV = 'CLOUD_TESTS_FULL_WHY'   # the reason for a full local run through heavy-job (`--why` of `request`)
+LOCAL_GUARD_NARROW = 4                  # local-guard: a full local run on a narrow change; heavy-job exits 79 with it
+
+
+def glob_re(pattern):
+    """A path glob as a compiled regex: `**` any number of folders (none included), `*` and `?` inside one path part.
+    A pattern without `/` matches the file name at any depth."""
+    if '/' not in pattern:
+        pattern = '**/' + pattern
+    out, i = [], 0
+    while i < len(pattern):
+        if pattern.startswith('**/', i):
+            out.append('(?:.*/)?')
+            i += 3
+        elif pattern.startswith('**', i):
+            out.append('.*')
+            i += 2
+        elif pattern[i] == '*':
+            out.append('[^/]*')
+            i += 1
+        elif pattern[i] == '?':
+            out.append('[^/]')
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile(''.join(out))
+
+
+def glob_match(patterns, path):
+    """The first pattern of `patterns` that matches `path`, or None."""
+    for pattern in patterns or []:
+        if glob_re(pattern).fullmatch(path):
+            return pattern
+    return None
+
+
+def fill(template, path, quote=False):
+    """A map template with the placeholders of the changed file: {path}, {dir}, {name}, {stem} (name without its last
+    extension) and {stem_} (the stem with `-` and `.` turned into `_`). Plain text replacement, so the shell's own
+    braces (`${VAR:-x}`, awk) pass untouched; with `quote` (a command) each value is shell-quoted when it needs it."""
+    name = os.path.basename(path)
+    stem = name.rsplit('.', 1)[0] if '.' in name.lstrip('.') else name
+    for key, value in (('{path}', path), ('{dir}', os.path.dirname(path)), ('{name}', name),
+                       ('{stem_}', re.sub(r'[-.]', '_', stem)), ('{stem}', stem)):
+        template = template.replace(key, shlex.quote(value) if quote and value else value)
+    return template
+
+
+def affected_problem(aff, recipe):
+    """Why the recipe's `affected` section cannot be used, or None."""
+    if not isinstance(aff, dict):
+        return 'the recipe declares no `affected` map'
+    unknown = sorted(set(aff) - AFFECTED_KEYS)
+    if unknown:
+        return f'unknown key(s) in `affected`: {", ".join(unknown)}'
+    for key in AFFECTED_LIST_KEYS:
+        value = aff.get(key, [])
+        if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+            return f'`affected.{key}` must be a list of non-empty strings'
+    if not aff.get('tests'):
+        return '`affected.tests` (the globs of the test files) is empty'
+    for key in ('base', 'setup', 'note'):
+        if key in aff and not isinstance(aff[key], str):
+            return f'`affected.{key}` must be a string'
+    if not isinstance(aff.get('run'), str) or '{tests}' not in aff['run']:
+        return '`affected.run` must be a command with {tests} where the test files go'
+    for key in ('max_tests', 'timeout_min'):
+        if key in aff and (not isinstance(aff[key], int) or isinstance(aff[key], bool) or aff[key] < 1):
+            return f'`affected.{key}` must be a whole number above 0'
+    if 'preflight' in aff and not (isinstance(aff['preflight'], str) or (
+            isinstance(aff['preflight'], list) and all(isinstance(c, str) for c in aff['preflight']))):
+        return '`affected.preflight` must be a command or a list of commands'
+    full = aff.get('full_suite', 'full')
+    if not isinstance(full, str) or not ((recipe.get('suites') or {}).get(full) or {}).get('command'):
+        return f'`affected.full_suite` names no suite of the recipe: {full!r}'
+    entries = aff.get('map', [])
+    if not isinstance(entries, list):
+        return '`affected.map` must be a list'
+    for i, entry in enumerate(entries):
+        if not isinstance(entry, dict) or set(entry) - AFFECTED_MAP_KEYS:
+            return f'`affected.map[{i}]` must be an object with the keys {", ".join(sorted(AFFECTED_MAP_KEYS))}'
+        for key in ('paths', 'tests', 'commands', 'as'):
+            value = entry.get(key, [])
+            if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+                return f'`affected.map[{i}].{key}` must be a list of non-empty strings'
+        if not entry.get('paths'):
+            return f'`affected.map[{i}].paths` is empty'
+    return None
+
+
+class SourceTree:
+    """The files of a commit (`sha`), or of the working tree with its untracked files when `sha` is None."""
+
+    def __init__(self, top, sha=None):
+        self.top, self.sha = top, sha
+        if sha:
+            out = run(['git', 'ls-tree', '-r', '--name-only', '-z', sha], cwd=top).stdout
+        else:
+            out = run(['git', 'ls-files', '-z', '-c', '-o', '--exclude-standard'], cwd=top).stdout
+        self.files = sorted({p for p in out.split('\0') if p and (sha or os.path.lexists(os.path.join(top, p)))})
+
+    def mentions(self, terms, paths):
+        """Which of `paths` contain any of the literal `terms`."""
+        if not terms or not paths:
+            return set()
+        argv = ['git', 'grep', '-l', '-F', '--no-color']
+        for term in terms:
+            argv += ['-e', term]
+        argv += [self.sha] if self.sha else ['--untracked']
+        p = run(argv + ['--'] + list(paths), cwd=self.top, check=False)
+        found = set()
+        for line in p.stdout.splitlines():
+            if self.sha and line.startswith(self.sha + ':'):
+                line = line[len(self.sha) + 1:]
+            found.add(line)
+        return found
+
+
+def commit_of(top, ref):
+    return git(['rev-parse', '--verify', '-q', f'{ref}^{{commit}}'], top, check=False) or None
+
+
+def resolve_base(top, aff, head, base_arg=None, worktree=False):
+    """(base name, commit to diff from, note) for the change at `head`, or (name, None, why) when there is none. The
+    base is `--base`, else `affected.base`, else origin/HEAD, origin/main, origin/master. A head already on the base
+    branch (the merge-base is the head itself) is compared with its first parent: the last commit is the change; in
+    the working tree (`worktree`) with uncommitted or untracked files, those files are the change."""
+    names = [base_arg] if base_arg else [aff['base']] if aff.get('base') else list(AFFECTED_DEFAULT_BASES)
+    name = base_sha = None
+    for candidate in names:
+        base_sha = commit_of(top, candidate)
+        if base_sha:
+            name = candidate
+            break
+    if not base_sha:
+        return names[0], None, f'base {" / ".join(names)} not found here (fetch it first)'
+    merge_base = git(['merge-base', base_sha, head], top, check=False)
+    if not merge_base:
+        return name, None, f'{head[:12]} shares no history with {name}'
+    if merge_base != head:
+        return name, merge_base, ''
+    if worktree and changed_paths(top, head, None):
+        return name, head, f'{head[:12]} is already on {name}: the uncommitted files are the change'
+    parent = commit_of(top, f'{head}^1')
+    if not parent:
+        return name, None, f'{head[:12]} is a root commit on {name}'
+    return name, parent, f'{head[:12]} is already on {name}: its last commit is the change'
+
+
+def changed_paths(top, since, sha):
+    """The paths that differ between `since` and `sha` (the working tree with its untracked files when `sha` is None).
+    Renames are split into the deleted and the added path, so both sides are mapped."""
+    if sha:
+        out = run(['git', 'diff', '--name-only', '--no-renames', '-z', since, sha], cwd=top).stdout
+    else:
+        out = run(['git', 'diff', '--name-only', '--no-renames', '-z', since], cwd=top).stdout
+        out += '\0' + run(['git', 'ls-files', '-z', '-o', '--exclude-standard'], cwd=top).stdout
+    return sorted({p for p in out.split('\0') if p})
+
+
+def affected_command(setup, steps):
+    """One shell line for the cloud runner: the setup (its failure is exit 97), then every step even when an earlier one
+    failed, so a single run shows all the red; the last line counts the failed steps and the exit is 0 only when none
+    failed."""
+    n = len(steps)
+    # Each command sits alone on its lines inside its subshell, so a trailing `# comment` or a multi-line command in
+    # the recipe cannot swallow the bookkeeping after it.
+    parts = [f'(\n{setup}\n) || exit {AFFECTED_SETUP_EXIT}'] if setup else []
+    parts.append('failed=0')
+    for i, step in enumerate(steps, 1):
+        parts.append('echo ' + shlex.quote(f'=== affected {i}/{n}: {step}'))
+        parts.append(f'(\n{step}\n) || {{ failed=$((failed + 1)); echo '
+                     + shlex.quote(f'=== affected {i}/{n}: FAILED') + '; }')
+    parts.append(f'echo "affected: steps={n} failed=$failed"')
+    parts.append('[ "$failed" -eq 0 ]')
+    return '\n'.join(parts)
+
+
+def select_affected(top, recipe, sha=None, base=None):
+    """The tests a change reaches. `sha` is the commit to test, or None for the working tree (local runs). Returns a dict:
+    scope ('affected' or 'full'), reasons (why full), base, base_sha, sha, note, files {path: [how it was mapped]},
+    tests, steps (the commands to run, the always-run ones last) and command (the cloud command of an affected run).
+
+    Each changed path goes through, in order: a test file itself (`tests` globs: it runs); `full_on` (shared
+    infrastructure: the full suite); every `map` entry whose `paths` match (its `tests` globs that match existing test files,
+    its `commands`, and its `as` paths, which are mapped again as if they had changed); the test files that name the
+    path, an `as` path, the file name when no other file has it, or (for a test file) its module name; `none` (needs only the always-run commands). A path
+    that gets nothing from all of that sends the whole change to the full suite."""
+    aff = recipe.get('affected')
+    sel = {'scope': 'full', 'reasons': [], 'base': None, 'base_sha': None, 'sha': sha or 'worktree', 'note': '',
+           'files': {}, 'tests': [], 'steps': [], 'command': None,
+           'full_suite': (aff.get('full_suite', 'full') if isinstance(aff, dict) else 'full')}
+    problem = affected_problem(aff, recipe)
+    if problem:
+        sel['reasons'].append(problem)
+        return sel
+    head = sha or commit_of(top, 'HEAD')
+    if not head:
+        sel['reasons'].append('no commit to compare')
+        return sel
+    name, since, note = resolve_base(top, aff, head, base, worktree=sha is None)
+    sel.update(base=name, base_sha=since, note=note if since else '')
+    if not since:
+        sel['reasons'].append(note)
+        return sel
+    tree = SourceTree(top, sha)
+    present = set(tree.files)
+    test_files = [p for p in tree.files if glob_match(aff['tests'], p)]
+    names = {}
+    for p in tree.files:
+        names[os.path.basename(p)] = names.get(os.path.basename(p), 0) + 1
+    tests, commands, unmapped = set(), [], []
+
+    def apply_map(path, how, follow_as):
+        """Applies the map entries that match `path`; returns (the `as` paths to map again, whether it yielded a test
+        file or a command)."""
+        targets, got = [], False
+        for i, entry in enumerate(aff.get('map', [])):
+            if not glob_match(entry['paths'], path):
+                continue
+            for pattern in entry.get('tests', []):
+                found = [p for p in test_files if glob_re(fill(pattern, path)).fullmatch(p)]
+                if found:
+                    tests.update(found)
+                    got = True
+                    how.append(f'map[{i}] {len(found)} test file(s)')
+            for command in entry.get('commands', []):
+                command = fill(command, path, quote=True)
+                if command not in commands:
+                    commands.append(command)
+                got = True
+                how.append(f'map[{i}] command')
+            if follow_as:
+                for target in entry.get('as', []):
+                    target = fill(target, path)
+                    if target != path and target not in targets:
+                        targets.append(target)
+                        how.append(f'map[{i}] as {target}')
+        return targets, got
+
+    for path in changed_paths(top, since, sha):
+        how = []
+        sel['files'][path] = how
+        is_test = bool(glob_match(aff['tests'], path))
+        got = is_test
+        shared = None if is_test else glob_match(aff.get('full_on'), path)
+        if shared:
+            how.append(f'full_on {shared}')
+            sel['reasons'].append(f'{path} is shared infrastructure ({shared})')
+            continue
+        if is_test:
+            if path in present:
+                tests.add(path)
+            how.append('test file' if path in present else 'deleted test file')
+        targets, yielded = apply_map(path, how, True)
+        got = got or yielded
+        for target in targets:
+            got = apply_map(target, how, False)[1] or got
+        terms = set()
+        for item in [path] + targets:
+            terms.add(item)
+            base_name = os.path.basename(item)
+            if '.' in base_name.lstrip('.') and names.get(base_name) == 1 and base_name != item:
+                terms.add(base_name)
+        if is_test and path in present and '.' in os.path.basename(path):
+            terms.add(os.path.basename(path).rsplit('.', 1)[0])   # a test module others import their helpers from
+        named = tree.mentions(sorted(terms), test_files)
+        if named:
+            tests.update(named)
+            got = True
+            how.append(f'named by {len(named)} test file(s)')
+        if not got and glob_match(aff.get('none'), path):
+            got = True
+            how.append('none: only the always-run commands')
+        if not got:
+            unmapped.append(path)
+            how.append('UNMAPPED')
+    if unmapped:
+        sel['reasons'].append(f'no test is mapped to {", ".join(unmapped[:5])}'
+                              + (f' and {len(unmapped) - 5} more' if len(unmapped) > 5 else ''))
+    if not sel['reasons'] and aff.get('max_tests') and len(tests) > aff['max_tests']:
+        sel['reasons'].append(f'{len(tests)} test files are affected, more than max_tests ({aff["max_tests"]}): the full '
+                              f'suite costs about the same')
+    sel['tests'] = sorted(tests)
+    if sel['reasons']:
+        return sel
+    steps = []
+    if tests:
+        steps.append(aff['run'].replace('{tests}', ' '.join(shlex.quote(t) for t in sel['tests'])))
+    for command in commands + aff.get('always', []):
+        if command not in steps:
+            steps.append(command)
+    sel.update(scope='affected', steps=steps, command=affected_command(aff.get('setup'), steps))
+    return sel
+
+
+def print_selection(sel):
+    if sel['scope'] == 'affected':
+        print(f"AFFECTED tests={len(sel['tests'])} steps={len(sel['steps'])} files={len(sel['files'])} "
+              f"base={sel['base']}@{(sel['base_sha'] or '')[:12]} sha={sel['sha'][:12]}"
+              + (f" note={json.dumps(sel['note'], ensure_ascii=False)}" if sel['note'] else ''))
+    else:
+        print(f"FULL suite={sel['full_suite']} why={json.dumps('; '.join(sel['reasons']), ensure_ascii=False)}")
+    for path, how in sel['files'].items():
+        print(f"FILE {path}: {', '.join(how) or '-'}")
+    for test in sel['tests']:
+        print(f'TEST {test}')
+    for step in sel['steps']:
+        print(f'RUN {step}')
+
+
+def recipe_at(proj, sha):
+    """The recipe committed at `sha` ({} when there is none or it does not parse: no map, so no selection)."""
+    try:
+        return json.loads(git(['show', f'{sha}:{RECIPE}'], proj.top))
+    except (RuntimeError, ValueError):
+        return {}
+
+
+def recipe_in_worktree(top):
+    try:
+        with open(os.path.join(top, RECIPE)) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def work_mode(top):
+    """The project's work mode from supervisor-lock (`normal` or `publish-first`); `normal` without it or on a doubt."""
+    if not os.access(SUPERVISOR_LOCK_BIN, os.X_OK):
+        return 'normal'
+    try:
+        p = subprocess.run([SUPERVISOR_LOCK_BIN, 'mode', '--get', '--dir', top], capture_output=True, text=True,
+                           timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return 'normal'
+    word = p.stdout.strip()
+    return word if p.returncode == 0 and word in ('normal', 'publish-first') else 'normal'
+
+
+def full_allowed(recipe, branch, top, why):
+    """Why a full run of the full suite is allowed without asking the selector, or ''."""
+    aff = recipe.get('affected') or {}
+    if (why or '').strip():
+        return f'reason given: {why.strip()}'
+    if branch and branch in (aff.get('full_allowed_on') or []):
+        return f'branch {branch} is in affected.full_allowed_on'
+    if work_mode(top) == 'publish-first':
+        return 'publish-first mode: the full suite is its final pass'
+    return ''
+
+
+def cmd_affected(args):
+    proj = Project(args.repo)
+    if args.worktree:
+        if args.ref:
+            die(2, 'USAGE --worktree and --ref exclude each other')
+        sel = select_affected(proj.top, recipe_in_worktree(proj.top), None, args.base)
+    else:
+        sha = commit_of(proj.top, args.ref or 'HEAD')
+        if not sha:
+            die(2, f'USAGE unknown ref {args.ref or "HEAD"}')
+        sel = select_affected(proj.top, recipe_at(proj, sha), sha, args.base)
+    if args.json:
+        print(json.dumps(sel, indent=1, ensure_ascii=False))
+    else:
+        print_selection(sel)
+
+
 # --------------------------------------------------------------------------------------------------------- commands
 
 def resolve_ref(proj, ref):
@@ -1457,11 +1891,12 @@ def junit_of(name, suite):
     return junit or None
 
 
-def enqueue(proj, *, branch, sha, tree, name, suite, recipe, timeout_min, key, skip_preflight, requester, build=None):
+def enqueue(proj, *, branch, sha, tree, name, suite, recipe, timeout_min, key, skip_preflight, requester, build=None,
+            extra=None):
     """The one path of a cloud request, shared by `request` (a plain suite) and `build` (a suite plus the files to bring
     back, `build` = {target, platform, artifacts, max_mb}): look for a run that makes it redundant, run the preflight,
     supersede the older queued runs of the same kind, enqueue, dispatch. Returns (run id, lines to print, pending);
-    the caller prints, then calls `after_request`."""
+    the caller prints, then calls `after_request`. `extra` is stored in a new run's entry (scope, selection, full_why)."""
     command = suite['command']
     junit = junit_of(name, suite)
     limit = account_limit(time.time())   # outside the lock: it can scan every transcript line of the window
@@ -1491,6 +1926,8 @@ def enqueue(proj, *, branch, sha, tree, name, suite, recipe, timeout_min, key, s
                      'created': now, 'queued_at': now, 'state': 'queued', 'local_match': local_match(suite)}
             if junit:
                 entry['junit'] = junit
+            if extra:
+                entry.update(extra)
             if build:
                 entry.update(kind='build', target=build['target'], platform=build['platform'],
                              artifacts=build['artifacts'], max_mb=build['max_mb'])
@@ -1529,20 +1966,59 @@ def after_request(proj, rid, pending):
 
 
 def cmd_request(args):
+    if bool(args.suite) == bool(args.affected):
+        die(2, 'USAGE request needs exactly one of --suite S or --affected')
     proj = Project(args.repo)
     branch, sha, tree = resolve_ref(proj, args.ref)
     why = eligibility(proj, sha)
     if why:
         die(3, f'LOCAL {why}')
     recipe = load_recipe(proj, sha)
-    suite = (recipe.get('suites') or {}).get(args.suite)
-    if not suite or not suite.get('command'):
-        die(3, f'LOCAL suite {args.suite!r} is not in {RECIPE} (cloud suites: {", ".join(recipe.get("suites", {})) or "none"})')
+    suites = recipe.get('suites') or {}
+    aff = recipe.get('affected') if isinstance(recipe.get('affected'), dict) else None
+    full_name = (aff or {}).get('full_suite') or 'full'
+    name, suite, extra, notes = args.suite, None, None, []
+    if args.affected or (aff and args.suite == full_name):
+        allowed = '' if args.affected else full_allowed(recipe, branch, proj.top, args.why)
+        if allowed:
+            extra = {'scope': 'full', 'full_why': allowed}
+            notes.append(f'FULL_ALLOWED suite={full_name} why={json.dumps(allowed, ensure_ascii=False)}')
+        else:
+            sel = select_affected(proj.top, recipe, sha, args.base)
+            if sel['scope'] == 'full':
+                name = full_name
+                reasons = '; '.join(sel['reasons'])
+                extra = {'scope': 'full', 'full_why': 'selector: ' + reasons}
+                notes.append(f'FULL_NEEDED suite={full_name} why={json.dumps(reasons, ensure_ascii=False)}')
+            else:
+                if not args.affected:
+                    notes.append(f'REDIRECTED {full_name} -> {AFFECTED_SUITE}: this change reaches {len(sel["tests"])} '
+                                 f'test file(s); the full suite needs a reason: --suite {full_name} --why "<reason>"')
+                name = AFFECTED_SUITE
+                full = suites.get(full_name) or {}
+                suite = {'command': sel['command'], 'local_commands': sel['steps'],
+                         'timeout_min': aff.get('timeout_min') or full.get('timeout_min') or DEFAULT_DEADLINE_MIN}
+                if 'preflight' in aff or 'preflight' in full:
+                    suite['preflight'] = aff.get('preflight', full.get('preflight'))
+                extra = {'scope': 'affected', 'selection': {
+                    'base': sel['base'], 'base_sha': sel['base_sha'], 'files': sorted(sel['files']),
+                    'tests': sel['tests'], 'steps': sel['steps'], 'note': sel['note']}}
+                notes.append(f'AFFECTED tests={len(sel["tests"])} steps={len(sel["steps"])} files={len(sel["files"])} '
+                             f'base={sel["base"]}@{(sel["base_sha"] or "")[:12]}')
+    elif args.why:
+        extra = {'full_why': args.why.strip()}
+    if suite is None:
+        suite = suites.get(name)
+        if not suite or not suite.get('command'):
+            die(3, f'LOCAL suite {name!r} is not in {RECIPE} (cloud suites: {", ".join(suites) or "none"})')
     timeout_min = int(args.deadline_min or suite.get('timeout_min') or DEFAULT_DEADLINE_MIN)
     key = run_key(tree, suite['command'])
-    rid, lines, pending = enqueue(proj, branch=branch, sha=sha, tree=tree, name=args.suite, suite=suite, recipe=recipe,
+    for line in notes:
+        print(line)
+    sys.stdout.flush()
+    rid, lines, pending = enqueue(proj, branch=branch, sha=sha, tree=tree, name=name, suite=suite, recipe=recipe,
                                   timeout_min=timeout_min, key=key, skip_preflight=args.skip_preflight,
-                                  requester=args.requester)
+                                  requester=args.requester, extra=extra)
     for line in lines:
         print(line)
     sys.stdout.flush()
@@ -1672,17 +2148,16 @@ def cmd_wait(args):
         time.sleep(min(args.interval, max(1, end - now)))
 
 
-def cmd_local_guard(args):
-    """For heavy-job: exit 3 with the reason when running ARGV in CWD would repeat a cloud run (in flight, or green
-    within GREEN_REUSE_S) of the same suite on the same code; exit 0 otherwise, and on any doubt."""
+def cloud_redundant(cwd, argv):
+    """The reason running ARGV in CWD would repeat a cloud run (in flight, or green within GREEN_REUSE_S) of the same
+    suite on the same code, or None (also on any doubt)."""
     try:
         names = [n for n in os.listdir(STATE_DIR) if n.endswith('.json')]
     except OSError:
-        sys.exit(0)
-    cwd = os.path.realpath(args.cwd or os.getcwd())
-    common = common_dir(cwd) if names and args.argv else None
+        return None
+    common = common_dir(cwd) if names and argv else None
     if not common:
-        sys.exit(0)
+        return None
     now = time.time()
     for name in names:
         try:
@@ -1693,26 +2168,100 @@ def cmd_local_guard(args):
         if data.get('common') != common:
             continue
         cands = sorted(((rid, e) for rid, e in (data.get('runs') or {}).items() if blocking(e, now)
-                        and same_suite(args.argv, e.get('local_match') or [norm_command(e.get('command', ''))])),
+                        and same_suite(argv, e.get('local_match') or [norm_command(e.get('command', ''))])),
                        key=lambda kv: kv[1].get('created', 0), reverse=True)
         if not cands:
             continue
         try:
             tree = worktree_tree(cwd)
         except (RuntimeError, OSError, subprocess.SubprocessError):
-            sys.exit(0)
+            return None
         for rid, e in cands:
             if e.get('tree') != tree:
                 continue
             if e['state'] in ('sent', 'queued'):
-                print(f"esa suite ya corre en la nube para este mismo código (run {rid}, suite {e['suite']}, commit "
-                      f"{e['sha'][:12]}). Espera su resultado con `~/.claude/scripts/cloud-tests wait {rid}` en segundo "
-                      f"plano, sin ocupar un hueco aquí. [CLOUD_RUNNING {rid}]")
-            else:
-                src = 'en local' if e['state'] == 'local' else 'en la nube'
-                print(f"esa suite ya pasó {src} para este mismo código (run {rid}, suite {e['suite']}, exit 0). Usa ese "
-                      f"resultado: `~/.claude/scripts/cloud-tests result {rid}`. [CLOUD_DONE {rid}]")
-            sys.exit(3)
+                return (f"esa suite ya corre en la nube para este mismo código (run {rid}, suite {e['suite']}, commit "
+                        f"{e['sha'][:12]}). Espera su resultado con `~/.claude/scripts/cloud-tests wait {rid}` en "
+                        f"segundo plano, sin ocupar un hueco aquí. [CLOUD_RUNNING {rid}]")
+            src = 'en local' if e['state'] == 'local' else 'en la nube'
+            return (f"esa suite ya pasó {src} para este mismo código (run {rid}, suite {e['suite']}, exit 0). Usa ese "
+                    f"resultado: `~/.claude/scripts/cloud-tests result {rid}`. [CLOUD_DONE {rid}]")
+    return None
+
+
+def expired_full_run(common, tree, full_name):
+    """True when a cloud run of the full suite on this tree expired: its local fallback is allowed."""
+    try:
+        names = [n for n in os.listdir(STATE_DIR) if n.endswith('.json')]
+    except OSError:
+        return False
+    for name in names:
+        try:
+            with open(os.path.join(STATE_DIR, name)) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if data.get('common') == common and any(
+                e.get('suite') == full_name and e.get('tree') == tree and e.get('state') in ('expired', 'mismatch')
+                for e in (data.get('runs') or {}).values()):
+            return True
+    return False
+
+
+def narrow_full_run(cwd, argv):
+    """The refusal of a local run of the full suite when the change reaches only some tests, or None. It applies only
+    to a project whose recipe (in the working tree) declares `affected`, and only to the full suite's own commands; it
+    lets the run go with CLOUD_TESTS_FULL_WHY, on a branch of `full_allowed_on`, in publish-first mode, when the selector
+    itself escalates, or when a cloud run of the full suite on this code expired (its local fallback)."""
+    top = git(['rev-parse', '--show-toplevel'], cwd, check=False) if argv else ''
+    if not top:
+        return None
+    recipe = recipe_in_worktree(top)
+    aff = recipe.get('affected')
+    if not isinstance(aff, dict):
+        return None
+    full_name = aff.get('full_suite') or 'full'
+    full = (recipe.get('suites') or {}).get(full_name)
+    if not isinstance(full, dict) or not same_suite(argv, local_match(full)):
+        return None
+    branch = git(['symbolic-ref', '--short', '-q', 'HEAD'], top, check=False)
+    if full_allowed(recipe, branch, top, os.environ.get(FULL_WHY_ENV)):
+        return None
+    try:
+        sel = select_affected(top, recipe, None)
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        return None
+    if sel['scope'] != 'affected':
+        return None
+    if same_suite(argv, [norm_command(step) for step in sel['steps']]):
+        return None   # the selection itself runs this command (a try-out script that is also a step of the full suite)
+    try:
+        if expired_full_run(common_dir(top), worktree_tree(top), full_name):
+            return None
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        return None
+    return (f"este cambio solo llega a {len(sel['tests'])} fichero(s) de test, así que la suite completa "
+            f"({full_name}) no hace falta. Corre solo los afectados: `~/.claude/scripts/cloud-tests affected --worktree` "
+            f"dice cuáles (en la nube: `cloud-tests request --affected`). Si de verdad hace falta la suite completa, "
+            f"di por qué: {FULL_WHY_ENV}='<motivo>' delante de heavy-job. [AFFECTED_ONLY]")
+
+
+def cmd_local_guard(args):
+    """For heavy-job: exit 3 with the reason when running ARGV in CWD would repeat a cloud run (in flight, or green
+    within GREEN_REUSE_S) of the same suite on the same code; exit 4 with the reason when ARGV is the full suite and the
+    change reaches only some tests (`narrow_full_run`); exit 0 otherwise, and on any doubt."""
+    cwd = os.path.realpath(args.cwd or os.getcwd())
+    why = cloud_redundant(cwd, args.argv)
+    if why:
+        print(why)
+        sys.exit(3)
+    try:
+        why = narrow_full_run(cwd, args.argv)
+    except Exception:  # never block a job because the selector broke
+        why = None
+    if why:
+        print(why)
+        sys.exit(LOCAL_GUARD_NARROW)
     sys.exit(0)
 
 
@@ -3625,6 +4174,18 @@ def self_test():
     return 1 if failures else 0
 
 
+HELP_AFFECTED = """Only the affected tests (recipe section `affected`; projects without it run the full suite as before):
+  affected [--base REF] [--ref REF | --worktree] [--json]
+                           AFFECTED tests=N steps=N files=N base=B@sha, or FULL suite=S why="..."; FILE / TEST / RUN
+  request --affected       sends only those tests (suite `affected`); an affected green never counts as a full one
+  request --suite full     redirected to the affected tests (REDIRECTED) unless the selector escalates (FULL_NEEDED),
+                           the branch is in full_allowed_on, the mode is publish-first or --why "<reason>" is given
+                           (FULL_ALLOWED); heavy-job refuses the full suite locally with 79 unless
+                           CLOUD_TESTS_FULL_WHY='<reason>'
+  an EXPIRED affected run  run its RUN lines (`affected --ref <sha>`) with heavy-job, then
+                           record-local --run <run> --suite affected --exit N --summary TEXT"""
+
+
 HELP_BUILDS = """App builds (never on this machine; the files are unsigned or debug builds):
   build TARGET [--ref R]   Android: a request to the cloud runner like a suite; prints BUILD_RUN <id>.
                            iOS: starts the project's manual GitHub Actions workflow (macOS), only to publish a version
@@ -3639,17 +4200,28 @@ HELP_BUILDS = """App builds (never on this machine; the files are unsigned or de
 
 def main():
     ap = argparse.ArgumentParser(prog='cloud-tests', description=__doc__.split('\n')[0],
-                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=HELP_BUILDS)
+                                 formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 epilog=HELP_AFFECTED + '\n\n' + HELP_BUILDS)
     ap.add_argument('--repo', help='checkout or worktree of the project (default: current directory)')
     sub = ap.add_subparsers(dest='cmd', required=True)
     sub.add_parser('check')
     p = sub.add_parser('request')
-    p.add_argument('--suite', required=True)
+    p.add_argument('--suite', help='a suite of the recipe; the full suite of a recipe with an `affected` map is '
+                                   'redirected to the affected tests unless --why, the selector or the mode allow it')
+    p.add_argument('--affected', action='store_true', help='only the tests this change reaches (recipe section `affected`)')
+    p.add_argument('--why', help='the reason for running the full suite of a recipe with an `affected` map')
+    p.add_argument('--base', help='with --affected or the full suite: the ref to compare with (default: the recipe\'s, '
+                                  'else origin/HEAD, origin/main, origin/master)')
     p.add_argument('--ref', help='pushed branch to test (default: the current branch)')
     p.add_argument('--requester', help='who asks (session id or label)')
     p.add_argument('--deadline-min', type=int)
     p.add_argument('--skip-preflight', action='store_true', help='do not run the recipe\'s preflight commands')
     sub.add_parser('poll')
+    p = sub.add_parser('affected', help='the tests a change reaches, from the recipe section `affected`')
+    p.add_argument('--ref', help='commit or branch to look at (default: HEAD)')
+    p.add_argument('--base', help='ref to compare with (default: the recipe\'s, else origin/HEAD, origin/main, origin/master)')
+    p.add_argument('--worktree', action='store_true', help='the working tree, uncommitted and untracked files included')
+    p.add_argument('--json', action='store_true')
     p = sub.add_parser('wait')
     p.add_argument('runs', nargs='+')
     p.add_argument('--timeout', type=int, default=3600)
@@ -3700,7 +4272,7 @@ def main():
         die(3, 'LOCAL fallback mode')
     if args.cmd == 'self-test':
         sys.exit(self_test())
-    {'check': cmd_check, 'request': cmd_request, 'poll': cmd_poll, 'wait': cmd_wait, 'result': cmd_result,
+    {'check': cmd_check, 'request': cmd_request, 'poll': cmd_poll, 'affected': cmd_affected, 'wait': cmd_wait, 'result': cmd_result,
      'record-local': cmd_record_local, 'status': cmd_status, 'runner': cmd_runner, 'brief': cmd_brief,
      'local-guard': cmd_local_guard, 'stop-local': cmd_stop_local, 'pump': cmd_pump, 'sweep': cmd_sweep,
      'build': cmd_build, 'build-wait': cmd_build_wait, 'build-fetch': cmd_build_fetch}[args.cmd](args)

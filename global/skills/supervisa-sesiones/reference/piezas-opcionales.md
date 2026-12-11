@@ -29,6 +29,10 @@ Con el corredor de pruebas en la nube, al dar un encargo (F2, F6) que vaya a cor
 - un conjunto de pasadas que en total es una suite (lotes, varias órdenes seguidas) es una suite: va a la nube si el
   proyecto la declara, o a una sola pasada con `heavy-job run`;
 - ningún encargo prohíbe `cloud-tests` a una sesión o a un subagente;
+- si la receta declara `affected`, el encargo pide solo los tests afectados (`cloud-tests request --affected`), nunca
+  «la suite completa» por costumbre. La completa va con su motivo (`--suite full --why "<motivo>"`) o cuando el
+  selector la pide (`FULL_NEEDED`); en modo publicar primero, la pasada final la permite sin motivo. Un verde de los
+  afectados no se cita como verde de la suite completa;
 - compilar una app (Android, iOS, lo que sea) nunca se encarga en local: el encargo dice `cloud-tests build <objetivo>`
   (después `build-wait` y `build-fetch`). Un destino Android apunta a una suite de la receta y baja sus ficheros de una
   rama temporal del remoto, sin `gh`. Si el proyecto no declara `builds` en `.claude/cloud-tests.json`, añadirlo es

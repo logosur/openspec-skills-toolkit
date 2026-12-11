@@ -225,7 +225,9 @@ parent does not reap them). `--need` outside 0-100, or need + reserve above 100 
   5. UNKNOWN (3): no verdict; the step is not taken as if it were GO.
 
 Exit codes: 0 ok (`memory`: GO), 2 usage error, 3 `memory` could not read the memory (UNKNOWN), 77 an app build (the command produces an APK, AAB, IPA or native app) in a project
-that is not excluded from the cloud: apps are built in the cloud (`cloud-tests build`), never on this machine, 75 no slot or older waiters (--no-wait, or --max-wait S elapsed; by default it waits without limit), or `memory` WAIT, 126/127 the
+that is not excluded from the cloud: apps are built in the cloud (`cloud-tests build`), never on this machine, 76 the same
+suite on the same code runs or already passed in the cloud (wait for that run), 79 the project's full suite when the change
+reaches only some tests (run those, `cloud-tests affected --worktree`; CLOUD_TESTS_FULL_WHY='<reason>' runs it), 75 no slot or older waiters (--no-wait, or --max-wait S elapsed; by default it waits without limit), or `memory` WAIT, 126/127 the
 command could not be executed, 130 interrupted while waiting.
 
 Nested use: `run` or `hold` typed inside a slot of the same pool (the process carries a live HEAVY_JOB_ID of that
@@ -334,6 +336,10 @@ DEFAULT_MAX_WAIT = 0
 # in cloud-stopped/<wrapper pid>.txt, which the wrapper prints before exiting with 76.
 CLOUD_TESTS_BIN = os.environ.get('CLOUD_TESTS_BIN', os.path.expanduser('~/.claude/scripts/cloud-tests'))
 CLOUD_EXIT = 76
+# 2026-12-11: `cloud-tests local-guard` exits 4 when the command is the project's full suite and the change reaches only
+# some tests (recipe section `affected`); the job is not started and heavy-job exits with this code. Unlike a 76 there
+# is no cloud run to wait for: run the affected tests, or give the reason in CLOUD_TESTS_FULL_WHY.
+AFFECTED_ONLY_EXIT = 79
 APP_BUILD_EXIT = 77   # `run`/`hold` refuse an app build in a project that is not excluded from the cloud
 CLOUD_STOPPED_DIR = 'cloud-stopped'
 EX_TEMPFAIL = 75
@@ -3373,8 +3379,9 @@ def app_build_guard(args):
 
 
 def cloud_guard(args, spec):
-    """Refuse a cpu job whose suite already runs (or already passed) in the cloud for this same code. cloud-tests
-    decides; when it is missing, slow or broken the job runs as before."""
+    """Refuse a cpu job whose suite already runs (or already passed) in the cloud for this same code (exit 76), or that
+    is the project's full suite when the change reaches only some tests (exit 79). cloud-tests decides; when it is
+    missing, slow or broken the job runs as before."""
     if spec['name'] != CPU_POOL or not os.access(CLOUD_TESTS_BIN, os.X_OK):
         return
     try:
@@ -3384,6 +3391,8 @@ def cloud_guard(args, spec):
         return
     if out.returncode == 3 and out.stdout.strip():
         die(f'heavy-job: no lo lanzo: {out.stdout.strip()}', CLOUD_EXIT)
+    if out.returncode == 4 and out.stdout.strip():
+        die(f'heavy-job: no lo lanzo: {out.stdout.strip()}', AFFECTED_ONLY_EXIT)
 
 
 def cloud_stop_note(pid):

@@ -773,7 +773,8 @@ def cmd_revive(args):
     if providers.machine_standby():
         lines.append('HOLD this machine is on standby (machine-role): no supervisor is woken from here')
         if args.json:
-            print(json.dumps({'targets': targets, 'notes': lines}, ensure_ascii=False, indent=1))
+            print(json.dumps({'targets': targets, 'notes': lines, 'account_switch': None}, ensure_ascii=False,
+                             indent=1))
         else:
             print('\n'.join(lines))
             print('NONE nothing to revive')
@@ -782,7 +783,8 @@ def cmd_revive(args):
     if providers.fallback_of() and not providers.plan_projects_listed():
         lines.append('HOLD fallback mode: no supervisor is woken until the episode ends')
         if args.json:
-            print(json.dumps({'targets': targets, 'notes': lines}, ensure_ascii=False, indent=1))
+            print(json.dumps({'targets': targets, 'notes': lines, 'account_switch': None}, ensure_ascii=False,
+                             indent=1))
         else:
             print('\n'.join(lines))
             print('NONE nothing to revive')
