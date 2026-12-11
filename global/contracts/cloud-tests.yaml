@@ -52,3 +52,22 @@ probes:
     env: {CLOUD_TESTS_STATE: probe-state}
     exit: [0]
     stdout: empty
+  - name: help lists the affected-tests selection
+    args: [--help]
+    exit: [0]
+    contains: ['affected [--base REF]', 'request --affected']
+  - name: affected outside a repository says LOCAL
+    args: [affected]
+    exit: [3]
+    contains: LOCAL
+  - name: affected without a recipe map asks for the full suite
+    repo: demo
+    args: [affected, --worktree]
+    exit: [0]
+    contains: ['FULL suite=full', 'no `affected` map']
+  - name: local-guard lets the full suite run in a project without an affected map
+    repo: demo
+    args: [local-guard, --, make, full]
+    env: {CLOUD_TESTS_STATE: probe-state}
+    exit: [0]
+    stdout: empty
