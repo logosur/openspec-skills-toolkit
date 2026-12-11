@@ -28,6 +28,48 @@ A missing base SHALL be an error, never a pass.
 - **THEN** it exits 1 with the statement of the removed behaviour
 - Tests: `test_behavior_check.py::DiffWithTheBase::*`
 
+### Requirement: Nothing in the test suite is dropped silently
+
+The check SHALL inventory every test method the cloud full suite runs (the roots in `SUITE_ROOTS`), at the working tree
+and at the merge-base, and SHALL be red when, unless an approved waiver names that test:
+- a test method of the base is not at the head;
+- a test that ran at the base is skipped or an expected failure at the head;
+- a test's assertions drop to none or below half.
+
+The same `Class::method` found at the head in another suite file with at least half of the base's assertions SHALL be
+a warning (a moved test). A test already skipped at the base SHALL NOT be a finding and SHALL be counted in the summary.
+A test named by a registered behaviour SHALL be reported once, by its behaviour.
+
+#### Scenario: A test is deleted
+- **GIVEN** a branch that deletes a test method no behaviour names
+- **WHEN** `check --base origin/main` runs
+- **THEN** it exits 1 and names the test as gone
+- Tests: `test_behavior_check.py::SuiteRatchet::test_a_deleted_test_is_red`
+
+#### Scenario: A test moves to another file
+- **GIVEN** a branch that moves a test class to another suite file, keeping its names and assertions
+- **WHEN** `check --base origin/main` runs
+- **THEN** it exits 0 and warns `moved to <path>`
+- Tests: `test_behavior_check.py::SuiteRatchet::test_a_test_that_moved_to_another_file_is_only_a_warning`
+
+#### Scenario: A test is switched off or hollowed
+- **GIVEN** a test that ran at the base and now carries `@skip` or `@expectedFailure`, or lost its assertions
+- **WHEN** `check --base origin/main` runs
+- **THEN** it exits 1 for each, and a test that was already skipped at the base is only counted as `legacy_skips`
+- Tests: `test_behavior_check.py::SuiteRatchet::*`
+
+#### Scenario: A suite test is waived
+- **GIVEN** a removal and a waiver naming the test and the kind (`suite-test`, `suite-skip`, `suite-assertions`)
+- **WHEN** `check` runs on the machine
+- **THEN** it is red until the developer approves that exact entry, and in the cloud it is reported as unverified
+- Tests: `test_behavior_check.py::SuiteWaivers::*`
+
+#### Scenario: Installing a tree that lost a suite test
+- **GIVEN** a target whose last install recorded a suite test, and a tree where it is gone, skipped or hollowed
+- **WHEN** `./install.sh install` runs
+- **THEN** it exits 5 and writes nothing; a snapshot from before the ratchet installs and records the inventory
+- Tests: `test_installer_behavior_gate.py::SuiteGate::*`
+
 ### Requirement: Only the developer waives
 
 A waiver SHALL count on the machine only while the developer's approval records a hash of its exact content. The

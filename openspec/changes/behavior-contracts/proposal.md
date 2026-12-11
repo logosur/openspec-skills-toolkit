@@ -29,6 +29,12 @@ kept it. His standing preference is that an order ships as a detector, a signal 
   - `./install.sh install` refuses with exit code 5 before writing anything. It compares with the snapshot the last
     install recorded.
   - No merge gate: `design` in `tasks.md` says why.
+- **Suite ratchet.** The registry covers only what was listed. The same checker also inventories every test method the
+  cloud full suite runs and compares it with the merge-base:
+  - a test that is gone, newly skipped or expected to fail, or that lost its assertions is red; a test that only moved
+    to another file is a warning;
+  - a test skipped before the change is counted, not reported;
+  - the same waivers and approvals apply, and the install snapshot carries the inventory.
 - **New tests** for behaviours that no test held:
   - `detect`;
   - `doctor` changes nothing;
@@ -46,4 +52,5 @@ kept it. His standing preference is that an order ships as a detector, a signal 
   - the steps in `.claude/cloud-tests.json`, `scripts/cloud/setup.sh` and `scripts/cloud/full-suite.sh`;
   - a section in `README.md`.
 - No product code of `account-switch` or `claude-sessions-sync` changes.
+- `CLAUDE.md` gains one invariant: the check runs green on the machine before a change is merged.
 - Any change to the registry escalates to the full cloud suite, because `scripts/toolkit/**` is in `full_on`.

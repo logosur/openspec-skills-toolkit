@@ -356,7 +356,329 @@ class InstallSnapshot(Repo):
         self.registry(self.behaviors(**{'PB-ONE': None}))
         findings, inventory = bc.install_gate(self.tmp / 'fresh', self.root)
         self.assertEqual(self.reds(findings), [])
-        self.assertEqual(sorted(inventory['probe']['behaviors']), ['PB-TWO'])
+        self.assertEqual(sorted(inventory['contracts']['probe']['behaviors']), ['PB-TWO'])
+
+
+OTHER = textwrap.dedent('''\
+    import unittest
+
+
+    class Other(unittest.TestCase):
+        def test_a(self):
+            self.assertEqual(1, 1)
+            self.assertTrue(True)
+            self.assertIn(1, [1])
+            self.assertFalse(False)
+
+        def test_b(self):
+            self.assertEqual(2, 2)
+            self.assertTrue(True)
+
+        def test_c(self):
+            self.assertTrue(True)
+
+
+    class Mixin:
+        def test_not_run_by_itself(self):
+            self.assertTrue(True)
+    ''')
+
+
+class SuiteRepo(Repo):
+    """The same repository with the test files in a package the suite roots name (`<pkg>/`), and an unregistered file."""
+
+    def setUp(self):
+        super().setUp()
+        self.roots = (f'{self.pkg}/',)
+        self.other_rel = f'{self.pkg}/test_other.py'
+        self.write(f'{self.pkg}/__init__.py', '')
+        self.write(self.other_rel, OTHER)
+        self.commit('package')
+
+    def suite_check(self, base='main', strict=True, stats=None):
+        since = bc.merge_base(self.root, base) if base else None
+        return bc.check(bc.Tree(self.root), bc.Tree(self.root, since) if since else None, strict, stats, self.roots)
+
+    def suite_reds(self, findings):
+        return [f.text for f in findings if f.level == 'RED' and f.contract == 'suite']
+
+    def inventory(self, rev=None):
+        return bc.suite_inventory(bc.Tree(self.root, rev), roots=self.roots)
+
+
+class SuiteInventory(SuiteRepo):
+    def test_the_inventory_of_the_working_tree_and_of_a_commit_agree(self):
+        ids = sorted(f'{self.pkg}/test_{f}' for f in (
+            'other.py::Other::test_a', 'other.py::Other::test_b', 'other.py::Other::test_c',
+            'probe.py::Base::test_inherited', 'probe.py::Probe::test_inherited', 'probe.py::Probe::test_one',
+            'probe.py::Probe::test_two'))
+        working, commit = self.inventory(), self.inventory('HEAD')
+        self.assertEqual(sorted(working.tests), ids)
+        self.assertEqual(sorted(commit.tests), ids)
+        self.assertEqual({k: (v.asserts, v.status) for k, v in working.tests.items()},
+                         {k: (v.asserts, v.status) for k, v in commit.tests.items()})
+        self.assertEqual(working.tests[f'{self.pkg}/test_probe.py::Probe::test_one'].asserts, 4)
+        self.assertEqual(working.broken, set())
+
+    def test_it_follows_what_unittest_discover_finds(self):
+        self.write(f'{self.pkg}/helper.py', OTHER)                    # not test*.py
+        self.write(f'{self.pkg}/data/test_fixture.py', OTHER)         # a folder that is not a package
+        self.write(f'{self.pkg}/sub/__init__.py', '')
+        self.write(f'{self.pkg}/sub/test_deep.py', OTHER)             # a package inside: found
+        self.write(f'{self.pkg}/__pycache__/test_cached.py', OTHER)
+        self.commit('more files')
+        for rev in (None, 'HEAD'):
+            paths = {t.split('::')[0] for t in self.inventory(rev).tests}
+            self.assertEqual(paths, {self.test_rel, self.other_rel, f'{self.pkg}/sub/test_deep.py'}, rev)
+
+    def test_a_file_root_and_a_missing_one(self):
+        suite = bc.suite_inventory(bc.Tree(self.root), roots=(self.test_rel, 'nowhere/test_none.py'))
+        self.assertEqual(len(suite.tests), 4)
+
+    def test_status_and_assertions_are_read_from_the_code(self):
+        self.write(self.other_rel, OTHER + textwrap.dedent('''
+
+            class Marked(unittest.TestCase):
+                @unittest.skip('later')
+                def test_s(self):
+                    self.assertTrue(True)
+
+                @unittest.expectedFailure
+                def test_x(self):
+                    self.assertTrue(False)
+
+                def test_m(self):
+                    if os.environ.get('X'):
+                        self.skipTest('sometimes')
+                    self.assertTrue(True)
+            '''))
+        tests = self.inventory().tests
+        status = {k.split('::', 1)[1]: v.status for k, v in tests.items() if k.startswith(self.other_rel)}
+        self.assertEqual(status['Marked::test_s'], 'skipped')
+        self.assertEqual(status['Marked::test_x'], 'xfail')
+        self.assertEqual(status['Marked::test_m'], 'may-skip')
+        self.assertEqual(status['Other::test_a'], 'ok')
+        self.assertNotIn('Mixin::test_not_run_by_itself', status)
+
+    def test_reading_a_commit_does_not_run_one_git_show_per_file(self):
+        calls = []
+        real = bc.subprocess.run
+
+        def spy(cmd, *a, **kw):
+            calls.append(cmd)
+            return real(cmd, *a, **kw)
+
+        with mock.patch.object(bc.subprocess, 'run', spy):
+            self.assertEqual(len(self.inventory('HEAD').tests), 7)
+        verbs = [c[3] if len(c) > 3 else '' for c in calls]
+        self.assertNotIn('show', verbs)
+        self.assertEqual(verbs.count('cat-file'), 1)
+        self.assertEqual(verbs.count('ls-tree'), 1)
+
+    def test_a_file_that_does_not_parse_is_listed_as_broken(self):
+        self.write(self.other_rel, 'def broken(:\n')
+        suite = self.inventory()
+        self.assertEqual(suite.broken, {self.other_rel})
+        self.assertFalse(any(t.startswith(self.other_rel) for t in suite.tests))
+
+    def test_the_real_roots_are_the_ones_the_cloud_full_suite_runs(self):
+        from scripts.toolkit.paths import REPO_ROOT
+        full = (REPO_ROOT / 'scripts/cloud/full-suite.sh').read_text()
+        for root in bc.SUITE_ROOTS:
+            self.assertIn(root.rstrip('/'), full)
+        self.assertIn('discover -s scripts/toolkit/tests -t .', full)
+
+
+class SuiteRatchet(SuiteRepo):
+    def red_ids(self, findings, kind):
+        return sorted(f.test for f in findings if f.level == 'RED' and f.kind == kind)
+
+    def test_a_deleted_test_is_red(self):
+        self.branch()
+        self.write(self.other_rel, OTHER.replace('    def test_c(self):\n        self.assertTrue(True)\n', ''))
+        self.commit('drop test_c')
+        findings = self.suite_check()
+        self.assertEqual(self.red_ids(findings, 'suite-test'), [f'{self.other_rel}::Other::test_c'])
+        self.assertIn('the test is gone', self.suite_reds(findings)[0])
+
+    def test_a_deleted_file_loses_each_of_its_tests(self):
+        self.branch()
+        (self.root / self.other_rel).unlink()
+        self.commit('drop the file')
+        self.assertEqual(len(self.red_ids(self.suite_check(), 'suite-test')), 3)
+
+    def test_a_test_that_moved_to_another_file_is_only_a_warning(self):
+        self.branch()
+        (self.root / self.other_rel).unlink()
+        self.write(f'{self.pkg}/test_moved.py', OTHER)
+        self.commit('move the file')
+        findings = self.suite_check()
+        self.assertEqual(self.suite_reds(findings), [])
+        moved = [f.text for f in findings if f.level == 'WARN' and 'moved to' in f.text]
+        self.assertEqual(len(moved), 3, moved)
+        self.assertIn(f'moved to {self.pkg}/test_moved.py', moved[0])
+
+    def test_a_moved_test_that_lost_half_its_assertions_is_gone(self):
+        self.branch()
+        (self.root / self.other_rel).unlink()
+        self.write(f'{self.pkg}/test_moved.py', OTHER.replace('self.assertIn(1, [1])\n', '')
+                   .replace('self.assertFalse(False)\n', '').replace('self.assertTrue(True)\n', 'pass\n', 1))
+        self.commit('move and hollow')
+        gone = self.red_ids(self.suite_check(), 'suite-test')
+        self.assertEqual(gone, [f'{self.other_rel}::Other::test_a'])
+
+    def test_a_test_that_ran_and_is_now_skipped_or_an_expected_failure_is_red(self):
+        self.branch()
+        self.write(self.other_rel, OTHER.replace('    def test_a(self)', "    @unittest.skip('later')\n    def test_a(self)")
+                   .replace('    def test_b(self)', '    @unittest.expectedFailure\n    def test_b(self)'))
+        self.commit('switch off')
+        findings = self.suite_check()
+        self.assertEqual(self.red_ids(findings, 'suite-skip'),
+                         [f'{self.other_rel}::Other::test_a', f'{self.other_rel}::Other::test_b'])
+
+    def test_a_test_that_was_already_skipped_is_counted_not_reported(self):
+        self.write(self.other_rel, OTHER.replace('    def test_a(self)', "    @unittest.skip('old')\n    def test_a(self)"))
+        self.commit('a legacy skip')
+        self.branch()
+        self.write('src/a.txt', 'x')
+        self.commit('work')
+        stats = {}
+        findings = self.suite_check(stats=stats)
+        self.assertEqual(self.suite_reds(findings), [])
+        self.assertEqual(stats, {'suite_tests': 7, 'legacy_skips': 1})
+
+    def test_a_test_that_can_now_skip_itself_only_warns(self):
+        self.branch()
+        self.write(self.other_rel, OTHER.replace('        self.assertTrue(True)\n\n    def test_c',
+                                                 "        self.assertTrue(True)\n        if self.id():\n            self.skipTest('x')\n\n    def test_c"))
+        self.commit('skip sometimes')
+        findings = self.suite_check()
+        self.assertEqual(self.suite_reds(findings), [])
+        self.assertTrue(any(f.level == 'WARN' and 'can now skip itself' in f.text for f in findings))
+
+    def test_assertions_to_zero_or_below_half_are_red_and_a_smaller_drop_warns(self):
+        self.branch()
+        self.write(self.other_rel, OTHER.replace('        self.assertIn(1, [1])\n        self.assertFalse(False)\n', '')
+                   .replace('        self.assertEqual(2, 2)\n        self.assertTrue(True)\n', '        pass\n'))
+        self.commit('hollow')
+        findings = self.suite_check()
+        self.assertEqual(self.red_ids(findings, 'suite-assertions'), [f'{self.other_rel}::Other::test_b'])
+        self.assertEqual(len(self.suite_reds(findings)), 1)
+        self.assertTrue(any(f.level == 'WARN' and 'test_a: its assertions went from 4 to 2' in f.text for f in findings))
+        self.write(self.other_rel, OTHER.replace('        self.assertFalse(False)\n', ''))
+        self.commit('trim one')
+        findings = self.suite_check()
+        self.assertEqual(self.suite_reds(findings), [])
+        self.assertTrue(any(f.level == 'WARN' and 'from 4 to 3' in f.text for f in findings))
+
+    def test_a_test_a_behaviour_names_is_reported_once_by_the_behaviour(self):
+        self.branch()
+        self.write(self.test_rel, TESTS.replace("        self.assertTrue(True)\n        self.assertIn(1, [1])\n"
+                                                "        self.assertFalse(False)\n", ''))
+        self.commit('hollow a registered test')
+        findings = self.suite_check()
+        reds = self.reds(findings)
+        self.assertEqual(len(reds), 1, reds)
+        self.assertIn('its assertions went from 4 to 1', reds[0])
+        self.assertEqual(self.suite_reds(findings), [])
+
+    def test_a_file_that_stops_parsing_is_one_red_not_one_per_test(self):
+        self.branch()
+        self.write(self.other_rel, 'def broken(:\n')
+        self.commit('break it')
+        reds = self.suite_reds(self.suite_check())
+        self.assertEqual(len(reds), 1, reds)
+        self.assertIn('does not parse (3 tests of the base cannot run)', reds[0])
+
+    def test_the_summary_line_counts_the_suite_and_the_legacy_skips(self):
+        self.write(self.other_rel, OTHER.replace('    def test_a(self)', "    @unittest.skip('old')\n    def test_a(self)"))
+        self.commit('a legacy skip')
+        self.branch()
+        self.write('src/a.txt', 'x')
+        self.commit('work')
+        with mock.patch.object(bc, 'SUITE_ROOTS', self.roots):
+            code, out = self.cli('check', '--base', 'main')
+            self.assertEqual(code, 0, out)
+            self.assertIn('suite_tests=7 legacy_skips=1 findings=0 base=main', out)
+            code, out = self.cli('check')
+            self.assertIn('suite_tests=7 findings=0', out)
+            self.assertNotIn('legacy_skips', out)
+
+
+class SuiteWaivers(SuiteRepo):
+    def lose_test_c_with_a_waiver(self, **over):
+        self.branch()
+        self.write(self.other_rel, OTHER.replace('    def test_c(self):\n        self.assertTrue(True)\n', ''))
+        waiver = {'id': 'SW-1', 'what': 'suite-test', 'test': f'{self.other_rel}::Other::test_c', 'reason': 'obsolete',
+                  'order': 'quítalo'}
+        waiver.update(over)
+        self.write(f'{bc.REGISTRY_REL}/waivers.yaml', json.dumps({'waivers': [waiver]}))
+        self.commit('drop test_c with a waiver')
+        return waiver
+
+    def present(self):
+        return True, 30
+
+    def test_an_unapproved_suite_waiver_is_red_on_the_machine_and_unverified_in_the_cloud(self):
+        self.lose_test_c_with_a_waiver()
+        reds = self.suite_reds(self.suite_check())
+        self.assertEqual(len(reds), 1, reds)
+        self.assertIn('waiver SW-1 is not approved by the developer', reds[0])
+        cloud = self.suite_check(strict=False)
+        self.assertEqual(self.suite_reds(cloud), [])
+        self.assertTrue(any(f.level == 'UNVERIFIED' and 'SW-1' in f.text for f in cloud))
+
+    def test_an_approved_suite_waiver_waives_it_and_a_changed_entry_loses_the_approval(self):
+        waiver = self.lose_test_c_with_a_waiver()
+        code, out = self.cli('approve', 'SW-1', '--note', 'quítalo', presence=self.present)
+        self.assertEqual(code, 0, out)
+        findings = self.suite_check()
+        self.assertEqual(self.suite_reds(findings), [])
+        self.assertTrue(any(f.level == 'WAIVED' and 'quítalo' in f.text for f in findings))
+        waiver['reason'] = 'something else'
+        self.write(f'{bc.REGISTRY_REL}/waivers.yaml', json.dumps({'waivers': [waiver]}))
+        self.assertEqual(len(self.suite_reds(self.suite_check())), 1)
+
+    def test_a_waiver_for_one_test_does_not_cover_another_or_another_kind(self):
+        self.lose_test_c_with_a_waiver(what='suite-skip')
+        self.assertEqual(len(self.suite_reds(self.suite_check(strict=False))), 1)
+        self.write(f'{bc.REGISTRY_REL}/waivers.yaml', json.dumps({'waivers': [
+            {'id': 'SW-1', 'what': 'suite-test', 'test': f'{self.other_rel}::Other::test_b', 'reason': 'r', 'order': 'o'}]}))
+        self.assertEqual(len(self.suite_reds(self.suite_check(strict=False))), 1)
+
+    def test_a_suite_waiver_keeps_the_strict_keys_and_names_its_test(self):
+        self.write(f'{bc.REGISTRY_REL}/waivers.yaml', json.dumps({'waivers': [
+            {'id': 'SW-1', 'what': 'suite-test', 'reason': 'r', 'order': 'o'},
+            {'id': 'SW-2', 'what': 'suite-test', 'test': 'a.py::A::test_a', 'reason': 'r', 'order': 'o', 'extra': 1}]}))
+        reds = self.reds(self.check(base=None))
+        self.assertTrue(any('SW-1: a `suite-test` waiver names its `test`' in r for r in reds), reds)
+        self.assertTrue(any('SW-2: unknown keys' in r for r in reds), reds)
+
+    def test_waive_writes_one_entry_per_suite_test_and_refuses_an_unknown_one(self):
+        self.branch()
+        self.write(self.other_rel, OTHER.replace('    def test_c(self):\n        self.assertTrue(True)\n', ''))
+        self.commit('drop test_c')
+        test_c, test_b = f'{self.other_rel}::Other::test_c', f'{self.other_rel}::Other::test_b'
+        with mock.patch.object(bc, 'SUITE_ROOTS', self.roots):
+            code, out = self.cli('waive', '--suite-test', f'{self.other_rel}::Other::test_nothing', '--reason', 'r',
+                                 '--order', 'o', '--base', 'main')
+            self.assertEqual(code, 1, out)
+            self.assertIn('not a test of the suite', out)
+            code, out = self.cli('waive', '--suite-test', test_c, '--suite-test', test_b, '--skip', '--reason', 'r',
+                                 '--order', 'o', '--base', 'main')
+            self.assertEqual(code, 0, out)
+            code, out = self.cli('waive', '--suite-test', test_c, '--reason', 'obsolete', '--order', 'quítalo',
+                                 '--base', 'main')
+            self.assertEqual(code, 0, out)
+        reg = bc.load_registry(bc.Tree(self.root))
+        self.assertEqual(reg.problems, [])
+        self.assertEqual(sorted((w['what'], w['test']) for w in reg.waivers),
+                         sorted([('suite-skip', test_b), ('suite-skip', test_c), ('suite-test', test_c)]))
+        reds = self.suite_reds(self.suite_check())
+        self.assertEqual(len(reds), 1, reds)
+        self.assertIn('is not approved by the developer', reds[0])
+        code, out = self.cli('waive', '--skip', '--reason', 'r', '--order', 'o')
+        self.assertEqual(code, 1, out)
 
 
 class ShippedRegistry(unittest.TestCase):
