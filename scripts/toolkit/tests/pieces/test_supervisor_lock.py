@@ -1779,6 +1779,18 @@ print(lock._module('providers').fallback_of())
         self.write_fallback(mode='anthropic')
         self.assertEqual(self.finish(second), 'FALLBACK_END 4 runs=none held=none')
 
+    def test_fallback_run_signal_carries_the_honest_reason_tokens(self):
+        out = self.python(LOADER + '''
+lock = load('supervisor_lock')
+watch = lock._module('watch')
+for status, reason in (('failed', 'model_failed'), ('blocked', 'credential'), ('failed', 'check_failed')):
+    print(watch.run_signal('r1', {'status': status, 'reason': reason}, {'outcome': status}))
+print(watch.run_signal('r2', {'status': 'failed', 'reason': 'Not logged in'}, {'outcome': 'failed'}))
+''')
+        self.assertEqual(out.strip().splitlines(), ['FALLBACK_RUN r1 failed model_failed', 'FALLBACK_RUN r1 blocked credential',
+                                                    'FALLBACK_RUN r1 failed check_failed',
+                                                    'FALLBACK_RUN r2 failed untrusted_text'])
+
     def test_fallback_watch_events_pass_the_guard_filter(self):
         out = self.python(LOADER + '''
 lock = load('supervisor_lock')
