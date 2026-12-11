@@ -5,7 +5,9 @@ summary: >-
   sidebar lists the same sessions, which continue the same conversations, and the projects of the Code tab keep
   the order they were dragged into; and account-switch makes the
   switch transparent: it notices it, asks for the CLI and routines logins that are needed and hands the
-  sessions the old account left stopped to one session that resumes them.
+  sessions the old account left stopped (and the open ones that lost Remote Control at the logout) to one
+  session that resumes them; `account-switch audit` then checks, read-only, that the records, the resumed
+  sessions, Remote Control, the Code-tab sidebar and the projects order are as before the switch.
 requires:
   python: "3.10"
   os: linux
