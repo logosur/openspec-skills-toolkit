@@ -114,7 +114,7 @@ def holder_note(cwd):
     waiting supervisor cannot count on that project answering for it."""
     if not isinstance(cwd, str) or not cwd:
         return ''
-    if providers.pause_of(cwd) or providers.fallback_of():   # in a fallback episode no session answers either
+    if providers.pause_of(cwd) or providers.fallback_of(project=cwd):   # in a fallback episode no session answers either
         return ' holder paused'
     from . import lock as lock_mod
     locks = [lock for lock in lock_mod.all_lock_files() if lock_mod.lock_still_supervises(lock)]
@@ -159,7 +159,7 @@ def heavy_events(project, state, now=None):
         if not waiting:
             # Nobody queues behind it, so no decision is owed and nothing is asked of the holder: a job that holds a
             # slot and is stalled by heavy-job's own constants is only reported to its project's supervisor.
-            if stalled and not (providers.pause_of(j.get('cwd')) or providers.fallback_of()):
+            if stalled and not (providers.pause_of(j.get('cwd')) or providers.fallback_of(project=j.get('cwd'))):
                 # its own announcement key: when somebody queues later, the line that owes a decision is not held back
                 # by the 120 min that this informative one was announced for
                 items.append((f'S{j.get("pid")}@{j.get("started")}#{fairness.generation(key, "decisions", entry["job"])}:idle',
@@ -170,7 +170,7 @@ def heavy_events(project, state, now=None):
         mine_repo = fairness.repo_of(j.get('cwd'), view['repos'])
         everything = pool['repo'] is not None and pool['repo'] == mine_repo
         streak = pool['streak_s'] if everything else 0
-        paused = bool(providers.pause_of(j.get('cwd')) or providers.fallback_of())
+        paused = bool(providers.pause_of(j.get('cwd')) or providers.fallback_of(project=j.get('cwd')))
         needs = not paused and ((everything and streak >= SLOT_DECISION_AFTER_S) or stalled)
         if held < SLOTHELD_AFTER_S and not needs:
             continue

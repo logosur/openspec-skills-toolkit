@@ -355,6 +355,13 @@ def _report_held(entry: dict):
         with open(os.path.join(root, "state.json")) as fh:
             state = json.load(fh)
         written = state.get("written_at") if isinstance(state, dict) else None
+        if isinstance(checkout, str) and checkout:
+            try:
+                from fallback_mode import plan   # a project that stays on the plan ignores an episode
+                if plan.plan_project(checkout):
+                    return None
+            except Exception:
+                pass
         fresh_s = _load_config("fallback-mode", {"state_max_age_s": 600})["state_max_age_s"]
         if isinstance(state, dict) and state.get("mode") == "fallback" and isinstance(written, (int, float)) \
                 and isinstance(fresh_s, (int, float)) and abs(time.time() - written) <= fresh_s:

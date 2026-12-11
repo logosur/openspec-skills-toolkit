@@ -124,6 +124,10 @@ las sesiones del plan y se reencola solo si hay otro episodio.
 
 ## Qué sigue haciendo la supervisora y qué no
 
+- **Un proyecto de `plan_projects`** (lista de la máquina en la configuración del módulo, nombres o rutas) ignora el
+  episodio: ni `FALLBACK` ni retención de avisos, despertares o nudges, y todo lo de abajo no se le aplica. Existe para
+  que el propio toolkit se pueda arreglar y mejorar mientras la máquina espera al plan.
+
 - **Decide con los documentos** (reglas del proyecto, `Decisiones.md`, memorias) y anota cada decisión con su fuente.
   Lo que no zanjan, con la opción más reversible, anotada para el panel.
 - **No usa** asesor, subagentes, sesiones nuevas ni mensajes a otras sesiones, salvo la revisión marcada de arriba.

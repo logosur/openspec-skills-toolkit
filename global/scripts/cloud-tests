@@ -233,6 +233,20 @@ def fallback_mode(now=None):
     except (OSError, ValueError, TypeError, KeyError):
         return False
 
+
+def plan_project(cwd):
+    """True when `cwd` belongs to a project the machine lists in `plan_projects` of the fallback-mode config: it keeps
+    using the plan during an episode. Any doubt (no module, no listing, an unreadable directory) answers False."""
+    try:
+        lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib')
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from fallback_mode import plan
+        return plan.plan_project(cwd)
+    except Exception:
+        return False
+
+
 # 2026-11-19: the account's 5-hour limit cut two projects' runners mid-suite, twice in one night. Past the deadline the
 # runner was taken for mute, a fresh one was launched inside the limit and died at once, and the run expired: the
 # supervisor ran the suite locally and four stopped cloud sessions were left in the sidebar. The result of that expired
@@ -3682,7 +3696,7 @@ def main():
         argv, after = argv[:i], argv[i + 1:]
     args = ap.parse_args(argv)
     args.argv = after
-    if args.cmd in ('check', 'request', 'build') and fallback_mode():
+    if args.cmd in ('check', 'request', 'build') and fallback_mode() and not plan_project(args.repo or os.getcwd()):
         die(3, 'LOCAL fallback mode')
     if args.cmd == 'self-test':
         sys.exit(self_test())

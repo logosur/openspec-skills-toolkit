@@ -101,7 +101,7 @@ def eligible(lock):
     """A lock whose sessions must have Remote Control: the option is on and its project is neither paused nor in
     fallback mode (a paused project is left still, Remote Control included)."""
     return bool(settings.RC_ALWAYS and lock.get('session_id') and lock.get('project')
-                and not providers.pause_of(lock.get('checkout')) and not providers.fallback_of())
+                and not providers.pause_of(lock.get('checkout')) and not providers.fallback_of(project=lock.get('checkout')))
 
 
 def sessions_of(lock, records):
@@ -554,7 +554,7 @@ def events(project):
     for a session this line names); sessions already signalled that have a process are named again in the line, but
     never one that still waits for its wake. Never raises."""
     try:
-        if not settings.RC_ALWAYS or providers.pause_of(project.get('checkout')) or providers.fallback_of():
+        if not settings.RC_ALWAYS or providers.pause_of(project.get('checkout')) or providers.fallback_of(project=project.get('checkout')):
             return []
         key = project['key']
         lock = lock_mod.Store().read(key)
