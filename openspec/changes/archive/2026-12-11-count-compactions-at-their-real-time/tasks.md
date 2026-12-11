@@ -123,5 +123,14 @@ scripts.toolkit.tests.pieces.test_session_recycling_detector scripts.toolkit.tes
 
 ## 5. Integration (the supervisor's)
 
-- [ ] 5.1 The `full` cloud suite on the pushed branch. Check: a green `cloud-tests result <run>` for the branch head.
-- [ ] 5.2 Integration into develop and main. Check: the merge commits name the branch head of 5.1.
+- [x] 5.1 The `full` cloud suite on the pushed branch. Check: a green `cloud-tests result <run>` for the branch head.
+      Evidence: cloud run `20261211-022545-489a`, sha `c5d4feed8e58`, tree `365027f61d96`: "full-suite: tests=4828 failures=0
+      errors=0 steps_failed=0", in 2029 s. The run before it, `20261211-012757-5afa` on `4594caf`, was red (4828 tests,
+      1 failure, 1 error): `ReserveChangeLogTest` looked for the reserve-mode entry as the first one of `cambios.md`,
+      and this change's entry (4.2) is now the first. Fixed in `c5d4fee`, where the test finds the entry by its title;
+      no assertion was touched.
+- [x] 5.2 Integration into develop and main. Check: the merge commits name the branch head of 5.1.
+      Evidence: PR 188 merged into develop as `7da1966`, whose second parent is `c5d4fee`, the head of 5.1; PR 189 merged
+      into main as `a98b2ae`. Both trees are `365027f61d96`, the one the cloud proved. Installed on the machine on
+      2026-12-11 at 03:01: `install.sh drift` reports in-sync 441, `skill-lint` reports ok 0, and `cmp` matches on
+      `ctxread.py` and `recycle.py`.
