@@ -2,7 +2,8 @@
 
 - [x] 1.1 List the account-switch promises and map each to its tests (`scripts/toolkit/behaviors/accounts.yaml`)
 - [x] 1.2 Compare the installed copies with the repository, read only
-- [x] 1.3 Find what a later commit weakened: Remote Control after a switch (a6f084d)
+- [x] 1.3 Find what a later commit weakened: Remote Control after a switch (a6f084d). Measured on a real switch, the app
+  links it again by itself when a session runs a turn; the hole was the idle sessions that run none
 
 ## 2. Tests for unprotected behaviours
 
@@ -24,10 +25,12 @@
   The cloud run on the PR and the install gate cover the gap.
 - [x] 3.6 Docs: `README.md` section and `scripts/toolkit/behaviors/README.md`
 
-## 4. Broken behaviour
+## 4. Remote Control after a switch
 
-- [x] 4.1 Failing test for Remote Control after a switch, in its own last commit (`test_account_switch_remote_control_regression.py`)
-- [ ] 4.2 The owner of `account-switch` makes it pass
+- [x] 4.1 A failing test showed the gap; it asked for a text the measurement showed was not needed, so it was removed
+- [x] 4.2 The fix is the account-switch change that wakes idle sessions with a short notice, under an admission; the registry
+  entry `AS-REMOTE-CONTROL` and its sibling entries now protect it
+- [x] 4.3 Register what the two fixes of the account switch promise (project order, Remote Control, audit, sidebar plan)
 
 ## 5. Suite ratchet
 
