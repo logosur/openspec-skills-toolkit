@@ -35,10 +35,13 @@ tener que reanudarlas una a una.
 - **Remote Control** (2026-12-11): al salir de la cuenta, la app lo apaga en todas las sesiones y solo lo vuelve a
   enlazar cuando cada una ejecuta un turno. Una sesión abierta y quieta que no entra en ningún caso anterior lo perdía
   para siempre. `account-switch` la anota como «remote» y le envía un aviso corto que solo pide contestar con una
-  palabra; ese turno basta. Solo si la app lo volvería a activar (el ajuste de esa sesión o el de la app).
+  palabra; ese turno basta. Solo si la app lo volvería a activar, nunca a las que recupera su supervisora, y con
+  admisión: las más recientes, 6 por cambio, 2 cada 2 min si `heavy-job memory` lo permite (`remote-next`).
+  Las demás quedan aplazadas con su motivo, y eso no es una diferencia.
 - **Auditoría** (2026-12-11): tras reanudar, `account-switch audit --notify` comprueba sin cambiar nada que todo quedó
   como antes (registros, sesiones cargadas y reanudadas, Remote Control, barra lateral, orden de proyectos) y avisa si
-  no. Las secciones de la barra lateral las aplica una sesión en Bypass permissions con `account-switch sidebar-plan`.
+  no. Las secciones de la barra lateral las aplica la supervisora que recibe el aviso (`sidebar-plan --claim`); si
+  nadie lo hace en 30 min, se le avisa a él con la orden que las aplica.
 - Si la cuenta nueva tampoco tiene uso, el cambio espera a que vuelva (`not_before`) y nadie lo reclama antes.
 - **Si la tarea de reanudación falla, la rescata otra tarea, sin pedirle nada a él** (2026-12-11: la app arrancó la
   tarea sin darle su encargo y se le pidió abrir una sesión). La tarea de la app que reanima supervisoras, que corre en
