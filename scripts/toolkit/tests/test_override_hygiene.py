@@ -63,7 +63,7 @@ class ProbesIgnoreTheMachineConfig(base.Sandbox):
         self.assertIs(live['enabled'], True)                  # the machine really runs with it on
         code, out = self.verify()
         self.assertEqual(code, 0, out)
-        self.assertNotIn('0 probe(s)', out)
+        self.assertNotRegex(out, r'(?<!\d)0 probe\(s\)')
 
 
 if __name__ == '__main__':
