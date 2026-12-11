@@ -6,6 +6,7 @@ example.com addresses, documentation IP ranges and made-up users.
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -41,12 +42,12 @@ class RedactText(unittest.TestCase):
         self.assertEqual(self.r('connect(8.8.4.4:443)'), 'connect(<ip>:443)')
 
     def test_private_loopback_and_documentation_ipv4_stay(self):
-        for ip in ('10.1.2.3', '172.16.0.9', '172.31.255.1', '192.168.0.1', '127.0.0.1', '169.254.1.1', '100.64.0.1',
-                   '0.0.0.0', '192.0.2.10', '198.51.100.7', '203.0.113.200'):
+        for ip in ('10.1.2.3', '172.16.0.9', '172.31.255.1', '192.168.0.1', '127.0.0.1', '169.254.1.1',
+                   '0.0.0.0', '192.0.2.10', '198.51.100.7', '203.0.113.200', '255.255.255.255'):
             self.assertEqual(self.r(f'host {ip} up'), f'host {ip} up', ip)
 
     def test_longer_dotted_numbers_are_not_addresses(self):
-        for text in ('version 8.8.8.8.8', 'Chrome/120.0.6099.109', 'v1.2.3.4-beta', 'x8.8.8.8', '1.2.3.456'):
+        for text in ('version 8.8.8.8.8', 'Chrome/120.0.6099.109', 'v1.2.3.4-beta', 'x8.8.8.8', '1.2.3.4567'):
             self.assertEqual(self.r(text), text, text)
 
     def test_ipv6(self):
@@ -71,6 +72,146 @@ class RedactText(unittest.TestCase):
         once = self.r(text)
         self.assertEqual(self.r(once), once)
         self.assertEqual(self.r(text), once)
+
+
+# --------------------------------------------------------------------------------- the scanner's generic rules
+# scripts/privacy-check.py is what runs over the public history. These tests use its own rules (loaded from the pattern
+# file, no copy) to check that nothing it flags survives the redaction. The fixtures are assembled from pieces so this
+# file never holds a literal the scanner would flag.
+
+def load_scanner_rules():
+    spec = importlib.util.spec_from_file_location('privacy_check_under_test', str(REPO_ROOT / 'scripts/privacy-check.py'))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses look their module up here
+    spec.loader.exec_module(module)
+    return {p.id: p for p in module.load_patterns(REPO_ROOT)}
+
+
+def flagged(rules, rule, text):
+    """What the scanner's generic `rule` reports in `text` (its own allow-list of the rule applied, nothing else)."""
+    pattern = rules[rule]
+    return [m.group(0) for m in pattern.regex.finditer(text) if not any(a.search(m.group(0)) for a in pattern.allow)]
+
+
+NAME = 'jd' + 'oe'
+SEP = '/'
+
+
+def path(*parts):
+    return SEP.join(parts)
+
+
+def home(name=NAME, root='home', *rest):
+    return path('', root, name, *rest)
+
+
+def dotted(*octets):
+    return '.'.join(str(o) for o in octets)
+
+
+MAIL = '@'.join(('jo.doe', 'mail.' + 'org'))
+
+# Every character the old home-path lookbehind refused, a few it accepted, and the dots of a progress line.
+GLUE = ('', ' ', '.', '......s...', '/', '~', '-', 'a', 'Z', '7', '_', "'", '=', '(', ':', '\\')
+
+HOME_SAMPLES = (
+    [pre + home(NAME, root, 'repo', 'a.py') for pre in GLUE for root in ('home', 'Users')]
+    + [pre + home(NAME, root) + post for pre in GLUE for root in ('home', 'Users') for post in ('', ')', ',', ' x', ':3')]
+    + [home(NAME + '.' + NAME, 'home', 'x'), home('J-' + NAME + '_1', 'Users', 'x'), home('_' + NAME, 'home'),
+       home(NAME, 'Home', 'x'), home(NAME, 'users', 'x'), home(NAME, 'HOME', 'x'), '/' + home(NAME, 'home', 'x'),
+       path('', 'tmp', 'project-override-ab12cd') + home(NAME, 'home', 'demo', '.claude', 'x.json')]
+)
+
+
+class RedactMatchesScanner(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.rules = load_scanner_rules()
+        cls.r = staticmethod(load_kit().redact_text)
+
+    def assertClean(self, rule, sample):
+        self.assertTrue(flagged(self.rules, rule, sample), 'the sample is not a finding to begin with: ' + sample)
+        out = self.r(sample)
+        self.assertEqual(flagged(self.rules, rule, out), [], f'{sample!r} -> {out!r}')
+        self.assertEqual(self.r(out), out, 'not idempotent: ' + repr(sample))
+
+    def test_the_two_leaked_shapes(self):
+        glued = '......s...' + home(NAME, 'home', 'some-repo', 'scripts', 'tests', 'test_x.py')
+        self.assertEqual(self.r(glued), '......s...' + home('<user>', 'home', 'some-repo', 'scripts', 'tests', 'test_x.py'))
+        nested = "name='" + path('', 'tmp', 'project-override-ab12cd') + home(NAME, 'home', 'demo', '.claude', 'x.json') + "' mode='r'"
+        self.assertEqual(self.r(nested), "name='" + path('', 'tmp', 'project-override-ab12cd') + home('<user>', 'home', 'demo', '.claude', 'x.json') + "' mode='r'")
+
+    def test_a_home_path_at_the_start_of_a_path_still_becomes_a_tilde(self):
+        self.assertEqual(self.r('cd ' + home(NAME, 'home', 'proj')), 'cd ~/proj')
+        self.assertEqual(self.r("path='" + home(NAME, 'Users') + "'"), "path='~'")
+
+    def test_no_home_path_is_left_for_the_scanner(self):
+        for sample in HOME_SAMPLES:
+            with self.subTest(sample=sample):
+                self.assertClean('home-path', sample)
+
+    def test_the_names_the_scanner_exempts_stay(self):
+        for name in ('user', 'runner', '<user>', '$HOME'):
+            sample = 'x' + home(name, 'home', 'a')
+            self.assertEqual(self.r(sample), sample, sample)
+
+    def test_no_email_is_left_for_the_scanner(self):
+        glue = GLUE + ('<', '"', '[', '+', '%', '0')
+        samples = [pre + MAIL + post for pre in glue for post in ('', '.', '-x', ')', ',', '...', '1')]
+        samples += [MAIL.replace('mail.', sub) for sub in ('a.b.c.', 'x-y.', 'xn--p1ai.', '1.2.')]
+        samples += [MAIL.upper(), '_' + MAIL, MAIL.replace('.org', '.museum'), MAIL.replace('.org', '.c0m.org')]
+        for sample in samples:
+            if flagged(self.rules, 'email', sample):
+                with self.subTest(sample=sample):
+                    self.assertClean('email', sample)
+
+    def test_no_ipv4_is_left_for_the_scanner(self):
+        firsts = (0, 1, 8, 9, 10, 11, 100, 126, 127, 128, 168, 169, 172, 173, 191, 192, 193, 198, 199, 223, 224, 239, 240, 254, 255, 256, 300, 999)
+        seconds = (0, 1, 2, 15, 16, 18, 19, 31, 32, 51, 64, 100, 127, 168, 254, 255, 256)
+        samples = [dotted(a, b, c, 1) for a in firsts for b in seconds for c in (0, 2, 100, 256)]
+        samples += [dotted('08', 8, 8, 8), dotted(8, '08', 8, 8), dotted(8, 8, 8, '008'), dotted('001', 2, 3, 4), dotted(1, 2, 3, 456)]
+        samples += [pre + dotted(8, 8, 8, 8) + post for pre in ('', ' ', '/', '~', '-', '(', ':', '=') for post in ('', '.', '-', '/', ')', ':443', '....')]
+        samples += [pre + dotted(100, 64, 0, 1) + post for pre in ('', ' ', '/', '(') for post in ('', '.', ')', ':80')]
+        found = 0
+        for sample in samples:
+            if flagged(self.rules, 'ipv4-public', sample):
+                found += 1
+                with self.subTest(sample=sample):
+                    self.assertClean('ipv4-public', sample)
+        self.assertGreater(found, 1000)
+
+    def test_scanner_flagged_addresses_the_kit_used_to_keep_are_redacted(self):
+        for ip in (dotted(100, 64, 0, 1), dotted(100, 127, 1, 1), dotted(192, 0, 0, 1), dotted(198, 18, 0, 1), dotted(240, 0, 0, 1),
+                   dotted(1, 2, 3, 456), dotted(256, 1, 1, 1), dotted('08', 8, 8, 8)):
+            self.assertEqual(self.r('host ' + ip + ' up'), 'host <ip> up', ip)
+
+    def test_the_kit_keeps_the_scanner_rules_it_mirrors(self):
+        kit = load_kit()
+        self.assertEqual(kit.SCANNED_HOME_RE.pattern, self.rules['home-path'].regex.pattern)
+        self.assertEqual(kit.SCANNED_HOME_RE.flags & re.I, self.rules['home-path'].regex.flags & re.I)
+        self.assertEqual(kit.SCANNED_IPV4_RE.pattern, self.rules['ipv4-public'].regex.pattern)
+        self.assertEqual(tuple(a.pattern for a in kit.SCANNED_IPV4_ALLOW), tuple(a.pattern for a in self.rules['ipv4-public'].allow))
+        self.assertEqual(tuple(a.flags & re.I for a in kit.SCANNED_IPV4_ALLOW), tuple(a.flags & re.I for a in self.rules['ipv4-public'].allow))
+
+    def test_redaction_is_idempotent_on_everything_above(self):
+        for sample in HOME_SAMPLES + [MAIL, dotted(8, 8, 8, 8), dotted(100, 64, 0, 1), dotted(1, 2, 3, 456)]:
+            once = self.r(sample)
+            self.assertEqual(self.r(once), once, sample)
+
+    def test_a_global_ipv6_glued_to_a_tag_or_a_tilde_is_still_redacted(self):
+        v6 = '2606:4700:4700::1111'
+        self.assertEqual(self.r('<h>' + v6 + '</h>'), '<h><ip></h>')
+        self.assertEqual(self.r('~' + v6), '~<ip>')
+        self.assertEqual(self.r('<h>' + home(NAME, 'home', 'x')), '<h>~/x')
+
+    def test_a_placeholder_never_opens_a_new_match_on_a_second_pass(self):
+        # `<user>`, `<ip>` and `~` end a replacement; what follows them must not read as the start of a path or an address.
+        samples = [home(NAME) + home(NAME, 'Users', 'x'), home(NAME, 'home', 'x', 'Users', '>') + home(NAME) + '<<',
+                   dotted(100, 64, 0, 1) + '::7', home(NAME) + '::1a', MAIL + home(NAME, 'home', 'x'),
+                   path('', 'tmp') + home(NAME, 'home', 'a') + home(NAME, 'home', 'b')]
+        for sample in samples:
+            once = self.r(sample)
+            self.assertEqual(self.r(once), once, sample)
 
 
 class RedactResult(unittest.TestCase):
