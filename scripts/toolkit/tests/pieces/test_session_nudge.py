@@ -136,7 +136,7 @@ class NudgeTestCase(unittest.TestCase):
 
     # ------------------------------------------------------------ builders
     def session(self, status='waiting', records=(), name='Trabajo', bypass=True, archived=False,
-                token='tok-1', key_proc='proc-1', with_socket=True, pid=None, echo=True):
+                token='tok-1', key_proc='proc-1', with_socket=True, pid=None, echo=True, cwd='/work/proj'):
         """Create one live fake session; records are (type, extra dict, content list, epoch) tuples."""
         self.count += 1
         cli = f'00000000-0000-0000-0000-{self.count:012d}'
@@ -144,7 +144,7 @@ class NudgeTestCase(unittest.TestCase):
         pid = pid or os.getpid()
         base = os.path.join(self.dirs['sessions'], f'{pid}{self.count}')  # distinct file names, same live pid
         sock_path = os.path.join(self.tmp, f's{self.count}.sock')
-        reg = {'pid': pid, 'sessionId': cli, 'cwd': '/work/proj', 'procStart': 'proc-1', 'entrypoint': 'claude-desktop',
+        reg = {'pid': pid, 'sessionId': cli, 'cwd': cwd, 'procStart': 'proc-1', 'entrypoint': 'claude-desktop',
                'hostSessionId': local, 'messagingSocketPath': sock_path, 'name': name, 'status': status}
         with open(base + '.json', 'w') as fh:
             json.dump(reg, fh)
@@ -153,7 +153,7 @@ class NudgeTestCase(unittest.TestCase):
         with open(os.path.join(self.dirs['app'], 'acct', 'org', local + '.json'), 'w') as fh:
             json.dump({'sessionId': local, 'cliSessionId': cli, 'isArchived': archived,
                        'permissionMode': 'bypassPermissions' if bypass else 'default', 'lastActivityAt': 1}, fh)
-        proj = os.path.join(self.dirs['projects'], N.re.sub(r'[^A-Za-z0-9-]', '-', '/work/proj'))
+        proj = os.path.join(self.dirs['projects'], N.re.sub(r'[^A-Za-z0-9-]', '-', cwd))
         os.makedirs(proj, exist_ok=True)
         transcript = os.path.join(proj, cli + '.jsonl')
         with open(transcript, 'w') as fh:
@@ -1216,6 +1216,53 @@ class TestFallback(NudgeTestCase):
         time.sleep(0.15)
         self.assertTrue(all(not s['inbox'].received for s in sessions))
         self.assertFalse(os.path.exists(os.path.join(self.dirs['home'], 'state.json')))
+
+    def checkout(self, name):
+        """A directory the toolkit takes for a repository: only its `.git` entry matters."""
+        path = os.path.join(self.tmp, name)
+        os.makedirs(os.path.join(path, '.git'))
+        return path
+
+    def write_plan_projects(self, names):
+        with open(os.path.join(self.config, 'fallback-mode.json'), 'w') as fh:
+            json.dump({'plan_projects': names}, fh)
+
+    def test_fallback_a_plan_project_is_nudged_while_every_other_project_is_held(self):
+        plan_dir, other_dir = self.checkout('plan-example'), self.checkout('other-example')
+        plan = self.session(records=self.ask_records(30), cwd=plan_dir)
+        other = self.session(records=self.ask_records(30), cwd=other_dir)
+        self.write_plan_projects(['plan-example'])
+        self.write_fallback({})
+        code, out, _ = self.run_cli('stuck', '--send')
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count('HELD fallback'), 1, out)
+        self.assertIn('nudged 1 session(s)', out)
+        self.assertTrue(self.wait_for(lambda: plan['inbox'].received))
+        time.sleep(0.15)
+        self.assertFalse(other['inbox'].received)
+        with open(os.path.join(self.dirs['home'], 'state.json')) as fh:
+            self.assertEqual(len(json.load(fh)), 1)   # only the nudge of the plan project was recorded
+
+    def test_fallback_a_plan_project_json_lists_the_held_and_the_sent(self):
+        plan_dir, other_dir = self.checkout('plan-example'), self.checkout('other-example')
+        plan = self.session(records=self.ask_records(30), cwd=plan_dir)
+        other = self.session(records=self.ask_records(30), cwd=other_dir)
+        self.write_plan_projects(['plan-example'])
+        self.write_fallback({})
+        code, out, _ = self.run_cli('stuck', '--send', '--json')
+        self.assertEqual(code, 0)
+        rows = {row['local_id']: row for row in json.loads(out)}
+        self.assertTrue(rows[other['local']]['held'] and not rows[other['local']]['sent'])
+        self.assertTrue(rows[plan['local']]['sent'] and not rows[plan['local']]['held'])
+
+    def test_fallback_without_plan_projects_still_holds_everything(self):
+        plan = self.session(records=self.ask_records(30), cwd=self.checkout('plan-example'))
+        self.write_plan_projects([])
+        self.write_fallback({})
+        code, out, _ = self.run_cli('stuck', '--send')
+        self.assertIn('HELD fallback', out)
+        time.sleep(0.15)
+        self.assertFalse(plan['inbox'].received)
 
     def test_fallback_scoped_force_is_ignored(self):
         self.write_fallback({'mode': 'anthropic', 'forced': {'session': 'one-session', 'until': time.time() + 300}})

@@ -7,6 +7,7 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
   muestra. Una sesión recibe un aviso al entrar y contexto en los prompts que escribe el desarrollador.
 
 ## Qué hace una sesión
+- **Excepción:** los proyectos de `plan_projects` (configuración del módulo) siguen en el plan como si no hubiera episodio.
 - **Los avisos automáticos se retienen:** despertares, mensajes, notificaciones y nudges no abren turnos del plan.
 - **El turno de entrega es corto:** tras el aviso hay un presupuesto de llamadas para dejar cada trabajo abierto en un
   run con su brief, su worktree y su comprobación, rearmar el vigilante de la supervisora y terminar el turno.

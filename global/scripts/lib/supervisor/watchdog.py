@@ -153,7 +153,7 @@ def cmd_watchdog(args, pushed=frozenset()):
             continue
         owner.setdefault('key', key)
         reports.ensure_for(owner)   # its own pause and standby checks; silent, never raises, never changes this output
-        if (providers.pause_of(owner.get('checkout')) or providers.fallback_of()):
+        if (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout'))):
             continue  # a project the developer paused is quiet on purpose: no alert, no incident
         if os.environ.get('SUPERVISOR_WATCHDOG_CLOUD', '1') != '0' and owner.get('checkout'):
             cloud.refresh_cloud_snapshot(owner)  # the Stop hook's cloud block reads it
@@ -256,7 +256,8 @@ def cmd_watchdog_with_nudge(args):
     # nudge first, so the alert of an incident can say the session was already pushed; its lines still print after
     # the watchdog's own
     woken, lines = frozenset(), []
-    if args.nudge and not providers.fallback_of():
+    # in an episode the nudger itself holds every project but those that stay on the plan, so it still runs when any is listed
+    if args.nudge and (not providers.fallback_of() or providers.plan_projects_listed()):
         _, lines, woken = providers.run_nudge()
     code = cmd_watchdog(args, frozenset(woken))
     if lines:
