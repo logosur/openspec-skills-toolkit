@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Let each project declare its own adaptation of the toolkit inside its repository (`.claude/toolkit-override/<piece>.json`), with keys that restrict, describe, are decided by the project's supervisor or grant something only while the machine's owner has approved that exact file, so the toolkit never names a project.
+Let each project declare its own adaptation of the toolkit inside its repository (`.claude/toolkit-override/<piece>.json`), with keys that restrict, describe, are decided by the project's supervisor, grant something only while the machine's owner has approved that exact file, or grant something entry by entry once he has approved each entry, so the toolkit never names a project.
 
 ## Requirements
 
@@ -13,17 +13,59 @@ SHALL be in force as soon as the file says so, without the owner's approval. `pr
 class, and `project-override show` SHALL mark it in force and SHALL say `no approval needed` for a file whose keys need
 none.
 
-#### Scenario: A file with only decided keys needs no approval
+#### Scenario: A file with no granting key needs no approval
 
-- **GIVEN** an unapproved `supervision.json` with only a valid `actions_auto_allowed`
+- **GIVEN** an unapproved `supervision.json` with only `deploy_excluded`
 - **WHEN** `project-override show` runs
 - **THEN** the file says `no approval needed` and the key says `in force`
+
+### Requirement: Keys granted entry by entry
+
+A key of class `grant-each` SHALL be a list the project's supervisor declares, each entry with its reason, and each
+entry SHALL be in force only once the machine's owner approved it: `project-override approve` SHALL record, next to the
+file's digests, the digest of every entry of such a key, and an entry SHALL be in force when its digest was approved
+or when the exact approved bytes are unchanged. `project-override approve --entry <name>` SHALL record only the named
+entries and SHALL leave the approval of the file's bytes and grants as it was. The key SHALL be left out of the file's grants digest, so that adding,
+changing or removing an entry never withdraws the approved entries or the file's other grants; a new or changed entry
+SHALL wait. The entries a project already declared when this class was introduced SHALL stay in force without an
+approval: the library SHALL record a machine-wide cutoff the first time it runs, and the first time it sees a project
+SHALL keep the digests of the entries of a file modified at or before that cutoff, once and never again. A baseline
+that cannot be read SHALL keep nothing and SHALL NOT be overwritten. `revoke` SHALL forget the project's baseline as
+well. `project-override show` SHALL say, per entry, whether it is in force (approved by the owner, or declared before)
+or waits for the owner's approval.
+
+#### Scenario: A new entry waits until the owner approves it
+
+- **GIVEN** a past cutoff and a `supervision.json` declaring `actions_auto_allowed` with one valid entry
+- **WHEN** `actions_auto_allowed` is read, then the owner runs `project-override approve` and it is read again
+- **THEN** the first read finds no entry in force and `show` says the entry waits for the owner's approval; the second
+  finds it in force
+
+#### Scenario: An entry declared before keeps working
+
+- **GIVEN** a `supervision.json` declaring one valid entry, modified before the cutoff the library records at its first
+  run
+- **WHEN** `actions_auto_allowed` is read
+- **THEN** the entry is in force with no approval recorded, and a second entry added later waits
+
+#### Scenario: Approving one entry approves nothing else
+
+- **GIVEN** an approved `supervision.json` with `free_messages`, rewritten with `free_messages` changed and two new
+  entries
+- **WHEN** the owner runs `project-override approve --entry <first> supervision`
+- **THEN** the first entry is in force, the second still waits and the changed `free_messages` is still not approved
+
+#### Scenario: A new entry never withdraws what was approved
+
+- **GIVEN** an approved `supervision.json` with `free_messages` and one approved entry
+- **WHEN** another entry is added
+- **THEN** `free_messages` and the first entry stay in force and only the new entry waits
 
 ### Requirement: Editing a decided key keeps the approval of the other keys
 
 `project-override approve` SHALL record, next to the SHA-256 of the bytes, a digest of the file's content and a digest
-of its content without its `decide` keys. An approval SHALL stay in force when the bytes are unchanged, or when the
-content changed only in `decide` keys; any other edit, a formatting-only one included, SHALL withdraw it. An approval
+of its content without its `decide` and `grant-each` keys. An approval SHALL stay in force when the bytes are unchanged,
+or when the content changed only in those keys; any other edit, a formatting-only one included, SHALL withdraw it. An approval
 recorded before this requirement SHALL be upgraded the first time it is read with its file unchanged.
 
 #### Scenario: Declaring a workflow keeps an approved grant
