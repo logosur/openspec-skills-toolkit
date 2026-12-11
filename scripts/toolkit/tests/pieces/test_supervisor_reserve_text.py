@@ -125,19 +125,23 @@ class ReserveChangeLogTest(unittest.TestCase):
     def setUpClass(cls):
         cls.log = read(SKILL_DIR / 'reference/cambios.md')
 
-    def first_entry(self):
-        match = re.search(r'\n## (20[0-9]{2}-[0-9]{2}-[0-9]{2}[^\n]*)\n(.*?)(?=\n## |\Z)', self.log, re.S)
-        return match.group(1), match.group(2)
+    def reserve_entry(self):
+        # the reserve-mode entry by its title, not by its position: newer entries go above it
+        entries = re.finditer(r'\n## (20[0-9]{2}-[0-9]{2}-[0-9]{2}[^\n]*)\n(.*?)(?=\n## |\Z)', self.log, re.S)
+        for match in entries:
+            if 'modo reserva' in match.group(1).lower():
+                return match.group(1), match.group(2)
+        self.fail('no dated entry of cambios.md has «modo reserva» in its title')
 
     def test_the_entry_exists(self):
-        title, body = self.first_entry()
+        title, body = self.reserve_entry()
         self.assertIn('modo reserva', title.lower())
         self.assertIn('`modo-reserva.md`', body)   # read the reserve reference again
         self.assertRegex(body, r'(?i)para el vigilante .* rearma uno nuevo')   # stop and re-arm the watcher once
         self.assertRegex(body, r'(?i)no hagas nada más en este turno')   # and nothing else
 
     def test_a_paused_project_only_reloads(self):
-        _, body = self.first_entry()
+        _, body = self.reserve_entry()
         start = body.index('**Proyecto en pausa:**')
         paused = body[start:]
         self.assertRegex(paused, r'(?i)^\*\*Proyecto en pausa:\*\* solo recargas')

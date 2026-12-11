@@ -16,6 +16,15 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-11: el reciclado cuenta cada compactación en su hora real
+
+1. Si el reciclado de sesiones (`recycle` de la pieza de supervisión) estaba encendido al instalar este cambio, para el
+   vigilante que tengas armado (por el identificador de su proceso) y rearma uno nuevo
+   (`supervisor-lock wait --owner <id>`). El viejo cuenta las compactaciones con el lector anterior y puede volver a
+   anunciar un episodio que ya se atendió.
+2. Si estaba apagado, no hagas nada: un vigilante armado con el reciclado apagado sigue apagado, y uno armado después ya
+   corre con el código nuevo.
+
 ## 2026-12-10 (4): modo reserva con señales por ejecución
 
 1. Lee `modo-reserva.md` entero y las filas `FALLBACK`, `FALLBACK_RUN` y `FALLBACK_END` de `vigilancia.md`. El
