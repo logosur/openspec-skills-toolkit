@@ -218,7 +218,7 @@ def parse_now(text):
 
 def hold_state(owner):
     """(the pause marker of the lock's project, the provider-fallback state): both stop the wakes, never the files."""
-    return providers.pause_of(owner.get('checkout')), providers.fallback_of()
+    return providers.pause_of(owner.get('checkout')), providers.fallback_of(project=owner.get('checkout'))
 
 
 def covered(owner):

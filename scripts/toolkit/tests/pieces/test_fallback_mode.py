@@ -47,6 +47,7 @@ from fallback_mode import config as C  # noqa: E402
 from fallback_mode import decide as D  # noqa: E402
 from fallback_mode import notify as N  # noqa: E402
 from fallback_mode import paths  # noqa: E402
+from fallback_mode import plan as PLAN  # noqa: E402
 from fallback_mode import cli as CLI  # noqa: E402
 from fallback_mode import sandbox as B  # noqa: E402
 from fallback_mode import provider as P  # noqa: E402
@@ -4779,6 +4780,60 @@ class GateRelayTests(GateBase):
         self.assertIn('waits for the plan', reason)
         self.assertNotIn('run add', reason)
 
+    # ---- a project that stays on the plan
+
+    def plan_session(self, listed, linked=False):
+        """A session whose working directory is a repository (or a linked worktree of it) and the machine's list."""
+        self.git_repo()
+        subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q',
+                        '--allow-empty', '-m', 'first'], cwd=self.cwd, check=True, capture_output=True)
+        repo = os.path.realpath(self.cwd)
+        if linked:
+            self.cwd = os.path.join(self.tmp, 'linked')
+            subprocess.run(['git', 'worktree', 'add', '-q', '-b', 'feature/x', self.cwd], cwd=repo, check=True,
+                           capture_output=True)
+        self.patch_config({'plan_projects': [listed(repo) if callable(listed) else listed]})
+        self.activate()
+        return repo
+
+    def test_gate_plan_project_by_name_keeps_its_subagents_prompts_and_tools_during_an_episode(self):
+        self.plan_session('work')
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', tool_input=self.AGENT))
+        self.assertIsNone(self.hook(event='PreToolUse', tool='mcp__ccd_session__start_session', tool_input={}))
+        self.assertIsNone(self.hook(event='PreToolUse', tool='advisor', tool_input={}))
+        notice = '<task-notification>' + ('synthetic ' * 40) + '</task-notification>'
+        self.assertIsNone(self.hook(prompt=notice, origin='task-notification'))
+        self.assertEqual(self.session_files(), [])   # no notice, no budget, no journal: the gate did nothing
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl')))
+
+    def test_gate_plan_project_by_path_and_from_a_linked_worktree(self):
+        self.plan_session(lambda repo: repo, linked=True)
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', tool_input=self.AGENT))
+        self.assertEqual(self.session_files(), [])
+
+    def test_gate_plan_project_does_not_cover_an_unlisted_project(self):
+        self.plan_session('another-project')
+        self.assertIn('fallback-mode run add', self.reason(tool='Agent', tool_input=self.AGENT))
+        notice = '<task-notification>' + ('synthetic ' * 40) + '</task-notification>'
+        self.assertEqual(self.hook(prompt=notice, origin='task-notification')['decision'], 'block')
+
+    def test_gate_plan_project_in_a_linked_worktree_of_an_unlisted_project_is_still_refused(self):
+        self.plan_session('another-project', linked=True)
+        self.assertIn('fallback-mode run add', self.reason(tool='Agent', tool_input=self.AGENT))
+
+    def test_gate_plan_project_wins_over_an_exclusion_of_the_same_project(self):
+        self.plan_session('work')
+        override = os.path.join(self.cwd, '.claude', 'toolkit-override')
+        os.makedirs(override)
+        with open(os.path.join(override, 'fallback-mode.json'), 'w') as fh:
+            fh.write('{"excluded": true}')
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', tool_input=self.AGENT))
+
+    def test_gate_plan_project_with_a_malformed_list_leaves_the_episode_as_it_is(self):
+        self.plan_session('work')
+        self.patch_config({'plan_projects': 'work'})
+        self.assertIn('fallback-mode run add', self.reason(tool='Agent', tool_input=self.AGENT))
+
     def test_gate_relay_an_unknown_project_keeps_the_command_of_today_and_answers_quickly(self):
         self.assertNotIn('.git', os.listdir(self.cwd))   # no repository: the project cannot be known
         self.activate()
@@ -9419,6 +9474,91 @@ class RunEpisodeTests(RunBase):
         self.assertEqual(self.git(self.repo, 'rev-parse', 'HEAD'), result['head_before'])
 
 
+class PlanProjectTests(Base):
+    """`fallback_mode.plan`: which projects ignore an episode, resolved from the files of a repository (no git run)."""
+
+    def git(self, *args, cwd=None):
+        subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', *args],
+                       cwd=cwd, check=True, capture_output=True)
+
+    def repo(self, name='plan-example'):
+        path = os.path.join(self.tmp, name)
+        os.makedirs(path)
+        self.git('init', '-q', '-b', 'main', cwd=path)
+        self.git('commit', '-q', '--allow-empty', '-m', 'first', cwd=path)
+        return os.path.realpath(path)
+
+    def worktree(self, repo, branch='feature/x'):
+        path = os.path.join(self.tmp, 'linked-' + branch.replace('/', '-'))
+        self.git('worktree', 'add', '-q', '-b', branch, path, cwd=repo)
+        return os.path.realpath(path)
+
+    def test_plan_clean_keeps_non_blank_strings_only(self):
+        self.assertEqual(PLAN.clean(['a', ' b ', '', '  ', 1, None, ['c']]), ['a', 'b'])
+        for bad in (None, 'a', 3, {'a': 1}):
+            self.assertEqual(PLAN.clean(bad), [])
+
+    def test_plan_project_of_a_checkout_a_subdirectory_and_a_worktree_is_the_main_checkout(self):
+        repo = self.repo()
+        sub = os.path.join(repo, 'a', 'b')
+        os.makedirs(sub)
+        linked = self.worktree(repo)
+        os.makedirs(os.path.join(linked, 'deep'))
+        self.assertEqual(PLAN.project_of(repo), repo)
+        self.assertEqual(PLAN.project_of(sub), repo)
+        self.assertEqual(PLAN.project_of(linked), repo)
+        self.assertEqual(PLAN.project_of(os.path.join(linked, 'deep')), repo)
+
+    def test_plan_project_of_a_directory_outside_every_repository_is_none(self):
+        self.assertIsNone(PLAN.project_of(self.outside()))
+        self.assertIsNone(PLAN.project_of(os.path.join(self.tmp, 'absent')) or None)
+
+    def test_plan_matches_by_directory_name_or_real_path_and_by_nothing_else(self):
+        repo = self.repo('listed-example')
+        for entry in ('listed-example', repo, ' listed-example '):
+            self.assertTrue(PLAN.matches(repo, [entry]), entry)
+        self.assertFalse(PLAN.matches(repo, ['listed']))
+        self.assertFalse(PLAN.matches(repo, ['other-example']))
+        self.assertFalse(PLAN.matches(repo, []))
+        self.assertFalse(PLAN.matches(None, ['listed-example']))
+        os.symlink(repo, os.path.join(self.tmp, 'alias'))
+        self.assertTrue(PLAN.matches(repo, [os.path.join(self.tmp, 'alias')]))
+
+    def test_plan_project_answers_for_a_checkout_and_its_worktrees_not_for_another_project(self):
+        repo = self.repo('listed-example')
+        other = self.repo('unlisted-example')
+        linked = self.worktree(repo)
+        for where in (repo, linked, os.path.join(repo, '.claude')):
+            os.makedirs(where, exist_ok=True)
+            self.assertTrue(PLAN.plan_project(where, ['listed-example']), where)
+        self.assertFalse(PLAN.plan_project(other, ['listed-example']))
+        self.assertFalse(PLAN.plan_project(self.worktree(other, 'feature/y'), ['listed-example']))
+        self.assertFalse(PLAN.plan_project(self.outside(), ['listed-example']))
+        self.assertFalse(PLAN.plan_project(repo, []))
+
+    def test_plan_project_reads_the_machines_piece_when_not_given_a_list(self):
+        repo = self.repo('listed-example')
+        self.assertFalse(PLAN.plan_project(repo))
+        self.set_config({'plan_projects': ['listed-example']})
+        self.assertTrue(PLAN.plan_project(repo))
+        self.assertEqual(PLAN.configured(), ['listed-example'])
+        self.set_config('{not json')
+        self.assertFalse(PLAN.plan_project(repo))
+
+    def test_plan_a_reserve_process_is_never_a_plan_project(self):
+        repo = self.repo('listed-example')
+        with mock.patch.dict(os.environ, {'CLAUDE_FALLBACK_RUN': '1'}):
+            self.assertFalse(PLAN.plan_project(repo, ['listed-example']))
+
+    def test_plan_a_broken_git_file_answers_none(self):
+        broken = os.path.join(self.tmp, 'broken')
+        os.makedirs(broken)
+        with open(os.path.join(broken, '.git'), 'w') as fh:
+            fh.write('not a pointer\n')
+        self.assertIsNone(PLAN.project_of(broken))
+        self.assertFalse(PLAN.plan_project(broken, ['broken']))
+
+
 class ConfigTests(Base):
     def test_config_defaults_are_inert_and_complete(self):
         cfg = C.load()
@@ -9542,6 +9682,15 @@ class ConfigTests(Base):
             self.assertEqual(cfg[key], defaults[key], key)
         self.assertEqual(cfg['provider'], defaults['provider'])
         self.assertEqual(cfg['bin_dir'], defaults['bin_dir'])
+
+    def test_config_plan_projects_is_empty_as_shipped_and_keeps_only_names(self):
+        self.assertEqual(C.load()['plan_projects'], [])
+        self.assertEqual(C.DEFAULTS['plan_projects'], [])
+        self.set_config({'plan_projects': ['a-project', ' /some/path ', '', '   ', 3, None, True, ['x']]})
+        self.assertEqual(C.load()['plan_projects'], ['a-project', '/some/path'])
+        for bad in ('a-project', 5, {'a': 1}, None, True):
+            self.set_config({'plan_projects': bad})
+            self.assertEqual(C.load()['plan_projects'], [], bad)
 
     def test_config_a_threshold_map_of_the_wrong_shape_keeps_the_default(self):
         for bad in ('ninety', 90, [], {'five_hour': 'eighty'}, {'five_hour': 0}, {'five_hour': True}):

@@ -1211,7 +1211,7 @@ def stop_own(payload, lock):
     """`own_stop_block` for a session of a live, unpaused supervision, else ''. Paused projects and fallback episodes
     keep every session still: nothing is asked of them."""
     from . import providers
-    if providers.pause_of((lock or {}).get('checkout')) or providers.fallback_of():
+    if providers.pause_of((lock or {}).get('checkout')) or providers.fallback_of(project=(lock or {}).get('checkout')):
         return ''
     return own_stop_block(payload)
 

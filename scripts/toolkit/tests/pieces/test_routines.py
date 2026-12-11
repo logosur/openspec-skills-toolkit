@@ -932,6 +932,65 @@ class FallbackTest(RoutinesTestCase):
         self.assertEqual(len(self.started), 1)
         self.assertIn('--scheduled-for', self.started[0])
 
+    def list_plan_projects(self, names):
+        config = os.path.join(self.tmp, 'toolkit-config')
+        os.makedirs(config, exist_ok=True)
+        with open(os.path.join(config, 'fallback-mode.json'), 'w') as fh:
+            json.dump({'plan_projects': names}, fh)
+        patcher = mock.patch.dict(os.environ, {'CLAUDE_TOOLKIT_CONFIG_DIR': config})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.makedirs(os.path.join(self.cwd, '.git'), exist_ok=True)   # what makes the directory a repository
+
+    def test_fallback_a_plan_project_routine_runs_on_the_plan_during_an_episode(self):
+        self.set_mode()
+        self.list_plan_projects([os.path.basename(self.cwd)])
+        self.routine()
+        self.assertEqual(self.run_routine(), 0)
+        self.assertEqual(self.claude_calls[-1]['cmd'][0], 'claude')
+        self.assertNotIn('waiting_fallback', self.state())
+        for extra in ({'chrome': True}, {'fallback': 'wait'}, {'allow_extra': ['mcp__claude_ai_mail_*']}):
+            self.routine(**extra)   # waiting routines run on the plan too: as if no episode were active
+            self.assertEqual(R.fallback_action(R.find(R.load_registry(), 'demo')), 'plan', extra)
+
+    def test_fallback_a_routine_of_an_unlisted_project_still_goes_to_the_launcher(self):
+        self.set_mode()
+        self.list_plan_projects(['another-project'])
+        self.routine()
+        self.run_routine()
+        self.assertEqual(os.path.basename(self.claude_calls[-1]['cmd'][0]), 'claude-fallback')
+
+    def test_fallback_a_plan_project_routine_keeps_the_plan_checks_in_a_tick_and_the_others_are_not_held_by_them(self):
+        self.set_mode()
+        self.list_plan_projects([os.path.basename(self.cwd)])
+        other = os.path.join(self.tmp, 'other')
+        os.makedirs(other)
+        routine = {'enabled': True, 'cron': '0 * * * *', 'profiles': []}
+        R.save_registry({'routines': [dict(routine, id='plan', cwd=self.cwd), dict(routine, id='other', cwd=other)]})
+        now = R.parse_iso('2026-11-04T10:02:00+01:00')
+        with mock.patch.object(R, 'now_local', return_value=now), \
+                mock.patch.object(R, 'usage_paused_until', return_value=None), \
+                mock.patch.object(R, 'api_reachable', return_value=True), \
+                mock.patch.object(R, 'auth_ok', return_value=False), mock.patch('builtins.print'):
+            self.assertEqual(R.cmd_tick(Namespace()), 0)
+        # no login for the plan: the plan project's routine stays due, the other one goes to the launcher regardless
+        self.assertEqual(len(self.started), 1)
+        self.assertIn('--unit=routine-other', self.started[0])
+        self.assertEqual(R.load_state('plan'), {})
+
+    def test_fallback_a_plan_project_routine_is_released_by_a_tick_when_the_plan_is_fine(self):
+        self.set_mode()
+        self.list_plan_projects([os.path.basename(self.cwd)])
+        self.routine()
+        now = R.parse_iso('2026-11-04T10:02:00+01:00')
+        with mock.patch.object(R, 'now_local', return_value=now), \
+                mock.patch.object(R, 'usage_paused_until', return_value=None), \
+                mock.patch.object(R, 'api_reachable', return_value=True), \
+                mock.patch.object(R, 'auth_ok', return_value=True), mock.patch('builtins.print'):
+            self.assertEqual(R.cmd_tick(Namespace()), 0)
+        self.assertEqual(len(self.started), 1)
+        self.assertNotIn('waiting_fallback', R.load_state('demo'))
+
 
 class ConfigTest(unittest.TestCase):
     """The keys of the `routines` config piece and what happens without them."""
