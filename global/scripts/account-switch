@@ -66,6 +66,16 @@ What happens on a switch (claude-sessions-sync calls `detect` on every pass; it 
      account's tasks when it switches, and its scheduler dispatches an enabled one-shot with `!lastRunAt &&
      fireAt <= now` on the next tick (read in app.asar 2026-11-04). That run calls `brief` and resumes the list.
      It is meant to live in the app, one per account (rules/cambio-de-cuenta.md).
+  5b. The app does not always run that task: on 2026-12-11 it spawned the task's session and never gave it its prompt,
+     nobody claimed the event, and he was asked to open a session. So the app's revive task (reanimar-supervisoras,
+     armed in every account by `arm`, every 15 min, Bypass permissions) is the rescuer: `supervisor-lock revive --json`
+     reports `account_switch` (rescue_due: pending, no live claim, the new account not limited) and that task runs
+     `brief --rescue --scheduled`, which waits until the resume task's time is over (RESCUE_EMPTY when its session is
+     missing or has no answer, RESCUE_GRACE otherwise), claims without force and prints the same steps. A supervisor's
+     background watcher cannot carry this: the switch kills it with the CLI processes. `on-switch` and `after-reset`
+     notify him only when no revive task is armed in the account, or (`rescue-check`, RESCUE_DEADLINE after the start)
+     when it did not manage either. The same day `brief` took 218 s and the 10 s SessionStart hook died before it could
+     claim: transcripts are now read from the end (entries_since, transcript_tail), never whole.
   6. If the new account is itself out of usage (`account_limit`: the usage endpoint for the CLI's account, the
      sessions' refused turns otherwise), the event records `not_before` and `on-switch` schedules a systemd timer for
      `after-reset`: until then no session claims the event (the one-shot task is consumed by its refused first turn),
@@ -82,13 +92,17 @@ What happens on a switch (claude-sessions-sync calls `detect` on every pass; it 
   account-switch after-reset --event ID [--early]  when a limited new account has usage again: resume or tell him
                                                 (a timer that on-switch schedules; never run by hand).
                                                 --early: the 5-minute poll; acts only if the limit was lifted early
+  account-switch rescue-check --event ID        the last resort: tell him if the revive task did not rescue the event
+                                                (a timer that on-switch or after-reset schedules; never run by hand)
   account-switch login                          the logins that are needed, in his Chrome
   account-switch arm                            the resume task in every inactive account folder
-  account-switch brief                          what the scheduled task runs: claim the event, print the steps
+  account-switch brief [--rescue]               what the scheduled task runs: claim the event, print the steps
+                                                (--rescue: the revive task takes an event nobody claimed)
   account-switch hook                           SessionStart hook: hand the event to one session
   account-switch status                         last event, its sessions and who claimed it
   account-switch doctor                         check every piece without switching account
-  account-switch mine                           is the event still mine; which sessions are left, with the text of each
+  account-switch mine [--session ID]            is the event still mine (ID: the CLI or the local_ id); which sessions
+                                                are left, with the text of each
   account-switch done [--force]                 the claiming session marks the event finished (only the claimant)
   account-switch release                        the claimant gives the event back so another session takes it
 """
@@ -182,6 +196,13 @@ USAGE_BACKOFF = 30             # after a 429 nobody asks again for max(retry-aft
 EARLY_CHECK = 5 * 60           # note_limit schedules `after-reset --early` this far ahead, and again while the reset is far
 EARLY_STOP = 6 * 60            # no more early checks when `not_before` is this close: the at-reset timer takes over
 BYPASS_WAIT = 3 * 60           # sessions cut by a limit error take the resume only from a Bypass-permissions sender
+# The rescue (2026-12-11): the app spawned the resume task's session and never gave it its prompt, nobody claimed the
+# event, and he was asked to open a session. Now the app's revive task (reanimar-supervisoras, in every account, every
+# 15 min, Bypass permissions) claims an event the resume task left unclaimed: `rescue_due`, `brief --rescue`.
+RESCUE_EMPTY = 90              # the resume task's session missing, or without a single answer, this long after the start
+RESCUE_GRACE = BYPASS_WAIT     # an event still unclaimed this long after its start is rescued whatever the task shows
+RESCUE_MAX_WAIT = 100          # `brief --rescue` waits at most this for the rescue to be due: under a Bash call's 2 min
+RESCUE_DEADLINE = 35 * 60      # only after this (two runs of the revive task, with the app's jitter) is he told
 TORN_DOWN = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\S* .*?\bSession (local_[0-9A-Za-z_-]+) torn down with "
                        r"(\d+) live task")
 LIMIT_TEXT = re.compile(r"hit your (weekly|session|usage|daily)? ?limit|usage limit|rate limit|límite de uso|"
@@ -240,25 +261,85 @@ def notify(title, text, urgency="normal"):
 
 # ------------------------------------------------------------------ sessions the old account left stopped
 
+def transcript_paths(cli_session_id):
+    """The transcript files of a CLI session (normally one)."""
+    return glob.glob(os.path.join(PROJECTS, "*", f"{cli_session_id}.jsonl"))
+
+
 def transcript_age(cli_session_id):
-    paths = glob.glob(os.path.join(PROJECTS, "*", f"{cli_session_id}.jsonl"))
+    paths = transcript_paths(cli_session_id)
     return now() - os.path.getmtime(paths[0]) if paths else None
 
 
+def _lines_backwards(path, block=1 << 20):
+    """The non-empty lines of a file as bytes, last first, read from the end in blocks: never the whole file.
+    2026-12-11: the listed transcripts added up to 3.4 GB (one supervisor's was 1.1 GB), and reading each of them whole,
+    several times, made `brief` take 218 s and the 10 s SessionStart hook die before it could claim."""
+    with open(path, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        pos, carry = fh.tell(), b""
+        while pos > 0:
+            step = min(block, pos)
+            pos -= step
+            fh.seek(pos)
+            parts = (fh.read(step) + carry).split(b"\n")
+            carry = parts[0]
+            yield from (part for part in reversed(parts[1:]) if part)
+        if carry:
+            yield carry
+
+
+SCAN_SLACK = 10 * 60   # a backward scan for what happened since a moment stops this far before it: lines are appended in
+#                        time order, give or take a queued message or a clock step
+
+
+def entries_since(path, since):
+    """(line text, entry) of the transcript's lines stamped at or after `since - SCAN_SLACK`, newest first. It reads
+    backwards and stops at the first line stamped before that, so its cost is what was written since, not the file.
+    Lines without a timestamp, or that are not JSON (a line still being written), are passed over."""
+    for raw in _lines_backwards(path):
+        if b'"timestamp"' not in raw:
+            continue
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        at = _iso_epoch(entry.get("timestamp") or "")
+        if at is not None and at < since - SCAN_SLACK:
+            return
+        yield raw.decode("utf-8", errors="replace"), entry
+
+
+_TAILS = {}   # (path, size, mtime_ns) -> the tail: one process reads a transcript's tail once while it does not change
+
+
 def transcript_tail(cli_session_id):
-    paths = glob.glob(os.path.join(PROJECTS, "*", f"{cli_session_id}.jsonl"))
+    """The last 40 user or assistant entries of the transcript, oldest first, read from the end of the file."""
+    paths = transcript_paths(cli_session_id)
     if not paths:
         return []
-    entries = []
-    with open(paths[0], errors="replace") as fh:
-        for line in fh:
-            if '"type":"user"' not in line and '"type":"assistant"' not in line:
+    try:
+        st = os.stat(paths[0])
+        key = (paths[0], st.st_size, st.st_mtime_ns)
+        if key in _TAILS:
+            return list(_TAILS[key])
+        entries = []
+        for raw in _lines_backwards(paths[0]):
+            if b'"type":"user"' not in raw and b'"type":"assistant"' not in raw:
                 continue
             try:
-                entries.append(json.loads(line))
+                entries.append(json.loads(raw))
             except ValueError:
                 continue
-    return entries[-40:]
+            if len(entries) == 40:
+                break
+    except OSError:   # deleted between glob and open
+        return []
+    entries.reverse()
+    _TAILS[key] = entries
+    return list(entries)
 
 
 def entry_text(entry):
@@ -292,25 +373,22 @@ def _delivered_text(entry):
 def delivered_at(cli_session_id, since):
     """Epoch of the first resume that reached this session's transcript at or after `since`, or None. Decided from
     the recipient's side because a refused or undelivered send never lands there, so a retry stays possible. Only
-    the delivery shapes count: a tool result or an answer that quotes the marker is not a delivery.
+    the delivery shapes count: a tool result or an answer that quotes the marker is not a delivery. Read from the end
+    of the file and only back to `since` (entries_since), so a 1 GB transcript costs what was written since the switch.
     Same rule as delivered_at() in ~/.claude/hooks/cross-project-message-gate."""
-    for path in glob.glob(os.path.join(PROJECTS, "*", f"{cli_session_id}.jsonl")):
+    first = None
+    for path in transcript_paths(cli_session_id):
         try:
-            with open(path, errors="replace") as fh:
-                for line in fh:
-                    if MARKER not in line:
-                        continue
-                    try:
-                        entry = json.loads(line)
-                    except ValueError:
-                        continue
-                    at = _iso_epoch(entry.get("timestamp") or "")
-                    text = _delivered_text(entry)
-                    if at is not None and at >= since and isinstance(text, str) and MARKER in text:
-                        return at
+            for line, entry in entries_since(path, since):
+                if MARKER not in line:
+                    continue
+                at = _iso_epoch(entry.get("timestamp") or "")
+                text = _delivered_text(entry)
+                if at is not None and at >= since and isinstance(text, str) and MARKER in text:
+                    first = at if first is None else min(first, at)
         except OSError:  # the session was deleted between glob and open
             continue
-    return None
+    return first
 
 
 def event_start(event):
@@ -327,6 +405,28 @@ CLAIM_NOBODY = ("nadie lo ha reclamado todavía (lo reclama la tarea de la app o
                 "cuenta con uso)")   # same text in ~/.claude/hooks/cross-project-message-gate
 
 
+def cli_of(session_id):
+    """The CLI id of a session given by its local id (`local_…`, the id the session tools show), read from the app's
+    record, or the id itself when it is not a local id or has no record."""
+    if not session_id or not session_id.startswith("local_"):
+        return session_id
+    for path in glob.glob(os.path.join(APP_SESSIONS, "*", "*", f"{session_id}.json")):
+        cli = load(path, {}).get("cliSessionId")
+        if isinstance(cli, str) and cli:
+            return cli
+    return session_id
+
+
+def holds_claim(event, sid):
+    """True when `sid` is the claimant: by the id the claim stored (its CLI id, alone or as `scheduled-task:<id>`), or by
+    its local id, which `--session` takes. 2026-12-11: `mine --session local_…` answered «lo reclamó otra sesión» to the
+    claimant itself, because the claim was stored with its CLI id."""
+    owner = (event or {}).get("claimed_by")
+    if not owner or not sid:
+        return False
+    return any(owner in (i, "scheduled-task:" + i) for i in {sid, cli_of(sid)})
+
+
 def claim_problem(event, sid):
     """Why `sid` may not act on this event, or "" when it holds the current, fresh claim.
     Same rule as account_switch_resume() in ~/.claude/hooks/cross-project-message-gate."""
@@ -336,7 +436,7 @@ def claim_problem(event, sid):
         return "el cambio de cuenta ya terminó"
     if not event.get("claimed_by"):
         return CLAIM_NOBODY
-    if not sid or event.get("claimed_by") not in (sid, "scheduled-task:" + sid):
+    if not holds_claim(event, sid):
         return "lo reclamó otra sesión"
     claimed_at = event.get("claimed_at") or 0
     if not 0 <= now() - claimed_at < CLAIM_WINDOW:
@@ -778,20 +878,15 @@ def transcript_limit(since):
         try:
             if os.path.getmtime(path) < since:
                 continue
-            with open(path, errors="replace") as fh:
-                for line in fh:
-                    if "usage_limit_reached" not in line:
-                        continue
-                    try:
-                        entry = json.loads(line)
-                    except ValueError:
-                        continue
-                    info = ((entry.get("apiErrorParams") or {}).get("rate_limit_info")) or {}
-                    at = _iso_epoch(entry.get("timestamp") or "")
-                    resets = info.get("resetsAt")
-                    if (entry.get("entrypoint") == "claude-desktop" and entry.get("apiError") == "usage_limit_reached"
-                            and at is not None and at >= since and isinstance(resets, (int, float)) and resets > now()):
-                        found.append((resets, info.get("rateLimitType") or "five_hour"))
+            for line, entry in entries_since(path, since):   # only what was written since: never the whole file
+                if "usage_limit_reached" not in line:
+                    continue
+                info = ((entry.get("apiErrorParams") or {}).get("rate_limit_info")) or {}
+                at = _iso_epoch(entry.get("timestamp") or "")
+                resets = info.get("resetsAt")
+                if (entry.get("entrypoint") == "claude-desktop" and entry.get("apiError") == "usage_limit_reached"
+                        and at is not None and at >= since and isinstance(resets, (int, float)) and resets > now()):
+                    found.append((resets, info.get("rateLimitType") or "five_hour"))
         except OSError:
             continue
     if not found:
@@ -995,8 +1090,8 @@ def cmd_on_switch(args):
     if need:
         lines.append("Se abre una terminal para iniciar sesión en la cuenta nueva: autoriza en Chrome y pega el código.")
     if (soft or hard) and not limit:
-        lines.append(f"{len(soft) + len(hard)} sesiones paradas se reanudarán solas en cuanto arranque cualquier "
-                     "sesión de la app; si en unos minutos no ves movimiento, abre una sesión nueva y escribe cualquier cosa.")
+        lines.append(f"{len(soft) + len(hard)} sesiones paradas se reanudarán solas: las reanuda la tarea de la app y, "
+                     "si esa falla, la tarea que reanima supervisoras. No tienes que hacer nada.")
     if hard:
         lines.append(f"{len(hard)} se cortaron con el error del límite: las reanuda una sesión en Bypass permissions.")
     if watchers and not limit:
@@ -1046,11 +1141,70 @@ def cmd_on_switch(args):
                    f"({limit_text(limit['what'])}) hasta {until_text(limit['until'])}. Te aviso a esa hora; "
                    "si otra cuenta tiene uso, cambiar a ella es el camino.", "critical")
             return 0
-        notify("Claude: el cambio de cuenta no se ha completado solo",
-               f"{len(late.get('sessions', []))} sesiones siguen paradas y no ha arrancado la tarea que las reanuda. "
-               "Abre una sesión nueva en la app (mejor en Bypass permissions) y escribe cualquier cosa: al arrancar "
-               "recibe la lista y las reanuda ella sola. "
-               "Diagnóstico: ~/.claude/scripts/account-switch doctor", "critical")
+        note_resume_task(event["id"])
+        if revive_armed(late):
+            schedule_rescue_check(event["id"], max(60, event_start(late) + RESCUE_DEADLINE - now()))
+            return 0   # the revive task claims it (rescue_due); he hears of it only if that fails too
+        last_resort(load(EVENT, None) or late, rescuer=False)
+    return 0
+
+
+def note_resume_task(event_id):
+    """Write into the event what became of the resume task (resume_task_state), for `status` and the last resort."""
+    with locked():
+        event = load(EVENT, {})
+        if event.get("id") == event_id:
+            event["resume_task"] = resume_task_state(event)
+            save(EVENT, event)
+
+
+def last_resort(event, rescuer=True):
+    """The only notification that asks him to act on a switch: nothing that runs by itself could claim the event (the
+    resume task failed and the revive task is not armed in this account, `rescuer` False, or it did not claim it
+    either)."""
+    task = {"missing": "la app no llegó a arrancar la tarea que las reanuda",
+            "empty": "la app arrancó la tarea que las reanuda pero no le dio su encargo",
+            "ran": "la tarea que las reanuda arrancó pero no terminó"}.get(event.get("resume_task") or "", "no se reanudaron")
+    reviver = "tampoco lo ha conseguido" if rescuer else "no está activa en esta cuenta"
+    notify("Claude: el cambio de cuenta no se ha completado solo",
+           f"{len(event.get('sessions', []))} sesiones siguen paradas: {task}, y la tarea que reanima supervisoras "
+           f"{reviver}. Abre una sesión nueva en la app (mejor en Bypass permissions) y escribe cualquier cosa: al "
+           "arrancar recibe la lista y las reanuda ella sola. Diagnóstico: ~/.claude/scripts/account-switch doctor",
+           "critical")
+
+
+def schedule_rescue_check(event_id, delay):
+    """A transient timer that runs `rescue-check --event ID` in `delay` seconds: the last resort, once the revive task
+    had its chance."""
+    try:
+        subprocess.run(["systemd-run", "--user", "--collect", "--quiet", f"--unit=account-switch-{event_id}-rescue-{int(now())}",
+                        f"--on-active={int(delay)}", "--timer-property=AccuracySec=15s", *systemd_setenv(),
+                        sys.executable, SELF, "rescue-check", "--event", event_id],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def cmd_rescue_check(args):
+    """Started by schedule_rescue_check: tell him only if the event is still pending, unclaimed and not limited, the app
+    is still on its account and some listed session is still stopped. Harmless when stray or late."""
+    event = load(EVENT, None)
+    if not event or event.get("id") != args.event or event.get("done") or event_expired(event) or live_claim(event):
+        return 0
+    if (event.get("not_before") or 0) > now():
+        return 0   # limited again: after-reset has it
+    state = load(STATE, {})
+    if [state.get("account"), state.get("org")] != event["to"]:
+        return 0   # a later switch has its own event
+    if not pending_sessions(event):
+        with locked():
+            late = load(EVENT, {})
+            if late.get("id") == event["id"] and not live_claim(late):
+                late["done"] = True
+                save(EVENT, late)
+        return 0
+    note_resume_task(event["id"])
+    last_resort(load(EVENT, None) or event)
     return 0
 
 
@@ -1094,6 +1248,13 @@ def cmd_after_reset(args):
             if late.get("id") == event["id"]:
                 late["done"] = True
                 save(EVENT, late)
+        return 0
+    if revive_armed(event):
+        # the revive task runs on the account with usage now and claims it (rescue_due): nothing for him to do
+        notify("Claude: la cuenta ya tiene uso",
+               f"{came_back} y {len(left)} sesiones siguen paradas: las reanuda la tarea que reanima supervisoras en su "
+               "próxima pasada. No tienes que hacer nada.")
+        schedule_rescue_check(event["id"], RESCUE_DEADLINE)
         return 0
     notify("Claude: la cuenta ya tiene uso",
            f"{came_back} y {len(left)} sesiones siguen paradas. "
@@ -1352,11 +1513,66 @@ def leave_alone(session_id):
     return False
 
 
-def claim(sid, mode=None, force=False):
+def live_claim(event):
+    """True while the event's claim is fresh enough that nobody else may take it (CLAIM_TTL)."""
+    return bool(event.get("claimed_by")) and now() - (event.get("claimed_at") or 0) < CLAIM_TTL
+
+
+def resume_task_state(event):
+    """What became of the app's resume task in the event's account: "missing" (no session of it was started for this
+    switch), "empty" (its session exists and has not written a single answer: 2026-12-11, the app spawned it and never
+    gave it its prompt) or "ran". Never raises."""
+    try:
+        since = event["at"] - TASKS_BEFORE
+        runs = []
+        for path in glob.glob(os.path.join(APP_SESSIONS, *event["to"], "local_*.json")):
+            rec = load(path, {})
+            created = (rec.get("createdAt") or 0) / 1000
+            if rec.get("scheduledTaskId") == TASK_ID and created >= since:
+                runs.append((created, rec))
+        if not runs:
+            return "missing"
+        created, rec = max(runs, key=lambda r: r[0])
+        cli = rec.get("cliSessionId")
+        return "ran" if cli and ran_turn_since(cli, created - 1) else "empty"
+    except Exception:
+        return "missing"
+
+
+def rescue_due(event=None):
+    """The rescue the revive task should run, or None: the event is pending (not done, not stale, the new account not
+    limited) and nobody holds a live claim on it. `due_in` is how long the resume task still has (0: rescue now): it is
+    given RESCUE_EMPTY when its session is missing or empty, RESCUE_GRACE otherwise, counted from the event's start.
+    Cheap and never raises: `supervisor-lock revive` calls it on every pass."""
+    try:
+        event = load(EVENT, None) if event is None else event
+        if not event or event.get("done") or event_expired(event) or (event.get("not_before") or 0) > now():
+            return None
+        if live_claim(event):
+            return None
+        task = resume_task_state(event)
+        wait = RESCUE_EMPTY if task in ("missing", "empty") else RESCUE_GRACE
+        return {"event": event["id"], "since": hhmm(event_start(event)), "sessions": len(event.get("sessions") or []),
+                "resume_task": task, "due_in": int(max(0, event_start(event) + wait - now())),
+                "command": "~/.claude/scripts/account-switch brief --rescue --scheduled"}
+    except Exception:
+        return None
+
+
+def revive_armed(event):
+    """True when the event's account has the app's revive task enabled: the session that rescues the event exists."""
+    tasks = load(os.path.join(APP_SESSIONS, *event["to"], "scheduled-tasks.json"), {})
+    tasks = tasks.get("scheduledTasks") if isinstance(tasks, dict) else None
+    return any(isinstance(t, dict) and t.get("id") == REVIVE_TASK_ID and t.get("enabled") for t in tasks or [])
+
+
+def claim(sid, mode=None, force=False, rescue=False):
     """Hand the current event to one session, or None. The scheduled task runs in Bypass permissions and takes
     it with force; a session's SessionStart hook leaves it to the task (or to a session in Bypass permissions)
     for the first BYPASS_WAIT, then any desktop session takes it, so nothing waits on the developer. While the new
-    account has no usage (`not_before`) only the task can take it: a session started now would die on the limit."""
+    account has no usage (`not_before`) only the task can take it: a session started now would die on the limit.
+    `rescue` (the revive task's `brief --rescue`): a working session that asks on purpose, so being in the list does not
+    keep it out; its own row is dropped instead."""
     with locked():
         event = load(EVENT, None)
         if not event or event.get("done") or event_expired(event):
@@ -1364,7 +1580,7 @@ def claim(sid, mode=None, force=False):
         if refresh_tasks(event):   # the app log may have got its lines after detect ran
             save(EVENT, event)
         # A stopped session may be started only to be told about a background task, and then run no turn.
-        if any(s.get("cliSessionId") == sid for s in event["sessions"]):
+        if not rescue and any(s.get("cliSessionId") == sid for s in event["sessions"]):
             return None
         if force:
             event["not_before"] = None   # the account is answering: the limit that was recorded is over
@@ -1375,7 +1591,8 @@ def claim(sid, mode=None, force=False):
                 return None
             if mode != "bypassPermissions" and now() - event["at"] < BYPASS_WAIT:
                 return None
-        event["sessions"] = pending_sessions(event)
+        own = sid.removeprefix("scheduled-task:")
+        event["sessions"] = [x for x in pending_sessions(event) if not rescue or x["cliSessionId"] != own]
         if not event["sessions"]:
             event["done"] = True
             save(EVENT, event)
@@ -1510,8 +1727,41 @@ def cmd_hook(args):
     return 0
 
 
+def rescue_wait(limit):
+    """For `brief --rescue`: wait (at most `limit` seconds) until the rescue is due. Returns (event, "") when it is, or
+    (None, why) when there is nothing to rescue or the resume task still has time."""
+    deadline = now() + limit
+    while True:
+        event = load(EVENT, None)
+        due = rescue_due(event)
+        if not due:
+            if event and not event.get("done") and not event_expired(event) and live_claim(event):
+                return None, "otra sesión ya lo está reanudando"
+            return None, "no hay ningún cambio de cuenta pendiente de rescatar"
+        if not due["due_in"]:
+            return event, ""
+        if now() + due["due_in"] > deadline:   # more than this run may wait: the next pass of the revive task takes it
+            return None, (f"la tarea que reanuda las sesiones aún tiene {due['due_in']} s para reclamarlo; si no lo hace, "
+                          "lo reclamará la próxima pasada de esta tarea")
+        time.sleep(min(5, due["due_in"]))
+
+
 def cmd_brief(args):
-    """What the scheduled task runs. It may start a few seconds before `detect` has written the event."""
+    """What the scheduled task runs. It may start a few seconds before `detect` has written the event.
+    `--rescue`: what the revive task runs when `supervisor-lock revive` reports an event nobody claimed (rescue_due).
+    It never takes a live claim and never clears `not_before`: it only does what the resume task should have done."""
+    caller = os.environ.get("CLAUDE_CODE_SESSION_ID") or "?"
+    if getattr(args, "rescue", False):
+        event, why = rescue_wait(RESCUE_MAX_WAIT)
+        if not event:
+            print(f"Nada que hacer: {why}. Sigue con tu tarea.")
+            return 0
+        claimed = claim(("scheduled-task:" if args.scheduled else "") + caller, "bypassPermissions", rescue=True)
+        if not claimed:
+            print("Nada que hacer: ninguna sesión sigue parada, u otra sesión acaba de reclamarlo. Sigue con tu tarea.")
+            return 0
+        print(steps(claimed, args.scheduled))
+        return 0
     deadline = now() + args.wait
     while True:
         event = load(EVENT, None)
@@ -1529,8 +1779,7 @@ def cmd_brief(args):
                 late = load(EVENT, {})
                 late["connectors_missing"] = event["connectors_missing"] = missing
                 save(EVENT, late)
-    claimed = claim("scheduled-task:" + (os.environ.get("CLAUDE_CODE_SESSION_ID") or "?"), "bypassPermissions",
-                    force=True)
+    claimed = claim("scheduled-task:" + caller, "bypassPermissions", force=True)
     if claimed:
         print(steps(claimed, args.scheduled))
         return 0
@@ -1558,7 +1807,7 @@ def cmd_mine(args):
     if problem:
         print(f"No: {problem}. No envíes nada, no preguntes al desarrollador y sigue con tu tarea.")
         return 1
-    own = caller_id(args).removeprefix("scheduled-task:")
+    own = cli_of(caller_id(args).removeprefix("scheduled-task:"))
     event = refreshed_event(own) or event   # sessions the app log reported after the list was made
     head = f"Sí: el aviso es tuyo hasta las {hhmm(event['claimed_at'] + CLAIM_WINDOW)}."
     left = [s for s in event["sessions"] if not settled(s, event["at"])]
@@ -1578,7 +1827,7 @@ def cmd_done(args):
         event = load(EVENT, None)
         if event:
             owner = event.get("claimed_by")
-            if owner and caller and not args.force and owner not in (caller, "scheduled-task:" + caller):
+            if owner and caller and not args.force and not holds_claim(event, caller):
                 print("No: este aviso de cambio de cuenta es de otra sesión; no hace falta que hagas nada. "
                       "Sigue con tu tarea.")
                 return 1
@@ -1594,7 +1843,7 @@ def cmd_release(args):
     caller = caller_id(args)
     with locked():
         event = load(EVENT, None)
-        if not event or not caller or event.get("claimed_by") not in (caller, "scheduled-task:" + caller):
+        if not event or not holds_claim(event, caller):
             print("No: este aviso de cambio de cuenta no es tuyo; no hace falta que hagas nada. Sigue con tu tarea.")
             return 1
         event.update(claimed_by=None, claimed_at=None)
@@ -1612,6 +1861,17 @@ def cmd_status(args):
     print(f"Último cambio: {time.strftime('%d-%m %H:%M', time.localtime(event['at']))}, de {'/'.join(map(str, event['from']))}"
           f" a {'/'.join(event['to'])}")
     print(f"Reclamado por: {event.get('claimed_by') or 'nadie'} · terminado: {'sí' if event.get('done') else 'no'}")
+    if not event.get("done") and not event_expired(event):
+        task = resume_task_state(event)
+        print("Tarea que reanuda las sesiones: " + {"missing": "la app no la arrancó",
+                                                     "empty": "la app la arrancó sin darle su encargo",
+                                                     "ran": "arrancó y trabajó"}[task])
+        due = rescue_due(event)
+        if due:
+            print("Rescate: lo reclamará la tarea que reanima supervisoras (`brief --rescue`) "
+                  + ("en cuanto pase por aquí" if not due["due_in"] else f"si sigue sin reclamar dentro de {due['due_in']} s")
+                  + ("" if revive_armed(event) else "; pero esa tarea no está activa en esta cuenta: "
+                     "habrá que avisarle a él"))
     if (event.get("not_before") or 0) > now():
         outcome = recheck_limit(event["id"], force=True)
         event = load(EVENT, None) or event
@@ -1671,6 +1931,9 @@ def cmd_doctor(args):
     for folder in sorted(glob.glob(os.path.join(APP_SESSIONS, "*", "*"))):
         acc, org = folder.split(os.sep)[-2:]
         label = f"{acc[:8]}/{org[:8]}"
+        if os.path.exists(REVIVE_TASK_FILE):
+            check(revive_armed({"to": [acc, org]}), f"{label}: tarea que reanima supervisoras activa (rescata un "
+                  "cambio de cuenta que la tarea de reanudación no reclame)")
         if acc == state.get("account") and org == state.get("org"):
             print(f"  --  {label}: cuenta activa, la tarea se prepara al salir de ella")
             continue
@@ -1713,12 +1976,15 @@ def main():
     p = sub.add_parser("after-reset")
     p.add_argument("--event", required=True)
     p.add_argument("--early", action="store_true")
+    sub.add_parser("rescue-check").add_argument("--event", required=True)
     sub.add_parser("login").add_argument("--org")
     sub.add_parser("arm").add_argument("--verbose", action="store_true")
     p = sub.add_parser("brief")
     p.add_argument("--wait", type=float, default=90)
     p.add_argument("--scheduled", action="store_true",
                    help="the run of the scheduled task: name the missing connectors as data, call no tool for them")
+    p.add_argument("--rescue", action="store_true",
+                   help="the revive task takes an event the resume task left unclaimed (never a live claim)")
     p = sub.add_parser("done")
     p.add_argument("--session")
     p.add_argument("--force", action="store_true")
@@ -1727,7 +1993,7 @@ def main():
     for name in ("hook", "status", "doctor", "connectors"):
         sub.add_parser(name)
     args = ap.parse_args()
-    return {"detect": cmd_detect, "on-switch": cmd_on_switch, "after-reset": cmd_after_reset, "login": cmd_login, "arm": cmd_arm,
+    return {"detect": cmd_detect, "on-switch": cmd_on_switch, "after-reset": cmd_after_reset, "rescue-check": cmd_rescue_check, "login": cmd_login, "arm": cmd_arm,
             "brief": cmd_brief, "hook": cmd_hook, "done": cmd_done, "release": cmd_release, "mine": cmd_mine, "status": cmd_status,
             "doctor": cmd_doctor, "connectors": cmd_connectors}[args.cmd](args)
 
