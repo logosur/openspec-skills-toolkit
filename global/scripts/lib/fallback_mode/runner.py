@@ -96,8 +96,10 @@ def model_text(stdout: str, result: dict | None) -> str:
 
 def credit_refused(result: dict | None, cfg: dict) -> bool:
     """A refusal for credit, read from the CLI's structured result only (design D17.5): `is_error` true and an
-    `api_error_status` among the configured statuses; `body_regex`, when set, must match `api_error_type`. No text
-    the model wrote (the `result` field, the log, standard error) is ever read for a status."""
+    `api_error_status` among the configured statuses; `body_regex`, when set, must match `api_error_type` or, because
+    some providers (an HTTP 429 "usage limit reached") send the reason as the error's text and no type, the `result`
+    text of that same error object. Both are the CLI's own fields of an error it set itself: text the model wrote
+    never reaches here, because an object without `is_error` and a configured status is never read at all."""
     if not isinstance(result, dict) or result.get('is_error') is not True:
         return False
     pattern = cfg['provider']['credit_refusal_pattern']
@@ -108,11 +110,42 @@ def credit_refused(result: dict | None, cfg: dict) -> bool:
     body = pattern.get('body_regex') or ''
     if not body:
         return True
-    kind = result.get('api_error_type')
     try:
-        return isinstance(kind, str) and bool(re.search(body, kind, re.IGNORECASE))
+        return any(isinstance(text, str) and re.search(body, text, re.IGNORECASE)
+                   for text in (result.get('api_error_type'), result.get('result')))
     except re.error:
         return True
+
+
+# What the CLI says when it starts without a usable credential: "Not logged in · Please run /login", or the provider's
+# 401 or 403. Such a run cannot succeed by waiting or retrying, so it ends `blocked` (reason `credential`).
+CREDENTIAL_STATUSES = ('401', '403')
+CREDENTIAL_TEXT = re.compile(r'not logged in|please run /login|invalid api key|invalid x-api-key|authentication[_ ]error'
+                             r'|unauthorized', re.IGNORECASE)
+MODEL_ERROR_MAX = 160
+
+
+def credential_failure(model_exit: int, structured: dict | None, text: str) -> bool:
+    """The model did not run for want of a credential: it exited with an error and either the CLI's error object
+    carries a 401 or 403, or the first line of what it printed is the CLI's login message. The text is data: at worst
+    a model that forges it turns a failed run into a blocked one."""
+    if model_exit == 0:
+        return False
+    if isinstance(structured, dict) and structured.get('is_error') is True:
+        status = structured.get('api_error_status')
+        if not isinstance(status, bool) and isinstance(status, (int, str)) and str(status) in CREDENTIAL_STATUSES:
+            return True
+    return bool(CREDENTIAL_TEXT.search(first_line(text)))
+
+
+def first_line(text: str) -> str:
+    """The first non-empty line of `text`, made printable and cut short: the one line of the model's output a list or
+    a result may show as data about why it failed."""
+    for line in (text or '').splitlines():
+        line = ' '.join(runs.printable(line).split())
+        if line:
+            return line[:MODEL_ERROR_MAX]
+    return ''
 
 
 def timeout_seconds(cfg: dict) -> float:
@@ -1036,11 +1069,20 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
         outcome, reason = 'blocked', 'blocked'
     elif model_exit == 0 and line == 'done' and check_exit == 0:
         outcome, reason = 'done', None
+    elif model_exit != 0 and not found['new_commits'] and credential_failure(model_exit, structured, model_output):
+        # Nothing was produced and the CLI could not sign in: waiting or retrying changes nothing (design D16.3).
+        outcome, reason = 'blocked', 'credential'
     else:
         outcome = 'failed'
         if reason is None:
-            reason = 'check_failed' if check_exit else 'model_failed' if model_exit else 'missing_result'
+            # A model that exited with an error and left no commits failed on its own: the check of an empty tree
+            # says nothing about it, so it never names the run's ending.
+            if model_exit and not found['new_commits']:
+                reason = 'model_failed'
+            else:
+                reason = 'check_failed' if check_exit else 'model_failed' if model_exit else 'missing_result'
     # Nothing is published here: the supervisor reviews the quarantine ref, then publishes it (design D17.1).
+    model_error = first_line(model_output) if outcome in ('failed', 'blocked') and model_exit else ''
     blocked_why = None
     if line and line.startswith('blocked'):
         blocked_why = ' '.join(line[len('blocked'):].split())[:200] or None
@@ -1057,11 +1099,11 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
               'result_line': 'RESULT: ' + line if line else None, 'branch': data['branch'],
               'head_before': data['head_before'], 'head_after': found['head_after'],
               'new_commits': found['new_commits'], 'imported': found['imported'], 'import_error': found['error'],
-              'clone_removed': found['clone_removed'], 'blocked_why': blocked_why,
+              'clone_removed': found['clone_removed'], 'blocked_why': blocked_why, 'model_error': model_error or None,
               'check_exit': check_exit, 'output': check_output[-2000:], 'model_output': model_output[-2000:],
               'started_at': data['started_at'], 'ended_at': now, 'authorship': found['authorship'],
               **runs.import_fields(found)}
-    data.update(status=outcome, outcome=outcome, reason=reason, attempts=attempts,
+    data.update(status=outcome, outcome=outcome, reason=reason, attempts=attempts, model_error=model_error or None,
                 ended_at=now if outcome != 'pending' else None, runner_pid=None)
     runs.write_json(runs.metadata_path(run_id), data)
     result_path = os.path.join(base, 'result.json')

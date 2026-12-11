@@ -285,7 +285,7 @@ def main(argv: list[str]) -> int:
             clean.pop(name, None)
     token_path = R.token_file(cfg)
     token_path = os.path.realpath(token_path) if token_path else ''
-    token, problem = R.read_token(token_path or None)
+    token, problem = R.read_token(token_path or None, token_env or None)
     if problem:
         # The reason names the file's fault, never its content.
         print(f'claude-fallback: {problem}; refusing to start', file=sys.stderr)

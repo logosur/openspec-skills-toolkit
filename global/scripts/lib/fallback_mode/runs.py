@@ -179,8 +179,9 @@ def excluded(project: str, cfg: dict) -> bool:
 def summary(data: dict) -> dict:
     """The metadata `run list` exposes; brief text and the check command stay out of it."""
     keys = ('id', 'status', 'cwd', 'project', 'branch', 'label', 'tier', 'attempts', 'created_at', 'started_at',
-            'ended_at', 'immediate', 'episode', 'unit', 'reason')
-    return {key: data.get(key) for key in keys}
+            'ended_at', 'immediate', 'episode', 'unit', 'reason', 'model_error')
+    return {key: printable(data.get(key)) if key == 'model_error' and data.get(key) else data.get(key)
+            for key in keys}
 
 
 def load(run_id: str) -> dict:

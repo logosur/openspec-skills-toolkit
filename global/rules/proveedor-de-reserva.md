@@ -27,7 +27,9 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
 - Se encolan con `fallback-mode run add`; el lanzador los ejecuta desacoplados y `run wait`, `logs` y `result` permiten
   seguirlos. Son secuenciales por proyecto y no comparten worktree; los pendientes esperan al terminar el modo.
 - **La credencial sale de un fichero** (configuración del módulo, `provider.auth.token_file`): el lanzador la entrega
-  al proceso en su variable y nunca en una orden, un registro ni un texto.
+  al proceso en su variable y nunca en una orden, un registro ni un texto. Con `provider.auth.token_env`, el fichero
+  puede ser un fichero de entorno: se usa su línea `NOMBRE=valor` (con `export` o comillas, si las hay) de esa
+  variable. Un run sin credencial acaba `blocked credential`; si el modelo sale con error sin commits, `model_failed`.
 - **Cada run trabaja en una copia privada de su rama publicada** (un clon en un directorio temporal suyo), dentro de
   un sandbox del lanzador que envuelve toda la CLI, y nunca ve el repositorio del desarrollador. **No escribe git:**
   edita los ficheros y deja su mensaje en `.fallback-commit-message`. Al terminar, el runner hace un solo commit del
