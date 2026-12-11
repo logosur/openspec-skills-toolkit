@@ -10,28 +10,40 @@ scripts.toolkit.tests.pieces.test_session_recycling_detector scripts.toolkit.tes
 
 - [x] 0.1 Survey what the app writes around a compaction (design F13). Check: `evidence/compaction_survey.py` prints
       aggregates only and its output is the one in `evidence/compaction-survey.md`.
-- [ ] 0.2 Re-run the survey on the day of the apply. Check: still no summary without a boundary before it, no
+- [x] 0.2 Re-run the survey on the day of the apply. Check: still no summary without a boundary before it, no
       summary newer than its boundary, no record before a boundary newer than it, no assistant record between a
       boundary and its summary. If any count is not 0, stop and
       revise D1 before task 2.1.
+      Evidence: `evidence/before-after.txt` (all four counts 0; the aggregates are the ones of the first survey).
 
 ## 1. Tests first (every requirement of `specs/compaction-time/spec.md`)
 
-- [ ] 1.1 `CT` with the scenarios of «A compaction is counted at the moment it happened» and «The reader also returns
+- [x] 1.1 `CT` with the scenarios of «A compaction is counted at the moment it happened» and «The reader also returns
       each summary's own stamp», driving `ctxread.read_info` on synthetic transcripts. Check: on the current code the
       scenarios whose expected time differs from the summary's stamp fail (summary before its boundary, two reads, two
       chunks, no boundary with an assistant before, two compactions, summary without a stamp, both lists), and the
       ones that expect the summary's stamp pass (window after the boundary, what does not count, summary later than
       its boundary).
-- [ ] 1.2 `CT` with the scenarios of «The episode keys of T4 and T5 stay the summary's stamp» and «A compaction after
+      Evidence: `evidence/before-after.txt`: on the unfixed code 9 of the 12 tests of the two requirements fail (2 with
+      `KeyError: 'compaction_stamps'`) and the 3 that expect the summary's stamp pass.
+- [x] 1.2 `CT` with the scenarios of «The episode keys of T4 and T5 stay the summary's stamp» and «A compaction after
       the baseline counts», through `recycle.evaluate` with recycling on (the fixtures of
       `test_session_recycling_detector.Base`). Check: on the current code «Same transcript after a declined recycle»
       and «T5 after the baseline» fail; «A served compaction is not announced again», «The key of a new episode»,
       «A compaction before the baseline stays out» and «Never recycled» pass.
-- [ ] 1.3 `CT` with the scenarios of «A cache written before this change is not used». Check: «Old cache» fails on
+      Evidence: `evidence/before-after.txt`: `test_the_same_transcript_after_a_declined_recycle_counts_both_compactions`
+      fails (`'T4' not found in []`), `test_t5_after_the_baseline` fails (`['T5']` expected, `[]` got) and the other 4 pass.
+- [x] 1.3 `CT` with the scenarios of «A cache written before this change is not used». Check: «Old cache» fails on
       the current code; «Old cache of a big transcript» fails on it too (the old cache is used and keeps three
       compactions).
-- [ ] 1.4 `CT` with «Off» and «Cost». Check: both pass on the current code (they guard what must not change).
+      Evidence: `evidence/before-after.txt`: `test_old_cache` fails (`[1796461800.0] != [1796464800.0]`),
+      `test_old_cache_of_a_big_transcript` fails (three compactions and `partial` false instead of one and true); the extra
+      `test_a_cache_of_another_version_is_read_cold` (a written cache edited to version 1) fails too (0 bytes read, not 445).
+- [x] 1.4 `CT` with «Off» and «Cost». Check: both pass on the current code (they guard what must not change).
+      Evidence: `OffTest` and the bounds half of `CostTest` pass on the unfixed code. The «Cost» scenario also says the
+      compaction is counted at the boundary's stamp, which cannot hold on the unfixed code: that assertion is its own
+      test, `test_that_compaction_is_counted_at_the_boundary_stamp`, which fails there (`[1796461800.0] != [1796464800.0]`)
+      and is part of 2.1's check, not 1.4's.
 
 ## 2. The reader (requirements: counted at the moment; both lists; cache format)
 
