@@ -1643,6 +1643,65 @@ print(code, repr(buf.getvalue()))
         self.assertEqual(out.strip(), "0 'TITLES-FAILED broken on purpose\\n'")
 
 
+class ReviveAccountSwitchTest(Base):
+    """2026-12-11: the app spawned the account-switch resume task's session and never gave it its prompt, so nobody
+    claimed the switch. `revive --json` now carries account-switch's rescue_due() as `account_switch`, which the revive
+    task (an app task in every account) runs before its targets. Advisory: no account-switch, an older one or an error
+    leave it null and change nothing else."""
+
+    def fake_switch(self, body):
+        path = os.path.join(self.tmp, 'fake-account-switch')
+        with open(path, 'w') as fh:
+            fh.write(body)
+        return path
+
+    def plan(self, path, **env):
+        r = self.run_cli('revive', '--json', env=dict(SUPERVISOR_ACCOUNT_SWITCH=path, **env))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    RESCUE = ("def rescue_due():\n    return {'event': '7', 'since': '10:00', 'sessions': 3, 'resume_task': 'empty', "
+              "'due_in': 0, 'command': '~/.claude/scripts/account-switch brief --rescue --scheduled'}\n")
+
+    def test_a_pending_switch_is_reported_with_its_command(self):
+        out = self.plan(self.fake_switch(self.RESCUE))
+        self.assertEqual(out['account_switch']['command'], '~/.claude/scripts/account-switch brief --rescue --scheduled')
+        self.assertTrue(any(n.startswith('SWITCH event=7 ') and 'resume_task=empty' in n for n in out['notes']), out)
+        r = self.run_cli('revive', env=dict(SUPERVISOR_ACCOUNT_SWITCH=self.fake_switch(self.RESCUE)))
+        self.assertIn('SWITCH event=7 ', r.stdout)
+
+    def test_nothing_is_reported_without_a_rescue_an_account_switch_or_usage(self):
+        self.assertIsNone(self.plan(self.fake_switch('def rescue_due():\n    return None\n'))['account_switch'])
+        self.assertIsNone(self.plan(self.fake_switch('X = 1\n'))['account_switch'], 'an older account-switch')
+        self.assertIsNone(self.plan(self.fake_switch('def rescue_due():\n    raise RuntimeError("x")\n'))['account_switch'])
+        self.assertIsNone(self.plan(os.path.join(self.tmp, 'absent'))['account_switch'])
+        held = self.plan(self.fake_switch(self.RESCUE), SUPERVISOR_USAGE='no')
+        self.assertIsNone(held['account_switch'])   # out of usage: a rescuer would die on the limit
+        self.assertTrue(any(n.startswith('HOLD the account is out of usage') for n in held['notes']), held)
+
+    def test_the_real_account_switch_reports_an_unclaimed_event(self):
+        state = self.mkdir('switch-state')
+        with open(os.path.join(state, 'event.json'), 'w') as fh:
+            json.dump({'id': '9', 'at': time.time() - 300, 'from': ['a', 'b'], 'to': ['c', 'd'], 'claimed_by': None,
+                       'claimed_at': None, 'done': False, 'sessions': []}, fh)
+        env = dict(ACCOUNT_SWITCH_STATE=state, ACCOUNT_SWITCH_APP_SESSIONS=self.mkdir('switch-app'),
+                   ACCOUNT_SWITCH_PROJECTS=self.mkdir('switch-projects'))
+        real = str(REPO_ROOT / 'global/scripts/account-switch')
+        out = self.plan(real, **env)
+        self.assertEqual((out['account_switch']['event'], out['account_switch']['resume_task'],
+                          out['account_switch']['due_in']), ('9', 'missing', 0))
+        with open(os.path.join(state, 'event.json'), 'w') as fh:
+            json.dump({'id': '9', 'at': time.time() - 300, 'from': ['a', 'b'], 'to': ['c', 'd'], 'claimed_by': 'x',
+                       'claimed_at': time.time() - 60, 'done': False, 'sessions': []}, fh)
+        self.assertIsNone(self.plan(real, **env)['account_switch'], 'a live claim is never taken')
+
+    def test_the_revive_task_runs_the_rescue_before_its_targets(self):
+        task = (REPO_ROOT / 'global/scheduled-tasks/reanimar-supervisoras/SKILL.md').read_text(encoding='utf-8')
+        self.assertIn('`account_switch`', task)
+        self.assertIn('account-switch brief --rescue --scheduled', task)
+        self.assertLess(task.index('1b.'), task.index('2. Para cada elemento de `targets`'))
+
+
 class FakeHeavyJob(Base):
     """A fake `heavy-job` that prints a JSON status for `status --json`."""
 

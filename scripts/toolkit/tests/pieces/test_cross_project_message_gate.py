@@ -346,6 +346,28 @@ class CrossProjectGateTest(unittest.TestCase):
         self.transcript(TARGET, self.peer(ago=3600))
         self.assertAllowed(self.send())
 
+    def test_a_delivery_is_found_reading_only_what_was_written_since_the_switch(self):
+        # 2026-12-11: a supervisor's transcript passed 1 GB, and this hook has 10 s. It reads from the end and stops at
+        # the first line older than the switch (less a slack), so a long history costs nothing
+        old = {'type': 'user', 'timestamp': self.stamp(7200), 'message': {'role': 'user', 'content': 'y' * 3000}}
+        self.transcript(TARGET, *([old] * 2000), self.peer(ago=60))
+        self.event()
+        self.assertDuplicate(self.send())
+        loader = importlib.machinery.SourceFileLoader('gate_backwards', HOOK)
+        gate = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        with mock.patch.dict(os.environ, {'ACCOUNT_SWITCH_PROJECTS': self.projects}):
+            loader.exec_module(gate)
+        read, real = [], gate._lines_backwards
+
+        def counted(path):
+            for line in real(path):
+                read.append(line)
+                yield line
+        gate._lines_backwards = counted
+        self.assertAlmostEqual(gate.delivered_at(TARGET, time.time() - 300), time.time() - 60, delta=5)
+        self.assertLess(len(read), 5, 'it stopped at the first line older than the switch')
+        self.assertIsNone(gate.delivered_at(TARGET, time.time() - 30), 'a delivery before `since` does not count')
+
     def test_quoting_the_marker_in_a_tool_result_or_an_answer_is_not_a_delivery(self):
         self.event()
         quote = f'cat event: «{RESUME}»'
