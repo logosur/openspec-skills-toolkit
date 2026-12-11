@@ -164,6 +164,11 @@ class DetectorBase(det.Base):
 
     def setUp(self):
         super().setUp()
+        # `self.env` isolates the subprocesses only; a test that calls `ctxread.read` in this process would otherwise
+        # write its cache under the real `~/.claude/supervisor`
+        patcher = mock.patch.dict(os.environ, {'SUPERVISOR_LOCK_HOME': os.path.join(self.tmp, 'ctx-state')})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.write_config(max_context_tokens=0, after_compactions=2, post_compact_tokens=150000)
 
     def baseline(self, stamp):
