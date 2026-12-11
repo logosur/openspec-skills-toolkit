@@ -526,7 +526,7 @@ python3 -m unittest discover -s scripts/toolkit/tests -t .
 
 | Suite | What it does |
 |-------|--------------|
-| `full` | `scripts/cloud/full-suite.sh`: the validator and its tests, the privacy check and its tests, the `discover -s scripts/toolkit/tests -t .` suite above, and `bash examples/override-full/try.sh`. Every step runs even when an earlier one failed, and the last line sums up tests, failures and errors |
+| `full` | `scripts/cloud/full-suite.sh`: the validator and its tests, the privacy check and its tests, the behaviour-contract check and its tests, the `discover -s scripts/toolkit/tests -t .` suite above, and `bash examples/override-full/try.sh`. Every step runs even when an earlier one failed, and the last line sums up tests, failures and errors |
 | `affected` | Generated per change by `cloud-tests request --affected`: `scripts/cloud/setup.sh`, then one `unittest` run of the selected test files, the selected contract probes (`scripts/cloud/contract-probes.py`, which installs the toolkit into a throwaway `HOME` and probes only the named pieces) or `try.sh`, and the validator and privacy check with their tests. Every step runs; the run fails if any failed. Its green covers those tests only |
 | `stress` | `scripts/stress-selftest.sh 6 4`: the `supervisor-lock` self-test, several copies at once next to busy loops. It refuses to run outside a cloud session, so it never runs on a laptop |
 | `android-probe`, `network-probe` | Measurements of what a cloud session can build and reach (`scripts/cloud/README.md`). Not gates |
@@ -545,6 +545,31 @@ By default only the tests a change reaches run. The recipe's `affected` section 
 `request` first runs the recipe's `preflight` (the validator and the privacy check, a few seconds) in the checkout that asks, and queues the run only when they pass. The cloud session checks out the exact pushed commit, runs `scripts/cloud/setup.sh` (installs `socat`, `sqlite3`, `zstd`, `bubblewrap` and PyYAML only when missing) and then the suite. The same code and command are never run twice: a finished run is reused and one in flight is waited for. Only the validator and the privacy check are meant to run on a laptop; the `discover` suite and `try.sh` are heavy, and a cloud result for the same tree already stands for them.
 
 The runner publishes each result as `runs/<run>.json` on the branch `cloud-tests-results`, and that branch is public. Results are redacted before they are published: email addresses become `<email>`, public IP addresses `<ip>` and home paths `~/` (a home directory inside another path keeps its surroundings: `/tmp/x/home/<user>/y`); any other dotted quad the repository's privacy scanner flags (reserved, out of range) becomes `<ip>` too. The runner's kit does it (`cloud_tests_kit.py redact`), and `cloud-tests` redacts again what it reads back, older files included.
+
+### Behaviour contracts: what worked keeps working
+
+`scripts/toolkit/behaviors/<contract>.yaml` lists what a piece promised, one line each, with the tests that prove it.
+Today it holds the account switch (`accounts`: session sync, project order, resume after a switch, the pause brake,
+the message gate) and the guarantee itself (`behavior-contracts`).
+
+`python3 -m scripts.toolkit.behavior_check check --base origin/main` fails in these cases:
+
+- a behaviour has no test, or a named test is missing, skipped or an expected failure;
+- compared with the merge-base, a behaviour disappeared, lost a test, or had its assertions removed wholesale;
+- compared with the merge-base, any test of the suite (`scripts/test_validate_toolkit.py`, `scripts/test_privacy_check.py`
+  and `scripts/toolkit/tests`) is gone, newly skipped or has lost its assertions. This ratchet needs no registry entry.
+  A test that only moved to another file is a warning.
+
+The gates:
+
+- Every affected cloud run runs that check, then every test of the contracts the change touches. A skipped test
+  counts as a failure there.
+- The full suite runs both.
+- `./install.sh install` refuses with exit code 5 before writing anything, also when a suite test of the last install is gone,
+  skipped or hollowed.
+
+Only the developer can waive a removal, by approving the exact waiver in a session where he has just written. How to
+add a behaviour, how each gate fails and how to waive one: [`scripts/toolkit/behaviors/README.md`](scripts/toolkit/behaviors/README.md).
 
 Licensed under [MIT](LICENSE).
 
