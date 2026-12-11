@@ -148,26 +148,35 @@ def _delivered_text(entry: dict) -> str:
     return attachment.get("prompt") or "" if attachment.get("type") == "queued_command" else ""
 
 
+SWITCH_SCAN_SLACK = 10 * 60   # SCAN_SLACK in ~/.claude/scripts/account-switch: how far before `since` a backward scan stops
+
+
 def delivered_at(cli_session_id: str, since: float):
     """Epoch of the first resume that reached this session's transcript at or after `since`, or None. A tool result or
-    an answer that merely quotes the marker is not a delivery."""
+    an answer that merely quotes the marker is not a delivery. Read from the end and only back to `since` (less
+    SWITCH_SCAN_SLACK): a supervisor's transcript can pass 1 GB, and this hook has 10 s.
+    Same rule as delivered_at() in ~/.claude/scripts/account-switch."""
+    first = None
     for path in glob.glob(os.path.join(SWITCH_PROJECTS, "*", f"{cli_session_id}.jsonl")):
         try:
-            with open(path, errors="replace") as fh:
-                for line in fh:
-                    if SWITCH_MARKER not in line:
-                        continue
-                    try:
-                        entry = json.loads(line)
-                    except ValueError:
-                        continue
-                    at = _iso_epoch(entry.get("timestamp") or "")
-                    text = _delivered_text(entry)
-                    if at is not None and at >= since and isinstance(text, str) and SWITCH_MARKER in text:
-                        return at
+            for raw in _lines_backwards(path):
+                if b'"timestamp"' not in raw:
+                    continue
+                try:
+                    entry = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                at = _iso_epoch(entry.get("timestamp") or "")
+                if at is not None and at < since - SWITCH_SCAN_SLACK:
+                    break   # older than the switch: no delivery can come before this
+                text = _delivered_text(entry)
+                if at is not None and at >= since and isinstance(text, str) and SWITCH_MARKER in text:
+                    first = at if first is None else min(first, at)
         except OSError:
             continue
-    return None
+    return first
 
 
 def ran_turn_at(cli_session_id: str, since: float):
