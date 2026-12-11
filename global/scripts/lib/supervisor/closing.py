@@ -139,7 +139,7 @@ def cmd_wait_closer(args):
         if owner.get('closer') != args.session:
             print(f'NOT CLOSER {project["key"]}', file=sys.stderr)
             return 5
-        if not providers.pause_of(project.get('checkout')) and not providers.fallback_of():
+        if not providers.pause_of(project.get('checkout')) and not providers.fallback_of(project=project.get('checkout')):
             try:
                 lines = cloud.announce_once(project['key'], 'closer', closer_pending(project, owner), CLOSER_REANNOUNCE_S)
             except Exception:
@@ -156,7 +156,7 @@ def cmd_wait_closer(args):
 
 def closer_stop(closer, owner, payload):
     """Stop-hook reason for the closing session of a live lock, or ''."""
-    if providers.pause_of(owner.get('checkout')) or providers.fallback_of() or lock_mod.is_stale(owner):
+    if providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout')) or lock_mod.is_stale(owner):
         return ''
     tasks = payload.get('background_tasks')
     armed = not isinstance(tasks, list)

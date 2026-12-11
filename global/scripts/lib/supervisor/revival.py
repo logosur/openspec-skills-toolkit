@@ -83,7 +83,7 @@ def dead_supervisors(dead_after):
     for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
         key = os.path.basename(path)[:-5]
         owner = store.read(key)
-        if not owner or not owner.get('session_id') or (providers.pause_of(owner.get('checkout')) or providers.fallback_of()):
+        if not owner or not owner.get('session_id') or (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout'))):
             continue
         if owner.get('session_id') not in live and util.age_seconds(owner.get('heartbeat')) > dead_after:
             out.append((key, owner))
@@ -146,7 +146,7 @@ def stalled_supervisors(stalled_after, now=None):
         rec = live.get((owner or {}).get('session_id'))
         short = min(LIMIT_CUT_AFTER_S, stalled_after)
         if (not owner or not rec or owner.get('state') != 'running'
-                or util.age_seconds(owner.get('heartbeat')) <= short or (providers.pause_of(owner.get('checkout')) or providers.fallback_of())):
+                or util.age_seconds(owner.get('heartbeat')) <= short or (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout')))):
             continue
         # a turn cut by the usage limit shows at once in the main transcript (its newest record is the limit's error),
         # so it needs no 45 min of silence, and neither the CLI's busy status nor the transcripts of background
@@ -210,7 +210,7 @@ def paused_limit_supervisors():
         owner = store.read(key)
         rec = live.get((owner or {}).get('session_id'))
         if (not owner or not rec or not lock_mod.paused_for_limit(owner) or backlog.on_guard(owner)
-                or (providers.pause_of(owner.get('checkout')) or providers.fallback_of())):
+                or (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout')))):
             continue
         out.append((key, owner, rec.get('status') == 'busy'))
     return out
@@ -299,7 +299,7 @@ def skill_supervisors(after_s=None, now=None):
         changed = lint.skill_newer(owner)
         if changed is None or now - changed <= after_s or util.age_seconds(owner.get('started')) <= after_s:
             continue
-        out.append((key, owner, changed, bool(providers.pause_of(owner.get('checkout')) or providers.fallback_of())))
+        out.append((key, owner, changed, bool(providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout')))))
     return out
 
 
@@ -548,7 +548,7 @@ def apierr_candidate(sid, rec, now, live):
     cut = transient_cut(recs)
     if not cut or now - cut[0] > APIERR_MAX_AGE_S:
         return None
-    if (providers.pause_of(cwd) or providers.fallback_of()) or archived_anywhere(sid):
+    if (providers.pause_of(cwd) or providers.fallback_of(project=cwd)) or archived_anywhere(sid):
         return None  # paused by the developer or by the fallback mode, or archived from another account's folder
     return {'sid': sid, 'cli': cli, 'cwd': cwd, 'title': title, 'recs': recs, 'cut': cut,
             'busy': (live.get(sid) or {}).get('status') == 'busy'}
@@ -762,7 +762,8 @@ def cmd_revive(args):
             print('\n'.join(lines))
             print('NONE nothing to revive')
         return 0
-    if providers.fallback_of():
+    # a project that stays on the plan is still woken: every target below is checked against its own project
+    if providers.fallback_of() and not providers.plan_projects_listed():
         lines.append('HOLD fallback mode: no supervisor is woken until the episode ends')
         if args.json:
             print(json.dumps({'targets': targets, 'notes': lines}, ensure_ascii=False, indent=1))
@@ -783,7 +784,7 @@ def cmd_revive(args):
         net = api_answers() if apierr_due_soon(api_cands, now) else None
         from . import recycle_hook  # lazily: it imports the hooks' modules
         recycled = {k: (o, m) for k, o, m in recycle_hook.recycled_supervisors(now)
-                    if not (providers.pause_of(o.get('checkout')) or providers.fallback_of())}
+                    if not (providers.pause_of(o.get('checkout')) or providers.fallback_of(project=o.get('checkout')))}
         with revive_locked():
             data = revive_load()
             before = memory_gate.snapshot(data)

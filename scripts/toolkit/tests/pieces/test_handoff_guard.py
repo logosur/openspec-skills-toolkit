@@ -491,6 +491,29 @@ class FallbackTests(Sandbox):
             fh.write('{broken')
         self.assertFalse(mod.fallback_mode())
 
+    def checkout(self, name):
+        """A directory the toolkit takes for a repository: only its `.git` entry matters."""
+        path = os.path.join(self.tmp, name)
+        os.makedirs(os.path.join(path, '.git'))
+        return path
+
+    def test_fallback_a_plan_project_keeps_its_stop_decisions_and_another_project_is_held(self):
+        self.write_fallback({})
+        self.config('fallback-mode', {'plan_projects': ['plan-example']})
+        mod = self.module()
+        plan_dir, other_dir = self.checkout('plan-example'), self.checkout('other-example')
+        plan_stop = self.stop(mod, 'sess-plan-test', HANDS_BACK, cwd=plan_dir)
+        self.assertTrue(self.blocked(plan_stop), plan_stop)   # the ordinary decision, as if no episode were active
+        self.assertEqual(self.stop(mod, 'sess-other-test', HANDS_BACK, cwd=other_dir), '')
+        self.assertEqual(self.stop(mod, 'sess-nocwd-test', HANDS_BACK), '')
+        os.makedirs(os.path.join(plan_dir, 'sub'))
+        self.assertTrue(self.blocked(self.stop(mod, 'sess-sub-test', HANDS_BACK, cwd=os.path.join(plan_dir, 'sub'))))
+
+    def test_fallback_a_plan_project_with_no_episode_changes_nothing(self):
+        self.config('fallback-mode', {'plan_projects': ['plan-example']})
+        mod = self.module()
+        self.assertTrue(self.blocked(self.stop(mod, 'sess-plan-test', HANDS_BACK, cwd=self.checkout('plan-example'))))
+
 
 class ConfigTests(Sandbox):
     def test_defaults_without_any_config(self):
