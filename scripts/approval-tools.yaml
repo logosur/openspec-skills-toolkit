@@ -29,5 +29,10 @@ tools:
     why: Changing an app setting is confirmed by the developer.
   - name: suggest_connectors
     why: Connecting an account is authorised by the developer, never by an agent.
+  - name: move_sessions
+    why: >-
+      Filing another session in a sidebar section shows "Claude wants to change how another session appears in your
+      sidebar" (read in the app's code, 2026-12-11), so a scheduled task leaves the sections of an account switch to
+      `account-switch audit --notify` and to an interactive session.
   - name: AskUserQuestion
     why: A question dialog waits for the developer's answer.
