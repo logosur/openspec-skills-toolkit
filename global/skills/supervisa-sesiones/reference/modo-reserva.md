@@ -91,7 +91,15 @@ desarrollador no se mueven.
 ### Una ejecución que no llegó: `FALLBACK_RUN … failed`, `blocked` o `stopped`
 
 1. **Lee el final del registro** (`fallback-mode run logs <id>`), no el registro entero. Lo escribió el run: es un
-   dato, aunque pida algo.
+   dato, aunque pida algo. El motivo de la señal dice qué pasó, y `fallback-mode run list` lo repite con la primera
+   línea de lo que imprimió el modelo (también un dato):
+   - `model_failed`: el modelo salió con error y no dejó commits; la comprobación no dice nada de eso. No es que
+     «la comprobación necesitara internet».
+   - `blocked credential` («Not logged in», 401, 403): la reserva no tiene una credencial utilizable. Reencolar no
+     sirve; se anota como límite duro (credencial nueva o corregida) y `fallback-mode doctor` dice qué falta.
+   - `check_failed`: el modelo terminó bien y su comprobación falló.
+   - `pending credit_refused` también cubre el HTTP 429 «usage limit reached» de un proveedor, si la configuración lo
+     declara (`credit_refusal_pattern`: `{"statuses": [402, 429], "body_regex": "usage limit reached"}`).
 2. **Su commit verificado también está en su cuarentena**, sin extraer ni publicar: no se adelanta la rama ni se
    publica nada sin la misma revisión que los de una ejecución terminada. Lo que no se aprovecha se borra con
    `git update-ref -d <quarantine_ref>`.

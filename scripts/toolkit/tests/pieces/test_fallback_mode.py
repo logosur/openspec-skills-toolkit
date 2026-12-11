@@ -1327,6 +1327,27 @@ class CliTests(CliBase):
         self.assertNotIn('synthetic-leftover-value', out.stdout + out.stderr)
         self.assertNotIn('auth_token', json.dumps(self.run_cli('status', '--json').stdout))
 
+    def test_cli_doctor_warns_when_a_base_url_has_no_credential(self):
+        out = self.doctor_of()
+        self.assertEqual((out.returncode, out.stdout.count('FAIL')), (0, 0), out.stdout)
+        self.assertIn('warn  provider.base_url is set but no credential is configured', out.stdout)
+        self.assertNotIn('the provider needs none', out.stdout)
+
+    def test_cli_doctor_warns_when_the_credential_variable_is_not_in_the_file_without_revealing_it(self):
+        token_file = os.path.join(self.tmp, 'reserve-env')
+        with open(token_file, 'w') as fh:
+            fh.write('OTHER_KEY=synthetic-other-value\nexport RESERVE_TOKEN=\n')
+        os.chmod(token_file, 0o600)
+        out = self.doctor_of(auth={'token_file': token_file, 'token_env': 'RESERVE_TOKEN'})
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertIn('warn  the credential cannot be resolved (the variable RESERVE_TOKEN is empty', out.stdout)
+        self.assertNotIn('synthetic-other-value', out.stdout + out.stderr)
+        with open(token_file, 'w') as fh:
+            fh.write('OTHER_KEY=synthetic-other-value\nRESERVE_TOKEN="synthetic-reserve-value"\n')
+        out = self.run_cli('doctor')
+        self.assertIn('ok    the credential resolves from variable RESERVE_TOKEN', out.stdout)
+        self.assertNotIn('synthetic-', out.stdout + out.stderr)
+
     def test_cli_doctor_a_world_readable_credential_file_is_a_warning(self):
         token_file = os.path.join(self.tmp, 'reserve-token')
         self.account(usage=usage_answer(five=10))
@@ -5595,6 +5616,82 @@ fi
         self.assertEqual((self.row(run_id)['status'], self.row(run_id)['reason']), ('pending', 'credit_refused'))
         self.assertEqual(self.state()['provider_latch']['reason'], 'credit_refused')
 
+    def cli_error(self, status, text, kind=None, **extra):
+        """What the CLI prints with --output-format json when the provider answers an error, as a shell body."""
+        document = {'type': 'result', 'subtype': 'success', 'is_error': True, 'api_error_status': status,
+                    'terminal_reason': 'api_error', 'result': text, **extra}
+        if kind:
+            document['api_error_type'] = kind
+        return f"printf '%s\\n' '{json.dumps(document, separators=(',', ':'))}'\nexit 1"
+
+    def use_credit_pattern(self, statuses, body_regex=''):
+        self.execute_inline()
+        provider = dict(C.load()['provider'], credit_refusal_pattern={'statuses': statuses, 'body_regex': body_regex})
+        self.set_config({'enabled': True, 'provider': provider})
+
+    def test_run_exec_a_model_that_exits_with_an_error_and_no_commits_is_model_failed_not_check_failed(self):
+        self.execute_inline()
+        run_id, _ = self.add_inline(check='exit 1', body='printf "provider exploded: boom\\n"\nexit 1')
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['reason']), ('failed', 'model_failed'), row)
+        self.assertEqual(row['model_error'], 'provider exploded: boom')
+        self.assertEqual(self.result(run_id)['model_error'], 'provider exploded: boom')
+        # a run whose model ended cleanly and whose check fails keeps its own name
+        run_id, _ = self.add_inline(check='exit 1', body='printf "RESULT: done\\n"')
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['reason'], row['model_error']), ('failed', 'check_failed', None), row)
+
+    def test_run_list_text_shows_the_reason_and_the_models_first_line_as_data(self):
+        self.execute_inline()
+        run_id, _ = self.add_inline(check='exit 1', body='printf "\\033[31mprovider exploded\\n"\nexit 1')
+        out = self.run_cli('run', 'list')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        line = next(item for item in out.stdout.splitlines() if item.startswith(run_id))
+        self.assertTrue(line.endswith(' model_failed'), line)
+        self.assertIn('model said (data): provider exploded', out.stdout)
+        self.assertNotIn('\x1b', out.stdout)
+
+    def test_run_exec_not_logged_in_ends_blocked_for_a_credential_and_is_not_retried(self):
+        self.execute_inline()
+        for label, body in {'plain text': 'printf "Not logged in \xc2\xb7 Please run /login\\n"\nexit 1',
+                            'structured 401': self.cli_error(401, 'API Error: 401 invalid x-api-key')}.items():
+            with self.subTest(label):
+                run_id, _ = self.add_inline(check='exit 1', body=body)
+                row = self.row(run_id)
+                self.assertEqual((row['status'], row['reason']), ('blocked', 'credential'), (label, row))
+                self.assertIsNotNone(row['model_error'])
+                self.assertIsNone(self.state()['provider_latch'], label)
+                self.assertEqual(self.result(run_id)['outcome'], 'blocked')
+
+    def test_run_exec_the_word_login_in_a_clean_run_is_not_a_credential_failure(self):
+        self.execute_inline()
+        run_id, _ = self.add_inline(body='printf "Not logged in is what I fixed\\nRESULT: done\\n"')
+        self.assertEqual(self.result(run_id)['outcome'], 'done')
+
+    def test_run_exec_http_429_usage_limit_is_a_credit_refusal_only_with_the_configured_pattern(self):
+        text = 'API Error: 429 {"error":"OpenCode Go usage limit reached (weekly, resets in 2d 3h)"}'
+        body = self.cli_error(429, text)
+        self.use_credit_pattern([402, 429], 'usage limit reached')
+        run_id, _ = self.add_inline(body=body)
+        self.assertEqual((self.row(run_id)['status'], self.row(run_id)['reason']), ('pending', 'credit_refused'))
+        self.assertEqual(self.state()['provider_latch']['reason'], 'credit_refused')
+        # with the shipped pattern (402 only) the same 429 is not one
+        self.use_credit_pattern([402])
+        self.assertFalse(RUN.credit_refused(json.loads(body.split("'")[3]), C.load()))
+
+    def test_run_exec_an_ordinary_429_rate_limit_is_not_a_refusal_for_credit(self):
+        self.use_credit_pattern([402, 429], 'usage limit reached')
+        run_id, _ = self.add_inline(body=self.cli_error(429, 'API Error: 429 too many requests, slow down'))
+        self.assertNotEqual(self.row(run_id)['reason'], 'credit_refused')
+        self.assertIsNone(self.state()['provider_latch'])
+
+    def test_run_exec_429_text_without_the_cli_error_flag_is_never_a_refusal(self):
+        self.use_credit_pattern([402, 429], 'usage limit reached')
+        forged = {'type': 'result', 'is_error': False, 'api_error_status': 429, 'result': 'usage limit reached'}
+        self.assertFalse(RUN.credit_refused(forged, C.load()))
+        self.assertFalse(RUN.credit_refused(dict(forged, is_error=True, api_error_status=None), C.load()))
+        self.assertTrue(RUN.credit_refused(dict(forged, is_error=True), C.load()))
+
     def test_run_exec_credit_is_never_read_from_text_the_run_wrote(self):
         """Design D17.5, the fifth review's minor 3: a run forged a 402 to trip the module-wide wait. Neither the
         model's own words, nor standard error, nor a forged result line before the CLI's real result, nor a result
@@ -9337,6 +9434,59 @@ class ConfigTests(Base):
                     'command_allowlist', 'git_subcommand_allowlist', 'deploy_patterns', 'held_prompt_prefixes',
                     'deploy_lock_paths', 'runs', 'excluded_projects', 'bin_dir', 'bin_links', 'desktop'):
             self.assertIn(key, cfg)
+
+    def token_in(self, text, name='RESERVE_TOKEN'):
+        path = os.path.join(self.tmp, 'token-file')
+        with open(path, 'w') as fh:
+            fh.write(text)
+        return RED.read_token(path, name)
+
+    def test_read_token_picks_the_named_line_of_an_env_file(self):
+        value = 'synthetic-reserve-value'
+        for label, text in {
+            'plain': f'RESERVE_TOKEN={value}\n',
+            'export': f'export RESERVE_TOKEN={value}\n',
+            'double quotes': f'RESERVE_TOKEN="{value}"\n',
+            'single quotes': f"RESERVE_TOKEN='{value}'\n",
+            'comments and blanks': f'# a comment\n\nOTHER=synthetic-other-value\n  # RESERVE_TOKEN=nope-nope-nope\nRESERVE_TOKEN={value}\n',
+            'spaces around': f'  export   RESERVE_TOKEN = {value}  \n',
+            'last wins': f'RESERVE_TOKEN=synthetic-older-value\nRESERVE_TOKEN={value}\n',
+            'no final newline': f'RESERVE_TOKEN={value}',
+        }.items():
+            with self.subTest(label):
+                self.assertEqual(self.token_in(text), (value, None))
+
+    def test_read_token_keeps_the_single_bare_line_and_never_names_a_value_in_a_reason(self):
+        self.assertEqual(self.token_in('synthetic-bare-value\n'), ('synthetic-bare-value', None))
+        self.assertEqual(RED.read_token(os.path.join(self.tmp, 'token-file')), ('synthetic-bare-value', None))
+        for label, text, reason in (
+            ('another variable only', 'OTHER_KEY=synthetic-other-value\n', 'no line for the variable RESERVE_TOKEN'),
+            ('two bare lines', 'synthetic-first-value\nsynthetic-second-value\n', 'no line for the variable RESERVE_TOKEN'),
+            ('empty value', 'RESERVE_TOKEN=\n', 'the variable RESERVE_TOKEN is empty'),
+            ('short value', 'RESERVE_TOKEN=abc\n', 'no credential of at least 8 characters'),
+            ('only comments', '# nothing\n\n', 'the token file is empty'),
+        ):
+            with self.subTest(label):
+                token, problem = self.token_in(text)
+                self.assertIsNone(token)
+                self.assertIn(reason, problem)
+                self.assertNotIn('synthetic-', problem)
+        # without a variable name an env file is still the old single line: no guessing at what to read from it
+        path = os.path.join(self.tmp, 'token-file')
+        with open(path, 'w') as fh:
+            fh.write('OTHER=synthetic-other-value\nRESERVE_TOKEN=synthetic-reserve-value\n')
+        self.assertEqual(RED.read_token(path), (None, 'the token file has more than one line'))
+
+    def test_the_redaction_hides_the_value_read_from_an_env_file(self):
+        path = os.path.join(self.tmp, 'token-env-file')
+        with open(path, 'w') as fh:
+            fh.write('OTHER=synthetic-other-value\nexport RESERVE_TOKEN="synthetic-reserve-value"\n')
+        os.chmod(path, 0o600)
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud',
+                                                       'auth': {'token_file': path, 'token_env': 'RESERVE_TOKEN'}}})
+        self.assertEqual(RED.redact('failed with key synthetic-reserve-value', C.load()),
+                         'failed with key [credential]')
+        self.assertEqual(RED.redact('other synthetic-other-value', C.load()), 'other synthetic-other-value')
 
     def test_config_shipped_file_matches_the_code_defaults(self):
         shipped = json.loads(CONFIG_FILE.read_text())
