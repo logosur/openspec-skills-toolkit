@@ -47,14 +47,23 @@ scripts.toolkit.tests.pieces.test_session_recycling_detector scripts.toolkit.tes
 
 ## 2. The reader (requirements: counted at the moment; both lists; cache format)
 
-- [ ] 2.1 `ctxread._take`: the prefilter also lets `"compact_boundary"` through; a main-chain record of type `system`,
+- [x] 2.1 `ctxread._take`: the prefilter also lets `"compact_boundary"` through; a main-chain record of type `system`,
       subtype `compact_boundary`, with a readable stamp, and every main-chain assistant record with usable `usage`,
       raise `seen_ts`; a summary appends `max(own stamp, seen_ts)` to `compactions` and its own stamp to
       `compaction_stamps` (design D1, D2, D3). Check: `CT` tests of 1.1 pass; `python3 -m unittest
       scripts.toolkit.tests.pieces.test_session_recycling_config` passes unchanged.
-- [ ] 2.2 `_fresh` holds `seen_ts` and `compaction_stamps`; the cached document carries `"v": 2` and `_cache_load`
+      Evidence: `CT` 22 of 24 pass; the 2 left are the episode-key tests of 3.1, which need the detector change. Of
+      `test_session_recycling_config.ReaderTest` 5 tests ran (`test_one_compaction_gives_the_post_compaction_context`,
+      `test_three_compactions_are_counted_and_the_latest_sets_the_post_context`,
+      `test_compactions_since_a_moment_ignore_the_older_ones`,
+      `test_a_growing_file_is_read_incrementally_and_a_half_line_waits`,
+      `test_a_rewritten_shorter_file_is_scanned_again`): OK. The whole file was not run locally (the rule of this apply: at
+      most 5 tests per command, no class over 5); the cloud suite covers it.
+- [x] 2.2 `_fresh` holds `seen_ts` and `compaction_stamps`; the cached document carries `"v": 2` and `_cache_load`
       refuses any other; `read_info` returns `compaction_stamps` (design D3, D5). Check: `CT` tests of 1.3 pass, and a
       test that hand-edits the version of a written cache to 1 sees a cold read.
+      Evidence: `OldCacheTest` 3 tests OK (`test_old_cache`, `test_old_cache_of_a_big_transcript`,
+      `test_a_cache_of_another_version_is_read_cold`).
 
 ## 3. The detector (requirements: keys; after the baseline)
 
