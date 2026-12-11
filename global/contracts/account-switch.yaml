@@ -36,3 +36,14 @@ probes:
     env: {ACCOUNT_SWITCH_STATE: probe-state}
     exit: [0]
     stdout: any
+  - name: brief --rescue with no switch pending does nothing
+    args: [brief, --rescue, --scheduled]
+    env: {ACCOUNT_SWITCH_STATE: probe-state}
+    exit: [0]
+    stdout: any
+    contains: "Nada que hacer"
+  - name: rescue-check with no switch pending tells nobody
+    args: [rescue-check, --event, probe]
+    env: {ACCOUNT_SWITCH_STATE: probe-state}
+    exit: [0]
+    stdout: empty

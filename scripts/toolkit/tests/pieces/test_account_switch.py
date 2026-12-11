@@ -1673,6 +1673,175 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertIn('questions  local_box', out)
 
 
+    # --- 2026-12-11: the claimant by its local id, transcripts read from the end, the revive task's rescue ----------
+
+    def test_mine_done_and_release_recognise_the_claimant_by_its_local_id(self):
+        # the claim stores the CLI id (`scheduled-task:<id>`); `--session` takes the local id the session tools show
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.record('me-cli', title='claimant')
+        os.rename(os.path.join(self.app, 'c', 'd', 'local_me-cli.json'), os.path.join(self.app, 'c', 'd', 'local_me.json'))
+        self.event([('hard1', 'hard')], claimed_by='scheduled-task:me-cli', claimed_at=time.time() - 60)
+        rc, out = self.run_rc('mine', '--session', 'local_me')
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(out.startswith('Sí: el aviso es tuyo'), out)
+        self.assertIn('local_hard1', out)
+        rc, out = self.run_rc('mine', '--session', 'local_other')
+        self.assertEqual(rc, 1)
+        self.assertIn('lo reclamó otra sesión', out)
+        rc, out = self.run_rc('release', '--session', 'local_me')
+        self.assertEqual(rc, 0, out)
+        self.assertIsNone(self.saved_event()['claimed_by'])
+        self.event([('hard1', 'hard')], claimed_by='me-cli', claimed_at=time.time() - 60)
+        self.assertEqual(self.run_rc('done', '--session', 'local_other')[0], 1)
+        self.assertFalse(self.saved_event()['done'])
+        self.assertEqual(self.run_rc('done', '--session', 'local_me')[0], 0)
+        self.assertTrue(self.saved_event()['done'])
+
+    def big_transcript(self, cli, tail, old_lines=3000, ago=7200):
+        """A transcript with `old_lines` stamped lines `ago` seconds old (each with a long tool result), then `tail`."""
+        path = os.path.join(self.projects, 'proj', f'{cli}.jsonl')
+        filler = 'y' * 3000
+        with open(path, 'w') as fh:
+            for i in range(old_lines):
+                entry = self.stamped(user(f'old {i} {filler}'), ago)
+                fh.write(json.dumps(entry, separators=(',', ':')) + '\n')
+            for entry in tail:
+                fh.write(json.dumps(entry, separators=(',', ':')) + '\n')
+        return path
+
+    def counted(self, mod):
+        """Wrap mod._lines_backwards so the test can tell how many lines a call read; returns the list of counts."""
+        counts, real = [], mod._lines_backwards
+
+        def wrapper(path, block=1 << 20):
+            counts.append(0)
+            for line in real(path, block):
+                counts[-1] += 1
+                yield line
+        mod._lines_backwards = wrapper
+        return counts
+
+    def test_delivered_at_reads_only_what_was_written_since_the_switch(self):
+        at = time.time() - 300
+        self.big_transcript('big', [self.stamped(answer('cortada'), 400), self.delivery(ago=60),
+                                    self.stamped(answer('Sigo.'), 30)])
+        mod = self.module()
+        counts = self.counted(mod)
+        got = mod.delivered_at('big', at)
+        self.assertAlmostEqual(got, time.time() - 60, delta=5)
+        self.assertLess(counts[-1], 10, 'it stops at the first line older than the switch, not at the top of the file')
+        self.assertIsNone(mod.delivered_at('big', time.time() - 20), 'a delivery before `since` does not count')
+
+    def test_delivered_at_returns_the_first_delivery_since(self):
+        self.transcript('two', [self.delivery(ago=200), user('x'), self.delivery(ago=50)])
+        mod = self.module()
+        self.assertAlmostEqual(mod.delivered_at('two', time.time() - 300), time.time() - 200, delta=5)
+        self.assertAlmostEqual(mod.delivered_at('two', time.time() - 100), time.time() - 50, delta=5)
+
+    def test_transcript_tail_reads_from_the_end_and_equals_a_whole_read(self):
+        tail = [user('q'), answer('a')] * 30 + [user('x'), answer(LIMIT, error=True)]
+        path = self.big_transcript('big', tail)
+        mod = self.module()
+        counts = self.counted(mod)
+        got = mod.transcript_tail('big')
+        with open(path) as fh:
+            whole = [json.loads(line) for line in fh if '"type":"user"' in line or '"type":"assistant"' in line][-40:]
+        self.assertEqual(got, whole)
+        self.assertLessEqual(counts[-1], 40, 'it stops once it has the last 40 entries')
+        self.assertEqual(mod.stop_kind(got), 'hard')
+        mod.transcript_tail('big')
+        self.assertEqual(len(counts), 1, 'an unchanged transcript is read once per process')
+
+    def test_lines_backwards_handles_lines_longer_than_its_block(self):
+        path = os.path.join(self.projects, 'proj', 'long.jsonl')
+        lines = [b'a' * 10, b'b' * 5000, b'', b'c' * 3, b'd' * 9000]
+        with open(path, 'wb') as fh:
+            fh.write(b'\n'.join(lines) + b'\n')
+        mod = self.module()
+        self.assertEqual(list(mod._lines_backwards(path, block=64)), [x for x in reversed(lines) if x])
+
+    def resume_task_run(self, cli, entries, created_ago=60):
+        """The app's session of a run of the resume task for this switch, with its transcript."""
+        self.record(cli, scheduledTaskId='account-switch-resume', createdAt=(time.time() - created_ago) * 1000)
+        self.transcript(cli, entries)
+
+    def test_rescue_due_follows_what_became_of_the_resume_task(self):
+        mod = self.module()
+        self.assertIsNone(mod.rescue_due(), 'no event, nothing to rescue')
+        self.event([('h', 'hard')], at=time.time() - 30)
+        due = mod.rescue_due()
+        self.assertEqual(due['resume_task'], 'missing')
+        self.assertAlmostEqual(due['due_in'], mod.RESCUE_EMPTY - 30, delta=5)
+        self.assertEqual(due['command'], '~/.claude/scripts/account-switch brief --rescue --scheduled')
+        self.resume_task_run('task1', [user('prompt never came')])   # 2026-12-11: spawned, never given its prompt
+        self.assertEqual(mod.rescue_due()['resume_task'], 'empty')
+        self.resume_task_run('task1', [user('x'), self.stamped(answer('Ejecuto brief.'), 10)])
+        due = mod.rescue_due()
+        self.assertEqual(due['resume_task'], 'ran')
+        self.assertAlmostEqual(due['due_in'], mod.RESCUE_GRACE - 30, delta=5)
+        self.event([('h', 'hard')], at=time.time() - mod.RESCUE_GRACE - 5)
+        self.assertEqual(mod.rescue_due()['due_in'], 0, 'past the grace it is rescued whatever the task shows')
+
+    def test_rescue_due_never_takes_a_live_claim_a_limited_account_or_a_finished_event(self):
+        mod = self.module()
+        old = time.time() - 600
+        for extra in (dict(claimed_by='other', claimed_at=time.time() - 60), dict(not_before=time.time() + 3600),
+                      dict(done=True), dict(at=time.time() - 7 * 3600)):
+            self.event([('h', 'hard')], **dict(dict(at=old), **extra))
+            self.assertIsNone(mod.rescue_due(), extra)
+        self.event([('h', 'hard')], at=old, claimed_by='other', claimed_at=time.time() - mod.CLAIM_TTL - 5)
+        self.assertEqual(mod.rescue_due()['due_in'], 0, 'a claim left unfinished past CLAIM_TTL is rescued')
+
+    def test_brief_rescue_claims_an_event_nobody_took_and_gives_the_steps(self):
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.event([('hard1', 'hard')], at=time.time() - 200)
+        rc, out = self.run_rc('brief', '--rescue', '--scheduled', sid='reviver')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('CAMBIO DE CUENTA', out)
+        self.assertEqual(self.saved_event()['claimed_by'], 'scheduled-task:reviver')
+        rc, out = self.run_rc('mine', sid='reviver')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('local_hard1', out)
+
+    def test_brief_rescue_leaves_a_live_claim_and_a_task_that_still_has_time(self):
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.event([('hard1', 'hard')], at=time.time() - 200, claimed_by='task', claimed_at=time.time() - 60)
+        before = self.saved_event()
+        rc, out = self.run_rc('brief', '--rescue', '--scheduled', sid='reviver')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('Nada que hacer: otra sesión ya lo está reanudando', out)
+        self.assertEqual(self.saved_event(), before)
+        # the task ran a turn and has RESCUE_GRACE (3 min): more than one rescue run waits, so it answers at once
+        self.event([('hard1', 'hard')], at=time.time() - 5)
+        self.resume_task_run('task1', [user('x'), self.stamped(answer('Ejecuto brief.'), 1)], created_ago=4)
+        started = time.time()
+        rc, out = self.run_rc('brief', '--rescue', '--scheduled', sid='reviver')
+        self.assertLess(time.time() - started, 30)
+        self.assertIn('aún tiene', out)
+        self.assertIsNone(self.saved_event()['claimed_by'])
+
+    def test_brief_rescue_by_a_listed_session_drops_its_own_row(self):
+        # a supervisor listed as a watcher that is working again may rescue: it does not send to itself
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.idle('sup', ago=1800)
+        self.event([('hard1', 'hard'), ('sup', 'watcher')], at=time.time() - 200)
+        rc, out = self.run_rc('brief', '--rescue', sid='sup')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('CAMBIO DE CUENTA', out)
+        self.assertEqual([x['sessionId'] for x in self.saved_event()['sessions']], ['local_hard1'])
+
+    def test_status_says_what_became_of_the_resume_task_and_who_rescues(self):
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.event([('hard1', 'hard')], at=time.time() - 200)
+        self.resume_task_run('task1', [user('prompt never came')])
+        out = self.run_cmd('status')
+        self.assertIn('la app la arrancó sin darle su encargo', out)
+        self.assertIn('lo reclamará la tarea que reanima supervisoras', out)
+        self.assertIn('no está activa en esta cuenta', out)
+        self.app_folder('c', 'd', tasks=[{"id": "reanimar-supervisoras", "enabled": True}])
+        self.assertNotIn('no está activa en esta cuenta', self.run_cmd('status'))
+
+
 class SubprojectAccountSwitchTest(unittest.TestCase):
     """Where a repository declares subprojects, every lock is one supervisor: its owner, closer and questions session are
     kept apart, and each one gets the text of its own scope (supervisor-subprojects, task 6.2). The fixtures are borrowed
@@ -2569,6 +2738,75 @@ class ModuleTest(unittest.TestCase):
         self.assertIn('nadie lo ha reclamado todavía', self.mod.claim_problem(event, 'me'))
         event['claimed_by'] = 'other'
         self.assertEqual(self.mod.claim_problem(event, 'me'), 'lo reclamó otra sesión')
+
+    # --- 2026-12-11: the revive task rescues before he is told --------------------------------------------------------
+
+    def arm_revive(self, enabled=True):
+        folder = os.path.join(self.app, 'c', 'd')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, 'scheduled-tasks.json'), 'w') as fh:
+            json.dump({"scheduledTasks": [{"id": "reanimar-supervisoras", "enabled": enabled}]}, fh)
+
+    def test_the_watchdog_leaves_it_to_the_revive_task_and_schedules_the_last_resort(self):
+        self.write_event()
+        self.arm_revive()
+        notes, scheduled = self.on_switch([None, None])
+        self.assertNotIn('Abre una sesión', ' '.join(n[1] for n in notes))
+        self.assertEqual(len(notes), 1, 'only the switch notice: no request to open a session')
+        self.assertIn('No tienes que hacer nada', notes[0][1])
+        self.assertEqual(len(scheduled), 1)
+        self.assertEqual(scheduled[0][-3:], ['rescue-check', '--event', '100'])
+        self.assertTrue(any(c.startswith('--unit=account-switch-100-rescue-') for c in scheduled[0]))
+        self.assertEqual(self.saved_event()['resume_task'], 'missing')
+
+    def test_the_watchdog_tells_him_at_once_when_no_revive_task_can_rescue(self):
+        self.write_event()
+        self.arm_revive(enabled=False)
+        notes, scheduled = self.on_switch([None, None])
+        self.assertEqual(notes[-1][0], 'Claude: el cambio de cuenta no se ha completado solo')
+        self.assertIn('la app no llegó a arrancar la tarea', notes[-1][1])
+        self.assertIn('no está activa en esta cuenta', notes[-1][1])
+        self.assertEqual(scheduled, [])
+
+    def rescue_check(self, account=('c', 'd'), transcripts=()):
+        with open(os.path.join(self.state, 'state.json'), 'w') as fh:
+            json.dump({"account": account[0], "org": account[1]}, fh)
+        for cli_id, entries in transcripts:
+            with open(os.path.join(self.projects, 'proj', f'{cli_id}.jsonl'), 'w') as fh:
+                for e in entries:
+                    fh.write(json.dumps(e, separators=(',', ':')) + '\n')
+        notes = []
+        self.mod.notify = lambda title, text, urgency="normal": notes.append((title, text, urgency))
+        self.assertEqual(self.mod.cmd_rescue_check(mock.Mock(event='100')), 0)
+        return notes
+
+    def test_rescue_check_tells_him_only_when_the_rescue_failed_too(self):
+        self.write_event()
+        notes = self.rescue_check(transcripts=[self.stopped_transcript()])
+        self.assertEqual(len(notes), 1)
+        self.assertIn('tampoco lo ha conseguido', notes[0][1])
+        self.assertEqual(notes[0][2], 'critical')
+        for extra, kwargs in [(dict(claimed_by='s', claimed_at=time.time() - 60), {}), (dict(done=True), {}),
+                              (dict(not_before=time.time() + 600), {}), (dict(), dict(account=('x', 'y')))]:
+            self.write_event(**extra)
+            self.assertEqual(self.rescue_check(transcripts=[self.stopped_transcript()], **kwargs), [], extra)
+
+    def test_rescue_check_closes_quietly_an_event_with_nothing_left(self):
+        self.write_event()
+        notes = self.rescue_check(transcripts=[('h', [user('x'), answer(LIMIT, error=True),
+                                                      user('[cambio de cuenta] sigue'), answer('Sigo.')])])
+        self.assertEqual(notes, [])
+        self.assertTrue(self.saved_event()['done'])
+
+    def test_after_reset_with_the_revive_task_armed_asks_nothing_of_him(self):
+        self.write_event(not_before=time.time() - 120)
+        self.arm_revive()
+        notes, scheduled = self.after_reset(transcripts=[self.stopped_transcript()])
+        self.assertEqual(len(notes), 1)
+        self.assertIn('No tienes que hacer nada', notes[0][1])
+        self.assertNotIn('Abre una sesión', notes[0][1])
+        self.assertEqual(notes[0][2], 'normal')
+        self.assertEqual(scheduled[0][-3:], ['rescue-check', '--event', '100'])
 
     def test_after_reset_without_an_event_does_nothing(self):
         notes, scheduled = self.after_reset()
