@@ -174,6 +174,70 @@ class RecipeTest(TempDirTest):
         self.assertIsNone(C.classify_outside_semaphore(f'cd {self.root}/repo && make slow-check', self.root))
 
 
+class DeclaredCommandsTest(TempDirTest):
+    """A declared local command is heavy as written, interpreter or wrapper included."""
+    DECLARED = ['bash run-all.sh', 'python3 -m unittest discover -s tests -t .', 'sh ./x.sh',
+                'env A=1 bash run-all2.sh', './run-all3.sh', 'make slow-check']
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.root, 'repo', 'sub'))
+        os.makedirs(os.path.join(self.root, 'repo', '.git'))
+        self.write('repo/.claude/cloud-tests.json', json.dumps({'suites': {'full': {
+            'command': 'x', 'local_commands': self.DECLARED}}}), 0o644)
+        C._RECIPES.clear()
+        self.repo = os.path.join(self.root, 'repo')
+
+    def kind(self, command, cwd=None):
+        hit = C.classify_outside_semaphore(command, cwd or self.repo)
+        return hit[0] if hit else None
+
+    def test_each_declared_command_is_heavy_as_written(self):
+        for cmd in ('bash run-all.sh', 'python3 -m unittest discover -s tests -t .', 'sh ./x.sh',
+                    'env A=1 bash run-all2.sh', './run-all3.sh', 'make slow-check'):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.kind(cmd), 'gate')
+
+    def test_harmless_variations_stay_heavy(self):
+        for cmd in ('FOO=1 bash run-all.sh', 'nice bash run-all.sh', 'timeout 600 bash run-all.sh',
+                    'nohup bash run-all.sh > /dev/null 2>&1 &', f'cd {self.repo} && bash run-all.sh',
+                    'bash ./run-all.sh', 'nice -n 5 python3 -m unittest discover -s tests -t .',
+                    'FOO=1 python3 -m unittest discover -s tests -t .', 'bash x.sh', './x.sh',
+                    'bash run-all3.sh', 'nohup ./run-all3.sh &', 'timeout 60 make slow-check'):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.kind(cmd), 'gate')
+
+    def test_declared_command_from_a_subdirectory(self):
+        sub = os.path.join(self.repo, 'sub')
+        for cmd in ('bash run-all.sh', 'python3 -m unittest discover -s tests -t .', 'make slow-check'):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.kind(cmd, sub), 'gate')
+
+    def test_a_single_explicit_test_stays_light(self):
+        for cmd in ('python3 -m unittest tests/test_one.py', 'python3 -m unittest tests.test_one.SomeTest.test_x',
+                    'python3 -m unittest discover -s other -t .'):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.kind(cmd))
+
+    def test_an_undeclared_script_stays_light(self):
+        for cmd in ('bash other.sh', 'sh ./other.sh', './other.sh', 'python3 other.py'):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.kind(cmd))
+
+    def test_the_repository_recipe_is_fully_seen(self):
+        root = str(REPO_ROOT)
+        C._RECIPES.clear()
+        declared = C._find_recipe(root)
+        self.assertTrue(declared, 'the repository recipe declares no local_commands')
+        with open(os.path.join(root, '.claude', 'cloud-tests.json')) as handle:
+            recipe = json.load(handle)
+        commands = [c for suite in recipe['suites'].values() for c in suite.get('local_commands') or []]
+        self.assertEqual(len(commands), len(declared))
+        for cmd in commands:
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(C.classify_command(cmd, cwd=root), f'not heavy: {cmd}')
+
+
 class LightTestFilesTest(TempDirTest):
     def test_collects_the_files_of_light_runs_only(self):
         runs = C.light_test_files('pytest a.py b.py; pytest c.py::t', self.root)

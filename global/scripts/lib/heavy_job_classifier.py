@@ -729,8 +729,33 @@ def _find_recipe(start):
     return found
 
 
-def _declared_heavy(argv):
-    """('gate', ...) when this unwrapped argv is one of the local commands the project's cloud recipe declares."""
+def _stages(argv):
+    """Every form `argv` takes while its wrappers and interpreters are peeled off, outermost first
+    (`nice bash x.sh` -> [nice bash x.sh], [bash x.sh], [x.sh])."""
+    stages = []
+    for _ in range(40):
+        argv = _strip_leading(argv)
+        if not argv:
+            break
+        stages.append(argv)
+        step = _wrapper_step(_base(argv[0]), argv[1:]) or _interpreter_step(_base(argv[0]), argv[1:])
+        if not step or step[0] not in ('argv', 'batch'):
+            break
+        argv = step[1]
+    return stages
+
+
+def _comparable(argv):
+    """An argv in the form two spellings of one command share: program by name, `./x.sh` as `x.sh`."""
+    return [_base(argv[0])] + [os.path.normpath(a) if '/' in a and not a.startswith('-') else a for a in argv[1:]]
+
+
+def _declared_heavy(argv, stages=None):
+    """('gate', ...) when this command is one of the local commands the project's cloud recipe declares.
+
+    A declared command is matched as written, interpreter or wrapper included (`bash run-all.sh`, `python3 -m
+    unittest discover ...`): any form `argv` takes while it is unwrapped (`stages`) is compared with any form of
+    each declared command. A different arguments list (`python3 -m unittest tests/test_one.py`) is another command."""
     argv = _strip_leading(argv)
     if not argv:
         return None
@@ -738,8 +763,9 @@ def _declared_heavy(argv):
         declared = _find_recipe(_CWD or os.getcwd())
     except OSError:
         return None
+    mine = [_comparable(a) for a in (stages or []) + [argv]]
     for cmd in declared:
-        if [_base(cmd[0])] + cmd[1:] == [_base(argv[0])] + argv[1:]:
+        if any(_comparable(form) in mine for form in _stages(cmd)):
             return ('gate', f'{" ".join(argv)} (el proyecto lo declara suite en local_commands de {RECIPE})')
     return None
 
@@ -1169,10 +1195,12 @@ def classify_argv(argv, _depth=0, _outside=False):
         return None
     batched = False
     via_shell = False
+    stages = []
     for _ in range(40):
         argv = _strip_leading(argv)
         if not argv:
             return None
+        stages.append(argv)
         prog = _base(argv[0])
         if _outside and prog == 'heavy-job' and argv[1:2] and argv[1] in ('run', 'hold'):
             return None
@@ -1181,7 +1209,7 @@ def classify_argv(argv, _depth=0, _outside=False):
             step = _interpreter_step(prog, argv[1:])
             via_shell = step is not None and step[0] == 'argv' and prog in SHELLS
         if step is None:
-            return _judge(argv, batched, via_shell, _depth, _outside)
+            return _judge(argv, batched, via_shell, _depth, _outside, stages)
         if step[0] in ('argv', 'batch'):
             batched = batched or step[0] == 'batch'
             argv = step[1]
@@ -1196,7 +1224,7 @@ def classify_argv(argv, _depth=0, _outside=False):
     return None
 
 
-def _judge(argv, batched, via_shell, depth, outside):
+def _judge(argv, batched, via_shell, depth, outside, stages=None):
     """The verdict on a fully unwrapped argv: the heavy rules, then a test runner run in a loop or by a batcher,
     then a script judged by its content, then the project's own declared heavy commands."""
     hit = _check(argv)
@@ -1213,7 +1241,7 @@ def _judge(argv, batched, via_shell, depth, outside):
         hit = _script_check(argv[0], via_shell, depth, outside)
         if hit:
             return hit
-    return _declared_heavy(argv)
+    return _declared_heavy(argv, stages)
 
 
 def classify_process(argv, cwd=None):
