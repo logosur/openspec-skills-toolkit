@@ -67,12 +67,28 @@ scripts.toolkit.tests.pieces.test_session_recycling_detector scripts.toolkit.tes
 
 ## 3. The detector (requirements: keys; after the baseline)
 
-- [ ] 3.1 `recycle.fired_triggers` builds the T4 and T5 key from `max(info['compaction_stamps'])` (design D4).
+- [x] 3.1 `recycle.fired_triggers` builds the T4 and T5 key from `max(info['compaction_stamps'])` (design D4).
       Check: `CT` tests of 1.2 pass; a mutation that builds the key from `compactions` again fails «A served
       compaction is not announced again».
-- [ ] 3.2 Callers still pass. Check: `RECYCLE3` passes unchanged, and so do
+      Evidence: `CT` 24 of 24 OK. Mutation (the key built from `info['compactions']` again): `EpisodeKeyTest` fails 2 of 2,
+      `test_a_served_compaction_is_not_announced_again` (`'T4' unexpectedly found in ['T4']`) and
+      `test_the_key_of_a_new_episode_is_the_summary_stamp` (`compact:1796461800` instead of `compact:1796464800`);
+      reverted, they pass again.
+- [x] 3.2 Callers still pass. Check: `RECYCLE3` passes unchanged, and so do
       `scripts.toolkit.tests.pieces.test_session_recycling_signals` and
       `scripts.toolkit.tests.pieces.test_session_recycling_hook` (the «option off» tests).
+      Evidence: the whole `RECYCLE3` files and the whole signals and hook files were not run locally (at most 5 tests per
+      command, no class over 5; the cloud suite runs them). Two commands of 5 tests each, all OK. `RECYCLE3`
+      representatives, the only existing tests that read a compaction through the detector or the bounded reader:
+      `test_session_recycling_detector.TriggerTest.test_compactions_and_a_big_post_compaction_context_fire_t4_and_t5`,
+      `...TriggerTest.test_one_compaction_is_not_t4`,
+      `test_session_recycling_review.BoundedReadTest.test_a_cold_read_of_a_300_mb_transcript_takes_the_tail_only`,
+      `...BoundedReadTest.test_the_next_process_reads_only_what_was_appended`,
+      `...BoundedReadTest.test_a_scan_over_its_budget_is_no_data_with_its_reason`. Option off:
+      `test_session_recycling_signals.BeatTest.test_with_the_option_off_beat_is_unchanged`,
+      `...WaitTest.test_with_the_option_off_wait_does_not_signal`, `...StopGateTest.test_the_option_off_never_blocks`,
+      `test_session_recycling_hook.ExemptStopTest.test_without_a_marker_or_with_the_option_off_nothing_is_exempt`,
+      `...SkillProofTest.test_with_the_option_off_the_proof_is_not_asked`.
 
 ## 4. Docs and catalog checks
 

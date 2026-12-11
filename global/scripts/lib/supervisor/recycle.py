@@ -220,7 +220,10 @@ def fired_triggers(role, facts, entry, sess, lock, now, usage_pct=None, wait_tim
     base = baseline_of(facts['sid'])
     if info is not None:
         since = ctxread.compactions_since(info, base)
-        last = max(info['compactions']) if info['compactions'] else None
+        # the episode is named by the summary's own stamp, not by the time the compaction is counted at: what a recycle
+        # already answered (`served`) and the Stop-block count of an episode keep matching
+        stamps = info['compaction_stamps']
+        last = max(stamps) if stamps else None
         if since >= c['after_compactions']:
             out['T4'] = f'compact:{int(last or 0)}'
         if since >= 1 and info.get('post_compact') is not None and info['post_compact'] >= c['post_compact_tokens']:
