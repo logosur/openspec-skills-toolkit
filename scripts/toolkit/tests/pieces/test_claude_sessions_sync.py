@@ -442,6 +442,105 @@ class ProjectOrderAfterASwitch(AppStorageFixture, unittest.TestCase):
         self.assertEqual(self.orders(), [None] * 3)
         self.assertIn(PREFIX, self.syncer.state['app_storage']['newest'], 'left in the state for when it is known')
 
+    def kept_in_state(self):
+        return json.dumps(self.syncer.state['app_storage'].get('newest', {}), sort_keys=True)
+
+    def sign_in_b_with_the_app_still_naming_a(self):
+        """The newest order only lives in the state; B signed in holding an old copy; the app deleted the items of A
+        and C but config.json still names A."""
+        self.settled(['old'], 100)
+        self.run_app(True)
+        self.put(ACCT[0], ['newest'], 300)
+        self.assertTrue(self.observe_now())
+        self.delete(ACCT[0], ACCT[2])
+        self.put(ACCT[1], ['old'], 100)                      # B's own item, written again at its sign-in
+
+    def test_after_a_switch_the_first_read_sees_the_stale_config_and_the_order_survives(self):
+        self.sign_in_b_with_the_app_still_naming_a()
+        before = self.kept_in_state()
+        self.observe_now()                                   # one read: config.json still names A
+        self.assertEqual(self.kept_in_state(), before, 'the newer order stays in the state, untouched')
+        self.assertEqual(json.loads(json.loads(before)[PREFIX]['text'])['value'], ['newest'])
+        self.open_account(ACCT[1])                           # config.json catches up
+        self.observe_now()
+        self.run_app(False)
+        self.syncer.one_pass()
+        self.assertEqual(self.orders(), [['newest']] * 3)
+
+    def test_a_stale_config_seen_twice_one_read_apart_is_taken_as_his_removal(self):
+        self.sign_in_b_with_the_app_still_naming_a()
+        self.observe_now()
+        self.assertIn(PREFIX, self.syncer.state['app_storage']['removal_seen'])
+        self.put(ACCT[2], ['other'], 1)                      # any change of the storage, so it is read again
+        self.delete(ACCT[2])
+        self.observe_now()
+        order = json.loads(json.loads(self.kept_in_state())[PREFIX]['text'])['value']
+        self.assertEqual(order, ['old'], 'the same picture twice: the removal is believed')
+        self.assertNotIn(PREFIX, self.syncer.state['app_storage']['removal_seen'])
+
+    def test_the_app_closing_after_a_stale_read_with_the_config_caught_up_keeps_the_order(self):
+        self.sign_in_b_with_the_app_still_naming_a()
+        self.observe_now()
+        self.open_account(ACCT[1])
+        self.run_app(False)
+        self.syncer.one_pass()
+        self.assertEqual(self.orders(), [['newest']] * 3)
+
+    def prepare_unknown_open_account(self):
+        self.settled(['old'], 100)
+        self.run_app(True)
+        self.put(ACCT[0], ['newest'], 300)
+        self.assertTrue(self.observe_now())
+        self.delete(ACCT[0], ACCT[2])
+        os.unlink(os.path.join(self.config, 'config.json'))
+
+    def test_an_unknown_open_account_changes_nothing_while_the_app_runs_and_says_so_once(self):
+        self.prepare_unknown_open_account()
+        before, size = self.kept_in_state(), self.log.stat().st_size
+        with mock.patch.object(self.mod, 'log') as said:
+            self.assertFalse(self.observe_now())
+            self.put(ACCT[2], ['other'], 1)
+            self.delete(ACCT[2])
+            self.assertFalse(self.observe_now())
+        self.assertEqual(self.kept_in_state(), before)
+        self.assertEqual(self.syncer.state['app_storage'].get('removal_seen', {}), {})
+        self.assertEqual(len([c for c in said.call_args_list if 'not known' in c.args[0]]), 1)
+        lines = ' '.join(self.syncer.app_storage_report())
+        self.assertIn('kept aside', lines)
+        self.assertNotIn('have the newest order', lines)
+        self.assertGreater(self.log.stat().st_size, size)    # only the test's own writes
+
+    def test_an_unknown_open_account_writes_nothing_when_closed_and_the_order_returns_once_it_is_known(self):
+        self.prepare_unknown_open_account()
+        self.run_app(False)
+        before = self.kept_in_state()
+        size = self.log.stat().st_size
+        with mock.patch.object(self.mod, 'log') as said:
+            self.syncer.one_pass()
+            self.syncer.one_pass()
+        self.assertEqual(self.log.stat().st_size, size, 'nothing may be written while the open account is unknown')
+        self.assertEqual(self.orders(), [None, ['old'], None])
+        self.assertEqual(self.kept_in_state(), before)
+        self.assertEqual(len([c for c in said.call_args_list if 'not known' in c.args[0]]), 1)
+        self.assertIn('kept aside', ' '.join(self.syncer.app_storage_report()))
+        self.open_account(ACCT[1])
+        self.syncer.one_pass()
+        self.assertEqual(self.orders(), [['newest']] * 3)
+
+    def test_an_unknown_open_account_does_not_stop_the_copy_when_a_live_order_is_newer(self):
+        self.settled(['old'], 100)
+        self.put(ACCT[1], ['live'], 200)
+        os.unlink(os.path.join(self.config, 'config.json'))
+        self.syncer.one_pass()
+        self.assertEqual(self.orders(), [['live']] * 3)
+
+    def test_status_does_not_claim_the_newest_order_while_a_removal_is_unconfirmed(self):
+        self.sign_in_b_with_the_app_still_naming_a()
+        self.observe_now()
+        lines = ' '.join(self.syncer.app_storage_report())
+        self.assertIn('kept aside', lines)
+        self.assertNotIn('have the newest order', lines)
+
     def test_what_the_app_does_while_it_runs_is_only_read(self):
         self.settled(['one'], 100)
         self.run_app(True)
