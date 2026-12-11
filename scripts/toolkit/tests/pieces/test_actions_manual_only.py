@@ -112,10 +112,29 @@ class TriggerParserTest(unittest.TestCase):
             self.assertFalse(wt.is_workflow_path(path), path)
 
 
+def seal(env, epoch=1.0):
+    """Point the override's state at the temp HOME and record a cutoff long past: every declaration a test writes is
+    newer, so none is kept from before the developer's approval became necessary (unless the test backdates it)."""
+    state = os.path.join(env['HOME'], '.claude', 'state', 'project-override')
+    env['CLAUDE_PROJECT_OVERRIDE_STATE'] = state
+    os.makedirs(state, exist_ok=True)
+    with open(os.path.join(state, 'entries-baseline.json'), 'w') as handle:
+        json.dump({'cutoff_epoch': epoch, 'cutoff': 'test', 'projects': {}}, handle)
+    return state
+
+
 class WorkflowsBase(sl.Base):
     def setUp(self):
         super().setUp()
         self.project = self.repo('demo')
+        self.state = seal(self.env)
+
+    def approve(self, root=None):
+        import subprocess
+        r = subprocess.run([sys.executable, str(REPO_ROOT / 'global/scripts/project-override'), 'approve', '--note',
+                            'his order', 'supervision'], cwd=root or self.project, capture_output=True, text=True,
+                           env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def option(self, **values):
         with open(os.path.join(self.config, 'supervision.json'), 'w') as handle:
@@ -218,11 +237,10 @@ class WorkflowsCommandTest(WorkflowsBase):
 
 
 class AllowListTest(WorkflowsBase):
-    """`actions_auto_allowed` is a `decide` key: the project's supervisor declares it with a real reason and it is in
-    force as written, with no approval of anybody."""
+    """`actions_auto_allowed` is a `grant-each` key: the project's supervisor declares each entry with a real reason and
+    each one is in force only once the developer approved it, or when it was declared before that became necessary."""
 
     OVERRIDE = {'actions_auto_allowed': [{'workflow': 'ios.yml', 'why': 'the iOS build runs only on macOS'}]}
-    ASKS_THE_OWNER = ('approve', 'owner', 'dueño', 'ask-queue')
 
     def declare(self, content=None):
         folder = os.path.join(self.project, '.claude', 'toolkit-override')
@@ -243,35 +261,65 @@ class AllowListTest(WorkflowsBase):
         self.ios = self.workflow('ios.yml', 'on:\n  push:\n    tags: ["v*"]\n')
         self.ci = self.workflow('ci.yml', 'on: pull_request\n')
 
-    def test_a_declaration_with_a_reason_is_allowed_without_any_approval(self):
+    def test_a_new_declaration_is_pending_until_the_developer_approves_it(self):
         self.declare()
         r = self.workflows()
-        self.assertEqual(r.returncode, 1, 'ci.yml is still automatic')
+        self.assertEqual(r.returncode, 1)
+        lines = r.stdout.splitlines()
+        self.assertIn(f'AUTO {self.ios} push', lines, 'pending: still automatic and still offending')
+        self.assertIn(f"PENDING {self.ios} — the iOS build runs only on macOS (declared; waits for the owner's "
+                      'approval)', lines)
+        data = json.loads(self.workflows('--json').stdout)
+        self.assertEqual(data['allowed'], [])
+        self.assertEqual([(row['workflow'], row['path']) for row in data['pending']], [('ios.yml', self.ios)])
+        self.assertEqual([row.get('pending') for row in data['auto'] if row['path'] == self.ios],
+                         ['the iOS build runs only on macOS'])
+        self.approve()
+        r = self.workflows()
         lines = r.stdout.splitlines()
         self.assertIn(f'ALLOWED {self.ios} push — the iOS build runs only on macOS', lines)
         self.assertIn(f'AUTO {self.ci} pull_request', lines)
-        self.assertFalse([line for line in lines if line.startswith('AUTO') and 'ios.yml' in line])
+        self.assertFalse([line for line in lines if line.startswith(('AUTO', 'PENDING')) and 'ios.yml' in line])
+
+    def test_a_declaration_made_before_the_order_keeps_working_without_an_approval(self):
+        os.remove(os.path.join(self.state, 'entries-baseline.json'))
+        path = self.declare()
+        os.utime(path, (1000, 1000))
         data = json.loads(self.workflows('--json').stdout)
         self.assertEqual([row['path'] for row in data['allowed']], [self.ios])
-        for word in self.ASKS_THE_OWNER:
-            self.assertNotIn(word, r.stdout + r.stderr + json.dumps(data), word)
-        self.assertFalse(os.path.exists(os.path.join(self.home, '.claude', 'state', 'project-override', 'approved.json')),
-                         'nothing was approved')
+        self.assertEqual(data['pending'], [])
+        self.assertFalse(os.path.exists(os.path.join(self.state, 'approved.json')), 'nothing was approved')
+        self.declare({'actions_auto_allowed': self.OVERRIDE['actions_auto_allowed'] + [
+            {'workflow': 'ci.yml', 'why': 'runs the contract probes on every pull request'}]})
+        data = json.loads(self.workflows('--json').stdout)
+        self.assertEqual([row['path'] for row in data['allowed']], [self.ios], 'the old one stays in force')
+        self.assertEqual([row['workflow'] for row in data['pending']], ['ci.yml'], 'the new one waits')
+
+    def test_a_pending_declaration_is_listed_even_without_its_workflow(self):
+        os.remove(self.ios)
+        os.remove(self.ci)
+        self.declare()
+        r = self.workflows('--json')
+        data = json.loads(r.stdout)
+        self.assertEqual((r.returncode, data['auto']), (0, []), 'nothing starts on its own')
+        self.assertEqual([row['workflow'] for row in data['pending']], ['ios.yml'])
 
     def test_all_allowed_exits_zero(self):
         os.remove(self.ci)
         self.declare()
+        self.approve()
         r = self.workflows('--json')
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertEqual(json.loads(r.stdout)['allowed'][0]['why'], 'the iOS build runs only on macOS')
 
-    def test_the_supervisor_may_change_its_mind_without_anybody(self):
+    def test_the_supervisor_may_withdraw_it_without_anybody(self):
         path = self.declare()
+        self.approve()
         self.assertEqual(len(json.loads(self.workflows('--json').stdout)['allowed']), 1)
         with open(path, 'w') as handle:
             json.dump({'actions_auto_allowed': []}, handle)
         data = json.loads(self.workflows('--json').stdout)
-        self.assertEqual((data['allowed'], len(data['auto'])), ([], 2))
+        self.assertEqual((data['allowed'], data['pending'], len(data['auto'])), ([], [], 2))
 
     def test_a_filler_reason_stays_auto_and_the_detector_says_why(self):
         for why in ('needed', 'x', 'TODO', '<reason>', 'for the CI', 'todo todo todo todo todo',
@@ -291,6 +339,8 @@ class AllowListTest(WorkflowsBase):
                 self.assertIn('actions_auto_allowed', check.stdout)
 
     def test_a_bad_entry_voids_only_itself_and_the_detector_names_it(self):
+        self.declare({'actions_auto_allowed': [{'workflow': 'ios.yml', 'why': 'the iOS build runs only on macOS'}]})
+        self.approve()
         self.declare({'actions_auto_allowed': [
             {'workflow': 'ios.yml', 'why': 'the iOS build runs only on macOS'},
             {'workflow': 'ci.yml', 'why': 'todo todo todo todo todo'}]})
@@ -320,11 +370,11 @@ class AllowListTest(WorkflowsBase):
                 self.assertIn('actions_auto_allowed', r.stdout)
                 self.assertEqual(json.loads(self.workflows('--json').stdout)['allowed'], [])
 
-    def test_the_key_is_listed_as_decided_by_the_supervisor(self):
+    def test_the_key_is_listed_as_granted_entry_by_entry(self):
         table = json.loads(self.override_cli('keys', '--json').stdout)
-        self.assertEqual(table['supervision']['actions_auto_allowed']['class'], 'decide')
+        self.assertEqual(table['supervision']['actions_auto_allowed']['class'], 'grant-each')
         self.declare()
-        self.assertIn('no approval needed', self.override_cli('show').stdout)
+        self.assertIn("ios.yml: NOT in force: waits for the owner's approval", self.override_cli('show').stdout)
 
 
 class SignalAndGateTest(sl.TitlesBase):
@@ -337,6 +387,9 @@ class SignalAndGateTest(sl.TitlesBase):
         self.record('local_sup', 'Supervisora de demo', titleSource='tool', cliSessionId='cli-sup')
         self.write_config(actions_manual_only=True)
         self.take_lock()
+        self.state = seal(self.env)
+        self.queue = self.mkdir('ask-queue')
+        self.env.update(ASK_QUEUE_DIR=self.queue, ASK_QUEUE_BIN=str(REPO_ROOT / 'global/scripts/ask-queue'))
         folder = os.path.join(self.repo_dir, '.github', 'workflows')
         os.makedirs(folder)
         self.ci = os.path.join(folder, 'ci.yml')
@@ -394,6 +447,65 @@ class SignalAndGateTest(sl.TitlesBase):
         third = self.wait()
         self.assertIn(f'ACTIONS 2 {self.ci},{other}', third.stdout)
 
+    def queued(self):
+        items = []
+        for path in glob.glob(os.path.join(self.queue, '*.jsonl')):
+            with open(path) as handle:
+                items += [json.loads(line) for line in handle if line.strip()]
+        return items
+
+    def declare(self, entries):
+        folder = os.path.join(self.repo_dir, '.claude', 'toolkit-override')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, 'supervision.json'), 'w') as handle:
+            json.dump({'actions_auto_allowed': entries}, handle)
+
+    def test_wait_registers_each_pending_exception_once_for_the_final_batch(self):
+        import subprocess
+        self.declare([{'workflow': 'ci.yml', 'why': 'runs the contract probes on every pull request'}])
+        self.assertIn('ACTIONS 1', self.wait().stdout, 'still AUTO while it waits')
+        self.wait()
+        items = self.queued()
+        self.assertEqual(len(items), 1, items)
+        item = items[0]
+        self.assertEqual((item['default'], item['status']), ('No aprobarla', 'open'))
+        self.assertTrue(item['blocks'].startswith('nada'), item['blocks'])
+        self.assertIn('ci.yml', item['question'])
+        self.assertIn('runs the contract probes on every pull request', item['question'])
+        self.assertIn('--entry "ci.yml" supervision', item['question'], 'his yes approves only this exception')
+        self.assertIn('Decisión del desarrollador', item['why'])
+        due = subprocess.run([sys.executable, str(REPO_ROOT / 'global/scripts/ask-queue'), 'list', '--due', '--json'],
+                             capture_output=True, text=True, env=self.env, cwd=self.tmp)
+        self.assertEqual(due.returncode, 0, due.stderr)
+        self.assertNotIn(item['id'], due.stdout, 'never in a partial batch')
+        for path in glob.glob(os.path.join(self.queue, '*.jsonl')):
+            os.remove(path)
+        self.wait()
+        self.assertEqual(self.queued(), [], 'an entry already registered is never registered again')
+        self.declare([{'workflow': 'ci.yml', 'why': 'runs the contract probes on every pull request to main'}])
+        self.wait()
+        self.assertEqual(len(self.queued()), 1, 'a changed reason is a new entry')
+
+    def test_an_approved_or_old_exception_is_never_queued(self):
+        self.declare([{'workflow': 'ci.yml', 'why': 'runs the contract probes on every pull request'}])
+        import subprocess
+        r = subprocess.run([sys.executable, str(REPO_ROOT / 'global/scripts/project-override'), 'approve', '--note',
+                            'his order', 'supervision'], cwd=self.repo_dir, capture_output=True, text=True,
+                           env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn('ACTIONS', self.wait().stdout)
+        self.assertEqual(self.queued(), [])
+
+    def test_a_queue_that_cannot_be_reached_never_stops_the_detector(self):
+        self.env['ASK_QUEUE_BIN'] = os.path.join(self.tmp, 'missing-ask-queue')
+        self.declare([{'workflow': 'ci.yml', 'why': 'runs the contract probes on every pull request'}])
+        r = self.wait()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('ACTIONS 1', r.stdout)
+        self.env['ASK_QUEUE_BIN'] = str(REPO_ROOT / 'global/scripts/ask-queue')
+        self.wait()
+        self.assertEqual(len(self.queued()), 1, 'retried at the next scan')
+
     def test_wait_says_nothing_with_the_option_off_or_no_auto_workflow(self):
         self.write_config(actions_manual_only=False)
         self.assertNotIn('ACTIONS', self.wait().stdout)
@@ -406,9 +518,9 @@ class SignalAndGateTest(sl.TitlesBase):
         reason = self.stop()
         self.assertIn(self.ci, reason)
         for word in ('workflow_dispatch', 'gh workflow disable', 'cloud-tests', 'actions_auto_allowed', 'supervisora',
-                     'panel'):
+                     'panel', 'project-override approve', 'No aprobarla', 'no la vuelves a registrar'):
             self.assertIn(word, reason)
-        for word in ('ask-queue', 'aprueba', 'dueño', 'approve'):
+        for word in ('vale en cuanto', 'lo decides tú'):
             self.assertNotIn(word, reason)
         self.assertIn(self.ci, self.stop())
         self.assertEqual(self.stop(), '', 'the third time nothing blocks: no loop')
@@ -455,9 +567,10 @@ class HookTest(WorkflowsBase):
     def test_a_write_with_an_automatic_trigger_is_denied_with_the_remedy(self):
         reason = self.write('on:\n  push:\n    branches: [main]\n')
         self.assertIn('would start on its own (push)', reason)
-        for word in ('workflow_dispatch', 'cloud-tests', 'actions_auto_allowed', 'supervisor'):
+        for word in ('workflow_dispatch', 'cloud-tests', 'actions_auto_allowed', 'supervisor', 'developer approves',
+                     'project-override approve'):
             self.assertIn(word, reason)
-        for word in ('ask-queue', 'Keep it manual', 'approve', 'owner'):
+        for word in ('in force as written', 'no approval'):
             self.assertNotIn(word, reason)
 
     def test_manual_workflows_and_other_files_pass(self):
@@ -501,14 +614,27 @@ class HookTest(WorkflowsBase):
         self.option(actions_manual_only=True, actions_exempt_paths=[self.project])
         self.assertEqual(self.write('on: push\n'), '')
 
-    def test_a_declared_workflow_passes_without_any_approval_and_nothing_else(self):
+    def test_a_declared_workflow_passes_only_once_approved_and_nothing_else(self):
         folder = os.path.join(self.project, '.claude', 'toolkit-override')
         os.makedirs(folder)
         with open(os.path.join(folder, 'supervision.json'), 'w') as handle:
             json.dump(AllowListTest.OVERRIDE, handle)
         ios = os.path.join(self.project, '.github', 'workflows', 'ios.yml')
-        self.assertEqual(self.write('on: push\n', ios), '', 'declared: in force as written')
+        self.assertIn('would start on its own', self.write('on: push\n', ios), 'declared, not approved: denied')
+        self.approve()
+        self.assertEqual(self.write('on: push\n', ios), '', 'approved: in force')
         self.assertIn('would start on its own', self.write('on: push\n'), 'ci.yml is not on the list')
+
+    def test_a_declaration_made_before_the_order_still_passes(self):
+        os.remove(os.path.join(self.state, 'entries-baseline.json'))
+        folder = os.path.join(self.project, '.claude', 'toolkit-override')
+        os.makedirs(folder)
+        path = os.path.join(folder, 'supervision.json')
+        with open(path, 'w') as handle:
+            json.dump(AllowListTest.OVERRIDE, handle)
+        os.utime(path, (1000, 1000))
+        ios = os.path.join(self.project, '.github', 'workflows', 'ios.yml')
+        self.assertEqual(self.write('on: push\n', ios), '')
 
     def test_it_never_breaks_a_session(self):
         import subprocess
@@ -554,7 +680,7 @@ class DeclarationGateTest(sl.TitlesBase):
         reason = self.write('cli-child', {'actions_auto_allowed': self.ENTRY})
         self.assertIn("decided by the project's supervisor", reason)
         self.assertIn('actions_auto_allowed', reason)
-        for word in ('ask-queue', 'approve', 'owner', 'developer'):
+        for word in ('ask-queue', 'owner'):
             self.assertNotIn(word, reason)
         rel = self.call('cli-child', 'Write', {'file_path': '.claude/toolkit-override/supervision.json',
                                                'content': json.dumps({'actions_auto_allowed': self.ENTRY})})
@@ -784,12 +910,14 @@ class GateFailureTest(unittest.TestCase):
 
 
 class TextsTest(unittest.TestCase):
-    """No shipped text sends the decision about an automatic workflow to the developer; the criterion lives in the
-    skill's reference, not in its core. Reads files only."""
+    """Every shipped text about an automatic workflow says the supervisor declares it and the developer approves it
+    (his decision); the criterion lives in the skill's reference, not in its core. Reads
+    files only."""
 
     SKILL = REPO_ROOT / 'global/skills/supervisa-sesiones'
-    TO_THE_OWNER = re.compile(r'project-override approve|aprueba el due|lo aprueba|owner approves|owner has not approved|'
-                              r'ask-queue add|keep it manual|mantenerlo manual', re.I)
+    IN_FORCE_AS_WRITTEN = re.compile(r'in force as (soon as )?(it is )?written|nobody approves|without any approval|'
+                                     r'no approval needed|vale en cuanto (la |lo )?(está|escrib)|nunca se le pide al due|'
+                                     r'lo decides tú', re.I)
 
     def shipped(self):
         roots = [REPO_ROOT / 'global', REPO_ROOT / 'README.md']
@@ -800,30 +928,35 @@ class TextsTest(unittest.TestCase):
                 except (UnicodeDecodeError, OSError):
                     continue
 
-    def test_no_paragraph_about_the_key_asks_the_owner(self):
+    def test_no_paragraph_about_the_key_says_it_needs_no_approval(self):
+        cambios = self.SKILL / 'reference/cambios.md'
         for path, text in self.shipped():
+            if path == cambios:
+                continue  # the history of reload steps keeps the old entry, reversed by a newer one
             for block in re.split(r'\n\s*\n|\n(?=\s*(?:[-*|]|\d+\.)\s)', text):
                 if 'actions_auto_allowed' in block:
                     with self.subTest(file=str(path.relative_to(REPO_ROOT)), block=block[:80]):
-                        self.assertIsNone(self.TO_THE_OWNER.search(block), block)
+                        self.assertIsNone(self.IN_FORCE_AS_WRITTEN.search(block), block)
 
     def test_the_criterion_is_in_the_reference_and_not_in_the_core(self):
         text = (self.SKILL / 'reference/vigilancia.md').read_text(encoding='utf-8')
-        start = text.index('### Workflows automáticos: decide la supervisora')
+        start = text.index('### Workflows automáticos: la declara la supervisora y la aprueba el desarrollador')
         section = text[start:text.index('\n### ', start + 4)]
-        for word in ('actions_auto_allowed', 'cloud-tests', 'panel', 'en su nombre', 'no va a la cola'):
+        for word in ('actions_auto_allowed', 'cloud-tests', 'panel', 'project-override approve', 'No aprobarla',
+                     'PENDING'):
             self.assertIn(word, section)
         row = next(line for line in text.splitlines() if line.startswith('| `ACTIONS'))
-        for word in ('ask-queue', 'dueño', 'aprueba'):
-            self.assertNotIn(word, row)
+        for word in ('PENDING', 'aprueba'):
+            self.assertIn(word, row)
         self.assertNotIn('actions_auto_allowed', (self.SKILL / 'SKILL.md').read_text(encoding='utf-8'))
 
-    def test_the_reload_step_closes_the_old_question(self):
+    def test_the_reload_step_reverses_the_old_one(self):
         text = (self.SKILL / 'reference/cambios.md').read_text(encoding='utf-8')
-        start = text.index('## 2026-12-05 (5)')
+        start = text.index('## 2026-12-11 (2)')
         entry = text[start:text.index('\n## ', start + 4)]
-        for word in ('ask-queue close', 'no la vuelvas a presentar', '$L workflows', 'en su nombre'):
+        for word in ('2026-12-05 (5)', '$L workflows', 'PENDING', 'No aprobarla', 'No la registres'):
             self.assertIn(word, entry)
+        self.assertLess(start, text.index('## 2026-12-05 (5)'), 'the newest entry is on top')
 
 
 if __name__ == '__main__':

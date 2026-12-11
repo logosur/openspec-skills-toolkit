@@ -6,10 +6,11 @@ One reader for everything that enforces the `actions_manual_only` option of the 
 Standard library only (the installed toolkit does not require PyYAML).
 
 A workflow is automatic when its `on` lists a trigger other than `workflow_dispatch` and `workflow_call`. A project keeps one
-automatic workflow when its supervisor decides so and declares it, with a real reason, in the project's own override
-(`actions_auto_allowed` in `<project>/.claude/toolkit-override/supervision.json`, a `decide` key: in force as soon as it
-is written, with no approval of anybody; an entry without a real reason makes the key count as absent, see
-`project_override`).
+automatic workflow when its supervisor declares it, with a real reason, in the project's own override
+(`actions_auto_allowed` in `<project>/.claude/toolkit-override/supervision.json`, a `grant-each` key) AND the machine's
+owner approved that entry (`project-override approve`, only on his order). An entry the project already declared when
+approval became necessary keeps working (the baseline of `project_override`); a new or changed one is PENDING until he
+approves it, and its workflow stays AUTO meanwhile. An entry without a real reason is a problem and never in force.
 
 `triggers(text)` reads only the top-level `on` key, tolerantly, without loading YAML: a bare scalar, a flow or block
 list, a flow or block mapping, a quoted key, comments, `---`, CRLF. It returns the names in order, or None when the
@@ -243,40 +244,53 @@ def exempt(path: str, prefixes) -> bool:
     return False
 
 
-def allow_list(cwd: str):
-    """({workflow file name: why}, note) for the project at `cwd`: what its supervisor decided may stay automatic.
+def declared(cwd: str):
+    """({workflow file name: why} in force, [pending entry], note) for the project at `cwd`.
 
-    The key is a `decide` key (`project_override`): in force as written, no approval. An entry the library rejects (no
-    real reason, a path instead of a file name) voids only itself: the others stay in force and the note names each bad
-    entry and says its workflow stays AUTO until the supervisor writes a real reason. Never raises."""
+    In force: the entries the machine's owner approved, and those of the project's baseline (`project_override`). Pending:
+    the other well formed entries, which wait for his approval. An entry the library rejects (no real reason, a path
+    instead of a file name) voids only itself and the note names it. Never raises."""
     try:
         if _po is None:
-            return {}, None
-        found = _po.locate('supervision', cwd)
-        if found is None:
-            return {}, None
-        path, raw, _main = found
-        values, problems = _po.parse('supervision', raw)
-        mine = [p for p in problems if 'actions_auto_allowed' in p]
-        note = (f'{path}: actions_auto_allowed is not in force for some entries ({"; ".join(mine)}): the workflows '
-                f'they name stay AUTO until the supervisor writes a real reason') if mine else None
-        return {e['workflow']: e['why'] for e in values.get('actions_auto_allowed') or []}, note
+            return {}, [], None
+        state = _po.entries_state('supervision', 'actions_auto_allowed', cwd)
+        if state is None:
+            return {}, [], None
+        mine = state['problems']
+        note = (f'{state["path"]}: actions_auto_allowed is not in force for some entries ({"; ".join(mine)}): the '
+                f'workflows they name stay AUTO until the supervisor writes a real reason') if mine else None
+        allowed = {item['workflow']: item['why'] for item, _source in state['in_force']}
+        pending = [dict(item, file=state['path']) for item in state['pending'] if item['workflow'] not in allowed]
+        return allowed, pending, note
     except Exception:
-        return {}, None
+        return {}, [], None
+
+
+def allow_list(cwd: str):
+    """({workflow file name: why} in force, note) for the project at `cwd` (see `declared`). Never raises."""
+    allowed, _pending, note = declared(cwd)
+    return allowed, note
 
 
 def scan(roots, exempt_paths=()) -> dict:
-    """{'auto': [{path, triggers}], 'allowed': [{path, triggers, why}], 'notes': [..]} for the checkouts `roots`.
+    """{'auto': [{path, triggers[, pending]}], 'allowed': [{path, triggers, why}], 'pending': [{workflow, why, path,
+    file}], 'notes': [..]} for the checkouts `roots`.
 
-    `triggers` are the automatic ones. A root inside `exempt_paths` is skipped. A file with no readable `on` is a
-    note, never an AUTO. Each root reads its own allow-list."""
-    auto, allowed, notes = [], [], []
+    `triggers` are the automatic ones. `pending` lists every declared entry that waits for the owner's approval, whether
+    or not its workflow exists or starts on its own (`path` is where the workflow would be); an AUTO workflow whose
+    declaration is pending carries `pending` (its reason). A root inside `exempt_paths` is skipped. A file with no
+    readable `on` is a note, never an AUTO. Each root reads its own declaration."""
+    auto, allowed, pending, notes = [], [], [], []
     for root in roots:
         if exempt(root, exempt_paths):
             continue
         files = workflow_files(root)
-        allow, waiting = allow_list(root) if files else ({}, None)
-        pending = False
+        allow, waiting, problems = declared(root)
+        for item in waiting:
+            pending.append({'workflow': item['workflow'], 'why': item['why'], 'file': item['file'],
+                            'path': os.path.join(root, WORKFLOWS_DIR, item['workflow'])})
+        asked = {item['workflow']: item['why'] for item in waiting}
+        offending = False
         for path in files:
             try:
                 with open(path, encoding='utf-8', errors='replace') as handle:
@@ -290,15 +304,19 @@ def scan(roots, exempt_paths=()) -> dict:
             found = automatic(names)
             if not found:
                 continue
-            why = allow.get(os.path.basename(path))
+            name = os.path.basename(path)
+            why = allow.get(name)
             if why is not None:
                 allowed.append({'path': path, 'triggers': found, 'why': why})
             else:
-                auto.append({'path': path, 'triggers': found})
-                pending = True
-        if waiting and pending:
-            notes.append(waiting)
-    return {'auto': auto, 'allowed': allowed, 'notes': notes}
+                row = {'path': path, 'triggers': found}
+                if name in asked:
+                    row['pending'] = asked[name]
+                auto.append(row)
+                offending = True
+        if problems and offending:
+            notes.append(problems)
+    return {'auto': auto, 'allowed': allowed, 'pending': pending, 'notes': notes}
 
 
 def digest(auto) -> str:
@@ -308,7 +326,9 @@ def digest(auto) -> str:
 
 
 def lines(result: dict) -> list[str]:
-    """The `AUTO` and `ALLOWED` lines of a scan, in file order."""
+    """The `AUTO`, `ALLOWED` and `PENDING` lines of a scan, in file order."""
     out = [f'AUTO {row["path"]} {",".join(row["triggers"])}' for row in result['auto']]
     out += [f'ALLOWED {row["path"]} {",".join(row["triggers"])} — {row["why"]}' for row in result['allowed']]
+    out += [f'PENDING {row["path"]} — {row["why"]} (declared; waits for the owner\'s approval)'
+            for row in result.get('pending') or []]
     return out

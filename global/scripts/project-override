@@ -13,9 +13,14 @@ owner's approval of the keys that would give the project more than the machine a
   approve [--project DIR] --note TEXT [PIECE ...]
                                       approve the current content of the files (all, or the pieces named). Only an
                                       approved file can grant; any later edit needs a new approval, except one that
-                                      changes only `decide` keys. This is the decision of the machine's owner: an
-                                      agent runs it only on the owner's order, and writes that order in --note.
-  revoke [--project DIR] [PIECE ...]  forget the approval
+                                      changes only `decide` or `grant-each` keys. It also approves each entry the
+                                      `grant-each` keys hold now (a later new or changed entry waits for another
+                                      approval). This is the decision of the machine's owner: an agent runs it only
+                                      on the owner's order, and writes that order in --note.
+  approve [--project DIR] --note TEXT --entry NAME [--entry NAME ...] [PIECE ...]
+                                      approve only the `grant-each` entries named (by their `workflow`), as they are
+                                      now; nothing else of the file comes into force with them.
+  revoke [--project DIR] [PIECE ...]  forget the approval (entries kept from before approval was needed included)
   keys [--json]                       every piece and key a project may set, with its class
   machine [--json]                    the entries of this machine's config that select one project, and the project
                                       file each one belongs in (nothing is changed)
@@ -23,7 +28,9 @@ owner's approval of the keys that would give the project more than the machine a
 
 Classes: restrict (asks for less: in force as written), declare (describes the project: in force as written),
 decide (an operational decision of the project's supervisor, with its reason: in force as written, never needs the
-owner), grant (asks for more: in force only while the file is approved).
+owner), grant (asks for more: in force only while the file is approved), grant-each (exceptions the project's
+supervisor declares with a reason, each in force only once the owner approved that entry; the entries a project
+already declared when this was introduced keep working, as a baseline).
 
 Exit codes: 0 done, 1 something is wrong or missing, 2 usage.
 """
@@ -55,7 +62,17 @@ def _state(row) -> str:
         return 'ignored'
     if not row.get('needs_approval'):
         return 'no approval needed'
-    return 'approved' if row['approved'] else 'not approved'
+    if row.get('pending_entries'):
+        count = row['pending_entries']
+        return f'{count} {"entry waits" if count == 1 else "entries wait"} for the owner\'s approval'
+    grants = any(info['class'] == po.GRANT for info in row['keys'].values())
+    if grants:
+        return 'approved' if row['approved'] else 'not approved'
+    sources = {entry.get('source') for info in row['keys'].values() if info['class'] == po.GRANT_EACH
+               for entry in info.get('entries') or []}
+    if sources == {'baseline'}:
+        return 'in force: declared before each entry needed the owner\'s approval'
+    return 'approved' if 'approval' in sources or row['approved'] else 'nothing to approve'
 
 
 def cmd_show(args) -> int:
@@ -80,8 +97,19 @@ def cmd_show(args) -> int:
                 force = "in force (decided by the project's supervisor; no approval)"
             else:
                 force = 'in force'
+            if info['class'] == po.GRANT_EACH:
+                force = 'entry by entry:' if info['effective'] else 'NOT in force: no entry is approved yet'
             shown = json.dumps(info['value'], ensure_ascii=False).encode('utf-8', 'backslashreplace').decode('utf-8')
             print(f'  {key} = {shown}  [{info["class"]}] {force}')
+            for entry in info.get('entries') or []:
+                if entry['in_force'] and entry['source'] == 'approval':
+                    state = 'in force (approved by the owner)'
+                elif entry['in_force']:
+                    state = 'in force (declared before each entry needed the owner\'s approval)'
+                else:
+                    state = 'NOT in force: waits for the owner\'s approval (`project-override approve`, only on his order)'
+                name = str(entry.get('workflow', '?')).encode('utf-8', 'backslashreplace').decode('utf-8')
+                print(f'    - {name}: {state}')
         for problem in row['problems']:
             print(f'  ! {problem}')
     return 0
@@ -114,6 +142,8 @@ def cmd_approve(args) -> int:
         print('project-override: --note needs the reason or the order behind this approval', file=sys.stderr)
         return 2
     rows, missing = _selected(args)
+    if args.entry:
+        return _approve_entries(args, rows, missing)
     failed = missing
     for row in rows:
         if row['problems'] or 'raw' not in row:
@@ -127,9 +157,40 @@ def cmd_approve(args) -> int:
             failed = True
             continue
         grants = sorted(k for k, info in row['keys'].items() if info['class'] == po.GRANT)
+        grants += sorted(f'{k}: {entry.get("workflow", "?")}' for k, info in row['keys'].items()
+                         if info['class'] == po.GRANT_EACH for entry in info.get('entries') or [])
         print(f'{row["piece"]}: approved' + (f' (now in force: {", ".join(grants)})' if grants else ''))
     if not rows and not missing:
         print('project-override: the project has no override file to approve')
+    return 1 if failed else 0
+
+
+def _approve_entries(args, rows, missing) -> int:
+    """`approve --entry`: only the named entries of the `grant-each` keys, as the file holds them now."""
+    wanted = {name.strip() for name in args.entry if name.strip()}
+    found, failed = set(), bool(missing)
+    for row in rows:
+        if 'raw' not in row:
+            continue
+        for key, info in row['keys'].items():
+            if info['class'] != po.GRANT_EACH:
+                continue
+            chosen = [{k: v for k, v in entry.items() if k not in ('in_force', 'source')}
+                      for entry in info.get('entries') or [] if entry.get('workflow') in wanted]
+            if not chosen:
+                continue
+            try:
+                po.approve_entries(row['main'], row['piece'], key, chosen, args.note.strip())
+            except (OSError, ValueError, po.ApprovalsError) as exc:
+                print(f'{row["piece"]}: not approved, the approvals could not be saved: {exc}')
+                failed = True
+                continue
+            names = sorted(entry['workflow'] for entry in chosen)
+            found.update(names)
+            print(f'{row["piece"]}: approved {key}: {", ".join(names)} (only these entries; nothing else of the file)')
+    for name in sorted(wanted - found):
+        print(f'project-override: no well formed entry named {name} to approve', file=sys.stderr)
+        failed = True
     return 1 if failed else 0
 
 
@@ -230,6 +291,8 @@ def main(argv=None) -> int:
     add('check', cmd_check)
     approve = add('approve', cmd_approve)
     approve.add_argument('--note', required=True)
+    approve.add_argument('--entry', action='append', default=[], metavar='NAME',
+                         help='approve only this entry of a grant-each key (its "workflow"); repeatable')
     approve.add_argument('pieces', nargs='*')
     add('revoke', cmd_revoke).add_argument('pieces', nargs='*')
     add('keys', cmd_keys, project=False).add_argument('--json', action='store_true')
