@@ -33,13 +33,20 @@ tener que reanudarlas una a una.
   «vigilante» en pausa: el cambio le mató el vigilante y nada más lo rearma, y la pausa le pide tenerlo armado. Su
   texto le dice que lo rearme, que dormirá hasta la reanudación, y que no haga nada más.
 - Si la cuenta nueva tampoco tiene uso, el cambio espera a que vuelva (`not_before`) y nadie lo reclama antes.
+- **Si la tarea de reanudación falla, la rescata otra tarea, sin pedirle nada a él** (2026-12-11: la app arrancó la
+  tarea sin darle su encargo y se le pidió abrir una sesión). La tarea de la app que reanima supervisoras, que corre en
+  cada cuenta cada 15 minutos en Bypass permissions, ve en `supervisor-lock revive` un cambio sin reclamar y lo reclama
+  con `account-switch brief --rescue`. Nunca quita una reclamación viva. El vigilante de una supervisora no puede
+  hacerlo: el cambio de cuenta lo mata. Solo se le avisa a él si esa tarea no está activa en la cuenta o tampoco lo
+  consigue en 35 minutos. `account-switch status` dice qué fue de la tarea de reanudación y quién la rescata.
 
 ## Lo que hace el agente
 - Si recibe la lista de sesiones que paró la cuenta anterior, las reanuda antes de seguir con lo suyo, sin preguntar,
   aunque sean de otros proyectos o su encargo sea otro. Al terminar ejecuta `account-switch done`. Si la lee pasada la
   hora de «Vale hasta las HH:MM», no envía nada ni pregunta: ya se encarga otra sesión.
   - Antes de enviar, y otra vez si su turno se corta o se compacta, ejecuta `account-switch mine`. Si dice «No», no
-    envía nada, no ejecuta `done` y sigue con lo suyo. Si dice «Sí», envía solo a las que lista.
+    envía nada, no ejecuta `done` y sigue con lo suyo. Si dice «Sí», envía solo a las que lista. `--session` acepta
+    su id `local_…` o el de la CLI.
   - Si de verdad no puede enviar, ejecuta `account-switch release`, para que otra sesión tome el aviso.
   - Si el envío sale `refused` o `undelivered`, pide en una línea que se ponga en Bypass permissions la sesión que
     envía, y reintenta. Las sesiones cortadas por el error del límite solo aceptan el aviso de una sesión en Bypass.

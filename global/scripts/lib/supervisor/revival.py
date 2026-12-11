@@ -731,6 +731,22 @@ def revive_exhausted(key, owner):
     return entry.get('incident') == owner.get('heartbeat') and entry.get('attempts', 0) >= REVIVE_MAX_ATTEMPTS
 
 
+def account_switch_rescue():
+    """account-switch's rescue_due(): {event, since, sessions, resume_task, due_in, command} when an account switch is
+    pending and nobody claimed it (2026-12-11: the app spawned the resume task's session and never gave it its prompt),
+    else None. Advisory: an absent or older account-switch, or any error, gives None."""
+    try:
+        due = getattr(providers.account_switch_module(), 'rescue_due', None)
+        found = due() if callable(due) else None
+        return found if isinstance(found, dict) and found.get('command') else None
+    except Exception:
+        try:
+            util.hook_log('revive-errors.log', traceback.format_exc().rstrip())
+        except OSError:
+            pass
+        return None
+
+
 def cmd_revive(args):
     now = time.time()
     if getattr(args, 'text', None):
@@ -772,6 +788,13 @@ def cmd_revive(args):
             print('NONE nothing to revive')
         return 0
     has_usage = providers.account_has_usage()
+    # an account switch the app's resume task left unclaimed: this task claims it (account-switch brief --rescue); not
+    # held by the memory gate, which spaces wake-ups of supervisors: a switch left every session stopped
+    switch = account_switch_rescue() if has_usage is not False else None
+    if switch:
+        lines.append(f'SWITCH event={switch["event"]} since={switch["since"]} sessions={switch["sessions"]} '
+                     f'resume_task={switch["resume_task"]} due_in={switch["due_in"]}s: run `{switch["command"]}` '
+                     'and follow it')
     memory_held = (False, None) if has_usage is False else memory_gate.hold_for_memory(lines)   # (held, cap)
     if has_usage is False:
         lines.append('HOLD the account is out of usage: nobody is woken until it has usage again')
@@ -951,7 +974,7 @@ def cmd_revive(args):
                     entry.pop('sent_at', None)
             revive_save(data)
     if args.json:
-        print(json.dumps({'targets': targets, 'notes': lines}, ensure_ascii=False, indent=1))
+        print(json.dumps({'targets': targets, 'notes': lines, 'account_switch': switch}, ensure_ascii=False, indent=1))
         return 0
     for t in targets:
         if t.get('reason') == 'apierr':
