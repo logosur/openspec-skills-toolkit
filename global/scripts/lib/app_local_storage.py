@@ -3,7 +3,8 @@
 The app keeps some interface preferences (the order the Code tab's projects were dragged into, for one) in its
 Chromium Local Storage, one item per account: `<name>.<account id>`. After a switch of account the app reads the
 item of the new account, which does not exist or is older, so the preference looks lost. `plan_account_copies`
-decides which accounts should get the newest value; `append_items` writes them.
+decides which accounts should get the newest value; `append_items` writes them. `plan_from_snapshot` is the whole
+decision, including the one that matters most: when a value the service kept must NOT come back (see its docstring).
 
 Local Storage is a LevelDB folder. This module reads it whole (manifest, tables, write-ahead logs) and writes only
 by appending one batch to the newest log, which LevelDB replays the next time the folder is opened. It never
@@ -415,6 +416,32 @@ class Snapshot:
         return sorted(out)
 
 
+    def items_with_sequence(self, name_prefix):
+        """Like `items`, but each one carries the sequence number of its write: (origin, name, text, sequence)."""
+        out = []
+        for key, (sequence, value) in self.entries.items():
+            cut = key.find(KEY_SEPARATOR)
+            if value is None or not key.startswith(b"_") or cut < 0:
+                continue
+            name = key[cut + len(KEY_SEPARATOR):].decode("latin-1")
+            text = decode_text(value)
+            if name.startswith(name_prefix) and text is not None:
+                out.append((key[:cut], name, text, sequence))
+        return sorted(out)
+
+    def removed(self, name_prefix):
+        """{name: sequence} of the items whose newest operation is a deletion (a tombstone; a later write hides it)."""
+        out = {}
+        for key, (sequence, value) in self.entries.items():
+            cut = key.find(KEY_SEPARATOR)
+            if value is not None or not key.startswith(b"_") or cut < 0:
+                continue
+            name = key[cut + len(KEY_SEPARATOR):].decode("latin-1")
+            if name.startswith(name_prefix):
+                out[name] = max(out.get(name, 0), sequence)
+        return out
+
+
 def decode_text(value):
     """The string stored as an item's value: one byte says how it is encoded."""
     try:
@@ -515,3 +542,57 @@ def plan_account_copies(found, name_prefix, accounts, saved=None):
     writes = [(origin, name_prefix + account, text) for account in sorted(set(accounts))
               if ACCOUNT_ID_RE.match(account) and current.get((origin, account)) != text]
     return writes, {"origin": origin.decode("latin-1"), "text": text}
+
+
+def kept_value(snap, name_prefix, saved, active):
+    """Decide whether the value the service kept (`saved`) may come back. Returns (value to use or None, removed).
+
+    The rule, which tells the app's routine clean-up from a removal by the developer:
+    - When an account signs in, the app deletes the items of the OTHER accounts, in one batch (a run of consecutive
+      tombstones; 2026-12-11, on the real storage). A tombstone on an account that is not the open one therefore
+      says nothing about what the developer wants, and the kept value comes back to it.
+    - Only the item of the account he has open (`active`, the app's lastKnownAccountUuid) can be removed by him. The
+      kept value is dropped only when THAT item is a tombstone newer than the kept value, and no change of account
+      was seen since it was kept (a change of account is where the app's own clean-up happens).
+    - The open account is unknown (None): the kept value is dropped. Unknown means leave alone, never resurrect.
+    - A tombstone older than the kept value (the item was deleted, then a newer order was dragged elsewhere) does not
+      count, and a storage the app made anew (its sequence numbers start again, below the kept one) has none of the
+      kept value's history: any tombstone of the open account in it is newer.
+    - A live value in any account never depends on this: the newest live value is copied to every account, a
+      tombstoned one included (`plan_account_copies`). Only a value that lives nowhere but in the service's state
+      needs the rule.
+    `saved` is {"origin", "text", "sequence", "active"}; "sequence" is where the value was last seen in the storage."""
+    if not saved:
+        return None, False
+    if active is None or not ACCOUNT_ID_RE.match(active):
+        return None, True
+    kept_sequence = saved.get("sequence", 0)
+    if snap.last_sequence < kept_sequence:
+        kept_sequence = 0
+    if saved.get("active") != active:
+        saved = dict(saved, active=active, sequence=max(kept_sequence, snap.last_sequence))
+        return saved, False
+    tombstone = snap.removed(name_prefix).get(name_prefix + active)
+    if tombstone is not None and tombstone > kept_sequence:
+        return None, True
+    return dict(saved, sequence=kept_sequence), False
+
+
+def plan_from_snapshot(snap, name_prefix, accounts, saved, active):
+    """What to do with the per-account item `name_prefix` in the storage read as `snap`.
+
+    Returns (writes, newest, removed): `writes` as in `plan_account_copies`; `newest` the value to keep, {"origin",
+    "text", "sequence", "active"}, or None ("sequence" is where the value was last seen in the storage; the caller moves
+    it past its own write once it has written); `removed` True when the developer's own removal of the order was seen
+    (`kept_value`) and so the kept value was left out. Every account is asked for, a tombstoned one as much as one
+    that never had the item."""
+    kept, removed = kept_value(snap, name_prefix, saved, active)
+    live = snap.items_with_sequence(name_prefix)
+    writes, newest = plan_account_copies([(o, n, t) for o, n, t, _ in live], name_prefix, accounts, kept)
+    if newest:
+        sequences = [s for o, n, t, s in live if t == newest["text"] and o.decode("latin-1") == newest["origin"]]
+        if kept and kept.get("text") == newest["text"]:
+            sequences.append(kept.get("sequence", 0))
+        newest["sequence"] = max(sequences or [0])
+        newest["active"] = active
+    return writes, newest, removed
