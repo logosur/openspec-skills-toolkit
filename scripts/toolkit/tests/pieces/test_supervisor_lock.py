@@ -954,6 +954,8 @@ class ReportStampHookTest(TitlesBase):
         data = json.loads(r.stdout)
         self.assertEqual(data['targets'], [])
         self.assertTrue(any('fallback' in note for note in data['notes']), data)
+        self.assertEqual(set(data), {'targets', 'notes', 'account_switch'})   # the same shape on every path
+        self.assertIsNone(data['account_switch'])
 
     def test_fallback_pause_sites_watchdog_never_nudges(self):
         self.enable_fallback()
@@ -1104,6 +1106,8 @@ class MachineRoleStandbyTest(TitlesBase):
         held = json.loads(self.run_cli('revive', '--json').stdout)
         self.assertEqual(held['targets'], [])
         self.assertTrue(any('standby' in note for note in held['notes']), held)
+        self.assertEqual(set(held), {'targets', 'notes', 'account_switch'})   # the same shape on every path
+        self.assertIsNone(held['account_switch'])
         self.role('active')
         woken = json.loads(self.run_cli('revive', '--json').stdout)
         self.assertEqual(len(woken['targets']), 1, woken)
@@ -2799,7 +2803,7 @@ class DegradationTest(Base):
                 r = self.run_cli(*args)
                 self.assert_clean(r, codes)
         revive = self.run_cli('revive', '--json')
-        self.assertEqual(set(json.loads(revive.stdout)), {'targets', 'notes'})
+        self.assertEqual(set(json.loads(revive.stdout)), {'targets', 'notes', 'account_switch'})
 
     def test_a_supervisor_on_guard_is_stalled_only_when_its_turn_was_cut_by_the_limit(self):
         # the process of a cut supervisor stays alive and its heartbeat stays still, which on guard is normal: only the
