@@ -102,3 +102,19 @@ SHALL never be topped up by any piece.
 
 - **WHEN** the repository's privacy check runs on `global/config/fallback-mode.json`
 - **THEN** it passes, `enabled` is false and `model` is empty
+
+### Requirement: Projects that stay on the plan
+
+The machine's `plan_projects` (a list of directory names or real paths of main checkouts; `[]` as shipped) SHALL name the
+projects that behave as if no episode were active: the `fallback-gate` hook lets their sessions through, the
+supervisor's watcher emits no `FALLBACK` signal and holds no wake for them, `session-nudge` and `routines` keep sending
+to their sessions and running their routines on the plan, `handoff-guard` keeps its Stop decisions, `cloud-tests` keeps
+using the cloud, and held reports are not held. A linked worktree SHALL resolve to its main checkout. The key is read
+from the machine's config piece only, so a project cannot grant itself the plan. `excluded_projects` keeps its meaning
+and any doubt in resolving a project SHALL leave the ordinary episode behaviour.
+
+#### Scenario: A session of a plan project during an episode
+
+- **GIVEN** an episode, and `plan_projects` naming a project
+- **WHEN** a session of that project, or of one of its worktrees, calls `Agent`, and a session of another project does
+- **THEN** the first call is allowed and the second is refused

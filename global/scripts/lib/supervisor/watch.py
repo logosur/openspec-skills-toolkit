@@ -244,7 +244,7 @@ def hold_while_fallback(project, interval, owner=None):
     while True:
         seen = util.read_json(path, {})
         seen = seen if isinstance(seen, dict) else {}
-        active = providers.fallback_of()
+        active = providers.fallback_of(project=project.get('checkout'))
         if active:
             episode = active.get('episode', 0)
             if not seen.get('active') or seen.get('episode') != episode:

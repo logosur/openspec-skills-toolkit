@@ -180,6 +180,19 @@ def fallback_mode(now=None):
         return False
 
 
+def plan_project(cwd):
+    """True when `cwd` belongs to a project the machine lists in `plan_projects` of the fallback-mode config: it keeps
+    using the plan during an episode. Any doubt (no module, no listing, an unreadable directory) answers False."""
+    try:
+        lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib')
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from fallback_mode import plan
+        return plan.plan_project(cwd)
+    except Exception:
+        return False
+
+
 def append_log(name, text):
     try:
         os.makedirs(state_home(), exist_ok=True)
@@ -635,7 +648,7 @@ def changed_rules(seen, loaded_at):
 
 
 def on_stop(payload):
-    if fallback_mode():
+    if fallback_mode() and not plan_project(payload.get('cwd')):
         return ''
     if payload.get('stop_hook_active'):
         return ''

@@ -353,7 +353,7 @@ def guard_section_ok(owner):
 def guard_refusal(owner, local):
     """Why this lock may not be (or stay) on guard, as text for the supervisor, or ''. Never raises."""
     try:
-        if (providers.pause_of(owner.get('checkout')) or providers.fallback_of()):
+        if (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout'))):
             return ''
         order = owner.get('guard_order')
         if isinstance(order, dict) and order.get('text'):
@@ -402,7 +402,7 @@ def idle_block(owner, local, payload):
     supervisor that reports a wait (the machine queue, a test, a child session) instead of launching what does not
     depend on it is idle. At most once per IDLE_BLOCK_EVERY_S per lock."""
     try:
-        if on_guard(owner) or (providers.pause_of(owner.get('checkout')) or providers.fallback_of()):
+        if on_guard(owner) or (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout'))):
             return ''
         tasks = payload.get('background_tasks')
         if not isinstance(tasks, list):

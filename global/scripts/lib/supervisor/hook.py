@@ -158,7 +158,7 @@ def _hook_decide(raw):
             reports_stop.note_final_text(owner, language.final_text(payload, session))
         except Exception:
             util.hook_log('hook-errors.log', 'reports-final-text\n' + traceback.format_exc().rstrip())
-    paused = (providers.pause_of(owner.get('checkout')) or providers.fallback_of()) \
+    paused = (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout'))) \
         if event in ('Stop', 'SessionStart') else None
     fallback = paused if paused and 'mode' in paused and 'episode' in paused else None
     if paused or fallback:

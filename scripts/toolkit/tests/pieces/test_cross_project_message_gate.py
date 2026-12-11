@@ -893,6 +893,19 @@ class ReportMarkerExceptionTest(SupervisorReviveExceptionTest):
         self.fallback_double('fallback', age=3600)   # a stale state is not a live episode
         self.assertIsNone(self.sendr())
 
+    def test_a_plan_project_is_not_held_by_the_reserve_mode_and_another_one_is(self):
+        os.makedirs(os.path.join(self.tmp, 'toolkit-config'), exist_ok=True)
+        with open(os.path.join(self.tmp, 'toolkit-config', 'fallback-mode.json'), 'w') as fh:
+            json.dump({'plan_projects': [os.path.basename(self.proj_b)]}, fh)
+        self.plan_report()
+        self.fallback_double('fallback')
+        self.assertIsNone(self.sendr())   # the project stays on the plan: its report is sent as outside an episode
+        with open(os.path.join(self.tmp, 'toolkit-config', 'fallback-mode.json'), 'w') as fh:
+            json.dump({'plan_projects': ['another-project']}, fh)
+        self.plan_report()
+        self.clear_log()
+        self.refused(self.sendr(), 'el modo de reserva está activo')
+
     def test_a_second_send_of_the_same_plan_is_decided_by_the_normal_gate(self):
         self.plan_report(ago=120, sent_ago=60)
         self.refused(self.sendr(), 'ya se le envió el aviso de este plan')

@@ -108,7 +108,7 @@ def events(project):
     is none, the option is off or the project is paused. Never raises."""
     try:
         from . import cloud  # lazily: cloud imports this package's lock module
-        if wt is None or not settings.ACTIONS_MANUAL_ONLY or (providers.pause_of(project.get('checkout')) or providers.fallback_of()):
+        if wt is None or not settings.ACTIONS_MANUAL_ONLY or (providers.pause_of(project.get('checkout')) or providers.fallback_of(project=project.get('checkout'))):
             return []
         auto = project_scan(project)['auto']
         if not auto:
@@ -128,7 +128,7 @@ def stop_block(owner, local):
     try:
         if wt is None or not settings.ACTIONS_MANUAL_ONLY or os.environ.get(NO_ACTIONS_ENV):
             return ''
-        if not os.path.isdir(owner.get('checkout') or '') or (providers.pause_of(owner.get('checkout')) or providers.fallback_of()):
+        if not os.path.isdir(owner.get('checkout') or '') or (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout'))):
             return ''
         auto = project_scan(projects.resolve(owner['checkout']))['auto']
         if not auto:
