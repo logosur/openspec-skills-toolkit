@@ -82,7 +82,7 @@ Ejemplo:
 ```text
 En espera, no parada: el vigilante me despierta a las HH:MM o cuando termine la suite de la implementadora. No necesito nada.
 
-Esperamos a que la implementadora pase la suite completa de su rama; sin ese verde no hay nada que integrar. Lo acabo de
+Esperamos a que la implementadora pase los tests afectados por su rama; sin ese verde no hay nada que integrar. Lo acabo de
 comprobar: su trabajo sigue vivo y avanza (`heavy-job status`: ocupa un hueco desde hace 41 min, CPU 380 %, salida
 nueva hace 12 s; el estado lee el árbol de procesos del trabajo, no solo el proceso padre), la suite avanza
 (`tail -1 suite.log`: 812 de 1300 tests, hace 2 min), la rama de integración no se ha movido (`git log -1 --format=%h main`: <sha>, el mismo que en el parte anterior) y no

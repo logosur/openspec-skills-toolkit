@@ -16,6 +16,15 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-11: solo los tests afectados, la suite completa con motivo
+
+1. Relee en `piezas-opcionales.md` el párrafo del corredor de pruebas en la nube y, en la regla global
+   `trabajos-pesados.md`, el punto «Solo los tests afectados».
+2. En los encargos que vayas a dar o a repetir, cambia «la suite completa» por `cloud-tests request --affected` si la
+   receta del proyecto declara `affected`. Una suite completa ya pedida o en marcha no se para.
+3. Si un encargo vuelve con `REDIRECTED`, o con un 79 de `heavy-job`, no es un fallo: es el verde de los afectados lo
+   que se espera. La completa solo con un motivo escrito (`--why`) o cuando el selector dice `FULL_NEEDED`.
+
 ## 2026-12-11: el reciclado cuenta cada compactación en su hora real
 
 1. Si el reciclado de sesiones (`recycle` de la pieza de supervisión) estaba encendido al instalar este cambio, para el
