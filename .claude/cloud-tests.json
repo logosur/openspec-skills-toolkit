@@ -190,7 +190,7 @@
         ]
       },
       {
-        "note": "a contract or a config piece: the piece it belongs to",
+        "note": "a contract or a config piece: the piece it belongs to (its tests and its probes)",
         "paths": [
           "global/contracts/*.yaml",
           "global/config/*.json"
@@ -198,9 +198,6 @@
         "as": [
           "global/scripts/{stem}",
           "global/hooks/{stem}"
-        ],
-        "commands": [
-          "python3 scripts/cloud/contract-probes.py {name}"
         ]
       },
       {
