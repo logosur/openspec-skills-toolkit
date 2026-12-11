@@ -87,6 +87,12 @@ A run is `done` only when the model exited 0, the `RESULT` line says done and th
 - **WHEN** the runner records a provider credit refusal
 - **THEN** it writes anthropic episode 0 with the refusal latched and removes the active flag instead of reviving episode 9
 
+#### Scenario: Credit refusal of an older episode while a newer one is fresh
+
+- **GIVEN** fresh fallback state of episode 10 with its active flag, and a run of episode 9 that the provider refused for credit
+- **WHEN** the runner records the refusal
+- **THEN** the `credit_refused` provider latch is set on the fresh state, because the latch describes the provider and not an episode, and its episode, active flag and other fields are unchanged
+
 ### Requirement: Runs can be waited on, read and stopped
 
 `run wait ID [--timeout S]` SHALL return when the run ends (exit 0 done, 1 failed or blocked, 124 timeout) printing the
