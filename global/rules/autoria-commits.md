@@ -27,6 +27,11 @@
   orden, tras `export` o `env`, en una orden `git`/`gh`); un texto que solo las menciona (una heredoc que escribe
   un documento, el argumento de `echo`) no se deniega. Las palabras de atribución se buscan en el texto del
   commit, la PR o la release, su heredoc, su fichero y el mensaje que reutiliza `-C`, `-c` o `--amend --no-edit`.
+  Se buscan también en el texto tal como lo lee una persona: sin caracteres invisibles (de anchura cero, de
+  formato, de dirección), con las letras de otros alfabetos que imitan las latinas y las formas de ancho completo
+  pasadas a latinas, cualquier guion leído como `-` y cualquier serie de espacios como uno. Así se deniegan también
+  `Signed-off-by:`, «Written by» y «Authored by» con Claude, Anthropic o una IA como nombre, y «Generated with»
+  con cualquier separación. Nombrar a Claude como tema («añade el cliente de la API de Claude») sigue permitido.
 - Una barrera de git por proyecto (hooks `commit-msg`, `reference-transaction` y `pre-push` con la identidad
   fijada) es opcional y se instala solo si el desarrollador lo pide. No se usa un `core.hooksPath` global:
   bloquearía clones de dependencias con coautores en su historial, apagaría los hooks propios de algunos repos

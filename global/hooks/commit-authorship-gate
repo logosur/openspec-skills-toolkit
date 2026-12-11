@@ -22,7 +22,19 @@ the hooks or change the identity count where they are *executed*: as an assignme
 `make`, `npm`…), after `export`/`declare -x`, or after `env`. The git and gh options count on a real `git`/`gh`
 command. Text that only mentions them (a heredoc written to a file, the argument of `echo`/`printf`/`cat`, a commit
 message that talks about them) is never denied for that. The attribution words (Co-Authored-By …) are searched in the
-text of a commit, tag, note, PR, issue or release command, in the heredoc that feeds it, and in the file it reads.
+text of a commit, tag, note, PR, issue or release command (as written and with its shell quotes removed), in the
+heredoc that feeds it, and in the file it reads.
+
+How the attribution words are matched (`attributed`): the plain pattern `FORBIDDEN` on the text as written, and
+`FOLDED_FORBIDDEN` on the text as a reader sees it (`fold`): invisible and format characters dropped (zero-width
+spaces and joiners, word joiner, byte order mark, soft hyphen, bidi controls, Hangul fillers), accents dropped, NFKC
+(fullwidth and mathematical letters, every Unicode space), look-alike Cyrillic, Greek, Armenian and small-capital letters
+folded to Latin, every dash read as `-`, any run of whitespace as one space. Besides the plain words, the folded text
+denies a `Signed-off-by:`, «Written by» or «Authored by» whose name is Claude, Anthropic or an AI (that name, and a
+model word such as Code or Opus, end it: «Signed-off-by: Claude Shannon <…>» is a person), and «Generated with/by»
+Claude or Anthropic with any spacing. Naming Claude as a topic («Add the Claude API client», «files written by Claude
+sessions») is not attribution and passes. Known limit: a text the shell builds at run time (`$'​'`, `printf`) is
+not decoded.
 
 Fails open: unparseable input, a payload that is not a shell call or a file tool, or an error of the gate itself lets
 the call through (the error goes to errors.log in ~/.cache/claude-toolkit/commit-authorship-gate, override:
@@ -41,6 +53,7 @@ import subprocess
 import sys
 import time
 import traceback
+import unicodedata
 
 HOME = os.path.expanduser('~')
 GATE = os.path.realpath(__file__)
@@ -59,6 +72,60 @@ FORBIDDEN = re.compile(
     r'|generated (with|by) \[?claude|🤖',
     re.IGNORECASE,
 )
+
+# The same words, and the other forms of attribution, searched in the text as a reader sees it (`fold`): format and
+# other invisible characters removed, accents and compatibility forms (fullwidth, mathematical letters, Unicode
+# spaces) normalised, Cyrillic, Greek and other look-alike letters folded to Latin, every dash read as `-` and every
+# run of whitespace as one space. A separator may vanish with an invisible character, so separators match zero or more.
+_CLAUDE = r'c[l1i|]aude'
+_ANTHROPIC = r'anthrop[i1l|]c'
+_AI_NAME = r'(?:%s|%s|(?:an?\s*)?\bai\b)' % (_CLAUDE, _ANTHROPIC)
+_MODEL_WORD = r'(?:\s*(?:code|opus|sonnet|haiku|fable|ai|assistant|agent|bot|\(?\d[\w.]*\)?))*'
+FOLDED_FORBIDDEN = re.compile(
+    r'co[\s_-]*authored|co[\s_-]*developed[\s_-]*by|assisted[\s_-]*by\s*:'
+    r'|noreply\s*@\s*' + _ANTHROPIC + r'\s*\.\s*com|' + _CLAUDE + r'[\s_-]*session\s*:'
+    r'|generated\s*(?:with|by)\s*\[?\s*(?:' + _CLAUDE + '|' + _ANTHROPIC + r')'
+    # A sign-off, «Written by» or «Authored by» names an AI only when its name (and a model word) ends the name: «files
+    # written by Claude sessions» is a topic and «Signed-off-by: Ai Weiwei <…>» a person; «Written by Claude Code.»
+    # and «Signed-off-by: Claude <…>» are attribution.
+    r'|(?:signed[\s_-]*off[\s_-]*by\s*:|(?:written|authored)[\s_-]*by\s*:?)\s*' + _AI_NAME + _MODEL_WORD +
+    r'(?=\s*(?:$|[^\w\s-]|-(?:\s|$)|(?:and|y|with|con)\b))'
+    r'|🤖'
+)
+_INVISIBLE = frozenset('͏ᅟᅠ឴឵᠎⠀ㅤﾠ')
+_CONFUSABLES = str.maketrans({
+    # Cyrillic
+    'а': 'a', 'в': 'b', 'е': 'e', 'к': 'k', 'м': 'm', 'н': 'h', 'о': 'o', 'р': 'p', 'с': 'c', 'т': 't', 'у': 'y',
+    'х': 'x', 'ѕ': 's', 'і': 'i', 'ј': 'j', 'ԁ': 'd', 'һ': 'h', 'ӏ': 'l', 'ԛ': 'q', 'ԝ': 'w', 'ԍ': 'g', 'ү': 'y',
+    'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O', 'Р': 'P', 'С': 'C', 'Т': 'T', 'Х': 'X',
+    'У': 'Y', 'Ү': 'Y', 'Ѕ': 'S', 'І': 'I', 'Ј': 'J', 'Ԁ': 'D', 'Ӏ': 'l', 'Ԛ': 'Q', 'Ԝ': 'W',
+    # Greek
+    'α': 'a', 'ε': 'e', 'ι': 'i', 'κ': 'k', 'ν': 'v', 'ο': 'o', 'ρ': 'p', 'τ': 't', 'υ': 'u', 'χ': 'x', 'γ': 'y',
+    'ϲ': 'c', 'ϳ': 'j', 'Α': 'A', 'Β': 'B', 'Ε': 'E', 'Ζ': 'Z', 'Η': 'H', 'Ι': 'I', 'Κ': 'K', 'Μ': 'M', 'Ν': 'N',
+    'Ο': 'O', 'Ρ': 'P', 'Τ': 'T', 'Υ': 'Y', 'Χ': 'X', 'Ϲ': 'C',
+    # Armenian
+    'օ': 'o', 'հ': 'h', 'ս': 'u', 'ո': 'n',
+    # Latin look-alikes and small capitals
+    'ı': 'i', 'ȷ': 'j', 'ɑ': 'a', 'ɡ': 'g', 'ꞵ': 'b', 'ᴀ': 'a', 'ʙ': 'b', 'ᴄ': 'c', 'ᴅ': 'd', 'ᴇ': 'e', 'ɢ': 'g',
+    'ʜ': 'h', 'ɪ': 'i', 'ᴊ': 'j', 'ᴋ': 'k', 'ʟ': 'l', 'ᴍ': 'm', 'ɴ': 'n', 'ᴏ': 'o', 'ᴘ': 'p', 'ʀ': 'r', 'ꜱ': 's',
+    'ᴛ': 't', 'ᴜ': 'u', 'ᴠ': 'v', 'ᴡ': 'w', 'ʏ': 'y', 'ᴢ': 'z',
+    # dashes NFKC leaves alone
+    '‐': '-', '‑': '-', '‒': '-', '–': '-', '—': '-', '―': '-', '−': '-',
+})
+
+
+def fold(text):
+    """`text` as a reader sees it, for FOLDED_FORBIDDEN (see there)."""
+    text = ''.join(c for c in text if c not in _INVISIBLE and unicodedata.category(c) != 'Cf')
+    text = ''.join(c for c in unicodedata.normalize('NFKD', text) if not unicodedata.combining(c))
+    text = unicodedata.normalize('NFKC', text).translate(_CONFUSABLES).casefold()
+    text = ''.join('-' if unicodedata.category(c) == 'Pd' else c for c in text)
+    return ' '.join(text.split())
+
+
+def attributed(text):
+    """True when `text` carries co-author or AI attribution, as written or as a reader sees it."""
+    return bool(text) and bool(FORBIDDEN.search(text) or FOLDED_FORBIDDEN.search(fold(text)))
 # Used on the first line of a heredoc, to know that its body is a commit, PR, issue or release text.
 PUBLISHING = re.compile(
     r'\bgit\b[^|;&\n]*\b(commit|commit-tree|tag|notes|merge|rebase|am|revert|cherry-pick)\b'
@@ -511,10 +578,10 @@ class Walker:
             rev = reuse
             if rev is None and not own and '--amend' in seen and '--no-edit' in seen:
                 rev = 'HEAD'
-            if rev is not None and FORBIDDEN.search(reused_message(rev, cwd)):
+            if rev is not None and attributed(reused_message(rev, cwd)):
                 deny('the command reuses the message of %s, which carries co-author or AI attribution' % rev)
         if sub in GIT_PUBLISHING:
-            self.publishing(text, subs, producers, cwd)
+            self.publishing(text, subs, producers, cwd, toks)
 
     def gh(self, toks, subs, text, producers):
         words = [t for t in toks[1:] if not t.startswith('-')]
@@ -524,14 +591,15 @@ class Walker:
             or (t in ('-X', '--method') and toks[k + 1:k + 2] and toks[k + 1].upper() in ('POST', 'PATCH', 'PUT'))
             for k, t in enumerate(toks))
         if key in GH_PUBLISHING or api_write:
-            self.publishing(text, subs, producers, self.cwd)
+            self.publishing(text, subs, producers, self.cwd, toks)
 
-    def publishing(self, text, subs, producers, cwd):
-        """The text of a commit, tag, note, PR, issue or release: inline, fed on stdin, or read from a file."""
+    def publishing(self, text, subs, producers, cwd, toks=()):
+        """The text of a commit, tag, note, PR, issue or release: inline (as written and as the shell passes it, its
+        quotes removed: `"Co""-Authored-By"`), fed on stdin, or read from a file."""
         self.publishing_texts.append(text)
-        if FORBIDDEN.search(text):
+        if attributed(text) or attributed(restore(' '.join(toks), subs)):
             deny('the commit, PR, issue or release text carries co-author or AI attribution')
-        if any(FORBIDDEN.search(p) for p in producers):
+        if any(attributed(p) for p in producers):
             deny('the commit, PR, issue or release text (piped in) carries co-author or AI attribution')
         paths = [path for _, path in FILE_OPTIONS.findall(text)]
         for sub in subs:
@@ -543,7 +611,7 @@ class Walker:
             full = full if os.path.isabs(full) else os.path.join(cwd, full)
             try:
                 with open(full, encoding='utf-8', errors='replace') as handle:
-                    if FORBIDDEN.search(handle.read()):
+                    if attributed(handle.read()):
                         deny('%s carries co-author or AI attribution' % path)
             except OSError:
                 pass
@@ -611,7 +679,7 @@ class Walker:
         """Heredoc bodies that carry attribution: a body that feeds a publishing command, or that is written to a
         file a publishing command in the same line reads."""
         for first, body in getattr(self, 'heredocs', []):
-            if not FORBIDDEN.search(body):
+            if not attributed(body):
                 continue
             if PUBLISHING.search(first):
                 deny('the commit, PR, issue or release text carries co-author or AI attribution')
