@@ -206,6 +206,21 @@ class EpisodeKeyTest(DetectorBase):
         self.assertEqual((row['due'], row['trigger'], row['episodes'].get('T4')),
                          (True, 'T4', 'compact:%d' % int(at(9, 10))))
 
+    def one_compaction(self):
+        """One compaction (so only T5 can fire), its boundary an hour after its summary's stamp."""
+        self.transcript('cli-sup', self.call(280000, iso(8, 0)), boundary(iso(10, 0)), summary(iso(9, 10)),
+                        self.call(160000, iso(10, 1)))
+
+    def test_a_served_t5_compaction_is_not_announced_again(self):
+        self.one_compaction()
+        self.serve('T5', 'compact:%d' % int(at(9, 10)))
+        self.assertEqual(self.sup()['triggers'], [])
+
+    def test_the_t5_key_of_a_new_episode_is_the_summary_stamp(self):
+        self.one_compaction()
+        row = self.sup()
+        self.assertEqual((row['triggers'], row['episodes'].get('T5')), (['T5'], 'compact:%d' % int(at(9, 10))))
+
 
 class AfterTheBaselineTest(DetectorBase):
     """A compaction counts when its boundary is at or after the baseline, whatever its summary is stamped."""
