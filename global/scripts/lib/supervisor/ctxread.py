@@ -4,6 +4,12 @@ The context of a session is `input + cache_creation + cache_read` tokens of the 
 assistant record. A compaction is a user record with `isCompactSummary` true; the context right after one is the first
 assistant record after it. Subagent work (`isSidechain`) never counts.
 
+The app stamps a compaction's summary with the time of what it summarizes, not with the moment of the compaction, so a
+summary is counted at the newest of three lower bounds of that moment: its own stamp, the stamp of the newest
+`compact_boundary` record read before it (written when the compaction happens) and the stamp of the newest assistant
+record read before it. The summary's own stamp stays available as `compaction_stamps`: it is what identifies the
+compaction (change `count-compactions-at-their-real-time`).
+
 Transcripts reach 1 GB, and the Stop hook has a 10 s limit, so a read never starts at byte 0 of a big file (review
 defect 2). A cold read takes only the last `TAIL_BYTES` (aligned to the next line); what was learned is kept on disk
 (`<supervisor home>/ctxcache/`, one small file per transcript, valid for the same inode, a size not smaller than the
@@ -24,11 +30,18 @@ TAIL_BYTES = 4 << 20       # the most a read takes from a transcript (a cold rea
 SCAN_BUDGET_S = 2          # a 4 MB window parses in tens of milliseconds; past this the reading is «no data»
 _CHUNK = 1 << 20
 CACHE_DIR = 'ctxcache'
+CACHE_VERSION = 2          # 1 (no `v`) held the summary's stamp as the time of a compaction: it is never reused
 
 
 def _fresh():
-    return {'ctx_now': None, 'ctx_ts': None, 'post_compact': None, 'compactions': [], 'await_post': False,
-            'partial': False}
+    return {'ctx_now': None, 'ctx_ts': None, 'post_compact': None, 'compactions': [], 'compaction_stamps': [],
+            'seen_ts': None, 'await_post': False, 'partial': False}
+
+
+def _see(state, ts):
+    """`seen_ts` is the newest stamp of a main-chain boundary or assistant record read so far."""
+    if ts is not None and (state['seen_ts'] is None or ts > state['seen_ts']):
+        state['seen_ts'] = ts
 
 
 def _usage_tokens(rec):
@@ -49,7 +62,7 @@ def _usage_tokens(rec):
 def _take(state, line):
     """Fold one transcript line into the scan state."""
     has_compact = b'"isCompactSummary"' in line
-    if not has_compact and b'"usage"' not in line:
+    if not has_compact and b'"usage"' not in line and b'"compact_boundary"' not in line:
         return
     try:
         rec = json.loads(line)
@@ -57,9 +70,15 @@ def _take(state, line):
         return
     if not isinstance(rec, dict) or rec.get('isSidechain') is True:
         return
+    if rec.get('type') == 'system':
+        if rec.get('subtype') == 'compact_boundary':
+            _see(state, util.parse_ts(rec.get('timestamp')))
+        return
     if rec.get('type') == 'user' and rec.get('isCompactSummary') is True:
         ts = util.parse_ts(rec.get('timestamp'))
-        state['compactions'].append(ts if ts is not None else 0.0)
+        bounds = [t for t in (ts, state['seen_ts']) if t is not None]
+        state['compactions'].append(max(bounds) if bounds else 0.0)
+        state['compaction_stamps'].append(ts if ts is not None else 0.0)
         state['await_post'] = True
         state['post_compact'] = None
         return
@@ -70,6 +89,7 @@ def _take(state, line):
         return
     state['ctx_now'] = tokens
     state['ctx_ts'] = util.parse_ts(rec.get('timestamp'))
+    _see(state, state['ctx_ts'])
     if state['await_post']:
         state['post_compact'] = tokens
         state['await_post'] = False
@@ -99,7 +119,9 @@ def _cache_load(path, st):
     """(offset, state) of the cached scan of this very file, else None (another inode, a shorter file, other bytes
     before the cached offset, no cache)."""
     data = util.read_json(cache_path(path), None)
-    if not isinstance(data, dict) or data.get('path') != os.path.realpath(path) or data.get('inode') != st.st_ino:
+    if not isinstance(data, dict) or data.get('v') != CACHE_VERSION:
+        return None
+    if data.get('path') != os.path.realpath(path) or data.get('inode') != st.st_ino:
         return None
     offset, state = data.get('offset'), data.get('state')
     if not isinstance(offset, int) or offset > st.st_size or not isinstance(state, dict):
@@ -110,7 +132,8 @@ def _cache_load(path, st):
     for key in base:
         if key in state:
             base[key] = state[key]
-    if not isinstance(base['compactions'], list):
+    if not isinstance(base['compactions'], list) or not isinstance(base['compaction_stamps'], list) \
+            or len(base['compactions']) != len(base['compaction_stamps']):
         return None
     return offset, base
 
@@ -119,7 +142,7 @@ def _cache_save(path, st, offset, state):
     try:
         target = cache_path(path)
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        util.write_json_atomic(target, {'path': os.path.realpath(path), 'inode': st.st_ino, 'offset': offset,
+        util.write_json_atomic(target, {'v': CACHE_VERSION, 'path': os.path.realpath(path), 'inode': st.st_ino, 'offset': offset,
                                         'sig': _signature(path, offset), 'state': state, 'at': time.time()})
     except OSError:
         pass   # a cache that cannot be written only costs a tail read next time
@@ -128,8 +151,8 @@ def _cache_save(path, st, offset, state):
 # ---------------------------------------------------------------------------------------------------------- reading
 
 def read_info(path, budget_s=SCAN_BUDGET_S, max_bytes=TAIL_BYTES):
-    """(info, reason). `info` is {ctx_now, ctx_ts, post_compact, compactions: [epoch of each compact summary], partial,
-    bytes_read} or None; `reason` is None, 'unreadable', 'budget' or 'no-usage-in-tail' (`ctx_now` is None)."""
+    """(info, reason). `info` is {ctx_now, ctx_ts, post_compact, compactions: [epoch each compaction is counted at],
+    compaction_stamps: [the stamp of each compact summary itself, 0.0 without one], partial, bytes_read} or None; `reason` is None, 'unreadable', 'budget' or 'no-usage-in-tail' (`ctx_now` is None)."""
     try:
         st = os.stat(path)
     except (OSError, TypeError):
@@ -186,7 +209,8 @@ def read_info(path, budget_s=SCAN_BUDGET_S, max_bytes=TAIL_BYTES):
         return None, 'unreadable'
     _cache_save(path, st, offset, state)
     info = {'ctx_now': result['ctx_now'], 'ctx_ts': result['ctx_ts'], 'post_compact': result['post_compact'],
-            'compactions': list(result['compactions']), 'partial': bool(result['partial']), 'bytes_read': read_bytes}
+            'compactions': list(result['compactions']), 'compaction_stamps': list(result['compaction_stamps']),
+            'partial': bool(result['partial']), 'bytes_read': read_bytes}
     return info, (None if info['ctx_now'] is not None else 'no-usage-in-tail')
 
 
