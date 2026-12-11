@@ -92,13 +92,21 @@ scripts.toolkit.tests.pieces.test_session_recycling_detector scripts.toolkit.tes
 
 ## 4. Docs and catalog checks
 
-- [ ] 4.1 Session-recycling's design D15.22 gets one sentence: a compaction is counted at its boundary's stamp
+- [x] 4.1 Session-recycling's design D15.22 gets one sentence: a compaction is counted at its boundary's stamp
       (this change), and the T4/T5 key is still the summary's stamp. Check: the sentence names this change.
-- [ ] 4.2 An entry in `global/skills/supervisa-sesiones/reference/cambios.md` only if a running supervisor must do
+      Evidence: `openspec/changes/session-recycling/design.md`, item 22 of D15, after the sentence on unknown compactions.
+- [x] 4.2 An entry in `global/skills/supervisa-sesiones/reference/cambios.md` only if a running supervisor must do
       something once (expected: nothing, so no entry). Check: the decision is written in this task.
-- [ ] 4.3 `python3 -m unittest scripts/test_validate_toolkit.py`, `python3 scripts/validate-toolkit.py`,
+      Decision: no entry (INFERENCE, not run against an old watcher). With recycling off (the installed default) nothing reads a transcript, so nothing changes for a
+      running supervisor. With it on, a `wait` watcher that was armed before the install keeps the old reader in memory
+      until it is rearmed: it counts at the summary's stamp and writes the old cache format, which the new reader ignores
+      and reads cold (at most 4 MB, tens of milliseconds), so the worst case is a cold read, never a wrong count. Watchers
+      are rearmed in the normal course of a supervisor's work, so no one-off step is worth an entry.
+- [x] 4.3 `python3 -m unittest scripts/test_validate_toolkit.py`, `python3 scripts/validate-toolkit.py`,
       `python3 scripts/privacy-check.py --staged --require-private`,
       `openspec validate count-compactions-at-their-real-time --strict`. Check: all exit 0.
+      Evidence: 110 tests OK; `validate-toolkit: 0 error(s), 0 warning(s)`; `privacy-check: 0 finding(s)`; `Change
+      'count-compactions-at-their-real-time' is valid`; all four exit 0.
 
 ## 5. Integration (the supervisor's)
 
