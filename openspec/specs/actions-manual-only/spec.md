@@ -19,23 +19,49 @@ MultiEdit whose resulting workflow has such a trigger.
 - **WHEN** `supervisor-lock workflows` runs, and a session writes `on: push` to that file
 - **THEN** the command prints `AUTO <path> pull_request` and exits 1, and the hook denies the write
 
-### Requirement: The project's supervisor decides which workflows stay automatic
+### Requirement: The supervisor declares and the developer approves which workflows stay automatic
 
-`actions_auto_allowed` in `<project>/.claude/toolkit-override/supervision.json` SHALL be a key of class `decide`: in
-force as soon as the file says so, without the machine owner's approval. A declared workflow with an automatic trigger
-SHALL be listed as `ALLOWED <path> <triggers> — <why>` and the hook SHALL let it be written.
+`actions_auto_allowed` in `<project>/.claude/toolkit-override/supervision.json` SHALL be a key of class `grant-each`
+(the developer's decision): the project's supervisor declares each entry with its reason, and
+an entry SHALL be in force only once the machine's owner approved it, or when it was already declared before the order
+(the baseline of `project-override`). An entry in force with an automatic trigger SHALL be listed as
+`ALLOWED <path> <triggers> — <why>` and the hook SHALL let it be written. An entry that waits SHALL be listed as
+`PENDING <path> — <why> …`, whether or not its workflow exists; its workflow SHALL stay `AUTO` and the hook SHALL deny
+writing it with an automatic trigger.
 
-#### Scenario: A declaration with a reason is in force without any approval
+#### Scenario: A new declaration waits for the developer
 
-- **GIVEN** the option on, `ios.yml` with `on: push`, and an unapproved `supervision.json` declaring
-  `{"workflow": "ios.yml", "why": "builds the cloud test image when the lock file changes"}`
+- **GIVEN** the option on, a past cutoff, `ios.yml` with `on: push`, and an unapproved `supervision.json` declaring
+  `{"workflow": "ios.yml", "why": "the iOS build runs only on macOS"}`
 - **WHEN** `supervisor-lock workflows --json` runs and a session writes `on: push` to `ios.yml`
-- **THEN** `ios.yml` is in `allowed` with that `why`, no note mentions an approval, and the hook allows the write
+- **THEN** `ios.yml` is in `auto` and in `pending` with that `why`, and the hook denies the write; after
+  `project-override approve` it is in `allowed` and the hook allows the write
 
-#### Scenario: The key is listed as decided by the supervisor
+#### Scenario: A declaration made before the order keeps working
+
+- **GIVEN** the same files, with `supervision.json` modified before the cutoff the library records at its first run
+- **WHEN** `supervisor-lock workflows --json` runs
+- **THEN** `ios.yml` is in `allowed` and nothing was approved
+
+#### Scenario: The key is listed as granted entry by entry
 
 - **WHEN** `project-override keys --json` runs
-- **THEN** `supervision.actions_auto_allowed.class` is `decide`
+- **THEN** `supervision.actions_auto_allowed.class` is `grant-each`
+
+### Requirement: Each pending exception reaches the developer's final batch once
+
+The supervision's detector (`supervisor-lock wait`) SHALL register each declared entry that waits for the developer's
+approval once in `ask-queue`, with `--default "No aprobarla"`, a `--blocks` that starts with «nada» (so it never enters
+a partial batch) and a stable `--key` per entry; a changed reason is a new entry. An entry already registered SHALL NOT
+be registered again, also after its item is answered or closed. A failed registration SHALL be retried at the next scan
+and SHALL never stop the detector.
+
+#### Scenario: A pending exception is registered once and is not due
+
+- **GIVEN** the option on, a supervisor, a past cutoff and an unapproved entry for `ios.yml`
+- **WHEN** `supervisor-lock wait` runs twice
+- **THEN** the project's queue has one open item with default «No aprobarla» naming `ios.yml`, and
+  `ask-queue list --due` lists nothing
 
 ### Requirement: The reason is mandatory and must be a reason
 
@@ -129,26 +155,28 @@ let the call through and record it in its logs.
 - **THEN** the call is let through with no output and the failure is recorded in the error log (and, for a role that
   cannot be computed, as `allow-unknown-role` in the decision log)
 
-### Requirement: No text of the control sends the decision to the developer
+### Requirement: The texts say the supervisor declares and the developer approves
 
-The hook's deny reason, the Stop-hook remedy and the `vigilancia.md` row SHALL NOT mention `ask-queue`, the owner's
-approval or `project-override approve` for `actions_auto_allowed`; they SHALL say the project's supervisor decides and
-declares it with its reason.
+The hook's deny reason, the Stop-hook remedy and the `vigilancia.md` section SHALL say that the project's supervisor
+declares an exception with its reason and that it is in force only once the developer approves it
+(`project-override approve`, run only on his order); the remedy SHALL say the detector registers it in `ask-queue` and
+the supervisor does not register it again. No shipped paragraph about `actions_auto_allowed` SHALL say it is in force as
+written or needs no approval.
 
-#### Scenario: The remedies route the decision to the supervisor
+#### Scenario: The remedies name both roles
 
 - **WHEN** the hook denies an automatic workflow and the Stop hook blocks a supervisor for one
-- **THEN** neither reason contains `ask-queue`, `approve` or `dueño`/`owner`, and both contain `actions_auto_allowed`
-  and the word for supervisor
+- **THEN** both reasons contain `actions_auto_allowed`, the word for supervisor and `project-override approve`
 
 ### Requirement: The supervisor's criterion is written in the skill's reference
 
 `reference/vigilancia.md` SHALL state the criterion: no GitHub Actions for routine checks, an automatic trigger only
-when what it does has no other means, the panel when the documents do not settle it, and the decision recorded as taken
-on the developer's behalf, never queued. The `SKILL.md` core SHALL NOT grow for it.
+when what it does has no other means, the panel when the supervisor doubts whether to declare it, and the developer's
+approval of each new or changed entry, registered by the detector for his final batch. The `SKILL.md` core SHALL NOT
+grow for it.
 
 #### Scenario: The criterion is in the reference, not in the core
 
 - **WHEN** the skill's files are read
-- **THEN** `reference/vigilancia.md` names `cloud-tests`, the panel and «en su nombre» next to `actions_auto_allowed`,
-  and `SKILL.md` does not mention `actions_auto_allowed`
+- **THEN** `reference/vigilancia.md` names `cloud-tests`, the panel, `project-override approve` and «No aprobarla» next
+  to `actions_auto_allowed`, and `SKILL.md` does not mention `actions_auto_allowed`
