@@ -16,7 +16,7 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
-## 2026-12-11: solo los tests afectados, la suite completa con motivo
+## 2026-12-11 (3): solo los tests afectados, la suite completa con motivo
 
 1. Relee en `piezas-opcionales.md` el párrafo del corredor de pruebas en la nube y, en la regla global
    `trabajos-pesados.md`, el punto «Solo los tests afectados».
@@ -24,6 +24,15 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
    receta del proyecto declara `affected`. Una suite completa ya pedida o en marcha no se para.
 3. Si un encargo vuelve con `REDIRECTED`, o con un 79 de `heavy-job`, no es un fallo: es el verde de los afectados lo
    que se espera. La completa solo con un motivo escrito (`--why`) o cuando el selector dice `FULL_NEEDED`.
+
+## 2026-12-11 (2): las excepciones de workflows automáticos las aprueba el desarrollador
+
+1. Lee en `vigilancia.md` la sección «Workflows automáticos: la declara la supervisora y la aprueba el desarrollador» y
+   la fila `ACTIONS`. Esto deshace el paso de 2026-12-05 (5): `actions_auto_allowed` ya no vale en cuanto la escribes;
+   cada entrada nueva o cambiada solo vale cuando él la aprueba. Las que ya tenías declaradas siguen valiendo.
+2. Una vez ahora: `$L workflows`. Si sale alguna línea `PENDING`, deja ese workflow manual (pasos 1 a 4 de la fila
+   `ACTIONS`) y sigue con lo demás. No la registres tú en `ask-queue`: la detección lo hace una vez por entrada, con
+   «No aprobarla» por defecto, para su tanda final.
 
 ## 2026-12-11: el reciclado cuenta cada compactación en su hora real
 

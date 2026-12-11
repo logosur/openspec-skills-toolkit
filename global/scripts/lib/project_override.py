@@ -20,7 +20,12 @@ Every key belongs to one class (`KEYS`):
     grant     the project asks for MORE than the machine allows (an exemption from a gate, extra permissions).
               Honoured only while the machine's owner has approved that exact file: `project-override approve`
               records its SHA-256 in the machine's state, and any later edit of the file needs a new approval,
-              except an edit whose only change of content is to `decide` keys.
+              except an edit whose only change of content is to `decide` or `grant-each` keys.
+    grant-each a list of exceptions the project's supervisor declares, each with its reason, that the machine's owner
+              approves ONE BY ONE: an entry is honoured only when `project-override approve` recorded its digest
+              (canonical JSON of the entry), so adding, changing or removing one entry never touches the others nor
+              the file's other approvals. Entries the file already declared when this class was introduced are
+              kept as a baseline (see `_baseline_digests`); a new or changed entry waits for the owner.
 
 A repository is content somebody else may have written, so a file can never widen its own authority: unknown pieces,
 unknown keys, values of the wrong shape, a file that is not a JSON object, a link that leaves the project and a grant
@@ -40,7 +45,9 @@ import os
 import time
 
 DIR = os.path.join('.claude', 'toolkit-override')
-RESTRICT, DECLARE, DECIDE, GRANT = 'restrict', 'declare', 'decide', 'grant'
+RESTRICT, DECLARE, DECIDE, GRANT, GRANT_EACH = 'restrict', 'declare', 'decide', 'grant', 'grant-each'
+# Classes left out of the file-level approval digest: changing such a key never withdraws an approved grant.
+UNBOUND = (DECIDE, GRANT_EACH)
 MAX_BYTES = 262144
 
 # piece -> project key -> (shape, class, what it means). The one table of what a project may say about itself.
@@ -69,9 +76,11 @@ KEYS = {
     'supervision': {
         'deploy_excluded': (bool, RESTRICT, 'never pushed or deployed without the developer, even where deploys '
                                             'are pre-authorised'),
-        'actions_auto_allowed': (list, DECIDE, "workflows of this project that keep an automatic trigger, decided by "
-                                               "the project's supervisor with a real reason: "
-                                               '[{"workflow": "<file name>", "why": "<reason>"}]'),
+        'actions_auto_allowed': (list, GRANT_EACH, "workflows of this project that keep an automatic trigger, each "
+                                                   "declared by the project's supervisor with a real reason and in "
+                                                   "force only once the machine's owner approved that entry (entries "
+                                                   "already declared when approval became necessary keep working): "
+                                                   '[{"workflow": "<file name>", "why": "<reason>"}]'),
         'free_messages': (bool, GRANT, 'sessions of this project may write to any session without a dialog'),
         'subprojects': (dict, DECLARE, 'how this repository is divided among supervisors: {id: {...}}'),
         'reports_sections': (dict, DECLARE, 'a section this project adds to the supervision reports: '
@@ -356,7 +365,8 @@ def _approvals() -> dict:
 
 
 def _content_digests(piece: str, raw: bytes):
-    """(digest of the whole content, digest of the content without its `decide` keys) of a file's bytes, both over
+    """(digest of the whole content, digest of the content without its `decide` and `grant-each` keys) of a file's
+    bytes, both over
     canonical JSON so formatting does not count; (None, None) when they cannot be computed (not a JSON object, nested
     too deep): such a file is never covered by a content digest. A lone surrogate in a string (`"\\ud800"`) is encoded as
     is, so the form of every text that has always been encodable does not change."""
@@ -364,7 +374,7 @@ def _content_digests(piece: str, raw: bytes):
         data = json.loads(raw.decode('utf-8'))
         if not isinstance(data, dict):
             return None, None
-        decided = {key for key, spec in (KEYS.get(piece) or {}).items() if spec[1] == DECIDE}
+        decided = {key for key, spec in (KEYS.get(piece) or {}).items() if spec[1] in UNBOUND}
 
         def canon(obj):
             text = json.dumps(obj, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
@@ -396,8 +406,9 @@ def _upgrade(main: str, piece: str, raw: bytes) -> None:
 
 def approved(main: str, piece: str, raw: bytes) -> bool:
     """True when the machine's owner approved these bytes as `piece` of the project at `main`, or bytes whose content
-    differs from these only in `decide` keys (an edit the project's supervisor may make without the owner). Any other
-    edit, a formatting-only one included, needs a new approval."""
+    differs from these only in `decide` or `grant-each` keys (an edit that leaves the file's grants as approved; a
+    `grant-each` entry has its own approval, see `entry_split`). Any other edit, a formatting-only one included, needs
+    a new approval."""
     entry = (_approvals().get(os.path.realpath(main)) or {}).get(piece)
     if not isinstance(entry, dict):
         return False
@@ -441,20 +452,53 @@ def _write_approvals(change, repair: bool = False) -> None:
 
 
 def approve(main: str, piece: str, raw: bytes, note: str = '') -> None:
-    """Record that these bytes of `piece` are approved for the project at `main` (the owner's act, never a piece's)."""
+    """Record that these bytes of `piece` are approved for the project at `main` (the owner's act, never a piece's),
+    and with them each entry of its `grant-each` keys, by the digest of the entry."""
+    values, _problems = parse(piece, raw)
+    each = {key: sorted({entry_digest(item) for item in value}) for key, value in values.items()
+            if (KEYS.get(piece) or {}).get(key, (None, None))[1] == GRANT_EACH}
+
     def change(data):
         entry = {'sha256': digest(raw), 'ts': time.strftime('%Y-%m-%dT%H:%M:%S%z')}
         content, grants = _content_digests(piece, raw)
         if content is not None:
             entry['content_sha256'], entry['grants_sha256'] = content, grants
+        if each:
+            entry['entries'] = each
         if note:
             entry['note'] = note
         data.setdefault(os.path.realpath(main), {})[piece] = entry
     _write_approvals(change, repair=True)
 
 
+def approve_entries(main: str, piece: str, key: str, entries, note: str = '') -> None:
+    """Record the owner's approval of these entries of the `grant-each` key `key` only (the owner's act, never a
+    piece's): their digests join the ones already approved, and the approval of the file's bytes and grants is left
+    exactly as it was, so nothing else of the file comes into force with them."""
+    if (KEYS.get(piece) or {}).get(key, (None, None))[1] != GRANT_EACH:
+        raise ValueError(f'{piece}.{key} is not approved entry by entry')
+    marks = {entry_digest(item) for item in entries}
+
+    def change(data):
+        record = data.setdefault(os.path.realpath(main), {}).setdefault(piece, {})
+        if not isinstance(record, dict):
+            raise ApprovalsError(f'the approval of {piece} is not an object')
+        listed = record.get('entries') if isinstance(record.get('entries'), dict) else {}
+        current = set(listed.get(key) or []) if isinstance(listed.get(key), list) else set()
+        if marks <= current:
+            return False
+        listed[key] = sorted(current | marks)
+        record['entries'] = listed
+        stamp = time.strftime('%Y-%m-%dT%H:%M:%S%z')
+        record.setdefault('entry_notes', []).append({'ts': stamp, 'key': key, 'digests': sorted(marks - current),
+                                                     'note': note})
+        record.setdefault('ts', stamp)
+    _write_approvals(change, repair=True)
+
+
 def revoke(main: str, piece: str) -> bool:
-    """Forget the approval of `piece` for the project at `main`; True when there was one."""
+    """Forget the approval of `piece` for the project at `main`, the entries kept as a baseline included (they are
+    not taken again); True when there was one."""
     found = []
 
     def change(data):
@@ -463,8 +507,157 @@ def revoke(main: str, piece: str) -> bool:
             found.append(pieces.pop(piece))
             if not pieces:
                 data.pop(os.path.realpath(main), None)
+        else:
+            return False
     _write_approvals(change)
+    try:
+        if _forget_baseline(main, piece):
+            found.append('baseline')
+    except (OSError, ApprovalsError):
+        pass
     return bool(found)
+
+
+# ---------------------------------------------------------------- grant-each: one approval per entry
+
+def entry_digest(entry) -> str:
+    """The digest of one entry of a `grant-each` key: canonical JSON, so reformatting the file is not a change."""
+    text = json.dumps(entry, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+    return hashlib.sha256(text.encode('utf-8', errors='surrogatepass')).hexdigest()
+
+
+def _baseline_path() -> str:
+    return os.path.join(state_dir(), 'entries-baseline.json')
+
+
+def _read_baseline() -> dict:
+    """The baseline on disk: {} when there is none; ApprovalsError when it cannot be read or is not an object."""
+    try:
+        with open(_baseline_path(), encoding='utf-8') as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise ApprovalsError(f'{_baseline_path()} cannot be read: {exc}') from exc
+    if not isinstance(data, dict) or not isinstance(data.get('projects', {}), dict):
+        raise ApprovalsError(f'{_baseline_path()} does not hold a baseline')
+    return data
+
+
+def _write_baseline(change) -> None:
+    """Read-change-write of the baseline under its own lock (`change` returns False when it has nothing to write); a
+    file that cannot be read is never written over."""
+    folder = state_dir()
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    with open(os.path.join(folder, 'entries-baseline.lock'), 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = _read_baseline()
+        if change(data) is False:
+            return
+        tmp = os.path.join(folder, f'entries-baseline.json.{os.getpid()}.tmp')
+        try:
+            with open(tmp, 'w', encoding='utf-8') as handle:
+                json.dump(data, handle, indent=2, sort_keys=True)
+                handle.write('\n')
+            os.replace(tmp, _baseline_path())
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
+
+def _baseline_digests(main: str, piece: str, key: str, path: str, entries) -> set:
+    """The entries of a `grant-each` key that were in force before approving them one by one was required.
+
+    The first time this code runs on the machine it records a cutoff (`cutoff_epoch`, now). The first time a project's
+    file is seen, its entries are kept as that project's baseline only when the file was last written at or before the
+    cutoff; a file written after it (a declaration made after the change was installed) keeps nothing. Either way the
+    snapshot is recorded and never taken again, so a later addition or edit of an entry always waits for the owner.
+    Fails closed: a baseline that cannot be read or written keeps nothing (the entries then wait, visibly)."""
+    kept = []
+
+    def change(data):
+        changed = False
+        if not isinstance(data.get('cutoff_epoch'), (int, float)) or isinstance(data.get('cutoff_epoch'), bool):
+            data['cutoff_epoch'], data['cutoff'] = time.time(), time.strftime('%Y-%m-%dT%H:%M:%S%z')
+            changed = True
+        projects = data.setdefault('projects', {})
+        slots = projects.setdefault(os.path.realpath(main), {})
+        slot = slots.setdefault(piece, {}) if isinstance(slots, dict) else None
+        if not isinstance(slot, dict):
+            return changed
+        if not isinstance(slot.get(key), dict):
+            try:
+                early = os.stat(path).st_mtime <= data['cutoff_epoch']
+            except OSError:
+                early = False
+            slot[key] = {'taken': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+                         'digests': sorted({entry_digest(item) for item in entries}) if early else []}
+            changed = True
+        digests = slot[key].get('digests')
+        kept.extend(digests if isinstance(digests, list) else [])
+        return changed
+    try:
+        _write_baseline(change)
+    except Exception:   # unreadable, broken or not writable: nothing is kept
+        return set()
+    return set(kept)
+
+
+def _forget_baseline(main: str, piece: str) -> bool:
+    """Empty the baseline of `piece` for the project at `main` (the snapshot stays taken); True when it kept any."""
+    emptied = []
+
+    def change(data):
+        slot = ((data.get('projects') or {}).get(os.path.realpath(main)) or {}).get(piece)
+        if not isinstance(slot, dict):
+            return False
+        for value in slot.values():
+            if isinstance(value, dict) and value.get('digests'):
+                emptied.append(value['digests'])
+                value['digests'], value['revoked'] = [], time.strftime('%Y-%m-%dT%H:%M:%S%z')
+        return bool(emptied)
+    _write_baseline(change)
+    return bool(emptied)
+
+
+def entry_split(main: str, piece: str, key: str, path: str, raw: bytes, entries) -> dict:
+    """{'in_force': [(entry, 'approval'|'baseline')], 'pending': [entry]} for the well formed entries of a
+    `grant-each` key. An entry is in force when the owner approved it (its digest, or these exact bytes), or when it is
+    in the project's baseline; any other entry waits for the owner's approval."""
+    approval = (_approvals().get(os.path.realpath(main)) or {}).get(piece)
+    approval = approval if isinstance(approval, dict) else {}
+    whole = approval.get('sha256') == digest(raw)
+    listed = approval.get('entries') if isinstance(approval.get('entries'), dict) else {}
+    listed = set(listed.get(key) or []) if isinstance(listed.get(key), list) else set()
+    baseline = _baseline_digests(main, piece, key, path, entries) if entries else set()
+    in_force, pending = [], []
+    for item in entries:
+        mark = entry_digest(item)
+        if whole or mark in listed:
+            in_force.append((item, 'approval'))
+        elif mark in baseline:
+            in_force.append((item, 'baseline'))
+        else:
+            pending.append(item)
+    return {'in_force': in_force, 'pending': pending}
+
+
+def entries_state(piece: str, key: str, cwd=None) -> dict | None:
+    """{'path', 'main', 'in_force', 'pending', 'problems'} of a `grant-each` key for the project at `cwd`; None when the
+    project has no file for `piece` or the key is not `grant-each`. Never raises."""
+    try:
+        spec = (KEYS.get(piece) or {}).get(key)
+        if spec is None or spec[1] != GRANT_EACH:
+            return None
+        found = locate(piece, cwd)
+        if found is None:
+            return None
+        path, raw, main = found
+        values, problems = parse(piece, raw)
+        split = entry_split(main, piece, key, path, raw, values.get(key) or [])
+        return dict(split, path=path, main=main, problems=[p for p in problems if key in p])
+    except Exception:
+        return None
 
 
 def get(piece: str, key: str, cwd=None, default=None, approved_only: bool = False):
@@ -478,10 +671,13 @@ def get(piece: str, key: str, cwd=None, default=None, approved_only: bool = Fals
         found = locate(piece, cwd)
         if found is None:
             return default
-        _path, raw, main = found
+        path, raw, main = found
         values, _problems = parse(piece, raw)
         if key not in values:
             return default
+        if spec[1] == GRANT_EACH:   # each entry on its own approval; approved_only adds nothing to that
+            in_force = [item for item, _source in entry_split(main, piece, key, path, raw, values[key])['in_force']]
+            return in_force if in_force else default
         if (spec[1] == GRANT or approved_only) and not approved(main, piece, raw):
             return default
         return values[key]
@@ -521,11 +717,18 @@ def status(cwd=None) -> list[dict]:
                 continue
             values, problems = parse(piece, raw)
             ok = approved(main, piece, raw)
-            keys = {}
+            keys, pending = {}, 0
             for key, value in values.items():
                 kind = KEYS[piece][key][1]
                 keys[key] = {'class': kind, 'value': value, 'effective': kind != GRANT or ok}
-            needs = any(info['class'] == GRANT for info in keys.values())
+                if kind == GRANT_EACH:
+                    split = entry_split(main, piece, key, path, raw, value)
+                    keys[key]['effective'] = bool(split['in_force'])
+                    keys[key]['entries'] = (
+                        [dict(item, in_force=True, source=source) for item, source in split['in_force']]
+                        + [dict(item, in_force=False, source=None) for item in split['pending']])
+                    pending += len(split['pending'])
+            needs = any(info['class'] in (GRANT, GRANT_EACH) for info in keys.values())
             rows.append({'piece': piece, 'path': path, 'main': main, 'approved': ok, 'needs_approval': needs,
-                         'keys': keys, 'problems': problems, 'raw': raw})
+                         'pending_entries': pending, 'keys': keys, 'problems': problems, 'raw': raw})
     return rows
