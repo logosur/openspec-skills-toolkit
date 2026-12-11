@@ -9,7 +9,9 @@
       "local_commands": [
         "bash scripts/cloud/full-suite.sh",
         "python3 -m unittest discover -s scripts/toolkit/tests -t .",
-        "bash examples/override-full/try.sh"
+        "bash examples/override-full/try.sh",
+        "python3 -m scripts.toolkit.behavior_check run --all",
+        "python3 -m scripts.toolkit.behavior_check run --base origin/main"
       ],
       "preflight": [
         "python3 scripts/validate-toolkit.py",
