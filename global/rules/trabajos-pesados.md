@@ -26,7 +26,8 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   `nohup setsid`) y una serie de lotes de la misma sesión en el mismo checkout (más de 10 ficheros distintos en una
   hora) son pesados. Se corre en una sola pasada: con `heavy-job run`, o en la nube si el proyecto la declara. Lo que
   un proyecto declara en `local_commands` de `.claude/cloud-tests.json` también es pesado: un objetivo propio que
-  tarda (un `make …-check` de CPU) se declara ahí.
+  tarda (un `make …-check` de CPU) se declara ahí, tal como se escribe, con su intérprete o envoltorio
+  (`bash scripts/x.sh`, `python3 -m unittest discover …`).
 - **Una prueba de carga nunca se corre en la máquina de trabajo:** varias copias de una suite a la vez, bucles que
   ocupan la CPU a propósito o cualquier «stress» llenan todos los núcleos aunque ocupen un solo hueco. Van a
   `cloud-tests` (una suite que el proyecto declara para eso en su receta de la nube), nunca a `heavy-job`. Un trabajo
