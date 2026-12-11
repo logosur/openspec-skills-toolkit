@@ -1,0 +1,106 @@
+# Before and after (2026-12-11)
+
+## Task 0.2 — the survey re-run on the day of the apply
+
+`python3 -I evidence/compaction_survey.py 40` printed the same aggregates as `compaction-survey.md`: 814 boundaries, 814 summaries,
+summary_without_boundary_before 0, summary_newer_than_its_boundary 0, record_before_boundary_newer_than_it 0,
+assistant_between_boundary_and_summary 0, boundary_minus_summary_s p50 0.7, max 24278.4. D1 stands.
+
+## Tasks 1.1 to 1.4 — `python3 -m unittest -v scripts.toolkit.tests.pieces.test_ctxread_compaction_time` on the unfixed code
+
+```
+test_a_compaction_before_the_baseline_stays_out ... ok
+test_never_recycled_counts_both_from_the_start ... ok
+test_t5_after_the_baseline ... FAIL
+test_the_same_transcript_after_a_declined_recycle_counts_both_compactions ... FAIL
+test_both_lists ... ERROR
+test_compactions_since_counts_the_compaction_times_not_the_summary_stamps ... FAIL
+test_a_summary_later_than_its_boundary_keeps_its_own_stamp ... ok
+test_a_window_that_starts_after_the_boundary_counts_the_summary_stamp ... ok
+test_two_compactions_in_a_row_each_take_the_boundary_before_it ... FAIL
+test_what_does_not_count_as_a_boundary_or_a_bound ... ok
+test_without_a_boundary_the_newest_assistant_before_the_summary_is_the_bound ... FAIL
+test_a_summary_stamped_long_before_its_boundary_is_counted_at_the_boundary ... FAIL
+test_a_summary_that_is_the_last_unfinished_line_is_counted_once_at_the_boundary ... FAIL
+test_a_summary_with_no_stamp_is_counted_at_the_boundary ... ERROR
+test_the_boundary_and_the_summary_in_different_chunks_of_one_read ... FAIL
+test_the_boundary_and_the_summary_in_two_reads ... FAIL
+test_a_cold_read_of_a_300_mb_transcript_with_a_compaction_takes_the_tail_only ... ok
+test_that_compaction_is_counted_at_the_boundary_stamp ... FAIL
+test_a_served_compaction_is_not_announced_again ... ok
+test_the_key_of_a_new_episode_is_the_summary_stamp ... ok
+test_nothing_is_read_or_cached_with_the_option_off ... ok
+test_a_cache_of_another_version_is_read_cold ... FAIL
+test_old_cache ... FAIL
+test_old_cache_of_a_big_transcript ... FAIL
+Ran 24 tests in 22.365s
+FAILED (failures=13, errors=2)
+
+ERROR: test_both_lists
+KeyError: 'compaction_stamps'
+ERROR: test_a_summary_with_no_stamp_is_counted_at_the_boundary
+KeyError: 'compaction_stamps'
+FAIL: test_t5_after_the_baseline
+AssertionError: Lists differ: [] != ['T5']
+FAIL: test_the_same_transcript_after_a_declined_recycle_counts_both_compactions
+AssertionError: 'T4' not found in []
+FAIL: test_compactions_since_counts_the_compaction_times_not_the_summary_stamps
+AssertionError: 0 != 1
+FAIL: test_two_compactions_in_a_row_each_take_the_boundary_before_it
+AssertionError: Lists differ: [1796461800.0, 1796466000.0] != [1796464800.0, 1796468400.0]
+FAIL: test_without_a_boundary_the_newest_assistant_before_the_summary_is_the_bound
+AssertionError: Lists differ: [1796461800.0] != [1796464740.0]
+FAIL: test_a_summary_stamped_long_before_its_boundary_is_counted_at_the_boundary
+AssertionError: Lists differ: [1796461800.0] != [1796464800.0]
+FAIL: test_a_summary_that_is_the_last_unfinished_line_is_counted_once_at_the_boundary
+AssertionError: Lists differ: [1796461800.0] != [1796464800.0]
+FAIL: test_the_boundary_and_the_summary_in_different_chunks_of_one_read
+AssertionError: Lists differ: [1796461800.0] != [1796464800.0]
+FAIL: test_the_boundary_and_the_summary_in_two_reads
+AssertionError: Lists differ: [1796461800.0] != [1796464800.0]
+FAIL: test_that_compaction_is_counted_at_the_boundary_stamp
+AssertionError: Lists differ: [1796461800.0] != [1796464800.0]
+FAIL: test_a_cache_of_another_version_is_read_cold
+AssertionError: Tuples differ: (0, [1796461800.0]) != (445, [1796464800.0])
+FAIL: test_old_cache
+AssertionError: Lists differ: [1796461800.0] != [1796464800.0]
+FAIL: test_old_cache_of_a_big_transcript
+AssertionError: Tuples differ: ([1796457000.0, 1796460600.0, 1796461800.0], False) != ([1796464800.0], True)
+```
+
+## After the fix — the same command
+
+```
+test_a_compaction_before_the_baseline_stays_out ... ok
+test_never_recycled_counts_both_from_the_start ... ok
+test_t5_after_the_baseline ... ok
+test_the_same_transcript_after_a_declined_recycle_counts_both_compactions ... ok
+test_both_lists ... ok
+test_compactions_since_counts_the_compaction_times_not_the_summary_stamps ... ok
+test_a_summary_later_than_its_boundary_keeps_its_own_stamp ... ok
+test_a_window_that_starts_after_the_boundary_counts_the_summary_stamp ... ok
+test_two_compactions_in_a_row_each_take_the_boundary_before_it ... ok
+test_what_does_not_count_as_a_boundary_or_a_bound ... ok
+test_without_a_boundary_the_newest_assistant_before_the_summary_is_the_bound ... ok
+test_a_summary_stamped_long_before_its_boundary_is_counted_at_the_boundary ... ok
+test_a_summary_that_is_the_last_unfinished_line_is_counted_once_at_the_boundary ... ok
+test_a_summary_with_no_stamp_is_counted_at_the_boundary ... ok
+test_the_boundary_and_the_summary_in_different_chunks_of_one_read ... ok
+test_the_boundary_and_the_summary_in_two_reads ... ok
+test_a_cold_read_of_a_300_mb_transcript_with_a_compaction_takes_the_tail_only ... ok
+test_that_compaction_is_counted_at_the_boundary_stamp ... ok
+test_a_served_compaction_is_not_announced_again ... ok
+test_the_key_of_a_new_episode_is_the_summary_stamp ... ok
+test_nothing_is_read_or_cached_with_the_option_off ... ok
+test_a_cache_of_another_version_is_read_cold ... ok
+test_old_cache ... ok
+test_old_cache_of_a_big_transcript ... ok
+Ran 24 tests in 21.662s
+OK
+```
+
+Mutation of task 3.1 (`fired_triggers` builds the key from `info['compactions']` again): `EpisodeKeyTest` 2 of 2 fail:
+```
+test_a_served_compaction_is_not_announced_again: AssertionError: 'T4' unexpectedly found in ['T4']
+test_the_key_of_a_new_episode_is_the_summary_stamp: ... (True, 'T4', 'compact:1796464800') != (True, 'T4', 'compact:1796461800')
+```

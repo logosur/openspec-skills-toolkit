@@ -505,7 +505,9 @@ An independent read-only review found twelve defects; these are the decisions ta
     of the 256 bytes before that offset; the next read of any process (the hook, `wait`, `recycle`) only scans what was
     appended, unless more than 4 MB were, when it reads the new tail. Compactions before a cold window are unknown
     (`ctx_partial`); an unknown compaction can only make T4/T5 fire later, never sooner, which is the safe side. A
-    reading that fails says why in its row (`no_data`: `no-transcript`, `unreadable`, `budget`, `no-usage-in-tail`) and
+    compaction is counted at the stamp of its `compact_boundary` record, not at its summary's (the app sets that to the
+    time of what it summarizes): change `count-compactions-at-their-real-time`; the T4/T5 episode key is still the
+    summary's stamp. A reading that fails says why in its row (`no_data`: `no-transcript`, `unreadable`, `budget`, `no-usage-in-tail`) and
     the text report prints `NO-DATA <session> <role> <reason>` for the two that are faults. The Stop hook's recycle
     block evaluates only the session that stops (no census, only its app record) and takes the other sessions' verdicts
     from the last full evaluation (stored per session, trusted for 10 minutes and dropped once an apply follows it):
