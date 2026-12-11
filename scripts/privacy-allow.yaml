@@ -23,3 +23,25 @@ allow:
     pattern: home-path
     match: '^/home/usuario$'
     reason: Same literal path, seen through --range.
+  - path: scripts/toolkit/tests/pieces/test_cloud_tests_redact.py
+    pattern: '*'
+    reason: Invented fixtures (well-known public resolver addresses, an example.com mailbox, a fictional user) that prove the redaction of cloud-tests results fires; the file exists to hold them.
+  - path: 'commit * scripts/toolkit/tests/pieces/test_cloud_tests_redact.py'
+    pattern: '*'
+    reason: Same invented fixtures, seen through --range.
+  - path: scripts/toolkit/tests/pieces/test_cloud_tests.py
+    pattern: ipv4-public
+    match: '^8\.8\.(?:8\.8|4\.4)$'
+    reason: A well-known public resolver address in a fixture that proves cloud-tests redacts what it reads back.
+  - path: scripts/toolkit/tests/pieces/test_cloud_tests.py
+    pattern: home-path
+    match: '^/home/usuario$'
+    reason: A fictional user's home path in the same fixture.
+  - path: 'commit * scripts/toolkit/tests/pieces/test_cloud_tests.py'
+    pattern: ipv4-public
+    match: '^8\.8\.(?:8\.8|4\.4)$'
+    reason: Same fixture, seen through --range.
+  - path: 'commit * scripts/toolkit/tests/pieces/test_cloud_tests.py'
+    pattern: home-path
+    match: '^/home/usuario$'
+    reason: Same fixture, seen through --range.

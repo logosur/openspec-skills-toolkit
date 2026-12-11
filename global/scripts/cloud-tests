@@ -33,7 +33,9 @@ How it works (all from Bash, so it also works in a supervisor's automated tick, 
     (exit 6) and nothing is queued: it saves a runner slot for code that cannot pass (style, lint, static analysis).
   * The runner checks out the exact pushed commit, runs the suite command from the project's recipe
     (`.claude/cloud-tests.json`, committed) and publishes the result as `runs/<run>.json` on the branch
-    `cloud-tests-results` (commit message with `[skip ci]`). A cloud session cannot message back and the app does not
+    `cloud-tests-results` (commit message with `[skip ci]`). That branch is public: the runner passes the files through
+    the kit's `redact` (emails -> <email>, public IPs -> <ip>, /home/<user> -> ~) before publishing them, and
+    `cloud-tests` redacts again whatever it reads back (older files included). A cloud session cannot message back and the app does not
     list sessions created by the CLI, so git is the return channel.
   * A machine-wide ledger (~/.claude/state/cloud-tests/<project key>.json, flock) dedupes: the same tree and command
     is never run twice. A finished one is reused (REUSE), one in flight is waited for (WAIT).
@@ -182,7 +184,7 @@ STATE_DIR = os.environ.get('CLOUD_TESTS_STATE', os.path.expanduser('~/.claude/st
 RECIPE = '.claude/cloud-tests.json'
 RESULTS_BRANCH = 'cloud-tests-results'
 RESULTS_LOCAL_REF = 'refs/cloud-tests/results'
-BRIEF_VERSION = 4  # 4: a build's files go out through the kit; 3: the request runs through the kit; a lower one is not reused
+BRIEF_VERSION = 5  # 5: results go out redacted (the branch is public); 4: a build's files go out through the kit; 3: the request runs through the kit; a lower one is not reused
 KIT_FILE = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib', 'cloud_tests_kit.py')
 KIT_BEGIN = '-----BEGIN CLOUD-TESTS-KIT-----'
 KIT_END = '-----END CLOUD-TESTS-KIT-----'
@@ -458,7 +460,7 @@ Reglas:
      /tmp/<run>.tests.tsv (una linea `resultado<TAB>id` por test) y /tmp/<run>.result.json. Espera a que exista
      /tmp/<run>.result.json mirando cada pocos minutos, sin pasar de timeout_min + 5 minutos. No corras el comando por
      tu cuenta ni lo repitas.
-  3. Escribe el resultado en JSON: run, suite, sha, tree; exit, duration_s, cores, tests_file y tests_counts tal como
+  3. Escribe el resultado en JSON en /tmp/<run>.draft.json (no en runs/): run, suite, sha, tree; exit, duration_s, cores, tests_file y tests_counts tal como
      los da /tmp/<run>.result.json; summary (una linea: tests, aserciones, fallos), failures (hasta 30 nombres de tests
      que fallaron: las lineas failed y error de /tmp/<run>.tests.tsv si existe, si no los del log), log_tail (las
      ultimas 120 lineas de /tmp/<run>.log) y finished_at (ISO 8601). Si /tmp/<run>.result.json trae artifact_branch,
@@ -470,10 +472,12 @@ Reglas:
        cd "$R"; if git ls-remote --exit-code origin refs/heads/{branch} >/dev/null; then
          git fetch -q origin {branch} && git checkout -q -B {branch} FETCH_HEAD; else
          git checkout -q --orphan {branch} && git rm -rqf --cached --ignore-unmatch . ; fi
-       mkdir -p runs; (escribe runs/<run>.json); git add runs/<run>.json
-       if [ -f /tmp/<run>.tests.tsv ]; then cp /tmp/<run>.tests.tsv runs/; git add runs/<run>.tests.tsv; fi
+       mkdir -p runs; python3 /tmp/cloud-tests-kit.py redact /tmp/<run>.draft.json runs/<run>.json && git add runs/<run>.json
+       if [ -f /tmp/<run>.tests.tsv ]; then python3 /tmp/cloud-tests-kit.py redact /tmp/<run>.tests.tsv runs/<run>.tests.tsv && git add runs/<run>.tests.tsv; fi
        git commit -qm "cloud-tests: <run> [skip ci]" && git push -q origin HEAD:refs/heads/{branch}
-     El fichero de tests va en el mismo commit que el JSON.
+     El fichero de tests va en el mismo commit que el JSON. La rama es publica: nada se copia a `runs/` sin pasar por
+     `redact` (cambia correos por <email>, IP publicas por <ip> y /home/<usuario> por ~), y nunca pegas a mano en un
+     fichero de `runs/` texto de la salida de las ordenes. Si `redact` falla, no publicas y exit 97 con la causa.
      Si el push se rechaza por una carrera: fetch, `git rebase FETCH_HEAD` y reintenta, hasta 5 veces.
   5. Termina el turno con una sola linea final: `CLOUD-TESTS-RESULT {{el mismo JSON sin log_tail}}`.
 - Entre peticiones no hagas nada.
@@ -484,6 +488,41 @@ def kit_text():
     """The runner kit, ending in exactly one newline (what the runner's heredoc writes back)."""
     with open(KIT_FILE, encoding='utf-8') as f:
         return f.read().rstrip('\n') + '\n'
+
+
+_REDACTOR = []
+
+
+def redactor():
+    """The kit module (KIT_FILE, the one the runner publishes with) loaded once for its redaction; None if it cannot load."""
+    if not _REDACTOR:
+        try:
+            spec = importlib.util.spec_from_file_location('cloud_tests_kit_redact', KIT_FILE)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            _REDACTOR.append(module)
+        except Exception:
+            _REDACTOR.append(None)
+    return _REDACTOR[0]
+
+
+def redact_result(res):
+    """A result read from the public results branch, or from an older ledger entry, with emails, public IPs and home
+    paths redacted (the runner redacts before publishing; this covers older files). Fails closed: if the kit cannot be
+    loaded, the free text is hidden instead of shown."""
+    if not isinstance(res, dict):
+        return res
+    kit = redactor()
+    if kit is not None:
+        return kit.redact_result(res)
+    return {k: ('<redaction unavailable>' if k in ('log_tail', 'summary', 'failures', 'artifacts_error') else v)
+            for k, v in res.items()}
+
+
+def redact_line(text):
+    """One line of text read from the results branch, redacted (hidden if the kit cannot be loaded)."""
+    kit = redactor()
+    return kit.redact_text(text) if kit is not None else '<redaction unavailable>'
 
 
 def kit_sha():
@@ -794,7 +833,7 @@ def fetch_results(proj, data):
         rid = name.removesuffix('.json')
         if rid in wanted:
             try:
-                found[rid] = json.loads(git(['show', f'{RESULTS_LOCAL_REF}:runs/{name}'], proj.top))
+                found[rid] = redact_result(json.loads(git(['show', f'{RESULTS_LOCAL_REF}:runs/{name}'], proj.top)))
             except (RuntimeError, ValueError):
                 found[rid] = {'exit': 98, 'summary': 'unreadable result file'}
     return found
@@ -958,7 +997,7 @@ def scope_note(e):
 def describe(rid, e, now, data=None):
     st = e.get('state')
     if st in ('done', 'local'):
-        r = e.get('result') or {}
+        r = redact_result(e.get('result') or {})
         src = 'local' if st == 'local' else 'cloud'
         return (f"DONE {rid} exit={r.get('exit')} source={src} suite={e['suite']} sha={e['sha'][:12]} "
                 f"duration_s={r.get('duration_s')} summary={json.dumps(r.get('summary', ''), ensure_ascii=False)}"
@@ -2294,7 +2333,7 @@ def print_tests(proj, rid, pattern):
         if not lines:
             print(f'NONE no test line of {rid} matches {pattern!r}', file=sys.stderr)
     for line in lines:
-        print(line)
+        print(redact_line(line))
 
 
 def cmd_result(args):
@@ -2307,7 +2346,7 @@ def cmd_result(args):
         e = data['runs'].get(args.run)
         if not e:
             die(3, f'UNKNOWN {args.run}')
-        print(json.dumps(e, indent=1, ensure_ascii=False))
+        print(json.dumps(dict(e, result=redact_result(e['result'])) if 'result' in e else e, indent=1, ensure_ascii=False))
 
 
 def cmd_record_local(args):
@@ -2693,7 +2732,7 @@ def cmd_build_wait(args):
                 print(f'SUPERSEDED {args.run} -> {rid}')
             e = dict(data['runs'][rid])
         state = e.get('state')
-        res = e.get('result') or {}
+        res = redact_result(e.get('result') or {})
         if state == 'done':
             files = res.get('artifacts') or []
             if res.get('exit') == 0 and res.get('artifact_branch'):
@@ -2793,7 +2832,7 @@ def cmd_build_fetch(args):
             die(3, f'LOCAL unknown build run {args.run}: this machine\'s ledger for this project has no such run')
         rid = followed(data, args.run)
         e = json.loads(json.dumps(data['runs'][rid]))
-    res = e.get('result') or {}
+    res = redact_result(e.get('result') or {})
     if e.get('state') in ('expired', 'mismatch', 'superseded'):
         die(5, f'BUILD_EXPIRED {rid} {e["state"]}: nothing was built; ask for the build again')
     if e.get('state') != 'done':

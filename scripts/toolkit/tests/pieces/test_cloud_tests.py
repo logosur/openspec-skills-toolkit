@@ -902,10 +902,12 @@ class TestPerTestResults(Base):
 
     def test_the_brief_runs_the_kit_and_asks_for_the_tests_file(self):
         m = self.module()
-        self.assertEqual(m.BRIEF_VERSION, 4)
+        self.assertEqual(m.BRIEF_VERSION, 5)
         brief = m.brief_for(m.Project(self.proj))
         for text in ('/tmp/<run>.request.json', '/tmp/<run>.result.json', 'runs/<run>.tests.tsv', 'tests_file',
-                     'tests_counts', 'xml.etree.ElementTree', 'junit', 'pytest11', 'NODE_OPTIONS'):
+                     'tests_counts', 'xml.etree.ElementTree', 'junit', 'pytest11', 'NODE_OPTIONS',
+                     'cloud-tests-kit.py redact /tmp/<run>.draft.json runs/<run>.json',
+                     'cloud-tests-kit.py redact /tmp/<run>.tests.tsv runs/<run>.tests.tsv'):
             self.assertIn(text, brief)
         brief.encode('ascii')   # the brief stays plain ASCII
 
@@ -1012,6 +1014,37 @@ class TestPerTestResults(Base):
         self.assertIn('NONE', r.stderr)
         r = self.cli('result', 'R', '--tests', '--grep', '(', cwd=self.proj)
         self.assertEqual(r.returncode, 2, r.stdout)
+
+    def test_published_text_is_redacted_when_read_back(self):
+        """Older files on the public branch may still carry personal data: every reader redacts what it shows."""
+        raw = {'run': 'R', 'tree': 'b' * 40, 'exit': 1, 'summary': 'by dev@example.com from 8.8.8.8 in /home/usuario/app',
+               'failures': ['t[/home/usuario/x]'], 'log_tail': 'Author: Jo <jo@example.com> 203.0.113.9 192.168.1.5'}
+        self.publish({'R.json': json.dumps(raw), 'R.tests.tsv': 'failed\ttests/a.py::t[who@example.com]\n'})
+        m = self.module()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            proj = m.Project(self.proj)
+            with m.ledger(proj) as data:
+                data['runs']['R'] = {'run': 'R', 'state': 'sent', 'sha': 'a' * 40, 'tree': 'b' * 40, 'suite': 'ci'}
+                found = m.fetch_results(proj, data)['R']
+        self.assertEqual(found['summary'], 'by <email> from <ip> in ~/app')
+        self.assertEqual(found['failures'], ['t[~/x]'])
+        self.assertEqual(found['log_tail'], 'Author: Jo <<email>> 203.0.113.9 192.168.1.5')
+        self.assertEqual((found['run'], found['tree']), ('R', 'b' * 40))
+        r = self.cli('result', 'R', '--tests', cwd=self.proj)
+        self.assertEqual(r.stdout, 'failed\ttests/a.py::t[<email>]\n')
+
+    def test_result_prints_an_old_ledger_entry_redacted(self):
+        m = self.module()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            proj = m.Project(self.proj)
+            with m.ledger(proj) as data:
+                data['runs']['R'] = {'run': 'R', 'state': 'done', 'sha': 'a' * 40, 'tree': 'b' * 40, 'suite': 'ci',
+                                     'result': {'exit': 1, 'summary': 'x', 'log_tail': 'dev@example.com 8.8.4.4'}}
+        r = self.cli('result', 'R', cwd=self.proj)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn('dev@example.com', r.stdout)
+        self.assertNotIn('8.8.4.4', r.stdout)
+        self.assertIn('<email> <ip>', r.stdout)
 
     def test_no_per_test_file_exits_3(self):
         self.publish({'R.json': '{"exit": 0}'})
@@ -2178,10 +2211,10 @@ class TestBuilds(BuildBase):
             for text in ('gh(', 'gh_bin', 'CLOUD_TESTS_GH', 'workflow_dispatch', 'gh run', 'gh workflow'):
                 self.assertNotIn(text, line, 'line %d is outside the iOS section' % (number + 1))
 
-    # ---- brief version 4
-    def test_the_brief_is_version_4_and_names_the_artifact_fields(self):
+    # ---- brief version 4 (the artifact fields; version 5 publishes redacted results)
+    def test_the_brief_names_the_artifact_fields(self):
         m = self.module()
-        self.assertEqual(m.BRIEF_VERSION, 4)
+        self.assertGreaterEqual(m.BRIEF_VERSION, 4)
         brief = m.brief_for(m.Project(self.proj))
         head = brief.rsplit(m.KIT_BEGIN, 1)[0]
         for text in ('artifact_branch', 'artifacts_commit', 'artifacts_error', 'cloud-artifacts/'):
@@ -2217,7 +2250,7 @@ class TestBuilds(BuildBase):
         self.assertEqual(m.dispatch(proj, data, now), 'r1')
         m.send_followup.assert_not_called()
         self.assertEqual(data['runner']['session'], 'session_NEW')
-        self.assertEqual(data['runner']['brief_version'], 4)
+        self.assertEqual(data['runner']['brief_version'], m.BRIEF_VERSION)
         self.assertEqual([x['session'] for x in data['retired']], ['session_OLD'])
 
 
