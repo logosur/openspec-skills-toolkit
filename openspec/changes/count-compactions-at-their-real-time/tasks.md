@@ -108,6 +108,19 @@ scripts.toolkit.tests.pieces.test_session_recycling_detector scripts.toolkit.tes
       and it is the supervisor's, once, at the reload: nobody has to rearm anything when recycling is turned on later,
       because the watcher armed after the install already runs the new reader.
 
+- [x] 4.3 Review fix: every `CT` test that reads in this process does it with a throwaway `SUPERVISOR_LOCK_HOME`.
+      Check: each class run with `HOME` set to an empty folder creates no `.claude/` under it.
+      Evidence: `DetectorBase.setUp` patches `SUPERVISOR_LOCK_HOME` for its own process (`self.env` covers only the
+      subprocesses). Before: `AfterTheBaselineTest.test_a_compaction_before_the_baseline_stays_out` left
+      `.claude/supervisor/ctxcache/<hash>.json` under the empty `HOME`; after, every class of the file left nothing.
+- [x] 4.4 Review fix: the T5 episode key has its own tests (`EpisodeKeyTest.test_a_served_t5_compaction_is_not_announced_again`
+      and `...test_the_t5_key_of_a_new_episode_is_the_summary_stamp`). Check: both fail when only the T5 key is built from
+      `compactions`. Evidence: with `max(info["compactions"])` in the T5 line of `recycle.fired_triggers`, both fail
+      (`['T5'] != []`; `compact:1796464800` instead of `compact:1796461800`); reverted, they pass.
+- [x] 4.5 Review fix: the `compact_boundary` subtype is tested (`BoundarySubtypeTest`). Check: the test fails when the
+      subtype filter in `ctxread._take` is replaced by `if True:`. Evidence: it fails
+      (`[1796466600.0] != [1796464740.0]`); reverted, it passes.
+
 ## 5. Integration (the supervisor's)
 
 - [ ] 5.1 The `full` cloud suite on the pushed branch. Check: a green `cloud-tests result <run>` for the branch head.
