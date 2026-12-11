@@ -118,8 +118,43 @@ def fallback_state(now=None):
     return dict(state, unusable=None)
 
 
-def fallback_of(now=None):
-    """The active machine-wide fallback state, or None. A force scoped to one session never affects supervision."""
+def plan_project(path):
+    """Whether `path` (a checkout, a worktree or any directory of a repository) belongs to a project the machine lists in
+    `plan_projects` of the fallback-mode config: it ignores an episode. Any doubt answers False."""
+    if not path:
+        return False
+    try:
+        lib = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from fallback_mode import plan
+        return plan.plan_project(path)
+    except Exception:
+        return False
+
+
+def plan_projects_listed():
+    """Whether the machine lists any project that stays on the plan during an episode."""
+    try:
+        lib = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from fallback_mode import plan
+        return bool(plan.configured())
+    except Exception:
+        return False
+
+
+def fallback_of(now=None, project=None):
+    """The active machine-wide fallback state, or None. A force scoped to one session never affects supervision.
+    With `project` (a checkout or any directory of the repository): None too when that project stays on the plan."""
+    state = _episode(now)
+    if state is not None and project and plan_project(project):
+        return None
+    return state
+
+
+def _episode(now=None):
     state = fallback_state(now)
     if not state:
         return None
@@ -266,6 +301,8 @@ def run_nudge():
     lines, woken = [], set()
     for line in done.stdout.splitlines():
         word = line.split(None, 1)[0] if line.strip() else ''
+        if line.startswith('HELD fallback '):
+            continue   # held by an episode: the watchdog says nothing about a session the episode keeps quiet
         if word in ('SENT', 'HELD'):
             lines.append('NUDGE ' + line)
             if word == 'SENT' and done.returncode == 0 and 'OPEN_DIALOG' not in line:

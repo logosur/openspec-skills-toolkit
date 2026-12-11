@@ -158,6 +158,16 @@ def project_excluded(cwd, cfg):
         return False
 
 
+def plan_project(cwd, cfg):
+    """Whether the session's project stays on the plan during an episode (`plan_projects`, a name or a path): this gate
+    leaves its sessions alone. Any doubt answers False, the ordinary episode behaviour."""
+    try:
+        from fallback_mode import plan
+        return plan.plan_project(cwd, cfg.get('plan_projects'))
+    except Exception:
+        return False
+
+
 def run_episode(run_id):
     """The episode a reserve run belongs to, or None when no run of the queue has that id."""
     try:
@@ -1169,6 +1179,8 @@ def main():
         current = S.read(now, cfg['state_max_age_s'])
         session = payload.get('session_id') or 'unknown'
         if not usable_fallback(current, now, session):
+            return
+        if plan_project(payload.get('cwd'), cfg):
             return
         if event == 'UserPromptSubmit':
             prompt_decision(payload, cfg, current, now)
