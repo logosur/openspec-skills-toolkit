@@ -41,6 +41,15 @@ probes:
     exit: [0]
     stdout: json
     contains: '"deny"'
+  - name: attribution hidden with a zero-width space is denied
+    stdin: {tool_name: Bash, tool_input: {command: "git commit -m \"x\" -m \"Co​-Authored-By: Someone <a@example.test>\""}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: naming Claude as a topic passes
+    stdin: {tool_name: Bash, tool_input: {command: "git commit -m \"Add the Claude API client\""}}
+    exit: [0]
+    stdout: empty
   - name: a heredoc that only writes text about these options passes
     stdin: {tool_name: Bash, tool_input: {command: "cat >> note.md <<'EOF'\nUse GIT_AUTHOR_NAME=x with git commit --no-verify\nEOF"}}
     exit: [0]
