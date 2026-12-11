@@ -96,16 +96,17 @@ scripts.toolkit.tests.pieces.test_session_recycling_detector scripts.toolkit.tes
       (this change), and the T4/T5 key is still the summary's stamp. Check: the sentence names this change.
       Evidence: `openspec/changes/session-recycling/design.md`, item 22 of D15, after the sentence on unknown compactions.
 - [x] 4.2 An entry in `global/skills/supervisa-sesiones/reference/cambios.md` only if a running supervisor must do
-      something once (expected: nothing, so no entry). Check: the decision is written in this task.
-      Decision: no entry, conditional on recycling staying off (INFERENCE from reading the old and the new reader; no old
-      watcher was run). With `recycle.enabled` off (the installed default, and this machine) nothing reads a transcript,
-      so nothing changes for a running supervisor. With it on, a `wait` watcher armed before the install keeps the old
-      reader in memory until it is rearmed, and the two readers disagree in both directions: it writes the old cache
-      format, which the new reader ignores and reads cold (a cost); but it also loads a version 2 cache, because the old
-      `_cache_load` has no version check, takes the boundary times as compaction times and builds `compact:<boundary
-      stamp>`, which differs from a `served` key, so a served episode can be announced again with fresh Stop blocks until
-      the watcher is rearmed. Whoever turns recycling on after this install rearms the watchers; if the supervisor
-      prefers a `cambios.md` entry for that, it is one paragraph in the style of 2026-12-10 (4).
+      something once. Check: the decision is written in this task and, if there is an entry, `supervisor-lock
+      skill-lint` accepts it.
+      Decision: an entry, 2026-12-11, for a supervisor whose recycling was **on when this change is installed**
+      (INFERENCE from reading the old and the new reader; no old watcher was run). `settings.RECYCLE` is read once, at
+      import (`settings.py:404`), so a `wait` watcher armed with recycling off stays off for its whole life and the
+      change touches nothing in it. A watcher armed with recycling on keeps the old reader in memory: it loads the
+      version 2 cache because the old `_cache_load` has no version check, takes the boundary times as compaction times
+      and builds `compact:<boundary stamp>`, which differs from a `served` key, so an episode already served can be
+      announced again, and the Stop hook gets fresh blocks. Stopping that watcher and arming a new one is the remedy,
+      and it is the supervisor's, once, at the reload: nobody has to rearm anything when recycling is turned on later,
+      because the watcher armed after the install already runs the new reader.
 
 ## 5. Integration (the supervisor's)
 
