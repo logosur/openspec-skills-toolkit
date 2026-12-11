@@ -1,0 +1,69 @@
+# The guarantee protects itself. See README.md here.
+contract: behavior-contracts
+summary: 'The guarantee itself: the checker, its waivers and its gates cannot be removed silently.'
+paths:
+- scripts/toolkit/behavior_check.py
+- scripts/toolkit/behaviors/**
+- scripts/toolkit/cli.py
+- .claude/cloud-tests.json
+- scripts/cloud/setup.sh
+- scripts/cloud/full-suite.sh
+behaviors:
+- id: BC-STATIC
+  statement: A behaviour without a test, or with a missing, skipped or expected-failure test, is red.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::StaticChecks::test_a_behaviour_without_tests_is_red
+  - scripts/toolkit/tests/test_behavior_check.py::StaticChecks::test_a_missing_file_class_or_method_is_red
+  - scripts/toolkit/tests/test_behavior_check.py::StaticChecks::test_a_skipped_or_expected_failure_test_is_red_and_a_conditional_skip_warns
+  - scripts/toolkit/tests/test_behavior_check.py::StaticChecks::test_a_method_inherited_from_a_class_in_the_same_file_resolves
+  - scripts/toolkit/tests/test_behavior_check.py::StaticChecks::test_malformed_registries_are_red
+- id: BC-DIFF
+  statement: Against the merge-base, a removed behaviour or contract, a dropped or renamed test and assertions removed wholesale
+    are red.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::DiffWithTheBase::test_a_removed_behaviour_is_red
+  - scripts/toolkit/tests/test_behavior_check.py::DiffWithTheBase::test_a_removed_contract_file_is_red_for_each_of_its_behaviours
+  - scripts/toolkit/tests/test_behavior_check.py::DiffWithTheBase::test_a_test_dropped_from_a_behaviour_is_red
+  - scripts/toolkit/tests/test_behavior_check.py::DiffWithTheBase::test_a_test_renamed_away_is_red
+  - scripts/toolkit/tests/test_behavior_check.py::DiffWithTheBase::test_assertions_removed_wholesale_are_red_and_a_small_drop_warns
+  - scripts/toolkit/tests/test_behavior_check.py::DiffWithTheBase::test_the_base_is_the_merge_base_so_later_work_on_main_is_not_a_removal
+  - scripts/toolkit/tests/test_behavior_check.py::DiffWithTheBase::test_a_base_that_does_not_exist_is_an_error_never_a_pass
+- id: BC-WAIVER
+  statement: A waiver counts only with the developer's approval of its exact content, given with his presence.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::Waivers::test_an_unapproved_waiver_is_red_on_the_machine_and_unverified_in_the_cloud
+  - scripts/toolkit/tests/test_behavior_check.py::Waivers::test_approve_needs_his_presence_and_then_the_removal_is_waived
+  - scripts/toolkit/tests/test_behavior_check.py::Waivers::test_an_approval_does_not_survive_a_change_of_the_waiver
+  - scripts/toolkit/tests/test_behavior_check.py::Waivers::test_a_behaviour_waiver_must_copy_what_it_removes
+  - scripts/toolkit/tests/test_behavior_check.py::Waivers::test_waive_writes_an_entry_that_copies_the_base
+- id: BC-RUN
+  statement: A change runs every test of each contract it touches, and a skip fails the run.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::RunAndSelection::test_a_change_selects_every_contract_whose_paths_tests_or_registry_it_touches
+  - scripts/toolkit/tests/test_behavior_check.py::RunAndSelection::test_run_passes_when_every_test_passes_and_fails_on_a_skip
+- id: BC-CLOUD-GATE
+  statement: Every affected cloud run and the full suite run the check and the contract tests.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::ShippedGates::test_every_affected_cloud_run_checks_the_contracts_and_runs_the_touched_ones
+- id: BC-INSTALL-GATE
+  statement: The installer refuses (exit 5) before writing anything when a contract is red, and compares with what the last
+    install recorded.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::ShippedGates::test_the_installer_runs_the_gate_before_it_writes
+  - scripts/toolkit/tests/test_behavior_check.py::InstallSnapshot::test_the_install_gate_compares_with_what_the_last_install_recorded
+  - scripts/toolkit/tests/test_behavior_check.py::InstallSnapshot::test_without_a_snapshot_only_the_static_checks_run
+  - scripts/toolkit/tests/test_installer_behavior_gate.py::BehaviorGate::test_a_behaviour_without_its_test_refuses_the_install_before_writing_anything
+  - scripts/toolkit/tests/test_installer_behavior_gate.py::BehaviorGate::test_a_behaviour_removed_since_the_last_install_refuses_the_next_one
+  - scripts/toolkit/tests/test_installer_behavior_gate.py::BehaviorGate::test_a_green_install_records_the_snapshot_and_uninstall_removes_it
+  - scripts/toolkit/tests/test_installer_behavior_gate.py::BehaviorGate::test_a_dry_run_reports_the_broken_behaviour_and_writes_nothing
+- id: BC-REGISTRY-GREEN
+  statement: The registry shipped in this repository is green.
+  since: '2026-12-11'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::ShippedRegistry::test_the_registry_of_this_repository_is_green

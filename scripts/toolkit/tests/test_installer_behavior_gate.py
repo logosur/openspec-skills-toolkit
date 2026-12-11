@@ -1,0 +1,75 @@
+"""The install gate of the behaviour contracts: `./install.sh install` refuses, before writing anything, when a behaviour
+that worked lost its protection, and records what it checked against after a good install.
+
+Run:  python3 -m unittest scripts.toolkit.tests.test_installer_behavior_gate -v
+"""
+import json
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from scripts.toolkit import behavior_check as bc
+from scripts.toolkit.tests import test_installer as ti
+
+
+class BehaviorGate(ti.Sandbox):
+    def registry_root(self, behaviors):
+        """A stand-in for this repository's registry: one contract `probe` with these behaviours."""
+        root = self.tmp / 'registry-root'
+        tests = root / 'probe' / 'test_probe.py'
+        tests.parent.mkdir(parents=True, exist_ok=True)
+        tests.write_text('import unittest\n\n\nclass Probe(unittest.TestCase):\n    def test_one(self):\n'
+                         '        self.assertTrue(True)\n')
+        reg = root / bc.REGISTRY_REL / 'probe.yaml'
+        reg.parent.mkdir(parents=True, exist_ok=True)
+        reg.write_text(json.dumps({'contract': 'probe', 'summary': 'x', 'paths': ['probe/**'],
+                                   'behaviors': [{'id': bid, 'statement': f'{bid} holds', 'since': '2026-12-11',
+                                                  'tests': tests_} for bid, tests_ in behaviors.items()]}))
+        return root
+
+    def install(self, root, *extra):
+        with mock.patch.object(bc, 'REPO_ROOT', Path(root)):
+            return self.run_cli('install', *extra)
+
+    def test_a_green_install_records_the_snapshot_and_uninstall_removes_it(self):
+        root = self.registry_root({'PB-ONE': ['probe/test_probe.py::Probe::test_one']})
+        code, out = self.install(root)
+        self.assertEqual(code, 0, out)
+        snap = json.loads((self.target / bc.SNAPSHOT_REL).read_text())
+        self.assertEqual(list(snap['contracts']['probe']['behaviors']), ['PB-ONE'])
+        code, out = self.run_cli('uninstall')
+        self.assertEqual(code, 0, out)
+        self.assertFalse((self.target / bc.SNAPSHOT_REL).exists())
+
+    def test_a_behaviour_without_its_test_refuses_the_install_before_writing_anything(self):
+        root = self.registry_root({'PB-ONE': ['probe/test_probe.py::Probe::test_gone']})
+        code, out = self.install(root)
+        self.assertEqual(code, 5, out)
+        self.assertIn('install refused', out)
+        self.assertIn('probe/PB-ONE', out)
+        self.assertFalse((self.target / 'toolkit' / 'installed.json').exists())
+        self.assertEqual([p.name for p in self.target.iterdir()], [])
+
+    def test_a_behaviour_removed_since_the_last_install_refuses_the_next_one(self):
+        root = self.registry_root({'PB-ONE': ['probe/test_probe.py::Probe::test_one'],
+                                   'PB-TWO': ['probe/test_probe.py::Probe::test_one']})
+        self.assertEqual(self.install(root)[0], 0)
+        before = (self.target / bc.SNAPSHOT_REL).read_text()
+        root = self.registry_root({'PB-ONE': ['probe/test_probe.py::Probe::test_one']})
+        code, out = self.install(root)
+        self.assertEqual(code, 5, out)
+        self.assertIn('PB-TWO', out)
+        self.assertIn('since the last install', out)
+        self.assertEqual((self.target / bc.SNAPSHOT_REL).read_text(), before)
+
+    def test_a_dry_run_reports_the_broken_behaviour_and_writes_nothing(self):
+        root = self.registry_root({'PB-ONE': ['probe/test_probe.py::Probe::test_gone']})
+        code, out = self.install(root, '--dry-run')
+        self.assertEqual(code, 0, out)
+        self.assertIn('probe/PB-ONE', out)
+        self.assertIn('dry run: nothing written', out)
+        self.assertEqual([p.name for p in self.target.iterdir()], [])
+
+
+if __name__ == '__main__':
+    unittest.main()
