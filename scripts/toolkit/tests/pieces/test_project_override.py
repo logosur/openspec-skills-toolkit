@@ -187,13 +187,29 @@ REASON = 'builds the cloud test image when the lock file changes'
 DECIDED = {'actions_auto_allowed': [{'workflow': 'deps.yml', 'why': REASON}]}
 
 
-class Decided(Base):
-    """Keys the project's supervisor decides (class `decide`) and how they leave an approval alone."""
+def seal(state, epoch=1.0):
+    """A baseline whose cutoff is long past: every file written by a test is newer, so nothing is kept from before."""
+    os.makedirs(state, exist_ok=True)
+    with open(os.path.join(state, 'entries-baseline.json'), 'w', encoding='utf-8') as handle:
+        json.dump({'cutoff_epoch': epoch, 'cutoff': 'test', 'projects': {}}, handle)
 
-    def test_a_decided_key_is_in_force_without_any_approval(self):
+
+class Decided(Base):
+    """`actions_auto_allowed` (class `grant-each`): the supervisor declares each entry, the owner approves each one,
+    and a change to it never withdraws the file's other approvals."""
+
+    def setUp(self):
+        super().setUp()
+        seal(os.path.join(self.tmp, 'state'))
+
+    def test_a_new_entry_waits_for_the_owner_and_his_approval_puts_it_in_force(self):
         self.write('supervision', DECIDED)
+        self.assertEqual(po.KEYS['supervision']['actions_auto_allowed'][1], po.GRANT_EACH)
+        self.assertIsNone(po.get('supervision', 'actions_auto_allowed', self.repo))
+        state = po.entries_state('supervision', 'actions_auto_allowed', self.repo)
+        self.assertEqual((state['in_force'], state['pending']), ([], DECIDED['actions_auto_allowed']))
+        self.approve('supervision')
         self.assertEqual(po.get('supervision', 'actions_auto_allowed', self.repo), DECIDED['actions_auto_allowed'])
-        self.assertEqual(po.KEYS['supervision']['actions_auto_allowed'][1], po.DECIDE)
 
     def test_a_filler_reason_is_a_problem_and_the_key_counts_as_absent(self):
         for why in ('', '   ', 'x', 'needed', 'TODO', 'n/a', '<reason>', 'the <motivo> goes here please', 'CI', 'needed for CI',
@@ -218,6 +234,7 @@ class Decided(Base):
                 self.assertEqual(values, {'actions_auto_allowed': [good]})
                 self.assertEqual(len(problems), 1, problems)
                 self.assertTrue(problems[0].startswith("'actions_auto_allowed': "), problems)
+                self.approve('supervision')
                 self.assertEqual(po.get('supervision', 'actions_auto_allowed', self.repo), [good])
                 self.assertEqual(self.cli('check').returncode, 1, 'the bad entry is still a problem of the file')
         self.write('supervision', {'actions_auto_allowed': [
@@ -258,7 +275,7 @@ class Decided(Base):
         path = self.write('supervision', {'free_messages': True})
         raw = po.locate('supervision', self.repo)[1]
         state = os.path.join(self.tmp, 'state')
-        os.makedirs(state)
+        os.makedirs(state, exist_ok=True)
         with open(os.path.join(state, 'approved.json'), 'w', encoding='utf-8') as handle:
             json.dump({self.repo: {'supervision': {'sha256': po.digest(raw), 'ts': 'x', 'note': 'old'}}}, handle)
         self.assertTrue(po.flag('supervision', 'free_messages', self.repo))
@@ -273,28 +290,159 @@ class Decided(Base):
     def test_a_legacy_approval_of_other_bytes_is_not_upgraded(self):
         self.write('supervision', {'free_messages': True})
         state = os.path.join(self.tmp, 'state')
-        os.makedirs(state)
+        os.makedirs(state, exist_ok=True)
         with open(os.path.join(state, 'approved.json'), 'w', encoding='utf-8') as handle:
             json.dump({self.repo: {'supervision': {'sha256': 'f' * 64, 'ts': 'x'}}}, handle)
         self.assertFalse(po.flag('supervision', 'free_messages', self.repo))
         with open(os.path.join(state, 'approved.json'), encoding='utf-8') as handle:
             self.assertNotIn('grants_sha256', json.load(handle)[self.repo]['supervision'])
 
-    def test_show_and_keys_say_who_decides(self):
+    def test_show_and_keys_say_who_approves(self):
         self.write('supervision', DECIDED)
         out = self.cli('show').stdout
-        self.assertIn('no approval needed', out)
-        self.assertIn("[decide] in force (decided by the project's supervisor; no approval)", out)
-        self.assertEqual(self.cli('check').returncode, 0)
+        self.assertIn("1 entry waits for the owner's approval", out)
+        self.assertIn('[grant-each] NOT in force: no entry is approved yet', out)
+        self.assertIn("- deps.yml: NOT in force: waits for the owner's approval", out)
+        self.assertEqual(self.cli('check').returncode, 0, 'waiting is not a mistake of the file')
         table = json.loads(self.cli('keys', '--json').stdout)
-        self.assertEqual(table['supervision']['actions_auto_allowed']['class'], 'decide')
+        self.assertEqual(table['supervision']['actions_auto_allowed']['class'], 'grant-each')
         self.assertEqual(table['supervision']['actions_auto_allowed']['shape'], 'list')
         self.assertEqual(table['supervision']['wait_max_bound_min']['shape'], 'whole number')
+        approve = self.cli('approve', '--note', 'his order', 'supervision')
+        self.assertEqual(approve.returncode, 0, approve.stdout + approve.stderr)
+        self.assertIn('now in force: actions_auto_allowed: deps.yml', approve.stdout)
+        out = self.cli('show').stdout
+        self.assertIn('- deps.yml: in force (approved by the owner)', out)
         self.write('supervision', dict({'free_messages': True}, **DECIDED))
         out = self.cli('show').stdout
         self.assertIn('not approved', out)
         self.assertIn('[grant] NOT in force', out)
-        self.assertIn('[decide] in force', out)
+        self.assertIn('- deps.yml: in force (approved by the owner)', out, 'its own approval, not the file\'s')
+
+
+OTHER = {'workflow': 'nightly.yml', 'why': 'rebuilds the search index every night from the dump'}
+ENTRY = DECIDED['actions_auto_allowed'][0]
+
+
+class EntryByEntry(Base):
+    """Each entry of `actions_auto_allowed` on its own approval, and the baseline that keeps the ones declared before."""
+
+    def state(self):
+        return po.entries_state('supervision', 'actions_auto_allowed', self.repo)
+
+    def in_force(self):
+        return [(item['workflow'], source) for item, source in self.state()['in_force']]
+
+    def pending(self):
+        return [item['workflow'] for item in self.state()['pending']]
+
+    def baseline(self):
+        with open(os.path.join(self.tmp, 'state', 'entries-baseline.json'), encoding='utf-8') as handle:
+            return json.load(handle)
+
+    def test_adding_changing_or_removing_one_entry_leaves_the_others_alone(self):
+        seal(os.path.join(self.tmp, 'state'))
+        self.write('supervision', {'actions_auto_allowed': [ENTRY]})
+        self.approve('supervision')
+        self.write('supervision', {'actions_auto_allowed': [ENTRY, OTHER]})
+        self.assertEqual((self.in_force(), self.pending()), ([('deps.yml', 'approval')], ['nightly.yml']))
+        self.assertEqual(po.get('supervision', 'actions_auto_allowed', self.repo), [ENTRY])
+        self.approve('supervision')
+        self.assertEqual(self.pending(), [])
+        changed = dict(OTHER, why='rebuilds the search index every hour from the dump')
+        self.write('supervision', {'actions_auto_allowed': [ENTRY, changed]})
+        self.assertEqual(self.pending(), ['nightly.yml'], 'a changed reason is a new entry')
+        self.write('supervision', json.dumps({'actions_auto_allowed': [OTHER, ENTRY]}, indent=3))
+        self.assertEqual(self.pending(), [], 'another order or format is the same entries')
+        self.write('supervision', {'actions_auto_allowed': [OTHER]})
+        self.assertEqual(self.in_force(), [('nightly.yml', 'approval')], 'removing one is removing its line')
+
+    def test_approving_one_entry_approves_nothing_else(self):
+        seal(os.path.join(self.tmp, 'state'))
+        self.write('supervision', {'free_messages': True})
+        self.approve('supervision')
+        self.write('supervision', {'free_messages': False, 'actions_auto_allowed': [ENTRY, OTHER]})
+        out = self.cli('approve', '--note', 'his order', '--entry', 'deps.yml', 'supervision')
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn('approved actions_auto_allowed: deps.yml (only these entries', out.stdout)
+        self.assertEqual((self.in_force(), self.pending()), ([('deps.yml', 'approval')], ['nightly.yml']))
+        self.assertIsNone(po.get('supervision', 'free_messages', self.repo), 'the changed grant is still unapproved')
+        self.write('supervision', {'free_messages': True, 'actions_auto_allowed': [ENTRY, OTHER]})
+        self.assertTrue(po.flag('supervision', 'free_messages', self.repo), 'the earlier approval is left as it was')
+        again = self.cli('approve', '--note', 'his order', '--entry', 'deps.yml', 'supervision')
+        self.assertEqual(again.returncode, 0, 'approving it twice changes nothing and is not an error')
+        missing = self.cli('approve', '--note', 'his order', '--entry', 'ghost.yml', 'supervision')
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn('no well formed entry named ghost.yml', missing.stderr)
+
+    def test_show_says_when_entries_are_in_force_only_from_before(self):
+        path = self.write('supervision', {'actions_auto_allowed': [ENTRY]})
+        os.utime(path, (1000, 1000))
+        out = self.cli('show').stdout
+        self.assertIn("(" + path + "; in force: declared before each entry needed the owner's approval)", out)
+        self.assertNotIn('; approved)', out)
+
+    def test_an_entry_never_withdraws_an_approved_grant_of_the_file(self):
+        seal(os.path.join(self.tmp, 'state'))
+        self.write('supervision', {'free_messages': True, 'actions_auto_allowed': [ENTRY]})
+        self.approve('supervision')
+        self.write('supervision', {'free_messages': True, 'actions_auto_allowed': [ENTRY, OTHER]})
+        self.assertTrue(po.flag('supervision', 'free_messages', self.repo))
+        self.assertEqual(self.pending(), ['nightly.yml'])
+
+    def test_entries_declared_before_the_cutoff_keep_working_and_new_ones_wait(self):
+        path = self.write('supervision', {'actions_auto_allowed': [ENTRY]})
+        os.utime(path, (1000, 1000))
+        self.assertEqual(self.in_force(), [('deps.yml', 'baseline')], 'declared before: in force, nobody approved it')
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'state', 'approved.json')), 'nothing was approved')
+        self.write('supervision', {'actions_auto_allowed': [ENTRY, OTHER]})
+        self.assertEqual((self.in_force(), self.pending()), ([('deps.yml', 'baseline')], ['nightly.yml']))
+        self.write('supervision', {'actions_auto_allowed': [OTHER]})
+        self.write('supervision', {'actions_auto_allowed': [ENTRY, OTHER]})
+        self.assertEqual(self.pending(), ['nightly.yml'], 'the snapshot is taken once, never again')
+        self.assertIsInstance(self.baseline()['cutoff_epoch'], float)
+
+    def test_a_file_written_after_the_cutoff_keeps_nothing(self):
+        seal(os.path.join(self.tmp, 'state'), epoch=1000.0)
+        self.write('supervision', {'actions_auto_allowed': [ENTRY]})
+        self.assertEqual((self.in_force(), self.pending()), ([], ['deps.yml']))
+        self.assertEqual(self.baseline()['projects'][self.repo]['supervision']['actions_auto_allowed']['digests'], [])
+
+    def test_a_linked_worktree_shares_the_baseline_of_its_checkout(self):
+        path = self.write('supervision', {'actions_auto_allowed': [ENTRY]})
+        os.utime(path, (1000, 1000))
+        self.git('commit', '-q', '--allow-empty', '-m', 'init')
+        tree = os.path.join(self.tmp, 'tree')
+        self.git('worktree', 'add', '-q', tree)
+        state = po.entries_state('supervision', 'actions_auto_allowed', tree)
+        self.assertEqual([item['workflow'] for item, _ in state['in_force']], ['deps.yml'])
+        self.assertEqual(list(self.baseline()['projects']), [self.repo])
+
+    def test_revoke_forgets_the_baseline_too_and_it_is_not_taken_again(self):
+        path = self.write('supervision', {'actions_auto_allowed': [ENTRY]})
+        os.utime(path, (1000, 1000))
+        self.assertEqual(self.in_force(), [('deps.yml', 'baseline')])
+        out = self.cli('revoke', 'supervision')
+        self.assertIn('supervision: approval removed', out.stdout)
+        self.assertEqual(self.pending(), ['deps.yml'])
+
+    def test_a_baseline_that_cannot_be_read_keeps_nothing_and_is_not_overwritten(self):
+        state = os.path.join(self.tmp, 'state')
+        os.makedirs(state)
+        with open(os.path.join(state, 'entries-baseline.json'), 'w', encoding='utf-8') as handle:
+            handle.write('{broken')
+        path = self.write('supervision', {'actions_auto_allowed': [ENTRY]})
+        os.utime(path, (1000, 1000))
+        self.assertEqual(self.pending(), ['deps.yml'])
+        with open(os.path.join(state, 'entries-baseline.json'), encoding='utf-8') as handle:
+            self.assertEqual(handle.read(), '{broken')
+        self.approve('supervision')
+        self.assertEqual(self.in_force(), [('deps.yml', 'approval')], 'his approval does not need the baseline')
+
+    def test_a_file_without_the_key_or_without_a_file_takes_no_snapshot(self):
+        self.write('supervision', {'free_messages': True})
+        self.assertEqual((self.in_force(), self.pending()), ([], []))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'state', 'entries-baseline.json')))
 
 
 class ApprovalRobustness(Base):
@@ -462,7 +610,7 @@ class Table(unittest.TestCase):
         for piece, keys in po.KEYS.items():
             for key, (shape, kind, meaning) in keys.items():
                 self.assertIn(shape, (bool, int, dict, list), (piece, key))
-                self.assertIn(kind, (po.RESTRICT, po.DECLARE, po.DECIDE, po.GRANT), (piece, key))
+                self.assertIn(kind, (po.RESTRICT, po.DECLARE, po.DECIDE, po.GRANT, po.GRANT_EACH), (piece, key))
                 self.assertTrue(meaning.strip(), (piece, key))
 
     def test_every_machine_key_maps_to_a_project_key(self):
