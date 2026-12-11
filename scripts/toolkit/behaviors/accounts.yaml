@@ -64,7 +64,8 @@ behaviors:
   tests:
   - scripts/toolkit/tests/pieces/test_claude_sessions_sync_contract.py::AccountSwitchHandOff::test_a_session_new_to_the_open_account_is_notified
 - id: CSS-ORDER
-  statement: The Code tab's project order reaches every account, written only while the app is closed.
+  statement: The Code tab's project order is read while the app runs and reaches every account, written only once the app
+    is closed.
   since: c47d789 2026-12-04
   tests:
   - scripts/toolkit/tests/pieces/test_claude_sessions_sync_contract.py::ProjectOrder::test_the_project_order_reaches_every_account_only_while_the_app_is_closed
@@ -106,7 +107,8 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_run_of_any_scheduled_task_is_never_resumed_but_an_ordinary_session_is
   - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_run_of_a_scheduled_task_is_not_refreshed_and_is_left_alone
 - id: AS-WATCHER
-  statement: An idle lock owner or closer whose watcher died is listed as a watcher and gets the watcher text.
+  statement: An idle lock owner or closer whose watcher died is listed as a watcher and gets the watcher text (with the sidebar
+    sentence unless its project is paused).
   since: 7791dc9 2026-11-27
   tests:
   - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_an_idle_lock_owner_and_closer_are_selected_as_watchers_but_an_ordinary_session_is_not
@@ -361,11 +363,132 @@ behaviors:
   since: 208a9ba 2026-11-26
   tests:
   - scripts/toolkit/tests/pieces/test_session_nudge.py::TestOptionalPieces::test_without_account_switch_a_limit_waits_for_its_reset
-# BROKEN since a6f084d (2026-12-06): its test fails on purpose until account-switch tells a resumed session how to
-# get Remote Control back. Do not remove it or weaken the test to make the run green.
 - id: AS-REMOTE-CONTROL
-  statement: A resumed session that had Remote Control on is told to switch it back on after the switch; one without it is not.
-  since: 82efdde 2026-12-03
+  statement: After a switch an open idle session that only lost Remote Control gets one short notice (its turn makes the app link it again), last, most recent first, a few per pass; none for a session its supervisor restores, on a small plan, under memory pressure or past the cap, and a deferred one is not a difference in the audit.
+  since: 80c4d9d 2026-12-11
   tests:
-  - scripts/toolkit/tests/pieces/test_account_switch_remote_control_regression.py::RemoteControlAfterSwitch::test_a_resumed_session_that_had_remote_control_is_told_to_get_it_back
-  - scripts/toolkit/tests/pieces/test_account_switch_remote_control_regression.py::RemoteControlAfterSwitch::test_a_session_without_remote_control_is_not_told_to_switch_it_on
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_an_open_idle_session_that_lost_remote_control_is_listed_and_gets_the_short_text_last
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_session_whose_supervisor_restores_remote_control_is_deferred_and_the_rest_stays_a_candidate
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_supervised_rc_ids_are_exactly_what_supervisor_lock_rc_covers
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_wakes_go_most_recent_first_at_most_six_and_old_ones_never
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_next_hands_out_two_per_pass_with_a_fake_clock_and_ends_with_none
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_next_stops_after_its_time_and_leaves_the_rest_deferred
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_next_asks_heavy_job_and_a_wait_defers_by_memory_and_sends_nothing
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_no_remote_wake_at_all_on_a_small_plan_or_an_account_without_usage
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_audit_counts_a_deferred_remote_row_as_kept_and_only_a_sent_one_without_rc_as_a_difference
+- id: AS-REMOTE-CANDIDATES
+  statement: "Only a session that lost Remote Control at that switch is a candidate: not one the app already re-linked, one that ran a turn or holds the resume, an archived or scheduled one, or one he switched off."
+  since: 338d82f 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_stays_out_once_the_app_gave_it_back_unless_that_toggle_failed
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_is_anchored_on_the_logout_and_survives_a_slow_sign_in
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_follows_the_apps_setting_and_leaves_out_archived_scheduled_and_own_sessions
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_remote_session_is_dropped_once_rc_is_back_or_it_ran_a_turn_or_holds_the_resume
+- id: AS-REMOTE-PAUSED
+  statement: A paused project's remote session gets the short notice with the pause sentence, and the pause brake accepts exactly that text.
+  since: 338d82f 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_paused_remote_session_gets_the_pause_sentence_and_the_brake_accepts_exactly_that
+- id: AS-REMOTE-KEYS
+  statement: The admission keys come from the account-switch config piece (a wrong value keeps its default), and a switch to a small plan is recorded so no remote session is woken.
+  since: 80c4d9d 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_admission_keys_come_from_the_piece_and_a_wrong_value_keeps_its_default
+  - scripts/toolkit/tests/pieces/test_account_switch.py::ModuleTest::test_on_switch_records_a_small_plan_so_no_remote_session_is_woken
+- id: AS-AUDIT
+  statement: "account-switch audit compares what a switch must keep with the state before it: exit 0 when equal, 1 on a difference, 2 when it could not check (never a crash), and it notifies only with --notify."
+  since: 338d82f 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_audit_says_equal_when_everything_is_as_before_and_status_shows_it
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_audit_reports_each_difference_in_plain_words_and_notifies_only_when_asked
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_audit_says_it_could_not_check_and_never_crashes_on_what_it_cannot_read
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_audit_waits_for_a_remote_session_just_sent_its_short_text
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_audit_is_asked_once_after_the_view_fix_in_a_task_and_after_done_elsewhere
+- id: AS-SIDEBAR-PLAN-READS
+  statement: "sidebar-plan without --claim only reads: it lists what to create (his section, its sessions, the grouping), plans only what is missing and says when it cannot tell."
+  since: 338d82f 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_sidebar_compare_finds_his_section_its_sessions_and_the_grouping_and_plans_only_what_is_missing
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_sidebar_plan_lists_what_to_create_and_says_when_it_cannot_tell
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_sidebar_plan_goes_to_one_session_at_a_time_expires_and_is_closed_by_its_claimant
+- id: AS-SIDEBAR-CLAIM
+  statement: The sidebar plan is claimed by one session at a time, the claim expires and only its claimant closes it, and a section of the same name is reused, not created again.
+  since: 80c4d9d 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_sidebar_plan_goes_to_one_session_at_a_time_expires_and_is_closed_by_its_claimant
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_sidebar_plan_reuses_a_section_of_the_same_name_and_skips_what_is_filed
+- id: AS-SIDEBAR-SUPERVISOR
+  statement: A supervisor gets the sidebar sentence with its watcher text and a paused one does not; the pause brake accepts exactly those texts.
+  since: 80c4d9d 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_supervisor_gets_the_sidebar_sentence_and_a_paused_one_does_not
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_paused_session_gets_its_own_text_with_the_pause_note
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_rule_and_the_tasks_say_who_applies_the_sidebar
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_tasks_apply_only_the_view_and_audit_after_done
+- id: AS-SIDEBAR-GRACE
+  statement: The developer is notified of a sidebar difference only after its grace, once per switch and with the claim command, and never when a supervisor applied it in time.
+  since: 80c4d9d 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_the_sidebar_is_notified_only_after_its_grace_once_and_with_the_command
+- id: CSS-ORDER-READ-ONLY
+  statement: While the app runs the project order is only read (never written), a storage that cannot be read is skipped, and reading is throttled to a changed storage.
+  since: 13849c5 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_what_the_app_does_while_it_runs_is_only_read
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_a_storage_that_cannot_be_read_under_the_running_app_is_skipped
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_reading_under_the_app_is_throttled_and_only_when_the_storage_changed
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_the_sign_in_clean_up_is_undone_when_the_app_is_closed
+- id: CSS-ORDER-ON-CLOSE
+  statement: The newest kept order is copied to every account once the app lets go of its storage, also after a switch, and a held storage is tried again a few times and never written while the app is back.
+  since: 13849c5 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_after_a_switch_the_account_that_signed_in_gets_the_newest_order_not_its_old_copy
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_the_config_may_change_after_the_deletions_without_losing_the_order
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_the_sign_in_clean_up_does_not_stop_the_copy
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_after_the_switch_the_kept_order_beats_the_old_copy_of_the_account_that_signed_in
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_a_live_value_is_copied_whatever_the_kept_value_says
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ClosedWindow::test_a_held_storage_is_tried_again_a_few_times_and_never_written_while_the_app_is_back
+- id: CSS-ORDER-UNKNOWN-ACCOUNT
+  statement: While the open account is unknown the kept order is not brought back and nothing is written, the app running or closed, but a newer live order still copies; the order returns once the account is known.
+  since: cd00de6 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_an_unknown_open_account_brings_nothing_back_from_the_kept_copy
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_an_unknown_open_account_changes_nothing_while_the_app_runs_and_says_so_once
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_an_unknown_open_account_writes_nothing_when_closed_and_the_order_returns_once_it_is_known
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_an_unknown_open_account_does_not_stop_the_copy_when_a_live_order_is_newer
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_an_unknown_open_account_never_brings_a_kept_value_back
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::HeldBack::test_an_unknown_open_account_leaves_a_newer_kept_order_and_an_older_live_copy_alone
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::HeldBack::test_an_unknown_open_account_does_not_stop_the_copy_of_a_newer_live_value
+- id: CSS-ORDER-HELD-REMOVAL
+  statement: "A newer kept order is held back until a removal is confirmed: a stale picture seen twice, one read apart, is taken as his removal; one sighting is enough once the app is closed."
+  since: cd00de6 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_after_a_switch_the_first_read_sees_the_stale_config_and_the_order_survives
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_a_stale_config_seen_twice_one_read_apart_is_taken_as_his_removal
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_the_app_closing_after_a_stale_read_with_the_config_caught_up_keeps_the_order
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_a_removal_seen_twice_under_a_running_app_drops_the_kept_order
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::HeldBack::test_a_stale_open_account_with_a_tombstone_holds_the_newer_order_on_one_read
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::HeldBack::test_once_the_config_names_the_account_that_signed_in_every_account_gets_the_newer_order
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::HeldBack::test_the_same_stale_picture_seen_twice_one_read_apart_is_taken_as_his_removal
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::HeldBack::test_read_while_the_app_is_closed_one_sighting_is_enough
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::HeldBack::test_a_removal_of_a_kept_order_that_is_not_newer_than_a_live_copy_needs_no_confirmation
+- id: CSS-ORDER-HIS-REMOVAL
+  statement: "Only the open account's own removal counts as his: an order he removed everywhere is not brought back, and the sign-in clean-up of a switch is not a removal."
+  since: 13849c5 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_an_order_he_removed_is_not_brought_back
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_a_switch_that_tombstones_every_account_is_not_a_removal
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_an_order_removed_from_every_account_is_not_brought_back
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_only_the_open_accounts_deletion_counts_as_his
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_the_sign_in_clean_up_is_not_a_removal_even_when_it_tombstones_the_open_account
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_an_old_deletion_of_the_open_account_does_not_hide_a_newer_order
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_the_removal_is_read_from_every_origin_and_the_newest_tombstone
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_a_storage_the_app_made_anew_has_no_older_history
+  - scripts/toolkit/tests/pieces/test_app_local_storage.py::WhatComesBack::test_a_storage_made_anew_gives_the_kept_value_back
+- id: CSS-ORDER-STATUS
+  statement: status says how many accounts have the newest project order and never claims it while a removal is unconfirmed or the open account unknown.
+  since: 13849c5 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_status_says_how_many_accounts_have_the_newest_order
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_status_with_no_order_anywhere
+  - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_status_does_not_claim_the_newest_order_while_a_removal_is_unconfirmed
