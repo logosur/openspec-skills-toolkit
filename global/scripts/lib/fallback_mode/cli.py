@@ -249,7 +249,20 @@ def cmd_doctor(args, cfg, now):
         else:
             report(True, f'the credential file is private (mode {mode:04o})')
     else:
-        print('ok    no credential file configured: the provider needs none')
+        if C.base_url(cfg):
+            # A provider reached by its own address nearly always wants a key: a run would start and end "Not logged in".
+            print('warn  provider.base_url is set but no credential is configured (provider.auth.token_file and '
+                  'token_env): a run will end blocked for want of a credential unless this provider needs none')
+        else:
+            print('ok    no credential file configured: the provider needs none')
+    if token_file:
+        # What the launcher will do with the file, said without its content: the same reading it makes at start.
+        _token, problem = R.read_token(os.path.realpath(token_file), token_env or None)
+        if problem:
+            print(f'warn  the credential cannot be resolved ({problem}): the launcher refuses to start until it can'
+                  + (f' (variable {token_env})' if token_env else ''))
+        else:
+            print('ok    the credential resolves' + (f' from variable {token_env}' if token_env else ''))
     report(os.path.isfile(reader.account_switch_path()), 'accounts module (account-switch script) present')
     history = reader.app_history_status(cfg, now)
     if history['status'] != 'disabled':
@@ -423,7 +436,11 @@ def cmd_run(args, cfg, now):
                 print(json.dumps(rows, indent=2, sort_keys=True))
             else:
                 for row in rows:
-                    print(' '.join(str(row.get(key) or '-') for key in ('id', 'status', 'project', 'branch', 'label')))
+                    # The reason ends the line: a token of the runner, `-` while there is none.
+                    print(' '.join(str(row.get(key) or '-') for key in ('id', 'status', 'project', 'branch', 'label',
+                                                                       'reason')))
+                    if row.get('model_error'):
+                        print(f'  model said (data): {row["model_error"]}')
             return OK
         if args.run_command == 'cancel':
             data = runs.cancel(args.id, now)
