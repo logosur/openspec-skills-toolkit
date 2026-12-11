@@ -5,7 +5,9 @@ summary: >-
   sidebar lists the same sessions, which continue the same conversations, and the projects of the Code tab keep
   the order they were dragged into; and account-switch makes the
   switch transparent: it notices it, asks for the CLI and routines logins that are needed and hands the
-  sessions the old account left stopped to one session that resumes them.
+  sessions the old account left stopped (and the open ones that lost Remote Control at the logout) to one
+  session that resumes them; `account-switch audit` then checks, read-only, that the records, the resumed
+  sessions, Remote Control, the Code-tab sidebar and the projects order are as before the switch.
 requires:
   python: "3.10"
   os: linux
@@ -32,6 +34,8 @@ notes:
     An order changed in one account shows in the others after the app has been closed and opened once.
   - "account-switch learns of a switch from claude-sessions-sync. Its resume messages to sessions of other projects pass cross-project-message-gate (module supervision) only with account_switch in that piece's message_exceptions."
   - "In the account-switch config piece, task_cwd is the folder the resume task's session runs in (default: your home) and task_name its title in the app."
+  - "remote (account-switch piece): the admission of the short notices to open sessions that lost Remote Control at a switch. recent_h (72): not woken if idle longer before the switch; max_per_switch (6); per_pass (2) every pass_min (2) minutes; need_pct (3): % of RAM per session asked to `heavy-job memory --need` when heavy-job is installed; loop_min (15): how long the task keeps handing them out; skip_on_small_plan (true): none on a small plan. Sessions whose supervisor restores Remote Control itself (supervision's remote_control_always) are never woken from here."
+  - "sidebar (account-switch piece): apply_grace_min (30): after this, if no supervisor applied the Code-tab sidebar plan (`sidebar-plan --claim`), you are notified with the command; claim_min (15): how long one session holds that plan."
   - "account-switch reads the CLI's own login (~/.claude/.credentials.json) to ask Claude for the account's organisation, usage and connectors; it never writes it."
   - "The routines engine and project pauses are optional: without scripts/routines no routines login is asked, and without scripts/project-pause no project counts as paused."
   - "The ask queue is optional too (module supervision): with scripts/ask-queue, a supervision's questions session that had unanswered questions is asked to present them again after a switch; without it none is listed for that."
