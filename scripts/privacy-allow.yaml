@@ -24,11 +24,29 @@ allow:
     match: '^/home/usuario$'
     reason: Same literal path, seen through --range.
   - path: scripts/toolkit/tests/pieces/test_cloud_tests_redact.py
-    pattern: '*'
-    reason: Invented fixtures (well-known public resolver addresses, an example.com mailbox, a fictional user) that prove the redaction of cloud-tests results fires; the file exists to hold them.
+    pattern: ipv4-public
+    match: '^(?:8\.8\.8\.8|8\.8\.4\.4|100\.64\.0\.1|1\.2\.3\.456)$'
+    reason: Well-known public resolver addresses, a CGNAT address and a malformed one in fixtures that prove the redaction of cloud-tests results fires or leaves them alone.
+  - path: scripts/toolkit/tests/pieces/test_cloud_tests_redact.py
+    pattern: email
+    match: '^app@1\.0\.apk$'
+    reason: An artifact name shaped like a mailbox, in the fixture that proves the redaction leaves delivered files alone.
   - path: 'commit * scripts/toolkit/tests/pieces/test_cloud_tests_redact.py'
-    pattern: '*'
-    reason: Same invented fixtures, seen through --range.
+    pattern: ipv4-public
+    match: '^(?:8\.8\.8\.8|8\.8\.4\.4|100\.64\.0\.1|1\.2\.3\.456)$'
+    reason: Well-known public resolver addresses, a CGNAT address and a malformed one in fixtures that prove the redaction of cloud-tests results fires or leaves them alone. Seen through --range.
+  - path: 'commit * scripts/toolkit/tests/pieces/test_cloud_tests_redact.py'
+    pattern: email
+    match: '^app@1\.0\.apk$'
+    reason: An artifact name shaped like a mailbox, in the fixture that proves the redaction leaves delivered files alone. Seen through --range.
+  - path: 'commit a2689d8a2700 scripts/toolkit/tests/pieces/test_cloud_tests_redact.py'
+    pattern: email
+    match: '^b_c@example\.co\.uk$'
+    reason: The first version of the redaction fixtures, before they were narrowed to example.com; only this commit holds it.
+  - path: 'commit a2689d8a2700 scripts/toolkit/tests/pieces/test_cloud_tests_redact.py'
+    pattern: home-path
+    match: '^/(?:home|Users)/(?:usuario|jdoe)$'
+    reason: The first version of the redaction fixtures used a fictional user; only this commit holds it.
   - path: scripts/toolkit/tests/pieces/test_cloud_tests.py
     pattern: ipv4-public
     match: '^8\.8\.(?:8\.8|4\.4)$'

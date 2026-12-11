@@ -30,7 +30,7 @@ class RedactText(unittest.TestCase):
 
     def test_emails(self):
         self.assertEqual(self.r('Author: Jo Doe <jo.doe+ci@example.com>'), 'Author: Jo Doe <<email>>')
-        self.assertEqual(self.r('a@x.example.org, b_c@example.co.uk'), '<email>, <email>')
+        self.assertEqual(self.r('a@x.example.org, b_c@mail.example.com'), '<email>, <email>')
         self.assertEqual(self.r('git@example.com:org/repo.git'), '<email>:org/repo.git')
 
     def test_a_version_pin_is_not_an_email(self):
@@ -60,14 +60,14 @@ class RedactText(unittest.TestCase):
             self.assertEqual(self.r(text), text, text)
 
     def test_home_paths(self):
-        self.assertEqual(self.r('/home/jdoe/proj/a.py'), '~/proj/a.py')
-        self.assertEqual(self.r('cd /Users/jdoe/proj && ls /home/jdoe'), 'cd ~/proj && ls ~')
-        self.assertEqual(self.r('File "/home/jdoe/x.py", line 3'), 'File "~/x.py", line 3')
-        self.assertEqual(self.r("path='/home/jdoe'"), "path='~'")
-        self.assertEqual(self.r('/usr/lib/home/jdoe /tmp/run'), '/usr/lib/home/jdoe /tmp/run')
+        self.assertEqual(self.r('/home/user/proj/a.py'), '~/proj/a.py')
+        self.assertEqual(self.r('cd /Users/user/proj && ls /home/user'), 'cd ~/proj && ls ~')
+        self.assertEqual(self.r('File "/home/user/x.py", line 3'), 'File "~/x.py", line 3')
+        self.assertEqual(self.r("path='/home/user'"), "path='~'")
+        self.assertEqual(self.r('/usr/lib/home/user /tmp/run'), '/usr/lib/home/user /tmp/run')
 
     def test_it_is_deterministic_and_idempotent(self):
-        text = 'jo@example.com 8.8.8.8 /home/jdoe/x 2606:4700:4700::1111'
+        text = 'jo@example.com 8.8.8.8 /home/user/x 2606:4700:4700::1111'
         once = self.r(text)
         self.assertEqual(self.r(once), once)
         self.assertEqual(self.r(text), once)
@@ -81,8 +81,8 @@ class RedactResult(unittest.TestCase):
         return {'run': '20261210-063255-d0cc', 'suite': 'ci', 'sha': 'a' * 40, 'tree': 'b' * 40, 'exit': 1,
                 'duration_s': 61, 'cores': 4, 'tests_file': 'runs/x.tests.tsv', 'tests_counts': {'failed': 1},
                 'summary': '2 failed; git said jo@example.com',
-                'failures': ['tests/test_a.py::test_who[jo@example.com]', 'tests/test_b.py::test_home[/home/jdoe/x]'],
-                'log_tail': 'line one\nAuthor: Jo <jo@example.com>\nserver 8.8.8.8 and 10.0.0.2\ncd /home/jdoe/app\n',
+                'failures': ['tests/test_a.py::test_who[jo@example.com]', 'tests/test_b.py::test_home[/home/user/x]'],
+                'log_tail': 'line one\nAuthor: Jo <jo@example.com>\nserver 8.8.8.8 and 10.0.0.2\ncd /home/user/app\n',
                 'finished_at': '2026-12-10T06:32:55+00:00',
                 'artifact_branch': 'cloud-artifacts/20261210-063255-d0cc',
                 'artifacts': [{'name': 'app@1.0.apk', 'bytes': 5, 'sha256': 'c' * 64}]}
@@ -125,7 +125,7 @@ class RedactCommand(unittest.TestCase):
     def test_tsv_file_is_redacted_line_by_line(self):
         src, dst = os.path.join(self.dir, 'r.tests.tsv'), os.path.join(self.dir, 'out.tsv')
         with open(src, 'w') as f:
-            f.write('passed\ta.py::t1\nfailed\ta.py::t[jo@example.com]\nerror\tb.py::t[/home/jdoe/x]\n')
+            f.write('passed\ta.py::t1\nfailed\ta.py::t[jo@example.com]\nerror\tb.py::t[/home/user/x]\n')
         self.assertEqual(self.kit(src, dst).returncode, 0)
         with open(dst) as f:
             self.assertEqual(f.read(), 'passed\ta.py::t1\nfailed\ta.py::t[<email>]\nerror\tb.py::t[~/x]\n')
