@@ -82,10 +82,11 @@ variable CLOUD_TESTS_FULL_WHY). Otherwise `request --suite <full suite>` is redi
      "full_allowed_on": ["main"],       branches whose full run needs no reason
      "timeout_min": 30, "preflight": [...], "note": "..."}}
   Globs: `**` any depth, `*` and `?` inside one path part, a pattern without `/` matches the file name anywhere. Map
-  templates take {path} {dir} {name} {stem} {stem_} (stem with - and . as _). Each changed path (renames: both sides)
-  is, in order: a test file (it runs, and so do the test files that import it); in `full_on`; mapped by every matching
-  map entry (`as` paths are mapped again, one level); named by test files (its path, an `as` path, or its file name
-  when unique). A path that is none of these and not in `none` escalates.
+  templates take {path} {dir} {name} {stem} {stem_} (stem with - and . as _; shell-quoted in `commands`, so do not
+  quote them). Each changed path (renames: both sides) is, in order: a test file (it runs, and so do the test files
+  that import it); in `full_on`; mapped by every matching map entry (`as` paths are mapped again, one level); named by
+  test files (its path, an `as` path, or its file name when unique). A path that is none of these and not in `none`
+  escalates.
 
 App builds (2026-12-02): an Android build is a cloud-session request like a suite (recipe section `builds`: {"<target>":
 {"suite": "<recipe suite>", "artifacts": ["<glob>", ...], "platform": "android", "timeout_min": 60, "allow_public": false,
@@ -1413,14 +1414,15 @@ def glob_match(patterns, path):
     return None
 
 
-def fill(template, path):
+def fill(template, path, quote=False):
     """A map template with the placeholders of the changed file: {path}, {dir}, {name}, {stem} (name without its last
-    extension) and {stem_} (the stem with `-` and `.` turned into `_`)."""
+    extension) and {stem_} (the stem with `-` and `.` turned into `_`). Plain text replacement, so the shell's own
+    braces (`${VAR:-x}`, awk) pass untouched; with `quote` (a command) each value is shell-quoted when it needs it."""
     name = os.path.basename(path)
     stem = name.rsplit('.', 1)[0] if '.' in name.lstrip('.') else name
     for key, value in (('{path}', path), ('{dir}', os.path.dirname(path)), ('{name}', name),
                        ('{stem_}', re.sub(r'[-.]', '_', stem)), ('{stem}', stem)):
-        template = template.replace(key, value)
+        template = template.replace(key, shlex.quote(value) if quote and value else value)
     return template
 
 
@@ -1541,15 +1543,17 @@ def affected_command(setup, steps):
     failed, so a single run shows all the red; the last line counts the failed steps and the exit is 0 only when none
     failed."""
     n = len(steps)
-    parts = [f'( {setup} ) || exit {AFFECTED_SETUP_EXIT}'] if setup else []
+    # Each command sits alone on its lines inside its subshell, so a trailing `# comment` or a multi-line command in
+    # the recipe cannot swallow the bookkeeping after it.
+    parts = [f'(\n{setup}\n) || exit {AFFECTED_SETUP_EXIT}'] if setup else []
     parts.append('failed=0')
     for i, step in enumerate(steps, 1):
         parts.append('echo ' + shlex.quote(f'=== affected {i}/{n}: {step}'))
-        parts.append(f'( {step} ) || {{ failed=$((failed + 1)); echo ' + shlex.quote(f'=== affected {i}/{n}: FAILED')
-                     + '; }')
+        parts.append(f'(\n{step}\n) || {{ failed=$((failed + 1)); echo '
+                     + shlex.quote(f'=== affected {i}/{n}: FAILED') + '; }')
     parts.append(f'echo "affected: steps={n} failed=$failed"')
     parts.append('[ "$failed" -eq 0 ]')
-    return '; '.join(parts)
+    return '\n'.join(parts)
 
 
 def select_affected(top, recipe, sha=None, base=None):
@@ -1601,7 +1605,7 @@ def select_affected(top, recipe, sha=None, base=None):
                     got = True
                     how.append(f'map[{i}] {len(found)} test file(s)')
             for command in entry.get('commands', []):
-                command = fill(command, path)
+                command = fill(command, path, quote=True)
                 if command not in commands:
                     commands.append(command)
                 got = True
@@ -4177,7 +4181,9 @@ HELP_AFFECTED = """Only the affected tests (recipe section `affected`; projects 
   request --suite full     redirected to the affected tests (REDIRECTED) unless the selector escalates (FULL_NEEDED),
                            the branch is in full_allowed_on, the mode is publish-first or --why "<reason>" is given
                            (FULL_ALLOWED); heavy-job refuses the full suite locally with 79 unless
-                           CLOUD_TESTS_FULL_WHY='<reason>'"""
+                           CLOUD_TESTS_FULL_WHY='<reason>'
+  an EXPIRED affected run  run its RUN lines (`affected --ref <sha>`) with heavy-job, then
+                           record-local --run <run> --suite affected --exit N --summary TEXT"""
 
 
 HELP_BUILDS = """App builds (never on this machine; the files are unsigned or debug builds):

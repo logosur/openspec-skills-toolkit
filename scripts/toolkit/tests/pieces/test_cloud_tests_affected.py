@@ -86,9 +86,9 @@ class TestSelector(AffectedRepo):
         self.assertEqual(sel['steps'], ['python3 -m unittest tests/test_foo_bar.py tests/test_foo_bar_extra.py',
                                         'probe foo-bar', 'make lint'])
         self.assertEqual(sel['base'], 'origin/main')
-        self.assertTrue(sel['command'].startswith('( make setup ) || exit 97; failed=0; '), sel['command'])
+        self.assertTrue(sel['command'].startswith('(\nmake setup\n) || exit 97\nfailed=0\n'), sel['command'])
         for step in sel['steps']:
-            self.assertIn(f'( {step} ) || {{ failed=$((failed + 1));', sel['command'])
+            self.assertIn(f'(\n{step}\n) || {{ failed=$((failed + 1));', sel['command'])
         self.assertTrue(sel['command'].endswith('[ "$failed" -eq 0 ]'))
 
     def test_the_command_runs_every_step_and_fails_when_one_failed(self):
@@ -101,6 +101,19 @@ class TestSelector(AffectedRepo):
                            text=True)
         self.assertEqual((r.returncode, r.stdout), (97, ''))
         self.assertEqual(subprocess.run(['bash', '-c', self.m.affected_command(None, ['true'])]).returncode, 0)
+
+    def test_recipe_commands_keep_their_shell_syntax_and_odd_file_names_stay_one_word(self):
+        out = os.path.join(self.tmp, 'out')
+        steps = [f"echo \"${{UNSET_X:-dflt}}\" >> {out} # a trailing comment",
+                 f"awk 'BEGIN {{ print \"it'\\''s\" }}' >> {out}",
+                 self.m.fill(f'printf "%s|" {{path}} {{name}} >> {out}', "odd dir/it's here.txt", quote=True)]
+        r = subprocess.run(['bash', '-c', self.m.affected_command('true # setup comment', steps)],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('affected: steps=3 failed=0', r.stdout)
+        with open(out) as f:
+            self.assertEqual(f.read(), "dflt\nit's\nodd dir/it's here.txt|it's here.txt|")
+        self.assertEqual(self.m.fill('t/test_{stem_}.py', 'bin/a-b.c'), 't/test_a_b.py')
 
     def test_an_as_path_is_mapped_like_the_file_it_stands_for(self):
         self.change({'pkg/core/mod.py': 'y = 2\n'})
