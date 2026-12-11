@@ -79,7 +79,7 @@ A run is `done` only when the model exited 0, the `RESULT` line says done and th
 
 - **GIVEN** a fake launcher whose output matches the configured credit refusal pattern
 - **WHEN** the run ends
-- **THEN** its outcome is `failed`, `provider_ok` becomes false and the next pending run stays queued
+- **THEN** the run goes back to `pending` with reason `credit_refused` (until `runs.max_attempts` is used up), the `credit_refused` provider latch is set, and the next pending run is not dispatched while the latch lasts
 
 #### Scenario: Credit refusal after state went stale
 
