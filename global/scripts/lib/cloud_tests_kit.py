@@ -12,6 +12,12 @@ in /tmp/<run>.log, and hooks that record every test without touching PYTEST_ADDO
 It writes /tmp/<run>.tests.tsv (one `outcome<TAB>id` line per test: passed, failed, error, skipped) and
 /tmp/<run>.result.json, and prints that JSON as its last line. Stdlib only.
 
+The results branch is public, so nothing reaches it unredacted: `redact <in> <out>` copies a result file (`.json`: every
+string value; anything else: line by line) replacing email addresses with `<email>`, public IPv4 and IPv6 addresses with
+`<ip>` and `/home/<user>` or `/Users/<user>` with `~` (the run's identity and the delivered files are kept as they are).
+The runner publishes `runs/<run>.json` and `runs/<run>.tests.tsv`
+only through it. The same functions are used by `cloud-tests` to redact results it reads (older files included).
+
 A request that carries `artifacts` (a build) also has its files delivered after a green command: they are packed into
 parts of PART_BYTES plus a manifest in /tmp/<run>.artifacts/ and pushed as one orphan commit to the branch
 `cloud-artifacts/<run>` of the checkout's origin. The result then has `artifact_branch`, `artifacts_commit` and
@@ -19,6 +25,7 @@ parts of PART_BYTES plus a manifest in /tmp/<run>.artifacts/ and pushed as one o
 """
 import glob
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -441,6 +448,70 @@ def cmd_run(request_path):
     print(json.dumps(result))
     return 0
 
+# ------------------------------------------------------------------------------------------------------- redaction
+# The results branch is public and the output of a test run can print commit authors, git config, hosts or paths of the
+# machine it ran on. These patterns are generic on purpose (the runner cannot read the developer's own denylist).
+
+EMAIL_RE = re.compile(r'[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}')
+IPV4_RE = re.compile(r'(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?!\w|\.\d)')
+IPV6_RE = re.compile(r'(?<![\w:.])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:])')
+HOME_RE = re.compile(r'(?<![\w./~-])/(?:home|Users)/[^/\s:\'"]+(?=/|\s|:|\'|"|$)')
+
+
+def _public_ip(match):
+    """`<ip>` for a global address; anything else (private, loopback, link-local, documentation, not an address) stays."""
+    text = match.group(0)
+    try:
+        address = ipaddress.ip_address(text)
+    except ValueError:
+        return text
+    return '<ip>' if address.is_global else text
+
+
+def redact_text(text):
+    """Email addresses -> <email>, public IP addresses -> <ip>, /home/<user> and /Users/<user> -> ~. Deterministic."""
+    text = EMAIL_RE.sub('<email>', text)
+    text = IPV6_RE.sub(_public_ip, text)
+    text = IPV4_RE.sub(_public_ip, text)
+    return HOME_RE.sub('~', text)
+
+
+def redact_value(value):
+    """`value` (parsed JSON) with every string, in lists and objects, redacted; keys and other types are kept."""
+    if isinstance(value, str):
+        return redact_text(value)
+    if isinstance(value, list):
+        return [redact_value(item) for item in value]
+    if isinstance(value, dict):
+        return {key: redact_value(item) for key, item in value.items()}
+    return value
+
+
+# Top-level fields a later step compares with something else (the run's identity, the delivered files the manifest
+# lists): left as they are, so redacting a result can never break a check.
+KEEP_FIELDS = ('run', 'sha', 'tree', 'suite', 'tests_file', 'finished_at', 'artifact_branch', 'artifacts_commit', 'artifacts')
+
+
+def redact_result(result):
+    """A result (the parsed `runs/<run>.json`) with every free-text field redacted: log_tail, summary, failures and any
+    other string, except the KEEP_FIELDS. Anything that is not an object is redacted as a plain value."""
+    if not isinstance(result, dict):
+        return redact_value(result)
+    return {key: (item if key in KEEP_FIELDS else redact_value(item)) for key, item in result.items()}
+
+
+def redact_file(source, target):
+    """Write the redacted copy of `source` to `target` (a `.json` file as JSON, any other one as text)."""
+    with open(source, encoding='utf-8', errors='replace') as fh:
+        text = fh.read()
+    if source.endswith('.json'):
+        out = json.dumps(redact_result(json.loads(text)), ensure_ascii=False, indent=1) + '\n'
+    else:
+        out = redact_text(text)
+    os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
+    with open(target, 'w', encoding='utf-8') as fh:
+        fh.write(out)
+
 
 def main(argv):
     if len(argv) == 2 and argv[0] == 'run':
@@ -448,7 +519,14 @@ def main(argv):
     if len(argv) == 2 and argv[0] == 'install':
         print(install(argv[1]))
         return 0
-    print('usage: cloud-tests-kit.py run <request.json> | install <dir>', file=sys.stderr)
+    if len(argv) == 3 and argv[0] == 'redact':
+        try:
+            redact_file(argv[1], argv[2])
+        except (OSError, ValueError) as error:
+            print(f'redact failed: {error}', file=sys.stderr)
+            return 1
+        return 0
+    print('usage: cloud-tests-kit.py run <request.json> | install <dir> | redact <in> <out>', file=sys.stderr)
     return 2
 
 
