@@ -989,7 +989,7 @@ print(json.dumps([guard_report.report_block(owner, 'local_sup', {{}}, 'cli-sup')
             if path.name == 'watch.py':
                 continue
             for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
-                if 'providers.pause_of(' in line and 'providers.fallback_of()' not in line:
+                if 'providers.pause_of(' in line and 'providers.fallback_of(project=' not in line:
                     missing.append(f'{path.name}:{number}')
         self.assertEqual(missing, [])
 
@@ -1778,6 +1778,65 @@ print(lock._module('providers').fallback_of())
         self.still_holding(second)   # fresh state for the same episode: no new start
         self.write_fallback(mode='anthropic')
         self.assertEqual(self.finish(second), 'FALLBACK_END 4 runs=none held=none')
+
+    def list_plan_projects(self, names):
+        with open(os.path.join(self.config, 'fallback-mode.json'), 'w') as fh:
+            json.dump({'plan_projects': names}, fh)
+
+    def test_fallback_plan_project_provider_answers_per_project(self):
+        self.write_fallback()
+        other = self.repo('another')
+        self.list_plan_projects(['proj'])
+        out = self.python(LOADER + f'''
+lock = load('supervisor_lock')
+providers = lock._module('providers')
+print(providers.fallback_of() is not None, providers.fallback_of(project={self.repo_dir!r}) is not None,
+      providers.fallback_of(project={other!r}) is not None, providers.fallback_of(project=None) is not None,
+      providers.plan_projects_listed())
+''')
+        self.assertEqual(out.split(), ['True', 'False', 'True', 'True', 'True'])
+        self.list_plan_projects([])
+        out = self.python(LOADER + f'''
+lock = load('supervisor_lock')
+providers = lock._module('providers')
+print(providers.fallback_of(project={self.repo_dir!r}) is not None, providers.plan_projects_listed())
+''')
+        self.assertEqual(out.split(), ['True', 'False'])
+
+    def test_fallback_plan_project_watcher_emits_no_signal_and_holds_no_wake(self):
+        self.write_fallback()
+        self.list_plan_projects(['proj'])
+        self.assertEqual(self.wait().stdout.split(), ['TIMEOUT', '1s'])   # no FALLBACK: it waits as outside an episode
+        self.assertFalse(os.path.exists(os.path.join(self.home, '.claude', 'supervisor', 'fallback')) and
+                         os.listdir(os.path.join(self.home, '.claude', 'supervisor', 'fallback')))
+        self.list_plan_projects([])
+        self.assertEqual(self.wait().stdout.strip(), self.START)   # the same project, not listed: the episode applies
+
+    def test_fallback_plan_project_revive_is_not_held_as_a_whole(self):
+        self.write_fallback()
+        self.list_plan_projects(['proj'])
+        r = self.run_cli('revive', '--json')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(any('HOLD fallback' in note for note in json.loads(r.stdout)['notes']), r.stdout)
+        self.list_plan_projects([])
+        r = self.run_cli('revive', '--json')
+        self.assertTrue(any('HOLD fallback' in note for note in json.loads(r.stdout)['notes']), r.stdout)
+
+    def test_fallback_plan_project_watchdog_still_runs_the_nudger(self):
+        self.write_fallback()
+        self.list_plan_projects(['proj'])
+        out = self.python(LOADER + '''
+import argparse
+lock = load('supervisor_lock')
+watchdog, providers, titles = (lock._module(n) for n in ('watchdog', 'providers', 'titles'))
+calls = []
+providers.run_nudge = lambda: (calls.append(1), (0, [], set()))[1]
+titles.watchdog_sync = lambda: None
+args = argparse.Namespace(notify=False, nudge=True, dead_after=600, stale_after=2700, realert_after=0)
+watchdog.cmd_watchdog_with_nudge(args)
+print(len(calls))
+''', env={'SUPERVISOR_WATCHDOG_CLOUD': '0'})
+        self.assertEqual(out.strip().splitlines()[-1], '1')
 
     def test_fallback_watch_events_pass_the_guard_filter(self):
         out = self.python(LOADER + '''

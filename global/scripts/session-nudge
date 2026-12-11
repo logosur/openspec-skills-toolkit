@@ -195,6 +195,19 @@ def fallback_mode(now=None):
         return False
 
 
+def plan_project(cwd):
+    """True when `cwd` belongs to a project the machine lists in `plan_projects` of the fallback-mode config: it keeps
+    using the plan during an episode. Any doubt (no module, no listing, an unreadable directory) answers False."""
+    try:
+        lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from fallback_mode import plan
+        return plan.plan_project(cwd)
+    except Exception:
+        return False
+
+
 def sessions_dir():
     return os.path.expanduser(os.environ.get('SESSION_NUDGE_SESSIONS_DIR', '~/.claude/sessions'))
 
@@ -865,21 +878,29 @@ def action_of(cand):
     return {'OPEN_DIALOG': 'QUEUE', 'APIFAIL': 'NOTE'}.get(cand['kind'], 'NUDGE')
 
 
+def held_row(c):
+    """The JSON row of a candidate an episode holds."""
+    return {'kind': c['kind'], 'session': c['cli'], 'local_id': c['local'], 'pid': c['reg']['pid'],
+            'name': c['name'], 'age_s': int(c['age']), 'ready': c['ready'], 'due': False,
+            'early': bool(c.get('early')), 'sent': False, 'held': True, 'held_reason': 'fallback'}
+
+
 def cmd_stuck(args):
     now = time.time()
-    if args.send and fallback_mode(now):
-        # Detection is read-only; no socket, ask-queue, state or log write happens during the machine-wide hold.
-        cands = find_stuck(args.min_minutes, now)
-        if args.json:
-            print(json.dumps([{'kind': c['kind'], 'session': c['cli'], 'local_id': c['local'], 'pid': c['reg']['pid'],
-                               'name': c['name'], 'age_s': int(c['age']), 'ready': c['ready'], 'due': False,
-                               'early': bool(c.get('early')), 'sent': False, 'held': True,
-                               'held_reason': 'fallback'} for c in cands], indent=1))
-        else:
-            for cand in cands:
-                print(f'HELD fallback {describe(cand)}')
-            print('nudged 0 session(s), 0 held')
-        return 0
+    episode = bool(args.send and fallback_mode(now))
+    held_cands = []   # the candidates an episode holds: those of every project that does not stay on the plan
+    if episode:
+        # Detection is read-only; no socket, ask-queue, state or log write happens for a held candidate.
+        everything = find_stuck(args.min_minutes, now)
+        held_cands = [c for c in everything if not plan_project(c['reg'].get('cwd'))]
+        if len(held_cands) == len(everything):
+            if args.json:
+                print(json.dumps([held_row(c) for c in held_cands], indent=1))
+            else:
+                for cand in held_cands:
+                    print(f'HELD fallback {describe(cand)}')
+                print('nudged 0 session(s), 0 held')
+            return 0
     done = []     # keys acted on and confirmed (nudged and seen in the transcript, or queued)
     nudged = []   # keys of the confirmed nudges
     held = []     # keys the socket accepted but the transcript never showed
@@ -891,6 +912,8 @@ def cmd_stuck(args):
         with state_lock(True):
             state = read_state()
             cands = find_stuck(args.min_minutes, now, state, unclassified)
+            if episode:   # in an episode only the projects that stay on the plan are nudged
+                cands = [c for c in cands if plan_project(c['reg'].get('cwd'))]
             changed = False
             for cand in cands:
                 if not due(cand, state, now):
@@ -932,7 +955,7 @@ def cmd_stuck(args):
                     done.append(cand['key'])
                     if cand['kind'] != 'OPEN_DIALOG':
                         nudged.append(cand['key'])
-            for cli, key, text in unclassified:
+            for cli, key, text in ([] if episode else unclassified):   # a held project's sessions are not logged
                 if key not in state:
                     log_unclassified(cli, text)
                     state[key] = now
@@ -944,11 +967,14 @@ def cmd_stuck(args):
             state = read_state()
         cands = find_stuck(args.min_minutes, now, state)
     if args.json:
-        print(json.dumps([{'kind': c['kind'], 'session': c['cli'], 'local_id': c['local'], 'pid': c['reg']['pid'],
+        print(json.dumps([held_row(c) for c in held_cands] +
+                         [{'kind': c['kind'], 'session': c['cli'], 'local_id': c['local'], 'pid': c['reg']['pid'],
                            'name': c['name'], 'age_s': int(c['age']), 'ready': c['ready'], 'due': due(c, state, now),
                            'early': bool(c.get('early')), 'sent': c['key'] in done, 'held': c['key'] in held,
                            'delegated': c['key'] in delegated, 'noted': c['key'] in noted} for c in cands], indent=1))
         return 0
+    for cand in held_cands:
+        print(f'HELD fallback {describe(cand)}')
     for cand in cands:
         mark = 'sent' if cand['key'] in done else 'held' if cand['key'] in held \
             else 'delegated' if cand['key'] in delegated else 'noted' if cand['key'] in noted \

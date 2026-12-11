@@ -277,6 +277,24 @@ class TestFallback(Base):
         r = self.cli('check', cwd=self.mkdir('corrupt'))
         self.assertEqual(r.stdout.strip(), 'LOCAL not a git repository')
 
+    def list_plan_projects(self, names):
+        with open(os.path.join(self.config, 'fallback-mode.json'), 'w') as f:
+            json.dump({'plan_projects': names}, f)
+
+    def test_fallback_a_plan_project_keeps_using_the_cloud_and_another_project_goes_local(self):
+        self.write_fallback({})
+        self.list_plan_projects(['plan-example'])
+        plan_dir, other_dir = self.mkdir('plan-example'), self.mkdir('other-example')
+        for directory in (plan_dir, other_dir):
+            os.makedirs(os.path.join(directory, '.git'))   # a repository to the toolkit, not to git: `check` goes on to say so
+        for argv in (('check',), ('request', '--suite', 'unit')):
+            r = self.cli(*argv, cwd=plan_dir)
+            self.assertEqual((r.returncode, r.stdout.strip()), (3, 'LOCAL not a git repository'), argv)   # past the fallback guard
+            r = self.cli(*argv, cwd=other_dir)
+            self.assertEqual((r.returncode, r.stdout.strip()), (3, 'LOCAL fallback mode'), argv)
+        r = self.cli('--repo', plan_dir, 'check', cwd=other_dir)   # --repo names the project, not the working directory
+        self.assertEqual(r.stdout.strip(), 'LOCAL not a git repository')
+
 
 class TestLocalGuard(Base):
     """What heavy-job's cloud guard parses: exit 3 + a reason with [CLOUD_RUNNING <run>] / [CLOUD_DONE <run>]."""

@@ -126,6 +126,19 @@ def fallback_mode():
         return False
 
 
+def plan_project(cwd):
+    """True when `cwd` belongs to a project the machine lists in `plan_projects` of the fallback-mode config: it keeps
+    using the plan during an episode. Any doubt (no module, no listing, an unreadable directory) answers False."""
+    try:
+        lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from fallback_mode import plan
+        return plan.plan_project(cwd)
+    except Exception:
+        return False
+
+
 def fallback_action(r, active=None):
     """plan | fallback | wait. The optional piece is never consulted when its script is absent."""
     if not os.path.isfile(FALLBACK_SCRIPT):
@@ -133,7 +146,7 @@ def fallback_action(r, active=None):
     if r.get("fallback") == "kimi":
         return "fallback"
     active = fallback_mode() if active is None else active
-    if not active:
+    if not active or plan_project(r.get("cwd")):
         return "plan"
     allow, _ = permissions_for(r)
     connector = any(isinstance(tool, str) and tool.startswith("mcp__claude_ai_") for tool in allow)
@@ -802,23 +815,26 @@ def cmd_tick(args):
     # bypass plan checks: plan routines in the same tick stay due when usage, connectivity or login is unavailable.
     forced_ready = [entry for entry in ready if entry[0].get("fallback") == "kimi"]
     plan_ready = [entry for entry in ready if entry[0].get("fallback") != "kimi"]
-    if not active_fallback and plan_ready:
+    # The plan checks apply to the routines that run on the plan: all of them outside an episode and, in one, only
+    # those of a project that stays on the plan.
+    on_plan = plan_ready if not active_fallback else [e for e in plan_ready if plan_project(e[0].get("cwd"))]
+    if on_plan:
         blocked = False
         paused = usage_paused_until(now)
         if paused:
-            print(f"routines: {len(plan_ready)} due, paused by the usage limit until {paused:%H:%M}")
+            print(f"routines: {len(on_plan)} due, paused by the usage limit until {paused:%H:%M}")
             blocked = True
         elif not api_reachable():
-            print(f"routines: {len(plan_ready)} due, waiting for the network ({API_HOST} unreachable)")
+            print(f"routines: {len(on_plan)} due, waiting for the network ({API_HOST} unreachable)")
             blocked = True
         elif not auth_ok():
             alert_auth("logout", "Rutinas paradas: Claude no tiene sesión",
-                       f"{len(plan_ready)} rutina(s) esperando. {LOGIN_FIX}")
+                       f"{len(on_plan)} rutina(s) esperando. {LOGIN_FIX}")
             blocked = True
         else:
             clear_auth_alert("logout")
         if blocked:
-            ready = forced_ready
+            ready = [entry for entry in ready if entry not in on_plan]
             if not ready:
                 return 0
     for r, st, occ in ready:
