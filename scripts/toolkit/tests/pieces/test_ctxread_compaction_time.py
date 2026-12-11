@@ -145,6 +145,17 @@ class CompactionTimeFallbackTest(ReaderBase):
         self.assertEqual(self.compactions(), [at(10, 0), at(11, 0)])
 
 
+class BoundarySubtypeTest(ReaderBase):
+    """Only a system record whose subtype is `compact_boundary` is a boundary."""
+
+    def test_a_system_record_of_another_subtype_is_not_a_boundary(self):
+        # its text reaches the reader's prefilter and its stamp is later than everything else: were it a boundary, the
+        # compaction would be counted at 10:30
+        other = {'type': 'system', 'subtype': 'informational', 'content': 'compact_boundary', 'timestamp': iso(10, 30)}
+        self.write(assistant(90000, iso(9, 59)), other, summary(iso(9, 10)))
+        self.assertEqual(self.compactions(), [at(9, 59)])
+
+
 class CompactionStampsTest(ReaderBase):
     def test_both_lists(self):
         self.write(*TWO_IN_A_ROW)
