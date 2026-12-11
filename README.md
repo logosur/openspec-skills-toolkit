@@ -220,7 +220,7 @@ The file is looked for in the working tree first (a branch can carry it) and the
 untracked file serves every linked worktree). A folder below your home directory that is not a repository counts as a
 project when it has that folder; the home directory itself never does.
 
-Every key belongs to one of four classes:
+Every key belongs to one of five classes:
 
 - **restrict:** the project asks for *less* than the machine allows. In force as soon as the file says so.
 - **declare:** the project describes itself. In force as soon as the file says so.
@@ -228,8 +228,15 @@ Every key belongs to one of four classes:
   project), written with its reason. In force as soon as the file says so; it never needs the owner's approval.
 - **grant:** the project asks for *more* than the machine allows. In force only while the machine's owner has approved
   that exact file: `project-override approve --note '<why>'` records its SHA-256 in the machine's state, and any later
-  edit of the file needs a new approval, except one that changes only `decide` keys. A repository is content somebody
-  else may have written, so a file can never widen its own authority.
+  edit of the file needs a new approval, except one that changes only `decide` or `grant-each` keys. A repository is
+  content somebody else may have written, so a file can never widen its own authority.
+- **grant-each:** a list the project's supervisor declares entry by entry, each with its reason, and each entry in force
+  only once the machine's owner has approved it (`project-override approve` records the digest of every entry it
+  sees; `approve --entry <name>` records only that entry and leaves the file's other approvals as they were). A new or changed entry waits for him without withdrawing the approved ones or the file's other grants;
+  removing an entry needs nobody. The entries a project already declared the first time this version of the library
+  reads it are kept (a machine-wide cutoff recorded at that first read, compared with the file's modification time),
+  so the owner's earlier choices keep working. The supervision registers each entry that waits once in `ask-queue`,
+  non-blocking, with «No aprobarla» as the default, for the owner's final batch.
 
 | File | Key | Class | What the project says |
 |------|-----|-------|-----------------------|
@@ -242,7 +249,7 @@ Every key belongs to one of four classes:
 | `routines.json` | `profile_lift` | grant | common denies one of its profiles takes back: `{name: [rule]}` |
 | `stores.json` | `apps` | grant | its store apps: `{alias: {...}}`, as in the machine piece |
 | `supervision.json` | `deploy_excluded` | restrict | never pushed or deployed without the developer, even where deploys are pre-authorised |
-| `supervision.json` | `actions_auto_allowed` | decide | CI workflows of it that keep an automatic trigger, decided by its supervisor: `[{"workflow": "<file name>", "why": "<what it does that nothing else can>"}]`; a blank or filler `why` (under 4 words or 20 characters, a placeholder) makes the key count as absent, and only the supervisor or an unsupervised session may write it |
+| `supervision.json` | `actions_auto_allowed` | grant-each | CI workflows of it that keep an automatic trigger, declared by its supervisor and approved entry by entry by the machine's owner: `[{"workflow": "<file name>", "why": "<what it does that nothing else can>"}]`; a blank or filler `why` (under 4 words or 20 characters, a placeholder) is never in force, and only the supervisor or an unsupervised session may write it |
 | `supervision.json` | `free_messages` | grant | its sessions may write to any session without a dialog |
 | `supervision.json` | `subprojects` | declare | how its repository is divided among supervisors: `{id: {...}}` (wins over the machine's entry for it) |
 | `supervision.json` | `reports_sections` | declare | a section it adds to the supervision reports: `{"heading": "<text>", "argv": ["<program>", "<arg>", ...]}`; only a file git tracks at HEAD runs |
