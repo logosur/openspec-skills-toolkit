@@ -361,3 +361,11 @@ behaviors:
   since: 208a9ba 2026-11-26
   tests:
   - scripts/toolkit/tests/pieces/test_session_nudge.py::TestOptionalPieces::test_without_account_switch_a_limit_waits_for_its_reset
+# BROKEN since a6f084d (2026-12-06): its test fails on purpose until account-switch tells a resumed session how to
+# get Remote Control back. Do not remove it or weaken the test to make the run green.
+- id: AS-REMOTE-CONTROL
+  statement: A resumed session that had Remote Control on is told to switch it back on after the switch; one without it is not.
+  since: 82efdde 2026-12-03
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_remote_control_regression.py::RemoteControlAfterSwitch::test_a_resumed_session_that_had_remote_control_is_told_to_get_it_back
+  - scripts/toolkit/tests/pieces/test_account_switch_remote_control_regression.py::RemoteControlAfterSwitch::test_a_session_without_remote_control_is_not_told_to_switch_it_on
