@@ -197,6 +197,12 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::LedgerWiringTest::test_a_signalled_waiter_writes_cancelled_signal
   - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::LedgerWiringTest::test_a_detached_job_uses_its_detached_id
   - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::LedgerWiringTest::test_an_unwritable_ledger_does_not_change_the_exit_code
+- id: HJ-LEDGER-SANDBOX
+  statement: A sandbox that isolates heavy-job's state, such as the cloud-tests self-test, also isolates its history ledger,
+    so a throwaway run writes no fake job events to the machine's real ledger or to the HOME.
+  since: e8662f9 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_cloud_tests.py::TestSelfTestSandbox::test_the_sandbox_keeps_the_heavy_job_history_ledger_inside_it
 - id: HJ-REPORT
   statement: '`heavy-job report` is read-only and gives wait and run percentiles, each job''s slot share, cancelled and
     lost queue time, kept and lost turns, OOM kills and the baseline ratio, and its trace carries no path, argv or project
