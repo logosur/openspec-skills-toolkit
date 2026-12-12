@@ -4568,6 +4568,21 @@ class GateLatchTests(GateBase):
             'permissionDecisionReason']
         self.assertNotIn('the work waits for the reserve provider', reason)
 
+    def test_chain_gate_says_the_work_waits_only_when_every_provider_of_the_chain_is_latched(self):
+        self.set_config({'enabled': True, 'providers': [
+            {'name': 'alpha', 'base_url': 'https://alpha.example', 'model': 'm:a'},
+            {'name': 'beta', 'base_url': 'https://beta.example', 'model': 'm:b'}]})
+        latch = {'reason': 'credit_refused', 'since': NOW, 'until': NOW + 3600}
+        self.activate(provider_latches={'alpha': latch})
+        reason = self.hook(event='PreToolUse', tool='Agent', tool_input={})['hookSpecificOutput'][
+            'permissionDecisionReason']
+        self.assertNotIn('the work waits', reason)   # beta still serves: the work does not wait
+        self.activate(provider_latches={'alpha': latch, 'beta': latch})
+        reason = self.hook(event='PreToolUse', tool='Agent', tool_input={})['hookSpecificOutput'][
+            'permissionDecisionReason']
+        self.assertIn('Every reserve provider of the chain is latched', reason)
+        self.assertIn('nothing moves to another provider or to the plan', reason)
+
 
 RUN_ID = '20990101-000000-abcdef'   # a run id of the queue's form (the runner module is imported as `RUN`)
 
@@ -10747,6 +10762,500 @@ class MachineRoleTickTests(CliBase):
             shutil.rmtree(self.state_dir, ignore_errors=True)
             self.assertEqual(self.run_cli('tick', env=self.HOST).returncode, 0)
             self.assertEqual(self.state()['mode'], 'fallback', raw)
+
+
+class ProviderChainConfigTests(Base):
+    """R1, R5 and R7: the `providers` list, entry by entry, and what it replaces."""
+
+    def entry(self, name, **over):
+        return dict({'name': name, 'base_url': f'https://{name}.example/anthropic', 'model': f'{name}:model'}, **over)
+
+    def test_chain_config_without_providers_is_a_chain_of_one_called_default(self):
+        self.set_config({'enabled': True, 'provider': {'base_url': 'https://one.example', 'model': 'm:one'}})
+        cfg = C.load()
+        self.assertEqual((C.explicit(cfg), C.names(cfg), cfg['providers']), (False, ['default'], []))
+        self.assertEqual((cfg['provider']['model'], C.base_url(cfg), C.current_name(cfg)), ('m:one', 'https://one.example', 'default'))
+        self.assertFalse(C.ignored_provider(cfg))
+        self.assertIsNone(C.provider_named(cfg, 'other'))
+
+    def test_chain_config_valid_providers_win_and_the_provider_object_is_ignored(self):
+        self.set_config({'enabled': True, 'provider': {'base_url': 'https://old.example', 'model': 'm:old'},
+                         'providers': [self.entry('alpha'), self.entry('beta', model_small='beta:small')]})
+        cfg = C.load()
+        self.assertEqual((C.explicit(cfg), C.names(cfg)), (True, ['alpha', 'beta']))
+        self.assertEqual(C.provider_named(cfg, 'beta')['model_small'], 'beta:small')
+        self.assertEqual(C.base_url(cfg), 'https://alpha.example/anthropic')   # the first of the list, not `provider`
+        self.assertTrue(C.ignored_provider(cfg))
+        self.assertEqual(cfg['provider']['model'], '')   # nothing reads the ignored object by mistake
+        self.assertEqual(C.for_provider(cfg, 'beta')['provider']['name'], 'beta')
+        with self.assertRaises(ValueError):
+            C.for_provider(cfg, 'gamma')
+
+    def test_chain_config_drops_each_bad_entry_and_keeps_the_rest(self):
+        self.set_config({'enabled': True, 'providers': [
+            'not an object', {'base_url': 'https://x.example', 'model': 'x'},             # no name
+            self.entry('Bad Name'), self.entry('under_score'), self.entry('a' * 33),     # not short kebab-case
+            self.entry('alpha'), self.entry('alpha', model='second'),                     # a repeated name
+            self.entry('beta', start_wait_s=-3, credit_refusal_pattern={'statuses': 'x'}),
+            ['nested list']]})
+        cfg = C.load()
+        self.assertEqual(C.names(cfg), ['alpha', 'beta'])
+        self.assertEqual(C.provider_named(cfg, 'alpha')['model'], 'alpha:model')   # the first one stays
+        beta = C.provider_named(cfg, 'beta')   # a field of the wrong shape keeps its default, the entry stays
+        self.assertEqual((beta['start_wait_s'], beta['credit_refusal_pattern']['statuses']),
+                         (C.DEFAULTS['provider']['start_wait_s'], [402]))
+
+    def test_chain_config_an_empty_or_wholly_invalid_list_is_today_s_behaviour(self):
+        for value in ([], ['x', 3, {'name': 'No Good'}], 'alpha', {'name': 'alpha'}):
+            with self.subTest(value=value):
+                self.set_config({'enabled': True, 'provider': {'base_url': 'https://one.example', 'model': 'm:one'},
+                                 'providers': value})
+                cfg = C.load()
+                self.assertEqual((C.explicit(cfg), C.names(cfg), cfg['provider']['model']), (False, ['default'], 'm:one'))
+
+    def test_chain_config_the_module_is_active_when_any_provider_names_a_model(self):
+        self.set_config({'enabled': True, 'providers': [self.entry('alpha', model='')]})
+        self.assertFalse(C.active(C.load()))
+        self.set_config({'enabled': True, 'providers': [self.entry('alpha', model=''), self.entry('beta')]})
+        self.assertTrue(C.active(C.load()))
+
+    def test_chain_config_nothing_outside_the_list_is_ever_named(self):
+        """R5: the chain is the list and nothing else; no key of the config enables a provider outside it, and a
+        paid balance or extra usage is nowhere in it."""
+        cfg = C.load()
+        text = json.dumps(cfg).lower()
+        for word in ('extra_usage', 'extra usage', 'paid_balance', 'pay_per_token', 'fallback_to'):
+            self.assertNotIn(word, text)
+        self.assertEqual(C.chain(cfg), [dict(cfg['provider'], name='default')])
+
+
+class ProviderChainRunBase(RunBase):
+    """Two or three reserve providers named alpha, beta and gamma, each with its own credential file, and a launcher
+    stub that answers or refuses for credit according to the provider the runner names with `--provider`."""
+
+    EXECUTE = {'SYSTEMD_STUB_EXECUTE': '1'}
+    ANSWER = 'printf "RESULT: done\\n"'
+
+    def token(self, name, text=None):
+        path = os.path.join(self.tmp, f'token-{name}')
+        with open(path, 'w') as fh:
+            fh.write(text if text is not None else f'synthetic-{name}-credential\n')
+        os.chmod(path, 0o600)
+        return {'token_file': path, 'token_env': 'RESERVE_TOKEN'}
+
+    def entry(self, name, credential=True, **over):
+        out = {'name': name, 'base_url': f'https://{name}.example/anthropic', 'model': f'{name}:model'}
+        if credential:
+            out['auth'] = self.token(name)
+        out.update(over)
+        return out
+
+    def chain(self, *names, **over):
+        """An enabled chain of providers with a credential each, in the order given; `over` replaces entries by name."""
+        self.account(usage=usage_answer(five=90))
+        entries = [dict(self.entry(name), **over.get(name, {})) for name in names]
+        self.set_config({'enabled': True, 'providers': entries})
+        return entries
+
+    def serve(self, **behaviour):
+        """A launcher that logs each call's arguments and, per provider name, answers ('ok') or refuses ('credit')."""
+        self.calls_log = os.path.join(self.tmp, 'launcher-calls.log')
+        cases = ''.join(f'  *" --provider {name} "*) {self.REFUSAL if how == "credit" else self.ANSWER};;\n'
+                        for name, how in behaviour.items())
+        self.launcher(f'echo "$*" >> "{self.calls_log}"\ncat > /dev/null\ncase " $* " in\n{cases}  *) {self.ANSWER};;\nesac')
+
+    REFUSAL = CREDIT_REFUSAL
+
+    def called(self):
+        """The provider names the launcher was started with, in order."""
+        try:
+            lines = slurp(self.calls_log).splitlines()
+        except OSError:
+            return []
+        return [line.split('--provider ')[1].split()[0] if '--provider ' in line else None for line in lines]
+
+    def tick(self, at=NOW):
+        out = self.run_cli('tick', now=at, env=self.EXECUTE)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        return out
+
+    def start(self, count=1):
+        self.started = getattr(self, 'started', 0)
+        out = []
+        for _ in range(count):
+            self.started += 1
+            out.append(self.add(cwd=self.make_worktree(self.repo, f'tree-{self.started}', f'feature/{self.started}')))
+        return out
+
+    def status(self):
+        out = self.run_cli('status', '--json')
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        return json.loads(out.stdout)
+
+    def states(self, at=NOW):
+        return {row['name']: row['state'] for row in json.loads(self.run_cli('status', '--json', now=at).stdout)['providers']}
+
+
+class ProviderChainRunTests(ProviderChainRunBase):
+    """R2 to R5 and R7: which provider serves a run, the per-provider latch, the retry on the next one."""
+
+    def test_chain_run_the_first_provider_of_the_list_serves_the_run_and_the_record_names_it(self):
+        self.chain('alpha', 'beta')
+        self.serve()
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['alpha'])
+        self.assertEqual((self.row(run_id)['status'], self.row(run_id)['provider'], self.row(run_id)['refused_by']),
+                         ('done', 'alpha', []))
+        self.assertEqual((self.result(run_id)['provider'], self.result(run_id)['refused_by']), ('alpha', []))
+        shown = self.run_cli('run', 'list').stdout
+        self.assertIn('provider alpha', shown)
+        self.assertIn('provider alpha', self.run_cli('run', 'wait', run_id, '--timeout', '1').stdout)
+
+    def test_chain_run_a_credit_refusal_latches_that_provider_and_the_same_run_goes_on_at_once(self):
+        self.chain('alpha', 'beta')
+        self.serve(alpha='credit')
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['alpha', 'beta'])   # the same tick, no wait
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['provider'], row['refused_by']), ('done', 'beta', ['alpha']))
+        self.assertEqual(row['attempts'], 0)   # the refusal that was passed on is not a failed attempt
+        state = self.state()
+        self.assertEqual(state['provider_latches']['alpha']['reason'], 'credit_refused')
+        self.assertNotIn('beta', state.get('provider_latches') or {})
+        shown = self.run_cli('run', 'list').stdout
+        self.assertIn('provider beta', shown)
+        self.assertIn('refused for credit by alpha', shown)
+        # the next run does not try alpha again while its latch holds
+        self.start()
+        self.tick(NOW + 60)
+        self.assertEqual(self.called(), ['alpha', 'beta', 'beta'])
+
+    def test_chain_run_the_retry_brief_says_the_attempt_was_cut_and_the_notice_waits_for_the_last_provider(self):
+        self.chain('alpha', 'beta')
+        prompt = os.path.join(self.tmp, 'prompt')
+        self.serve(alpha='credit')
+        self.launcher(f'cat > "{prompt}.$$"\ncase " $* " in *" --provider alpha "*) {self.REFUSAL};; *) {self.ANSWER};; esac')
+        self.start()
+        self.tick()
+        texts = [slurp(os.path.join(self.tmp, name)) for name in sorted(os.listdir(self.tmp)) if name.startswith('prompt.')]
+        self.assertEqual(len(texts), 2)
+        self.assertEqual(sorted('A previous attempt at this brief was cut' in text for text in texts), [False, True])
+        self.assertEqual([n for n in self.notices() if 'out of credit' in n], [])   # beta served: nothing to announce
+
+    def test_chain_run_every_provider_refusing_leaves_the_run_pending_and_contacts_nothing_else(self):
+        """R5: all refused, the run waits as today and no further endpoint is contacted."""
+        self.chain('alpha', 'beta')
+        self.serve(alpha='credit', beta='credit')
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['alpha', 'beta'])
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['reason'], row['attempts'], row['refused_by']),
+                         ('pending', 'credit_refused', 1, ['alpha', 'beta']))
+        self.assertEqual(sorted(self.state()['provider_latches']), ['alpha', 'beta'])
+        self.assertEqual([n for n in self.notices() if 'out of credit' in n], ['notify|Reserve provider out of credit'])
+        status = self.status()
+        self.assertTrue(status['provider_waiting'])
+        self.assertIn('every reserve provider is out', self.run_cli('status').stdout)
+        for minute in (10, 30, 59):
+            self.tick(NOW + minute * 60)
+        self.assertEqual(self.called(), ['alpha', 'beta'])   # nothing is started, nothing else is contacted
+        self.assertEqual(self.row(run_id)['status'], 'pending')
+
+    def test_chain_run_an_earlier_provider_is_tried_again_when_its_latch_expires(self):
+        self.chain('alpha', 'beta')
+        self.serve(alpha='credit')
+        first, second = self.start(2)
+        self.tick()
+        self.assertEqual(self.called(), ['alpha', 'beta'])
+        self.serve()   # alpha has credit again
+        self.tick(NOW + 61 * 60)   # past its retry time: one probe goes to alpha
+        self.assertEqual(self.called()[-1], 'alpha')
+        self.assertEqual(self.row(second)['provider'], 'alpha')
+        self.assertIsNone((self.state().get('provider_latches') or {}).get('alpha'))   # cleared by the answer
+        self.assertEqual(self.states(NOW + 61 * 60)['alpha'], 'ok')
+
+    def test_chain_run_a_provider_without_a_credential_is_skipped_and_does_not_block(self):
+        entries = self.chain('alpha', 'beta')
+        os.remove(entries[0]['auth']['token_file'])
+        self.serve()
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['beta'])
+        self.assertEqual((self.row(run_id)['status'], self.row(run_id)['provider']), ('done', 'beta'))
+        self.assertEqual(self.states(), {'alpha': 'no credential (skipped)', 'beta': 'ok'})
+        with open(entries[1]['auth']['token_file'], 'w') as fh:
+            fh.write('\n')   # an empty file is a missing credential too
+        self.assertEqual(self.states()['beta'], 'no credential (skipped)')
+
+    def test_chain_run_no_usable_provider_for_want_of_credentials_ends_blocked_credential_naming_them(self):
+        entries = self.chain('alpha', 'beta')
+        for entry in entries:
+            os.remove(entry['auth']['token_file'])
+        self.serve()
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), [])   # no launcher, no endpoint
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['reason']), ('blocked', 'credential'))
+        text = self.result(run_id)['model_output']
+        self.assertIn('alpha', text)
+        self.assertIn('beta', text)
+        self.assertIn('the token file is missing', text)
+        self.assertNotIn('synthetic-alpha-credential', text)
+
+    def test_chain_run_a_provider_out_of_credit_with_the_others_unusable_keeps_the_work_waiting(self):
+        entries = self.chain('alpha', 'beta')
+        self.serve(alpha='credit')
+        (run_id,) = self.start()
+        os.remove(entries[1]['auth']['token_file'])
+        self.tick()
+        self.assertEqual(self.called(), ['alpha'])
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['reason'], row['attempts']), ('pending', 'credit_refused', 1))
+        self.assertTrue(self.status()['provider_waiting'])
+        self.tick(NOW + 60)
+        self.assertEqual((self.called(), self.row(run_id)['status']), (['alpha'], 'pending'))   # waits, not blocked
+
+    def test_chain_run_the_old_single_latch_state_is_read_as_the_default_provider(self):
+        self.enable()
+        self.account(usage=usage_answer(five=90))
+        self.run_cli('tick')
+        state = self.state()
+        state['provider_latch'] = {'since': NOW, 'until': NOW + 3600, 'reason': 'credit_refused'}
+        with open(S.state_file(), 'w') as fh:
+            json.dump(state, fh)
+        stored = S.read(NOW, 600)
+        self.assertEqual(S.latch_of(stored, 'default')['reason'], 'credit_refused')
+        self.assertEqual(S.latch_phase(stored, NOW + 60, 'default'), 'waiting')
+        self.assertEqual(S.latch_phase(stored, NOW + 3601, 'default'), 'probe')
+        self.assertIsNone(S.latch_of(stored, 'other'))
+        out = self.run_cli('status')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('out of credit', out.stdout)
+        # a chain started over that state: the legacy latch belongs to the provider called `default`, so it holds no
+        # provider of the new list and nothing crashes
+        self.chain('alpha', 'beta')
+        self.assertEqual(self.run_cli('status').returncode, 0)
+
+    def test_chain_run_a_chain_of_one_default_keeps_the_legacy_state_fields(self):
+        self.execute_inline()
+        (run_id,) = self.start()
+        self.calls_log = os.path.join(self.tmp, 'launcher-calls.log')
+        self.launcher(f'echo "$*" >> "{self.calls_log}"\n' + self.REFUSAL)
+        self.tick()
+        state = self.state()
+        self.assertEqual(state['provider_latch']['reason'], 'credit_refused')
+        for key in ('provider_latches', 'provider_oks', 'provider_streaks'):
+            self.assertNotIn(key, state)   # the file is what it always was
+        self.assertEqual(self.called(), [None])   # one start, and no `--provider` argument for the single provider
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['attempts']), ('pending', 1))
+        self.assertNotIn('provider ', self.run_cli('run', 'list').stdout)   # the single provider adds no line
+
+
+class ProviderChainStatusTests(ProviderChainRunBase):
+    """R7: `status` and `doctor` per provider; R8 is in the launcher tests."""
+
+    def test_chain_status_lists_every_provider_in_order_with_one_state_each(self):
+        entries = self.chain('alpha', 'beta', 'gamma', 'delta')
+        os.remove(entries[2]['auth']['token_file'])
+        self.set_config({'enabled': True, 'providers': [dict(e, **({'base_url': ''} if e['name'] == 'delta' else {}))
+                                                        for e in entries]})
+        self.serve(alpha='credit')
+        self.start()
+        self.tick()
+        rows = self.status()['providers']
+        self.assertEqual([row['name'] for row in rows], ['alpha', 'beta', 'gamma', 'delta'])
+        by_name = {row['name']: row['state'] for row in rows}
+        self.assertRegex(by_name['alpha'], r'^out of credit since .+, retry .+')
+        self.assertEqual((by_name['gamma'], by_name['delta']), ('no credential (skipped)', 'not configured'))
+        self.assertIn(by_name['beta'], ('ok', 'ok (not probed yet)'))
+        line = self.run_cli('status').stdout
+        self.assertLess(line.index('alpha'), line.index('beta'))
+        self.assertLess(line.index('beta'), line.index('gamma'))
+
+    def test_chain_status_not_answering_and_the_summary_says_provider_ok_while_one_is_usable(self):
+        health_up = self.provider()
+        self.account(usage=usage_answer(five=90))
+        down = os.path.join(self.tmp, 'down-health')
+        self.set_config({'enabled': True, 'providers': [
+            self.entry('alpha', health_url='http://127.0.0.1:9/api/version'),   # nothing listens there
+            self.entry('beta', health_url=health_up)]})
+        self.run_cli('tick')
+        self.assertEqual(self.states(), {'alpha': 'not answering', 'beta': 'ok'})
+        self.assertIn('provider ok', self.run_cli('status').stdout)
+        self.assertTrue(self.status()['provider_ok'])
+        del down
+
+    def test_chain_status_says_when_the_provider_object_is_ignored_and_names_no_credential(self):
+        self.chain('alpha')
+        self.patch_config({'provider': {'base_url': 'https://old.example', 'model': 'm:old'}})
+        self.run_cli('tick')
+        self.assertTrue(self.status()['provider_ignored'])
+        self.assertIn('`provider` setting is ignored', self.run_cli('status').stdout)
+
+    def test_chain_status_a_rejected_credential_names_its_provider(self):
+        self.chain('alpha', 'beta')
+        self.serve()
+        S.mark_credential('run-x', NOW, 1, 'beta')
+        out = self.run_cli('status')
+        self.assertIn('provider beta', out.stdout)
+        self.assertIn('REJECTED', out.stdout)
+        self.assertEqual(self.status()['credential_rejected']['provider'], 'beta')
+
+    def doctor(self, at=NOW):
+        self.install_launcher()
+        self.run_cli('tick', now=at)
+        return self.run_cli('doctor', now=at)
+
+    def test_chain_doctor_checks_each_provider_and_fails_only_when_none_is_usable(self):
+        entries = self.chain('alpha', 'beta')
+        self.set_config({'enabled': True, 'providers': [dict(e, health_url=self.provider()) for e in entries]})
+        os.remove(entries[0]['auth']['token_file'])
+        out = self.doctor()
+        self.assertIn('[alpha]', out.stdout)
+        self.assertIn('[beta]', out.stdout)
+        self.assertIn('at least one reserve provider is usable (beta)', out.stdout)
+        self.assertEqual(out.returncode, 0, out.stdout)   # one provider short of a credential does not fail it
+        os.remove(entries[1]['auth']['token_file'])
+        out = self.doctor()
+        self.assertIn('at least one reserve provider is usable (none)', out.stdout)
+        self.assertEqual(out.returncode, 1, out.stdout)
+
+
+class ProviderChainLauncherTests(Base):
+    """R6 and R8: the launcher serves one provider of the chain, with its own URL, models and credential."""
+
+    def setUp(self):
+        super().setUp()
+        self.up_file = os.path.join(self.tmp, 'up')
+        open(self.up_file, 'w').close()
+        self.server = HealthServer(self.up_file)
+        self.addCleanup(self.server.close)
+        self.output = os.path.join(self.tmp, 'fake-cli.json')
+        self.fake = os.path.join(self.tmp, 'fake-cli')
+        with open(self.fake, 'w') as fh:
+            fh.write(f'''#!{sys.executable}
+import json, os, sys
+with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
+    json.dump({{"argv": sys.argv[1:], "env": dict(os.environ)}}, fh)
+''')
+        os.chmod(self.fake, 0o700)
+        self.stub('systemctl', f'echo "$*" >> "{self.tmp}/systemctl.log"')
+        self.stub('bwrap')
+        self.stub('socat')
+        self.work = os.path.join(self.tmp, 'work')
+        os.makedirs(self.work)
+        self.gate = os.path.join(self.home, '.claude', 'hooks', 'fallback-gate')
+        os.makedirs(os.path.dirname(self.gate))
+        with open(self.gate, 'w') as fh:
+            fh.write('#!/usr/bin/env python3\n')
+        # the single-provider shape, which the last test of the class uses
+        self.set_config({'enabled': True, 'provider': {
+            'base_url': f'http://127.0.0.1:{self.server.server.server_address[1]}', 'model': 'm:cloud',
+            'health_url': self.server.url}})
+
+    run_launcher = LauncherTests.run_launcher
+    fake_call = LauncherTests.fake_call
+    gate_assignments = staticmethod(LauncherTests.gate_assignments)
+
+    def chain_config(self):
+        base = f'http://127.0.0.1:{self.server.server.server_address[1]}'
+        entries = []
+        for name, model in (('alpha', 'alpha:big'), ('beta', 'beta:big')):
+            path = os.path.join(self.tmp, f'token-{name}')
+            with open(path, 'w') as fh:
+                fh.write(f'synthetic-{name}-credential\n')
+            os.chmod(path, 0o600)
+            entries.append({'name': name, 'base_url': base + f'/{name}', 'health_url': self.server.url, 'model': model,
+                            'model_small': f'{name}:small', 'auth': {'token_file': path, 'token_env': 'RESERVE_TOKEN'}})
+        self.set_config({'enabled': True, 'providers': entries})
+        return entries
+
+    def test_chain_launcher_uses_the_first_usable_provider_and_only_its_settings(self):
+        self.chain_config()
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        call = self.fake_call()
+        self.assertEqual(call['argv'][:2], ['--model', 'alpha:big'])
+        self.assertTrue(call['env']['ANTHROPIC_BASE_URL'].endswith('/alpha'))
+        self.assertEqual(call['env']['ANTHROPIC_AUTH_TOKEN'], 'synthetic-alpha-credential')
+        self.assertNotIn('synthetic-beta-credential', json.dumps(call))   # the other provider's token never arrives
+        self.assertNotIn('--provider', call['argv'])
+        settings = json.loads(call['argv'][call['argv'].index('--settings') + 1])
+        self.assertEqual(self.gate_assignments(settings)[RED.PROVIDER_VAR], 'alpha')   # the gate redacts this one's token
+        self.assertNotIn(RED.PROVIDER_VAR, call['env'])
+
+    def test_chain_launcher_provider_option_selects_by_name_with_that_providers_settings(self):
+        self.chain_config()
+        out = self.run_launcher('-p', 'hi', '--provider', 'beta', '--fallback-tier', 'small')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        call = self.fake_call()
+        self.assertEqual(call['argv'][:2], ['--model', 'beta:big'])
+        self.assertEqual(call['env']['ANTHROPIC_DEFAULT_HAIKU_MODEL'], 'beta:small')
+        self.assertTrue(call['env']['ANTHROPIC_BASE_URL'].endswith('/beta'))
+        self.assertEqual(call['env']['ANTHROPIC_AUTH_TOKEN'], 'synthetic-beta-credential')
+        self.assertNotIn('synthetic-alpha-credential', json.dumps(call))
+        self.assertNotIn('--provider', call['argv'])   # an option of the launcher, never the CLI's
+
+    def test_chain_launcher_an_unknown_provider_name_is_an_error_that_lists_the_names(self):
+        self.chain_config()
+        out = self.run_launcher('-p', 'hi', '--provider', 'gamma')
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("'gamma'", out.stderr)
+        self.assertIn('alpha, beta', out.stderr)
+        self.assertFalse(os.path.exists(self.output))   # the CLI never started
+
+    def test_chain_launcher_skips_a_provider_whose_credential_is_missing_and_one_waiting_out_a_refusal(self):
+        entries = self.chain_config()
+        os.remove(entries[0]['auth']['token_file'])
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.fake_call()['argv'][:2], ['--model', 'beta:big'])
+        with open(entries[0]['auth']['token_file'], 'w') as fh:
+            fh.write('synthetic-alpha-credential\n')
+        os.chmod(entries[0]['auth']['token_file'], 0o600)
+        os.makedirs(self.state_dir, exist_ok=True)
+        with open(S.state_file(), 'w') as fh:
+            json.dump({'mode': 'fallback', 'episode': 1, 'written_at': NOW,
+                       'provider_latches': {'alpha': {'since': NOW, 'until': NOW + 3600, 'reason': 'credit_refused'}}}, fh)
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.fake_call()['argv'][:2], ['--model', 'beta:big'])
+
+    def test_chain_launcher_the_single_provider_is_named_default_and_nothing_else_is_accepted(self):
+        out = self.run_launcher('-p', 'hi', '--provider', 'default')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.fake_call()['argv'][:2], ['--model', 'm:cloud'])
+        out = self.run_launcher('-p', 'hi', '--provider', 'alpha')
+        self.assertEqual(out.returncode, 2)
+        self.assertIn('default', out.stderr)
+
+
+class ProviderChainRedactTests(Base):
+    """R6: in a reserve process only the credential of the selected provider is known to the gate's redaction."""
+
+    def test_chain_redact_a_reserve_process_reads_the_selected_providers_token_settings(self):
+        paths = {}
+        entries = []
+        for name in ('alpha', 'beta'):
+            paths[name] = os.path.join(self.tmp, f'token-{name}')
+            with open(paths[name], 'w') as fh:
+                fh.write(f'synthetic-{name}-credential\n')
+            entries.append({'name': name, 'base_url': f'https://{name}.example', 'model': 'm',
+                            'auth': {'token_file': paths[name], 'token_env': f'ENV_{name.upper()}'}})
+        self.set_config({'enabled': True, 'providers': entries})
+        cfg = C.load()
+        env = {'CLAUDE_FALLBACK_RUN': '1', RED.PROVIDER_VAR: 'beta'}
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual((RED.token_file(cfg), RED.token_env(cfg)), (paths['beta'], 'ENV_BETA'))
+        with mock.patch.dict(os.environ, {'CLAUDE_FALLBACK_RUN': '1', RED.PROVIDER_VAR: 'unknown'}):
+            self.assertIsNone(RED.token_file(cfg))   # an unknown name selects nothing: no token is ever guessed
+        with mock.patch.dict(os.environ, {RED.PROVIDER_VAR: 'beta'}):
+            self.assertIsNone(RED.token_file(cfg))   # outside a reserve process the variable means nothing
 
 
 if __name__ == '__main__':

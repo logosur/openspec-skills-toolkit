@@ -1,14 +1,26 @@
 {
   "enabled": true,
   "threshold_pct_by_window": {"five_hour": 90, "seven_day": 90},
-  "provider": {
-    "base_url": "http://127.0.0.1:11434",
-    "health_url": "http://127.0.0.1:11434/api/version",
-    "service": "",
-    "model": "example-model:cloud",
-    "model_small": "example-model:small",
-    "auth": {"token_file": "", "token_env": ""}
-  },
+  "providers": [
+    {
+      "name": "provider-a",
+      "base_url": "https://provider-a.example/anthropic",
+      "health_url": "",
+      "service": "",
+      "model": "example-model-a",
+      "model_small": "example-model-a-small",
+      "auth": {"token_file": "~/example-secrets/provider-a.env", "token_env": "ANTHROPIC_AUTH_TOKEN"}
+    },
+    {
+      "name": "provider-b",
+      "base_url": "https://provider-b.example/anthropic",
+      "health_url": "",
+      "service": "",
+      "model": "example-model-b",
+      "model_small": "example-model-b-small",
+      "auth": {"token_file": "~/example-secrets/provider-b.env", "token_env": "ANTHROPIC_AUTH_TOKEN"}
+    }
+  ],
   "handoff_max_calls": 40,
   "relay_reviews_per_run": 1,
   "sandbox": {"other_checkouts": ["~/checkouts/another-project"]}

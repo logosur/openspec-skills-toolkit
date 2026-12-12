@@ -9,7 +9,10 @@ every hook command, and never appears on a command line. The child runs with a
 private home and loads none of the user's context: no global instruction file, rule, memory, history, user-level server
 or user settings. The sandbox denies the machine's context to its commands and file tools whatever the piece says, and
 the gate of a reserve process is named in the settings the launcher passes, so it keeps running. `--fallback-tier
-main|small` selects the model tier of the run (default main). `CLAUDE_FALLBACK_RUN=1` is the only marker hooks use to
+main|small` selects the model tier of the run (default main). With a chain of reserve providers (the `providers`
+key), `--provider NAME` selects one by its name (an unknown name is an error that lists the names); without it the
+launcher uses the first provider of the chain that is configured, has its credential and is not waiting out a
+refusal for credit. Only the selected provider's base URL, models and credential reach the process. `CLAUDE_FALLBACK_RUN=1` is the only marker hooks use to
 recognise this
 process; the inherited entrypoint is deliberately discarded. `FALLBACK_CLAUDE_BIN` selects a fake CLI in tests.
 
@@ -33,6 +36,7 @@ from urllib.parse import urlsplit
 ENTRY = os.path.realpath(__file__)
 sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
 
+from fallback_mode import chain as CH  # noqa: E402
 from fallback_mode import config as C  # noqa: E402
 from fallback_mode import paths  # noqa: E402
 from fallback_mode import provider as P  # noqa: E402
@@ -56,7 +60,7 @@ SENSITIVE_SUFFIXES = ('_TOKEN', '_KEY', '_SECRET', '_PASSWORD')
 # queue, its own records, the credential file it redacts, the run's clone and id), which its hook command alone gets
 # (`gate_command`). The launcher itself keeps `XDG_RUNTIME_DIR` for `systemctl --user`, which starts the provider.
 GATE_ONLY = ('CLAUDE_TOOLKIT_CONFIG_DIR', 'FALLBACK_MODE_HOME', 'ASK_QUEUE_DIR', 'FALLBACK_MODE_GATE_LOG',
-             'FALLBACK_MODE_TOKEN_FILE', 'FALLBACK_MODE_WORK_ROOT', 'FALLBACK_MODE_RUN_ID')
+             'FALLBACK_MODE_TOKEN_FILE', 'FALLBACK_MODE_WORK_ROOT', 'FALLBACK_MODE_RUN_ID', 'FALLBACK_MODE_PROVIDER')
 NEVER_IN_CHILD = ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_*', 'XDG_*', *GATE_ONLY)
 SMALL_TIER_MODEL_VARS = ('ANTHROPIC_SMALL_FAST_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL')
 
@@ -252,11 +256,33 @@ def main(argv: list[str]) -> int:
         args = list(argv)
         cfg = C.load()
 
+    # The provider of this process: the one named, else the first usable of the chain. A chain of one `default` (the
+    # single `provider` object) has nothing to choose.
+    args, named = option_values(args, '--provider')
+    if named:
+        if named[-1] not in C.names(cfg):
+            print(f'claude-fallback: no reserve provider is called {named[-1]!r}; the providers are: '
+                  + ', '.join(C.names(cfg)), file=sys.stderr)
+            return 2
+        chosen = named[-1]
+    elif C.explicit(cfg):
+        entry = CH.launchable(cfg, S.read(paths.now(), cfg['state_max_age_s']), paths.now())
+        if entry is None:
+            from fallback_mode.cli import stamp
+            print('claude-fallback: no reserve provider is usable now: '
+                  + '; '.join(f'{e["name"]} {CH.describe(e, stamp)}' for e in CH.states(
+                      cfg, S.read(paths.now(), cfg['state_max_age_s']), paths.now())), file=sys.stderr)
+            return 3
+        chosen = entry['name']
+    else:
+        chosen = C.DEFAULT_PROVIDER
+    cfg = C.for_provider(cfg, chosen)
+
     model = cfg['provider']['model'].strip()
     if not model:
         print('claude-fallback: provider.model is empty; configure a fallback model first', file=sys.stderr)
         return 3
-    base_url = C.base_url(cfg)
+    base_url = C.provider_base_url(cfg['provider'])
     if not base_url:
         print('claude-fallback: provider.base_url is empty; configure the reserve provider\'s base URL first',
               file=sys.stderr)
@@ -280,6 +306,7 @@ def main(argv: list[str]) -> int:
     # Scrub before the health check too, so its systemctl child cannot inherit a desktop session's credentials.
     clean = kept_environment(cfg['env_keep'])
     clean.pop(R.TOKEN_FILE_VAR, None)   # only the launcher names it, below
+    clean.pop(R.PROVIDER_VAR, None)   # likewise the provider's name
     # The credential comes from the file, never from the caller's environment: its variable is dropped like the others.
     # `token_env` names the credential's line in the file; `cli_env` is the variable the CLI reads it from (the same
     # name when the CLI reads it, else ANTHROPIC_AUTH_TOKEN).
@@ -383,6 +410,8 @@ def main(argv: list[str]) -> int:
         # commands of the run (design D18); the sandbox denies the config piece and the queue to the run itself.
         gate_env = {'CLAUDE_TOOLKIT_CONFIG_DIR': config_dir, 'FALLBACK_MODE_HOME': state_dir,
                     'ASK_QUEUE_DIR': queue_dir, R.TOKEN_FILE_VAR: token_path}
+        if C.explicit(cfg):
+            gate_env[R.PROVIDER_VAR] = chosen   # the gate redacts the credential of this provider only
         # No git identity reaches the child: a run does not commit (design D18). The runner's export writes the one
         # commit of the run from its final work tree, with the identity it recorded before the model started.
         gate_log = os.path.join(temporary, 'gate-log')

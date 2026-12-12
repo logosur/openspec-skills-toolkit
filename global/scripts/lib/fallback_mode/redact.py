@@ -14,6 +14,20 @@ MIN_LENGTH = 8
 
 
 TOKEN_FILE_VAR = 'FALLBACK_MODE_TOKEN_FILE'
+PROVIDER_VAR = 'FALLBACK_MODE_PROVIDER'
+
+
+def selected(cfg: dict | None):
+    """`cfg` as seen for the provider this reserve process was started on. With a chain of providers (`providers`),
+    the launcher names the one it chose in FALLBACK_MODE_PROVIDER and only that provider's credential exists in the
+    process; the whole chain's config has no single `provider` to read. Without a chain, or outside a reserve
+    process, `cfg` stands as it is."""
+    from . import config
+    cfg = cfg if cfg is not None else config.load()
+    name = os.environ.get(PROVIDER_VAR, '') if os.environ.get('CLAUDE_FALLBACK_RUN') == '1' else ''
+    if name and config.explicit(cfg) and name in config.names(cfg):
+        return config.for_provider(cfg, name)
+    return cfg
 
 
 def token_file(cfg: dict | None):
@@ -25,7 +39,7 @@ def token_file(cfg: dict | None):
     if os.environ.get('CLAUDE_FALLBACK_RUN') == '1' and TOKEN_FILE_VAR in os.environ:
         return os.environ[TOKEN_FILE_VAR] or None
     try:
-        cfg = cfg if cfg is not None else _load()
+        cfg = selected(cfg)
         value = (cfg.get('provider') or {}).get('auth', {}).get('token_file')
     except Exception:
         return None
@@ -95,7 +109,7 @@ def token_env(cfg: dict | None):
     """`provider.auth.token_env` as configured ('' when none): the name of the credential's line in an env file, and
     the CLI's variable only when the CLI reads that name (`cli_token_env`)."""
     try:
-        cfg = cfg if cfg is not None else _load()
+        cfg = selected(cfg)
         value = (cfg.get('provider') or {}).get('auth', {}).get('token_env')
     except Exception:
         return ''
