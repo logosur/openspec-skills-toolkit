@@ -501,5 +501,210 @@ class DemotionTest(QueueCase):
         self.assertIsNone(big.poll())
 
 
+
+class KeepTurnTest(QueueCase):
+    """Design D5: a job that leaves the queue unadmitted leaves a tombstone of its key; a re-request of the same job
+    within the window gets its original stamp back, never ahead of a priority or reserved ticket."""
+    slots = '1'
+    fake_ticket = ReservationTest.fake_ticket
+
+    def job(self, name, label=None, cwd=None, extra=()):
+        """A waiter whose argv depends only on `name` (so a re-request is the same job): it writes when it started."""
+        marker = os.path.join(self.tmp, f'started-{name}')
+        code = f'import time; open({marker!r}, "w").write(repr(time.time()))'
+        args = ['run', '--label', label or name, *extra, '--', sys.executable, '-c', code]
+        proc = subprocess.Popen([sys.executable, SCRIPT, *args], env=self.env, cwd=cwd or self.tmp,
+                                start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.procs.append(proc)
+        self.wait_registered(proc)
+        return proc, marker
+
+    def stamp_of(self, proc):
+        for name in os.listdir(self.queue_dir()):
+            if name.endswith(f'-{proc.pid}.ticket'):
+                return int(name.split('-')[0])
+        return None
+
+    def cancel(self, proc, signum=signal.SIGTERM):
+        proc.send_signal(signum)
+        return proc.wait(timeout=20)
+
+    def tombstones(self):
+        directory = os.path.join(self.dir, 'tombstones')
+        return [n for n in os.listdir(directory) if n.endswith('.json')] if os.path.isdir(directory) else []
+
+    def labels_in_order(self):
+        return [entry['label'] for entry in self.status_json()['queue']]
+
+    def held(self):
+        holder, release = self.holder()
+        self.wait_held(0)
+        return release
+
+    def test_a_cancelled_job_requested_again_gets_its_original_stamp(self):
+        self.held()
+        first, _ = self.job('A')
+        original = self.stamp_of(first)
+        self.job('B')
+        self.job('C')
+        self.assertEqual(self.cancel(first), 128 + signal.SIGTERM)
+        self.assertEqual(len(self.tombstones()), 1)
+        again, _ = self.job('A')
+        self.assertEqual(self.stamp_of(again), original)
+        self.assertEqual(self.labels_in_order(), ['A', 'B', 'C'])
+        self.assertEqual(self.tombstones(), [])
+        kept = [e for e in self.events() if e['event'] == 'kept-turn']
+        self.assertEqual([e['restores'] for e in kept], [1])
+
+    def test_another_label_is_the_same_job(self):
+        self.held()
+        first, _ = self.job('A')
+        original = self.stamp_of(first)
+        self.job('B')
+        self.cancel(first)
+        again, _ = self.job('A', label='A-again')
+        self.assertEqual(self.stamp_of(again), original)
+
+    def test_another_repository_is_another_job(self):
+        self.held()
+        first, _ = self.job('A')
+        original = self.stamp_of(first)
+        second, _ = self.job('B')
+        self.cancel(first)
+        other = os.path.join(self.tmp, 'other-repo')
+        os.makedirs(other)
+        again, _ = self.job('A', cwd=other)
+        self.assertGreater(self.stamp_of(again), self.stamp_of(second))
+        self.assertNotEqual(self.stamp_of(again), original)
+
+    def test_outside_the_window_is_stamped_now_and_logged_turn_lost(self):
+        self.held()
+        first, _ = self.job('A')
+        second, _ = self.job('B')
+        self.cancel(first)
+        path = os.path.join(self.dir, 'tombstones', self.tombstones()[0])
+        with open(path) as handle:
+            record = json.load(handle)
+        record['cancelled_ts'] -= 61 * 60
+        with open(path, 'w') as handle:
+            json.dump(record, handle)
+        again, _ = self.job('A')
+        self.assertGreater(self.stamp_of(again), self.stamp_of(second))
+        lost = [e for e in self.events() if e['event'] == 'turn-lost']
+        self.assertEqual(len(lost), 1)
+        self.assertEqual(self.tombstones(), [])
+
+    def test_two_takers_one_wins(self):
+        self.held()
+        first, _ = self.job('A')
+        original = self.stamp_of(first)
+        self.job('B')
+        self.cancel(first)
+        code = f'import time; open({os.path.join(self.tmp, "started-A")!r}, "w").write(repr(time.time()))'
+        takers = [subprocess.Popen([sys.executable, SCRIPT, 'run', '--label', 'A', '--', sys.executable, '-c', code],
+                                   env=self.env, cwd=self.tmp, start_new_session=True, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True) for _ in range(2)]
+        self.procs.extend(takers)
+        for taker in takers:
+            self.wait_registered(taker)
+        self.assertEqual(sorted(self.stamp_of(t) == original for t in takers), [False, True])
+
+    def test_a_cloud_stop_leaves_no_tombstone(self):
+        self.held()
+        first, _ = self.job('A')
+        notes = os.path.join(self.dir, 'cloud-stopped')
+        os.makedirs(notes, exist_ok=True)
+        with open(os.path.join(notes, f'{first.pid}.txt'), 'w') as handle:
+            handle.write('the same suite runs in the cloud')
+        self.assertEqual(self.cancel(first), 76)
+        self.assertEqual(self.tombstones(), [])
+
+    def test_no_wait_leaves_no_tombstone(self):
+        self.held()
+        out = self.hj('run', '--no-wait', '--', 'true')
+        self.assertEqual(out.returncode, 75, out.stderr)
+        self.assertEqual(self.tombstones(), [])
+
+    def test_a_sigkilled_waiter_leaves_a_tombstone_when_pruned(self):
+        self.held()
+        first, _ = self.job('A')
+        original = self.stamp_of(first)
+        self.cancel(first, signal.SIGKILL)
+        self.job('B')                                    # its queue read deletes the dead ticket
+        self.wait_until(self.tombstones, what='the tombstone of the SIGKILLed waiter')
+        again, _ = self.job('A')
+        self.assertEqual(self.stamp_of(again), original)
+
+    def test_max_restores_is_respected(self):
+        self.configure(keep_turn_max_restores=1)
+        self.held()
+        first, _ = self.job('A')
+        original = self.stamp_of(first)
+        second, _ = self.job('B')
+        self.cancel(first)
+        again, _ = self.job('A')
+        self.assertEqual(self.stamp_of(again), original)
+        self.cancel(again)
+        third, _ = self.job('A')
+        self.assertGreater(self.stamp_of(third), self.stamp_of(second))
+        lost = [e for e in self.events() if e['event'] == 'turn-lost']
+        self.assertEqual([e['why'] for e in lost], ['restores'])
+
+    def test_priority_stays_first(self):
+        self.held()
+        first, _ = self.job('A')
+        self.cancel(first)
+        priority_ts = time.time_ns()
+        self.fake_ticket({'mode': 'run', 'kind': 'test', 'label': 'P', 'weight': 1, 'pool': 'cpu',
+                          'priority': {'order': 'esto primero', 'at': '2026-12-12T10:00:00+01:00', 'by': 's'}},
+                         priority_ts)
+        again, _ = self.job('A')
+        self.assertEqual(self.stamp_of(again), priority_ts + 1)
+        self.assertEqual(self.labels_in_order(), ['P', 'A'])
+
+    def test_a_restored_ticket_never_lands_ahead_of_a_reserved_one(self):
+        self.configure(pass_after_min=SECOND, reserve_after_min=2 * SECOND)
+        self.held()
+        first, _ = self.job('A')
+        original = self.stamp_of(first)
+        reserved, _ = self.job('F')
+        self.cancel(first)
+        time.sleep(2.3)                                  # F waited reserve_after_min: reserved
+        again, _ = self.job('A')
+        self.assertGreater(self.stamp_of(reserved), original)
+        self.assertEqual(self.stamp_of(again), self.stamp_of(reserved) + 1)
+        self.assertEqual(self.labels_in_order(), ['F', 'A'])
+
+    def test_the_key_ignores_options_before_the_command(self):
+        self.held()
+        first, _ = self.job('A', extra=('--max-wait', '900', '--kind', 'test'))
+        original = self.stamp_of(first)
+        self.job('B')
+        self.cancel(first)
+        again, _ = self.job('A', label='another label')
+        self.assertEqual(self.stamp_of(again), original)
+
+    def test_a_paused_project_still_waits_behind_active_ones(self):
+        fake = os.path.join(self.tmp, 'project-pause')
+        with open(fake, 'w') as handle:
+            handle.write('def paused_marker(cwd):\n    return "paused-project" in str(cwd)\n')
+        self.env['PROJECT_PAUSE_BIN'] = fake
+        paused = os.path.join(self.tmp, 'paused-project')
+        active = os.path.join(self.tmp, 'active-project')
+        os.makedirs(paused)
+        os.makedirs(active)
+        release = self.held()
+        first, _ = self.job('P', cwd=paused)
+        original = self.stamp_of(first)
+        self.cancel(first)
+        other, other_marker = self.job('X', cwd=active)
+        again, marker = self.job('P', cwd=paused)
+        self.assertEqual(self.stamp_of(again), original)
+        self.assertLess(original, self.stamp_of(other))
+        self.release(release)
+        self.assertEqual(again.wait(timeout=30), 0, again.stderr.read())
+        self.assertLess(self.started_at(other_marker), self.started_at(marker))
+
+
 if __name__ == '__main__':
     unittest.main()

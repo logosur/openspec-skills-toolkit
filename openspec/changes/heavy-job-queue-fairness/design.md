@@ -417,3 +417,9 @@ New tests (written first by the tasks; ids fixed in `tasks.md`):
 - **Overstay sweep (task 9).** At `short_max_s` the wrapper runs the same sweep as at a job's end (`reap_job`: SIGTERM,
   `reap_grace_s`, SIGKILL over the job's marked processes, its unit or scope), then waits for the command, records
   `overstay` and the ban, and exits 80 with `ended` code 80 in the ledger.
+- **Tombstone fields (task 10).** Besides `{key, original_ts, cancelled_ts, restores, reason}` (seconds), the tombstone
+  and `kept_turn` carry `original_ns`, the exact ticket stamp, so a restored ticket sorts exactly where the original
+  did. `keep_turn_window_min` 0 turns the kept turn off (no tombstone written or taken). A tombstone whose `restores`
+  reached `keep_turn_max_restores` is deleted and recorded as `turn-lost` with `why: restores` (an expired one with
+  `why: window`). SIGHUP is now handled while queued like SIGTERM and SIGINT (exit 129, `cancelled signal`, tombstone),
+  as D5 lists it; before, a SIGHUP killed the waiter without a record.

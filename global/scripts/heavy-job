@@ -713,9 +713,85 @@ def dead_ticket(directory, path, ts):
         pass
     if isinstance(info, dict) and info.get('job'):
         ledger('cancelled', info['job'], reason='dead-ticket')
+    if isinstance(info, dict) and all(info.get(k) is not None for k in ('cwd', 'argv', 'pool', 'weight')):
+        info['key'] = info.get('key') or job_key(info['cwd'], info['pool'], info['weight'], info['argv'])
+        tombstone_of_ticket(directory, info, ts, 'dead-ticket')
 
 
 ENQUEUE_RENAME_TRIES = 5
+TOMBSTONE_DIR = 'tombstones'
+
+
+def tombstone_path(directory, key):
+    return os.path.join(directory, TOMBSTONE_DIR, f'{key}.json')
+
+
+def write_tombstone(directory, key, original_ns, reason, restores=0, cancelled_ts=None):
+    """Remember that the job `key` left the queue of this pool unadmitted (design D5): `{key, original_ts, original_ns,
+    cancelled_ts, restores, reason}`, merged with a tombstone already there (the oldest origin, the most restores). Off
+    with `keep_turn_window_min` 0. Never raises."""
+    try:
+        if not key or fairness_settings().keep_turn_window_s <= 0:
+            return
+        path = tombstone_path(directory, key)
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        old = read_json(path)
+        if isinstance(old, dict) and isinstance(old.get('original_ns'), int):
+            original_ns = min(original_ns, old['original_ns'])
+            restores = max(restores, int(old.get('restores') or 0))
+        write_json(path, {'key': key, 'original_ts': original_ns / 1e9, 'original_ns': int(original_ns),
+                          'cancelled_ts': time.time() if cancelled_ts is None else cancelled_ts,
+                          'restores': int(restores), 'reason': reason})
+    except (OSError, TypeError, ValueError) as exc:
+        print(f'heavy-job: no pude guardar el turno de este trabajo: {exc}', file=sys.stderr)
+
+
+def tombstone_of_ticket(directory, info, ts_ns, reason):
+    """The tombstone of a ticket that leaves unadmitted: its key, and the origin it already carried if it had been
+    restored (`kept_turn`), else its own stamp."""
+    kept = info.get('kept_turn') if isinstance(info.get('kept_turn'), dict) else {}
+    original = kept.get('original_ns') if isinstance(kept.get('original_ns'), int) else ts_ns
+    write_tombstone(directory, info.get('key'), original, reason, int(kept.get('restores') or 0))
+
+
+def take_tombstone(directory, key, job_id, fair):
+    """Consume the tombstone of `key` at enqueue (design D5): (stamp in ns, kept_turn) for a re-request within
+    `keep_turn_window_min` with `restores` below `keep_turn_max_restores`, else None. Taken by renaming it to a name of
+    this process, so of two takers only one wins. The stamp is the original one, but never older than the newest live
+    priority or reserved ticket of the pool + 1 ns. An expired or used-up tombstone is deleted and recorded as
+    `turn-lost`."""
+    if not key or fair.keep_turn_window_s <= 0:
+        return None
+    path = tombstone_path(directory, key)
+    taken = f'{path}.taken-{os.getpid()}-{os.urandom(3).hex()}'
+    try:
+        os.rename(path, taken)
+    except OSError:
+        return None
+    record = read_json(taken)
+    try:
+        os.unlink(taken)
+    except OSError:
+        pass
+    if not isinstance(record, dict) or not isinstance(record.get('original_ns'), int):
+        return None
+    now = time.time()
+    restores = int(record.get('restores') or 0)
+    cancelled = record.get('cancelled_ts') if isinstance(record.get('cancelled_ts'), (int, float)) else 0
+    if now - cancelled > fair.keep_turn_window_s or restores >= fair.keep_turn_max_restores:
+        ledger('turn-lost', job_id, key=key, original_ts=record['original_ns'] / 1e9, cancelled_ts=cancelled,
+               restores=restores, why='window' if now - cancelled > fair.keep_turn_window_s else 'restores')
+        return None
+    stamp = record['original_ns']
+    for item in read_queue(directory, prune=False):
+        info = item['info']
+        t = ticket_of(info, item['ts'], info.get('weight', 1), info.get('pool') or CPU_POOL)
+        if (t.priority or policy.reserved(t, now, fair)) and item['ts'] >= stamp:
+            stamp = item['ts'] + 1
+    kept = {'original_ts': record['original_ns'] / 1e9, 'original_ns': record['original_ns'], 'restores': restores + 1}
+    ledger('kept-turn', job_id, key=key, original_ts=kept['original_ts'], restores=kept['restores'],
+           stamp=stamp / 1e9)
+    return stamp, kept
 
 
 def enqueue(directory, info, ts=None):
@@ -3371,7 +3447,15 @@ def acquire(weight, max_wait, no_wait, who=None, spec=None, job_id=None):
     if spec['name'] == SHORT_POOL:
         who['short'] = True
         who['repo'] = repo_key(who.get('cwd')) or ''
-    ticket = None if no_wait else enqueue(directory, dict(who, weight=weight, queued=now_iso(), pool=spec['name']))
+    stamp = None
+    if not no_wait:
+        kept = take_tombstone(directory, who['key'], job_id, fairness_settings())
+        if kept:
+            stamp, who['kept_turn'] = kept
+            print(f'heavy-job: este mismo trabajo salió de la cola hace poco: recupera su turno de llegada '
+                  f'({time.strftime("%H:%M:%S", time.localtime(stamp / 1e9))}).', file=sys.stderr)
+    ticket = None if no_wait else enqueue(directory, dict(who, weight=weight, queued=now_iso(), pool=spec['name']),
+                                          stamp)
     _WAITING.clear()
     _WAITING.update(job=job_id, who=who, pool=spec['name'], weight=weight, ticket=ticket)
     if ticket is not None:
@@ -3838,15 +3922,26 @@ def cloud_stop_note(pid):
 def left_queue(reason):
     """Record that the job this process queues for leaves the queue unadmitted (`reason`: signal, max-wait, cloud,
     need-timeout). Once: the record is dropped with the waiting state."""
+    ticket = _WAITING.get('ticket')
+    if ticket and reason in ('signal', 'max-wait'):
+        # a waiter that gave up or was stopped keeps its turn for a re-request (design D5); a cloud stop and a
+        # need-memory timeout do not
+        tombstone_of_ticket(os.path.dirname(queue_path_of(ticket)), ticket.get('info') or {}, ticket['ts'], reason)
     if not _WAITING.get('job'):
+        _WAITING.clear()
         return
     job = _WAITING['job']
     _WAITING.clear()
     ledger('cancelled', job, reason=reason)
 
 
+def queue_path_of(ticket):
+    """The queue directory of a ticket (its pool's `queue/`)."""
+    return os.path.dirname(ticket['path'])
+
+
 def stopped_while_waiting(signum, _frame):
-    """SIGTERM/SIGINT while queued: say why if cloud-tests stopped it, then leave (the ticket goes with the process)."""
+    """SIGTERM/SIGINT/SIGHUP while queued: say why if cloud-tests stopped it, then leave (the ticket goes with the process)."""
     note = cloud_stop_note(os.getpid())
     if note:
         left_queue('cloud')
@@ -4490,7 +4585,7 @@ def cmd_run(args):
             die(f'heavy-job: no encuentro el comando {args.cmd[0]!r}', 127)
         except PermissionError:
             die(f'heavy-job: no se puede ejecutar {args.cmd[0]!r}', 126)
-    for signum in (signal.SIGINT, signal.SIGTERM):
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, stopped_while_waiting)
     ask_priority_for_self(args)
     job_id = getattr(args, 'detached_id', None) or new_job_id()
@@ -4636,7 +4731,7 @@ def cmd_hold(args):
             die(f'heavy-job: no encuentro el comando {args.cmd[0]!r}', 127)
         except PermissionError:
             die(f'heavy-job: no se puede ejecutar {args.cmd[0]!r}', 126)
-    for signum in (signal.SIGINT, signal.SIGTERM):  # exec resets them for the command
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # exec resets them for the command
         signal.signal(signum, stopped_while_waiting)
     ask_priority_for_self(args)
     job_id = new_job_id()

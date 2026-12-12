@@ -274,7 +274,7 @@ Parallel groups:
 
 ## 10. R4: kept turn
 
-- [ ] 10.1 Tests first, in `T/test_heavy_job_fairness.py`:
+- [x] 10.1 Tests first, in `T/test_heavy_job_fairness.py`:
   - `KeepTurnTest`:
     - `test_a_cancelled_job_requested_again_gets_its_original_stamp`;
     - `test_another_label_is_the_same_job`;
@@ -289,7 +289,7 @@ Parallel groups:
     - `test_a_restored_ticket_never_lands_ahead_of_a_reserved_one`;
     - `test_the_key_ignores_options_before_the_command`;
     - `test_a_paused_project_still_waits_behind_active_ones`.
-- [ ] 10.2 In `H`:
+- [x] 10.2 In `H`:
   - add `job_key()`;
   - write tombstones in `stopped_while_waiting` (not for 76), at the `--max-wait` exit and in the `read_queue` pruning
     (only with full info);
