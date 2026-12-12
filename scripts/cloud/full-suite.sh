@@ -58,6 +58,8 @@ main() {
   run_step "validate catalog" python3 scripts/validate-toolkit.py
   run_step "privacy check tests" python3 -m unittest scripts/test_privacy_check.py
   run_step "privacy check" python3 scripts/privacy-check.py
+  run_step "behaviour contracts check" python3 -m scripts.toolkit.behavior_check check --base origin/main --cloud
+  run_step "behaviour contracts run" python3 -m scripts.toolkit.behavior_check run --all
   run_step "toolkit tests (discover)" python3 -m unittest discover -s scripts/toolkit/tests -t .
   run_step "try from zero" bash examples/override-full/try.sh
   summary

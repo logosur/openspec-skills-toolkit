@@ -63,6 +63,18 @@ else
   echo "cloud setup: claude absent (the real-CLI canary tests of the fallback launcher are skipped)"
 fi
 
+# The behaviour contracts compare a change with the base branch (`behavior_check check --base origin/main`). Best
+# effort and never fatal here: a single-branch or shallow clone may lack it, and then the check itself fails loudly
+# ("base not found"), it never passes without comparing.
+if ! git rev-parse -q --verify origin/main >/dev/null 2>&1; then
+  git fetch -q origin main:refs/remotes/origin/main 2>/dev/null ||
+    echo "cloud setup: warning: origin/main could not be fetched; the behaviour-contract check will fail" >&2
+fi
+if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
+  git fetch -q --unshallow origin 2>/dev/null ||
+    echo "cloud setup: warning: shallow clone; the behaviour-contract check may not find the merge-base" >&2
+fi
+
 # One diagnostic line: who runs the suite and whether bubblewrap can create the namespaces the sandbox tests need.
 if command -v bwrap >/dev/null 2>&1; then
   if bwrap --ro-bind / / true >/dev/null 2>&1; then bwrap_state="works"; else bwrap_state="cannot create namespaces"; fi
