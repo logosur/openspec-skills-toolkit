@@ -890,8 +890,10 @@ def slot_is_held(directory, i):
         os.close(handle)
 
 
-def fd_holders(directory, i):
-    """Pids (of this uid) that have the slot lock file open."""
+def fd_holders(directory, i, job_id=None):
+    """Pids (of this uid) that have the slot lock file open. With `job_id` (the job the slot's json names), a process
+    marked with another job's HEAVY_JOB_ID is left out: a demoted job's command still has the lock files of the slots
+    it gave back open, with no lock on them (design D4)."""
     target = lock_path(directory, i)
     pids = []
     for name in os.listdir('/proc'):
@@ -905,6 +907,8 @@ def fd_holders(directory, i):
                     break
         except OSError:
             continue
+    if job_id:
+        pids = [pid for pid in pids if (_environ_of(pid) or {}).get('HEAVY_JOB_ID') in (None, job_id)]
     return pids
 
 
@@ -2379,7 +2383,9 @@ def pool_state(spec):
         entry = {'slot': i, 'shown': spec['offset'] + i, 'pool': spec['name'], 'held': held,
                  'holder': info if held else None}
         if held:
-            entry['fd_holders'] = fd_holders(directory, i)
+            entry['fd_holders'] = fd_holders(directory, i, (info or {}).get('job_id'))
+            if info and info.get('mode') == 'hold' and spec['n'] >= 2 and len(info.get('slots') or []) >= spec['n']:
+                info['no_demote'] = True     # a full-pool hold has no wrapper to give slots back (design D4)
         elif info is not None:
             stale.append({'slot': i, 'shown': spec['offset'] + i, 'info': info})
         slots.append(entry)
@@ -2681,6 +2687,11 @@ def holder_text(entry):
         parts.append(f'(desacoplado {info["detached"]})')
     if isinstance(info.get('yield_requested_ts'), (int, float)):
         parts.append('(se le pidió ceder el hueco' + (' y no lo ha cedido a tiempo: yield-late)' if info.get('yield_late') else ')'))
+    if info.get('demoted_from'):
+        parts.append(f'(ocupaba los {info["demoted_from"]} huecos y dejó los demás a la cola hace '
+                     f'{age_text(info.get("demoted_at"))}: demoted)')
+    if info.get('no_demote'):
+        parts.append('(hold de todos los huecos: no se puede reducir, no-demote)')
     text = ' '.join(parts)
     if info.get('argv'):
         text += ': ' + ' '.join(info['argv'])[:120]
@@ -2818,8 +2829,8 @@ def print_pool(pool, title):
     for item in pool['stale']:
         print(f'  (json obsoleto ignorado en el hueco {item.get("shown", item["slot"])}: pid {item["info"].get("pid")})')
     if pool['queue']:
-        print(f'Cola de espera{title} (por orden de llegada, con los de proyectos en pausa detrás; solo el primero '
-              'puede arrancar):')
+        print(f'Cola de espera{title} (por orden de llegada, con los de proyectos en pausa detrás; arranca el primero, '
+              'y en compilar y tests quien lleva rato esperando adelanta al que no puede arrancar):')
         for entry in pool['queue']:
             print(f'  {queue_line(entry)}')
     else:
@@ -3834,22 +3845,78 @@ def yield_due(state, mine, config, now, track, cache=None):
     return any(repo_key((item.get('info') or {}).get('cwd'), cache) != mine for item in state.get('queue') or [])
 
 
-def wait_for_exit(proc, args, spec, directory, slots, info):
+def demotion_due(spec, directory, slots, info, fair):
+    """True when a full-pool run (weight = pool size >= 2) has held every slot for `full_pool_hold_max_min` and its pool's
+    queue has a live ticket (design D4)."""
+    if fair.full_pool_hold_max_s <= 0 or spec['n'] < 2 or len(slots) < spec['n']:
+        return False
+    started = info.get('started_ts')
+    if not isinstance(started, (int, float)) or time.time() - started < fair.full_pool_hold_max_s:
+        return False
+    return bool(read_queue(directory, prune=False))
+
+
+def demote(spec, directory, slots, fds, info):
+    """Give back every slot but the first while the command runs on: the slot jsons go, the first one says `weight: 1`,
+    `demoted_from` and `demoted_at`, and the locks are released with LOCK_UN (the command keeps open, unlocked
+    duplicates of the lock files) and closed. `slots` and `fds` keep only the first slot. Never signals the command."""
+    n = len(slots)
+    keep, give, give_fds = slots[0], slots[1:], fds[1:]
+    for i in give:
+        remove_info(directory, i, info.get('pid'))
+    info.update(weight=1, slots=[keep], slot=keep, shown_slots=[spec['offset'] + keep], demoted_from=n,
+                demoted_at=now_iso())
+    write_info(directory, keep, info)
+    for handle in give_fds:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+        finally:
+            os.close(handle)
+    del slots[1:]
+    del fds[1:]
+    ledger('demoted', info.get('job_id'), **{'from': n, 'to': 1})
+    label = info.get('label') or ' '.join(info.get('argv') or [])[:60]
+    log_intervention(f'demoted: job {info.get("job_id")} «{label}» ({info.get("project") or "?"}) held all {n} slots of '
+                     f'its pool past full_pool_hold_max_min with a job waiting; it keeps slot {spec["offset"] + keep} '
+                     'and runs on')
+    print(f'heavy-job: este trabajo ocupaba los {n} huecos y hay trabajos esperando: sigue en marcha con un solo hueco '
+          f'({spec["offset"] + keep}) y deja los demás a la cola.', file=sys.stderr)
+
+
+def wait_for_exit(proc, args, spec, directory, slots, info, fds=None):
     """`proc.wait()`. A resumable detached job under an enabled yield is also looked at every YIELD_POLL_S: when
     `yield_due` says so the runner writes HEAVY_JOB_YIELD_FILE once and records when in the holder's json, so `status`
-    can say `yield-late` if the job does not stop in time. Nothing is ever killed; any error here is ignored."""
+    can say `yield-late` if the job does not stop in time. A full-pool run (with its slot `fds`) is looked at every
+    DEMOTE_POLL_S ($HEAVY_JOB_DEMOTE_POLL): once `demotion_due`, it is demoted, once. Nothing is ever killed; any error
+    here is ignored."""
     config = watch_setting('yield')
     yield_file = os.environ.get('HEAVY_JOB_YIELD_FILE')
-    if not getattr(args, 'resumable', False) or not config['enabled'] or not yield_file:
+    yielding = bool(getattr(args, 'resumable', False) and config['enabled'] and yield_file)
+    fair = fairness_settings()
+    demoting = fds is not None and spec['n'] >= 2 and len(slots) >= spec['n'] and fair.full_pool_hold_max_s > 0
+    if not yielding and not demoting:
         return proc.wait()
-    poll = float(os.environ.get('HEAVY_JOB_YIELD_POLL', YIELD_POLL_S))
+    polls = []
+    if yielding:
+        polls.append(float(os.environ.get('HEAVY_JOB_YIELD_POLL', YIELD_POLL_S)))
+    if demoting:
+        polls.append(float(os.environ.get('HEAVY_JOB_DEMOTE_POLL', policy.DEMOTE_POLL_S)))
+    poll = max(0.05, min(polls))
     mine, cache, track = repo_key(os.getcwd()), {}, {}
     while True:
         try:
             return proc.wait(timeout=poll)
         except subprocess.TimeoutExpired:
             pass
-        if os.path.exists(yield_file):
+        if demoting:
+            try:
+                if demotion_due(spec, directory, slots, info, fair):
+                    demoting = False
+                    demote(spec, directory, slots, fds, info)
+            except Exception as exc:
+                demoting = False
+                print(f'heavy-job: no pude dejar los huecos de más: {exc}', file=sys.stderr)
+        if not yielding or os.path.exists(yield_file):
             continue
         try:
             now = time.time()
@@ -4340,7 +4407,7 @@ def cmd_run(args):
     # Only now: the collector reaps every zombie child but the command, so no helper of this process (build_info runs
     # git) may be alive while it runs, or its Popen would read a reaped status as exit code 0.
     collector = start_collector(proc.pid) if adopted else None
-    code = wait_for_exit(proc, args, spec, directory, slots, info)
+    code = wait_for_exit(proc, args, spec, directory, slots, info, fds)
     if collector is not None:
         collector()
     if guard_w is not None:
