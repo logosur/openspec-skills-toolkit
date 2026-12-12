@@ -150,6 +150,15 @@ class TestSelfTest(Base):
         self.assertHomeEmpty()
 
 
+class TestSelfTestSandbox(Base):
+    def test_the_sandbox_keeps_the_heavy_job_history_ledger_inside_it(self):
+        sandbox = self.mkdir('selftest')
+        env = self.module().self_test_heavy_job_env(sandbox)
+        self.assertEqual(sorted(env), ['HEAVY_JOB_DIR', 'HEAVY_JOB_HISTORY'])
+        for name, path in env.items():
+            self.assertEqual(os.path.commonpath([sandbox, path]), sandbox, f'{name} escapes the self-test sandbox')
+
+
 class TestConfig(Base):
     def test_defaults_exclude_nothing(self):
         m = self.module()
