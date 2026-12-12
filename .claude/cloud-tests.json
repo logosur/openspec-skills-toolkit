@@ -4,12 +4,14 @@
   "suites": {
     "full": {
       "command": "bash scripts/cloud/setup.sh && bash scripts/cloud/full-suite.sh",
-      "timeout_min": 45,
+      "timeout_min": 60,
       "equivalent_to": "python3 -m unittest discover -s scripts/toolkit/tests -t . (the whole gate: validator and privacy check with their tests, the installer, contract, drift and equivalence tests, and the from-zero try-out)",
       "local_commands": [
         "bash scripts/cloud/full-suite.sh",
         "python3 -m unittest discover -s scripts/toolkit/tests -t .",
-        "bash examples/override-full/try.sh"
+        "bash examples/override-full/try.sh",
+        "python3 -m scripts.toolkit.behavior_check run --all",
+        "python3 -m scripts.toolkit.behavior_check run --base origin/main"
       ],
       "preflight": [
         "python3 scripts/validate-toolkit.py",
@@ -55,7 +57,9 @@
       "python3 -m unittest scripts/test_validate_toolkit.py",
       "python3 scripts/validate-toolkit.py",
       "python3 -m unittest scripts/test_privacy_check.py",
-      "python3 scripts/privacy-check.py"
+      "python3 scripts/privacy-check.py",
+      "python3 -m scripts.toolkit.behavior_check check --base origin/main --cloud",
+      "python3 -m scripts.toolkit.behavior_check run --base origin/main"
     ],
     "full_on": [
       "install.sh",
