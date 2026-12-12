@@ -3804,6 +3804,25 @@ def acquire(weight, max_wait, no_wait, who=None, spec=None, job_id=None):
 _WAITING = {}
 
 
+def waits_mark(reason):
+    """Account the time since the last mark to the block reason of that stretch (`_WAITING['waits']`, seconds per
+    reason) and start a new stretch for `reason` (None: no new stretch). The ledger's `admitted` and `cancelled` carry the
+    sums (design D8)."""
+    now = time.monotonic()
+    previous = _WAITING.get('wait_mark')
+    if previous:
+        waits = _WAITING.setdefault('waits', {})
+        waits[previous[1]] = waits.get(previous[1], 0.0) + max(0.0, now - previous[0])
+    _WAITING['wait_mark'] = (now, reason) if reason else None
+
+
+def waits_fields():
+    """{'waits': {reason: seconds}} for a ledger event, or {} when the job never waited (a stretch under 0.05 s is not
+    a wait)."""
+    waits = {reason: round(seconds, 1) for reason, seconds in (_WAITING.get('waits') or {}).items() if seconds >= 0.05}
+    return {'waits': waits} if waits else {}
+
+
 def ledger_queued(who, pool, weight, ts):
     mode = 'detached' if who.get('detached') else who.get('mode')
     ledger('queued', who.get('job'), key=who.get('key'), pool=pool, kind=who.get('kind'), weight=weight,
@@ -4044,7 +4063,8 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                         pressure_wait_mark(False, IO_WAIT_FILE)     # only an admission that passed the rule restarts it
                     if ios['admission_disk_min_free_gib'] > 0 or ios['admission_disk_min_free_pct'] > 0:
                         pressure_wait_mark(False, DISK_WAIT_FILE)
-                    ledger('admitted', job_id, slots=[spec['offset'] + i for i in slots],
+                    waits_mark(None)
+                    ledger('admitted', job_id, slots=[spec['offset'] + i for i in slots], **waits_fields(),
                            **({'io_escape': True} if escaped else {}))
                     _WAITING.clear()
                     return fds, slots, directory, weight
@@ -4059,6 +4079,7 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                 disk_timeout_exit(block, time.monotonic() - disk_since)
         else:
             disk_since = None
+        waits_mark(block['reason'])
         reserved_now = me is not None and policy.reserved(me, time.time(), fair)
         passable_now = passes and not reserved_now and block['reason'] != 'queue' and fair.pass_after_s > 0 and \
             any(policy.waited(t, now) >= fair.pass_after_s for t in policy_tickets(behind, spec['name']))
@@ -4316,8 +4337,10 @@ def left_queue(reason):
         _WAITING.clear()
         return
     job = _WAITING['job']
+    waits_mark(None)
+    waits = waits_fields()
     _WAITING.clear()
-    ledger('cancelled', job, reason=reason)
+    ledger('cancelled', job, reason=reason, **waits)
 
 
 def queue_path_of(ticket):

@@ -108,7 +108,7 @@ Parallel groups:
   scenario of R4.1 and R4.2, and «sin lectura» with the sandbox defaults.
   - R4.1, R4.2. Files: `H`, `T/test_heavy_job_io.py`.
   - Check: `… -k IoStatusTest`.
-- [ ] 7.2 `waits` accumulated in `wait_for_turn`, kept in `_WAITING`, written on `admitted` and `cancelled`;
+- [x] 7.2 `waits` accumulated in `wait_for_turn`, kept in `_WAITING`, written on `admitted` and `cancelled`;
   `io_escape` on `admitted`. Class `IoLedgerTest`: the two ledger scenarios of R5.1.
   - R5.1. Files: `H`, `T/test_heavy_job_io.py`.
   - Check: `… -k IoLedgerTest`.

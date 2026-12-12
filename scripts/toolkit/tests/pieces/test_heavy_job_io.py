@@ -861,5 +861,59 @@ class IoStatusTest(IoCase):
         self.assertNotIn('io_wait', self.status('--json')['admission'])
 
 
+class IoLedgerTest(IoCase):
+    """R5.1: the ledger's `admitted` and `cancelled` events carry the seconds a job waited for each block reason, and
+    `admitted` says when the job came in through the I/O escape."""
+
+    def test_the_ledger_knows_why_a_job_waited(self):
+        self.config_piece(admission_io_full_max_pct=30)
+        self.set_io(45)
+        waiter = self.spawn('run', '--', 'true')
+        time.sleep(3.0)
+        self.set_io(5)
+        waiter.communicate(timeout=30)
+        self.assertEqual(waiter.returncode, 0)
+        admitted = self.events('admitted')[-1]
+        self.assertGreaterEqual(admitted['waits']['io-pressure'], 2)
+        self.assertLess(admitted['waits']['io-pressure'], 20)
+        self.assertNotIn('io_escape', admitted)
+
+    def test_a_cancelled_job_keeps_its_waits(self):
+        self.config_piece(admission_disk_min_free_gib=5)
+        self.set_disk({self.work: (1, 100, 1)})
+        waiter = self.spawn('run', '--', 'true')
+        self.wait_for(lambda: (self.tickets().get(waiter.pid) or {}).get('reason') == 'disk', 'the disk wait')
+        time.sleep(3.0)
+        os.kill(waiter.pid, signal.SIGTERM)
+        waiter.communicate(timeout=30)
+        cancelled = self.events('cancelled')[-1]
+        self.assertEqual(cancelled['reason'], 'signal')
+        self.assertGreaterEqual(cancelled['waits']['disk'], 2)
+
+    def test_the_time_goes_to_the_reason_of_each_stretch(self):
+        self.config_piece(admission_io_full_max_pct=30, admission_disk_min_free_gib=5)
+        self.set_io(45)
+        waiter = self.spawn('run', '--', 'true')
+        time.sleep(1.5)
+        self.set_io(5)
+        self.set_disk({self.work: (1, 100, 1)})
+        time.sleep(1.5)
+        self.set_disk({self.work: (50, 100, 1)})
+        waiter.communicate(timeout=30)
+        waits = self.events('admitted')[-1]['waits']
+        self.assertGreaterEqual(waits['io-pressure'], 1.0)
+        self.assertGreaterEqual(waits['disk'], 1.0)
+
+    def test_an_escape_is_marked_and_a_job_with_no_wait_has_no_waits(self):
+        self.assertEqual(self.hj('run', '--', 'true').returncode, 0)
+        self.assertNotIn('waits', self.events('admitted')[-1])
+        self.config_piece(admission_io_full_max_pct=30, admission_io_escape_after_min=0.02)
+        self.set_io(80)
+        self.assertEqual(self.hj('run', '--', 'true', timeout=60).returncode, 0)
+        admitted = self.events('admitted')[-1]
+        self.assertIs(admitted['io_escape'], True)
+        self.assertGreaterEqual(admitted['waits']['io-pressure'], 1)
+
+
 if __name__ == '__main__':
     unittest.main()
