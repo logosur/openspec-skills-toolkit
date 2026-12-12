@@ -60,6 +60,27 @@ What happens on a switch (claude-sessions-sync calls `detect` on every pass; it 
      listed in the live event (`switch_notice`: the text must be one of `notice_forms(row)`, which is built from the same
      functions as the lines `mine` prints, so changing a text here changes what the brake accepts), and blocks any other
      automated prompt as before.
+  4g. Remote Control (2026-12-11): at the logout the app switches it off for every session that had it ("Disabling
+     remote control for session local_<id>" in its log) and switches it back on only when the session runs its next
+     turn. An open, idle session that no kind above lists ran none, so it stayed unreachable from his phone, and the
+     app's set_remote_control refuses a session without a turn. Such a session is listed with the kind "remote" and
+     gets remote_text(): only a one-word answer, so the turn re-links it. Only while the app would re-enable it (its
+     record's remoteControlUserEnabled, else the app's default preference) and until an "Enabling" line for it appears
+     after the logout. Paused projects as in 4f, with PAUSED_REMOTE_NOTE. Each such send starts a cold process, so they
+     pass an admission like the supervisor's RC wakes (lib/supervisor/rc.py): never one its supervisor restores itself
+     (the sessions `supervisor-lock rc` covers), none idle for more than `remote.recent_h` h, at most
+     `remote.max_per_switch` per switch, most recent first, none on a limited or small-plan account; and `mine` never
+     lists them: `remote-next` hands them out `remote.per_pass` every `remote.pass_min` min, each pass only if
+     `heavy-job memory --need` says GO, for `remote.loop_min` min. A row not woken stays in the event as deferred, with
+     its reason, and `audit` does not count it as a difference.
+  4h. `audit` (read-only) compares what the switch should have kept: the records in every account folder, the count
+     the app loaded, activity of the listed sessions after the claim, Remote Control, the Code-tab sidebar (sections he
+     made, the sessions filed in them, the grouping of the list) and the projects order; `sidebar-plan` says what to
+     create. The resume task and the revive task's rescue run `audit --notify` after `done`. A scheduled task cannot
+     file other sessions without a dialog, so a non-paused supervisor's watcher text (supervisor_text) asks it to take
+     the plan with `sidebar-plan --claim` (one session at a time, `sidebar.claim_min`) and close it with `--applied`;
+     only when nobody applied it `sidebar.apply_grace_min` minutes after the switch is he told (a late timer audits
+     again).
   5. Nothing starts a session by itself after a switch, so `arm` leaves the app's own scheduled task
      `account-switch-resume` ready in the scheduled-tasks.json of every account/org folder except the active one:
      one-shot, enabled, never run, fireAt already past, saved in Bypass permissions. The app loads the new
@@ -105,6 +126,16 @@ What happens on a switch (claude-sessions-sync calls `detect` on every pass; it 
                                                 are left, with the text of each
   account-switch done [--force]                 the claiming session marks the event finished (only the claimant)
   account-switch release                        the claimant gives the event back so another session takes it
+  account-switch audit [--json] [--notify]      read-only: is everything as before the last switch (records, the app's
+                                                load, resumed sessions, Remote Control, sidebar, projects order)?
+                                                exit 0 equal, 1 differences, 2 could not check; the result is kept in
+                                                the event for `status`; --notify tells him when there are differences
+  account-switch sidebar-plan [--json] [--claim | --applied] [--session ID]
+                                                what to create so the new account's Code-tab sidebar matches the
+                                                previous one (sections, the sessions filed in them, view); read-only
+                                                unless --claim (the plan for this session alone) or --applied
+  account-switch remote-next [--json] [--wait S] [--session ID]
+                                                the claimant's next "remote" sessions to wake (SEND), WAIT or NONE
 """
 import argparse
 import calendar
@@ -142,7 +173,30 @@ def _toolkit_config(piece, defaults):
 # The resume marker and its windows must equal cross-project-message-gate's, so both read the supervision piece.
 _SWITCH = _toolkit_config("supervision", {"account_switch_marker": "[cambio de cuenta]", "account_switch_ttl_s": 6 * 3600,
                                           "account_switch_claim_window_s": 30 * 60, "message_exceptions": []})
-_MACHINE = _toolkit_config("account-switch", {"task_cwd": "~", "task_name": "Reanudar las sesiones tras un cambio de cuenta"})
+_REMOTE_DEFAULTS = {"recent_h": 72, "max_per_switch": 6, "per_pass": 2, "pass_min": 2, "need_pct": 3, "loop_min": 15,
+                    "skip_on_small_plan": True}
+_SIDEBAR_DEFAULTS = {"apply_grace_min": 30, "claim_min": 15}
+_MACHINE = _toolkit_config("account-switch", {"task_cwd": "~", "task_name": "Reanudar las sesiones tras un cambio de cuenta",
+                                              "remote": dict(_REMOTE_DEFAULTS), "sidebar": dict(_SIDEBAR_DEFAULTS)})
+
+
+def _sub_config(name, defaults):
+    """One object of the account-switch piece (`remote`, `sidebar`): each of its keys whose value has the default's type
+    (true/false for a switch, a number >= 0 for the rest) over the default. A wrong value never raises."""
+    got = _MACHINE.get(name) if isinstance(_MACHINE.get(name), dict) else {}
+    out = {}
+    for key, default in defaults.items():
+        value = got.get(key)
+        if isinstance(default, bool):
+            ok = isinstance(value, bool)
+        else:
+            ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
+        out[key] = value if ok else default
+    return out
+
+
+REMOTE = _sub_config("remote", _REMOTE_DEFAULTS)     # admission of the "remote" wakes, see remote-next
+SIDEBAR = _sub_config("sidebar", _SIDEBAR_DEFAULTS)  # who applies the sidebar plan and when he is told
 APP_SESSIONS = os.environ.get("ACCOUNT_SWITCH_APP_SESSIONS") or os.path.join(HOME, ".config", "Claude",
                                                                              "claude-code-sessions")
 # The app's own log: one line per session it closes, "<local time> [info] [CCD] Session local_<id> torn down with N live
@@ -699,14 +753,286 @@ def refresh_tasks(event, own_cli=None):
     return added
 
 
+def refresh_listed(event, own_cli=None):
+    """refresh_tasks() and refresh_remote(), both always run; True when either added a row."""
+    added = refresh_tasks(event, own_cli)
+    return refresh_remote(event, own_cli) or added
+
+
 def refreshed_event(own_cli=None):
-    """The current event with the "tasks" sessions of refresh_tasks() persisted under the event lock (so mine, done,
-    status and a second claimer see the same list), or None. Does nothing to a finished or stale event."""
+    """The current event with the "tasks" and "remote" sessions of refresh_listed() persisted under the event lock (so
+    mine, done, status and a second claimer see the same list), or None. Does nothing to a finished or stale event."""
     with locked():
         event = load(EVENT, None)
-        if event and not event.get("done") and not event_expired(event) and refresh_tasks(event, own_cli):
+        if event and not event.get("done") and not event_expired(event) and refresh_listed(event, own_cli):
             save(EVENT, event)
         return event
+
+
+# ------------------------------------------------------------------ Remote Control lost at the logout (kind "remote")
+#
+# 2026-12-11: at the logout of the old account the app writes "Disabling remote control for session local_<id>" for
+# every session that had Remote Control, and gives it back ("Enabling remote control for session local_<id>",
+# `[rcAutoEnable] verdict: enable=true source=explicit_pref`) only when the session runs its next turn. A session that
+# none of the other kinds lists (not cut, no live task, no watcher role) runs no turn, so it stays unreachable from his
+# phone; `set_remote_control` answers that it needs an active session. Kind "remote": a very short message whose only
+# purpose is that turn. Same reading of the app log as the "tasks" kind.
+
+LOG_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\S* (.*)$")
+RC_OFF = re.compile(r"\bDisabling remote control for session (local_[0-9A-Za-z_-]+)")
+RC_ON = re.compile(r"\bEnabling remote control for session (local_[0-9A-Za-z_-]+)")
+RC_FAILED = re.compile(r"\b(?:Failed to|Cannot) toggle remote control for (local_[0-9A-Za-z_-]+)")
+LOGOUT = re.compile(r"\[LocalSessionManager\] Account logged out|\[account\] Navigated to /logout")
+APP_INIT = re.compile(r"\[LocalSessionManager\] Initialization succeeded\b.*?\baccountId=([0-9A-Za-z_-]+), "
+                      r"orgId=([0-9A-Za-z_-]+), existingSessions=(\d+)")
+LOGOUT_BEFORE = 60 * 60   # the logout of the old account is looked for this far before the switch: signing in takes time
+LOGOUT_BURST = 30         # the "Disabling" lines of the logout are written within this of it
+APP_CONFIG = os.environ.get("ACCOUNT_SWITCH_APP_CONFIG") or os.path.join(os.path.dirname(APP_SESSIONS),
+                                                                         "claude_desktop_config.json")
+_APP_LINES = {}
+
+
+def _log_epoch(stamp):
+    try:
+        return time.mktime(time.strptime(stamp, "%Y-%m-%d %H:%M:%S"))
+    except (ValueError, OverflowError):
+        return None
+
+
+def app_log_since(since):
+    """[(epoch, text)] of the app log's lines stamped at or after `since`, oldest first. Read from the end and only back
+    to `since`; when the current log starts later, its rotated copy (main1.log next to it) is read too. Lines in another
+    format are skipped. A missing or unreadable log gives []: never raises. Cached per process while the log is unchanged."""
+    try:
+        st = os.stat(APP_LOG)
+        key = (APP_LOG, st.st_size, st.st_mtime_ns, int(since))
+    except OSError:
+        return []
+    if key in _APP_LINES:
+        return list(_APP_LINES[key])
+    base, ext = os.path.splitext(APP_LOG)
+    out = []
+    for path in (APP_LOG, base + "1" + ext):
+        reached = False
+        try:
+            for raw in _lines_backwards(path):
+                m = LOG_LINE.match(raw.decode("utf-8", errors="replace"))
+                at = _log_epoch(m.group(1)) if m else None
+                if at is None:
+                    continue
+                if at < since:
+                    reached = True
+                    break
+                out.append((at, m.group(2)))
+        except OSError:
+            break
+        if reached:
+            break
+    out.reverse()
+    _APP_LINES[key] = out
+    return list(out)
+
+
+def logout_moment(event, lines=None):
+    """Epoch of the old account's logout before this switch (the app log's last logout line within LOGOUT_BEFORE), or
+    None when the log does not show it."""
+    lines = app_log_since(event["at"] - LOGOUT_BEFORE) if lines is None else lines
+    found = [at for at, text in lines if at <= event["at"] + 5 and LOGOUT.search(text)]
+    return max(found) if found else None
+
+
+def rc_lost_at_logout(event, lines=None):
+    """{local session id: epoch} of the sessions whose Remote Control the app switched off at the logout of this switch.
+    Anchored on the logout line; without it, on the last burst of "Disabling" lines before the switch."""
+    lines = app_log_since(event["at"] - LOGOUT_BEFORE) if lines is None else lines
+    off = [(at, m.group(1)) for at, text in lines for m in [RC_OFF.search(text)] if m and at <= event["at"] + 5]
+    if not off:
+        return {}
+    anchor = logout_moment(event, lines)
+    if anchor is not None:
+        window = (anchor - 5, anchor + LOGOUT_BURST)
+    else:
+        last = max(at for at, _ in off)
+        window = (last - LOGOUT_BURST, last)
+    return {sid: at for at, sid in off if window[0] <= at <= window[1]}
+
+
+def rc_restored(event, lines=None):
+    """The local ids whose Remote Control the app gave back after this switch's logout: an "Enabling" line after it and
+    no later "Failed to toggle" / "Cannot toggle" line for the same session."""
+    lines = app_log_since(event["at"] - LOGOUT_BEFORE) if lines is None else lines
+    start = logout_moment(event, lines) or event["at"] - TASKS_BEFORE
+    on, failed = {}, {}
+    for at, text in lines:
+        if at < start:
+            continue
+        for regex, into in ((RC_ON, on), (RC_FAILED, failed)):
+            m = regex.search(text)
+            if m:
+                into[m.group(1)] = at
+    # a failure stamped in the same second as the attempt follows it: the attempt failed
+    return {sid for sid, at in on.items() if sid not in failed or failed[sid] < at}
+
+
+def rc_wanted(rec):
+    """The app's own setting for this session: its record's `remoteControlUserEnabled` (False: he switched it off),
+    or, when the record says nothing, the app's default `preferences.ccRemoteControlDefaultEnabled`
+    (claude_desktop_config.json). The app re-enables Remote Control on a session's next turn by that preference
+    (`rcAutoEnable … source=explicit_pref`), so a session it would not re-enable is never woken for it."""
+    own = rec.get("remoteControlUserEnabled")
+    if isinstance(own, bool):
+        return own
+    prefs = load(APP_CONFIG, {})
+    prefs = prefs.get("preferences") if isinstance(prefs, dict) else None
+    return not (isinstance(prefs, dict) and prefs.get("ccRemoteControlDefaultEnabled") is False)
+
+
+REMOTE_REASONS = {
+    "supervisor": "su supervisora le devuelve el Remote Control, con su propia admisión",
+    "old": "llevaba días sin actividad: lo recupera sola en su próximo turno",
+    "cap": "fuera del cupo de avisos de este cambio",
+    "memory": "aplazada por memoria (heavy-job)",
+    "plan": "la cuenta nueva es de un plan pequeño",
+    "limit": "la cuenta nueva está sin uso",
+    "time": "se acabó el tiempo de la tanda de avisos",
+}
+FINAL_REASONS = ("supervisor", "old", "time")   # never queued again; the others can be, when the cause goes away
+SUPERVISOR_LIB = os.environ.get("ACCOUNT_SWITCH_SUPERVISOR_LIB") or os.path.join(
+    os.path.dirname(os.path.realpath(__file__)), "lib")
+HEAVY_JOB = os.environ.get("ACCOUNT_SWITCH_HEAVY_JOB", os.path.join(HOME, ".claude", "scripts", "heavy-job"))
+
+
+def supervised_rc_ids():
+    """The local ids whose Remote Control their supervisor gives back itself: exactly the sessions `supervisor-lock rc`
+    covers (rc.wanted(): option `remote_control_always` on, project neither paused nor in fallback mode). Asked in a
+    child process, read-only, so a broken or missing supervision module costs nothing: empty when it is not installed
+    or the option is off, None when the answer could not be had."""
+    if not os.path.isfile(os.path.join(SUPERVISOR_LIB, "supervisor", "rc.py")):
+        return set()
+    code = ("import json, sys; sys.path.insert(0, sys.argv[1]); from supervisor import rc, settings; "
+            "print(json.dumps(sorted({r['session_id'] for r in rc.wanted()}) if settings.RC_ALWAYS else []))")
+    try:
+        out = subprocess.run([sys.executable, "-c", code, SUPERVISOR_LIB], capture_output=True, text=True, timeout=30,
+                             stdin=subprocess.DEVNULL)
+        ids = json.loads(out.stdout) if out.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return set(ids) if isinstance(ids, list) else None
+
+
+def remote_memory(need):
+    """GO or WAIT for waking sessions that need `need` % of the RAM, from `heavy-job memory --need` (0 GO, 75 WAIT); any
+    other answer counts as WAIT. Without heavy-job there is nothing to pass: GO, and the pacing alone holds."""
+    if not HEAVY_JOB or not os.access(HEAVY_JOB, os.X_OK):
+        return "GO"
+    try:
+        code = subprocess.run([HEAVY_JOB, "memory", "--need", f"{need:g}"], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15).returncode
+    except (OSError, subprocess.SubprocessError):
+        return "WAIT"
+    return "GO" if code == 0 else "WAIT"
+
+
+def _defer(row, why):
+    if row.get("why") != why or row.get("wake") != "deferred":
+        row.update(wake="deferred", why=why, deferred_at=now())
+
+
+def remote_blocked(event):
+    """Why no "remote" session is woken at all: the new account is out of usage, or on a small plan."""
+    if (event.get("not_before") or 0) > now():
+        return "limit"
+    if REMOTE["skip_on_small_plan"] and event.get("small_plan"):
+        return "plan"
+    return None
+
+
+def admit_remote(event):
+    """Decide again which "remote" rows wait to be woken (`wake` "queued") and which are deferred, with their reason:
+    most recently active first, at most `max_per_switch` per switch (the ones already sent count), none while the
+    account is out of usage or on a small plan. Rows sent, back on their own or deferred for good are left as they are.
+    True when a row changed."""
+    rows = [x for x in event["sessions"] if x.get("kind") == "remote"]
+    before = json.dumps(rows, sort_keys=True)
+    room = max(0, int(REMOTE["max_per_switch"]) - sum(1 for x in rows if x.get("wake") == "sent"))
+    blocked = remote_blocked(event)
+    candidates = [x for x in rows if x.get("wake") in (None, "queued", "deferred") and x.get("why") not in FINAL_REASONS]
+    for row in sorted(candidates, key=lambda x: -(x.get("active_at") or 0)):
+        if blocked:
+            _defer(row, blocked)
+        elif room > 0:
+            room -= 1
+            if row.get("why") != "memory":   # a memory deferral is still in the queue: the next pass asks again
+                row["wake"] = "queued"
+                row.pop("why", None)
+                row.pop("deferred_at", None)
+        else:
+            _defer(row, "cap")
+    return json.dumps(rows, sort_keys=True) != before
+
+
+def remote_queue(event):
+    """The "remote" rows still to wake, most recently active first."""
+    rows = [x for x in event["sessions"] if x.get("kind") == "remote"
+            and (x.get("wake") == "queued" or (x.get("wake") == "deferred" and x.get("why") == "memory"))]
+    return sorted(rows, key=lambda x: -(x.get("active_at") or 0))
+
+
+def refresh_remote(event, own_cli=None):
+    """Add to event["sessions"] the open sessions that lost Remote Control at this switch's logout, did not get it back
+    and that no other kind lists, then run the admission (admit_remote); True when anything changed. The caller holds
+    the event lock and saves. A row qualifies like a "tasks" one (not archived, not a run of a scheduled task, not
+    `own_cli`, no resume yet, no turn since the switch), and also only while the app would re-enable it (rc_wanted). A
+    paused project's session is marked `paused`. A session its supervisor restores itself (supervised_rc_ids), or idle
+    for more than `remote.recent_h` hours before the switch, is recorded as deferred and never woken from here."""
+    if not event or not event.get("to") or len(event["to"]) < 2:
+        return False
+    lines = app_log_since(event["at"] - LOGOUT_BEFORE)
+    lost = rc_lost_at_logout(event, lines)
+    if not lost:
+        return False
+    back = rc_restored(event, lines)
+    known = {s.get("sessionId") for s in event["sessions"]}
+    added = []
+    for sid in sorted(lost):
+        if sid in known or sid in back:
+            continue
+        rec = load(os.path.join(APP_SESSIONS, event["to"][0], event["to"][1], sid + ".json"), {})
+        cli = rec.get("cliSessionId")
+        if not cli or cli == own_cli or rec.get("isArchived") or is_scheduled_run(rec) or not rc_wanted(rec):
+            continue
+        if delivered_at(cli, event["at"]) is not None or ran_turn_since(cli, event["at"]):
+            continue
+        active = rec.get("lastActivityAt")
+        active = active / 1000 if isinstance(active, (int, float)) and not isinstance(active, bool) else 0
+        row = {"sessionId": sid, "cliSessionId": cli, "title": rec.get("title") or "?", "cwd": rec.get("cwd"),
+               "kind": "remote", "active_at": active, "wake": "queued"}
+        if paused_project(rec.get("cwd")):
+            row["paused"] = True
+        if active < event["at"] - REMOTE["recent_h"] * 3600:
+            _defer(row, "old")
+        added.append(row)
+    if added:
+        supervised = supervised_rc_ids() or set()   # unknown: no supervisor is assumed, as before this check
+        for row in added:
+            if row["sessionId"] in supervised:
+                _defer(row, "supervisor")
+        event["sessions"] += added
+        event["sessions"].sort(key=lambda s: (s["kind"], s["title"]))
+    changed = admit_remote(event)
+    return bool(added) or changed
+
+
+def remote_words(row):
+    """How a "remote" row stands, in plain Spanish, for `status`."""
+    wake = row.get("wake")
+    if wake == "sent":
+        return f"avisada a las {hhmm(row.get('sent_at') or 0)}"
+    if wake == "back":
+        return "lo recuperó sin aviso"
+    if wake == "deferred":
+        return "aplazada: " + REMOTE_REASONS.get(row.get("why"), row.get("why") or "?")
+    return "en cola para el aviso corto"
 
 
 # ------------------------------------------------------------------ detect
@@ -730,7 +1056,7 @@ def cmd_detect(args):
         folder = os.path.join(APP_SESSIONS, args.account, org)
         event = {"id": f"{int(now())}", "at": now(), "from": list(prev), "to": [args.account, org],
                  "sessions": stopped_sessions(folder), "claimed_by": None, "claimed_at": None, "done": False}
-        refresh_tasks(event)   # the app log usually has no lines yet; whoever serves the list looks again
+        refresh_listed(event)   # the app log may have no lines yet; whoever serves the list looks again
         save(EVENT, event)
     subprocess.Popen(["systemd-run", "--user", "--collect", "--quiet", "--unit=account-switch-" + event["id"],
                       *systemd_setenv(), sys.executable, SELF, "on-switch"],
@@ -1082,6 +1408,7 @@ def cmd_on_switch(args):
     watchers = [s for s in event["sessions"] if s["kind"] == "watcher"]
     questions = [s for s in event["sessions"] if s["kind"] == "questions"]
     tasks = [s for s in event["sessions"] if s["kind"] == "tasks"]
+    remote = [s for s in event["sessions"] if s["kind"] == "remote"]
     lines = []
     if limit:
         lines.append(f"La cuenta nueva también está sin uso ({limit_text(limit['what'])}) hasta {until_text(limit['until'])}: "
@@ -1103,15 +1430,22 @@ def cmd_on_switch(args):
     if tasks and not limit:
         lines.append(f"{len(tasks)} sesiones tenían tareas en segundo plano que murieron con el cambio: se les avisará "
                      "para que comprueben qué estaba en marcha.")
+    warning = "" if need else plan_warning()
+    queued = [s for s in remote if s.get("wake") == "queued"]
+    if queued and not limit and not (warning and REMOTE["skip_on_small_plan"]):
+        lines.append(f"{len(queued)} sesiones abiertas perdieron el Remote Control con el cambio: se les enviará, de "
+                     "pocas en pocas, un aviso corto para que la app lo vuelva a enlazar.")
     if not need:
-        lines.append(plan_warning())
+        lines.append(warning)
         missing = missing_connectors(org)
-        if missing is not None:
-            with locked():
-                late = load(EVENT, {})
-                if late.get("id") == event["id"]:
+        with locked():
+            late = load(EVENT, {})
+            if late.get("id") == event["id"]:
+                late["small_plan"] = bool(warning)   # remote_blocked(): no cold wakes on a plan that gives little
+                if missing is not None:
                     late["connectors_missing"] = missing
-                    save(EVENT, late)
+                save(EVENT, late)
+        if missing is not None:
             lines.append(connectors_line(missing))
     lines = [line for line in lines if line]
     if lines:
@@ -1390,6 +1724,20 @@ def watcher_text(scope=None):
             "nada y sigue donde estabas.")
 
 
+# 2026-12-11: the sidebar became per account with the app of 2026-12-10, so a switch leaves his sections behind. A
+# scheduled task cannot file other sessions without a dialog; a supervisor in Bypass permissions can. One fixed sentence,
+# so the pause brake keeps a single form per row; a paused project's supervisor does not get it (it only re-arms).
+SIDEBAR_NOTE = (" Después, si eres la supervisora, ejecuta `~/.claude/scripts/account-switch sidebar-plan --claim`: si "
+                "devuelve algo, aplícalo con mcp__ccd_sidebar__create_section, mcp__ccd_sidebar__move_sessions y "
+                "mcp__ccd_sidebar__set_view (nunca borres ni renombres una sección ni toques una sesión que no esté en el "
+                "plan) y ejecuta `~/.claude/scripts/account-switch sidebar-plan --applied`.")
+
+
+def supervisor_text(scope=None):
+    """What a non-paused supervisor or closing session that lost its watcher receives: watcher_text() and SIDEBAR_NOTE."""
+    return watcher_text(scope) + SIDEBAR_NOTE
+
+
 def tasks_text():
     """What an idle session that the app closed with live background tasks receives (kind "tasks"): it was not cut by
     the usage limit and is no watcher, so the limit sentence of resume_text() would not fit."""
@@ -1397,6 +1745,16 @@ def tasks_text():
             "preguntar si continuar.")
 
 
+def remote_text():
+    """What an open, idle session that lost Remote Control at the logout receives (kind "remote"): only a turn makes the
+    app re-link it, so the message asks for nothing but a one-word answer. No lost_tasks(): it had nothing running."""
+    return (f"{MARKER} El desarrollador ha cambiado de cuenta de Claude en la app y el Remote Control de esta sesión se "
+            "desconectó. Este mensaje solo existe para que la app lo vuelva a enlazar, y eso ya ocurre al recibirlo. No "
+            "hagas nada más: no retomes trabajo, no ejecutes nada y contesta con una sola palabra.")
+
+
+# what a paused project's "remote" session gets after its text: still nothing to do
+PAUSED_REMOTE_NOTE = " Tu proyecto sigue en pausa por orden del desarrollador: este mensaje no lo reanuda."
 # 2026-12-10 (4f): what a session of a paused project gets after its resume or tasks text.
 PAUSED_NOTE = (" Tu proyecto sigue en pausa por orden del desarrollador: termina solo lo que él te pidió en esta sesión, "
                "no empieces nada más, no despiertes otras sesiones del proyecto y no lo reanudes (eso lo ordena él).")
@@ -1435,9 +1793,15 @@ def notice_forms(row):
         pattern = re.escape(questions_text([token], scope)).replace(token, r"[^\s`]+(?: [^\s`]+)*")
         return [re.compile(pattern)]
     if kind == "watcher":
-        base, note = watcher_text(row.get("subproject")), PAUSED_WATCHER_NOTE
+        scope = row.get("subproject")
+        paused_form = watcher_text(scope) + PAUSED_WATCHER_NOTE
+        # the bare watcher_text() is what it was sent before the sidebar sentence: still accepted, nothing less passes
+        forms = [paused_form] if paused else [paused_form, watcher_text(scope), supervisor_text(scope)]
+        return [re.compile(re.escape(text)) for text in forms]
     elif kind == "tasks":
         base, note = tasks_text(), PAUSED_NOTE
+    elif kind == "remote":
+        base, note = remote_text(), PAUSED_REMOTE_NOTE
     else:
         base, note = resume_text(), PAUSED_NOTE
     return [re.compile(re.escape(text)) for text in ([base + note] if paused else [base + note, base])]
@@ -1464,6 +1828,8 @@ def pending_sessions(event):
             if ids:
                 out.append(dict(s, asked=ids))
             continue
+        if s.get("kind") == "remote":
+            continue   # woken a few at a time by `remote-next`, never in the list a claimant sends at once
         if s.get("kind") in ("watcher", "tasks"):
             out.append(dict(s))
             continue
@@ -1482,6 +1848,8 @@ def settled(s, since):
     cli = s["cliSessionId"]
     if leave_alone(s["sessionId"]) or delivered_at(cli, since) is not None:
         return True
+    if s.get("kind") == "remote" and s["sessionId"] in rc_restored({"at": since}):
+        return True   # the app gave its Remote Control back (he opened it, or another task woke it)
     return s.get("kind") != "questions" and ran_turn_since(cli, since)
 
 
@@ -1577,7 +1945,7 @@ def claim(sid, mode=None, force=False, rescue=False):
         event = load(EVENT, None)
         if not event or event.get("done") or event_expired(event):
             return None
-        if refresh_tasks(event):   # the app log may have got its lines after detect ran
+        if refresh_listed(event):   # the app log may have got its lines after detect ran
             save(EVENT, event)
         # A stopped session may be started only to be told about a background task, and then run no turn.
         if not rescue and any(s.get("cliSessionId") == sid for s in event["sessions"]):
@@ -1592,8 +1960,9 @@ def claim(sid, mode=None, force=False, rescue=False):
             if mode != "bypassPermissions" and now() - event["at"] < BYPASS_WAIT:
                 return None
         own = sid.removeprefix("scheduled-task:")
-        event["sessions"] = [x for x in pending_sessions(event) if not rescue or x["cliSessionId"] != own]
-        if not event["sessions"]:
+        remote = [x for x in event["sessions"] if x.get("kind") == "remote" and (not rescue or x["cliSessionId"] != own)]
+        event["sessions"] = [x for x in pending_sessions(event) if not rescue or x["cliSessionId"] != own] + remote
+        if not [x for x in event["sessions"] if x.get("kind") != "remote"] and not remote_queue(event):
             event["done"] = True
             save(EVENT, event)
             return None
@@ -1631,7 +2000,8 @@ def session_line(s):
             "questions": " (sesión de preguntas: lleva su propio texto; preguntas sin contestar: "
                          + ", ".join(s.get("asked") or []) + ")",
             "watcher": watcher,
-            "tasks": " (no se cortó, pero sus tareas en segundo plano murieron: lleva el texto de tareas)"}.get(s["kind"], "")
+            "tasks": " (no se cortó, pero sus tareas en segundo plano murieron: lleva el texto de tareas)",
+            "remote": " (solo perdió el Remote Control: lleva el texto corto)"}.get(s["kind"], "")
     if s.get("paused"):
         note += " (proyecto en pausa)"
     return f"{s['sessionId']} · {s['title']}{note}"
@@ -1641,8 +2011,9 @@ def send_blocks(sessions):
     """The lines that say what to send to whom: one block per text, the exact text between «» and the sessions that
     take it after it (`   - id · title`). The first block is introduced as the main one, the others as «Y a estas». Only
     `mine` prints them, so the list a sender acts on is always computed at the moment it asks."""
-    normal = [x for x in sessions if x["kind"] not in ("watcher", "questions", "tasks") and not x.get("paused")]
-    normal_paused = [x for x in sessions if x["kind"] not in ("watcher", "questions", "tasks") and x.get("paused")]
+    special = ("watcher", "questions", "tasks", "remote")
+    normal = [x for x in sessions if x["kind"] not in special and not x.get("paused")]
+    normal_paused = [x for x in sessions if x["kind"] not in special and x.get("paused")]
     watchers = [x for x in sessions if x["kind"] == "watcher"]
     tasks = [x for x in sessions if x["kind"] == "tasks" and not x.get("paused")]
     tasks_paused = [x for x in sessions if x["kind"] == "tasks" and x.get("paused")]
@@ -1654,7 +2025,7 @@ def send_blocks(sessions):
     # one watcher block per scope: the watchers of different subprojects rearm different commands, so they never share a
     # text; and per pause state, a paused project's watcher only re-arms (2026-12-10, 4f)
     scopes = list(dict.fromkeys((x.get("subproject"), bool(x.get("paused"))) for x in watchers))
-    blocks += [(watcher_text(scope) + (PAUSED_WATCHER_NOTE if paused else ""),
+    blocks += [(watcher_text(scope) + PAUSED_WATCHER_NOTE if paused else supervisor_text(scope),
                 [x for x in watchers if (x.get("subproject"), bool(x.get("paused"))) == (scope, paused)],
                 "Y a estas otras, que no se cortaron pero perdieron su vigilante en segundo plano"
                 + (", de un proyecto en pausa" if paused else "") + ", exactamente este otro texto, no el anterior"
@@ -1668,6 +2039,13 @@ def send_blocks(sessions):
     blocks += [(questions_text(x.get("asked") or [], x["subproject"] if "subproject" in x else ANY_SCOPE), [x],
                 "Y a esta sesión de preguntas, exactamente su propio texto, no el de otra")
                for x in sessions if x["kind"] == "questions"]
+    # last: they only need a turn for the app to re-link Remote Control, and each send starts a process
+    blocks.append((remote_text(), [x for x in sessions if x["kind"] == "remote" and not x.get("paused")],
+                   "Y a estas otras, que no se cortaron ni tenían nada en marcha pero perdieron el Remote Control, "
+                   "exactamente este otro texto, corto, no los anteriores"))
+    blocks.append((remote_text() + PAUSED_REMOTE_NOTE, [x for x in sessions if x["kind"] == "remote" and x.get("paused")],
+                   "Y a estas otras, de un proyecto en pausa, que solo perdieron el Remote Control, exactamente este otro "
+                   "texto, no los anteriores"))
     lines = []
     for text, group, intro in blocks:
         if not group:
@@ -1675,6 +2053,11 @@ def send_blocks(sessions):
         lines.append(f"   Envía a estas, exactamente este texto: «{text}»" if not lines else f"   {intro}: «{text}»")
         lines += [f"   - {session_line(x)}" for x in group]
     return lines
+
+
+REMOTE_LOOP = ("ejecuta `~/.claude/scripts/account-switch remote-next` hasta que empiece por NONE: con SEND, envía con "
+               "mcp__ccd_session_mgmt__send_message a cada sesión que liste exactamente su texto; con WAIT, vuelve a "
+               "ejecutarlo (espera dentro, unos minutos como mucho).")
 
 
 def steps(event, scheduled=False):
@@ -1705,7 +2088,14 @@ def steps(event, scheduled=False):
     step = connectors_step(event.get("connectors_missing") or [], scheduled)
     if step:
         lines.append("3. " + step)
-    lines.append(f"{4 if step else 3}. Al terminar, ejecuta `~/.claude/scripts/account-switch done` y sigue con tu tarea.")
+    if scheduled:   # the task's own text runs the audit after it fixes the sidebar view: once, in that order
+        lines.append(f"{4 if step else 3}. Al terminar, sigue con los pasos de tu tarea (el Remote Control, `done` y "
+                     "lo demás, en su orden).")
+    else:
+        lines.append(f"{4 if step else 3}. Al terminar, {REMOTE_LOOP} Después ejecuta "
+                     "`~/.claude/scripts/account-switch done`. Por último, `~/.claude/scripts/account-switch audit --notify`, que comprueba sin "
+                     "cambiar nada que todo quedó como antes del cambio y, si no, se lo avisa a él; di su resultado en "
+                     "una línea y sigue con tu tarea.")
     return "\n".join(lines)
 
 
@@ -1810,12 +2200,21 @@ def cmd_mine(args):
     own = cli_of(caller_id(args).removeprefix("scheduled-task:"))
     event = refreshed_event(own) or event   # sessions the app log reported after the list was made
     head = f"Sí: el aviso es tuyo hasta las {hhmm(event['claimed_at'] + CLAIM_WINDOW)}."
-    left = [s for s in event["sessions"] if not settled(s, event["at"])]
+    left = [s for s in event["sessions"] if s.get("kind") != "remote" and not settled(s, event["at"])]
+    queued = len(remote_queue(event))
+    later = (f" Después, y antes de `done` (con el cambio terminado, el control de mensajes los rechaza), {queued} que "
+             f"solo perdieron el Remote Control: {REMOTE_LOOP}" if queued else "")
     if not left:
-        print(head + " No falta ninguna: ejecuta `~/.claude/scripts/account-switch done`.")
+        if later:
+            print(head + " No falta ninguna de las paradas." + later + " Al acabar, ejecuta "
+                  "`~/.claude/scripts/account-switch done`.")
+        else:
+            print(head + " No falta ninguna: ejecuta `~/.claude/scripts/account-switch done`.")
         return 0
     print(head + " Faltan:")
     print("\n".join(send_blocks(left)))
+    if later:
+        print(later.strip())
     return 0
 
 
@@ -1852,6 +2251,138 @@ def cmd_release(args):
     return 0
 
 
+REMOTE_WAIT = 100   # one `remote-next` call waits at most this inside: under a Bash call's 2 min
+REMOTE_POLL = 15
+
+
+def pause(seconds):
+    time.sleep(seconds)
+
+
+def _remote_look(caller, own):
+    """One look under the event lock: ("no", why) | ("none", deferred) | ("wait", next_at) | ("take", rows), the rows
+    being as many as the pass still admits. It writes what changed (refresh, admission, rows back on their own, the end
+    of the loop)."""
+    with locked():
+        event = load(EVENT, None)
+        if not event or event_expired(event):
+            return "no", "no hay ningún cambio de cuenta en curso", None
+        if not holds_claim(event, caller):
+            return "no", "este cambio de cuenta lo lleva otra sesión", None
+        changed = refresh_remote(event, own)
+        for row in remote_queue(event):
+            if settled(row, event["at"]):
+                row["wake"] = "back"   # it got Remote Control back, or ran a turn, without the notice
+                changed = True
+        if "remote_loop_at" not in event:
+            event["remote_loop_at"] = now()
+            changed = True
+        queue = remote_queue(event)
+        # bounded by its own time and by the claim: past the claim window the message gate refuses the texts
+        deadline = min(event["remote_loop_at"] + REMOTE["loop_min"] * 60, (event.get("claimed_at") or 0) + CLAIM_WINDOW)
+        if queue and now() >= deadline:
+            for row in queue:
+                if row.get("why") != "memory":
+                    _defer(row, "time")
+            queue, changed = [], True
+        window = REMOTE["pass_min"] * 60
+        passes = [t for t in event.get("remote_passes") or [] if 0 <= now() - t < window]
+        if passes != (event.get("remote_passes") or []):
+            event["remote_passes"], changed = passes, True
+        if changed:
+            save(EVENT, event)
+        if not queue:
+            return "none", remote_counts(event), event
+        room = int(REMOTE["per_pass"]) - len(passes)
+        if room <= 0:
+            return "wait", min(passes) + window, event
+        refused = event.get("remote_memory_at") or 0
+        if 0 <= now() - refused < window:   # heavy-job said WAIT in this window: the next pass asks again
+            return "wait", refused + window, event
+        return "take", queue[:room], event
+
+
+def remote_counts(event):
+    """{reason: n} of the "remote" rows not woken, plus "sent" and "back"."""
+    out = {}
+    for row in event["sessions"]:
+        if row.get("kind") == "remote" and row.get("wake") in ("sent", "back", "deferred"):
+            key = row["why"] if row.get("wake") == "deferred" else row["wake"]
+            out[key] = out.get(key, 0) + 1
+    return out
+
+
+def counts_words(counts):
+    words = {"sent": "avisadas", "back": "lo recuperaron solas", "supervisor": "las lleva su supervisora",
+             "old": "llevaban días sin actividad", "cap": "fuera del cupo", "memory": "aplazadas por memoria",
+             "plan": "plan pequeño", "limit": "cuenta sin uso", "time": "se acabó el tiempo"}
+    return ", ".join(f"{n} {words.get(k, k)}" for k, n in sorted(counts.items())) or "ninguna"
+
+
+def cmd_remote_next(args):
+    """The next "remote" sessions to wake, a few at a time: at most `remote.per_pass` every `remote.pass_min` minutes,
+    each pass only if heavy-job's memory admission says GO, for at most `remote.loop_min` minutes in all. Waits inside
+    (at most --wait seconds). Prints SEND with the rows and their text, WAIT (run it again) or NONE (nothing more);
+    exit 1 when the caller does not hold the event."""
+    caller = caller_id(args)
+    own = cli_of(caller.removeprefix("scheduled-task:"))
+    until = now() + max(0, args.wait)
+    while True:
+        status, data, event = _remote_look(caller, own)
+        if status == "take":
+            verdict = remote_memory(REMOTE["need_pct"] * len(data))
+            with locked():
+                late = load(EVENT, None)
+                ids = {row["sessionId"] for row in data}
+                rows = [x for x in (late or {}).get("sessions", []) if x.get("sessionId") in ids and x.get("kind") == "remote"]
+                taken = []
+                for row in rows:
+                    if row not in remote_queue(late):
+                        continue
+                    if verdict == "GO":
+                        row.update(wake="sent", sent_at=now())
+                        row.pop("why", None)
+                        row.pop("deferred_at", None)
+                        late.setdefault("remote_passes", []).append(now())
+                        taken.append(row)
+                    else:
+                        _defer(row, "memory")
+                        late["remote_memory_at"] = now()
+                if rows:
+                    save(EVENT, late)
+            if taken:
+                return remote_print(args, "send", rows=taken)
+            status, data = "wait", now() + REMOTE["pass_min"] * 60
+        if status == "no":
+            return remote_print(args, "no", why=data)
+        if status == "none":
+            return remote_print(args, "none", counts=data)
+        if now() >= until:
+            return remote_print(args, "wait", next_at=data)
+        pause(max(1, min(REMOTE_POLL, data - now(), until - now())))
+
+
+def remote_print(args, status, rows=(), counts=None, why="", next_at=None):
+    rows = list(rows)
+    texts = [remote_text() + (PAUSED_REMOTE_NOTE if row.get("paused") else "") for row in rows]
+    if args.json:
+        print(json.dumps({"status": status, "why": why, "deferred": counts or {}, "next_at": next_at,
+                          "rows": [{"sessionId": r["sessionId"], "cliSessionId": r["cliSessionId"], "title": r["title"],
+                                    "text": t} for r, t in zip(rows, texts)]}, ensure_ascii=False, indent=1))
+    elif status == "send":
+        print("SEND: envía ahora con mcp__ccd_session_mgmt__send_message, a cada una, exactamente su texto; después vuelve "
+              "a ejecutar `~/.claude/scripts/account-switch remote-next`.")
+        print("\n".join(send_blocks(rows)))
+    elif status == "wait":
+        print("WAIT: todavía no toca otro aviso (cupo de avisos o memoria); vuelve a ejecutar "
+              "`~/.claude/scripts/account-switch remote-next`.")
+    elif status == "none":
+        print(f"NONE: no queda ninguna por avisar ({counts_words(counts or {})}).")
+    else:
+        print(f"No: {why}. No envíes nada y sigue con tu tarea.")
+    return 1 if status == "no" else 0
+
+
 def cmd_status(args):
     state, event = load(STATE, {}), refreshed_event()
     print(f"App: cuenta {state.get('account')} · organización {state.get('org')}")
@@ -1861,6 +2392,7 @@ def cmd_status(args):
     print(f"Último cambio: {time.strftime('%d-%m %H:%M', time.localtime(event['at']))}, de {'/'.join(map(str, event['from']))}"
           f" a {'/'.join(event['to'])}")
     print(f"Reclamado por: {event.get('claimed_by') or 'nadie'} · terminado: {'sí' if event.get('done') else 'no'}")
+    print(audit_summary(event.get("audit") if (event.get("audit") or {}).get("event") == event.get("id") else None))
     if not event.get("done") and not event_expired(event):
         task = resume_task_state(event)
         print("Tarea que reanuda las sesiones: " + {"missing": "la app no la arrancó",
@@ -1884,7 +2416,561 @@ def cmd_status(args):
             print(f"Cuenta nueva sin uso hasta {until_text(event['not_before'])} según lo anotado; sin comprobar: mira "
                   "get_usage antes de darlo por vigente")
     for s in event["sessions"]:
-        print(f"  {s['kind']:7}  {s['sessionId']}  {s['title']}")
+        extra = f" · {remote_words(s)}" if s.get("kind") == "remote" else ""
+        print(f"  {s['kind']:7}  {s['sessionId']}  {s['title']}{extra}")
+    print(sidebar_words(event))
+    return 0
+
+
+# ------------------------------------------------------------------ audit: is everything as it was before the switch?
+#
+# 2026-12-11, his order: «verifica que todo lo que funcionaba antes al cambiar de cuenta, ya funciona igual». After that
+# day's switch `status` said «terminado: sí» while two open sessions had lost Remote Control and the Code-tab sidebar of
+# the new account had neither his section nor its sessions nor his grouping. `audit` compares, read-only, what the switch
+# should have kept; `sidebar-plan` says what to create so the sidebar matches the previous account's.
+
+APP_STORAGE = os.environ.get("ACCOUNT_SWITCH_APP_STORAGE") or os.path.join(os.path.dirname(APP_SESSIONS), "Local Storage",
+                                                                           "leveldb")
+SETTLE = 120   # a record written this recently may not have been copied to the other folders yet
+RC_GRACE = 3 * 60   # a session sent the short "remote" text this recently may not have run its turn yet
+# The view the app shows for a `sessions` section that stores no value. A `groupBy` it never stored shows as grouped
+# by project (storage "folder"): on 2026-12-11 the new account's section had no `groupBy` and the app's own
+# list_sections reported `group_by: "project"` for it. Grouping by nothing is stored as "none".
+SIDEBAR_DEFAULTS = {"groupBy": "folder", "sortBy": "recency", "ascending": False}
+VIEW_KEYS = {"groupBy": "group_by", "sortBy": "sort_by", "ascending": "ascending"}   # storage key -> set_view argument
+GROUP_WORDS = {"folder": "carpeta", "date": "fecha", "state": "estado", "environment": "entorno", "none": "nada"}
+SORT_WORDS = {"recency": "última actualización", "created": "fecha de creación", "alpha": "nombre"}
+
+
+def storage_module():
+    """lib/app_local_storage.py next to this script (read-only use here), or None."""
+    try:
+        lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import app_local_storage
+        return app_local_storage
+    except Exception:
+        return None
+
+
+def read_storage():
+    """{item name: text} of the app's Local Storage items this audit reads, or None when it cannot be read. Read only:
+    never writes, never takes the app's lock."""
+    store = storage_module()
+    if store is None:
+        return None
+    try:
+        snap = store.Snapshot(APP_STORAGE)
+        found = {}
+        for prefix in ("dframe-store", "LSS-persisted.dframe-code-sections", "LSS-persisted.dframe-group-scopes",
+                       "LSS-persisted.code-projects-order."):
+            for _origin, name, text in snap.items(prefix):
+                found[name] = text
+        return found
+    except Exception:
+        return None
+
+
+def _json(text):
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def sidebar_scopes(items):
+    """{scope "<account>/<org>": {"sections": [...], "groups": {...}}} from the app's store (`dframe-store`), or from its
+    mirrors (`LSS-persisted.dframe-*`, values under "value") for what the store lacks. Unknown shapes are skipped."""
+    scopes = {}
+
+    def add(by_scope, field):
+        if not isinstance(by_scope, dict):
+            return
+        for scope, value in by_scope.items():
+            if not isinstance(scope, str) or not isinstance(value, dict):
+                continue
+            entry = scopes.setdefault(scope, {})
+            if field not in entry:
+                entry[field] = value.get("sections") if field == "sections" else value
+    store = _json(items.get("dframe-store"))
+    state = store.get("state") if isinstance(store, dict) else None
+    if isinstance(state, dict):
+        add(state.get("codeSidebarByScope"), "sections")
+        add(state.get("customGroupsByScope"), "groups")
+    for name, field in (("LSS-persisted.dframe-code-sections", "sections"), ("LSS-persisted.dframe-group-scopes", "groups")):
+        mirror = _json(items.get(name))
+        add(mirror.get("value") if isinstance(mirror, dict) else None, field)
+    return scopes
+
+
+def _member_id(key):
+    """`code:local_<id>` -> `local_<id>`; anything else (a cloud or chat row) -> None."""
+    return key[len("code:"):] if isinstance(key, str) and key.startswith("code:local_") else None
+
+
+def manual_sections(scope):
+    """{section name: set of local ids filed in it} of a scope: its "manual" sections and its custom groups, by name
+    (the ids differ from one account to another)."""
+    out = {}
+    names = {}
+    for section in (scope or {}).get("sections") or []:
+        if isinstance(section, dict) and section.get("kind") == "manual" and isinstance(section.get("name"), str):
+            names[section.get("id")] = section["name"]
+            out.setdefault(section["name"], set()).update(
+                m for m in map(_member_id, section.get("members") or []) if m)
+    groups = (scope or {}).get("groups")
+    groups = groups if isinstance(groups, dict) else {}
+    listed = groups.get("groups")
+    for group in listed if isinstance(listed, list) else []:
+        if isinstance(group, dict) and isinstance(group.get("name"), str) and group.get("mode", "code") == "code":
+            names.setdefault(group.get("id"), group["name"])
+            out.setdefault(group["name"], set())
+    assignments = groups.get("assignments")
+    for key, group_id in assignments.items() if isinstance(assignments, dict) else []:
+        member = _member_id(key)
+        if member and group_id in names:
+            out.setdefault(names[group_id], set()).add(member)
+    return out
+
+
+def section_ids(scope):
+    """{section name: id} of a scope's manual sections and custom groups (the first one of a name)."""
+    out = {}
+    for section in (scope or {}).get("sections") or []:
+        if isinstance(section, dict) and section.get("kind") == "manual" and isinstance(section.get("name"), str):
+            out.setdefault(section["name"], section.get("id"))
+    groups = (scope or {}).get("groups")
+    listed = groups.get("groups") if isinstance(groups, dict) else None
+    for group in listed if isinstance(listed, list) else []:
+        if isinstance(group, dict) and isinstance(group.get("name"), str) and group.get("mode", "code") == "code":
+            out.setdefault(group["name"], group.get("id"))
+    return out
+
+
+def sessions_view(scope):
+    """The view of the scope's `sessions` section (groupBy, sortBy, ascending), or None when the scope has none."""
+    for section in (scope or {}).get("sections") or []:
+        if isinstance(section, dict) and section.get("kind") == "sessions":
+            return {key: section.get(key) for key in VIEW_KEYS}
+    return None
+
+
+def sidebar_compare(before, after, open_ids):
+    """(differences in plain Spanish, plan) between the previous scope and the new one. `open_ids`: the local ids that
+    are open in the new account; only those count and only those go into the plan. Sections are compared by name; the
+    view only on what the previous scope set (a key left at None was never chosen)."""
+    differences = []
+    plan = {"sections": [], "view": {}}
+    have = manual_sections(after)
+    for name, members in sorted(manual_sections(before).items()):
+        wanted = sorted(m for m in members if m in open_ids)
+        missing = [m for m in wanted if m not in have.get(name, set())]
+        if name not in have:
+            differences.append(f"falta la sección «{name}»" + (f" con sus {len(wanted)} sesiones" if wanted else ""))
+        elif missing:
+            differences.append(f"en la sección «{name}» faltan {len(missing)} de sus {len(wanted)} sesiones")
+        if name not in have or missing:
+            entry = {"name": name, "exists": name in have, "sessions": missing}
+            if name in have:   # reused, never created again: its id in the new account
+                entry["id"] = section_ids(after).get(name)
+            plan["sections"].append(entry)
+    old_view = sessions_view(before) or {}
+    new_view = sessions_view(after) or dict(SIDEBAR_DEFAULTS)
+    for key, arg in VIEW_KEYS.items():
+        value, now_value = old_view.get(key), new_view.get(key)
+        current = SIDEBAR_DEFAULTS[key] if now_value is None else now_value
+        if value is None or value == current:
+            continue   # never chosen in the previous account, or the same now
+        plan["view"][arg] = "project" if key == "groupBy" and value == "folder" else value
+        words = GROUP_WORDS if key == "groupBy" else SORT_WORDS
+        if key == "ascending":
+            differences.append("la lista de sesiones estaba en orden " + ("ascendente" if value else "descendente")
+                               + " y ahora no")
+        else:
+            label = "se agrupaba por" if key == "groupBy" else "se ordenaba por"
+            differences.append(f"la lista de sesiones {label} {words.get(value, value)} y ahora por "
+                               f"{words.get(current, current)}")
+    if plan["view"].get("ascending") is not None and "sort_by" not in plan["view"]:
+        plan["view"]["sort_by"] = old_view.get("sortBy") or SIDEBAR_DEFAULTS["sortBy"]   # set_view wants both
+    return differences, plan
+
+
+def open_records(folder):
+    """{local id: record} of the folder's sessions that are not archived."""
+    out = {}
+    for path in glob.glob(os.path.join(folder, "local_*.json")):
+        rec = load(path, {})
+        if isinstance(rec, dict) and not rec.get("isArchived"):
+            out[os.path.basename(path)[:-len(".json")]] = rec
+    return out
+
+
+def sidebar_plan(event, items=None):
+    """(differences, plan) of the sidebar, or (None, why) when it cannot be told."""
+    items = read_storage() if items is None else items
+    if items is None:
+        return None, "no se puede leer el almacén local de la app"
+    scopes = sidebar_scopes(items)
+    before, after = scopes.get("/".join(event["from"])), scopes.get("/".join(event["to"]))
+    if before is None:
+        return None, "la cuenta anterior no tiene barra lateral guardada"
+    return sidebar_compare(before, after, set(open_records(os.path.join(APP_SESSIONS, *event["to"]))))
+
+
+def _check(key, title, status, details=()):
+    return {"check": key, "title": title, "status": status, "details": list(details)}
+
+
+def audit_records():
+    """(a) Every account folder holds the same session records: names, and size and mtime (copies keep it) of those
+    not written in the last SETTLE seconds."""
+    folders = {f"{f.split(os.sep)[-2][:8]}/{f.split(os.sep)[-1][:8]}": f
+               for f in sorted(glob.glob(os.path.join(APP_SESSIONS, "*", "*"))) if os.path.isdir(f)}
+    title = "registros de sesiones iguales en todas las cuentas"
+    if len(folders) < 2:
+        return _check("records", title, "unknown", ["hay menos de dos carpetas de cuenta que comparar"])
+    seen = {}
+    for label, folder in folders.items():
+        for path in glob.glob(os.path.join(folder, "local_*.json")):
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            seen.setdefault(os.path.basename(path), {})[label] = (st.st_size, int(st.st_mtime))
+    details = []
+    for label in folders:
+        missing = [n for n, where in seen.items() if label not in where and now() - max(m for _, m in where.values()) > SETTLE]
+        if missing:
+            details.append(f"a la carpeta {label} le faltan {len(missing)} registros")
+    unequal = [n for n, where in seen.items() if len(where) == len(folders) and len(set(where.values())) > 1
+               and now() - max(m for _, m in where.values()) > SETTLE]
+    if unequal:
+        details.append(f"{len(unequal)} registros tienen copias distintas entre carpetas")
+    return _check("records", title, "difference" if details else "ok",
+                  details or [f"{len(seen)} registros en {len(folders)} carpetas"])
+
+
+def audit_app_init(event, lines):
+    """(b) The count the app logged when it opened the new account equals the records that existed then."""
+    title = "la app cargó todas las sesiones al abrir la cuenta nueva"
+    start = logout_moment(event, lines) or event["at"] - LOGOUT_BEFORE
+    init = next(((at, int(m.group(3))) for at, text in lines for m in [APP_INIT.search(text)]
+                 if m and [m.group(1), m.group(2)] == list(event["to"]) and start <= at <= event["at"] + TASKS_AFTER), None)
+    if init is None:
+        return _check("app_init", title, "unknown", ["el registro de la app no muestra cuándo abrió la cuenta nueva"])
+    at, logged = init
+    existed = 0
+    for path in glob.glob(os.path.join(APP_SESSIONS, *event["to"], "local_*.json")):
+        created = load(path, {}).get("createdAt")
+        if not isinstance(created, (int, float)) or created / 1000 <= at + 1:
+            existed += 1
+    if logged < existed:
+        return _check("app_init", title, "difference",
+                      [f"la app cargó {logged} sesiones a las {hhmm(at)} y había {existed} registros"])
+    note = f"{logged} sesiones cargadas a las {hhmm(at)}"
+    if logged > existed:
+        note += f"; {logged - existed} se han borrado desde entonces"
+    return _check("app_init", title, "ok", [note])
+
+
+def audit_resumed(event):
+    """(c) Every session listed in the event has activity after the claim."""
+    title = "las sesiones de la lista se reanudaron"
+    if not event.get("done") and not event_expired(event):
+        return _check("resumed", title, "unknown", ["el cambio aún no ha terminado de reanudarlas"])
+    since = event.get("claimed_at") or event["at"]
+    details, unknown = [], []
+    for s in event.get("sessions") or []:
+        rec = load(os.path.join(APP_SESSIONS, *event["to"], s["sessionId"] + ".json"), None)
+        if not isinstance(rec, dict):
+            unknown.append(f"{s['sessionId']} · {s.get('title')}: sin registro")
+            continue
+        if rec.get("isArchived"):
+            continue
+        if (rec.get("lastActivityAt") or 0) / 1000 < since:
+            details.append(f"no reanudada: {s.get('title')} ({s['kind']}), sin actividad desde el cambio, hace "
+                           f"{int((now() - event['at']) // 60)} min")
+    if details:
+        return _check("resumed", title, "difference", details + unknown)
+    if unknown:
+        return _check("resumed", title, "unknown", unknown)
+    return _check("resumed", title, "ok", [f"{len(event.get('sessions') or [])} sesiones con actividad después del aviso"])
+
+
+def audit_remote(event, lines):
+    """(d) Every open session that had Remote Control at the logout has it again, or is deferred on purpose (a row of
+    kind "remote" with its reason: not a difference). A difference is a session sent its notice that still has no
+    Remote Control after RC_GRACE, or one that lost it and was not listed at all."""
+    title = "las sesiones abiertas recuperaron el Remote Control"
+    lost = rc_lost_at_logout(event, lines)
+    if not lost and logout_moment(event, lines) is None:
+        return _check("remote_control", title, "unknown", ["el registro de la app ya no llega a la salida de la cuenta anterior"])
+    back = rc_restored(event, lines)
+    rows = {s.get("sessionId"): s for s in event.get("sessions") or []}
+    details, waiting, deferred = [], [], []
+    kept = 0
+    for sid in sorted(lost):
+        rec = load(os.path.join(APP_SESSIONS, *event["to"], sid + ".json"), None)
+        if not isinstance(rec, dict) or rec.get("isArchived") or is_scheduled_run(rec) or not rc_wanted(rec):
+            continue
+        kept += 1
+        if sid in back:
+            continue
+        name = f"{rec.get('title') or '?'} ({sid})"
+        row = rows.get(sid) or {}
+        if row.get("kind") == "remote" and row.get("wake") == "deferred":
+            deferred.append(f"aplazada, {REMOTE_REASONS.get(row.get('why'), row.get('why'))}: {name}")
+            continue
+        if row.get("kind") == "remote" and row.get("wake") in (None, "queued"):
+            waiting.append(f"en cola, todavía sin aviso: {name}")
+            continue
+        got = row.get("sent_at") if row.get("wake") == "sent" else None
+        if got is None and rec.get("cliSessionId"):
+            got = delivered_at(rec["cliSessionId"], event["at"])
+        if got is not None and now() - got < RC_GRACE:   # just sent its notice: its turn may not have run yet
+            waiting.append(f"aviso enviado a las {hhmm(got)}, aún sin Remote Control: {name}")
+        elif got is not None:
+            details.append(f"avisada a las {hhmm(got)} y sigue sin Remote Control: {name}")
+        else:
+            details.append(f"sin Remote Control y sin aviso: {name}")
+    if details:
+        return _check("remote_control", title, "difference", details + waiting + deferred)
+    if waiting:
+        return _check("remote_control", title, "unknown", waiting + deferred)
+    back_n = kept - len(deferred)
+    return _check("remote_control", title, "ok", [f"{back_n} de {kept} sesiones abiertas lo recuperaron"] + deferred)
+
+
+def audit_sidebar(event, items):
+    title = "barra lateral: tus secciones, las sesiones archivadas en ellas y cómo se agrupa la lista"
+    differences, plan = sidebar_plan(event, items)
+    if differences is None:
+        return _check("sidebar", title, "unknown", [plan]), None
+    return _check("sidebar", title, "difference" if differences else "ok", differences or ["igual que en la cuenta anterior"]), plan
+
+
+def audit_projects_order(event, items):
+    """(f) The new account has the order of the Code tab's projects."""
+    title = "orden de los proyectos de la pestaña Code"
+    if items is None:
+        return _check("projects_order", title, "unknown", ["no se puede leer el almacén local de la app"])
+    prefix = "LSS-persisted.code-projects-order."
+    accounts = {name[len(prefix):] for name in items if name.startswith(prefix)}
+    if event["to"][0] in accounts:
+        return _check("projects_order", title, "ok", ["la cuenta nueva lo tiene"])
+    if event["from"][0] in accounts:
+        return _check("projects_order", title, "difference",
+                      ["la cuenta nueva no lo tiene y la anterior sí (claude-sessions-sync lo copia con la app cerrada)"])
+    return _check("projects_order", title, "ok", ["ninguna de las dos cuentas tiene un orden guardado"])
+
+
+def run_audit(event):
+    """The checks of `audit` for this event and the sidebar plan."""
+    lines = app_log_since(event["at"] - LOGOUT_BEFORE)
+    items = read_storage()
+    sidebar, plan = audit_sidebar(event, items)
+    checks = [audit_records(), audit_app_init(event, lines), audit_resumed(event), audit_remote(event, lines), sidebar,
+              audit_projects_order(event, items)]
+    return checks, plan
+
+
+def audit_verdict(checks):
+    differences = sum(1 for c in checks if c["status"] == "difference")
+    unknown = sum(1 for c in checks if c["status"] == "unknown")
+    return (1 if differences else 2 if unknown else 0), differences, unknown
+
+
+def audit_summary(stored):
+    """The `status` line of the stored audit."""
+    if not stored:
+        return "Auditado: todavía no (`account-switch audit`)"
+    when = time.strftime("%d-%m %H:%M", time.localtime(stored.get("at") or 0))
+    if stored.get("differences"):
+        return f"Auditado: {stored['differences']} diferencias ({when}); `account-switch audit` las detalla"
+    if stored.get("unknown"):
+        return f"Auditado: igual en lo comprobado, {stored['unknown']} comprobaciones sin hacer ({when})"
+    return f"Auditado: igual ({when})"
+
+
+def cmd_audit(args):
+    """Read-only comparison of what the last switch should have kept. Exit 0: equal; 1: differences; 2: could not check.
+    It writes only its own result into the event (`audit`), so `status` shows it."""
+    event = load(EVENT, None)
+    if getattr(args, "event", None) and (event or {}).get("id") != args.event:
+        return 0   # a late timer of an earlier switch
+    if not event or not event.get("to") or not event.get("from"):
+        if args.json:
+            print(json.dumps({"exit": 2, "result": "sin comprobar", "why": "no hay ningún cambio registrado"}))
+        else:
+            print("Sin comprobar: no hay ningún cambio de cuenta registrado.")
+        return 2
+    checks, plan = run_audit(event)
+    code, differences, unknown = audit_verdict(checks)
+    result = "diferencias" if differences else "sin comprobar" if unknown else "igual"
+    stored = {"at": now(), "event": event.get("id"), "result": result, "differences": differences, "unknown": unknown,
+              "lines": [f"{c['title']}: {d}" for c in checks if c["status"] == "difference" for d in c["details"]]}
+    with locked():
+        late = load(EVENT, None)
+        if late and late.get("id") == event.get("id"):
+            late["audit"] = stored
+            save(EVENT, late)
+    if args.json:
+        print(json.dumps({"event": event.get("id"), "exit": code, "result": result, "checks": checks,
+                          "sidebar_plan": plan}, ensure_ascii=False, indent=1))
+    else:
+        print(f"Cambio de cuenta del {time.strftime('%d-%m %H:%M', time.localtime(event['at']))}: {result}.")
+        words = {"ok": "ok", "difference": "DIFERENCIA", "unknown": "sin comprobar"}
+        for c in checks:
+            print(f"  {words[c['status']]:13} {c['title']}")
+            for detail in c["details"]:
+                print(f"                - {detail}")
+    if getattr(args, "notify", False) and differences:
+        audit_notify(event, checks)
+    return code
+
+
+def sidebar_due(event):
+    """True when the sidebar plan is still not applied `sidebar.apply_grace_min` minutes after the switch: no supervisor
+    took it (a machine without supervision), so he is the one to be told."""
+    applied = (event.get("sidebar") or {}).get("applied_at")
+    return not applied and now() - event_start(event) >= SIDEBAR["apply_grace_min"] * 60
+
+
+def schedule_late_audit(event_id, delay):
+    """A transient timer that runs `audit --notify --event ID` in `delay` seconds: the sidebar's own notice, once its
+    grace is over."""
+    try:
+        subprocess.run(["systemd-run", "--user", "--collect", "--quiet", f"--unit=account-switch-{event_id}-audit-{int(now())}",
+                        f"--on-active={int(delay)}", "--timer-property=AccuracySec=15s", *systemd_setenv(),
+                        sys.executable, SELF, "audit", "--notify", "--event", str(event_id)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def audit_notify(event, checks):
+    """Tell him the differences not told yet for this event (`audit.notified` keeps which checks were). A sidebar
+    difference waits for sidebar_due(): before that, a supervisor may still apply the plan, and a timer audits again."""
+    told = set((load(EVENT, {}).get("audit_notified") or {}).get(str(event.get("id")), []))
+    due, hints = [], []
+    for c in checks:
+        if c["status"] != "difference" or c["check"] in told:
+            continue
+        if c["check"] == "sidebar" and not sidebar_due(event):
+            if not (event.get("sidebar") or {}).get("late_audit"):
+                schedule_late_audit(event["id"], max(60, event_start(event) + SIDEBAR["apply_grace_min"] * 60 - now()))
+                with locked():
+                    late = load(EVENT, None)
+                    if late and late.get("id") == event.get("id"):
+                        late.setdefault("sidebar", {})["late_audit"] = now()
+                        save(EVENT, late)
+            continue
+        due.append(c)
+        if c["check"] == "sidebar":
+            hints.append(f"Ninguna supervisora aplicó la barra lateral en {SIDEBAR['apply_grace_min']:g} min: desde una "
+                         "sesión tuya en Bypass permissions, `~/.claude/scripts/account-switch sidebar-plan --claim` y "
+                         "lo que diga, con las herramientas de la barra lateral.")
+        if c["check"] == "remote_control":
+            hints.append("Una sesión recupera el Remote Control en cuanto ejecuta un turno.")
+    if not due:
+        return
+    lines = [f"{c['title']}: {d}" for c in due for d in c["details"]]
+    notify("Claude: el cambio de cuenta dejó diferencias",
+           "\n".join(lines[:6] + hints + ["Detalle: ~/.claude/scripts/account-switch audit"]), "critical")
+    with locked():
+        late = load(EVENT, None)
+        if late and late.get("id") == event.get("id"):
+            notified = late.setdefault("audit_notified", {}).setdefault(str(event["id"]), [])
+            notified += [c["check"] for c in due if c["check"] not in notified]
+            save(EVENT, late)
+
+
+def _same_session(owner, sid):
+    return bool(owner and sid) and any(owner in (i, "scheduled-task:" + i) for i in {sid, cli_of(sid)})
+
+
+def sidebar_words(event):
+    """The `status` line of the sidebar plan: who took it and whether it was applied."""
+    sb = event.get("sidebar") or {}
+    if sb.get("applied_at"):
+        return f"Barra lateral: aplicada por {sb.get('applied_by')} a las {hhmm(sb['applied_at'])}"
+    if sb.get("claimed_by") and now() - (sb.get("claimed_at") or 0) < SIDEBAR["claim_min"] * 60:
+        return f"Barra lateral: la está aplicando {sb['claimed_by']} (desde las {hhmm(sb['claimed_at'])})"
+    return "Barra lateral: nadie la ha aplicado todavía (la aplica una supervisora con `sidebar-plan --claim`)"
+
+
+def cmd_sidebar_plan(args):
+    """What to create in the new account so its Code-tab sidebar matches the previous one. Read only, unless --claim
+    (hand the plan to this session alone, for `sidebar.claim_min` minutes; the others get an empty plan and who has it)
+    or --applied (the claimant says it applied it)."""
+    caller = caller_id(args)
+    event = load(EVENT, None)
+    if args.applied:
+        with locked():
+            late = load(EVENT, None)
+            sb = (late or {}).get("sidebar") or {}
+            if not late or not _same_session(sb.get("claimed_by"), caller):
+                print("No: el plan de la barra lateral no lo tienes tú; no hace falta que hagas nada.")
+                return 1
+            sb.update(applied_at=now(), applied_by=sb["claimed_by"])
+            late["sidebar"] = sb
+            save(EVENT, late)
+        print("Hecho: la barra lateral queda aplicada.")
+        return 0
+    if not event or not event.get("to") or not event.get("from"):
+        differences, plan = None, "no hay ningún cambio de cuenta registrado"
+    else:
+        differences, plan = sidebar_plan(event)
+    if differences is None:
+        print(json.dumps({"status": "unknown", "why": plan}, ensure_ascii=False) if args.json else f"Sin comprobar: {plan}.")
+        return 2
+    holder = ""
+    if args.claim:
+        if not caller:
+            print("No: falta tu id de sesión (`--session`).")
+            return 1
+        with locked():
+            late = load(EVENT, None)
+            if not late or late.get("id") != event.get("id"):
+                print("No: el cambio de cuenta ya es otro; vuelve a ejecutarlo.")
+                return 1
+            sb = late.get("sidebar") or {}
+            taken = sb.get("claimed_by") and now() - (sb.get("claimed_at") or 0) < SIDEBAR["claim_min"] * 60
+            if sb.get("applied_at"):
+                holder = f"ya la aplicó {sb.get('applied_by')} a las {hhmm(sb['applied_at'])}"
+            elif taken and not _same_session(sb["claimed_by"], caller):
+                holder = (f"la está aplicando {sb['claimed_by']} hasta las "
+                          f"{hhmm(sb['claimed_at'] + SIDEBAR['claim_min'] * 60)}")
+            else:
+                sb.update(claimed_by=caller, claimed_at=now())
+                if not plan["sections"] and not plan["view"]:
+                    sb.update(applied_at=now(), applied_by=caller)   # nothing to apply
+            late["sidebar"] = sb
+            save(EVENT, late)
+        if holder:
+            plan = {"sections": [], "view": {}}
+    empty = not plan["sections"] and not plan["view"]
+    if args.json:
+        print(json.dumps(dict(plan, empty=empty, differences=differences, holder=holder), ensure_ascii=False, indent=1))
+        return 0
+    if holder:
+        print(f"Nada que hacer: {holder}.")
+        return 0
+    if empty:
+        print("La barra lateral ya está como en la cuenta anterior: nada que hacer.")
+        return 0
+    print("Para dejar la barra lateral como en la cuenta anterior:")
+    for section in plan["sections"]:
+        print(f"  - Sección «{section['name']}»: " + (f"ya existe (id {section.get('id')}): no la crees otra vez" if section["exists"] else
+              "créala con mcp__ccd_sidebar__create_section (si ya existe una con ese nombre, devuelve su id y no crea otra)"))
+        if section["sessions"]:
+            print("    archiva en ella con mcp__ccd_sidebar__move_sessions (section_id de esa sección) solo estas: "
+                  + ", ".join(section["sessions"]))
+    if plan["view"]:
+        print("  - Vista de la lista: mcp__ccd_sidebar__set_view con " + json.dumps(plan["view"]))
+    if args.claim:
+        print("Después: `~/.claude/scripts/account-switch sidebar-plan --applied`.")
     return 0
 
 
@@ -1992,10 +3078,24 @@ def main():
     sub.add_parser("release").add_argument("--session")
     for name in ("hook", "status", "doctor", "connectors"):
         sub.add_parser(name)
+    p = sub.add_parser("audit")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--notify", action="store_true", help="tell him with a desktop notification when there are differences")
+    p.add_argument("--event", help="only for this switch (the late timer of the sidebar)")
+    p = sub.add_parser("sidebar-plan")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--claim", action="store_true")
+    p.add_argument("--applied", action="store_true")
+    p.add_argument("--session")
+    p = sub.add_parser("remote-next")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--session")
+    p.add_argument("--wait", type=int, default=REMOTE_WAIT)
     args = ap.parse_args()
     return {"detect": cmd_detect, "on-switch": cmd_on_switch, "after-reset": cmd_after_reset, "rescue-check": cmd_rescue_check, "login": cmd_login, "arm": cmd_arm,
             "brief": cmd_brief, "hook": cmd_hook, "done": cmd_done, "release": cmd_release, "mine": cmd_mine, "status": cmd_status,
-            "doctor": cmd_doctor, "connectors": cmd_connectors}[args.cmd](args)
+            "doctor": cmd_doctor, "connectors": cmd_connectors, "audit": cmd_audit, "remote-next": cmd_remote_next,
+            "sidebar-plan": cmd_sidebar_plan}[args.cmd](args)
 
 
 if __name__ == "__main__":
