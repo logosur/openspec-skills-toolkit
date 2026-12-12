@@ -79,13 +79,19 @@ A run is `done` only when the model exited 0, the `RESULT` line says done and th
 
 - **GIVEN** a fake launcher whose output matches the configured credit refusal pattern
 - **WHEN** the run ends
-- **THEN** its outcome is `failed`, `provider_ok` becomes false and the next pending run stays queued
+- **THEN** the run goes back to `pending` with reason `credit_refused` (until `runs.max_attempts` is used up), the `credit_refused` provider latch is set, and the next pending run is not dispatched while the latch lasts
 
 #### Scenario: Credit refusal after state went stale
 
 - **GIVEN** a run that outlived its timer and stale fallback episode 9 with an active flag
 - **WHEN** the runner records a provider credit refusal
-- **THEN** it writes anthropic episode 0 with the refusal latched and removes the active flag instead of reviving episode 9
+- **THEN** it writes nothing (the state file is not rewritten), leaves the active flag untouched, sets no provider latch and does not revive episode 9
+
+#### Scenario: Credit refusal of an older episode while a newer one is fresh
+
+- **GIVEN** fresh fallback state of episode 10 with its active flag, and a run of episode 9 that the provider refused for credit
+- **WHEN** the runner records the refusal
+- **THEN** the runner, which carries no episode, records the refusal on whatever fresh state exists: the `credit_refused` provider latch is set on it, and its episode, active flag and other fields are unchanged
 
 ### Requirement: Runs can be waited on, read and stopped
 

@@ -4951,11 +4951,35 @@ class GateFailopenTests(GateBase):
         self.assertIn('fallback-mode run add', out['hookSpecificOutput']['permissionDecisionReason'])
 
     def test_gate_failopen_a_git_error_denies_in_a_reserve_process(self):
-        """The branch of a merge cannot be read (no git in PATH): a reserve process is refused, never let through."""
+        """A merge in a reserve process on a protected branch is refused, even with no git in PATH: the branch is read
+        from `.git/HEAD` as a file and no git runs (design D15)."""
         subprocess.run(['git', 'init', '-q', '-b', 'main', self.cwd], check=True)
         out = self.hook(event='PreToolUse', tool='Bash', tool_input={'command': 'git merge feature/x'},
                         env={'CLAUDE_FALLBACK_RUN': '1', 'PATH': self.bin})
         self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
+
+    def test_gate_failopen_an_unreadable_branch_denies_in_a_reserve_process(self):
+        """`.git/HEAD` that is missing, a link or not a regular file: the current branch cannot be determined, so a
+        merge, rebase, cherry-pick or commit in a reserve process is refused as ambiguous, never let through."""
+        subprocess.run(['git', 'init', '-q', '-b', 'main', self.cwd], check=True)
+        head = os.path.join(self.cwd, '.git', 'HEAD')
+        os.remove(head)
+        broken = {'missing': lambda: None,
+                  'a link': lambda: os.symlink('refs/heads/main', head),
+                  'a directory': lambda: os.mkdir(head)}
+        for name, make in broken.items():
+            with self.subTest(head=name):
+                if os.path.lexists(head):
+                    (shutil.rmtree if os.path.isdir(head) and not os.path.islink(head) else os.remove)(head)
+                make()
+                for operation in ('merge feature/x', 'rebase main', 'cherry-pick abc123', 'commit -m x'):
+                    out = self.hook(event='PreToolUse', tool='Bash', tool_input={'command': 'git ' + operation},
+                                    env={'CLAUDE_FALLBACK_RUN': '1', 'PATH': self.bin})
+                    self.assertIsNotNone(out, operation)
+                    decision = out['hookSpecificOutput']
+                    self.assertEqual(decision['permissionDecision'], 'deny', operation)
+                    self.assertIn('the current branch cannot be read', decision['permissionDecisionReason'])
+                    self.assertIn('an ambiguous operation is forbidden', decision['permissionDecisionReason'])
 
 
 class GateExemptTests(GateBase):
@@ -5654,6 +5678,29 @@ fi
         self.assertEqual(os.stat(S.state_file()).st_mtime_ns, before)   # nothing was written
         self.assertTrue(os.path.exists(S.flag_file()))                 # and the flag was not touched
         self.assertIsNone(self.state()['provider_latch'])
+
+    def test_run_exec_a_refusal_of_an_older_episode_latches_the_newer_fresh_state_and_nothing_else(self):
+        # `record_end` takes no episode: it records a credit refusal on whatever fresh state exists, so a refusal
+        # from a run of an older episode latches the newer state (the tick that ends the episode clears the latch).
+        newer = fallback_state(episode=10, provider_ok=True)
+        S.write(newer, NOW - 60)
+        S.sync_flag(newer, NOW - 60)
+        before = self.state()
+        self.assertTrue(os.path.exists(S.flag_file()))
+        self.assertIsNone(before.get('provider_latch'))
+        self.assertEqual(RUN.record_end(True, 'credit_refused', NOW, cfg_of()), 'credit-out')
+        after = self.state()
+        latch = after.pop('provider_latch')
+        self.assertEqual(latch['reason'], 'credit_refused')
+        self.assertEqual(latch['since'], NOW)
+        self.assertGreater(latch['until'], NOW)
+        before.pop('provider_latch', None)
+        for volatile in ('written_at', 'run_fail_streak'):   # rewritten by the write; the streak restarts at 0
+            before.pop(volatile, None)
+            after.pop(volatile, None)
+        self.assertEqual((after['mode'], after['episode']), ('fallback', 10))
+        self.assertEqual(after, before)
+        self.assertTrue(os.path.exists(S.flag_file()))
 
     def test_run_exec_credit_refusal_ignores_http_status_in_model_output(self):
         self.assertFalse(RUN.credit_refused('handler returned HTTP 402 in the new test', cfg_of()))
