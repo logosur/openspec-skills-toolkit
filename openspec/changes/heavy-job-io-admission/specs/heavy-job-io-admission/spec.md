@@ -66,15 +66,21 @@ never block.
 - **THEN** it is admitted, and the head keeps reason `disk`
 
 ### Requirement: R3.1 — Waiting for I/O or disk costs no slot and stops nothing
-A job waiting with reason `io-pressure` or `disk` SHALL hold no slot. No job that already runs SHALL be stopped,
-signalled or slowed by these rules. `--max-wait` and `--no-wait` SHALL exit 75 for these reasons as for any other. A
-ticket with the developer's priority SHALL still pass these rules. While a reserved cpu head waits with reason
-`io-pressure` or `disk`, no short job SHALL be admitted (reason `reserved`).
+A job waiting with reason `io-pressure` or `disk` SHALL hold no slot, and no running job SHALL be stopped, signalled or
+slowed by these rules. `--max-wait` and `--no-wait` SHALL exit 75 for them. A job with the developer's priority SHALL
+still be subject to both rules: the priority puts it first in its queue, it does not lift them. While a reserved cpu head
+waits with reason `io-pressure` or `disk`, no short job SHALL be admitted (reason `reserved`).
 
 #### Scenario: Waiting holds no slot
 - **GIVEN** a 2-slot cpu pool and a job waiting with reason `io-pressure`
 - **WHEN** `status --json` is read
 - **THEN** both slots are free and the job is in the queue
+
+#### Scenario: Priority does not lift the I/O rule
+- **GIVEN** the I/O limit 30, `full avg60=45.00` and a test job waiting with the developer's priority at the head
+- **WHEN** it polls
+- **THEN** it keeps waiting with reason `io-pressure` and is admitted only once the pressure falls (or through the escape
+  of R3.2)
 
 #### Scenario: Short jobs do not starve a reserved head waiting for I/O
 - **GIVEN** a reserved cpu head waiting with reason `io-pressure`

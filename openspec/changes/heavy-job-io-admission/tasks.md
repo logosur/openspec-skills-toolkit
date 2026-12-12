@@ -20,9 +20,12 @@ Parallel groups:
 
 ## 0. Base
 
-- [ ] 0.1 Read the design and check that every line it cites in `H`, `plan.py`, `apply.py`, the gate and the two
+- [x] 0.1 Read the design and check that every line it cites in `H`, `plan.py`, `apply.py`, the gate and the two
   libraries still says what the design claims. Record any anchor that moved in this file.
   - R: all. Files: none. Check: none.
+  - Result: every cited anchor in `H`, `plan.py`, `apply.py`, `core.yaml`, the gate, the history and policy modules and
+    the test loader still says what the design claims; none moved. R3.1 was reworded (the priority does not lift the I/O
+    and disk rules) and got a scenario, whose test goes in 6.2.
 
 ## 1. Sandbox (first)
 
@@ -82,8 +85,9 @@ Parallel groups:
   - R1.1, R1.2, R2. Files: `H`, `T/test_heavy_job_io.py`.
   - Check: `… -k IoAdmissionTest`.
 - [ ] 6.2 The same function in `admission_context.can_start` (cache key with the device) and `collect_status`; `ticket_of`
-  passes `cwd`; `short_lane_block` adds `io-pressure` and `disk`. Class `IoPassByTest`: the pass-by scenario of R2, and
-  a short job held with reason `reserved` while a reserved cpu head waits on `io-pressure` (R3.1).
+  passes `cwd`; `short_lane_block` adds `io-pressure` and `disk`. Class `IoPassByTest`: the pass-by scenario of R2, a
+  short job held with reason `reserved` while a reserved cpu head waits on `io-pressure` (R3.1), and a job with the
+  developer's priority that keeps waiting on `io-pressure` (R3.1, «Priority does not lift the I/O rule»).
   - R2, R3.1. Files: `H`, `T/test_heavy_job_io.py`.
   - Check: `… -k IoPassByTest`.
 - [ ] 6.3 The I/O escape: `pressure_wait_mark` and `pressure_wait_info` take the file name, `io-wait.json` is written by
