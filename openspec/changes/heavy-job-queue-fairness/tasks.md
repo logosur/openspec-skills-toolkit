@@ -43,7 +43,7 @@ Parallel groups:
 
 ## 2. The developer's priority gets its first test (P1)
 
-- [ ] 2.1 Write the new file `T/test_heavy_job_dev_priority.py`.
+- [x] 2.1 Write the new file `T/test_heavy_job_dev_priority.py`.
   - `DeveloperPriorityTest::test_priority_order_moves_a_waiter_to_the_front`:
     - three waiters on a 1-slot pool;
     - `heavy-job priority <pid of the third> --order '<text>'`, with the presence check satisfied the way
