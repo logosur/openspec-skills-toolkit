@@ -187,6 +187,12 @@ Usage:
       Wait for N slots (and for the admission rules), run CMD as a child with HEAVY_JOB_SLOT=<i[,j...]> and
       HEAVY_JOB_LABEL in its environment, forward SIGINT/SIGTERM/SIGHUP, exit with the child's code (128+n if
       killed by signal n).
+  heavy-job run --short [same options] -- CMD...
+      A short test run (weight 1; not ml, emulator, render or e2e): the short lane, `short_slots` slots (config, 1;
+      0 turns it off) beside the build-and-tests slots, with their admission and one slot per repository. Its job
+      gets HEAVY_JOB_SLOT and HEAVY_JOB_POOL=short. Past `short_max_s` (300) the whole job is stopped, the exit is 80
+      and that command (repository, weight and argv) loses the lane for `short_ban_h` (24): a later --short of it
+      goes to the build-and-tests queue, with a note. A light command ignores --short; `hold --short` is an error.
   heavy-job hold [same options] -- CMD...
       For long-lived daemons (the Android emulator): take a slot and exec CMD in place, so the slot is held
       exactly as long as that process (and the children that inherit the fd) lives.
@@ -228,11 +234,13 @@ Exit codes: 0 ok (`memory`: GO), 2 usage error, 3 `memory` could not read the me
 that is not excluded from the cloud: apps are built in the cloud (`cloud-tests build`), never on this machine, 76 the same
 suite on the same code runs or already passed in the cloud (wait for that run), 79 the project's full suite when the change
 reaches only some tests (run those, `cloud-tests affected --worktree`; CLOUD_TESTS_FULL_WHY='<reason>' runs it), 75 no slot or older waiters (--no-wait, or --max-wait S elapsed; by default it waits without limit), or `memory` WAIT, 126/127 the
-command could not be executed, 130 interrupted while waiting.
+command could not be executed, 130 interrupted while waiting, 80 a short-lane job stopped at `short_max_s` (`wait` returns
+it for a detached one too).
 
 Nested use: `run` or `hold` typed inside a slot of the same pool (the process carries a live HEAVY_JOB_ID of that
 pool) does not queue for a second slot, which would wait for the one it already runs in: it runs the command inside
-that slot and says so on stderr.
+that slot and says so on stderr. The cpu pool and the short lane count as one pool here: a run of either inside a job
+of either runs in that slot (inside a short job its time counts towards `short_max_s`).
 
 Environment (besides the above): HEAVY_JOB_POLL seconds between checks while waiting (default 5);
 HEAVY_JOB_SCAN=0 disables the scan in the slot calculation (tests, escape hatch); HEAVY_JOB_MIN_AVAIL_GIB and
@@ -385,6 +393,7 @@ DETACHED_ID_RE = re.compile(r'^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$')
 DETACHED_DIED = 70          # `wait`: the runner died without leaving an exit code
 WAIT_TIMED_OUT = 124        # `wait --timeout`: the job is still queued or running
 YIELD_EXIT = 78             # a resumable job's exit after the runner asked it to yield: it re-queues at the tail
+SHORT_EXIT = 80             # a short-lane job stopped at `short_max_s` (design D2); its key loses the lane for a while
 YIELD_POLL_S = 30           # how often a resumable job's runner looks at the pool ($HEAVY_JOB_YIELD_POLL overrides it)
 YIELD_GAP_S = 120           # how long the repository may lose a slot without ending its streak
 DETACHED_KEEP_DAYS = 7      # finished detached jobs older than this are pruned at the next launch
@@ -398,6 +407,8 @@ ML_LIB_MARKERS = (b'libtorch', b'/torch/lib', b'ctranslate2', b'onnxruntime', b'
 
 LIGHT_DIR = 'light'                     # subdirectory of the state dir: the light pool's own slots and queue
 LIGHT_ENV = 'HEAVY_JOB_LIGHT_SLOT'      # NOT HEAVY_JOB_SLOT: projects read that one as "a heavy slot is held"
+SHORT_POOL = policy.SHORT               # the short lane (design D2): heavy work, so its jobs get HEAVY_JOB_SLOT
+SHORT_DIR = 'short'                     # subdirectory of the state dir: the short lane's slots, queue and bans
 DEFAULT_LIGHT_SLOTS = 3
 # A large `tsc -p` takes around half a GiB on one core.
 DEFAULT_LIGHT_MIN_AVAIL_GIB = 1.5
@@ -485,8 +496,10 @@ def light_settle_seconds():
     return _config_number('HEAVY_JOB_LIGHT_SETTLE', 'light-settle', DEFAULT_LIGHT_SETTLE)
 
 
-POOL_TITLES = {CPU_POOL: 'compilar apps y tests', LIGHT_POOL: 'el resto (instalar dependencias, tipos, lint)'}
-POOL_OF = {CPU_POOL: 'de compilar apps y tests', LIGHT_POOL: 'del resto (instalar dependencias, tipos, lint)'}
+POOL_TITLES = {CPU_POOL: 'compilar apps y tests', LIGHT_POOL: 'el resto (instalar dependencias, tipos, lint)',
+               SHORT_POOL: 'trabajos cortos (--short)'}
+POOL_OF = {CPU_POOL: 'de compilar apps y tests', LIGHT_POOL: 'del resto (instalar dependencias, tipos, lint)',
+           SHORT_POOL: 'de trabajos cortos (--short)'}
 
 
 def pool_spec(pool):
@@ -500,8 +513,29 @@ def pool_spec(pool):
         os.makedirs(directory, mode=0o700, exist_ok=True)
         return {'name': LIGHT_POOL, 'dir': directory, 'n': light_slot_count(), 'offset': n_cpu,
                 'threshold': light_min_avail_gib(), 'settle': light_settle_seconds(), 'env': LIGHT_ENV}
+    if pool == SHORT_POOL:
+        # shown after the light slots; the build-and-tests admission (design D2)
+        directory = os.path.join(base, SHORT_DIR)
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        return {'name': SHORT_POOL, 'dir': directory, 'n': short_slot_count(),
+                'offset': n_cpu + max(0, light_slot_count()), 'threshold': min_avail_gib(),
+                'settle': settle_seconds(), 'env': 'HEAVY_JOB_SLOT'}
     return {'name': CPU_POOL, 'dir': base, 'n': n_cpu, 'offset': 0, 'threshold': min_avail_gib(),
             'settle': settle_seconds(), 'env': 'HEAVY_JOB_SLOT'}
+
+
+def short_slot_count():
+    return fairness_settings().short_slots
+
+
+def all_specs():
+    """Every pool that has slots: cpu, light (unless turned off) and the short lane (unless turned off)."""
+    specs = [pool_spec(CPU_POOL)]
+    if light_slot_count() > 0:
+        specs.append(pool_spec(LIGHT_POOL))
+    if short_slot_count() > 0:
+        specs.append(pool_spec(SHORT_POOL))
+    return specs
 
 
 def unwrapped_pool(item):
@@ -1459,7 +1493,7 @@ def add_unmarked_descendants(groups, skip):
 
 def scan_orphans():
     """Processes of finished jobs of this state dir, one dict per job (`orphan`, `pids`, RSS, CPU, `counted`)."""
-    specs = [pool_spec(CPU_POOL)] + ([pool_spec(LIGHT_POOL)] if light_slot_count() > 0 else [])
+    specs = all_specs()
     states = {os.path.realpath(sp['dir']): sp for sp in specs}
     live = live_job_ids(specs)
     uid = os.getuid()
@@ -1947,17 +1981,13 @@ def running_jobs(root=None):
     units = job_scopes(root)
     if not units:
         return []
-    specs = [pool_spec(CPU_POOL)] + ([pool_spec(LIGHT_POOL)] if light_slot_count() > 0 else [])
-    ids = live_job_ids(specs)
+    ids = live_job_ids(all_specs())
     return [unit for unit in units if unit_job_id(unit) in ids]
 
 
 def held_jobs():
     total = 0
-    for name in (CPU_POOL, LIGHT_POOL):
-        if name == LIGHT_POOL and light_slot_count() <= 0:
-            continue
-        spec = pool_spec(name)
+    for spec in all_specs():
         total += len(held_slots(spec['dir'], spec['n']))
     return total
 
@@ -2402,8 +2432,29 @@ def admission_inputs(pool, by_pool, unwrapped, mine):
     if pool == LIGHT_POOL:
         holders = [h for entry in by_pool.values() for h in entry[0]]
         return holders, sum(entry[1] for entry in by_pool.values()) + len(unwrapped)
-    holders, held = by_pool.get(pool, ([], 0))
+    # the cpu pool and the short lane are one kind of work: each counts the holders of both (design D2)
+    if pool == SHORT_POOL:
+        mine = [u for u in unwrapped if unwrapped_pool(u) == CPU_POOL]
+    holders, held = [], 0
+    for name in (CPU_POOL, SHORT_POOL):
+        entry = by_pool.get(name, ([], 0))
+        holders += list(entry[0])
+        held += entry[1]
     return holders, held + len(mine)
+
+
+def admission_pools(spec, directory, held):
+    """`by_pool` for `admission_inputs`: the job's own pool, plus the cpu pool and the short lane for a light or short
+    job, plus the short lane for a cpu job."""
+    by_pool = {spec['name']: (slot_holders(directory, held), len(held))}
+    names = {LIGHT_POOL: (CPU_POOL, SHORT_POOL), SHORT_POOL: (CPU_POOL,), CPU_POOL: (SHORT_POOL,)}[spec['name']]
+    for name in names:
+        if name == SHORT_POOL and short_slot_count() < 1:
+            continue
+        other = pool_spec(name)
+        other_held = held_slots(other['dir'], other['n'])
+        by_pool[name] = (slot_holders(other['dir'], other_held), len(other_held))
+    return by_pool
 
 
 # --------------------------------------------------------------------------------------------------------
@@ -2588,9 +2639,7 @@ def vitals_text(vitals):
 
 def collect_status():
     fair = fairness_settings()
-    specs = [pool_spec(CPU_POOL)]
-    if light_slot_count() > 0:
-        specs.append(pool_spec(LIGHT_POOL))
+    specs = all_specs()
     states = [pool_state(spec) for spec in specs]
     shown = mark_covered(scan_unwrapped()) if scan_enabled() else []
     unwrapped = counted_unwrapped(shown)
@@ -2626,7 +2675,7 @@ def collect_status():
             holders, others = admission_inputs(spec['name'], by_pool, unwrapped, mine)
             block = admission_block(1, holders, others, mem.get('MemAvailable'), spec['threshold'], spec['settle'],
                                     now)
-            if block is None and spec['name'] == CPU_POOL:
+            if block is None and spec['name'] != LIGHT_POOL:
                 block = pressure_block(pressure)
         pressure_now = pressure_block(pressure) if spec['name'] == CPU_POOL else None   # also behind a queue
         pools[spec['name']] = {
@@ -2658,6 +2707,7 @@ def collect_status():
                           'short_slots': fair.short_slots, 'short_max_s': fair.short_max_s},
                 unwrapped=[dict(u, pool=unwrapped_pool(u)) for u in shown],
                 light=pools.get(LIGHT_POOL),
+                short=pools.get(SHORT_POOL),
                 mem_available_kib=mem.get('MemAvailable'),
                 pressure=pressure,
                 swap_total_kib=mem.get('SwapTotal'),
@@ -2808,6 +2858,10 @@ def queue_line(entry, numbered=True):
                      if entry.get('reserved_at') else '(turno reservado: nadie lo adelanta)')
     elif entry.get('passable'):
         parts.append('(ahora no puede arrancar o llenaría todos los huecos: lo adelanta quien lleva rato esperando)')
+    elif entry.get('reason') == 'reserved':     # a short waiter held back by a reserved cpu head (design D2)
+        parts.append('(espera: el primero de compilar y tests tiene el turno reservado y espera memoria)')
+    if entry.get('reason') == 'repo':
+        parts.append('(espera: ya corre un trabajo corto de su repositorio; uno por repositorio)')
     text = ' '.join(parts)
     if entry.get('argv'):
         text += ': ' + ' '.join(entry['argv'])[:120]
@@ -2846,6 +2900,12 @@ def print_status(status):
         print(f'Huecos del resto: {light["slot_count"]}, libres de verdad: {light["free_effective"]} — para '
               f'{POOL_TITLES[LIGHT_POOL]}; no esperan a la cola de compilar y tests')
         print_pool(light, ' del resto')
+    short = status.get('short')
+    if short:
+        fair = status.get('fairness') or {}
+        print(f'Huecos de trabajos cortos (--short): {short["slot_count"]}, libres de verdad: {short["free_effective"]} '
+              f'— uno por repositorio, hasta {fair.get("short_max_s", 0):g} s cada uno')
+        print_pool(short, ' de trabajos cortos')
     if status['unwrapped']:
         print('Trabajos pesados sin envolver:')
         for item in status['unwrapped']:
@@ -3308,6 +3368,9 @@ def acquire(weight, max_wait, no_wait, who=None, spec=None, job_id=None):
     if job_id:
         who['job'] = job_id
     who['key'] = job_key(who.get('cwd'), spec['name'], weight, who.get('argv'))
+    if spec['name'] == SHORT_POOL:
+        who['short'] = True
+        who['repo'] = repo_key(who.get('cwd')) or ''
     ticket = None if no_wait else enqueue(directory, dict(who, weight=weight, queued=now_iso(), pool=spec['name']))
     _WAITING.clear()
     _WAITING.update(job=job_id, who=who, pool=spec['name'], weight=weight, ticket=ticket)
@@ -3341,20 +3404,45 @@ def need_block(need_pct, settings):
             'text': f'la memoria que declaró (--need-memory {need_pct:g}) no está: {result["text"]}'}
 
 
+def short_capped(directory, n, t):
+    """True when the repository of short waiter `t` already holds a short slot: one per repository (design D2)."""
+    if not t.repo:
+        return False
+    cache = {}
+    for i in held_slots(directory, n):
+        info = read_info(directory, i) or {}
+        if (info.get('repo') or repo_key(info.get('cwd'), cache)) == t.repo:
+            return True
+    return False
+
+
+def short_lane_block(directory, n, me, fair, now):
+    """Why a short waiter may not start now whatever the slots say, or None (design D2): while a reserved cpu head waits
+    for memory (its threshold or its declared need) no short job enters, so a stream of them cannot starve it; and a
+    repository holds one short slot at a time."""
+    cpu = pool_spec(CPU_POOL)
+    for item in read_queue(cpu['dir'], prune=False):
+        info = item['info']
+        if info.get('reason') in ('memory', 'need-memory') and \
+                policy.reserved(ticket_of(info, item['ts'], info.get('weight', 1), CPU_POOL), now, fair):
+            return {'reason': 'reserved', 'wait': None,
+                    'text': 'el primero de la cola de compilar y tests tiene el turno reservado y espera memoria: no '
+                            'entra ningún trabajo corto hasta que arranque'}
+    if me is not None and short_capped(directory, n, me):
+        return {'reason': 'repo', 'wait': None,
+                'text': 'ya corre un trabajo corto de este repositorio (uno por repositorio)'}
+    return None
+
+
 def admission_context(spec, directory, n, held, unwrapped, need_settings):
     """`can_start(ticket)` for the queue policy (lib/heavy_job_policy.py): could that waiter start right now? Its weight
     against the slots free now (`held`: the slots others hold; unwrapped jobs count), the memory admission with its weight,
     the memory pressure (cpu pool) and its declared need. Read once per poll; each weight and need answered once."""
     mine = [u for u in unwrapped if unwrapped_pool(u) == spec['name']]
     free = n - len(held) - slots_taken(mine)
-    by_pool = {spec['name']: (slot_holders(directory, held), len(held))}
-    if spec['name'] == LIGHT_POOL:
-        other = pool_spec(CPU_POOL)
-        other_held = held_slots(other['dir'], other['n'])
-        by_pool[CPU_POOL] = (slot_holders(other['dir'], other_held), len(other_held))
-    holders, others = admission_inputs(spec['name'], by_pool, unwrapped, mine)
+    holders, others = admission_inputs(spec['name'], admission_pools(spec, directory, held), unwrapped, mine)
     mem = read_meminfo().get('MemAvailable')
-    pressure = pressure_block(pressure_reading()) if spec['name'] == CPU_POOL else None
+    pressure = pressure_block(pressure_reading()) if spec['name'] != LIGHT_POOL else None
     now = time.time()
     answers = {}
 
@@ -3438,12 +3526,20 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
         now = time.time()
         me = ticket_of(ticket['info'], ticket['ts'], weight, spec['name']) if ticket is not None else None
         overtaking = False
-        if ahead and passes and fair.pass_after_s > 0 and policy.waited(me, now) >= fair.pass_after_s:
+        lane = short_lane_block(directory, n, me, fair, now) if spec['name'] == SHORT_POOL else None
+        if lane is not None:
+            block, ahead, overtaking = lane, [], True    # held back: no probe this poll
+        elif spec['name'] == SHORT_POOL and ahead and me is not None and \
+                all(short_capped(directory, n, t) for t in policy_tickets(ahead, SHORT_POOL)):
+            overtaking = True     # every short waiter ahead is held back only by its repository's cap (design D2)
+        elif ahead and passes and fair.pass_after_s > 0 and policy.waited(me, now) >= fair.pass_after_s:
             # bounded pass-by: probe when every ticket ahead is passable (it cannot start, or it fills the pool)
             scanned = counted_unwrapped(mark_covered(scan_unwrapped())) if scan_enabled() else []
             can_start = admission_context(spec, directory, n, held_slots(directory, n), scanned, mem_settings)
             overtaking = policy.may_probe(me, policy_tickets(ahead, spec['name']), now, fair, can_start, n)
-        if ahead and not overtaking:
+        if lane is not None:
+            pass
+        elif ahead and not overtaking:
             block = {'reason': 'queue', 'wait': None,
                      'text': f'{queue_text(len(ahead))} antes que este trabajo (primero: {queue_line(queue_entry(ahead[0]), numbered=False)})'}
         else:
@@ -3460,17 +3556,14 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
             if n - len(held) - slots_taken(mine) < weight:
                 block['text'] = f'sin hueco libre ({n} huecos{which}{need}; los trabajos sin envolver también ocupan)'
             else:
-                by_pool = {spec['name']: (slot_holders(directory, held), len(held))}
-                if spec['name'] == LIGHT_POOL:          # only a light job looks at the other pool (admission_inputs)
-                    other = pool_spec(CPU_POOL)
-                    other_held = held_slots(other['dir'], other['n'])
-                    by_pool[CPU_POOL] = (slot_holders(other['dir'], other_held), len(other_held))
-                holders, others = admission_inputs(spec['name'], by_pool, unwrapped, mine)
+                holders, others = admission_inputs(spec['name'], admission_pools(spec, directory, held), unwrapped,
+                                                   mine)
                 mem = read_meminfo().get('MemAvailable')
                 block = admission_block(weight, holders, others, mem, threshold, settle, time.time())
-                if block is None and spec['name'] == CPU_POOL:
+                if block is None and spec['name'] != LIGHT_POOL:
                     block = pressure_block(pressure_reading())   # light jobs never wait for pressure
-                    pressure_wait_mark(block is not None)
+                    if spec['name'] == CPU_POOL:
+                        pressure_wait_mark(block is not None)
                 if block is None and need_pct is not None:
                     block = need_block(need_pct, mem_settings())
                 if block is None and passes and n >= 2 and weight >= n and behind:
@@ -3575,6 +3668,7 @@ def build_info(slots, weight, kind, pid, args, mode, spec=None):
         'started': now_iso(),
         'started_ts': time.time(),
         **({'resumable': True} if getattr(args, 'resumable', False) else {}),
+        **({'repo': repo_key(cwd) or '', 'short': True} if spec['name'] == SHORT_POOL else {}),
     }
 
 
@@ -3639,6 +3733,58 @@ def start_pool(args, kind):
     return spec
 
 
+def short_ban_path(key):
+    return os.path.join(pool_spec(SHORT_POOL)['dir'], 'banned', f'{key}.json')
+
+
+def short_banned(key, now=None):
+    """The ban record of a job key that overstayed in the short lane, while it lasts; else None."""
+    record = read_json(short_ban_path(key))
+    now = time.time() if now is None else now
+    if isinstance(record, dict) and isinstance(record.get('until_ts'), (int, float)) and now < record['until_ts']:
+        return record
+    return None
+
+
+def ban_short_key(key, info, fair):
+    now = time.time()
+    path = short_ban_path(key)
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    write_json(path, {'key': key, 'banned': now_iso(), 'banned_ts': now, 'until_ts': now + fair.short_ban_s,
+                      'argv': info.get('argv'), 'cwd': info.get('cwd'), 'job': info.get('job_id')})
+
+
+def short_route(args, kind, spec):
+    """The pool of a `--short` request (design D2): the short lane for an eligible job, else `spec`. `hold --short`,
+    `--short` with a weight above 1 or with a kind that never takes the lane are usage errors (2). A light command
+    keeps its own lane; with the lane off, or the key banned after an overstay, the job goes to the cpu queue. Each of
+    those says so in one stderr line; none of them fails."""
+    if not getattr(args, 'short', False):
+        return spec
+    if args.command == 'hold':
+        die('heavy-job: --short es solo para `run`: un trabajo corto termina solo y `hold` es para lo que se queda '
+            'encendido')
+    if (args.weight or 1) > 1:
+        die('heavy-job: --short es para trabajos de peso 1; uno que ocupa más huecos va a la cola de compilar y tests')
+    if kind in policy.SHORT_EXCLUDED_KINDS:
+        die(f'heavy-job: --short no vale para --kind {kind}: un trabajo de ese tipo nunca es corto')
+    if spec['name'] == LIGHT_POOL:
+        print(f'heavy-job: ignoro --short: este comando va a los huecos {POOL_OF[LIGHT_POOL]}, que ya tienen su cola.',
+              file=sys.stderr)
+        return spec
+    if short_slot_count() < 1:
+        print('heavy-job: el carril de trabajos cortos está apagado (short_slots 0): va a la cola de compilar y tests.',
+              file=sys.stderr)
+        return spec
+    ban = short_banned(job_key(os.getcwd(), SHORT_POOL, 1, args.cmd))
+    if ban:
+        print(f'heavy-job: este comando pasó del límite del carril corto (hace {age_text(ban.get("banned"))}) y no '
+              f'vuelve a él hasta dentro de {span_text(ban["until_ts"] - time.time())}: va a la cola de compilar y '
+              'tests.', file=sys.stderr)
+        return spec
+    return pool_spec(SHORT_POOL)
+
+
 def slot_env(spec, slots, label):
     """HEAVY_JOB_SLOT for a cpu slot; HEAVY_JOB_LIGHT_SLOT for a light one, so a suite started inside it still
     queues for a cpu slot. HEAVY_JOB_POOL names the pool."""
@@ -3664,7 +3810,7 @@ def cloud_guard(args, spec):
     """Refuse a cpu job whose suite already runs (or already passed) in the cloud for this same code (exit 76), or that
     is the project's full suite when the change reaches only some tests (exit 79). cloud-tests decides; when it is
     missing, slow or broken the job runs as before."""
-    if spec['name'] != CPU_POOL or not os.access(CLOUD_TESTS_BIN, os.X_OK):
+    if spec['name'] not in (CPU_POOL, SHORT_POOL) or not os.access(CLOUD_TESTS_BIN, os.X_OK):
         return
     try:
         out = subprocess.run([CLOUD_TESTS_BIN, 'local-guard', '--cwd', os.getcwd(), '--', *args.cmd],
@@ -3800,9 +3946,18 @@ def nested_job(spec):
     if not job or not owner_alive(os.environ.get('HEAVY_JOB_OWNER', '')):
         return None
     state = os.environ.get('HEAVY_JOB_STATE')
-    if not state or os.path.realpath(state) != os.path.realpath(spec['dir']):
+    if not state:
         return None
-    return job
+    state = os.path.realpath(state)
+    if state == os.path.realpath(spec['dir']):
+        return job
+    # a cpu or short run inside a short job (or a short run inside a cpu job) is the same kind of work: it runs in
+    # that slot, and inside a short job its time counts towards the short limit (design D2)
+    if spec['name'] in (CPU_POOL, SHORT_POOL):
+        pools = {os.path.realpath(pool_spec(name)['dir']) for name in (CPU_POOL, SHORT_POOL)}
+        if state in pools:
+            return job
+    return None
 
 
 def repo_key(cwd, cache=None):
@@ -3883,20 +4038,21 @@ def demote(spec, directory, slots, fds, info):
           f'({spec["offset"] + keep}) y deja los demás a la cola.', file=sys.stderr)
 
 
-def wait_for_exit(proc, args, spec, directory, slots, info, fds=None):
+def wait_for_exit(proc, args, spec, directory, slots, info, fds=None, deadline=None, on_deadline=None):
     """`proc.wait()`. A resumable detached job under an enabled yield is also looked at every YIELD_POLL_S: when
     `yield_due` says so the runner writes HEAVY_JOB_YIELD_FILE once and records when in the holder's json, so `status`
     can say `yield-late` if the job does not stop in time. A full-pool run (with its slot `fds`) is looked at every
-    DEMOTE_POLL_S ($HEAVY_JOB_DEMOTE_POLL): once `demotion_due`, it is demoted, once. Nothing is ever killed; any error
-    here is ignored."""
+    DEMOTE_POLL_S ($HEAVY_JOB_DEMOTE_POLL): once `demotion_due`, it is demoted, once. With a `deadline` (monotonic; a
+    short-lane job's `short_max_s`), `on_deadline()` is called once when it passes and the wait goes on until the
+    command ends. Nothing else ever kills; any error here is ignored."""
     config = watch_setting('yield')
     yield_file = os.environ.get('HEAVY_JOB_YIELD_FILE')
     yielding = bool(getattr(args, 'resumable', False) and config['enabled'] and yield_file)
     fair = fairness_settings()
     demoting = fds is not None and spec['n'] >= 2 and len(slots) >= spec['n'] and fair.full_pool_hold_max_s > 0
-    if not yielding and not demoting:
+    if not yielding and not demoting and deadline is None:
         return proc.wait()
-    polls = []
+    polls = [3600.0]
     if yielding:
         polls.append(float(os.environ.get('HEAVY_JOB_YIELD_POLL', YIELD_POLL_S)))
     if demoting:
@@ -3904,10 +4060,15 @@ def wait_for_exit(proc, args, spec, directory, slots, info, fds=None):
     poll = max(0.05, min(polls))
     mine, cache, track = repo_key(os.getcwd()), {}, {}
     while True:
+        timeout = poll if deadline is None else max(0.05, min(poll, deadline - time.monotonic()))
         try:
-            return proc.wait(timeout=poll)
+            return proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             pass
+        if deadline is not None and time.monotonic() >= deadline:
+            deadline = None
+            on_deadline()
+            continue
         if demoting:
             try:
                 if demotion_due(spec, directory, slots, info, fair):
@@ -4316,7 +4477,7 @@ def cmd_run(args):
     cloud_stop_note(os.getpid())  # a note left for a dead process that had this pid is not about this job
     app_build_guard(args)
     kind = resolve_kind(args)
-    spec = start_pool(args, kind)
+    spec = short_route(args, kind, start_pool(args, kind))
     cloud_guard(args, spec)
     parent = nested_job(spec)
     if parent:
@@ -4407,7 +4568,23 @@ def cmd_run(args):
     # Only now: the collector reaps every zombie child but the command, so no helper of this process (build_info runs
     # git) may be alive while it runs, or its Popen would read a reaped status as exit code 0.
     collector = start_collector(proc.pid) if adopted else None
-    code = wait_for_exit(proc, args, spec, directory, slots, info, fds)
+    unit = f'{DETACHED_UNIT_PREFIX}{args.detached_id}.service' if detached else scope
+    overstayed = []
+    fair = fairness_settings()
+    deadline = None
+    if spec['name'] == SHORT_POOL and fair.short_max_s > 0:
+        deadline = time.monotonic() + fair.short_max_s
+
+    def overstay():
+        # past the short lane's limit: the whole job is stopped like at its end, and its key loses the lane (D2)
+        overstayed.append(True)
+        print(f'heavy-job: este trabajo corto pasó de {fair.short_max_s:g} s: lo paro entero (sale con {SHORT_EXIT}) y '
+              f'este comando no vuelve al carril corto en {fair.short_ban_h:g} h. Si tarda más, lánzalo sin --short.',
+              file=sys.stderr)
+        report_reaped([item for item in reap_job(job_id, env['HEAVY_JOB_STATE'], root=os.getpid(), unit=unit)
+                       if not is_guard(item[1])])
+
+    code = wait_for_exit(proc, args, spec, directory, slots, info, fds, deadline, overstay)
     if collector is not None:
         collector()
     if guard_w is not None:
@@ -4418,7 +4595,6 @@ def cmd_run(args):
     # Nothing the job started may outlive it (a server that closed its fds, a `cmd &`, a browser started with an
     # environment of its own): they would keep the memory and CPU of a job whose slots are given to the next one.
     # Swept while the slots are still held.
-    unit = f'{DETACHED_UNIT_PREFIX}{args.detached_id}.service' if detached else scope
     report_reaped([item for item in reap_job(job_id, env['HEAVY_JOB_STATE'], root=os.getpid(), unit=unit)
                    if not is_guard(item[1])])
     if guard_w is not None:
@@ -4432,6 +4608,15 @@ def cmd_run(args):
         print(f'heavy-job: parado: {note}', file=sys.stderr)
         ledger('ended', job_id, code=CLOUD_EXIT, signal=-code if code < 0 else None)
         return CLOUD_EXIT
+    if overstayed:
+        key = job_key(info.get('cwd'), SHORT_POOL, 1, info.get('argv'))
+        ledger('overstay', job_id, key=key, limit_s=fair.short_max_s)
+        try:
+            ban_short_key(key, info, fair)
+        except OSError as exc:
+            print(f'heavy-job: no pude anotar el veto del carril corto: {exc}', file=sys.stderr)
+        ledger('ended', job_id, code=SHORT_EXIT, signal=-code if code < 0 else None)
+        return SHORT_EXIT
     ledger('ended', job_id, code=128 - code if code < 0 else code, signal=-code if code < 0 else None)
     return 128 - code if code < 0 else code
 
@@ -4440,7 +4625,7 @@ def cmd_hold(args):
     cloud_stop_note(os.getpid())
     app_build_guard(args)
     kind = resolve_kind(args)
-    spec = start_pool(args, kind)
+    spec = short_route(args, kind, start_pool(args, kind))     # `hold --short` is a usage error
     cloud_guard(args, spec)
     parent = nested_job(spec)
     if parent:
@@ -4530,8 +4715,7 @@ def cmd_priority(args):
               f'{why}. No se hace nada.', file=sys.stderr)
         return 3
     found = None
-    for pool in (CPU_POOL, LIGHT_POOL):
-        spec = pool_spec(pool)
+    for spec in all_specs():
         for item in read_queue(spec['dir']):
             if item['pid'] == args.pid:
                 found = (spec, item)
@@ -4707,7 +4891,7 @@ def run_detached(args):
     cloud_stop_note(os.getpid())
     app_build_guard(args)
     kind = resolve_kind(args)
-    spec = start_pool(args, kind)
+    spec = short_route(args, kind, start_pool(args, kind))
     cloud_guard(args, spec)
     need_memory_arg(args)
     order = (getattr(args, 'priority_order', None) or '').strip()
@@ -4724,7 +4908,7 @@ def run_detached(args):
         'id': job_id, 'argv': list(args.cmd), 'cwd': os.getcwd(), 'env': dict(os.environ),
         'kind': args.kind, 'label': args.label or '', 'weight': args.weight, 'max_wait': args.max_wait,
         'no_wait': args.no_wait, 'priority_order': order, 'resumable': bool(getattr(args, 'resumable', False)),
-        'need_memory': need_memory_arg(args),
+        'need_memory': need_memory_arg(args), 'short': bool(getattr(args, 'short', False)),
         'session': os.environ.get('CLAUDE_CODE_SESSION_ID', ''),
         'project': project_of(os.getcwd()), 'requested': now_iso(), 'requested_ts': time.time()})
     how = start_runner(job_id, base, args.label)
@@ -4778,7 +4962,7 @@ def cmd_detached_runner(args):
         ns = argparse.Namespace(command='run', kind=job.get('kind'), label=job.get('label'), max_wait=job.get('max_wait'),
                                 no_wait=job.get('no_wait'), weight=job.get('weight'), resumable=resumable,
                                 priority_order=job.get('priority_order'), cmd=job['argv'], detached_id=args.job_id,
-                                need_memory=job.get('need_memory'),
+                                need_memory=job.get('need_memory'), short=bool(job.get('short')),
                                 on_admitted=lambda: write_json(os.path.join(base, 'runner.json'),
                                                                dict(runner, admitted=now_iso())))
         while True:
@@ -4809,7 +4993,8 @@ def tail_lines(path, count):
 
 
 def cmd_wait(args):
-    """Block until the detached job ends; print the tail of its log and return its exit code."""
+    """Block until the detached job ends; print the tail of its log and return its exit code (80 for a short-lane job
+    stopped at `short_max_s`, like the attached `run`)."""
     base = detached_dir(args.job_id)
     if not os.path.isdir(base):
         die(f'heavy-job: no hay ningún trabajo desacoplado {args.job_id} (heavy-job jobs los lista)', 2)
@@ -4891,6 +5076,9 @@ def build_parser():
         p.add_argument('--need-memory', type=float, metavar='PCT',
                        help='percent of the total RAM the job needs: it waits for it in the queue, holding no slot '
                             '(the verdict of `heavy-job memory --need PCT`)')
+        p.add_argument('--short', action='store_true',
+                       help='a short test run: the short lane, beside the build-and-tests slots; stopped (exit 80) '
+                            'past short_max_s, and that command loses the lane for short_ban_h (run only)')
         if name == 'run':
             p.add_argument('--detach', action='store_true',
                            help='return at once with an id; the job waits and runs outside this session')

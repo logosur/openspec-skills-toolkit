@@ -404,3 +404,16 @@ New tests (written first by the tasks; ids fixed in `tasks.md`):
   `admitted`, so a refused `--no-wait` leaves nothing in the ledger (it never queued).
 - **Dead tickets are taken by rename (task 5).** A reader that finds a dead ticket renames it to a name of its own
   before reading and deleting it, so two readers never record the same `cancelled dead-ticket`.
+- **Demotion keeps the command's duplicates of the lock files (task 8).** The flock lives on the open file description
+  the wrapper shares with the command (`pass_fds`), so `LOCK_UN` in the wrapper frees the slot even though the command
+  keeps its copy of the descriptor open. `fd_holders` therefore drops a process marked with another job's
+  `HEAVY_JOB_ID`, or `status` would list the demoted job on the slot it gave back.
+- **The short lane's own reasons (task 9).** A short waiter held back by the per-repository cap shows the reason `repo`;
+  one held back by a reserved cpu head waiting for memory shows `reserved`, the reason the spec names. The hold looks
+  at every reserved cpu ticket whose last reason is `memory` or `need-memory` (in practice the head).
+- **Nested runs across the cpu pool and the short lane (task 9).** The spec requires a cpu or short run inside a short
+  job to run inside it. The reverse case (a `--short` run inside a cpu job) is treated the same way: it is the same
+  kind of work and queueing for a short slot from inside a cpu slot would count the job twice.
+- **Overstay sweep (task 9).** At `short_max_s` the wrapper runs the same sweep as at a job's end (`reap_job`: SIGTERM,
+  `reap_grace_s`, SIGKILL over the job's marked processes, its unit or scope), then waits for the command, records
+  `overstay` and the ban, and exits 80 with `ended` code 80 in the ledger.

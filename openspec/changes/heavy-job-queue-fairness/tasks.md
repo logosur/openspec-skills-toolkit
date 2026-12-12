@@ -236,7 +236,7 @@ Parallel groups:
 
 ## 9. R2: the short lane
 
-- [ ] 9.1 Tests first, in the new file `T/test_heavy_job_short.py`:
+- [x] 9.1 Tests first, in the new file `T/test_heavy_job_short.py`:
   - `ShortLaneTest`:
     - `test_a_short_job_runs_while_both_cpu_slots_are_held`;
     - `test_lane_off_sends_it_to_the_cpu_queue`;
@@ -256,7 +256,7 @@ Parallel groups:
     - `test_detached_wait_returns_80`.
 
   Use `short_max_s` = 1.
-- [ ] 9.2 In `H`:
+- [x] 9.2 In `H`:
   - add `pool_spec('short')` and `--short` (also through `job.json` and the runner Namespace);
   - add the eligibility checks (exit 2);
   - make `admission_inputs` count the cpu and short holders together;
