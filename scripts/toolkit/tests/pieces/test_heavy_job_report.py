@@ -231,7 +231,7 @@ class ReportTest(ReportCase):
 class TraceTest(ReportCase):
 
     def test_trace_has_no_path_argv_or_project_name(self):
-        self.job(1, 0, 1 * MIN, 2 * MIN, project='secret-project', label='secret-label /home/someone/repo')
+        self.job(1, 0, 1 * MIN, 2 * MIN, project='secret-project', label='secret-label /srv/example/repo')
         self.job(2, 1 * HOUR, 1 * MIN, 2 * MIN, project='other-secret')
         out = self.report('--trace').stdout
         self.assertNotIn('secret', out)
