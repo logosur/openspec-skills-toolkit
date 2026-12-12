@@ -9985,9 +9985,11 @@ class ConfigTests(Base):
         self.assertEqual(C.load()['provider']['auth'], {'token_file': '/synthetic/token', 'token_env': 'RESERVE_TOKEN'})
 
     def test_config_the_full_example_has_the_new_shape_and_synthetic_values(self):
-        """examples/override-full/config/fallback-mode.json: every key is one the module knows, every value is
-        taken as written (none falls back to a default for its shape), the provider is on loopback with two tiers and
-        no credential, and a run built from it denies the context of the machine."""
+        """examples/override-full/config/fallback-mode.json: every key is one the module knows (each `providers` entry
+        has a `name` plus the keys of `provider`), every value is taken as written (none falls back to a default or is
+        dropped, the entries keep their number and order), each provider has two tiers, a synthetic host and a credential
+        file under the synthetic `~/example-secrets/` and no inline token, and a run built from each provider denies the
+        context of the machine."""
         example = json.loads((REPO_ROOT / 'examples/override-full/config/fallback-mode.json').read_text())
 
         def known(value, default, where):
@@ -9995,7 +9997,11 @@ class ConfigTests(Base):
                 self.assertIn(key, default, f'{where}{key} is not a key of the module')
                 if isinstance(item, dict) and key != 'threshold_pct_by_window':
                     known(item, default[key], f'{where}{key}.')
-        known(example, C.DEFAULTS, '')
+        known({key: item for key, item in example.items() if key != 'providers'}, C.DEFAULTS, '')
+        entry_keys = dict(C.DEFAULTS['provider'], name='')
+        self.assertIn('providers', C.DEFAULTS)
+        for number, entry in enumerate(example['providers']):
+            known(entry, entry_keys, f'providers[{number}].')
         self.set_config(example)
         cfg = C.load()
 
@@ -10005,18 +10011,27 @@ class ConfigTests(Base):
                     taken(item, got[key], f'{where}{key}.')
                 else:
                     self.assertEqual(got[key], item, f'{where}{key} was not taken as written')
-        taken(example, cfg, '')
-        provider = cfg['provider']
-        self.assertNotIn('auth_token', example['provider'])
-        self.assertEqual(provider['auth'], {'token_file': '', 'token_env': ''})
-        self.assertTrue(provider['model'] and provider['model_small'] and provider['model'] != provider['model_small'])
-        for url in (provider['base_url'], provider['health_url']):
-            self.assertIn(urllib.parse.urlparse(url).hostname, ('127.0.0.1', 'localhost'), url)
+        taken({key: item for key, item in example.items() if key != 'providers'}, cfg, '')
+        self.assertEqual(len(cfg['providers']), len(example['providers']))
+        for number, (entry, got) in enumerate(zip(example['providers'], cfg['providers'])):
+            taken(entry, got, f'providers[{number}].')
+        names = [entry['name'] for entry in cfg['providers']]
+        self.assertEqual(names, [entry['name'] for entry in example['providers']])
+        self.assertEqual(len(set(names)), len(names))
         self.assertEqual(cfg['threshold_pct_by_window'], {'five_hour': 90, 'seven_day': 90})
         work = os.path.join(self.tmp, 'work')   # a worktree beside the home, never one that holds it
         os.makedirs(work, exist_ok=True)
-        with tempfile.TemporaryDirectory() as temporary:
-            self.assertEqual(B.context_gaps(B.settings(cfg, work, temporary)), [])
+        for name, entry in zip(names, cfg['providers']):
+            with self.subTest(provider=name):
+                self.assertNotIn('auth_token', entry)
+                self.assertTrue(entry['model'] and entry['model_small'] and entry['model'] != entry['model_small'])
+                self.assertTrue(entry['auth']['token_file'] and entry['auth']['token_env'])
+                self.assertTrue(entry['auth']['token_file'].startswith('~/example-secrets/'), entry['auth']['token_file'])
+                self.assertTrue((urllib.parse.urlparse(entry['base_url']).hostname or '').endswith('.example'), entry['base_url'])
+                if entry['health_url']:
+                    self.assertTrue((urllib.parse.urlparse(entry['health_url']).hostname or '').endswith('.example'))
+                with tempfile.TemporaryDirectory() as temporary:
+                    self.assertEqual(B.context_gaps(B.settings(C.for_provider(cfg, name), work, temporary)), [])
 
     def test_config_corrupt_or_missing_file_gives_the_defaults(self):
         self.assertEqual(C.load(), C.DEFAULTS)
@@ -10963,6 +10978,34 @@ class ProviderChainRunTests(ProviderChainRunBase):
             self.tick(NOW + minute * 60)
         self.assertEqual(self.called(), ['alpha', 'beta'])   # nothing is started, nothing else is contacted
         self.assertEqual(self.row(run_id)['status'], 'pending')
+
+    def test_chain_run_a_provider_that_refuses_the_same_run_twice_is_listed_once_in_order_of_first_refusal(self):
+        entries = self.chain('alpha', 'beta')
+        self.set_config({'enabled': True, 'providers': entries, 'runs': {'max_attempts': 2}})
+        self.serve(alpha='credit', beta='credit')
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.row(run_id)['refused_by'], ['alpha', 'beta'])
+        self.tick(NOW + 61 * 60)   # both latches are past their retry time: the same run is refused again
+        self.assertEqual(self.called(), ['alpha', 'beta', 'alpha', 'beta'])
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['attempts'], row['refused_by']), ('failed', 2, ['alpha', 'beta']))
+        self.assertEqual(self.result(run_id)['refused_by'], ['alpha', 'beta'])
+        for shown in (self.run_cli('run', 'wait', run_id, '--timeout', '1').stdout, self.run_cli('run', 'result', run_id).stdout):
+            self.assertIn('refused for credit by alpha, beta', shown)
+            self.assertNotIn('alpha, beta, alpha', shown)
+
+    def test_chain_run_provider_text_is_empty_for_the_single_default_provider_and_names_a_chain(self):
+        refused = {'provider': S.DEFAULT_PROVIDER, 'refused_by': [S.DEFAULT_PROVIDER, S.DEFAULT_PROVIDER]}
+        self.assertEqual(runs.provider_text(refused), '')
+        self.assertEqual(runs.provider_text({'provider': None, 'refused_by': [S.DEFAULT_PROVIDER]}), '')
+        self.assertEqual(runs.provider_text({'provider': 'alpha', 'refused_by': []}), 'provider alpha')
+        self.assertEqual(runs.provider_text({'provider': 'beta', 'refused_by': ['alpha', 'alpha']}),
+                         'provider beta; refused for credit by alpha')
+        self.assertEqual(runs.provider_text({'provider': None, 'refused_by': ['alpha', 'beta', 'alpha']}),
+                         'refused for credit by alpha, beta')
+        self.assertEqual(runs.provider_text({'provider': 'beta', 'refused_by': [S.DEFAULT_PROVIDER]}),
+                         'provider beta; refused for credit by default')
 
     def test_chain_run_an_earlier_provider_is_tried_again_when_its_latch_expires(self):
         self.chain('alpha', 'beta')

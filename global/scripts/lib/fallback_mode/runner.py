@@ -1090,7 +1090,8 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
         # Refused for lack of credit: this provider is latched at once and the same run goes on to the next one of
         # the chain, without waiting and without counting an attempt; with none left it waits as it always did.
         tried.append(name)
-        refused_by.append(name)
+        if name not in refused_by:   # listed once, in order of its first refusal, however many executions it refused
+            refused_by.append(name)
         if chain.pick(base_cfg, S.read(now, base_cfg['state_max_age_s']), now, run_id, exclude=tried) is None:
             break
         notice = record_end(True, reason, now, cfg)

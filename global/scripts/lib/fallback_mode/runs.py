@@ -185,15 +185,23 @@ def summary(data: dict) -> dict:
 
 
 def provider_text(data: dict) -> str:
-    """'provider NAME' plus 'refused for credit by A, B' for a run of a chain, or '' for a run of the original
-    single provider that nothing refused. The names are the chain's own, made printable."""
+    """'provider NAME' plus 'refused for credit by A, B' for a run of a chain, or '' when every name involved (the
+    one that served and the ones that refused) is the original single provider, `default`. A provider of a real
+    chain is always named. A name that refused several times prints once, in order of its first refusal. The names
+    are the chain's own, made printable."""
     served = data.get('provider')
-    refused = [printable(name) for name in (data.get('refused_by') or []) if isinstance(name, str)]
+    served = served if isinstance(served, str) and served else None
+    refused = []
+    for name in data.get('refused_by') or []:
+        if isinstance(name, str) and name not in refused:
+            refused.append(name)
+    if all(name == S.DEFAULT_PROVIDER for name in ([served] if served else []) + refused):
+        return ''
     parts = []
-    if isinstance(served, str) and served and (served != S.DEFAULT_PROVIDER or refused):
+    if served:
         parts.append(f'provider {printable(served)}')
     if refused:
-        parts.append('refused for credit by ' + ', '.join(refused))
+        parts.append('refused for credit by ' + ', '.join(printable(name) for name in refused))
     return '; '.join(parts)
 
 
