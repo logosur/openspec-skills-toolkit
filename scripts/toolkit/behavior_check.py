@@ -349,21 +349,42 @@ def _method_info(chain, fn) -> TestInfo:
     return info
 
 
+# What `TestIndex.test_methods` found, by the hash of the file's text: it depends on nothing else, and an install in
+# the same process (the test suite runs a hundred) would otherwise read the whole suite again each time.
+_METHODS_OF_TEXT: dict[str, dict] = {}
+_PARSED_TEXT: dict = {}   # the same for the syntax tree of the files a behaviour names (a hash of None is the missing file)
+
+
 class TestIndex:
     def __init__(self, tree: Tree):
         self.tree = tree
         self._modules: dict[str, ast.Module | None] = {}
+        self._infos: dict[str, TestInfo] = {}
 
-    def module(self, path: str):
+    def module(self, path: str, shared: bool = True):
+        """The syntax tree of a file. `shared` keeps it for the next index of this process (the few files a behaviour
+        names); the whole suite is read once per text through `test_methods` and is not kept."""
         if path not in self._modules:
             text = self.tree.read(path)
-            try:
-                self._modules[path] = ast.parse(text) if text is not None else None
-            except (SyntaxError, ValueError):
-                self._modules[path] = None
+            key = hashlib.sha1(text.encode('utf-8', 'surrogatepass')).hexdigest() if text is not None else None
+            if key in _PARSED_TEXT:
+                self._modules[path] = _PARSED_TEXT[key]
+            else:
+                try:
+                    parsed = ast.parse(text) if text is not None else None
+                except (SyntaxError, ValueError):
+                    parsed = None
+                if shared:
+                    _PARSED_TEXT[key] = parsed
+                self._modules[path] = parsed
         return self._modules[path]
 
     def info(self, test_id: str) -> TestInfo:
+        if test_id not in self._infos:
+            self._infos[test_id] = self._info(test_id)
+        return self._infos[test_id]
+
+    def _info(self, test_id: str) -> TestInfo:
         m = TEST_ID.match(test_id)
         if not m:
             return TestInfo(False, 'missing', detail='not of the form path.py::Class::test_method')
@@ -394,7 +415,17 @@ class TestIndex:
         """Every test method of a file as `Class::method` -> info, or None when the file does not parse. A class counts
         when its chain reaches a base that is not defined in the file (TestCase or a shared base of another module); a
         method is listed under the class that defines it, and again under each subclass of the same file."""
-        mod = self.module(path)
+        text = self.tree.read(path)
+        key = hashlib.sha1(text.encode('utf-8', 'surrogatepass')).hexdigest() if text is not None else None
+        if key in _METHODS_OF_TEXT:
+            return dict(_METHODS_OF_TEXT[key])
+        found = self._test_methods(path)
+        if key is not None and found is not None:
+            _METHODS_OF_TEXT[key] = found
+        return dict(found) if found is not None else None
+
+    def _test_methods(self, path: str) -> dict[str, TestInfo] | None:
+        mod = self.module(path, shared=False)
         if mod is None:
             return None
         classes = {n.name: n for n in mod.body if isinstance(n, ast.ClassDef)}
@@ -658,19 +689,20 @@ def red(findings: list[Finding]) -> bool:
 
 # ------------------------------------------------------------------------------------------------- snapshot (install)
 
-def inventory(tree: Tree) -> dict:
-    """What a later check needs of this tree: every contract, behaviour, test and assertion count."""
-    reg, index = load_registry(tree), TestIndex(tree)
+def inventory(tree: Tree, reg: Registry | None = None, index: TestIndex | None = None) -> dict:
+    """What a later check needs of this tree: every contract, behaviour, test and assertion count. `reg` and `index`
+    are the ones already built for this tree, when the caller has them."""
+    reg, index = reg or load_registry(tree), index or TestIndex(tree)
     return {name: {'behaviors': {bid: {'statement': b['statement'], 'tests': {t: index.info(t).asserts for t in b['tests']}}
                                  for bid, b in c['behaviors'].items()}}
             for name, c in reg.contracts.items()}
 
 
 def snapshot_findings(snapshot: dict, head_tree: Tree, strict: bool = True, suite: dict | None = None,
-                      roots=None) -> list[Finding]:
+                      roots=None, head: Registry | None = None, head_index: TestIndex | None = None) -> list[Finding]:
     """The diff checks against the inventory the last install recorded, instead of a git base. `suite` is the suite part
     of that record; a snapshot from before the ratchet has none, and then only the contracts are compared."""
-    head, head_index = load_registry(head_tree), TestIndex(head_tree)
+    head, head_index = head or load_registry(head_tree), head_index or TestIndex(head_tree)
     out = []
     base = Registry()
     for cname, c in sorted(snapshot.items()):
@@ -706,15 +738,30 @@ def install_gate(target: Path, root: Path | None = None, roots=None) -> tuple[li
     repository) into `target`: the static checks, and the diff against what the last install recorded there. The
     inventory is `{'contracts': …, 'suite': …}`."""
     tree = Tree(root or REPO_ROOT)
-    findings = static_findings(load_registry(tree), TestIndex(tree))
+    reg, index = load_registry(tree), TestIndex(tree)   # one of each: every step below reads the same tree
+    findings = static_findings(reg, index)
     snap_file = Path(target) / SNAPSHOT_REL
     try:
         previous = json.loads(snap_file.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         previous = None
     if isinstance(previous, dict) and isinstance(previous.get('contracts'), dict):
-        findings += snapshot_findings(previous['contracts'], tree, suite=previous.get('suite'), roots=roots)
-    return findings, {'contracts': inventory(tree), 'suite': suite_inventory(tree, roots=roots).to_dict()}
+        findings += snapshot_findings(previous['contracts'], tree, suite=previous.get('suite'), roots=roots,
+                                      head=reg, head_index=index)
+    return findings, {'contracts': inventory(tree, reg, index),
+                      'suite': suite_inventory(tree, index, roots=roots).to_dict()}
+
+
+def snapshot_current(target: Path, inv: dict) -> bool:
+    """True when the snapshot at `target` already holds exactly this inventory: an install with nothing to do then has
+    nothing to record, and writes nothing."""
+    try:
+        previous = json.loads((Path(target) / SNAPSHOT_REL).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    wanted = json.loads(json.dumps(inv))
+    return (isinstance(previous, dict) and previous.get('contracts') == wanted['contracts']
+            and previous.get('suite') == wanted['suite'])
 
 
 def record_snapshot(target: Path, inv: dict, version: str) -> None:
