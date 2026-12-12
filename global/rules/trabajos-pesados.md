@@ -33,7 +33,8 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   `cloud-tests` (una suite que el proyecto declara para eso en su receta de la nube), nunca a `heavy-job`. Un trabajo
   que de verdad usa N núcleos declara `--weight N`.
 - **Se lanza** con `~/.claude/scripts/heavy-job run --kind <tipo> --label '<qué>' -- <comando>`: espera un hueco en toda
-  la máquina (cola por orden de llegada y memoria libre), lo ocupa y lo suelta al terminar, aunque el trabajo muera.
+  la máquina (cola por orden de llegada, con adelantos acotados, y memoria libre), lo ocupa y lo suelta al terminar,
+  aunque el trabajo muera.
   Emulador que debe seguir encendido: `heavy-job hold --kind emulator --label '<avd>' -- <comando>`.
 - **Dos grupos, cada uno con su cola:** compilar apps y correr tests comparten los huecos de CPU (`default_slots` de la
   pieza de configuración `heavy-job`, 4 por defecto); instalar dependencias, comprobar tipos y lint tienen los suyos
@@ -44,6 +45,17 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   núcleos.
 - Si hay que esperar, se lanza en segundo plano y mientras se hace trabajo ligero. Existen `--max-wait N`, `--no-wait`
   (sale con 75) y `--weight N`; `--weight 1` no sirve para colarse.
+- **Un test corto, por el carril corto:** un test concreto que tarda menos de 5 min se lanza con `heavy-job run --short
+  …` y no espera detrás de las suites. Pasado `short_max_s` (300 s) se para entero, sale con 80 y ese comando no vuelve
+  al carril corto en `short_ban_h` (24 h). No vale con `hold`, con `--weight` mayor que 1 ni para ml, emulador, render
+  o e2e (sale con 2).
+- **Un trabajo que necesita memoria la declara:** `heavy-job run --need-memory <% de la RAM> …` espera esa memoria en la
+  cola, sin ocupar hueco. Nunca `heavy-job memory --wait` dentro de un trabajo: ocuparía el hueco mientras espera.
+- **Cancelar y volver a pedir no pierde el turno:** un trabajo que sale de la cola sin arrancar (Ctrl-C, `stop`,
+  `--max-wait`) y se vuelve a pedir igual (mismo repositorio y mismo comando; la etiqueta no cuenta) en 60 min recupera
+  su sitio. En compilar y tests, quien lleva 10 min esperando adelanta al que no puede arrancar, salvo al que lleva 45.
+- **Qué hizo la cola:** `heavy-job report` (esperas, duraciones, quién ocupa los huecos, cancelados, turnos y memoria;
+  solo lectura).
 - **Desacoplado:** `heavy-job run --detach …` devuelve un id al momento y el trabajo espera y corre fuera de la sesión
   (una unidad de `systemd --user`, o una sesión propia), así que un corte de la sesión no lo mata ni le quita el turno.
   Después: `heavy-job wait <id> --timeout <s>` (código y final de la salida; en segundo plano, siempre con límite), `logs <id>`, `stop <id>` y `jobs`.

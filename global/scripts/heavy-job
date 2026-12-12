@@ -140,6 +140,30 @@ weight-2 job (`--kind ml`) starves: each time one slot frees, a later weight-1 j
     not empty. Running jobs and `hold` keep their slots exactly as before; waiters of the previous version have
     no ticket and keep polling the slots as they did (they can still overtake until they end).
 
+Fairness (change heavy-job-queue-fairness; the decisions live in lib/heavy_job_policy.py, the settings in the config
+piece `heavy-job`):
+  - Bounded pass-by (cpu pool only): a waiter that has waited `pass_after_min` (10) probes the slots when every
+    ticket ahead of it cannot start now (its weight does not fit, its admission or its declared need fails) or would
+    fill the whole pool. A ticket that has waited `reserve_after_min` (45), or carries the developer's priority, is
+    reserved: nobody passes it, and a full-pool head waits no longer than that plus the longest run. A full-pool head
+    lets a long-waiting backlog that can start go first until its own turn is reserved. The light pool and the short
+    lane stay strictly first come, first served.
+  - Demotion: a `run` whose weight is the whole pool (2 or more) and that has held every slot for
+    `full_pool_hold_max_min` (30) while somebody waits gives back all its slots but the first and runs on (once;
+    `demoted` in the ledger and the interventions log). A full-pool `hold` is never demoted (`no-demote` in status).
+  - Kept turn: a waiter that leaves unadmitted (SIGTERM, SIGINT, SIGHUP, `stop` of a queued detached job,
+    `--max-wait`, or killed and found dead) leaves a tombstone of its key (repository, pool, weight and argv after
+    `--`; never the label or the options). The same job requested again within `keep_turn_window_min` (60) gets its
+    original stamp back, at most `keep_turn_max_restores` (3) times, never ahead of a priority or reserved ticket.
+    A cloud stop (76), a need-memory timeout and `--no-wait` leave nothing.
+  - `--need-memory PCT`: the job declares the share of the RAM it needs and waits for it in the queue, holding no
+    slot (the verdict of `heavy-job memory --need PCT`); a reserved head waiting only for that leaves with 75 after
+    `need_memory_max_wait_min` (30). `heavy-job memory --wait` inside a job's slot answers once and says so.
+  - Short lane: `run --short`, see Usage; exit 80 past `short_max_s`.
+  - History: every job appends `queued`, `admitted`, `demoted`, `overstay`, `cancelled`, `ended`, `kept-turn` and
+    `turn-lost` to ~/.local/state/heavy-job/history.jsonl ($HEAVY_JOB_HISTORY, `history_max_lines`); `heavy-job
+    report` reads it.
+
 Pools: compiling apps and running tests saturate the CPU; installing dependencies, type checks and linters
 do not, and must not wait behind them for an hour. So there are two pools, each with its own slots and its own queue:
   - cpu: the N slots above, files `slot-<i>.lock` and `queue/` exactly as before, so waiters of the previous
@@ -183,7 +207,8 @@ torchrun, `accelerate launch`, `python -m whisper|whisperx|faster_whisper|torch.
 is an argument or a quoted string of another program is never flagged.
 
 Usage:
-  heavy-job run  [--kind K] [--label L] [--weight N] [--max-wait S] [--no-wait] -- CMD...
+  heavy-job run  [--kind K] [--label L] [--weight N] [--max-wait S] [--no-wait] [--need-memory PCT] [--short]
+                 [--detach [--resumable]] [--priority-order WORDS] -- CMD...
       Wait for N slots (and for the admission rules), run CMD as a child with HEAVY_JOB_SLOT=<i[,j...]> and
       HEAVY_JOB_LABEL in its environment, forward SIGINT/SIGTERM/SIGHUP, exit with the child's code (128+n if
       killed by signal n).
@@ -199,6 +224,12 @@ Usage:
   heavy-job status [--json]        slots (a multi-slot job once), unwrapped heavy jobs, MemAvailable, swap, load,
                                    admission thresholds and whether a weight-1 job would start now (and why not)
   heavy-job scan [--json]          heavy processes NOT under the semaphore
+  heavy-job report [--hours H | --since ISO] [--mode all|attached|detached] [--json] [--baseline-wait-min M]
+                   [--trace] [--simulate]
+      Read-only: per pool, kind and project the wait and run (median, p75, p90), slot-hours and the biggest shares;
+      cancels and queue time lost, kept and lost turns, overstays, demotions, OOM kills (or unknown) and the non-ML
+      median wait (against M with --baseline-wait-min). --trace: the window as anonymised JSON lines; --simulate:
+      that window replayed under the old and the new policy (memory and pressure are not simulated).
   heavy-job classify [--json] [--stdin] [-- COMMAND_STRING]
       Is this shell command line heavy? exit 0 heavy, 1 light.
   heavy-job memory [--need PCT] [--wait [--max-wait S] [--interval S]] [--json] [--brief]
