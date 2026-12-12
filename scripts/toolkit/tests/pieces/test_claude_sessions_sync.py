@@ -621,6 +621,23 @@ class ClosedWindow(AppStorageFixture, unittest.TestCase):
         self.stop_service()
         self.fail(f'not copied within {limit} s:\n{self.output}')
 
+    def wait_for_pass_to_finish(self, limit):
+        """The copy is visible in the storage before the service logs it and saves its state, in that order. Stopping
+        at once kills it between the write and the log line, so wait for the state with the copy's mark: it is saved
+        last. Bounded: a service that never gets there fails the test with its output."""
+        state = os.path.join(self.tmp, 'state', 'state.json')
+        started = time.monotonic()
+        while time.monotonic() - started < limit:
+            try:
+                with open(state) as fh:
+                    if json.load(fh).get('app_storage', {}).get('last_copy'):
+                        return
+            except (OSError, ValueError):
+                pass                                         # not written yet, or being replaced
+            time.sleep(0.02)
+        self.stop_service()
+        self.fail(f'the service did not finish its pass within {limit} s of the copy:\n{self.output}')
+
     @unittest.skipUnless(has_inotify(), 'this kernel has no inotify')
     def test_a_restart_of_a_second_or_two_is_enough(self):
         self.run_app(True)
@@ -628,8 +645,11 @@ class ClosedWindow(AppStorageFixture, unittest.TestCase):
         self.start_service()
         self.assertEqual(self.orders(), [['dragged'], None, None], 'nothing may be written under a running app')
         os.unlink(self.lock)                                 # the app quits...
-        threading.Timer(1.5, self.run_app, (True,)).start()  # ...and is back 1.5 s later
+        back = threading.Timer(1.5, self.run_app, (True,))   # ...and is back 1.5 s later
+        self.addCleanup(back.cancel)                         # runs before the temporary folder is removed
+        back.start()
         self.assertLess(self.wait_for_copy(1.4), 1.4, 'the copy waited for the heartbeat')
+        self.wait_for_pass_to_finish(10)
         self.stop_service()
         self.assertIn('app preferences copied to other accounts', self.output)
 
