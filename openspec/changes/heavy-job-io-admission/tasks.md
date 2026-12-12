@@ -47,7 +47,7 @@ Parallel groups:
 
 ## 3. History fields (P1)
 
-- [ ] 3.1 Tests first in `T/test_heavy_job_history.py`, class `WaitsFoldTest`: `fold` keeps `waits` and `io_escape` of
+- [x] 3.1 Tests first in `T/test_heavy_job_history.py`, class `WaitsFoldTest`: `fold` keeps `waits` and `io_escape` of
   `admitted`, and `waits` of `cancelled`; a record without them has `waits == {}` and `io_escape is False`. Then add
   the fields to `JobRecord` and `_apply`, and the event list of the module docstring.
   - R5.1. Files: `global/scripts/lib/heavy_job_history.py`, `T/test_heavy_job_history.py`.
