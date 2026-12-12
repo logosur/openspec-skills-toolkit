@@ -97,7 +97,7 @@ Parallel groups:
   - R3.1, R3.2, R3.3. Files: `H`, `T/test_heavy_job_io.py`.
   - Check: `… -k IoEscapeTest` and `python3 -m unittest scripts.toolkit.tests.pieces.test_heavy_job_pressure -k
     PressureWaitTest` (unchanged, must stay green).
-- [ ] 6.4 The disk bound: exit 75, `left_queue('disk-timeout')` with no tombstone, and `disk-wait.json` written the same
+- [x] 6.4 The disk bound: exit 75, `left_queue('disk-timeout')` with no tombstone, and `disk-wait.json` written the same
   way as `io-wait.json`. Class `DiskTimeoutTest`: the scenarios of R3.4 and R3.5.
   - R3.4, R3.5. Files: `H`, `T/test_heavy_job_io.py`.
   - Check: `… -k DiskTimeoutTest`.

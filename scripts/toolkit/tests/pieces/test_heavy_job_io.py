@@ -682,5 +682,76 @@ class IoEscapeTest(IoCase):
             self.assertTrue(os.path.exists(os.path.join(self.state, 'pressure-wait.json')))
 
 
+class DiskTimeoutTest(IoCase):
+    """R3.4 and R3.5: a wait for free disk is bounded by the waiter's own clock, and both bounds must be above zero."""
+
+    def tombstones(self):
+        found = []
+        for root, _dirs, files in os.walk(self.state):
+            found += [os.path.join(root, f) for f in files if 'tombstone' in root or f.endswith('.tombstone')]
+        return found
+
+    def test_a_disk_wait_ends_with_exit_75_and_no_tombstone(self):
+        self.config_piece(admission_disk_min_free_gib=5, admission_disk_max_wait_min=0.02)
+        self.set_disk({self.work: (1, 100, 1), self.home: (80, 100, 2)})
+        begin = time.monotonic()
+        out = self.hj('run', '--', self.script(), timeout=60)
+        took = time.monotonic() - begin
+        self.assertEqual(out.returncode, 75, out.stderr)
+        self.assertLess(took, 1.2 + 8)
+        self.assertGreaterEqual(took, 1.0)
+        self.assertIn(self.work, out.stderr)
+        self.assertIn('1 GiB', out.stderr)
+        self.assertIn('5 GiB', out.stderr)
+        cancelled = self.events('cancelled')
+        self.assertEqual([e.get('reason') for e in cancelled], ['disk-timeout'])
+        self.assertEqual(self.tombstones(), [])
+
+    def test_the_clock_restarts_when_the_wait_breaks(self):
+        self.config_piece(admission_disk_min_free_gib=5, admission_disk_max_wait_min=0.05)    # 3 s
+        self.set_disk({self.work: (1, 100, 1)})
+        waiter = self.spawn('run', '--', self.script())
+        time.sleep(2.0)
+        self.set_disk({self.work: (50, 100, 1)})                      # the wait breaks...
+        out, err = waiter.communicate(timeout=30)
+        self.assertEqual(waiter.returncode, 0, err)                  # ...and the job starts instead of timing out
+
+    def test_a_job_that_waits_on_io_is_not_cut_by_the_disk_clock(self):
+        self.config_piece(admission_io_full_max_pct=30, admission_io_escape_after_min=30,
+                          admission_disk_min_free_gib=5, admission_disk_max_wait_min=0.02)
+        self.set_io(80)
+        self.set_disk({self.work: (50, 100, 1)})
+        waiter = self.spawn('run', '--', self.script())
+        time.sleep(2.5)
+        self.assertIsNone(waiter.poll())
+
+    def test_the_wait_is_written_for_status_and_cleared_when_the_rule_passes(self):
+        path = os.path.join(self.state, 'disk-wait.json')
+        self.config_piece(admission_disk_min_free_gib=5, admission_disk_max_wait_min=30)
+        self.set_disk({self.work: (1, 100, 1)})
+        waiter = self.spawn('run', '--', self.script())
+        self.wait_for(lambda: os.path.exists(path), 'disk-wait.json')
+        self.set_disk({self.work: (50, 100, 1)})
+        waiter.communicate(timeout=30)
+        self.assertEqual(waiter.returncode, 0)
+        self.assertFalse(os.path.exists(path))
+
+    def test_a_zero_bound_falls_back_with_one_line(self):
+        self.config_piece(admission_io_escape_after_min=0)
+        out = self.hj('run', '--', 'true')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        lines = [line for line in out.stderr.splitlines() if 'admission_io_escape_after_min' in line]
+        self.assertEqual(len(lines), 1, out.stderr)
+        self.assertIn('20', lines[0])
+        self.assertRegex(lines[0], r'(?i)no es válido|not valid|inválido')
+
+    def test_a_zero_disk_bound_falls_back_too(self):
+        self.config_piece(admission_disk_max_wait_min=0)
+        out = self.hj('run', '--', 'true')
+        lines = [line for line in out.stderr.splitlines() if 'admission_disk_max_wait_min' in line]
+        self.assertEqual(len(lines), 1, out.stderr)
+        self.assertIn('30', lines[0])
+
+
 if __name__ == '__main__':
     unittest.main()

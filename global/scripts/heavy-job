@@ -3814,6 +3814,15 @@ def ticket_of(info, ts_ns, weight, pool):
                          repo=info.get('repo') or '', short=bool(info.get('short')), cwd=info.get('cwd') or '')
 
 
+def disk_timeout_exit(block, waited_s):
+    """The free disk kept this waiter out for `admission_disk_max_wait_min`: leave with 75, naming the filesystem. The reason
+    `disk-timeout` writes no tombstone (it is not `signal` or `max-wait`), so a relaunch does not jump back to the head."""
+    print(f'heavy-job: llevo {int(waited_s)} s esperando espacio en disco y sigue sin haberlo ({block["text"]}); salgo con '
+          f'{EX_TEMPFAIL} para no ocupar la cola. Libera espacio y vuelve a lanzarlo.', file=sys.stderr)
+    left_queue('disk-timeout')
+    sys.exit(EX_TEMPFAIL)
+
+
 def need_timeout_exit(need_pct, block, waited_s):
     print(f'heavy-job: llevo {int(waited_s)} s el primero de la cola, con turno reservado, esperando solo la memoria que '
           f'declaré (--need-memory {need_pct:g}); no llega y salgo con {EX_TEMPFAIL} para que pase el siguiente. '
@@ -3840,6 +3849,7 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
             loaded.append(memory_settings())
         return loaded[0]
     need_only_since = None        # since when the declared need is the only rule that keeps a reserved head out
+    disk_since = None             # since when the free disk is what holds this waiter, without a break
     passes = spec['name'] == CPU_POOL and ticket is not None    # only the cpu pool passes (design D3)
     who = _WAITING.get('who') or {}
     cwd = who.get('cwd') or os.getcwd()
@@ -3936,12 +3946,23 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                               'esa regla: arranco este por la salida de emergencia (io_escape).', file=sys.stderr)
                     elif io_gated and ios['admission_io_full_max_pct'] > 0:
                         pressure_wait_mark(False, IO_WAIT_FILE)     # only an admission that passed the rule restarts it
+                    if ios['admission_disk_min_free_gib'] > 0 or ios['admission_disk_min_free_pct'] > 0:
+                        pressure_wait_mark(False, DISK_WAIT_FILE)
                     ledger('admitted', job_id, slots=[spec['offset'] + i for i in slots],
                            **({'io_escape': True} if escaped else {}))
                     _WAITING.clear()
                     return fds, slots, directory, weight
             for handle in fds:
                 os.close(handle)
+        if block['reason'] == 'disk':
+            # a full disk is never skipped, but a wait for it ends (design D6): the waiter's own clock, restarted by any
+            # poll that is held by something else; disk-wait.json is only for `status`
+            pressure_wait_mark(True, DISK_WAIT_FILE)
+            disk_since = disk_since or time.monotonic()
+            if time.monotonic() - disk_since >= ios['admission_disk_max_wait_min'] * 60:
+                disk_timeout_exit(block, time.monotonic() - disk_since)
+        else:
+            disk_since = None
         reserved_now = me is not None and policy.reserved(me, time.time(), fair)
         passable_now = passes and not reserved_now and block['reason'] != 'queue' and fair.pass_after_s > 0 and \
             any(policy.waited(t, now) >= fair.pass_after_s for t in policy_tickets(behind, spec['name']))
