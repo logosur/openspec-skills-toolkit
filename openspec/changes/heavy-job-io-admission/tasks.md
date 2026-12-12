@@ -62,7 +62,7 @@ Parallel groups:
 
 ## 5. Readings and settings (sequential, `H`)
 
-- [ ] 5.1 Settings: new `io_settings()` with the five keys of the design table, warnings once per process; defaults in
+- [x] 5.1 Settings: new `io_settings()` with the five keys of the design table, warnings once per process; defaults in
   `CONFIG` and `global/config/heavy-job.json`. Tests in the new `T/test_heavy_job_io.py`, class `IoSettingsTest`
   (defaults; 0 and a string for the two durations fall back with one stderr line; fractions accepted).
   - R3.5, R7. Files: `H`, `global/config/heavy-job.json`, `T/test_heavy_job_io.py`.

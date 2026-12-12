@@ -4,16 +4,103 @@ Everything is synthetic: the I/O pressure comes from a file named by HEAVY_JOB_I
 file named by HEAVY_JOB_DISK_FAKE, the limits from a temporary heavy-job.json (CLAUDE_TOOLKIT_CONFIG_DIR), and every
 duration is a fraction of a minute. The machine's own pressure and disks are never read.
 """
+import contextlib
+import io
+import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
+import time
 import unittest
+from unittest import mock
 
 # The safety defaults of the suite (scripts/toolkit/tests/__init__.py) also apply when this file runs as a loose script.
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), *['..'] * 4)))
 import scripts.toolkit.tests  # noqa: E402,F401
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces.test_heavy_job import load_module
 
 SCRIPT = str(REPO_ROOT / 'global/scripts/heavy-job')
+GIB = 1024 ** 3
+
+
+def psi(full, some=0.0):
+    """The text of a /proc/pressure/io file with these avg60 values."""
+    return (f'some avg10=0.00 avg60={some:.2f} avg300=0.00 total=1\n'
+            f'full avg10=0.00 avg60={full:.2f} avg300=0.00 total=1\n')
+
+
+class IoCase(unittest.TestCase):
+    """A temporary HOME, config folder and state directory; the readings are files this test writes."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix='hjio-'))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.config = os.path.join(self.tmp, 'config')
+        self.home = os.path.join(self.tmp, 'home')
+        self.work = os.path.join(self.tmp, 'work')
+        for path in (self.config, self.home, self.work):
+            os.makedirs(path)
+        self.io_file = os.path.join(self.tmp, 'io.pressure')
+        self.disk_file = os.path.join(self.tmp, 'disk.json')
+        self.history = os.path.join(self.tmp, 'history.jsonl')
+        self.state = os.path.join(self.tmp, 'state')
+        self.env = dict(os.environ, HOME=self.home, CLAUDE_TOOLKIT_CONFIG_DIR=self.config, HEAVY_JOB_DIR=self.state,
+                        HEAVY_JOB_SLOTS='1', HEAVY_JOB_LIGHT_SLOTS='1', HEAVY_JOB_SCAN='0', HEAVY_JOB_POLL='0.1',
+                        HEAVY_JOB_MIN_AVAIL_GIB='0', HEAVY_JOB_SETTLE='0', HEAVY_JOB_SCOPE_LAUNCHER='none',
+                        HEAVY_JOB_IO_PRESSURE=self.io_file, HEAVY_JOB_DISK_FAKE=self.disk_file,
+                        HEAVY_JOB_HISTORY=self.history, HEAVY_JOB_SAMPLES=os.path.join(self.tmp, 'samples.jsonl'),
+                        HEAVY_JOB_INTERVENTIONS_LOG=os.path.join(self.tmp, 'i.log'),
+                        PROJECT_PAUSE_BIN=os.path.join(self.tmp, 'none'), CLOUD_TESTS_BIN=os.path.join(self.tmp, 'none'))
+        for key in ('HEAVY_JOB_ID', 'HEAVY_JOB_SLOT', 'HEAVY_JOB_LIGHT_SLOT', 'HEAVY_JOB_OWNER', 'HEAVY_JOB_STATE'):
+            self.env.pop(key, None)
+        self.procs = []
+        self.addCleanup(self.reap)
+
+    def reap(self):
+        for proc in self.procs:
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate()
+
+    def set_io(self, full, some=0.0):
+        with open(self.io_file, 'w') as handle:
+            handle.write(psi(full, some))
+
+    def set_disk(self, entries):
+        """entries: {path: (free GiB, total GiB, device number)}; only these paths have a reading."""
+        data = {os.path.realpath(path): {'avail_bytes': int(free * GIB), 'total_bytes': int(total * GIB), 'dev': dev}
+                for path, (free, total, dev) in entries.items()}
+        with open(self.disk_file, 'w') as handle:
+            json.dump(data, handle)
+
+    def config_piece(self, **values):
+        with open(os.path.join(self.config, 'heavy-job.json'), 'w') as handle:
+            json.dump(values, handle)
+
+    def hj(self, *args, cwd=None, timeout=60, env=None):
+        return subprocess.run([sys.executable, SCRIPT, *args], env=env or self.env, capture_output=True, text=True,
+                              timeout=timeout, cwd=cwd or self.work)
+
+    def spawn(self, *args, cwd=None, env=None):
+        proc = subprocess.Popen([sys.executable, SCRIPT, *args], env=env or self.env, cwd=cwd or self.work,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        self.procs.append(proc)
+        return proc
+
+    def ledger(self):
+        try:
+            with open(self.history) as handle:
+                return [json.loads(line) for line in handle if line.strip()]
+        except OSError:
+            return []
+
+    def module(self):
+        """A fresh copy of heavy-job as a module, with this test's environment."""
+        with mock.patch.dict(os.environ, self.env):
+            return load_module()
 
 
 class SandboxDefaultsTest(unittest.TestCase):
@@ -25,6 +112,52 @@ class SandboxDefaultsTest(unittest.TestCase):
             self.assertTrue(path, f'{key} is not set by the test package')
             self.assertTrue(path.startswith(os.path.join(os.sep, 'nonexistent', 'heavy-job-tests') + os.sep), path)
             self.assertFalse(os.path.exists(path), path)
+
+
+class IoSettingsTest(IoCase):
+    """Design «Settings»: five keys of the `heavy-job` config piece, all off or at their default when missing; a wrong value
+    falls back to its default with one stderr line per process."""
+
+    def settings(self, **values):
+        self.config_piece(**values)
+        hj = self.module()
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, self.env), contextlib.redirect_stderr(err):
+            first = hj.io_settings()
+            second = hj.io_settings()
+        self.assertEqual(first, second)
+        return first, err.getvalue()
+
+    def test_the_defaults_leave_both_rules_off(self):
+        values, err = self.settings()
+        self.assertEqual(values, {'admission_io_full_max_pct': 0, 'admission_disk_min_free_gib': 0,
+                                  'admission_disk_min_free_pct': 0, 'admission_io_escape_after_min': 20,
+                                  'admission_disk_max_wait_min': 30})
+        self.assertEqual(err, '')
+
+    def test_zero_and_a_string_for_the_two_durations_fall_back_with_one_line_each(self):
+        values, err = self.settings(admission_io_escape_after_min=0, admission_disk_max_wait_min='soon')
+        self.assertEqual((values['admission_io_escape_after_min'], values['admission_disk_max_wait_min']), (20, 30))
+        lines = err.strip().splitlines()
+        self.assertEqual(len(lines), 2, err)
+        self.assertIn('admission_io_escape_after_min=0 is not valid; using 20', lines[0])
+        self.assertIn("admission_disk_max_wait_min='soon' is not valid; using 30", lines[1])
+
+    def test_fractions_are_accepted(self):
+        values, err = self.settings(admission_io_escape_after_min=0.02, admission_disk_max_wait_min=0.5,
+                                    admission_io_full_max_pct=33.5, admission_disk_min_free_gib=2.5,
+                                    admission_disk_min_free_pct=7.5)
+        self.assertEqual(values, {'admission_io_full_max_pct': 33.5, 'admission_disk_min_free_gib': 2.5,
+                                  'admission_disk_min_free_pct': 7.5, 'admission_io_escape_after_min': 0.02,
+                                  'admission_disk_max_wait_min': 0.5})
+        self.assertEqual(err, '')
+
+    def test_a_limit_out_of_range_or_of_the_wrong_type_is_off(self):
+        values, err = self.settings(admission_io_full_max_pct=150, admission_disk_min_free_gib=-1,
+                                    admission_disk_min_free_pct=True)
+        self.assertEqual((values['admission_io_full_max_pct'], values['admission_disk_min_free_gib'],
+                          values['admission_disk_min_free_pct']), (0, 0, 0))
+        self.assertEqual(len(err.strip().splitlines()), 3, err)
 
 
 if __name__ == '__main__':

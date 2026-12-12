@@ -326,7 +326,10 @@ CONFIG = _load_config('heavy-job', {'default_slots': 4, 'reap_grace_s': 10, 'orp
                                     'admission_psi_some_max_pct': 25,
                                     'admission_app_scope_max_pct': 0, 'app_scope_globs': APP_SCOPE_GLOBS,
                                     'samples_max_lines': 5000, 'oom_avoid': False,
-                                    'oom_avoid_globs': OOM_AVOID_GLOBS})
+                                    'oom_avoid_globs': OOM_AVOID_GLOBS,
+                                    'admission_io_full_max_pct': 0, 'admission_disk_min_free_gib': 0,
+                                    'admission_disk_min_free_pct': 0, 'admission_io_escape_after_min': 20,
+                                    'admission_disk_max_wait_min': 30})
 SUPERVISION = _load_config('supervision', {'presence_min': 20})
 
 # Task watchdog settings (vitals and the checkpoint yield). A wrong value falls back to its default with one stderr
@@ -2020,6 +2023,38 @@ def pressure_wait_info(block):
         return None
     return {'since': datetime.fromtimestamp(since).astimezone().isoformat(timespec='seconds'),
             'minutes': round(max(0.0, (time.time() - since) / 60), 1)}
+
+
+# --------------------------------------------------------------------------------------------------------
+# I/O pressure and free-disk admission (design heavy-job-io-admission)
+# --------------------------------------------------------------------------------------------------------
+
+# The five keys of the config piece, all new. 0 turns a limit off; the two durations must be above 0. Fractions are
+# accepted (a test waits seconds, not minutes); a wrong value falls back to its default with one stderr line.
+IO_DEFAULTS = {'admission_io_full_max_pct': 0, 'admission_disk_min_free_gib': 0, 'admission_disk_min_free_pct': 0,
+               'admission_io_escape_after_min': 20, 'admission_disk_max_wait_min': 30}
+IO_PERCENT_KEYS = ('admission_io_full_max_pct', 'admission_disk_min_free_pct')
+IO_POSITIVE_KEYS = ('admission_io_escape_after_min', 'admission_disk_max_wait_min')
+
+
+def io_settings():
+    """The I/O and disk keys of the `heavy-job` config piece, each checked (read raw: `load_checked` would drop a fraction
+    where the default is a whole number). A wrong value falls back to its default, with one stderr line per process."""
+    raw = _load_raw_config('heavy-job')
+    raw = raw if isinstance(raw, dict) else {}
+    values = {}
+    for key, default in IO_DEFAULTS.items():
+        value = raw.get(key, default)
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value == value \
+            and value not in (float('inf'), float('-inf'))
+        if ok and key in IO_PERCENT_KEYS:
+            ok = 0 <= value <= 100
+        elif ok and key in IO_POSITIVE_KEYS:
+            ok = value > 0
+        elif ok:
+            ok = value >= 0
+        values[key] = value if ok else _watch_bad(key, value, default)
+    return values
 
 
 # --------------------------------------------------------------------------------------------------------

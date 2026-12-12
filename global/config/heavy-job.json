@@ -20,6 +20,11 @@
   "pdeathsig": true,
   "admission_psi_some_max_pct": 25,
   "admission_app_scope_max_pct": 0,
+  "admission_io_full_max_pct": 0,
+  "admission_disk_min_free_gib": 0,
+  "admission_disk_min_free_pct": 0,
+  "admission_io_escape_after_min": 20,
+  "admission_disk_max_wait_min": 30,
   "app_scope_globs": [
     "app.slice/app-com.anthropic.Claude-*.scope",
     "app.slice/app-gnome-com.anthropic.Claude-*.scope"
