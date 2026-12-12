@@ -279,12 +279,15 @@ Parallel groups:
     - `test_a_sigkilled_waiter_leaves_a_tombstone_when_pruned`;
     - `test_max_restores_is_respected`;
     - `test_priority_stays_first`;
+    - `test_a_restored_ticket_never_lands_ahead_of_a_reserved_one`;
+    - `test_the_key_ignores_options_before_the_command`;
     - `test_a_paused_project_still_waits_behind_active_ones`.
 - [ ] 10.2 In `H`:
   - add `job_key()`;
   - write tombstones in `stopped_while_waiting` (not for 76), at the `--max-wait` exit and in the `read_queue` pruning
     (only with full info);
-  - consume a tombstone in `enqueue` by an atomic rename;
+  - consume a tombstone in `enqueue` by an atomic rename, stamping it no older than the newest live priority or
+    reserved ticket + 1 ns;
   - add `kept_turn` to the ticket json;
   - add the ledger events `kept-turn` and `turn-lost`.
   - Files: `H`, `T/test_heavy_job_fairness.py`.

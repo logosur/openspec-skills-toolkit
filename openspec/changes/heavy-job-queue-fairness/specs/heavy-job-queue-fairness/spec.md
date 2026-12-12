@@ -180,8 +180,9 @@ it passable; that ticket SHALL start instead.
 
 ### Requirement: The wait of a passed job is bounded by its reservation
 A ticket that has waited `reserve_after_min`, or carries the developer's priority, SHALL be reserved: no ticket behind
-it in the cpu pool SHALL start before it. `reserve_after_min` SHALL exceed `pass_after_min`; otherwise both SHALL fall
-back to their defaults with one stderr line.
+it in the cpu pool SHALL start before it, and no kept turn SHALL be stamped ahead of it. A later developer-priority
+ticket and the rule that active projects go before paused ones still apply. `reserve_after_min` SHALL exceed
+`pass_after_min`; otherwise both SHALL fall back to their defaults with one stderr line.
 
 #### Scenario: Reserved head
 - **GIVEN** F (weight 2) has waited 46 min with defaults, slot 0 held, slot 1 free, and W waited 30 min
@@ -246,8 +247,8 @@ reader SHALL leave `{key, original_ts, cancelled_ts, restores}` in its pool. A c
 ### Requirement: A re-request of the same job gets its turn back
 A job enqueued within `keep_turn_window_min` of a tombstone of its key, with `restores` below `keep_turn_max_restores`,
 SHALL take the tombstone atomically (one taker) and enqueue with its `original_ts`, never older than the newest live
-priority ticket of the pool. Paused projects SHALL still wait behind active ones. An expired tombstone SHALL be deleted
-and recorded as `turn-lost`.
+priority or reserved ticket of the pool. The key SHALL use the effective weight and the argv after `--`. Paused projects
+SHALL still wait behind active ones. An expired tombstone SHALL be deleted and recorded as `turn-lost`.
 
 #### Scenario: Cancel and re-request
 - **GIVEN** jobs A (queued 10:00), B (10:05) and C (10:10) waiting, and A is stopped with SIGTERM at 10:21
@@ -271,6 +272,12 @@ and recorded as `turn-lost`.
 - **GIVEN** a tombstone with `original_ts` 10:00 and a live priority ticket of the same pool stamped 10:04:59
 - **WHEN** the job is re-requested
 - **THEN** its stamp is 1 ns after the priority ticket's and the priority ticket stays first
+
+#### Scenario: A restored ticket never lands ahead of a reserved one
+- **GIVEN** `reserve_after_min` 45, a weight-2 ticket F queued at 10:00 and reserved since 10:45, and a tombstone with
+  `original_ts` 09:50 cancelled at 10:30
+- **WHEN** the same job is re-requested at 10:50
+- **THEN** its stamp is 1 ns after F's and F stays ahead of it
 
 ### Requirement: Every job leaves a durable history
 `heavy-job` SHALL append one JSON line per event to `~/.local/state/heavy-job/history.jsonl` (`$HEAVY_JOB_HISTORY`),
