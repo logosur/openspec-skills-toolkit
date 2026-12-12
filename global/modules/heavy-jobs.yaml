@@ -46,6 +46,8 @@ project_provided:
 files:
   - {src: global/scripts/heavy-job, dest: scripts/heavy-job, mode: "0755"}
   - {src: global/scripts/lib/heavy_job_classifier.py, dest: scripts/lib/heavy_job_classifier.py}
+  - {src: global/scripts/lib/heavy_job_policy.py, dest: scripts/lib/heavy_job_policy.py}
+  - {src: global/scripts/lib/heavy_job_history.py, dest: scripts/lib/heavy_job_history.py}
   - {src: global/scripts/lib/app_build_policy.py, dest: scripts/lib/app_build_policy.py}
   - {src: global/hooks/heavy-job-gate, dest: hooks/heavy-job-gate, mode: "0755"}
   - {src: global/rules/trabajos-pesados.md, dest: rules/trabajos-pesados.md}
