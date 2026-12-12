@@ -350,7 +350,7 @@ Parallel groups:
 
 ## 13. Behaviour registry
 
-- [ ] 13.1 Write the new file `scripts/toolkit/behaviors/heavy-jobs.yaml` with the contract, paths and entries of
+- [x] 13.1 Write the new file `scripts/toolkit/behaviors/heavy-jobs.yaml` with the contract, paths and entries of
   design D10. Each new id names the tests written in tasks 2 to 11:
   - `HJ-PRIORITY-BY-ORDER`: task 2;
   - `HJ-NEED-MEMORY-OUTSIDE-SLOT`: `NeedMemoryTest`;
