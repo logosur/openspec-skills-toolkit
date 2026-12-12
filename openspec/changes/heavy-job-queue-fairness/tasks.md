@@ -93,7 +93,7 @@ Parallel groups:
 
 ## 4. History ledger module (P1)
 
-- [ ] 4.1 Tests first, in the new file `T/test_heavy_job_history.py`:
+- [x] 4.1 Tests first, in the new file `T/test_heavy_job_history.py`:
   - `LedgerTest`:
     - `test_append_writes_one_json_line_with_mode_0600`;
     - `test_concurrent_appends_do_not_interleave` (two processes, 200 lines each);
@@ -106,7 +106,7 @@ Parallel groups:
       under `HEAVY_JOB_DETACHED_DIR`);
     - `test_oom_lines_map_service_and_scope_names` (fake journal file with both forms);
     - `test_unreadable_journal_is_unknown`.
-- [ ] 4.2 Write the new file `global/scripts/lib/heavy_job_history.py`. It holds:
+- [x] 4.2 Write the new file `global/scripts/lib/heavy_job_history.py`. It holds:
   - `ledger_path()`;
   - `append(event: dict)`;
   - `read(since)`;
