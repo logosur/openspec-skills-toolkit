@@ -333,6 +333,93 @@ def journal(payload, episode, now):
         fh.write(json.dumps(row, ensure_ascii=False) + '\n')
 
 
+def watcher_signal(text, anchored=False):
+    """(marker, episode) of the watcher's signal in `text`, or None. `anchored` requires the signal at the start of
+    the text (a line of an output file); a prompt may carry it anywhere."""
+    watcher = WATCH_MARKER.match(text) if anchored else WATCH_MARKER.search(text)
+    if not watcher:
+        return None
+    if watcher.group(1) is not None:
+        marker = 'FALLBACK_END' if text[watcher.start():].startswith('FALLBACK_END') else 'FALLBACK'
+        try:
+            return marker, int(watcher.group(1))
+        except ValueError:
+            return marker, None
+    # The outcome of a reserve run reaches the supervisor's turn: once per signal, in the run's episode. The watcher
+    # delivers a run again when its outcome changes (back to the queue for credit, then ended). A run id with an
+    # outcome the watcher does not print is not a signal: it is held like any other prompt.
+    tail = RUN_OUTCOME.match(text, watcher.end())
+    marker = 'FALLBACK_RUN ' + watcher.group(2) + (' ' + ' '.join(tail.groups()) if tail else '')
+    return marker, (run_episode(watcher.group(2)) if tail else None)
+
+
+# The app wakes a session whose background command ended with a notice that names the command's output file and
+# leaves the output out: `<task-notification>… <output-file>PATH</output-file> …`. The watcher's signal is the last
+# line of that file (then `[exited with code 0]`).
+OUTPUT_FILE = re.compile(r'<output-file>([^<>\n]{1,4096})</output-file>')
+OUTPUT_FILES_MAX = 4
+OUTPUT_TAIL_BYTES = 8192
+
+
+def task_output_tail(path, session):
+    """The last OUTPUT_TAIL_BYTES of a background command's output file of `session`, or None. Only a regular file of
+    this user, opened without following a link, at `<root>/claude-<uid>/<project>/<session>/tasks/<task>.output`
+    (the directories resolved: no link leads out of the session's own tasks folder) is read."""
+    if not isinstance(path, str) or not os.path.isabs(path) or os.path.normpath(path) != path:
+        return None
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', session or '') or session in ('.', '..'):
+        return None
+    name = os.path.basename(path)
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}\.output', name):
+        return None
+    tasks = os.path.realpath(os.path.dirname(path))
+    owner = os.path.dirname(tasks)
+    root = os.path.dirname(os.path.dirname(owner))
+    if (os.path.basename(tasks) != 'tasks' or os.path.basename(owner) != session
+            or os.path.basename(root) != f'claude-{os.getuid()}'):
+        return None
+    try:
+        directory = os.open(tasks, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        if os.fstat(directory).st_uid != os.getuid():
+            return None
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except OSError:
+        return None
+    finally:
+        os.close(directory)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            return None
+        os.lseek(fd, max(0, info.st_size - OUTPUT_TAIL_BYTES), os.SEEK_SET)
+        return os.read(fd, OUTPUT_TAIL_BYTES).decode('utf-8', 'replace')
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def task_output_signals(prompt, session):
+    """The watcher's signals named by the output files of the task notices in `prompt`: for each file, its last line
+    that is a signal (the watcher prints one and exits). A file that cannot be read safely gives nothing."""
+    found = []
+    if '<task-notification' not in prompt:
+        return found
+    for path in OUTPUT_FILE.findall(prompt)[:OUTPUT_FILES_MAX]:
+        tail = task_output_tail(path.strip(), session)
+        if not tail:
+            continue
+        for line in reversed(tail.splitlines()):
+            signal = watcher_signal(line.strip(), anchored=True)
+            if signal:
+                found.append(signal)
+                break
+    return found
+
+
 def prompt_decision(payload, cfg, current, now):
     if os.environ.get('CLAUDE_FALLBACK_RUN') == '1':
         return
@@ -345,28 +432,19 @@ def prompt_decision(payload, cfg, current, now):
     account = account_marker()
     if account and stripped.startswith(account):
         return
-    watcher = WATCH_MARKER.search(prompt)
-    if watcher:
-        if watcher.group(1) is not None:
-            marker = 'FALLBACK_END' if prompt[watcher.start():].startswith('FALLBACK_END') else 'FALLBACK'
-            try:
-                marker_episode = int(watcher.group(1))
-            except ValueError:
-                marker_episode = None
-        else:
-            # The outcome of a reserve run reaches the supervisor's turn: once per signal, in the run's episode. The
-            # watcher delivers a run again when its outcome changes (back to the queue for credit, then ended). A run
-            # id with an outcome the watcher does not print is not a signal: it is held like any other prompt.
-            tail = RUN_OUTCOME.match(prompt, watcher.end())
-            marker_episode = run_episode(watcher.group(2)) if tail else None
-            marker = 'FALLBACK_RUN ' + watcher.group(2) + (' ' + ' '.join(tail.groups()) if tail else '')
-        if marker_episode == episode:
-            with session_record(session, episode) as record:
-                markers = record.setdefault('markers', [])
-                if marker not in markers:
-                    markers.append(marker)
-                    record['calls'] = 0   # a signal of the watcher starts a turn: the budget begins again
-                    return
+    # The signal in the prompt's text first, then the one in the output file a task notice names: both open the
+    # turn once per signal and start its budget again.
+    signals = [signal for signal in (watcher_signal(prompt),) if signal]
+    signals += task_output_signals(prompt, session)
+    for marker, marker_episode in signals:
+        if marker_episode != episode:
+            continue
+        with session_record(session, episode) as record:
+            markers = record.setdefault('markers', [])
+            if marker not in markers:
+                markers.append(marker)
+                record['calls'] = 0   # a signal of the watcher starts a turn: the budget begins again
+                return
     if any(stripped.startswith(prefix) for prefix in cfg['held_prompt_prefixes']) or not is_human(payload, account):
         journal(payload, episode, now)
         block(f'Fallback mode is active (episode {episode}): this automated prompt is held; queue work with '

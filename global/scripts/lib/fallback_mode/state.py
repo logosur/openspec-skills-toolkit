@@ -166,6 +166,57 @@ def sync_flag(state: dict, now: float) -> bool:
     return want
 
 
+def credential_file() -> str:
+    """Where the module keeps the last refusal of the reserve credential, apart from the state the tick rewrites: it
+    lasts until a run signs in, whatever the mode and the age of the state."""
+    return os.path.join(paths.state_dir(), 'credential.json')
+
+
+def credential_rejected():
+    """`{'run', 'since', 'notified_episode'}` while the reserve provider has refused the credential of the last run
+    that reached it, else None."""
+    try:
+        with open(credential_file()) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get('run'), str) else None
+
+
+def mark_credential(run_id: str, now: float, episode) -> bool:
+    """Record that run `run_id` ended for want of an accepted credential. The first refusal keeps its time. Returns
+    whether the owner is to be told: once per episode while the refusal lasts."""
+    with locked():
+        previous = credential_rejected() or {}
+        notify = previous.get('notified_episode') != episode
+        data = {'run': run_id, 'since': previous.get('since', now), 'last_at': now,
+                'notified_episode': episode if notify else previous.get('notified_episode')}
+        os.makedirs(paths.state_dir(), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=paths.state_dir(), prefix='credential.', suffix='.tmp')
+        try:
+            with os.fdopen(fd, 'w') as fh:
+                json.dump(data, fh, sort_keys=True)
+                fh.write('\n')
+            os.replace(tmp, credential_file())
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    return notify
+
+
+def clear_credential() -> bool:
+    """A run signed in: the refusal is over. Returns whether one was recorded."""
+    with locked():
+        try:
+            os.unlink(credential_file())
+            return True
+        except FileNotFoundError:
+            return False
+
+
 def log_flip(now: float, kind: str, episode, text: str) -> None:
     """One line in flips.log; never fatal."""
     from datetime import datetime, timezone

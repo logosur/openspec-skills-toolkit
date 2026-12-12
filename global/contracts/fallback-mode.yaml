@@ -48,6 +48,19 @@ probes:
     exit: [0]
     stdout: any
     contains: ["paid extra usage is on", "12"]
+  - name: status after a run that ended blocked credential says so and never says provider ok
+    args: [status]
+    config_json: {enabled: true, provider: {base_url: "http://127.0.0.1:9/v1", model: example-model}}
+    env: {FALLBACK_MODE_HOME: "{dir}/mode-state", FALLBACK_MODE_NOW: "1800000000"}
+    files:
+      mode-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000, trusted: true,
+                              reading_at: 1800000000, reading_source: synthetic, provider_ok: true,
+                              usage: {five_hour: 95, seven_day: 40}}
+      mode-state/credential.json: {run: 20990101-000000-abcdef, since: 1799999500, last_at: 1799999900,
+                                   notified_episode: 7}
+    exit: [0]
+    stdout: any
+    contains: ["reserve credential REJECTED", "20990101-000000-abcdef", "provider answers"]
   # Doctor also checks the user timer, which a sandbox does not install (its exit code is 1 there and 0 where the
   # timer runs): the probe asserts the lines of the provider and that the missing health URL is no problem of its own.
   - name: doctor with no health URL counts the provider as known by its runs

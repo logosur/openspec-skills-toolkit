@@ -1121,4 +1121,18 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
         N.announce(notice, now, episode)
     elif notice == 'provider-up':
         S.log_flip(now, 'provider-up', episode, 'the provider answers again')
+    record_credential(run_id, reason, model_exit, now, episode)
     return result
+
+
+def record_credential(run_id: str, reason, model_exit: int, now: float, episode) -> None:
+    """A run that ended for want of an accepted credential is kept in the status (and told to the owner once per
+    episode) until a run signs in: a CLI that exited cleanly reached the provider with the credential."""
+    try:
+        if reason == 'credential':
+            if S.mark_credential(run_id, now, episode):
+                N.announce('credential-rejected', now, episode)
+        elif model_exit == 0 and S.clear_credential():
+            S.log_flip(now, 'credential-accepted', episode, f'run {run_id} signed in')
+    except OSError:
+        pass   # the run's own end is already recorded; the status then says nothing new

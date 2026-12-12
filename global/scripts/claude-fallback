@@ -2,8 +2,10 @@
 """Run the Claude Code CLI on the configured fallback provider.
 
 The child starts from the config `env_keep` allow-list, not from the caller's environment. Provider base URL, models
-and limits come from the `fallback-mode` config piece; the credential comes from `provider.auth.token_file`, is placed
-only in the child's environment under `provider.auth.token_env`, and never appears on a command line. The child runs with a
+and limits come from the `fallback-mode` config piece; the credential comes from `provider.auth.token_file` (in an env
+file, from the line `provider.auth.token_env` names), is placed only in the child's environment under a variable the CLI
+reads (`token_env` itself when it is ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY, else ANTHROPIC_AUTH_TOKEN), is unset in
+every hook command, and never appears on a command line. The child runs with a
 private home and loads none of the user's context: no global instruction file, rule, memory, history, user-level server
 or user settings. The sandbox denies the machine's context to its commands and file tools whatever the piece says, and
 the gate of a reserve process is named in the settings the launcher passes, so it keeps running. `--fallback-tier
@@ -279,8 +281,11 @@ def main(argv: list[str]) -> int:
     clean = kept_environment(cfg['env_keep'])
     clean.pop(R.TOKEN_FILE_VAR, None)   # only the launcher names it, below
     # The credential comes from the file, never from the caller's environment: its variable is dropped like the others.
+    # `token_env` names the credential's line in the file; `cli_env` is the variable the CLI reads it from (the same
+    # name when the CLI reads it, else ANTHROPIC_AUTH_TOKEN).
     token_env = cfg['provider']['auth']['token_env'].strip()
-    for name in (token_env, 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'):
+    cli_env = R.cli_token_env(cfg)
+    for name in (token_env, *R.CLI_CREDENTIAL_VARS):
         if name:
             clean.pop(name, None)
     token_path = R.token_file(cfg)
@@ -389,7 +394,9 @@ def main(argv: list[str]) -> int:
             # A run's clone: the gate keeps its git read-only and inside this work tree (design D18).
             gate_env['FALLBACK_MODE_WORK_ROOT'] = os.path.realpath(isolated['clone'])
         if token:
-            child_env[token_env] = token   # the only place the credential goes: the child's environment
+            # The only place the credential goes: the child's environment, under the variable the CLI reads. The
+            # file's line name is never set: a name the CLI does not read leaves it "Not logged in".
+            child_env[cli_env] = token
         try:
             settings = B.settings(cfg, os.getcwd(), run_tmp, extra_deny=[token_path], mandatory=mandatory,
                                   clone=bool(isolated))
@@ -409,7 +416,8 @@ def main(argv: list[str]) -> int:
         # The user's settings are not loaded in a private home, so the gate of a reserve process is named here.
         # The hooks are named by their real paths: those are what the launcher's sandbox shows (design D18).
         gate_real = os.path.realpath(gate)
-        hidden = [token_env] if token else []
+        # Every name the credential could have in the CLI's environment, the one it does have first.
+        hidden = list(dict.fromkeys([cli_env, token_env, *R.CLI_CREDENTIAL_VARS])) if token else []
         hooks = [{'type': 'command', 'command': gate_command(gate_real, bound, gate_deadline(), hidden, gate_env),
                   'timeout': GATE_HOOK_TIMEOUT_S}]
         authorship = os.path.realpath(os.path.join(paths.claude_dir(), 'hooks', 'commit-authorship-gate'))

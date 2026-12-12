@@ -33,7 +33,7 @@ def reason_text(reason) -> str:
 
 def texts(kind: str, reason=None, extra=None, service: bool = False) -> tuple[str, str]:
     """(title, text) of the notice for `kind`: enter, exit, provider-down, provider-up, unavailable, credit-out,
-    credit-back.
+    credit-back, credential-rejected.
     `extra` is the reading's extra-usage summary: the entering notice says whether paid extra usage is on."""
     if kind == 'enter':
         return ('Automatic work moved to the fallback model',
@@ -56,6 +56,11 @@ def texts(kind: str, reason=None, extra=None, service: bool = False) -> tuple[st
     if kind == 'credit-out':
         return ('Reserve provider out of credit', 'The reserve provider refused a run for lack of credit. The work '
                                                   'waits: nothing moves to another provider or to the plan.')
+    if kind == 'credential-rejected':
+        return ('Reserve provider rejected the credential',
+                'A reserve run ended because the reserve provider did not accept its credential. Every reserve run '
+                'ends the same way until the credential is fixed: the work waits. `fallback-mode status` names the '
+                'run and `fallback-mode doctor` checks the credential.')
     if kind == 'credit-back':
         return ('Reserve provider answers again', 'The reserve provider answered a run again. Queued runs can start.')
     return ('Reserve provider answers again', 'Queued runs can start.')

@@ -17,8 +17,9 @@ global/contracts/<piece>.yaml:
       config_json: {...}       # with `repo`: the content of the piece's own config file for this probe
       files: {path: content}   # files written before the probe, under the contract's scratch folder (a relative path
                                # that stays inside it); a string is written as is, anything else as JSON. Placeholders
-                               # in contents and in `env` values: {dir} the scratch folder, {repo} the probe's
-                               # repository (both real paths), {now} the current time in ISO 8601
+                               # in paths and contents, in `env` values and in `stdin`: {dir} the scratch folder,
+                               # {repo} the probe's repository (both real paths), {now} the current time in ISO 8601,
+                               # {uid} the user's numeric id
       exit: [0]
       stdout: empty | json | empty-or-json | any
       contains: text           # optional substring of stdout (or a list of them: all must occur)
@@ -107,7 +108,7 @@ def _repo(parent: Path, name: str) -> Path:
 
 
 def _expand(value, places: dict):
-    """`value` with every `{dir}`, `{repo}` and `{now}` of its strings replaced, through lists and objects."""
+    """`value` with every `{dir}`, `{repo}`, `{now}` and `{uid}` of its strings replaced, through lists and objects."""
     if isinstance(value, str):
         for name, text in places.items():
             value = value.replace('{' + name + '}', text)
@@ -123,6 +124,7 @@ def _write_probe_files(probe: dict, folder: Path, places: dict) -> str:
     """Write the `files` of a probe under FOLDER; '' when done, else why a path was refused."""
     root = folder.resolve()
     for rel, content in (probe.get('files') or {}).items():
+        rel = _expand(rel, places)
         target = (root / rel).resolve() if not Path(rel).is_absolute() else Path(rel)
         if Path(rel).is_absolute() or root not in target.parents:
             return f'files: {rel!r} must be a relative path inside the contract scratch folder'
@@ -170,7 +172,7 @@ def run_probes(target: Path, only_sources: set[str] | None = None, manifest: dic
                 if probe.get('repo'):
                     cwd = _repo(repos, probe['repo'])
                 places = {'dir': os.path.realpath(repos), 'repo': os.path.realpath(cwd),
-                          'now': datetime.now().astimezone().isoformat(timespec='seconds')}
+                          'now': datetime.now().astimezone().isoformat(timespec='seconds'), 'uid': str(os.getuid())}
                 env = dict(base, **{k: _expand(str(v), places) for k, v in (probe.get('env') or {}).items()})
                 if probe.get('repo'):
                     config = repos / 'config'
@@ -189,7 +191,8 @@ def run_probes(target: Path, only_sources: set[str] | None = None, manifest: dic
                     if refused:
                         failures.append(Failure(contract['piece'], probe['name'], refused))
                         continue
-                stdin = probe['stdin_raw'] if 'stdin_raw' in probe else (json.dumps(probe['stdin']) if 'stdin' in probe else '')
+                stdin = _expand(probe['stdin_raw'], places) if 'stdin_raw' in probe else (
+                    json.dumps(_expand(probe['stdin'], places)) if 'stdin' in probe else '')
                 try:
                     r = subprocess.run(_argv(path) + [str(a) for a in probe.get('args') or []], input=stdin,
                                        capture_output=True, text=True, env=env, timeout=probe.get('timeout', 30),

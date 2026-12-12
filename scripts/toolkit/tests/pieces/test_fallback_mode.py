@@ -1347,6 +1347,8 @@ class CliTests(CliBase):
             fh.write('OTHER_KEY=synthetic-other-value\nRESERVE_TOKEN="synthetic-reserve-value"\n')
         out = self.run_cli('doctor')
         self.assertIn('ok    the credential resolves from variable RESERVE_TOKEN', out.stdout)
+        # the line's name is no variable of the CLI: doctor says the name the CLI does read it under
+        self.assertIn('ok    the CLI receives the credential as ANTHROPIC_AUTH_TOKEN', out.stdout)
         self.assertNotIn('synthetic-', out.stdout + out.stderr)
 
     def test_cli_doctor_a_world_readable_credential_file_is_a_warning(self):
@@ -1922,11 +1924,69 @@ os.symlink("/etc/hostname", os.path.join(log, "stray.log"))
         out = self.run_launcher('-p', 'hi')
         self.assertEqual(out.returncode, 0, out.stderr)
         call = self.fake_call()
-        self.assertEqual(call['env']['RESERVE_TOKEN'], 'synthetic-reserve-token')
+        # RESERVE_TOKEN names the file's line; the CLI reads no such variable, so it receives ANTHROPIC_AUTH_TOKEN
+        self.assertEqual(call['env']['ANTHROPIC_AUTH_TOKEN'], 'synthetic-reserve-token')
         self.assertFalse(call['env'].get('ANTHROPIC_API_KEY'))
-        self.assertNotIn('ANTHROPIC_AUTH_TOKEN', call['env'])
+        self.assertNotIn('RESERVE_TOKEN', call['env'])
         self.assertNotIn('synthetic-reserve-token', json.dumps(call['argv']))
         self.assertNotIn('--fallback-tier', call['argv'])   # the main tier is the default
+
+    def recording_hooks(self):
+        """The installed gate and authorship hook replaced by recorders of the environment they start with."""
+        seen = os.path.join(self.tmp, 'hook-env')
+        os.makedirs(seen, exist_ok=True)
+        recorder = (f'import json, os, sys, tempfile\nfd, path = tempfile.mkstemp(dir={seen!r}, suffix=".json")\n'
+                    'with os.fdopen(fd, "w") as fh:\n    json.dump(dict(os.environ), fh)\n')
+        for name in ('fallback-gate', 'commit-authorship-gate'):
+            with open(os.path.join(self.home, '.claude', 'hooks', name), 'w') as fh:
+                fh.write(recorder)
+        return seen
+
+    def test_launcher_an_env_file_line_the_cli_does_not_read_reaches_it_as_its_own_variable(self):
+        """The real failure: the credential file belongs to another tool and names its line with a variable the CLI
+        never reads. The CLI must get the value under a name it reads, and nothing else may see it."""
+        token = 'synthetic-reserve-token'
+        self.write_token(f'OTHER_TOOL_URL=http://127.0.0.1:9\nexport OTHER_TOOL_API_KEY="{token}"\n', name='tool.env')
+        self.set_config({'enabled': True, 'provider': self.provider(
+            service='stub.service', start_wait_s=1,
+            auth={'token_file': self.token_file, 'token_env': 'OTHER_TOOL_API_KEY'})})
+        seen = self.recording_hooks()
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        call = self.fake_call()
+        env = call['env']
+        self.assertEqual(env['ANTHROPIC_AUTH_TOKEN'], token)
+        self.assertEqual(env['ANTHROPIC_API_KEY'], '')
+        self.assertNotIn('OTHER_TOOL_API_KEY', env)
+        self.assertEqual([name for name, value in env.items() if token in value], ['ANTHROPIC_AUTH_TOKEN'])
+        self.assertNotIn(token, json.dumps(call['argv']) + out.stdout + out.stderr)
+        # every hook the CLI runs starts without it: run each hook command with the CLI's own environment
+        settings = json.loads(call['argv'][call['argv'].index('--settings') + 1])
+        commands = [hook['command'] for group in settings['hooks']['PreToolUse'] for hook in group['hooks']]
+        self.assertEqual(len(commands), 2)
+        env = dict(env, PATH=env.get('PATH', '') + os.pathsep + os.defpath)   # the stub PATH of the test has no `env`
+        for command in commands:
+            subprocess.run(['/bin/sh', '-c', command], input='{}', capture_output=True, text=True, env=env, timeout=60)
+        recorded = [json.loads(slurp(os.path.join(seen, name))) for name in sorted(os.listdir(seen))]
+        self.assertEqual(len(recorded), 2)
+        for hook_env in recorded:
+            self.assertEqual([name for name, value in hook_env.items() if token in value], [])
+            self.assertNotIn('ANTHROPIC_AUTH_TOKEN', hook_env)
+        # the detector: the same hook commands without their unsets would hand it on
+        bare = commands[0].replace('-u ANTHROPIC_AUTH_TOKEN ', '')
+        subprocess.run(['/bin/sh', '-c', bare], input='{}', capture_output=True, text=True, env=env, timeout=60)
+        recorded = [json.loads(slurp(os.path.join(seen, name))) for name in sorted(os.listdir(seen))]
+        self.assertTrue(any(hook_env.get('ANTHROPIC_AUTH_TOKEN') == token for hook_env in recorded))
+
+    def test_launcher_a_variable_the_cli_reads_is_kept_as_configured(self):
+        for name, other in (('ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'), ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')):
+            with self.subTest(name=name):
+                self.token_config(auth={'token_file': self.write_token(), 'token_env': name})
+                out = self.run_launcher('-p', 'hi')
+                self.assertEqual(out.returncode, 0, out.stderr)
+                env = self.fake_call()['env']
+                self.assertEqual(env[name], 'synthetic-reserve-token')
+                self.assertFalse(env.get(other))
 
     def test_launcher_a_callers_token_is_not_inherited(self):
         self.set_config({'enabled': True, 'provider': self.provider()})
@@ -1944,7 +2004,8 @@ os.symlink("/etc/hostname", os.path.join(log, "stray.log"))
         self.token_config(text='synthetic-reserve-token\n', auth={'token_file': self.token_file, 'token_env': 'OTHER_NAME'})
         self.run_launcher('-p', 'hi', env={'OTHER_NAME': 'synthetic-callers-token'})
         env = self.fake_call()['env']
-        self.assertEqual(env['OTHER_NAME'], 'synthetic-reserve-token')
+        self.assertEqual(env['ANTHROPIC_AUTH_TOKEN'], 'synthetic-reserve-token')
+        self.assertNotIn('OTHER_NAME', env)
         self.assertNotIn('synthetic-callers-token', json.dumps(env))
 
     def test_launcher_no_token_file_means_no_credential_variable(self):
@@ -4422,6 +4483,24 @@ class GateNoNetworkTests(GateBase):
         self.assertIsNone(gate.R.secret())
         self.assertEqual(gate.R.redact(f'key={token}'), f'key={token}')
 
+    def test_gate_the_credential_of_another_tools_env_file_is_redacted_and_named_for_the_cli(self):
+        token = 'synthetic-reserve-token'
+        path = os.path.join(self.tmp, 'tool.env')
+        with open(path, 'w') as fh:
+            fh.write(f'OTHER_TOOL_URL=http://127.0.0.1:9\nOTHER_TOOL_API_KEY={token}\n')
+        os.chmod(path, 0o600)
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud', 'auth': {
+            'token_file': path, 'token_env': 'OTHER_TOOL_API_KEY'}}})
+        gate = self.load_gate()
+        gate.log_text(f'the provider said: bad key {token}')
+        log = slurp(os.path.join(self.state_dir, 'errors.log'))
+        self.assertIn('bad key [credential]', log)
+        self.assertNotIn(token, log)
+        self.assertEqual(gate.R.cli_token_env(C.load()), 'ANTHROPIC_AUTH_TOKEN')
+        for name in ('ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'):
+            self.assertEqual(gate.R.cli_token_env({'provider': {'auth': {'token_env': name}}}), name)
+        self.assertEqual(gate.R.cli_token_env({'provider': {'auth': {'token_env': ''}}}), '')
+
     def test_gate_handles_a_call_with_no_socket_and_no_usage_command(self):
         self.activate(extra={'enabled': True, 'utilization': 40.0})
         gate = self.load_gate()
@@ -4894,6 +4973,88 @@ class GateRelayTests(GateBase):
                 held = self.hook(prompt=f'<task-notification>FALLBACK_RUN {run_id} done</task-notification>',
                                  origin='task-notification')
                 self.assertEqual(held['decision'], 'block')
+
+    # ---- 6.7: the signal in the output file of a task notice (the form the app really delivers)
+
+    SESSION = '00000000-0000-4000-8000-0000000000aa'
+
+    def task_output(self, text, session=None, task='bcgi5x2jq'):
+        """The output file of a background command of `session`, laid out as the CLI lays it out:
+        `<temporary root>/claude-<uid>/<project folder>/<session id>/tasks/<task id>.output`."""
+        tasks = os.path.join(self.tmp, f'claude-{os.getuid()}', '-synthetic-project', session or self.SESSION, 'tasks')
+        os.makedirs(tasks, exist_ok=True)
+        path = os.path.join(tasks, task + '.output')
+        with open(path, 'w') as fh:
+            fh.write(text)
+        return path
+
+    @staticmethod
+    def task_notice(path, task='bcgi5x2jq'):
+        """The notice the app sends when a background command ends: its output is not in the text, only its file."""
+        return (f'<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>toolu_synthetic</tool-use-id>\n'
+                f'<output-file>{path}</output-file>\n<status>completed</status>\n'
+                '<summary>Background command "supervisor watcher" completed (exit code 0)</summary>\n'
+                '</task-notification>')
+
+    def test_gate_relay_a_watcher_signal_in_the_output_file_of_a_task_notice_opens_the_turn_once(self):
+        self.patch_config({'handoff_max_calls': 2})
+        self.activate(episode=7, usage={'five_hour': 0, 'seven_day': 80})
+        self.noticed(session=self.SESSION)
+        for _ in range(2):
+            self.assertIsNone(self.hook(event='PreToolUse', tool='Read', tool_input=self.READ, session=self.SESSION))
+        self.assertIn('end the turn', self.reason(tool='Read', tool_input=self.READ, session=self.SESSION))
+        path = self.task_output('FALLBACK 7 five_hour=0% seven_day=80% paid=off extra=0%\n\n[exited with code 0]\n')
+        notice = self.task_notice(path)
+        self.assertNotIn('FALLBACK', notice)   # the text of the notice carries no signal of its own
+        self.assertIsNone(self.hook(prompt=notice, origin='task-notification', session=self.SESSION))
+        self.assertEqual(self.budget(session=self.SESSION), 0)
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl')))
+        held = self.hook(prompt=notice, origin='task-notification', session=self.SESSION)
+        self.assertEqual(held['decision'], 'block')   # once per signal, as in the text
+
+    def test_gate_relay_the_run_and_end_signals_in_an_output_file_reach_the_turn(self):
+        self.finished_run()
+        self.activate(episode=7)
+        for index, line in enumerate((f'FALLBACK_RUN {RUN_ID} pending credit_refused', f'FALLBACK_RUN {RUN_ID} done',
+                                      'FALLBACK_END 7 runs=none held=local_a')):
+            with self.subTest(line=line):
+                notice = self.task_notice(self.task_output(f'waiting\n{line}\n\n[exited with code 0]\n',
+                                                           task=f'task{index}'), task=f'task{index}')
+                self.assertIsNone(self.hook(prompt=notice, origin='task-notification', session=self.SESSION))
+                self.assertEqual(self.hook(prompt=notice, origin='task-notification',
+                                           session=self.SESSION)['decision'], 'block')
+        unknown = self.task_notice(self.task_output(f'FALLBACK_RUN {RUN_ID} still-running\n', task='odd'), task='odd')
+        self.assertEqual(self.hook(prompt=unknown, origin='task-notification', session=self.SESSION)['decision'],
+                         'block')
+
+    def test_gate_relay_an_output_file_that_is_not_this_sessions_own_is_held(self):
+        self.activate(episode=7)
+        signal = 'FALLBACK 7 five_hour=0% seven_day=80% paid=off extra=0%\n'
+        other = self.task_output(signal, session='another-session')
+        stale = self.task_output('FALLBACK 6 five_hour=0% seven_day=80% paid=off extra=0%\n', task='stale')
+        loose = os.path.join(self.tmp, 'loose.output')
+        with open(loose, 'w') as fh:
+            fh.write(signal)
+        tasks = os.path.dirname(stale)
+        linked = os.path.join(tasks, 'linked.output')
+        os.symlink(loose, linked)
+        os.mkfifo(os.path.join(tasks, 'fifo.output'))
+        escaped = os.path.join(tasks, '..', '..', '..', '..', 'loose.output')
+        for label, path in (('another session', other), ('an older episode', stale), ('outside the tasks', loose),
+                            ('a link', linked), ('a FIFO', os.path.join(tasks, 'fifo.output')),
+                            ('a dotted path', escaped), ('a missing file', os.path.join(tasks, 'absent.output')),
+                            ('a relative path', 'tasks/x.output')):
+            with self.subTest(label):
+                out = self.hook(prompt=self.task_notice(path), origin='task-notification', session=self.SESSION)
+                self.assertEqual(out['decision'], 'block')
+        # the signal must be the watcher's own line, not a word inside another line of the output
+        quoted = self.task_output('echo "FALLBACK 7 is what the watcher would print"\n', task='quoted')
+        self.assertEqual(self.hook(prompt=self.task_notice(quoted), origin='task-notification',
+                                   session=self.SESSION)['decision'], 'block')
+        # only the end of a large output is read: a signal far above it is not seen
+        buried = self.task_output(signal + 'x' * 200 + '\n' * 20000, task='buried')
+        self.assertEqual(self.hook(prompt=self.task_notice(buried), origin='task-notification',
+                                   session=self.SESSION)['decision'], 'block')
 
     # ---- 6.6: fail open
 
@@ -5425,7 +5586,8 @@ print("RESULT: done")
         run_id = out.stdout.strip().splitlines()[0]
         self.assertEqual(self.result(run_id)['outcome'], 'done', self.result(run_id)['model_output'])
         call = json.loads(slurp(record))
-        self.assertEqual(call['env']['RESERVE_TOKEN'], token)   # the one place it goes
+        # the one place it goes, under the variable the CLI reads (RESERVE_TOKEN only names the file's line)
+        self.assertEqual([name for name, value in call['env'].items() if token in value], ['ANTHROPIC_AUTH_TOKEN'])
         for argument in call['argv']:
             self.assertNotIn(token, argument)
         self.assertNotIn(token, '\n'.join(self.systemd_calls()))
@@ -5764,6 +5926,36 @@ fi
                 self.assertIsNotNone(row['model_error'])
                 self.assertIsNone(self.state()['provider_latch'], label)
                 self.assertEqual(self.result(run_id)['outcome'], 'blocked')
+
+    def test_run_exec_a_refused_credential_is_in_the_status_and_the_doctor_until_a_run_signs_in(self):
+        """The failure nobody saw: every run ended "Not logged in" while status said `provider ok` and doctor said the
+        credential resolves. The refusal stays visible, is told once per episode, and goes when a run signs in."""
+        self.execute_inline()
+        self.run_cli('tick')
+        self.assertIn('provider ok', self.run_cli('status').stdout)
+        refused = 'printf "Not logged in \xc2\xb7 Please run /login\\n"\nexit 1'
+        first, _ = self.add_inline(check='exit 1', body=refused)
+        self.assertEqual(self.row(first)['reason'], 'credential')
+        status = self.run_cli('status').stdout
+        self.assertNotIn('provider ok', status)
+        self.assertIn(f'reserve credential REJECTED since 2027-01-15T08:00Z (run {first} ended blocked credential)',
+                      status)
+        rejected = json.loads(self.run_cli('status', '--json').stdout)['credential_rejected']
+        self.assertEqual((rejected['run'], rejected['since']), (first, NOW))
+        self.assertIn(f'FAIL  reserve credential REJECTED', self.run_cli('doctor').stdout)
+        told = [line for line in self.notices() if 'rejected the credential' in line]
+        self.assertEqual(len(told), 1, self.notices())
+        second, _ = self.add_inline(check='exit 1', body=refused)
+        rejected = json.loads(self.run_cli('status', '--json').stdout)['credential_rejected']
+        self.assertEqual((rejected['run'], rejected['since']), (second, NOW))   # the last run, the first time
+        self.assertEqual(len([line for line in self.notices() if 'rejected the credential' in line]), 1)
+        signed_in, _ = self.add_inline()
+        self.assertEqual(self.result(signed_in)['outcome'], 'done')
+        status = self.run_cli('status').stdout
+        self.assertNotIn('REJECTED', status)
+        self.assertIn('provider ok', status)
+        self.assertNotIn('REJECTED', self.run_cli('doctor').stdout)
+        self.assertIn('credential-accepted', slurp(S.flips_log()))
 
     def test_run_exec_the_word_login_in_a_clean_run_is_not_a_credential_failure(self):
         self.execute_inline()
