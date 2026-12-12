@@ -753,5 +753,113 @@ class DiskTimeoutTest(IoCase):
         self.assertIn('30', lines[0])
 
 
+class IoStatusTest(IoCase):
+    """R4.1 and R4.2: `status` prints the readings and says why a job would wait and for how long."""
+
+    def status(self, *flags, env=None):
+        out = self.hj('status', *flags, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout) if '--json' in flags else out.stdout
+
+    def write_wait(self, name, seconds_ago):
+        now = time.time()
+        os.makedirs(self.state, exist_ok=True)
+        with open(os.path.join(self.state, name), 'w') as handle:
+            json.dump({'since': now - seconds_ago, 'last': now}, handle)
+
+    def test_status_prints_the_reading_the_limit_and_why_a_job_would_wait(self):
+        self.config_piece(admission_io_full_max_pct=30)
+        self.set_io(45, 50)
+        text = self.status()
+        self.assertIn('45', text)
+        self.assertIn('50', text)
+        self.assertIn('30', text)
+        admission = [line for line in text.splitlines() if 'NO se admitiría' in line]
+        self.assertTrue(any('io-pressure' in line for line in admission), text)
+        status = self.status('--json')
+        self.assertEqual(status['admission']['reason'], 'io-pressure')
+        self.assertEqual(status['io'], {'reading': {'some_avg60': 50.0, 'full_avg60': 45.0},
+                                        'source': self.io_file, 'limit': 30})
+
+    def test_the_rest_group_line_says_whether_an_install_would_wait(self):
+        self.config_piece(admission_io_full_max_pct=30)
+        self.set_io(45)
+        status = self.status('--json')
+        light = status['light']['admission']
+        self.assertTrue(light['admitted'], 'a lint is not held by I/O')
+        self.assertIs(light['install_waits_for_io'], True)
+        self.assertRegex(self.status(), r'(?i)instalaci[oó]n.*(esperar[ií]a|espera)')
+        self.set_io(10)
+        self.assertIs(self.status('--json')['light']['admission']['install_waits_for_io'], False)
+
+    def test_a_disabled_rule_is_said_so(self):
+        self.set_io(45)
+        text = self.status()
+        self.assertIn('regla desactivada', text)
+        self.assertIsNone(self.status('--json')['io']['limit'] or None)
+
+    def test_a_missing_reading_is_sin_lectura_never_zero(self):
+        self.config_piece(admission_io_full_max_pct=30, admission_disk_min_free_gib=5)
+        text = self.status()
+        self.assertGreaterEqual(text.count('sin lectura'), 2, text)
+        status = self.status('--json')
+        self.assertIsNone(status['io']['reading'])
+        self.assertEqual(status['disk']['filesystems'], [])
+        self.assertTrue(status['admission']['admitted'])
+
+    def test_the_disk_section_lists_home_and_each_queued_directory_once_per_filesystem(self):
+        queued = os.path.join(self.tmp, 'queued')
+        os.makedirs(queued)
+        self.config_piece(admission_disk_min_free_gib=5, admission_disk_min_free_pct=10)
+        self.set_disk({self.work: (50, 100, 1), self.home: (3, 100, 2), queued: (50, 100, 1)})
+        status = self.status('--json')
+        entries = {os.path.realpath(e['path']): e for e in status['disk']['filesystems']}
+        self.assertEqual(set(entries), {self.work, self.home})
+        self.assertEqual((entries[self.home]['free_gib'], entries[self.home]['free_pct'], entries[self.home]['blocking']),
+                         (3.0, 3.0, True))
+        self.assertFalse(entries[self.work]['blocking'])
+        self.assertEqual((status['disk']['min_free_gib'], status['disk']['min_free_pct']), (5, 10))
+        text = self.status()
+        self.assertIn('3 GiB', text)
+        self.assertIn('5 GiB', text)
+        self.assertEqual(status['admission']['reason'], 'disk')
+
+    def test_status_says_for_how_long_the_queue_waits_on_io(self):
+        self.config_piece(admission_io_full_max_pct=30, admission_io_escape_after_min=20)
+        self.set_io(45)
+        self.write_wait('io-wait.json', 120)
+        status = self.status('--json')
+        wait = status['admission']['io_wait']
+        self.assertAlmostEqual(wait['minutes'], 2.0, delta=0.2)
+        self.assertEqual(wait['escape_after_min'], 20)
+        self.assertIn('since', wait)
+        self.assertRegex(self.status(), r'espera por E/S desde hace 2')
+
+    def test_status_says_how_long_the_queue_waits_on_disk(self):
+        self.config_piece(admission_disk_min_free_gib=5, admission_disk_max_wait_min=30)
+        self.set_disk({self.work: (1, 100, 1)})
+        self.write_wait('disk-wait.json', 300)
+        wait = self.status('--json')['admission']['disk_wait']
+        self.assertAlmostEqual(wait['minutes'], 5.0, delta=0.2)
+        self.assertEqual(wait['timeout_after_min'], 30)
+        self.assertRegex(self.status(), r'espera por espacio en disco desde hace 5')
+
+    def test_without_a_blocking_rule_no_wait_is_shown(self):
+        self.config_piece(admission_io_full_max_pct=30)
+        self.set_io(5)
+        self.write_wait('io-wait.json', 120)
+        admission = self.status('--json')['admission']
+        self.assertNotIn('io_wait', admission)
+        self.assertNotIn('disk_wait', admission)
+
+    def test_a_stale_record_is_not_a_wait(self):
+        self.config_piece(admission_io_full_max_pct=30)
+        self.set_io(45)
+        os.makedirs(self.state, exist_ok=True)
+        with open(os.path.join(self.state, 'io-wait.json'), 'w') as handle:
+            json.dump({'since': time.time() - 4000, 'last': time.time() - 3000}, handle)
+        self.assertNotIn('io_wait', self.status('--json')['admission'])
+
+
 if __name__ == '__main__':
     unittest.main()

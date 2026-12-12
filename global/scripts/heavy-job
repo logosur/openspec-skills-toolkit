@@ -2950,6 +2950,36 @@ def vitals_text(vitals):
     return ', '.join(parts[:1]) + (' — ' + ', '.join(parts[1:]) if len(parts) > 1 else '')
 
 
+def disk_status(settings, tickets_cwd, cwd):
+    """The `disk` section of `status --json`: the minimums and, for $HOME, the directory of each queued ticket and the
+    directory `status` runs in, one entry per filesystem: {path, free_gib, free_pct, blocking}."""
+    paths = [os.path.expanduser('~')] + [c for c in tickets_cwd if c] + [cwd]
+    entries = [dict({k: e[k] for k in ('path', 'free_gib', 'free_pct')}, blocking=disk_block(settings, [e]) is not None)
+               for e in disk_reading(paths)]
+    return {'min_free_gib': settings['admission_disk_min_free_gib'], 'min_free_pct': settings['admission_disk_min_free_pct'],
+            'filesystems': entries}
+
+
+def io_status(settings, reading):
+    """The `io` section of `status --json`: the reading (None: no reading), where it came from and the limit (0: off)."""
+    return {'reading': None if reading is None else {'some_avg60': reading['some_avg60'],
+                                                     'full_avg60': reading['full_avg60']},
+            'source': (reading or {}).get('source') or os.environ.get('HEAVY_JOB_IO_PRESSURE') or IO_PRESSURE_FILE,
+            'limit': settings['admission_io_full_max_pct']}
+
+
+def wait_extras(settings, io_now, disk_now):
+    """`io_wait` and `disk_wait` of an admission entry: how long the queue has waited on the rule that blocks now."""
+    extra = {}
+    wait = pressure_wait_info(io_now, 'io-pressure', IO_WAIT_FILE)
+    if wait:
+        extra['io_wait'] = dict(wait, escape_after_min=settings['admission_io_escape_after_min'])
+    wait = pressure_wait_info(disk_now, 'disk', DISK_WAIT_FILE)
+    if wait:
+        extra['disk_wait'] = dict(wait, timeout_after_min=settings['admission_disk_max_wait_min'])
+    return extra
+
+
 def collect_status():
     fair = fairness_settings()
     specs = all_specs()
@@ -2958,6 +2988,10 @@ def collect_status():
     unwrapped = counted_unwrapped(shown)
     mem = read_meminfo()
     pressure = pressure_reading(mem.get('MemTotal'))
+    ios = io_settings()
+    io = io_reading()
+    cwd = os.getcwd()
+    disks = disk_reading(disk_paths(cwd))
     now = time.time()
     by_pool = {}
     for state in states:
@@ -2980,17 +3014,22 @@ def collect_status():
         mine = [u for u in unwrapped if unwrapped_pool(u) == spec['name']]
         free_effective = max(0, spec['n'] - held_count - slots_taken(mine))
         queue = state['queue']
+        gated = spec['name'] != LIGHT_POOL
         if queue:
             block = {'reason': 'queue', 'text': f'{queue_text(len(queue))}: un trabajo nuevo se pone a la cola'}
         elif free_effective < 1:
             block = {'reason': 'slots', 'text': 'no queda ningún hueco libre'}
         else:
             holders, others = admission_inputs(spec['name'], by_pool, unwrapped, mine)
-            block = admission_block(1, holders, others, mem.get('MemAvailable'), spec['threshold'], spec['settle'],
-                                    now)
-            if block is None and spec['name'] != LIGHT_POOL:
-                block = pressure_block(pressure)
+            block = resource_block(spec, 1, holders, others, mem.get('MemAvailable'), now, cwd, gated, ios,
+                                   pressure=pressure, io=io, disks=disks)
         pressure_now = pressure_block(pressure) if spec['name'] == CPU_POOL else None   # also behind a queue
+        io_now = io_block(ios, io) if gated or spec['name'] == LIGHT_POOL else None      # also behind a queue
+        disk_now = disk_block(ios, disks)
+        extras = wait_extras(ios, io_now if gated else None, disk_now)
+        if spec['name'] == LIGHT_POOL:
+            # the rest group is gated for installs only: say whether one would wait, whatever else is running
+            extras['install_waits_for_io'] = io_now is not None
         pools[spec['name']] = {
             'dir': spec['dir'],
             'slot_count': spec['n'],
@@ -3005,7 +3044,8 @@ def collect_status():
             'admission': dict({'weight': 1, 'admitted': block is None, 'reason': block['reason'] if block else None,
                                'text': block['text'] if block else None},
                               **({'pressure_wait': pressure_wait_info(pressure_now)}
-                                 if pressure_now and pressure_now['reason'] == 'pressure' else {})),
+                                 if pressure_now and pressure_now['reason'] == 'pressure' else {}),
+                              **extras),
         }
     swap_used = mem['SwapTotal'] - mem['SwapFree'] if 'SwapTotal' in mem and 'SwapFree' in mem else None
     cpu = pools[CPU_POOL]
@@ -3023,6 +3063,8 @@ def collect_status():
                 short=pools.get(SHORT_POOL),
                 mem_available_kib=mem.get('MemAvailable'),
                 pressure=pressure,
+                io=io_status(ios, io),
+                disk=disk_status(ios, [item['info'].get('cwd') for state in states for item in state['queue']], cwd),
                 swap_total_kib=mem.get('SwapTotal'),
                 swap_used_kib=swap_used,
                 load=list(os.getloadavg()))
@@ -3204,6 +3246,50 @@ def print_pool(pool, title):
         print(f'Cola de espera{title}: vacía')
 
 
+def io_text(io):
+    """The I/O rule of `status`: the reading with its limit, «regla desactivada» or «sin lectura» (never a made-up 0)."""
+    io = io or {}
+    reading, limit = io.get('reading'), io.get('limit') or 0
+    rule = f'límite {limit:g} % (full avg60)' if limit > 0 else 'regla desactivada'
+    if not reading or reading.get('full_avg60') is None:
+        return f'Presión de E/S del sistema: sin lectura; {rule}.'
+    some = reading.get('some_avg60')
+    return (f'Presión de E/S del sistema: full avg60 {reading["full_avg60"]:g} %'
+            + (f', some avg60 {some:g} %' if some is not None else '') + f'; {rule}.')
+
+
+def disk_lines(disk):
+    """The free-disk lines of `status`: the minimum and, per filesystem, the free space (or «sin lectura»)."""
+    disk = disk or {}
+    gib_min, pct_min = disk.get('min_free_gib') or 0, disk.get('min_free_pct') or 0
+    rule = ' o '.join(part for part, on in ((f'{gib_min:g} GiB', gib_min > 0), (f'{pct_min:g} %', pct_min > 0)) if on) \
+        or None
+    head = f'Disco libre: mínimo {rule}' if rule else 'Disco libre: regla desactivada'
+    entries = disk.get('filesystems') or []
+    if not entries:
+        return [f'{head}; sin lectura.']
+    lines = [f'{head}:']
+    lines += [f'  {e["path"]}: {e["free_gib"]:g} GiB libres ({e["free_pct"]:g} %)' + (' (por debajo del mínimo)' if e['blocking'] else '')
+              for e in entries]
+    return lines
+
+
+def wait_lines(admission):
+    """How long the queue has waited on the I/O pressure or on the disk, and what ends the wait."""
+    lines = []
+    wait = admission.get('io_wait')
+    if wait:
+        lines.append(f'La cola espera por E/S desde hace {wait["minutes"]:g} min (desde las {wait["since"][11:16]}); si '
+                     f'sigue así, a los {wait["escape_after_min"]:g} min arranca un trabajo si no corre ninguno de los que '
+                     'esta regla frena (salida de emergencia).')
+    wait = admission.get('disk_wait')
+    if wait:
+        lines.append(f'La cola espera por espacio en disco desde hace {wait["minutes"]:g} min (desde las '
+                     f'{wait["since"][11:16]}); el que lleva {wait["timeout_after_min"]:g} min esperando sale con '
+                     f'{EX_TEMPFAIL}.')
+    return lines
+
+
 def print_status(status):
     light = status.get('light')
     print(f'Huecos: {status["slot_count"]} ({status["dir"]}), libres de verdad: {status["free_effective"]}'
@@ -3232,6 +3318,9 @@ def print_status(status):
                    else 'desactivado')
     print(f'Admisión: umbral de memoria {memory_rule}; pausa de arranque {status["settle_s"]:g} s.')
     print(f'  {pressure_text(status.get("pressure"))}')
+    print(f'  {io_text(status.get("io"))}')
+    for line in disk_lines(status.get('disk')):
+        print(f'  {line}')
     admission = status['admission']
     print('  Un trabajo de peso 1 ahora: ' + ('se admitiría.' if admission['admitted']
                                               else f'NO se admitiría: {admission["text"]}.'))
@@ -3239,6 +3328,8 @@ def print_status(status):
     if waiting:
         print(f'  La cola espera por presión desde hace {waiting["minutes"]:g} min (desde las '
               f'{waiting["since"][11:16]}); no hay tope ni salto automático: se admite cuando la presión baja.')
+    for line in wait_lines(admission):
+        print(f'  {line}')
     light = status.get('light')
     if light:
         light_rule = (f'{light["min_avail_gib"]:g} GiB disponibles por peso' if light['min_avail_gib'] > 0
@@ -3247,6 +3338,11 @@ def print_status(status):
         admission = light['admission']
         print('  Un trabajo del resto de peso 1 ahora: ' + ('se admitiría.' if admission['admitted']
                                                             else f'NO se admitiría: {admission["text"]}.'))
+        if 'install_waits_for_io' in admission:
+            print('  Una instalación del resto ahora: ' + ('esperaría por la presión de E/S.'
+                                                          if admission['install_waits_for_io'] else 'no esperaría por E/S.'))
+        for line in wait_lines(admission):
+            print(f'  {line}')
 
 
 # --------------------------------------------------------------------------------------------------------

@@ -104,7 +104,7 @@ Parallel groups:
 
 ## 7. Visible and measured (sequential, `H`)
 
-- [ ] 7.1 `status` text and `--json`, `admission.io_wait` and `admission.disk_wait` included. Class `IoStatusTest`: every
+- [x] 7.1 `status` text and `--json`, `admission.io_wait` and `admission.disk_wait` included. Class `IoStatusTest`: every
   scenario of R4.1 and R4.2, and «sin lectura» with the sandbox defaults.
   - R4.1, R4.2. Files: `H`, `T/test_heavy_job_io.py`.
   - Check: `… -k IoStatusTest`.
