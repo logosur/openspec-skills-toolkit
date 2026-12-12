@@ -1,0 +1,313 @@
+"""The sharded `discover` step of the cloud full suite (scripts/cloud/suite_shards.py and scripts/cloud/full-suite.sh):
+the planner on a synthetic tree, and the runner driven on a tree of a few tiny test files. Nothing here runs the real
+suite."""
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from pathlib import Path
+
+from scripts.toolkit.paths import REPO_ROOT
+
+SHARDS_PY = REPO_ROOT / 'scripts/cloud/suite_shards.py'
+FULL_SUITE = REPO_ROOT / 'scripts/cloud/full-suite.sh'
+
+_spec = importlib.util.spec_from_file_location('suite_shards_under_test', SHARDS_PY)
+shards = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = shards
+_spec.loader.exec_module(shards)
+
+PASSING = '''
+import unittest
+class A(unittest.TestCase):
+    def test_one(self): self.assertTrue(True)
+    def test_two(self): self.assertTrue(True)
+    def test_three(self): self.assertTrue(True)
+'''
+FAILING = '''
+import unittest
+class B(unittest.TestCase):
+    def test_fine(self): self.assertTrue(True)
+    def test_broken(self): self.assertEqual(1, 2)
+'''
+SLEEPING = '''
+import os, subprocess, unittest
+class C(unittest.TestCase):
+    def test_sleeps(self):
+        child = subprocess.Popen(['sleep', '120'])
+        with open(os.path.join(os.environ['TMPDIR'], 'child.pid'), 'w') as handle:
+            handle.write(str(child.pid))
+        import time
+        time.sleep(120)
+'''
+SKIPPING = '''
+import unittest
+class E(unittest.TestCase):
+    @unittest.skip('no')
+    def test_skipped(self): pass
+    def test_skips_itself(self): self.skipTest('no')
+'''
+HOME_PROBE = '''
+import os, unittest
+class D(unittest.TestCase):
+    def test_home_is_not_the_real_one(self):
+        self.assertTrue(os.environ['HOME'].startswith(os.environ['TMPDIR'].rsplit('/', 1)[0]))
+'''
+
+
+class Tree(unittest.TestCase):
+    """A synthetic repository root with a package `tests` of test files."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix='suite-shards-test-'))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.put('tests/__init__.py', '')
+
+    def put(self, rel, text):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text), encoding='utf-8')
+
+
+class PlannerTests(Tree):
+    def populate(self, sizes):
+        for name, count in sizes.items():
+            body = ''.join(f'    def test_{i}(self): pass\n' for i in range(count))
+            self.put(f'tests/{name}.py', f'import unittest\nclass T(unittest.TestCase):\n{body}')
+
+    def test_it_lists_what_discover_loads_and_nothing_else(self):
+        self.populate({'test_a': 1, 'test_b': 1, 'helper': 1, 'not_a_test': 1, 'test_bad-name': 1})
+        self.put('tests/pieces/__init__.py', '')
+        self.put('tests/pieces/test_c.py', 'x = 1\n')
+        self.put('tests/loose/test_d.py', 'x = 1\n')       # no __init__.py: discover does not enter it
+        self.put('tests/pieces/data.txt', 'x\n')
+        self.assertEqual(shards.discover_files(self.root, 'tests'),
+                         ['tests/pieces/test_c.py', 'tests/test_a.py', 'tests/test_b.py'])
+
+    def test_a_file_weighs_its_test_methods_and_an_unparseable_file_weighs_one(self):
+        self.populate({'test_five': 5})
+        self.put('tests/test_broken.py', 'def test_x(:\n')
+        self.put('tests/test_none.py', 'x = 1\n')
+        self.assertEqual(shards.weigh(self.root / 'tests/test_five.py'), 5)
+        self.assertEqual(shards.weigh(self.root / 'tests/test_broken.py'), 1)
+        self.assertEqual(shards.weigh(self.root / 'tests/test_none.py'), 1)
+
+    def test_every_file_is_in_exactly_one_shard_for_any_number_of_shards(self):
+        self.populate({f'test_f{i:02d}': (i * 7) % 11 + 1 for i in range(23)})
+        files = shards.discover_files(self.root, 'tests')
+        for n in range(1, 31):
+            plan, _ = shards.make_plan(self.root, 'tests', n)
+            flat = [name for shard in plan for name in shard]
+            self.assertEqual(sorted(flat), files, f'{n} shards')
+            self.assertEqual(len(flat), len(set(flat)), f'{n} shards')
+            self.assertTrue(all(plan), f'{n} shards: an empty shard')
+            self.assertLessEqual(len(plan), n)
+
+    def test_the_plan_is_deterministic_and_balanced(self):
+        sizes = {'test_big': 40, 'test_m1': 20, 'test_m2': 20, 'test_m3': 20, 'test_s1': 10, 'test_s2': 10, 'test_s3': 10,
+                 'test_s4': 10}
+        self.populate(sizes)
+        first, weights = shards.make_plan(self.root, 'tests', 3)
+        second, _ = shards.make_plan(self.root, 'tests', 3)
+        self.assertEqual(first, second)
+        loads = sorted(sum(weights[f] for f in shard) for shard in first)
+        self.assertEqual(sum(loads), 140)
+        self.assertLessEqual(loads[-1] - loads[0], max(sizes.values()) // 2, loads)
+
+    def test_the_planner_refuses_a_plan_that_loses_or_repeats_a_file(self):
+        files = ['tests/test_a.py', 'tests/test_b.py', 'tests/test_c.py']
+        shards.verify_plan(files, [['tests/test_a.py'], ['tests/test_b.py', 'tests/test_c.py']])
+        with self.assertRaisesRegex(shards.PlanError, 'test_c.py is in no shard'):
+            shards.verify_plan(files, [['tests/test_a.py'], ['tests/test_b.py']])
+        with self.assertRaisesRegex(shards.PlanError, 'test_b.py is in shard 1 and in shard 2'):
+            shards.verify_plan(files, [['tests/test_a.py', 'tests/test_b.py'], ['tests/test_b.py', 'tests/test_c.py']])
+        with self.assertRaisesRegex(shards.PlanError, 'test_x.py is in shard 2 but discover does not find it'):
+            shards.verify_plan(files, [files, ['tests/test_x.py']])
+
+    def test_no_test_file_is_an_error_and_the_cli_says_so(self):
+        done = subprocess.run([sys.executable, str(SHARDS_PY), 'plan', '--root', str(self.root), '--tests-dir', 'tests',
+                               '--shards', '2'], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('no test file under tests', done.stderr)
+
+    def test_module_names_follow_the_top_level_folder(self):
+        self.assertEqual(shards.module_name('scripts/toolkit/tests/pieces/test_x.py', '.'),
+                         'scripts.toolkit.tests.pieces.test_x')
+        self.assertEqual(shards.module_name('scripts/toolkit/tests/test_x.py', 'scripts'), 'toolkit.tests.test_x')
+
+    def test_the_real_tree_is_planned_with_every_file_once(self):
+        plan, weights = shards.make_plan(REPO_ROOT, shards.DEFAULT_TESTS_DIR, 4)
+        self.assertEqual(sorted(f for shard in plan for f in shard), shards.discover_files(REPO_ROOT, shards.DEFAULT_TESTS_DIR))
+        self.assertEqual(len(plan), 4)
+        self.assertGreater(len(weights), 50)
+
+
+class RunnerTests(Tree):
+    def run_runner(self, *extra, timeout=3, shards_n=3):
+        cmd = [sys.executable, str(SHARDS_PY), 'run', '--root', str(self.root), '--tests-dir', 'tests',
+               '--shards', str(shards_n), '--timeout', str(timeout), *extra]
+        env = {k: v for k, v in os.environ.items() if k != 'SUITE_SHARDS_KEEP'}
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env)
+
+    def test_counts_exit_status_timeout_and_summary_of_a_mixed_tree(self):
+        self.put('tests/test_ok.py', PASSING)
+        self.put('tests/test_bad.py', FAILING)
+        self.put('tests/test_slow.py', SLEEPING)
+        done = self.run_runner(timeout=3)
+        out = done.stdout
+        self.assertEqual(done.returncode, 1, out)
+        # the shard that overstays is named, and was killed
+        self.assertRegex(out, r'suite-shards: shard \d/3 TIMED OUT after 3s and was killed')
+        # 3 + 2 tests ran; the sleeping shard printed no result and counts as one error, the failure as one failure
+        self.assertIn('Ran 5 tests in ', out)
+        self.assertEqual(out.splitlines()[-1], 'FAILED (failures=1, errors=2)', out)   # timeout + guard (5 of 6 ran)
+        self.assertIn('GUARD FAILED: the shards ran 5 tests and discover finds 6', out)
+        # the failing shard's traceback is printed complete, after the header of its shard
+        self.assertRegex(out, r'=== shard \d/3: \d+s\n(?:.*\n)*?.*AssertionError: 1 != 2')
+        self.assertIn('test_broken', out)
+        # a final problem line names what failed
+        self.assertRegex(out, r'suite-shards: 3 shards, 3 problem\(s\): shard \d/3, shard \d/3 \(timed out\), guard')
+
+    def test_the_timed_out_shard_leaves_no_process_behind(self):
+        self.put('tests/test_slow.py', SLEEPING)
+        keep = Path(tempfile.mkdtemp(prefix='suite-shards-keep-'))
+        self.addCleanup(shutil.rmtree, keep, True)
+        env = {**os.environ, 'SUITE_SHARDS_KEEP': '1', 'TMPDIR': str(keep)}
+        done = subprocess.run([sys.executable, str(SHARDS_PY), 'run', '--root', str(self.root), '--tests-dir', 'tests',
+                               '--shards', '1', '--timeout', '2'], capture_output=True, text=True, timeout=120, env=env)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        pids = list(keep.rglob('child.pid'))
+        self.assertEqual(len(pids), 1, done.stdout)
+        pid = int(pids[0].read_text())
+        gone = False
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                gone = True
+                break
+            except PermissionError:
+                break
+            time.sleep(0.1)
+        if not gone:
+            try:
+                os.kill(pid, 9)   # our own child, never left behind by the test either
+            except OSError:
+                pass
+        self.assertTrue(gone, 'the sleeping child of the killed shard is still alive')
+
+    def test_a_green_tree_passes_and_the_guard_agrees_with_discover(self):
+        self.put('tests/test_ok.py', PASSING)
+        self.put('tests/test_ok2.py', PASSING)
+        self.put('tests/test_home.py', HOME_PROBE)
+        done = self.run_runner(timeout=60)
+        out = done.stdout
+        self.assertEqual(done.returncode, 0, out)
+        self.assertIn('guard ok: the shards ran the 7 tests discover finds', out)
+        self.assertIn('Ran 7 tests in ', out)
+        self.assertEqual(out.splitlines()[-1], 'OK')
+        self.assertNotIn('FAILED', out)
+
+    def test_each_shard_has_its_own_log_and_output_is_printed_one_shard_after_another(self):
+        self.put('tests/test_ok.py', PASSING)
+        self.put('tests/test_ok2.py', PASSING)
+        done = self.run_runner(timeout=60, shards_n=2)
+        headers = [m.start() for m in re.finditer(r'^=== shard \d/2: ', done.stdout, re.M)]
+        results = [m.start() for m in re.finditer(r'^Ran 3 tests in ', done.stdout, re.M)]
+        self.assertEqual(len(headers), 2, done.stdout)
+        self.assertEqual(len(results), 2, done.stdout)
+        # header 1, its result, header 2, its result: not interleaved
+        self.assertLess(headers[0], results[0])
+        self.assertLess(results[0], headers[1])
+        self.assertLess(headers[1], results[1])
+
+    def test_skipped_tests_are_added_up_and_shown_on_the_last_line(self):
+        self.put('tests/test_ok.py', PASSING)
+        self.put('tests/test_skip.py', SKIPPING)
+        done = self.run_runner(timeout=60, shards_n=2)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn('Ran 5 tests in ', done.stdout)
+        self.assertEqual(done.stdout.splitlines()[-1], 'OK (skipped=2)')
+        self.put('tests/test_bad.py', FAILING)
+        done = self.run_runner(timeout=60, shards_n=3)
+        self.assertEqual(done.stdout.splitlines()[-1], 'FAILED (failures=1, errors=0, skipped=2)')
+
+    def test_a_count_that_differs_from_discover_fails_the_step(self):
+        self.put('tests/test_ok.py', PASSING)
+        done = self.run_runner('--expect-tests', '4', timeout=60, shards_n=1)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('GUARD FAILED: the shards ran 3 tests and discover finds 4', done.stdout)
+        self.assertEqual(done.stdout.splitlines()[-1], 'FAILED (failures=0, errors=1)')
+
+    def test_a_shard_that_dies_without_a_result_is_an_error_never_green(self):
+        self.put('tests/test_ok.py', PASSING)
+        self.put('tests/test_die.py', 'import os\nos._exit(7)\n')
+        done = self.run_runner(timeout=60, shards_n=2)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('FAILED (failures=0, errors=', done.stdout.splitlines()[-1])
+        self.assertIn('problem(s):', done.stdout)
+
+    def test_more_shards_than_files_run_one_shard_per_file(self):
+        self.put('tests/test_ok.py', PASSING)
+        done = self.run_runner(timeout=60, shards_n=8)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn('suite-shards: 1 shards, 0 problem(s)', done.stdout)
+
+
+class FullSuiteScriptTests(Tree):
+    def bash(self, script, env=None):
+        merged = {k: v for k, v in os.environ.items() if not k.startswith('FULL_SUITE_')}
+        merged.update(env or {})
+        return subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=120, env=merged,
+                              cwd=str(REPO_ROOT))
+
+    def test_the_script_is_valid_shell_and_sourcing_it_runs_nothing(self):
+        self.assertEqual(subprocess.run(['bash', '-n', str(FULL_SUITE)], capture_output=True).returncode, 0)
+        done = self.bash(f'source "{FULL_SUITE}"; echo sourced')
+        self.assertEqual(done.stdout.strip(), 'sourced', done.stderr)
+
+    def test_one_shard_runs_discover_in_series_as_before_and_more_shards_run_the_planner(self):
+        stub = f'source "{FULL_SUITE}"; run_step() {{ echo "STEP $1 :: ${{*:2}}"; }}; discover_step'
+        serial = self.bash(stub, {'FULL_SUITE_SHARDS': '1'}).stdout
+        self.assertIn('STEP toolkit tests (discover) :: python3 -m unittest discover -s scripts/toolkit/tests -t .', serial)
+        four = self.bash(stub, {'FULL_SUITE_SHARDS': '4', 'FULL_SUITE_SHARD_TIMEOUT_S': '99'}).stdout
+        self.assertIn('python3 scripts/cloud/suite_shards.py run --shards 4 --timeout 99', four)
+        self.assertNotIn('--shared-home', four)
+        shared = self.bash(stub, {'FULL_SUITE_SHARDS': '2', 'FULL_SUITE_SHARED_HOME': '1'}).stdout
+        self.assertIn('--shards 2 --timeout 2100 --shared-home', shared)
+        bad = self.bash(stub, {'FULL_SUITE_SHARDS': 'many'}).stdout
+        self.assertIn('discover -s scripts/toolkit/tests -t .', bad)
+        cores = self.bash(stub).stdout
+        self.assertRegex(cores, r'(discover -s scripts/toolkit/tests -t \.|suite_shards\.py run --shards \d+)')
+
+    def test_the_summary_line_keeps_its_format_and_adds_up_the_shards(self):
+        self.put('tests/test_ok.py', PASSING)
+        self.put('tests/test_bad.py', FAILING)
+        runner = f'python3 "{SHARDS_PY}" run --root "{self.root}" --tests-dir tests --shards 2 --timeout 60'
+        script = (f'source "{FULL_SUITE}"; run_step "toolkit tests (discover)" {runner}; '
+                  'run_step "second" python3 -c "print(1)"; summary; echo "exit=$?"')
+        done = self.bash(script)
+        lines = done.stdout.splitlines()
+        self.assertEqual(lines[-2], 'full-suite: tests=5 failures=1 errors=0 steps_failed=1 failed: toolkit tests (discover)',
+                         done.stdout)
+        self.assertEqual(lines[-1], 'exit=1')
+        self.assertRegex(done.stdout, r'=== toolkit tests \(discover\): FAILED \(exit 1\) in \d+s')
+        self.assertRegex(done.stdout, r'=== seconds per step\n    toolkit tests \(discover\): \d+s\n    second: \d+s\n')
+
+    def test_a_green_run_ends_with_the_summary_line_and_exit_zero(self):
+        self.put('tests/test_ok.py', PASSING)
+        runner = f'python3 "{SHARDS_PY}" run --root "{self.root}" --tests-dir tests --shards 2 --timeout 60'
+        done = self.bash(f'source "{FULL_SUITE}"; run_step "toolkit tests (discover)" {runner}; summary; echo "exit=$?"')
+        lines = done.stdout.splitlines()
+        self.assertEqual(lines[-2], 'full-suite: tests=3 failures=0 errors=0 steps_failed=0', done.stdout)
+        self.assertEqual(lines[-1], 'exit=0')
+
+
+if __name__ == '__main__':
+    unittest.main()
