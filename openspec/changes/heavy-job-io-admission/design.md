@@ -22,6 +22,9 @@ measured machine is only «a machine with the disk almost full and its I/O satur
 - **FACT (where a job works):** the ticket keeps `cwd` (`waiter_info`, 3793); the detached runner `chdir`s to the job's
   `cwd` (5083), so a waiter's `os.getcwd()` is its job's directory. `policy.Ticket` has no `cwd`
   (`heavy_job_policy.py` 128–138).
+- **FACT (kind):** `resolve_kind` (3431–3439) takes `--kind`, else the classifier (`classify_argv` gives `install` to
+  `npm ci`), else `light_kind_of`. So `--kind gate -- npm ci` is recorded as `gate`, while the command alone decides the
+  group (`pool_for`).
 - **FACT (run or hold):** the slot json says `mode: 'run'` for `run` and for a detached job (both through `cmd_run`,
   4682) and `mode: 'hold'` for `hold` (4776).
 - **FACT (ledger):** `admitted` carries only `slots` (3705) and `history._apply` reads only `slots` from it
@@ -71,8 +74,10 @@ stderr line per process, as `fairness_settings` does. Fractions are accepted so 
 
 ## D2 — Which groups wait for I/O pressure
 
-The build-and-tests group, the short lane, and a job of the «rest» group whose kind is `install` (the ticket's `kind`;
-`light_kind_of` gives `install` to an unflagged install). Not typecheck, lint or `light`.
+The build-and-tests group, the short lane, and a job of the «rest» group whose command is an install
+(`classify_argv` or `light_kind_of` gives `install`), or an opaque command declared `--kind install`. Not typecheck,
+lint or `light`. As for the group, the command decides and not `--kind`: `--kind gate -- npm ci` is gated. The result is
+stored as `io_gated` (new) in the ticket and in the slot json (`waiter_info` 3790, `build_info` 3767).
 
 Rejected: copying the memory-pressure precedent (no light job waits). Installs are the heaviest disk writers of all.
 Rejected too: gating the whole rest group. `tsc` and linters mostly read from the page cache, and the rest group exists
@@ -80,7 +85,8 @@ so that they never wait behind a suite.
 
 ## D3 — Free disk
 
-- Filesystems checked: the job's working directory and `$HOME` (caches and the heavy-job state live there), counted once
+- Filesystems checked: the job's working directory and `$HOME` (package caches, and heavy-job's ledger, samples and
+  detached jobs under `~/.local/state`; the slots live in `state_dir`, 474–480, not on disk), counted once
   when both are on one device (`st_dev`). Free space is `f_bavail × f_frsize` (what an unprivileged writer can use); the
   share is that over `f_blocks × f_frsize`.
 - Blocks when any checked filesystem is below `admission_disk_min_free_gib` or below `admission_disk_min_free_pct`. Each
@@ -115,17 +121,22 @@ would starve the queue for hours. So:
 - `io-wait.json` (new, in the state directory) records since when the queue waits on `io-pressure`. It reuses
   `pressure_wait_mark` and `pressure_wait_info` with the file name as a parameter; `pressure-wait.json` behaves as today.
 - A waiter that is allowed to probe and is blocked only by I/O pressure is admitted anyway when (a) the record is at
-  least `admission_io_escape_after_min` (20) old, and (b) no slot of any group is held by a `run` job (a held slot
-  without a json counts as a `run`). It prints one stderr line, the ledger marks `io_escape: true` and the other rules
+  least `admission_io_escape_after_min` (20) old, and (b) no slot is held by a `run` job with `io_gated` (D2). A held
+  slot without a json counts as one. It prints one stderr line, the ledger marks `io_escape: true` and the other rules
   still apply.
+- Only an admission in which the I/O rule passed clears `io-wait.json`; an escape does not. So when the escaped job
+  ends and the pressure persists, the next waiter escapes at its next poll instead of starting a new clock.
 - The rule limits itself: once the escaped job runs, (b) is false until it ends. Under persistent outside pressure the
-  semaphore runs one job at a time.
-- `hold` jobs do not count in (b): an emulator never ends, and counting it would block the queue all day.
+  semaphore runs one gated job at a time.
+- Not counted in (b): `hold` jobs (an emulator never ends and would block the queue all day) and ungated rest-group
+  jobs (a stream of `tsc` from several sessions would keep the escape shut for ever).
 - Rejected: no cap, like memory pressure. Memory pressure risks systemd-oomd killing the app with every session in it,
   which justifies waiting without end; I/O pressure risks slowness. A bounded escape trades minutes of extra load for
   no starvation. Rejected: a per-waiter clock, under which each new head would restart it, one job per 20 min.
-- **INFERENCE (the order «no más cuelgues»):** the escape adds one job only when no other `run` job of the semaphore
-  runs, so the worst case is the load of one job on a disk that is busy without us.
+- **INFERENCE (the order «no más cuelgues»):** the escape adds one job only when no other gated `run` job runs, so the
+  worst case is the load of one job on a disk that is busy without us.
+- Deviation from the brief («si no corre nada del semáforo»): `hold` jobs and ungated rest-group jobs do not count, for
+  the two reasons above.
 - Two waiters of different groups may escape in the same poll; at most one extra job, once (INFERENCE from (b) being
   read without a lock).
 
@@ -135,7 +146,8 @@ No escape: a job admitted into a full disk dies with ENOSPC and may leave half-w
 probes and whose blocking rule has been `disk` for `admission_disk_max_wait_min` (30) without a break exits 75. Its
 message names the filesystem, the free space and the minimum. Like the need timeout, it leaves the queue with reason
 `disk-timeout` and no tombstone, so a relaunch does not jump back to the head. `--max-wait` and `--no-wait` exit 75
-earlier, as for every reason.
+earlier, as for every reason. `disk-wait.json` (new, same mechanism as D5) records since when the queue waits on
+`disk`, for `status`; the timeout clock stays the waiter's own.
 
 Rejected: the I/O escape for disk, and an unbounded wait (space only comes back if someone frees it).
 
@@ -174,5 +186,9 @@ Unreadable PSI, a missing statvfs, a path outside the fake file: the rule does n
   «la instalación del toolkit está a medias o rota: vuelve a lanzarlo» and exits 70. `wait` already returns 70 for a
   runner that died without an exit code, which is what a detached runner failing here looks like. When loaded as a
   module (the gate, the tests) it re-raises, and the gate fails open as today.
+- Lib-first only moves the window to «old script, new modules», which is harmless while a module change keeps every
+  name the previous script imports. So that is a rule for every change of `scripts/lib/heavy_job_*.py`: a name is
+  removed or renamed only one release after the script stopped using it. No test enforces it (an open point); the
+  rule is written in the docstring of each of those modules (task 8.1).
 - Rejected: the guard alone, which hides the cause and still runs a new script on old modules after a retry if the
   install is slow.

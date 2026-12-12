@@ -29,22 +29,22 @@ and can die with `ImportError`.
 - **R2 — Free disk admission.** A job of any group waits while the filesystem of its working directory or of `$HOME`
   has less free space than `admission_disk_min_free_gib` or `admission_disk_min_free_pct`. Off by default (0).
 - **R3 — Bounded waits.** Waiting for these rules holds no slot, and nothing that runs is stopped. After
-  `admission_io_escape_after_min` (20) of continuous I/O-pressure waiting with no `run` job holding a slot, one job is
-  admitted despite the pressure. A job held only by low disk for `admission_disk_max_wait_min` (30) exits 75. Both
+  `admission_io_escape_after_min` (20) of continuous I/O-pressure waiting, while no `run` job that the I/O rule gates
+  holds a slot, one job is admitted despite the pressure. A job held only by low disk for `admission_disk_max_wait_min` (30) exits 75. Both
   bounds must be above 0.
-- **R4 — Visible.** `status` and `status --json` give each reading, its limit, which rule holds the queue and since
-  when.
+- **R4 — Visible.** `status` and `status --json` give each reading, its limit, which rule holds the queue, and since
+  when it has waited on I/O or on disk.
 - **R5 — Measured.** The ledger records how long each job waited for each reason and whether it entered through the
   I/O escape. `report` sums the waits by reason. `sample` records I/O pressure and free disk, and `samples` summarises
   them so each machine can choose its limits from data.
 - **R6 — No broken window during an install.** The installer writes every file under a `lib/` directory before the
-  other files. `heavy-job`, when run as a program, retries its module imports once and then exits 70 with a clear
-  message.
+  other files, and a heavy-job module change keeps the names the previous script imports. `heavy-job`, when run as a
+  program, retries its module imports once and then exits 70 with a clear message.
 - **R7 — Tests, contract and docs.** Readings are replaced by environment variables in tests. New promises go to the
   `heavy-jobs` behaviour contract. The docstring and the public rule `global/rules/trabajos-pesados.md` say what
   changed.
 
-The spec splits R1, R3, R4 and R5 into numbered parts (R1.1, R1.2, …) so that each states one behaviour. Each task
+The spec splits R1, R3, R4, R5 and R6 into numbered parts (R1.1, R1.2, …) so that each states one behaviour. Each task
 names the requirements it covers.
 
 ## Capabilities
