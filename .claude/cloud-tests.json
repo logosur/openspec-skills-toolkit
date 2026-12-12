@@ -10,6 +10,7 @@
         "bash scripts/cloud/full-suite.sh",
         "python3 -m unittest discover -s scripts/toolkit/tests -t .",
         "bash examples/override-full/try.sh",
+        "python3 scripts/cloud/suite_shards.py run",
         "python3 -m scripts.toolkit.behavior_check run --all",
         "python3 -m scripts.toolkit.behavior_check run --base origin/main"
       ],
@@ -72,6 +73,7 @@
       ".claude/cloud-tests.json",
       "scripts/cloud/setup.sh",
       "scripts/cloud/full-suite.sh",
+      "scripts/cloud/suite_shards.py",
       "scripts/cloud/contract-probes.py"
     ],
     "map": [
