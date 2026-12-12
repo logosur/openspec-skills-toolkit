@@ -146,7 +146,7 @@ Parallel groups:
 
 ## 6. R1: memory need outside the slot
 
-- [ ] 6.1 Tests first, in `T/test_heavy_job_memory.py`:
+- [x] 6.1 Tests first, in `T/test_heavy_job_memory.py`:
   - `NeedMemoryTest`:
     - `test_the_job_waits_in_the_queue_holding_no_slot`;
     - `test_nothing_else_running_does_not_waive_the_need`;
@@ -158,12 +158,12 @@ Parallel groups:
 
   The test fakes memory through the `MemoryCase` meminfo override already in that file.
   `WaitTest` and `BriefAndDocsTest::test_the_gate_treats_the_memory_check_as_light` must stay green unchanged.
-- [ ] 6.2 In `H`:
+- [x] 6.2 In `H`:
   - add `--need-memory` to `run` and `hold`, and pass it through `job.json` and the runner's Namespace;
   - add the need rule to the admission sequence in `wait_for_turn` (reason `need-memory`);
   - add the reserved-head bound (`need_memory_max_wait_min`, exit 75, cancel reason `need-timeout`);
   - make `cmd_memory --wait` answer once inside a live job.
-- [ ] 6.3 In `global/hooks/heavy-job-gate`, deny a wrapped `heavy-job memory … --wait` (design D1.4), failing open.
+- [x] 6.3 In `global/hooks/heavy-job-gate`, deny a wrapped `heavy-job memory … --wait` (design D1.4), failing open.
 
   Tests in `T/test_heavy_job_gate.py`:
   - `MemoryWaitInSlotTest::test_a_wrapped_memory_wait_is_denied_naming_need_memory`;
