@@ -2317,7 +2317,11 @@ def take_sample():
     app = safe(app_scope_usage)
     procs, procs_rss = safe(session_processes) or (None, None)
     swap_total, swap_free = mem.get('SwapTotal'), mem.get('SwapFree')
+    io = safe(io_reading) or {}
+    disk = (safe(disk_reading, [os.path.expanduser('~')]) or [{}])[0]
     return {'ts': round(time.time(), 1), 'psi_source': source,
+            'io_some_avg60': io.get('some_avg60'), 'io_full_avg60': io.get('full_avg60'),
+            'disk_home_free_gib': disk.get('free_gib'), 'disk_home_free_pct': disk.get('free_pct'),
             'psi_some': psi['some']['avg10'] if psi else None,
             'psi_full': (psi.get('full') or {}).get('avg10') if psi else None,
             'mem_total_kib': mem.get('MemTotal'), 'mem_available_kib': mem.get('MemAvailable'),
@@ -2389,7 +2393,18 @@ def summarise_samples(rows, psi_limit):
     under = [b['sessions'] for b in table if b['psi_some_max'] is not None and b['psi_some_max'] < psi_limit]
     psi_max, psi_avg = stats('psi_some')
     app_max, app_avg = stats('app_scope_kib')
-    return {'samples': len(rows), 'first_ts': rows[0]['ts'] if rows else None, 'last_ts': rows[-1]['ts'] if rows else None,
+    io_full = [row['io_full_avg60'] for row in rows if isinstance(row.get('io_full_avg60'), (int, float))]
+    io_limit = io_settings()['admission_io_full_max_pct']
+    io_pct = history.percentiles(io_full)
+    disk_gib = [row['disk_home_free_gib'] for row in rows if isinstance(row.get('disk_home_free_gib'), (int, float))]
+    disk_pct = [row['disk_home_free_pct'] for row in rows if isinstance(row.get('disk_home_free_pct'), (int, float))]
+    return {'io_full_p50': io_pct['p50'], 'io_full_p90': io_pct['p90'], 'io_full_max': max(io_full) if io_full else None,
+            'io_limit_pct': io_limit,
+            'io_above_limit_share': round(sum(1 for v in io_full if v > io_limit) / len(io_full), 3)
+            if io_full and io_limit > 0 else None,
+            'disk_home_free_min_gib': min(disk_gib) if disk_gib else None,
+            'disk_home_free_min_pct': min(disk_pct) if disk_pct else None,
+            'samples': len(rows), 'first_ts': rows[0]['ts'] if rows else None, 'last_ts': rows[-1]['ts'] if rows else None,
             'psi_some_max': psi_max, 'psi_some_avg': psi_avg, 'app_scope_max_kib': app_max, 'app_scope_avg_kib': app_avg,
             'psi_limit_pct': psi_limit, 'buckets': table,
             'fits': max(under) if under and psi_limit > 0 else None}
@@ -2412,6 +2427,15 @@ def cmd_samples(args):
         print(f'Presión (PSI some avg10): máxima {summary["psi_some_max"]:g} %, media {summary["psi_some_avg"]:g} %.')
     if summary['app_scope_max_kib'] is not None:
         print(f'La app: máximo {gib(summary["app_scope_max_kib"])}, media {gib(summary["app_scope_avg_kib"])}.')
+    if summary['io_full_p50'] is not None:
+        share = summary['io_above_limit_share']
+        print(f'Presión de E/S (PSI full avg60): mediana {summary["io_full_p50"]:g} %, p90 {summary["io_full_p90"]:g} %, '
+              f'máxima {summary["io_full_max"]:g} %'
+              + (f'; por encima del límite de {summary["io_limit_pct"]:g} % en el {share * 100:g} % de las muestras.'
+                 if share is not None else '; sin límite de E/S configurado.'))
+    if summary['disk_home_free_min_gib'] is not None:
+        print(f'Disco libre de $HOME: mínimo {summary["disk_home_free_min_gib"]:g} GiB '
+              f'({summary["disk_home_free_min_pct"]:g} %).')
     print('Por número de sesiones abiertas:')
     for bucket in summary['buckets']:
         psi = '-' if bucket['psi_some_max'] is None else f'{bucket["psi_some_max"]:g} %'
@@ -5710,6 +5734,13 @@ def collect_report(args):
         entry = cancelled.setdefault(rec.cancelled_reason or 'unknown', {'count': 0, 'queue_hours': 0.0})
         entry['count'] += 1
         entry['queue_hours'] = round(entry['queue_hours'] + (rec.queued_s or 0.0) / 3600.0, 3)
+    by_reason = {}
+    for rec in records:
+        for reason, seconds in (rec.waits or {}).items():
+            by_reason.setdefault(reason, []).append(seconds)
+    waits = {reason: {'jobs': len(values), 'hours': round(sum(values) / 3600.0, 3),
+                      'median_min': report_minutes(history.percentiles(values)['p50'])}
+             for reason, values in sorted(by_reason.items())}
     kept_gaps = [r.kept_turn_gap_s for r in records if r.kept_turn and r.kept_turn_gap_s is not None]
     lost_gaps = [r.turn_lost_gap_s for r in records if r.turn_lost and r.turn_lost_gap_s is not None]
     heavy = [r.wait_s for r in records if r.wait_s is not None and r.kind != 'ml'
@@ -5726,6 +5757,8 @@ def collect_report(args):
                    'until': datetime.fromtimestamp(now).astimezone().isoformat(timespec='seconds'),
                    'hours': round((now - since) / 3600.0, 2)},
         'mode': args.mode, 'jobs': len(records), 'groups': groups, 'top': top, 'cancelled': cancelled,
+        'waits': waits, 'io_escapes': sum(1 for r in records if r.io_escape),
+        'disk_timeouts': sum(1 for r in records if r.outcome == 'cancelled' and r.cancelled_reason == 'disk-timeout'),
         'turns': {'kept': sum(1 for r in records if r.kept_turn), 'lost': sum(1 for r in records if r.turn_lost),
                   'kept_median_gap_min': report_minutes(history.percentiles(kept_gaps)['p50']),
                   'lost_median_gap_min': report_minutes(history.percentiles(lost_gaps)['p50'])},
@@ -5766,6 +5799,14 @@ def print_report(report):
                                                    for reason, v in report['cancelled'].items()))
     else:
         print('Cancelados en la cola: ninguno')
+    if report.get('waits'):
+        print('Esperas por motivo (trabajos que esperaron por él, horas en total, mediana por trabajo): ' + '; '.join(
+            f'{reason}: {v["jobs"]} trabajos, {v["hours"]:g} h, mediana '
+            + (f'{v["median_min"]:g} min' if v['median_min'] is not None else 'n/d') for reason, v in report['waits'].items()))
+    if report.get('io_escapes') or report.get('disk_timeouts'):
+        escapes, timeouts = report.get('io_escapes', 0), report.get('disk_timeouts', 0)
+        print(f'{escapes} salida{"s" if escapes != 1 else ""} de emergencia de E/S; {timeouts} '
+              f'salida{"s" if timeouts != 1 else ""} por esperar demasiado el disco (disk-timeout)')
     turns = report['turns']
     print(f'Turnos recuperados: {turns["kept"]} (mediana entre cancelar y volver a pedirlo: '
           f'{turns["kept_median_gap_min"] if turns["kept_median_gap_min"] is not None else "n/d"} min); perdidos: '

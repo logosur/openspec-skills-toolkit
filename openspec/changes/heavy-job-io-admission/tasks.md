@@ -112,7 +112,7 @@ Parallel groups:
   `io_escape` on `admitted`. Class `IoLedgerTest`: the two ledger scenarios of R5.1.
   - R5.1. Files: `H`, `T/test_heavy_job_io.py`.
   - Check: `… -k IoLedgerTest`.
-- [ ] 7.3 `report` (`waits`, `io_escapes`, `disk_timeouts`; text and `--json`) and `sample`/`samples` (four fields,
+- [x] 7.3 `report` (`waits`, `io_escapes`, `disk_timeouts`; text and `--json`) and `sample`/`samples` (four fields,
   summary). Tests: new class `WaitsReportTest` in `T/test_heavy_job_report.py`; new class `IoSamplesTest` in
   `T/test_heavy_job_samples.py`.
   - R5.1, R5.2. Files: `H`, `T/test_heavy_job_report.py`, `T/test_heavy_job_samples.py`.
