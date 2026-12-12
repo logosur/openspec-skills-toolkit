@@ -132,7 +132,10 @@ def cmd_install(args) -> int:
         return 0
     if not p.changes() and p.previous:
         print('already installed: nothing to do')
-        behavior_check.record_snapshot(target, inventory, toolkit_version())
+        # Nothing to install: no process, and a write only when the snapshot is missing or stale (the version is the
+        # one of the install that put these files there, read from its manifest).
+        if not behavior_check.snapshot_current(target, inventory):
+            behavior_check.record_snapshot(target, inventory, p.previous.get('toolkit_version') or 'unknown')
         _record_bases(p, ov)
         report_access_setup(p)
         return 0
