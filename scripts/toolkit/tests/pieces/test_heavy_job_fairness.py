@@ -205,5 +205,207 @@ class SettingsWiringTest(FairnessCase):
         self.assertEqual([e['event'] for e in self.events()], ['queued', 'admitted', 'ended'])
 
 
+
+SECOND = 1 / 60.0   # a minute setting of one second
+
+
+class QueueCase(FairnessCase):
+    """Two cpu slots and jobs that the test starts and ends: a holder that runs until its release file appears, and
+    jobs that write the time they started to a marker file."""
+    slots = '2'
+
+    def holder(self, name='holder', weight=1, script=None):
+        release = os.path.join(self.tmp, f'release-{name}')
+        code = f'import os, time\nwhile not os.path.exists({release!r}): time.sleep(0.05)'
+        args = ['run', '--label', name] + (['--weight', str(weight)] if weight > 1 else [])
+        proc = self.spawn(*args, '--', sys.executable, '-c', code, script=script)
+        return proc, release
+
+    def starter(self, name, weight=1, extra=(), sleep=30, script=None):
+        marker = os.path.join(self.tmp, f'started-{name}')
+        code = f'import time; open({marker!r}, "w").write(repr(time.time())); time.sleep({sleep})'
+        args = ['run', '--label', name] + (['--weight', str(weight)] if weight > 1 else []) + list(extra)
+        return self.spawn(*args, '--', sys.executable, '-c', code, script=script), marker
+
+    def spawn(self, *args, env=None, script=None):
+        proc = subprocess.Popen([sys.executable, script or SCRIPT, *args], env=env or self.env, start_new_session=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.procs.append(proc)
+        return proc
+
+    @staticmethod
+    def started_at(marker):
+        try:
+            with open(marker) as handle:
+                return float(handle.read())
+        except (OSError, ValueError):
+            return None
+
+    def release(self, path):
+        with open(path, 'w') as handle:
+            handle.write('go')
+
+    def entry_of(self, proc):
+        for entry in self.status_json()['queue']:
+            if entry['pid'] == proc.pid:
+                return entry
+        return None
+
+    def status_json(self):
+        out = self.hj('status', '--json')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def head_with_one_slot_held(self, script=None):
+        """Slot 0 held by a holder; a weight-2 head F queued; returns (release file, F, F's marker)."""
+        holder, release = self.holder(script=script)
+        self.wait_held(0)
+        head, head_marker = self.starter('F', weight=2, sleep=0, script=script)
+        self.wait_registered(head)
+        return release, head, head_marker
+
+
+class PassByTest(QueueCase):
+    """Design D3: a cpu waiter that waited `pass_after_min` probes when every ticket ahead of it cannot start now or
+    fills the pool; nobody passes a reserved ticket."""
+
+    def setUp(self):
+        super().setUp()
+        self.configure(pass_after_min=SECOND, reserve_after_min=3 * SECOND)
+
+    def test_a_long_waiting_job_uses_the_slot_a_weight_two_head_cannot_use(self):
+        release, head, head_marker = self.head_with_one_slot_held()
+        waiter, marker = self.starter('W')
+        self.wait_until(lambda: self.started_at(marker), timeout=20, what='W starting in the free slot')
+        self.assertIsNone(self.started_at(head_marker))
+        self.assertIsNone(head.poll())
+        self.assertEqual(self.status_json()['queue'][0]['pid'], head.pid)   # F keeps the head of the queue
+
+    def test_a_fresh_arrival_does_not_pass(self):
+        self.configure()          # defaults: pass after 10 min
+        release, head, head_marker = self.head_with_one_slot_held()
+        waiter, marker = self.starter('W')
+        self.wait_registered(waiter)
+        time.sleep(1.5)
+        self.assertIsNone(self.started_at(marker))
+        entry = self.entry_of(waiter)
+        self.assertEqual(entry['reason'], 'queue', entry)
+        self.assertFalse(entry['reserved'])
+
+    def test_a_full_pool_head_does_not_enter_over_a_long_waiting_backlog(self):
+        holder, release = self.holder(weight=2)
+        self.wait_held(1)
+        head, head_marker = self.starter('F', weight=2, sleep=0)
+        self.wait_registered(head)
+        waiter, marker = self.starter('W', sleep=1)
+        self.wait_registered(waiter)
+        time.sleep(1.2)                                   # W has waited pass_after_min; F is not reserved yet
+        self.release(release)
+        self.assertEqual(waiter.wait(timeout=30), 0, waiter.stderr.read())
+        self.assertEqual(head.wait(timeout=30), 0, head.stderr.read())
+        self.assertLess(self.started_at(marker), self.started_at(head_marker))
+
+    def test_order_is_kept_among_jobs_that_can_start(self):
+        release, head, head_marker = self.head_with_one_slot_held()
+        first, first_marker = self.starter('W1')
+        self.wait_registered(first)
+        second, second_marker = self.starter('W2')
+        self.wait_registered(second)
+        self.wait_until(lambda: self.started_at(first_marker), timeout=20, what='W1 starting')
+        time.sleep(1.0)
+        self.assertIsNone(self.started_at(second_marker))
+        self.assertIsNone(second.poll())
+
+    def test_a_passing_job_still_needs_its_own_admission(self):
+        meminfo = os.path.join(self.tmp, 'meminfo')
+        with open(meminfo, 'w') as handle:   # 20 % of the RAM available: short of 20 % plus the 15 % reserve
+            handle.write('MemTotal: 33554432 kB\nMemFree: 1000 kB\nMemAvailable: 6710886 kB\n')
+        pressure = os.path.join(self.tmp, 'pressure')
+        with open(pressure, 'w') as handle:
+            handle.write('some avg10=0.10 avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n')
+        self.env.update(HEAVY_JOB_MEMINFO=meminfo, HEAVY_JOB_PRESSURE=pressure)
+        release, head, head_marker = self.head_with_one_slot_held()
+        waiter, marker = self.starter('W', extra=('--need-memory', '20'))
+        self.wait_registered(waiter)
+        self.wait_until(lambda: (self.entry_of(waiter) or {}).get('reason') == 'need-memory', timeout=20,
+                        what='W reaching its own admission and failing its need')
+        self.assertIsNone(self.started_at(marker))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'slot-1.json')))
+
+    def test_the_live_queue_takes_its_decision_from_the_policy(self):
+        copy = os.path.join(self.tmp, 'scripts')
+        os.makedirs(copy)
+        shutil.copy2(SCRIPT, os.path.join(copy, 'heavy-job'))
+        shutil.copytree(os.path.join(os.path.dirname(SCRIPT), 'lib'), os.path.join(copy, 'lib'),
+                        ignore=shutil.ignore_patterns('__pycache__'))
+        with open(os.path.join(copy, 'lib', 'heavy_job_policy.py'), 'a') as handle:
+            handle.write('\n\ndef passable(*_args, **_kwargs):   # the test copy: nobody is ever passable\n'
+                         '    return False\n')
+        script = os.path.join(copy, 'heavy-job')
+        release, head, head_marker = self.head_with_one_slot_held(script=script)
+        waiter, marker = self.starter('W', script=script)
+        self.wait_registered(waiter)
+        time.sleep(2.5)                                  # past pass_after_min: the real policy lets W start by now
+        self.assertIsNone(self.started_at(marker))
+        self.assertIn(self.entry_of(waiter)['reason'], ('queue', 'reserved'))   # waiting its turn, never probing
+
+
+class ReservationTest(QueueCase):
+    """A ticket that waited `reserve_after_min`, or carries the developer's priority, is never passed."""
+
+    def fake_ticket(self, info, ts_ns):
+        """A live ticket of this test process (the format of `enqueue`): locked, written, renamed into place."""
+        qdir = self.queue_dir()
+        os.makedirs(qdir, exist_ok=True)
+        hidden = os.path.join(qdir, f'.new-{os.getpid()}')
+        fd = os.open(hidden, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600)
+        self.addCleanup(os.close, fd)
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        os.write(fd, json.dumps(dict(info, pid=os.getpid(), queued_ts=ts_ns / 1e9)).encode())
+        path = os.path.join(qdir, f'{ts_ns:020d}-{os.getpid()}.ticket')
+        os.rename(hidden, path)
+        self.addCleanup(lambda: os.path.exists(path) and os.unlink(path))
+        return path
+
+    def test_a_reserved_head_is_not_passed(self):
+        self.configure(pass_after_min=SECOND, reserve_after_min=3 * SECOND)
+        release, head, head_marker = self.head_with_one_slot_held()
+        time.sleep(3.2)                                  # F is reserved
+        waiter, marker = self.starter('W', sleep=0)
+        self.wait_registered(waiter)
+        time.sleep(2.0)                                  # W has waited pass_after_min
+        self.assertIsNone(self.started_at(marker))
+        entry = self.entry_of(head)
+        self.assertTrue(entry['reserved'], entry)
+        self.assertEqual(entry['reason'], 'reserved')
+        self.release(release)
+        self.assertEqual(head.wait(timeout=30), 0, head.stderr.read())
+        self.assertEqual(waiter.wait(timeout=30), 0, waiter.stderr.read())
+        self.assertLess(self.started_at(head_marker), self.started_at(marker))
+
+    def test_a_priority_ticket_is_never_passed(self):
+        self.configure(pass_after_min=SECOND, reserve_after_min=0.5)
+        holder, release = self.holder()
+        self.wait_held(0)
+        self.fake_ticket({'mode': 'run', 'kind': 'test', 'label': 'priority', 'weight': 2, 'pool': 'cpu',
+                          'priority': {'order': 'esto primero', 'at': '2026-12-12T10:00:00+01:00', 'by': 's'}},
+                         time.time_ns())
+        waiter, marker = self.starter('W', sleep=0)
+        self.wait_registered(waiter)
+        time.sleep(2.5)
+        self.assertIsNone(self.started_at(marker))
+        self.assertEqual(self.entry_of(waiter)['reason'], 'queue')
+
+    def test_wrong_bounds_fall_back(self):
+        self.configure(pass_after_min=50, reserve_after_min=45)
+        out = self.hj('status', '--json')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        fairness = json.loads(out.stdout)['fairness']
+        self.assertEqual((fairness['pass_after_min'], fairness['reserve_after_min']), (10, 45))
+        lines = [line for line in out.stderr.splitlines() if 'reserve_after_min' in line]
+        self.assertEqual(len(lines), 1, out.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

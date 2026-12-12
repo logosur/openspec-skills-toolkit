@@ -177,7 +177,7 @@ Parallel groups:
 
 ## 7. R3: pass-by and reservation in the live queue
 
-- [ ] 7.1 Tests first, in `T/test_heavy_job_fairness.py`:
+- [x] 7.1 Tests first, in `T/test_heavy_job_fairness.py`:
   - `PassByTest`:
     - `test_a_long_waiting_job_uses_the_slot_a_weight_two_head_cannot_use`;
     - `test_a_fresh_arrival_does_not_pass`;
@@ -193,7 +193,7 @@ Parallel groups:
     - `test_wrong_bounds_fall_back`.
 
   Use pass and reserve values of 1 to 3 s.
-- [ ] 7.2 In `H`:
+- [x] 7.2 In `H`:
   - `waiters_ahead` returns the tickets ahead;
   - `wait_for_turn` calls `heavy_job_policy.may_probe` with a `can_start` callback built from `probe_slots`
     (non-blocking), `admission_block` and the need rule;
