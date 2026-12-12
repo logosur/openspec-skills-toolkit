@@ -915,5 +915,66 @@ class IoLedgerTest(IoCase):
         self.assertGreaterEqual(admitted['waits']['io-pressure'], 1)
 
 
+class ImportGuardTest(IoCase):
+    """R6.2 (design D10): a copy of heavy-job whose `lib/` lacks a module waits once, retries once and then exits 70 with one
+    line; loaded as a module it raises the ImportError unchanged."""
+
+    def broken_copy(self):
+        target = os.path.join(self.tmp, 'broken')
+        shutil.copytree(os.path.join(os.path.dirname(SCRIPT), 'lib'), os.path.join(target, 'lib'),
+                        ignore=shutil.ignore_patterns('heavy_job_policy.py', '__pycache__'))
+        script = os.path.join(target, 'heavy-job')
+        shutil.copy(SCRIPT, script)
+        return script
+
+    def test_a_missing_module_ends_with_a_clear_message_after_one_retry(self):
+        script = self.broken_copy()
+        env = dict(self.env, HEAVY_JOB_IMPORT_RETRY_S='1.0')
+        env.pop('HEAVY_JOB_IMPORT_RETRIED', None)
+        begin = time.monotonic()
+        out = subprocess.run([sys.executable, script, 'status'], env=env, capture_output=True, text=True, timeout=60)
+        took = time.monotonic() - begin
+        self.assertEqual(out.returncode, 70, out.stderr)
+        self.assertGreaterEqual(took, 1.0, 'it waited before the retry')
+        self.assertLess(took, 2.0, 'and it waited only once')
+        self.assertNotIn('Traceback', out.stderr)
+        lines = [line for line in out.stderr.splitlines() if line.strip()]
+        self.assertEqual(len(lines), 1, out.stderr)
+        self.assertIn('heavy_job_policy', lines[0])
+        self.assertIn('instalación', lines[0])
+        self.assertEqual(out.stdout, '')
+
+    def test_a_retry_that_finds_the_module_runs_normally(self):
+        script = self.broken_copy()
+        lib = os.path.join(os.path.dirname(script), 'lib')
+        env = dict(self.env, HEAVY_JOB_IMPORT_RETRY_S='1.5')
+        proc = subprocess.Popen([sys.executable, script, 'status', '--json'], env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        time.sleep(0.5)                                              # the installer finishes while it waits
+        shutil.copy(os.path.join(os.path.dirname(SCRIPT), 'lib', 'heavy_job_policy.py'), lib)
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertIn('slot_count', json.loads(out))
+
+    def test_loaded_as_a_module_it_raises_and_re_executes_nothing(self):
+        import importlib.machinery
+        import importlib.util
+        script = self.broken_copy()
+        lib = os.path.join(os.path.dirname(script), 'lib')
+        loader = importlib.machinery.SourceFileLoader('heavy_job_broken_copy', script)
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        clean_path = [p for p in sys.path if os.path.realpath(p) != os.path.realpath(os.path.dirname(SCRIPT) + '/lib')]
+        with mock.patch.object(sys, 'path', clean_path), mock.patch.dict(sys.modules), \
+                mock.patch('os.execv') as execv, mock.patch('time.sleep') as sleep:
+            sys.modules.pop('heavy_job_policy', None)
+            with self.assertRaises(ImportError) as caught:
+                loader.exec_module(module)
+        self.assertIn('heavy_job_policy', str(caught.exception))
+        execv.assert_not_called()
+        sleep.assert_not_called()
+        self.assertTrue(os.path.isdir(lib))
+
+
 if __name__ == '__main__':
     unittest.main()

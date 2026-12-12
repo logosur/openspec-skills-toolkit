@@ -118,7 +118,7 @@ Parallel groups:
   - R5.1, R5.2. Files: `H`, `T/test_heavy_job_report.py`, `T/test_heavy_job_samples.py`.
   - Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_heavy_job_report -k WaitsReportTest` and
     `python3 -m unittest scripts.toolkit.tests.pieces.test_heavy_job_samples -k IoSamplesTest`.
-- [ ] 7.4 The import guard (design D10). Class `ImportGuardTest` in `T/test_heavy_job_io.py`: copy `H` and its `lib/`
+- [x] 7.4 The import guard (design D10). Class `ImportGuardTest` in `T/test_heavy_job_io.py`: copy `H` and its `lib/`
   without `heavy_job_policy.py` into a temporary directory; both scenarios of R6.2.
   - R6.2. Files: `H`, `T/test_heavy_job_io.py`.
   - Check: `… -k ImportGuardTest`.

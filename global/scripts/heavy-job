@@ -301,13 +301,39 @@ from datetime import datetime
 LIB_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib')
 if LIB_DIR not in sys.path:
     sys.path.insert(0, LIB_DIR)
-import heavy_job_classifier as classifier
-from heavy_job_classifier import (
-    CPU_POOL, LIGHT_KINDS, LIGHT_POOL, _count_test_files, classify_argv, classify_command,
-    classify_outside_semaphore, light_kind_of, orphan_test_worker, pool_for,
-)
-import heavy_job_history as history
-import heavy_job_policy as policy
+
+
+def _import_failed(error):
+    """Run as a program, a module that does not load means the toolkit install is half done (the installer replaces the
+    files one by one): wait $HEAVY_JOB_IMPORT_RETRY_S (1 s) and run again once ($HEAVY_JOB_IMPORT_RETRIED stops a loop).
+    The second failure prints one line naming the module and exits 70, the code `wait` already gives a runner that died
+    without one. Never returns."""
+    if not os.environ.get('HEAVY_JOB_IMPORT_RETRIED'):
+        try:
+            delay = float(os.environ.get('HEAVY_JOB_IMPORT_RETRY_S', '1'))
+        except ValueError:
+            delay = 1.0
+        os.environ['HEAVY_JOB_IMPORT_RETRIED'] = '1'
+        time.sleep(max(0.0, delay if delay == delay else 1.0))
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+    module = getattr(error, 'name', None) or str(error)
+    print(f'heavy-job: no se pudo cargar {module}: la instalación del toolkit está a medias o rota: vuelve a lanzarlo.',
+          file=sys.stderr)
+    sys.exit(70)
+
+
+try:
+    import heavy_job_classifier as classifier
+    from heavy_job_classifier import (
+        CPU_POOL, LIGHT_KINDS, LIGHT_POOL, _count_test_files, classify_argv, classify_command,
+        classify_outside_semaphore, light_kind_of, orphan_test_worker, pool_for,
+    )
+    import heavy_job_history as history
+    import heavy_job_policy as policy
+except ImportError as _import_error:
+    if __name__ != '__main__':
+        raise                       # a test or the gate that loads this file as a module sees the error unchanged
+    _import_failed(_import_error)
 
 try:
     from toolkit_config import load as _load_raw_config, load_checked as _load_config
