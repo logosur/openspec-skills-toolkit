@@ -9,7 +9,8 @@ Tools for Claude Code cloud sessions (claude.ai/code). They belong to this repos
 | `android-probe.sh` | Measures a cloud session and builds a release bundle of a throwaway Expo app with the preset. Not a gate. |
 | `contract-probes.py` | `python3 scripts/cloud/contract-probes.py <piece>...`: installs the toolkit with `examples/override-full` into a throwaway `HOME` and runs only the contract probes of the named pieces (`NO_CONTRACT` for a name without one). A step of the `affected` suite. |
 | `disk-probe.py` | Measures what the fallback runner's disk watchdog relies on (file system and device of the clone, a deleted file held open, per-thread file tables, `pidfd_getfd`, `statvfs`), then runs its `RunDiskBoundTests`. Not a gate. |
-| `full-suite.sh` | The `full` suite: the validator, the privacy check, the toolkit's `discover` tests and `examples/override-full/try.sh`. Runs every step and ends with a `tests/failures/errors` summary line. |
+| `full-suite.sh` | The `full` suite: the validator, the privacy check, the toolkit's `discover` tests (in parallel shards, one per core; `FULL_SUITE_SHARDS=1` for series) and `examples/override-full/try.sh`. Runs every step and ends with a `tests/failures/errors` summary line, after the seconds each step took. |
+| `suite_shards.py` | The sharded `discover` step: `plan` splits the test files under `scripts/toolkit/tests` into balanced shards (by number of test methods) and verifies each file is in exactly one; `run` runs each shard in its own process with its own HOME and TMPDIR, kills one that overstays `--timeout` and names it, prints the shards' output one after another and fails when the shards ran another number of tests than `discover` finds. |
 | `setup.sh` | Setup of this repository's cloud suites (`.claude/cloud-tests.json`): installs `socat`, `sqlite3`, `zstd`, `bubblewrap` and PyYAML only when missing; exits 97 when it cannot. |
 
 ## Android build preset
