@@ -611,6 +611,48 @@ class IoEscapeTest(IoCase):
         self.assertEqual(waiter.returncode, 0, err)
         self.assertIn('escapado', out)
 
+    def test_the_next_waiter_escapes_as_soon_as_a_long_escaped_job_ends(self):
+        """R3.3: the waiter behind an escaped job renews the clock too, so it does not expire while that job runs."""
+        self.config_piece(admission_io_full_max_pct=30, admission_io_escape_after_min=0.05)      # 3 s
+        env = dict(self.env, HEAVY_JOB_WAIT_FRESH_S='4')                  # the record expires 4 s after its last renewal
+        first, first_marker = self.marker_job('a', sleep=9)               # runs much longer than the freshness window
+        second, second_marker = self.marker_job('b')
+        a = self.spawn('run', '--max-wait', '120', '--', first, env=env)
+        self.wait_for(lambda: a.pid in self.tickets(), 'ticket A')
+        b = self.spawn('run', '--max-wait', '120', '--', second, env=env)
+        self.wait_for(lambda: os.path.exists(first_marker), 'A admitted through the escape', timeout=30)
+        self.wait_for(lambda: (self.tickets().get(b.pid) or {}).get('reason') == 'slots', 'B waiting without a slot')
+        a.communicate(timeout=60)
+        a_end = time.time()
+        self.assertEqual(a.returncode, 0)
+        b.communicate(timeout=60)
+        self.assertEqual(b.returncode, 0)
+        self.assertLess(self.number(second_marker) - a_end, 1.5, 'B enters within two polls, not after a new clock')
+        self.assertEqual(self.admitted_with_escape(), [True, True])
+
+    def test_a_waiter_without_a_slot_does_not_create_the_record_when_the_reading_is_low(self):
+        self.config_piece(admission_io_full_max_pct=30)
+        self.set_io(10)
+        running = self.spawn('run', '--', self.script('long.sh', 'sleep 30'))
+        self.slot_json(self.state)
+        waiter = self.spawn('run', '--max-wait', '60', '--', self.script())
+        self.wait_for(lambda: (self.tickets().get(waiter.pid) or {}).get('reason') == 'slots', 'the wait for a slot')
+        time.sleep(1.0)
+        self.assertFalse(os.path.exists(os.path.join(self.state, 'io-wait.json')))
+        self.assertIsNone(running.poll())
+
+    def test_a_waiter_without_a_slot_renews_the_record_while_the_reading_is_high(self):
+        self.config_piece(admission_io_full_max_pct=30, admission_io_escape_after_min=30)
+        self.set_io(10)
+        running = self.spawn('run', '--', self.script('long.sh', 'sleep 30'))
+        self.slot_json(self.state)
+        self.set_io(80)
+        waiter = self.spawn('run', '--max-wait', '60', '--', self.script())
+        path = os.path.join(self.state, 'io-wait.json')
+        self.wait_for(lambda: os.path.exists(path), 'the record, from a waiter that has no slot to look at')
+        self.assertEqual(self.tickets()[waiter.pid]['reason'], 'slots')
+        self.assertIsNone(running.poll())
+
     def test_a_held_slot_without_a_json_counts_as_a_gated_run(self):
         hj = self.module()
         directory = os.path.join(self.tmp, 'pool')
@@ -946,6 +988,19 @@ class ImportGuardTest(IoCase):
         out, err = proc.communicate(timeout=60)
         self.assertEqual(proc.returncode, 0, err)
         self.assertIn('slot_count', json.loads(out))
+
+    def test_the_retry_flag_does_not_reach_the_jobs(self):
+        script = self.broken_copy()
+        lib = os.path.join(os.path.dirname(script), 'lib')
+        env = dict(self.env, HEAVY_JOB_IMPORT_RETRY_S='1.5')
+        proc = subprocess.Popen([sys.executable, script, 'run', '--', 'sh', '-c',
+                                 'echo flag=${HEAVY_JOB_IMPORT_RETRIED-unset}'], env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        time.sleep(0.5)
+        shutil.copy(os.path.join(os.path.dirname(SCRIPT), 'lib', 'heavy_job_policy.py'), lib)
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertIn('flag=unset', out)
 
     def test_loaded_as_a_module_it_raises_and_re_executes_nothing(self):
         import importlib.machinery

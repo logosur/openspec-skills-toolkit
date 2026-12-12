@@ -102,6 +102,15 @@ Parallel groups:
   - R3.4, R3.5. Files: `H`, `T/test_heavy_job_io.py`.
   - Check: `… -k DiskTimeoutTest`.
 
+- [x] 6.5 The escape clock survives a long escaped job (R3.3): a gated job that did not pass the I/O rule renews
+  `io-wait.json` each poll while the reading is above the limit, also without a free slot; the freshness window is
+  `$HEAVY_JOB_WAIT_FRESH_S` (tests only, default 90). Tests in `IoEscapeTest`: the next waiter after a long escaped job,
+  no record with a low reading, a record renewed by a waiter without a slot. Also `HEAVY_JOB_IMPORT_RETRIED` is removed
+  from the environment once the imports succeed (`ImportGuardTest::test_the_retry_flag_does_not_reach_the_jobs`).
+  - R3.3, R6.2. Files: `H`, `T/test_heavy_job_io.py`.
+  - Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_heavy_job_io` and `python3 -m unittest
+    scripts.toolkit.tests.pieces.test_heavy_job_pressure`.
+
 ## 7. Visible and measured (sequential, `H`)
 
 - [x] 7.1 `status` text and `--json`, `admission.io_wait` and `admission.disk_wait` included. Class `IoStatusTest`: every

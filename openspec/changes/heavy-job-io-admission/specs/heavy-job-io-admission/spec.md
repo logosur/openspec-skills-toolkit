@@ -117,12 +117,26 @@ line, its ledger admission SHALL say `io_escape: true`, and every other rule SHA
 
 ### Requirement: R3.3 — An escape does not restart the escape clock, and memory pressure stays uncapped
 Only an admission in which the I/O rule passed SHALL restart the `io-pressure` wait clock; an escape SHALL NOT. The
-memory-pressure rule SHALL keep waiting without a cap and without an escape.
+clock SHALL measure how long the I/O reading has been above the limit with a job under the rule waiting: each poll of
+such a job that did not pass the rule SHALL renew it, even if the job found no free slot. Memory pressure SHALL keep
+waiting without a cap and without an escape.
 
 #### Scenario: The next waiter escapes as soon as the escaped job ends
 - **GIVEN** the escape scenario of R3.2 with A running through the escape and B waiting
 - **WHEN** A ends while the I/O pressure stays at 80
 - **THEN** B is admitted within two polls, with `io_escape: true`
+
+#### Scenario: The next waiter escapes after a long escaped job
+- **GIVEN** a cpu group of one slot, the escape scenario of R3.2, and a wait record that expires after a few seconds
+  without renewal
+- **WHEN** A enters through the escape and runs longer than that window while B waits behind it with no free slot, and A
+  then ends with the I/O pressure still at 80
+- **THEN** B is admitted within two polls of A's end, with `io_escape: true`, and not after a new escape time
+
+#### Scenario: A low reading leaves no record
+- **GIVEN** the I/O limit 30, `full avg60=10.00` and a job holding the only slot
+- **WHEN** a second job waits for the slot
+- **THEN** no `io-wait.json` exists
 
 #### Scenario: Memory pressure has no escape
 - **GIVEN** `admission_psi_some_max_pct` 25, a user memory PSI of 60 that never falls, and the I/O escape time passed

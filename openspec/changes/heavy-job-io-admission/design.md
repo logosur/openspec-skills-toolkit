@@ -124,6 +124,12 @@ would starve the queue for hours. So:
   least `admission_io_escape_after_min` (20) old, and (b) no slot is held by a `run` job with `io_gated` (D2). A held
   slot without a json counts as one. It prints one stderr line, the ledger marks `io_escape: true` and the other rules
   still apply.
+- The clock measures how long the I/O reading has been above the limit with a gated job waiting. So every poll of a gated
+  job (limit above 0) that did not pass the rule renews `io-wait.json`, keeping `since`, while the reading is above the
+  limit: also a job that found no free slot or stands behind the queue and never evaluated the rule. Without that, in a
+  full group the record expires (90 s without renewal, `$HEAVY_JOB_WAIT_FRESH_S` for tests) while the escaped job runs
+  and the next waiter starts a new clock, one job per «duration + 20 min», which is what a per-waiter clock would do. A
+  low or missing reading renews nothing. The reading is taken once per poll.
 - Only an admission in which the I/O rule passed clears `io-wait.json`; an escape does not. So when the escaped job
   ends and the pressure persists, the next waiter escapes at its next poll instead of starting a new clock.
 - The rule limits itself: once the escaped job runs, (b) is false until it ends. Under persistent outside pressure the

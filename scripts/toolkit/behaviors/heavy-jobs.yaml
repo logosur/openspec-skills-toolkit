@@ -254,6 +254,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_a_running_lint_does_not_keep_the_escape_shut
   - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_a_hold_does_not_keep_the_escape_shut
   - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_memory_pressure_has_no_escape
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_the_next_waiter_escapes_as_soon_as_a_long_escaped_job_ends
 - id: HJ-DISK-TIMEOUT
   statement: A wait for free disk ends with exit 75 after a bounded time, leaves the queue as disk-timeout and keeps no turn.
   since: 8380cf0 2026-12-12

@@ -110,8 +110,10 @@ queue held by one of them keeps short jobs out (reason `reserved`), as for memor
   - I/O has an escape: once the queue has waited on `io-pressure` for `admission_io_escape_after_min` (20, above 0;
     $HEAVY_JOB_DIR/io-wait.json) a waiter allowed to probe is admitted when no `run` job that the I/O rule gates holds a
     slot (a held slot without a json counts as one; a `hold` and an ungated rest-group job do not). It prints one stderr
-    line, the ledger says `io_escape: true` and the other rules still apply. Only an admission that passed the rule restarts
-    the clock; an escape does not, so the next waiter escapes at its next poll. Two waits of different groups can escape in
+    line, the ledger says `io_escape: true` and the other rules still apply. The clock is how long the reading has been above
+    the limit with a job under the rule waiting: each poll of such a job that did not pass the rule renews it, also one with
+    no free slot, so it does not expire while the escaped job runs. Only an admission that passed the rule restarts the
+    clock; an escape does not, so the next waiter escapes at its next poll. Two waits of different groups can escape in
     the same poll (one extra job, once), and several `hold`s admitted that way do not close the escape: both are accepted.
     Memory pressure has no escape.
   - disk has a bound: a waiter held by `disk` for `admission_disk_max_wait_min` (30, above 0) without a break exits 75 naming
@@ -121,11 +123,11 @@ an install of the rest group would, and for how long the queue has waited (`admi
 `status --json` has `io` and `disk`). The ledger's `admitted` and `cancelled` carry `waits` (seconds per block reason);
 `report` sums them (`waits`, `io_escapes`, `disk_timeouts`) and `sample` records `io_some_avg60`, `io_full_avg60`,
 `disk_home_free_gib` and `disk_home_free_pct`, which `samples` summarises: that is how to calibrate the limits. Tests:
-$HEAVY_JOB_IO_PRESSURE (a pressure file) and $HEAVY_JOB_DISK_FAKE (a JSON {realpath: {avail_bytes, total_bytes, dev}}); the
+$HEAVY_JOB_WAIT_FRESH_S (seconds a wait record stays valid, default 90), $HEAVY_JOB_IO_PRESSURE (a pressure file) and $HEAVY_JOB_DISK_FAKE (a JSON {realpath: {avail_bytes, total_bytes, dev}}); the
 test sandbox points both at missing paths.
 
 Half-done installs: run as a program, a failed import of one of its modules waits $HEAVY_JOB_IMPORT_RETRY_S (1 s) and runs
-the script again once ($HEAVY_JOB_IMPORT_RETRIED); a second failure prints one line naming the module and exits 70. The
+the script again once ($HEAVY_JOB_IMPORT_RETRIED, removed from the environment once the imports succeed); a second failure prints one line naming the module and exits 70. The
 installer writes the files under `lib/` first. Loaded as a module it raises the ImportError. So that an old script keeps
 working with new modules, a name of `heavy_job_*.py` is removed or renamed only one release after the script stopped using it.
 
@@ -365,6 +367,8 @@ except ImportError as _import_error:
     if __name__ != '__main__':
         raise                       # a test or the gate that loads this file as a module sees the error unchanged
     _import_failed(_import_error)
+if __name__ == '__main__':
+    os.environ.pop('HEAVY_JOB_IMPORT_RETRIED', None)       # the retry is over: the jobs this script starts must not inherit it
 
 try:
     from toolkit_config import load as _load_raw_config, load_checked as _load_config
@@ -2033,6 +2037,17 @@ def pressure_block(reading):
 
 PRESSURE_WAIT_FILE = 'pressure-wait.json'
 PRESSURE_WAIT_FRESH_S = 90      # `last` older than this: nobody is waiting on pressure any more
+
+
+def wait_fresh_s():
+    """How long a wait record (`pressure-wait.json`, `io-wait.json`, `disk-wait.json`) stays valid without a renewal:
+    PRESSURE_WAIT_FRESH_S, or $HEAVY_JOB_WAIT_FRESH_S (tests only: a record that should expire after seconds, not
+    minutes)."""
+    try:
+        value = float(os.environ.get('HEAVY_JOB_WAIT_FRESH_S') or PRESSURE_WAIT_FRESH_S)
+    except ValueError:
+        return float(PRESSURE_WAIT_FRESH_S)
+    return value if value > 0 else float(PRESSURE_WAIT_FRESH_S)
 IO_WAIT_FILE = 'io-wait.json'    # since when the queue waits on `io-pressure` (the escape clock)
 DISK_WAIT_FILE = 'disk-wait.json'    # since when the queue waits on `disk` (for `status`)
 
@@ -2060,8 +2075,8 @@ def pressure_wait_mark(waiting, name=PRESSURE_WAIT_FILE):
             return
         since, last = data.get('since'), data.get('last')
         fresh = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (since, last)) \
-            and now - last <= PRESSURE_WAIT_FRESH_S
-        if fresh and now - last < 10:
+            and now - last <= wait_fresh_s()
+        if fresh and now - last < min(10.0, wait_fresh_s() / 3):
             return
         write_json(path, {'since': since if fresh else now, 'last': now})
     except OSError:
@@ -2077,7 +2092,7 @@ def wait_since(name):
         since, last = float(data['since']), float(data['last'])
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return since if time.time() - last <= PRESSURE_WAIT_FRESH_S else None
+    return since if time.time() - last <= wait_fresh_s() else None
 
 
 def pressure_wait_info(block, reason='pressure', name=PRESSURE_WAIT_FILE):
@@ -4061,6 +4076,7 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
         ahead, behind = turn_split(directory, ticket)
         block = {'reason': 'slots', 'wait': None, 'text': f'sin hueco libre ({n} huecos{which}{need})'}
         fds, slots, held, unwrapped = [], [], [], []
+        io_now = _UNREAD            # this poll's I/O reading, once taken (None: no reading)
         now = time.time()
         me = ticket_of(ticket['info'], ticket['ts'], weight, spec['name']) if ticket is not None else None
         overtaking = False
@@ -4097,8 +4113,9 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                 holders, others = admission_inputs(spec['name'], admission_pools(spec, directory, held), unwrapped,
                                                    mine)
                 mem = read_meminfo().get('MemAvailable')
+                io_now = io_reading()
                 readings = {'pressure': pressure_reading() if spec['name'] != LIGHT_POOL else None,
-                            'io': io_reading(), 'disks': disk_reading(disk_paths(cwd))}
+                            'io': io_now, 'disks': disk_reading(disk_paths(cwd))}
                 block = resource_block(spec, weight, holders, others, mem, time.time(), cwd, io_gated, ios,
                                        **readings)
                 if spec['name'] == CPU_POOL and (block is None or block['reason'] in
@@ -4160,6 +4177,13 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                 disk_timeout_exit(block, time.monotonic() - disk_since)
         else:
             disk_since = None
+        if io_gated and ios['admission_io_full_max_pct'] > 0:
+            # The escape clock measures how long the reading has been above the limit with a job under the rule waiting
+            # (design D5): every such waiter that did not pass the rule renews it, also one that found no free slot or
+            # stands behind the queue and never evaluated it, or the record would expire while the escaped job runs.
+            io_now = io_reading() if io_now is _UNREAD else io_now
+            if io_block(ios, io_now) is not None:
+                pressure_wait_mark(True, IO_WAIT_FILE)
         waits_mark(block['reason'])
         reserved_now = me is not None and policy.reserved(me, time.time(), fair)
         passable_now = passes and not reserved_now and block['reason'] != 'queue' and fair.pass_after_s > 0 and \
