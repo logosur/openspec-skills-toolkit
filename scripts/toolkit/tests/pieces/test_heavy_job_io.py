@@ -196,5 +196,53 @@ class IoReadingTest(IoCase):
         self.assertIsNone(self.reading())
 
 
+class DiskReadingTest(IoCase):
+    """R2, R7: free space per filesystem, each device once; `$HEAVY_JOB_DISK_FAKE` replaces the real statvfs and a path it
+    does not list has no reading."""
+
+    def readings(self, *paths):
+        hj = self.module()
+        with mock.patch.dict(os.environ, self.env):
+            return hj.disk_reading(list(paths))
+
+    def test_two_paths_on_one_device_give_one_entry_for_the_first(self):
+        other = os.path.join(self.tmp, 'other')
+        os.makedirs(other)
+        self.set_disk({self.work: (6, 100, 7), self.home: (6, 100, 7), other: (50, 200, 9)})
+        found = self.readings(self.work, self.home, other)
+        self.assertEqual([(r['path'], r['dev']) for r in found], [(self.work, 7), (other, 9)])
+        self.assertEqual((found[0]['free_gib'], found[0]['free_pct']), (6.0, 6.0))
+        self.assertEqual((found[1]['free_gib'], found[1]['free_pct']), (50.0, 25.0))
+        self.assertEqual((found[0]['avail_bytes'], found[0]['total_bytes']), (6 * GIB, 100 * GIB))
+
+    def test_a_path_that_the_fake_does_not_list_has_no_reading(self):
+        self.set_disk({self.work: (6, 100, 7)})
+        self.assertEqual([r['path'] for r in self.readings(self.work, self.home)], [self.work])
+        self.assertEqual(self.readings(self.home), [])
+
+    def test_a_missing_or_broken_fake_file_gives_no_reading_at_all(self):
+        self.assertEqual(self.readings(self.work, self.home), [])
+        with open(self.disk_file, 'w') as handle:
+            handle.write('{broken')
+        self.assertEqual(self.readings(self.work, self.home), [])
+
+    def test_an_entry_without_usable_numbers_is_skipped(self):
+        with open(self.disk_file, 'w') as handle:
+            json.dump({self.work: {'avail_bytes': 'lots', 'total_bytes': 10, 'dev': 1},
+                       self.home: {'avail_bytes': 1, 'total_bytes': 0, 'dev': 2}}, handle)
+        self.assertEqual(self.readings(self.work, self.home), [])
+
+    def test_without_the_variable_the_real_calls_are_used(self):
+        self.env.pop('HEAVY_JOB_DISK_FAKE')
+        hj = self.module()
+        fake = mock.Mock(f_bavail=25, f_frsize=GIB, f_blocks=100)
+        with mock.patch.dict(os.environ, self.env), mock.patch('os.statvfs', return_value=fake) as statvfs:
+            os.environ.pop('HEAVY_JOB_DISK_FAKE', None)
+            found = hj.disk_reading([self.work, self.home, os.path.join(self.tmp, 'missing-dir')])
+        self.assertEqual([r['path'] for r in found], [self.work])      # the same device twice; a missing path: none
+        self.assertEqual((found[0]['free_gib'], found[0]['free_pct']), (25.0, 25.0))
+        self.assertEqual(statvfs.call_args_list[0].args, (self.work,))
+
+
 if __name__ == '__main__':
     unittest.main()

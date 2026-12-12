@@ -72,7 +72,7 @@ Parallel groups:
   file, a missing file, a file without a `full` line.
   - R1.1, R1.2, R7. Files: `H`, `T/test_heavy_job_io.py`.
   - Check: `… -k IoReadingTest`.
-- [ ] 5.3 Disk reading: new `disk_reading(paths)` with `os.statvfs` (or `$HEAVY_JOB_DISK_FAKE`), one entry per device.
+- [x] 5.3 Disk reading: new `disk_reading(paths)` with `os.statvfs` (or `$HEAVY_JOB_DISK_FAKE`), one entry per device.
   Class `DiskReadingTest`: two paths on one fake device give one entry; a path not in the fake file has no reading.
   - R2, R7. Files: `H`, `T/test_heavy_job_io.py`.
   - Check: `… -k DiskReadingTest`.

@@ -2071,6 +2071,57 @@ def io_reading():
             'source': path}
 
 
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value == value \
+        and value not in (float('inf'), float('-inf'))
+
+
+def disk_reading(paths):
+    """The free space of the filesystems of `paths`, one entry per device (the first path of a device names it):
+    [{'path', 'dev', 'avail_bytes', 'total_bytes', 'free_gib', 'free_pct'}]. Free space is what an unprivileged writer can
+    use (f_bavail x f_frsize); the share is that over the size of the filesystem. A path that cannot be read has no entry.
+    $HEAVY_JOB_DISK_FAKE names a JSON file {realpath: {avail_bytes, total_bytes, dev}} that replaces the system calls
+    (tests): then only the paths it lists have a reading, and a missing or broken file means none."""
+    fake = os.environ.get('HEAVY_JOB_DISK_FAKE')
+    table = None
+    if fake:
+        try:
+            with open(fake) as handle:
+                table = json.load(handle)
+        except (OSError, ValueError):
+            table = {}
+        table = table if isinstance(table, dict) else {}
+    found, seen = [], set()
+    for path in paths:
+        if not path:
+            continue
+        real = os.path.realpath(path)
+        if table is not None:
+            entry = table.get(real)
+            if not isinstance(entry, dict):
+                continue
+            avail, total, dev = entry.get('avail_bytes'), entry.get('total_bytes'), entry.get('dev', real)
+        else:
+            try:
+                stat = os.statvfs(real)
+                dev = os.stat(real).st_dev
+            except OSError:
+                continue
+            avail, total = stat.f_bavail * stat.f_frsize, stat.f_blocks * stat.f_frsize
+        if not (_number(avail) and _number(total)) or total <= 0 or avail < 0 or dev in seen:
+            continue
+        seen.add(dev)
+        found.append({'path': real, 'dev': dev, 'avail_bytes': avail, 'total_bytes': total,
+                      'free_gib': round(avail / 1073741824, 2), 'free_pct': round(100.0 * avail / total, 1)})
+    return found
+
+
+def disk_paths(cwd):
+    """The directories whose filesystems a job needs: where it works, and $HOME (package caches, and the ledger, the
+    samples and the detached jobs under ~/.local/state)."""
+    return [cwd, os.path.expanduser('~')]
+
+
 # --------------------------------------------------------------------------------------------------------
 # Memory samples (`sample`, `samples`): one line per watchdog pass, to see what the machine really holds
 # --------------------------------------------------------------------------------------------------------
