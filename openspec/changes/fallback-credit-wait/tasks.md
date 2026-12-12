@@ -1,0 +1,23 @@
+# Tasks: a credit outage counts once
+
+## 1. Runner
+
+- [ ] 1.1 In `runner.py`, where a refused run gets its outcome, leave `attempts` as it was when the stored state has a
+      `credit_refused` latch (D1), and count the refusal when it has none, another kind of latch or no fresh state
+      (D2, D3).
+- [ ] 1.2 In `config.py`, make the comment of `runs.max_attempts` say that it counts separate credit outages.
+
+## 2. Tests (`RunLatchTests`, names starting with `test_run_latch_`)
+
+- [ ] 2.1 A probe refused inside an outage keeps its `attempts` and the latch starts again.
+- [ ] 2.2 An outage with more refused probes than `runs.max_attempts` leaves the run `pending` and no run `failed`.
+- [ ] 2.3 Separate outages add up: refused, the latch cleared by a run that answered, refused again, with
+      `runs.max_attempts` 2, ends `failed credit_refused` (this replaces what
+      `test_run_latch_too_many_attempts_end_the_run_failed` checked).
+- [ ] 2.4 A refusal for credit under a `failed_runs` latch counts.
+- [ ] 2.5 `python3 -B -m unittest -k run_latch scripts/toolkit/tests/pieces/test_fallback_mode.py` passes.
+
+## 3. Verification on a machine
+
+- [ ] 3.1 [prod-verify] With the reserve provider out of quota for longer than `runs.max_attempts` ×
+      `runs.credit_retry_min`, the oldest pending run is still `pending credit_refused` with `attempts` 1.
