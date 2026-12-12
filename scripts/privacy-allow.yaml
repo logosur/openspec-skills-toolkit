@@ -39,11 +39,11 @@ allow:
     pattern: email
     match: '^app@1\.0\.apk$'
     reason: An artifact name shaped like a mailbox, in the fixture that proves the redaction leaves delivered files alone. Seen through --range.
-  - path: 'commit a2689d8a2700 scripts/toolkit/tests/pieces/test_cloud_tests_redact.py'
+  - path: 'commit 1734bc84a32b scripts/toolkit/tests/pieces/test_cloud_tests_redact.py'
     pattern: email
     match: '^b_c@example\.co\.uk$'
     reason: The first version of the redaction fixtures, before they were narrowed to example.com; only this commit holds it.
-  - path: 'commit a2689d8a2700 scripts/toolkit/tests/pieces/test_cloud_tests_redact.py'
+  - path: 'commit 1734bc84a32b scripts/toolkit/tests/pieces/test_cloud_tests_redact.py'
     pattern: home-path
     match: '^/(?:home|Users)/(?:usuario|jdoe)$'
     reason: The first version of the redaction fixtures used a fictional user; only this commit holds it.
