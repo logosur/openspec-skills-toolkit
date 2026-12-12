@@ -589,7 +589,8 @@ class LooseScriptProtectionTest(unittest.TestCase):
     def test_the_package_defaults_cover_scopes_units_pressure_and_oomd(self):
         text = (REPO_ROOT / 'scripts/toolkit/tests/__init__.py').read_text(encoding='utf-8')
         for key in ('HEAVY_JOB_SCOPE_LAUNCHER', 'HEAVY_JOB_DETACH_LAUNCHER', 'HEAVY_JOB_USER_PRESSURE',
-                    'HEAVY_JOB_CGROUP_ROOT', 'SUPERVISOR_MEMORY_GATE', 'HEAVY_JOB_SYSTEMCTL'):
+                    'HEAVY_JOB_CGROUP_ROOT', 'SUPERVISOR_MEMORY_GATE', 'HEAVY_JOB_SYSTEMCTL', 'HEAVY_JOB_HISTORY',
+                    'HEAVY_JOB_JOURNAL_FILE'):
             self.assertIn(f"setdefault('{key}'", text)
 
     def test_started_as_a_script_a_file_gets_the_defaults(self):

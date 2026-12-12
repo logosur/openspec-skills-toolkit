@@ -19,13 +19,20 @@ Parallel groups:
 
 ## 0. Base
 
-- [ ] 0.1 Read the design and `H` (lines cited in design «Facts»). Record in this file any line that moved.
+- [x] 0.1 Read the design and `H` (lines cited in design «Facts»). Record in this file any line that moved.
   - Files: none.
   - Check: none.
+  - Result (2026-12-12): every cited anchor was read in `H` (4618 lines) and none moved: `pool_spec` 456, `probe_slots`
+    527, `read_queue` 579, `waiters_ahead` 678, `developer_ordered_here` 732, `move_to_front` 791, `admission_block`
+    1580, `pressure_block` 1737 (called at 3233), `cmd_memory` 3097, `acquire` 3161, `wait_for_turn` 3188, `project_of`
+    3285, `waiter_info` 3316, `claim_slots` 3338, `stopped_while_waiting` 3410, `nested_job` 3492, `repo_key` 3505,
+    `wait_for_exit` 3545, `cmd_run` 3948 (`release` 3989, called 4062), `cmd_hold` 4070 (exec 4102), `prune_detached`
+    4265, `cmd_detached_runner` 4380 (calls `cmd_run` 4411), `cmd_stop` 4468, `DETACHED_KEEP_DAYS` 354,
+    `watch_setting` 310. The job id of `cmd_run` and `cmd_hold` is created at 3970 and 4088.
 
 ## 1. Test sandbox (sequential, first)
 
-- [ ] 1.1 Add `setdefault` lines to `scripts/toolkit/tests/__init__.py`:
+- [x] 1.1 Add `setdefault` lines to `scripts/toolkit/tests/__init__.py`:
   - `HEAVY_JOB_HISTORY` points into a `tempfile.mkdtemp(prefix='heavy-job-history-')` directory, so no test writes the
     real ledger;
   - `HEAVY_JOB_JOURNAL_FILE` points to a nonexistent path, so no test reads the real journal.
