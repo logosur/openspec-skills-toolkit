@@ -1976,17 +1976,20 @@ def pressure_block(reading):
 
 PRESSURE_WAIT_FILE = 'pressure-wait.json'
 PRESSURE_WAIT_FRESH_S = 90      # `last` older than this: nobody is waiting on pressure any more
+IO_WAIT_FILE = 'io-wait.json'    # since when the queue waits on `io-pressure` (the escape clock)
+DISK_WAIT_FILE = 'disk-wait.json'    # since when the queue waits on `disk` (for `status`)
 
 
-def pressure_wait_path():
-    return os.path.join(state_dir(), PRESSURE_WAIT_FILE)
+def pressure_wait_path(name=PRESSURE_WAIT_FILE):
+    return os.path.join(state_dir(), name)
 
 
-def pressure_wait_mark(waiting):
-    """Called by the waiter that evaluated the pressure rule: remember since when the queue waits on pressure
-    (`since`, kept while the waits follow each other; `last` renewed at most every 10 s), or forget it when the rule
-    admitted the job. A wait is never capped or skipped: this is only to say how long it has lasted."""
-    path, now = pressure_wait_path(), time.time()
+def pressure_wait_mark(waiting, name=PRESSURE_WAIT_FILE):
+    """Called by the waiter that evaluated a waiting rule: remember since when the queue waits on it (`since`, kept while
+    the waits follow each other; `last` renewed at most every 10 s), or forget it when the rule admitted the job. `name` is
+    the file: `pressure-wait.json` for the memory pressure (a wait never capped or skipped: this is only to say how long it
+    has lasted), `io-wait.json` and `disk-wait.json` for the I/O and disk rules."""
+    path, now = pressure_wait_path(name), time.time()
     try:
         with open(path) as handle:
             data = json.load(handle)
@@ -2008,18 +2011,25 @@ def pressure_wait_mark(waiting):
         pass
 
 
-def pressure_wait_info(block):
-    """{'since': ISO time, 'minutes': float} when the queue has been waiting on pressure (`block`, what the pressure
-    rule says now, is a pressure block and a waiter renewed the record lately), else None."""
-    if not block or block.get('reason') != 'pressure':
-        return None
+def wait_since(name):
+    """Epoch seconds since when the queue waits on the rule of file `name`, or None (no record, a broken one, or one that no
+    waiter renewed in the last PRESSURE_WAIT_FRESH_S seconds)."""
     try:
-        with open(pressure_wait_path()) as handle:
+        with open(pressure_wait_path(name)) as handle:
             data = json.load(handle)
         since, last = float(data['since']), float(data['last'])
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    if time.time() - last > PRESSURE_WAIT_FRESH_S:
+    return since if time.time() - last <= PRESSURE_WAIT_FRESH_S else None
+
+
+def pressure_wait_info(block, reason='pressure', name=PRESSURE_WAIT_FILE):
+    """{'since': ISO time, 'minutes': float} when the queue has been waiting on a rule (`block`, what that rule says now,
+    has reason `reason` and a waiter renewed the record `name` lately), else None."""
+    if not block or block.get('reason') != reason:
+        return None
+    since = wait_since(name)
+    if since is None:
         return None
     return {'since': datetime.fromtimestamp(since).astimezone().isoformat(timespec='seconds'),
             'minutes': round(max(0.0, (time.time() - since) / 60), 1)}
@@ -2189,6 +2199,33 @@ def resource_block(spec, weight, holders, others, mem, now, cwd, io_gated, setti
     if block is None and (settings['admission_disk_min_free_gib'] > 0 or settings['admission_disk_min_free_pct'] > 0):
         block = disk_block(settings, disk_reading(disk_paths(cwd)) if disks is _UNREAD else disks)
     return block
+
+
+def gated_run_holds_slot(spec, directory, held):
+    """Does a `run` job that the I/O rule gates hold a slot of `spec`'s own pool (`held`, as `probe_slots` found them in
+    `directory`) or of another pool? A held slot without a json counts as one; a `hold` and a rest-group job the rule does
+    not gate (typecheck, lint, light) do not: an emulator never ends, and a stream of `tsc` would keep the escape shut for
+    ever (design D5). Jobs nothing wrapped are not looked at."""
+    def gated(where, i):
+        info = read_info(where, i)
+        return info is None or (info.get('mode') == 'run' and info.get('io_gated', True))
+    if any(gated(directory, i) for i in held):
+        return True
+    for name, count in ((CPU_POOL, slot_count), (LIGHT_POOL, light_slot_count), (SHORT_POOL, short_slot_count)):
+        if name == spec['name'] or count() < 1:
+            continue
+        other = pool_spec(name)
+        if any(gated(other['dir'], i) for i in held_slots(other['dir'], other['n'])):
+            return True
+    return False
+
+
+def io_escape_open(spec, directory, held, settings, now):
+    """Is the I/O escape open (design D5)? The queue has waited on `io-pressure` for `admission_io_escape_after_min` (the
+    record `io-wait.json`) and no gated `run` job holds a slot."""
+    since = wait_since(IO_WAIT_FILE)
+    return since is not None and now - since >= settings['admission_io_escape_after_min'] * 60 \
+        and not gated_run_holds_slot(spec, directory, held)
 
 
 # --------------------------------------------------------------------------------------------------------
@@ -3862,6 +3899,14 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                                                  ('pressure', 'app-scope', 'io-pressure', 'disk')):
                     # the memory pressure rule was evaluated (light jobs never wait for it)
                     pressure_wait_mark(block is not None and block['reason'] in ('pressure', 'app-scope'))
+                escaped = False
+                if block is not None and block['reason'] == 'io-pressure':
+                    pressure_wait_mark(True, IO_WAIT_FILE)
+                    if io_escape_open(spec, directory, held, ios, time.time()):
+                        # the pressure may come from outside the semaphore: let one job through, the other rules still apply
+                        block = resource_block(spec, weight, holders, others, mem, time.time(), cwd, io_gated, ios,
+                                               io_escape=True, **readings)
+                        escaped = block is None
                 if block is None and need_pct is not None:
                     block = need_block(need_pct, mem_settings())
                 if block is None and passes and n >= 2 and weight >= n and behind:
@@ -3885,7 +3930,14 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                     claim_slots(fds, slots, directory, job_id)
                     if ticket is None and _WAITING.get('who'):    # --no-wait: it was never queued, it starts now
                         ledger_queued(_WAITING['who'], spec['name'], weight, time.time_ns())
-                    ledger('admitted', job_id, slots=[spec['offset'] + i for i in slots])
+                    if escaped:
+                        print('heavy-job: la presión de E/S lleva más de '
+                              f'{ios["admission_io_escape_after_min"]:g} min sin bajar y no corre ningún trabajo con '
+                              'esa regla: arranco este por la salida de emergencia (io_escape).', file=sys.stderr)
+                    elif io_gated and ios['admission_io_full_max_pct'] > 0:
+                        pressure_wait_mark(False, IO_WAIT_FILE)     # only an admission that passed the rule restarts it
+                    ledger('admitted', job_id, slots=[spec['offset'] + i for i in slots],
+                           **({'io_escape': True} if escaped else {}))
                     _WAITING.clear()
                     return fds, slots, directory, weight
             for handle in fds:

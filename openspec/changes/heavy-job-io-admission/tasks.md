@@ -90,7 +90,7 @@ Parallel groups:
   developer's priority that keeps waiting on `io-pressure` (R3.1, «Priority does not lift the I/O rule»).
   - R2, R3.1. Files: `H`, `T/test_heavy_job_io.py`.
   - Check: `… -k IoPassByTest`.
-- [ ] 6.3 The I/O escape: `pressure_wait_mark` and `pressure_wait_info` take the file name, `io-wait.json` is written by
+- [x] 6.3 The I/O escape: `pressure_wait_mark` and `pressure_wait_info` take the file name, `io-wait.json` is written by
   any group's waiter blocked on `io-pressure` and cleared only by an admission in which the I/O rule passed, and the
   escape of design D5 counting only gated `run` jobs. Class `IoEscapeTest`: every scenario of R3.2 and R3.3, and
   «waiting holds no slot» of R3.1.

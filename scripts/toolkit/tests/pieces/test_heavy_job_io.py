@@ -126,6 +126,27 @@ class IoCase(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f'timed out waiting for {what}')
 
+    def slot_json(self, pool_dir, timeout=20, kind=None):
+        """The json of slot 0 of a pool once it is there (and, with `kind`, once it describes a job of that kind: a killed
+        wrapper leaves its json behind)."""
+        path = os.path.join(pool_dir, 'slot-0.json')
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                with open(path) as handle:
+                    info = json.load(handle)
+                if kind is None or info.get('kind') == kind:
+                    return info
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.05)
+        self.fail(f'{path} never appeared')
+
+    @staticmethod
+    def number(path):
+        with open(path) as handle:
+            return float(handle.read())
+
     def events(self, name):
         return [e for e in self.ledger() if e.get('event') == name]
 
@@ -363,22 +384,6 @@ class IoAdmissionTest(IoCase):
             handle.write('some avg10=99.00 avg60=99.00 avg300=99.00 total=1\n')
         self.assertEqual(self.hj('run', '--', 'true').returncode, 0)
 
-    def slot_json(self, pool_dir, timeout=20, kind=None):
-        """The json of slot 0 of a pool once it is there (and, with `kind`, once it describes a job of that kind: a killed
-        wrapper leaves its json behind)."""
-        path = os.path.join(pool_dir, 'slot-0.json')
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            try:
-                with open(path) as handle:
-                    info = json.load(handle)
-                if kind is None or info.get('kind') == kind:
-                    return info
-            except (OSError, ValueError):
-                pass
-            time.sleep(0.05)
-        self.fail(f'{path} never appeared')
-
     def test_the_io_gate_is_written_in_the_slot_json_by_the_command_not_the_kind(self):
         self.set_io(10)
         light = os.path.join(self.state, 'light')
@@ -530,6 +535,151 @@ class IoPassByTest(IoCase):
         self.set_io(10)
         second.communicate(timeout=30)
         self.assertEqual(second.returncode, 0)
+
+
+class IoEscapeTest(IoCase):
+    """R3.1 (waiting holds no slot), R3.2 and R3.3: after `admission_io_escape_after_min` the queue lets one gated job through
+    when no gated `run` job holds a slot, and an escape does not restart the clock."""
+
+    ESCAPE_MIN = 0.03                       # 1.8 s
+
+    def setUp(self):
+        super().setUp()
+        self.config_piece(admission_io_full_max_pct=30, admission_io_escape_after_min=self.ESCAPE_MIN)
+        self.set_io(80)
+
+    def admitted_with_escape(self):
+        return [e.get('io_escape') for e in self.events('admitted')]
+
+    def marker_job(self, name, sleep=0):
+        marker = os.path.join(self.tmp, f'{name}.started')
+        return self.script(f'{name}.sh', f'date +%s.%N > {marker}\nsleep {sleep}'), marker
+
+    def test_waiting_holds_no_slot(self):
+        self.config_piece(admission_io_full_max_pct=30, admission_io_escape_after_min=30)
+        env = dict(self.env, HEAVY_JOB_SLOTS='2')
+        waiter = self.spawn('run', '--max-wait', '60', '--', self.script(), env=env)
+        self.wait_for(lambda: (self.tickets().get(waiter.pid) or {}).get('reason') == 'io-pressure', 'the wait')
+        out = self.hj('status', '--json', env=env)
+        status = json.loads(out.stdout)
+        self.assertEqual(len(status['slots']), 2, status)
+        self.assertEqual([slot['held'] for slot in status['slots']], [False, False])
+        self.assertEqual(len(status['queue']), 1)
+
+    def test_the_escape_admits_one_job_and_the_next_follows_it(self):
+        first, first_marker = self.marker_job('a', sleep=2)
+        second, second_marker = self.marker_job('b')
+        begin = time.time()
+        a = self.spawn('run', '--max-wait', '120', '--', first)
+        self.wait_for(lambda: a.pid in self.tickets(), 'ticket A')
+        b = self.spawn('run', '--max-wait', '120', '--', second)
+        a_out, a_err = a.communicate(timeout=60)
+        a_end = time.time()
+        self.assertEqual(a.returncode, 0, a_err)
+        self.assertTrue(os.path.exists(first_marker))
+        started = self.number(first_marker)
+        self.assertGreaterEqual(started - begin, self.ESCAPE_MIN * 60 - 0.5, 'not before the escape time')
+        self.assertLess(started - begin, self.ESCAPE_MIN * 60 + 6, 'within a few seconds after it')
+        self.assertEqual(len([l for l in a_err.splitlines() if 'escape' in l.lower()]), 1, a_err)
+        self.assertFalse(os.path.exists(second_marker) and self.number(second_marker) < a_end - 0.2,
+                         'B waits while A runs')
+        b_out, b_err = b.communicate(timeout=60)
+        self.assertEqual(b.returncode, 0, b_err)
+        self.assertLess(self.number(second_marker) - a_end, 3, 'B follows within two polls of A ending')
+        self.assertEqual(self.admitted_with_escape(), [True, True])
+
+    def test_no_escape_while_a_run_install_holds_a_slot_of_the_rest_group(self):
+        self.set_io(10)                     # let the installer in
+        installer = self.spawn('run', '--kind', 'install', '--', self.script('inst.sh', 'sleep 60'))
+        self.slot_json(os.path.join(self.state, 'light'), kind='install')
+        self.set_io(80)
+        waiter = self.spawn('run', '--max-wait', '60', '--', self.script())
+        time.sleep(self.ESCAPE_MIN * 60 * 3 + 0.5)
+        self.assertIsNone(waiter.poll(), 'still waiting after three times the escape time')
+        self.assertEqual(self.tickets()[waiter.pid]['reason'], 'io-pressure')
+
+    def test_a_running_lint_does_not_keep_the_escape_shut(self):
+        self.set_io(10)
+        self.spawn('run', '--kind', 'lint', '--', self.script('lint.sh', 'sleep 60'))
+        self.slot_json(os.path.join(self.state, 'light'), kind='lint')
+        self.set_io(80)
+        waiter = self.spawn('run', '--max-wait', '60', '--', 'echo', 'escapado')
+        out, err = waiter.communicate(timeout=40)
+        self.assertEqual(waiter.returncode, 0, err)
+        self.assertIn('escapado', out)
+        self.assertEqual(self.admitted_with_escape()[-1], True)
+
+    def test_a_hold_does_not_keep_the_escape_shut(self):
+        self.set_io(10)
+        env = dict(self.env, HEAVY_JOB_SLOTS='2')
+        self.spawn('hold', '--kind', 'emulator', '--', self.script('emu.sh', 'sleep 60'), env=env)
+        self.slot_json(self.state, kind='emulator')
+        self.set_io(80)
+        waiter = self.spawn('run', '--max-wait', '60', '--', 'echo', 'escapado', env=env)
+        out, err = waiter.communicate(timeout=40)
+        self.assertEqual(waiter.returncode, 0, err)
+        self.assertIn('escapado', out)
+
+    def test_a_held_slot_without_a_json_counts_as_a_gated_run(self):
+        hj = self.module()
+        directory = os.path.join(self.tmp, 'pool')
+        os.makedirs(directory)
+        import fcntl
+        handle = os.open(os.path.join(directory, 'slot-0.lock'), os.O_RDWR | os.O_CREAT)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            spec = {'name': 'cpu', 'dir': directory, 'n': 1}
+            with mock.patch.dict(os.environ, self.env):
+                self.assertTrue(hj.gated_run_holds_slot(spec, directory, [0]))
+                with open(os.path.join(directory, 'slot-0.json'), 'w') as out:
+                    json.dump({'mode': 'hold', 'io_gated': True}, out)
+                self.assertFalse(hj.gated_run_holds_slot(spec, directory, [0]))
+                with open(os.path.join(directory, 'slot-0.json'), 'w') as out:
+                    json.dump({'mode': 'run', 'io_gated': False}, out)
+                self.assertFalse(hj.gated_run_holds_slot(spec, directory, [0]))
+                with open(os.path.join(directory, 'slot-0.json'), 'w') as out:
+                    json.dump({'mode': 'run', 'io_gated': True}, out)
+                self.assertTrue(hj.gated_run_holds_slot(spec, directory, [0]))
+        finally:
+            os.close(handle)
+
+    def test_memory_pressure_has_no_escape(self):
+        self.config_piece(admission_io_full_max_pct=0, admission_io_escape_after_min=self.ESCAPE_MIN,
+                          admission_psi_some_max_pct=25)
+        self.set_io(10)
+        psi_file = os.path.join(self.tmp, 'mem.pressure')
+        with open(psi_file, 'w') as handle:
+            handle.write('some avg10=60.00 avg60=60.00 avg300=60.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n')
+        env = dict(self.env, HEAVY_JOB_USER_PRESSURE=psi_file)
+        waiter = self.spawn('run', '--max-wait', '60', '--', self.script(), env=env)
+        time.sleep(self.ESCAPE_MIN * 60 * 3 + 0.5)
+        self.assertIsNone(waiter.poll())
+        self.assertEqual(self.tickets()[waiter.pid]['reason'], 'pressure')
+
+    def test_the_wait_file_is_cleared_by_an_admission_that_passed_the_rule_not_by_an_escape(self):
+        path = os.path.join(self.state, 'io-wait.json')
+        job, _ = self.marker_job('a', sleep=1)
+        a = self.spawn('run', '--max-wait', '60', '--', job)
+        self.wait_for(lambda: os.path.exists(path), 'io-wait.json')
+        a.communicate(timeout=40)
+        self.assertTrue(os.path.exists(path), 'an escape does not clear it')
+        self.set_io(10)
+        self.assertEqual(self.hj('run', '--', 'true').returncode, 0)
+        self.assertFalse(os.path.exists(path), 'an admission that passed the rule does')
+
+    def test_the_pressure_wait_file_keeps_its_name_and_behaviour(self):
+        hj = self.module()
+        with mock.patch.dict(os.environ, self.env):
+            hj.pressure_wait_mark(True)
+            self.assertTrue(os.path.exists(os.path.join(self.state, 'pressure-wait.json')))
+            hj.pressure_wait_mark(True, name='io-wait.json')
+            self.assertTrue(os.path.exists(os.path.join(self.state, 'io-wait.json')))
+            self.assertIsNotNone(hj.pressure_wait_info({'reason': 'io-pressure'}, reason='io-pressure',
+                                                       name='io-wait.json'))
+            self.assertIsNone(hj.pressure_wait_info({'reason': 'io-pressure'}))
+            hj.pressure_wait_mark(False, name='io-wait.json')
+            self.assertFalse(os.path.exists(os.path.join(self.state, 'io-wait.json')))
+            self.assertTrue(os.path.exists(os.path.join(self.state, 'pressure-wait.json')))
 
 
 if __name__ == '__main__':
