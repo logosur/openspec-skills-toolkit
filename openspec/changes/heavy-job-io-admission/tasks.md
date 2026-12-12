@@ -79,7 +79,7 @@ Parallel groups:
 
 ## 6. Admission (sequential, `H`)
 
-- [ ] 6.1 New `resource_block` (design D4) and its use in `wait_for_turn`; `io_gated` (design D2) computed at request
+- [x] 6.1 New `resource_block` (design D4) and its use in `wait_for_turn`; `io_gated` (design D2) computed at request
   and written in the ticket and the slot json. Class `IoAdmissionTest`: every scenario of R1.1 and R1.2, and the first
   two of R2.
   - R1.1, R1.2, R2. Files: `H`, `T/test_heavy_job_io.py`.

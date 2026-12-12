@@ -9,6 +9,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -49,7 +50,8 @@ class IoCase(unittest.TestCase):
         self.state = os.path.join(self.tmp, 'state')
         self.env = dict(os.environ, HOME=self.home, CLAUDE_TOOLKIT_CONFIG_DIR=self.config, HEAVY_JOB_DIR=self.state,
                         HEAVY_JOB_SLOTS='1', HEAVY_JOB_LIGHT_SLOTS='1', HEAVY_JOB_SCAN='0', HEAVY_JOB_POLL='0.1',
-                        HEAVY_JOB_MIN_AVAIL_GIB='0', HEAVY_JOB_SETTLE='0', HEAVY_JOB_SCOPE_LAUNCHER='none',
+                        HEAVY_JOB_MIN_AVAIL_GIB='0', HEAVY_JOB_SETTLE='0', HEAVY_JOB_LIGHT_MIN_AVAIL_GIB='0',
+                        HEAVY_JOB_LIGHT_SETTLE='0', HEAVY_JOB_SCOPE_LAUNCHER='none',
                         HEAVY_JOB_IO_PRESSURE=self.io_file, HEAVY_JOB_DISK_FAKE=self.disk_file,
                         HEAVY_JOB_HISTORY=self.history, HEAVY_JOB_SAMPLES=os.path.join(self.tmp, 'samples.jsonl'),
                         HEAVY_JOB_INTERVENTIONS_LOG=os.path.join(self.tmp, 'i.log'),
@@ -62,7 +64,10 @@ class IoCase(unittest.TestCase):
     def reap(self):
         for proc in self.procs:
             if proc.poll() is None:
-                proc.kill()
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)       # its own process group: spawn() starts a new session
+                except OSError:
+                    proc.kill()
             proc.communicate()
 
     def set_io(self, full, some=0.0):
@@ -89,6 +94,17 @@ class IoCase(unittest.TestCase):
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         self.procs.append(proc)
         return proc
+
+    def script(self, name='job.sh', text='true'):
+        """An opaque command: a script in the working directory (the classifier knows nothing about it)."""
+        path = os.path.join(self.work, name)
+        with open(path, 'w') as handle:
+            handle.write(f'#!/bin/sh\n{text}\n')
+        os.chmod(path, 0o755)
+        return './' + name
+
+    def events(self, name):
+        return [e for e in self.ledger() if e.get('event') == name]
 
     def ledger(self):
         try:
@@ -243,6 +259,184 @@ class DiskReadingTest(IoCase):
         self.assertEqual((found[0]['free_gib'], found[0]['free_pct']), (25.0, 25.0))
         self.assertEqual(statvfs.call_args_list[0].args, (self.work,))
 
+
+class IoAdmissionTest(IoCase):
+    """R1.1, R1.2 and the first two scenarios of R2: the I/O rule and the disk rule hold a job back, whether or not another job
+    runs, and each only for the groups it concerns."""
+
+    def test_high_io_pressure_holds_a_test_job_with_nothing_else_running(self):
+        self.config_piece(admission_io_full_max_pct=30)
+        self.set_io(45)
+        out = self.hj('run', '--max-wait', '2', '--', 'true')
+        self.assertEqual(out.returncode, 75, out.stderr)
+        self.assertIn('io-pressure', out.stderr)
+        self.assertIn('45 %', out.stderr)
+        self.assertIn('30 %', out.stderr)
+
+    def test_the_job_starts_once_the_pressure_falls(self):
+        self.config_piece(admission_io_full_max_pct=30)
+        self.set_io(45)
+        proc = self.spawn('run', '--max-wait', '30', '--', 'echo', 'admitido')
+        time.sleep(1.0)
+        self.assertIsNone(proc.poll(), 'still waiting for the pressure')
+        self.set_io(10)
+        out, err = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertIn('admitido', out)
+        self.assertIn('io-pressure', err)
+
+    def test_off_by_default(self):
+        self.set_io(99)
+        out = self.hj('run', '--', 'true')
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_the_limit_is_exclusive(self):
+        self.config_piece(admission_io_full_max_pct=30)
+        self.set_io(30)
+        self.assertEqual(self.hj('run', '--max-wait', '2', '--', 'true').returncode, 0)
+
+    def test_an_install_of_the_rest_group_waits_and_a_lint_does_not(self):
+        self.config_piece(admission_io_full_max_pct=30)
+        self.set_io(45)
+        script = self.script()
+        waits = self.hj('run', '--max-wait', '2', '--kind', 'install', '--', script)
+        self.assertEqual(waits.returncode, 75, waits.stderr)
+        self.assertIn('io-pressure', waits.stderr)
+        passes = self.hj('run', '--kind', 'lint', '--', script)
+        self.assertEqual(passes.returncode, 0, passes.stderr)
+        self.assertEqual({e['pool'] for e in self.events('queued')}, {'light'}, 'both were routed to the rest group')
+
+    def test_a_typecheck_and_a_light_command_never_wait_for_io(self):
+        self.config_piece(admission_io_full_max_pct=30)
+        self.set_io(45)
+        script = self.script()
+        for kind in ('typecheck', 'light'):
+            out = self.hj('run', '--kind', kind, '--', script)
+            self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_the_command_decides_not_the_kind(self):
+        self.config_piece(admission_io_full_max_pct=30)
+        self.set_io(45)
+        bin_dir = os.path.join(self.tmp, 'bin')
+        os.makedirs(bin_dir)
+        with open(os.path.join(bin_dir, 'npm'), 'w') as handle:
+            handle.write('#!/bin/sh\nexit 0\n')
+        os.chmod(os.path.join(bin_dir, 'npm'), 0o755)
+        env = dict(self.env, PATH=bin_dir + os.pathsep + self.env['PATH'])
+        out = self.hj('run', '--max-wait', '2', '--kind', 'gate', '--', 'npm', 'ci', env=env)
+        self.assertEqual(out.returncode, 75, out.stderr)
+        self.assertIn('io-pressure', out.stderr)
+        queued = self.events('queued')[-1]
+        self.assertEqual((queued['pool'], queued['kind']), ('light', 'gate'))
+
+    def test_no_reading_never_blocks(self):
+        self.config_piece(admission_io_full_max_pct=30)
+        self.assertFalse(os.path.exists(self.io_file))
+        self.assertEqual(self.hj('run', '--', 'true').returncode, 0)
+
+    def test_a_file_without_a_full_line_never_blocks(self):
+        self.config_piece(admission_io_full_max_pct=30)
+        with open(self.io_file, 'w') as handle:
+            handle.write('some avg10=99.00 avg60=99.00 avg300=99.00 total=1\n')
+        self.assertEqual(self.hj('run', '--', 'true').returncode, 0)
+
+    def slot_json(self, pool_dir, timeout=20, kind=None):
+        """The json of slot 0 of a pool once it is there (and, with `kind`, once it describes a job of that kind: a killed
+        wrapper leaves its json behind)."""
+        path = os.path.join(pool_dir, 'slot-0.json')
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                with open(path) as handle:
+                    info = json.load(handle)
+                if kind is None or info.get('kind') == kind:
+                    return info
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.05)
+        self.fail(f'{path} never appeared')
+
+    def test_the_io_gate_is_written_in_the_slot_json_by_the_command_not_the_kind(self):
+        self.set_io(10)
+        light = os.path.join(self.state, 'light')
+        cases = (('tests', [self.script('t.sh', 'sleep 30')], self.state, True),
+                 ('install', [self.script('i.sh', 'sleep 30')], light, True),
+                 ('lint', [self.script('l.sh', 'sleep 30')], light, False))
+        for kind, cmd, pool_dir, gated in cases:
+            with self.subTest(kind=kind):
+                proc = self.spawn('run', '--kind', kind, '--', *cmd)
+                info = self.slot_json(pool_dir, kind=kind)
+                self.assertEqual((info['kind'], info['io_gated']), (kind, gated))
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.communicate()
+                time.sleep(0.3)
+
+    def test_the_io_gate_is_in_the_queue_ticket(self):
+        self.config_piece(admission_io_full_max_pct=30)
+        self.set_io(45)
+        self.spawn('run', '--kind', 'install', '--', self.script('i.sh'))
+        self.spawn('run', '--kind', 'lint', '--', self.script('l.sh'))
+        tickets = {}
+        deadline = time.monotonic() + 20
+        while len(tickets) < 2 and time.monotonic() < deadline:
+            for pool_dir in (self.state, os.path.join(self.state, 'light')):
+                queue = os.path.join(pool_dir, 'queue')
+                for name in (os.listdir(queue) if os.path.isdir(queue) else []):
+                    try:
+                        with open(os.path.join(queue, name)) as handle:
+                            info = json.load(handle)
+                        tickets[info['kind']] = info
+                    except (OSError, ValueError, KeyError):
+                        pass
+            time.sleep(0.05)
+        self.assertEqual(tickets.get('install', {}).get('io_gated'), True)
+        self.assertEqual(tickets.get('lint', {}).get('io_gated'), False)
+        self.assertEqual(tickets['install'].get('cwd'), self.work)
+
+    def test_low_free_space_holds_a_light_job_too(self):
+        self.config_piece(admission_disk_min_free_pct=10)
+        self.set_disk({self.work: (6, 100, 1), self.home: (80, 100, 2)})
+        out = self.hj('run', '--max-wait', '2', '--kind', 'lint', '--', self.script())
+        self.assertEqual(out.returncode, 75, out.stderr)
+        self.assertIn('disk', out.stderr)
+        self.assertIn(self.work, out.stderr)
+        self.assertIn('6 %', out.stderr)
+        self.assertIn('10 %', out.stderr)
+
+    def test_either_half_blocks(self):
+        self.config_piece(admission_disk_min_free_gib=5, admission_disk_min_free_pct=0)
+        self.set_disk({self.work: (50, 100, 1), self.home: (3, 7.5, 2)})
+        out = self.hj('run', '--max-wait', '2', '--', 'true')
+        self.assertEqual(out.returncode, 75, out.stderr)
+        self.assertIn('disk', out.stderr)
+        self.assertIn(self.home, out.stderr)
+        self.assertIn('3 GiB', out.stderr)
+        self.assertIn('5 GiB', out.stderr)
+
+    def test_a_filesystem_above_both_minimums_does_not_block(self):
+        self.config_piece(admission_disk_min_free_gib=5, admission_disk_min_free_pct=10)
+        self.set_disk({self.work: (50, 100, 1), self.home: (50, 100, 2)})
+        self.assertEqual(self.hj('run', '--', 'true').returncode, 0)
+
+    def test_without_a_reading_or_with_the_limits_at_zero_the_disk_never_blocks(self):
+        self.config_piece(admission_disk_min_free_gib=5, admission_disk_min_free_pct=10)
+        self.assertEqual(self.hj('run', '--', 'true').returncode, 0, 'no reading: no block')
+        self.config_piece(admission_disk_min_free_gib=0, admission_disk_min_free_pct=0)
+        self.set_disk({self.work: (0.1, 100, 1), self.home: (0.1, 100, 2)})
+        self.assertEqual(self.hj('run', '--', 'true').returncode, 0, 'both halves off')
+
+    def test_the_rules_apply_with_another_job_running_too(self):
+        env = dict(self.env, HEAVY_JOB_SLOTS='2')
+        self.set_io(10)
+        running = self.spawn('run', '--', *[self.script('long.sh', 'sleep 30')], env=env)
+        self.slot_json(self.state)
+        self.config_piece(admission_io_full_max_pct=30)
+        self.set_io(45)
+        out = self.hj('run', '--no-wait', '--', 'true', env=env)
+        self.assertEqual(out.returncode, 75, out.stderr)
+        self.assertIn('io-pressure', out.stderr)
+        os.killpg(running.pid, signal.SIGKILL)
+        running.communicate()
 
 if __name__ == '__main__':
     unittest.main()

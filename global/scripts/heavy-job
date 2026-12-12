@@ -2122,6 +2122,75 @@ def disk_paths(cwd):
     return [cwd, os.path.expanduser('~')]
 
 
+def io_gated_job(pool, kind, argv):
+    """Does the I/O rule hold this job back? (design D2) The build-and-tests group and the short lane always; in the rest
+    group only an install: a command the classifier calls an install, or an opaque command declared `--kind install`.
+    The command decides, not the declared kind: `--kind gate -- npm ci` is gated, `--kind install -- tsc` is not. Typecheck,
+    lint and light commands never wait for I/O."""
+    if pool != LIGHT_POOL:
+        return True
+    found = classify_argv(argv)
+    if found and found[0] == 'install':
+        return True
+    light = light_kind_of(argv)
+    if light == 'install':
+        return True
+    return not found and light is None and kind == 'install'
+
+
+def io_block(settings, reading):
+    """Why a gated job must wait for the system I/O pressure, or None (no limit, no reading and no `full` value never
+    block). The limit is exclusive: `full` avg60 above it blocks."""
+    limit = settings['admission_io_full_max_pct']
+    full = (reading or {}).get('full_avg60')
+    if limit <= 0 or full is None or full <= limit:
+        return None
+    return {'reason': 'io-pressure', 'wait': None,
+            'text': f'io-pressure: presión de E/S del sistema {full:g} % > {limit:g} % (PSI full avg60): se espera a '
+                    'que baje'}
+
+
+def disk_block(settings, readings):
+    """Why a job must wait for free disk space, or None: the first filesystem of `readings` (`disk_reading`) with less free
+    space than `admission_disk_min_free_gib` or less than `admission_disk_min_free_pct`. Each key at 0 turns its half off;
+    a filesystem without a reading never blocks."""
+    gib_min, pct_min = settings['admission_disk_min_free_gib'], settings['admission_disk_min_free_pct']
+    for entry in readings or []:
+        short = []
+        if gib_min > 0 and entry['free_gib'] < gib_min:
+            short.append(f'{gib_min:g} GiB')
+        if pct_min > 0 and entry['free_pct'] < pct_min:
+            short.append(f'{pct_min:g} %')
+        if short:
+            return {'reason': 'disk', 'wait': None, 'path': entry['path'], 'free_gib': entry['free_gib'],
+                    'free_pct': entry['free_pct'],
+                    'text': f'disk: en {entry["path"]} quedan {entry["free_gib"]:g} GiB libres ({entry["free_pct"]:g} %), '
+                            f'mínimo {" o ".join(short)}: se espera a que alguien libere espacio'}
+    return None
+
+
+_UNREAD = object()      # `resource_block` argument not given: read it now (None is a reading that is missing)
+
+
+def resource_block(spec, weight, holders, others, mem, now, cwd, io_gated, settings=None, pressure=_UNREAD,
+                   io=_UNREAD, disks=_UNREAD, io_escape=False):
+    """Why a job of `weight` that found enough free slots must still wait, or None to admit it: the one function that
+    `wait_for_turn`, the pass-by callback of `admission_context` and `collect_status` evaluate, so `status` and admission
+    never disagree. In order: `admission_block` (memory and settle, only while another heavy job runs), the memory pressure
+    (every group but the rest group), the I/O pressure (jobs `io_gated` only; skipped with `io_escape`, the escape of
+    `io_escape_open`) and the free disk of the job's directory and $HOME (every group). The readings are read now unless the
+    caller gives them (`pressure` a `pressure_reading()`, `io` an `io_reading()` or None, `disks` a `disk_reading()`)."""
+    settings = settings or io_settings()
+    block = admission_block(weight, holders, others, mem, spec['threshold'], spec['settle'], now)
+    if block is None and spec['name'] != LIGHT_POOL:
+        block = pressure_block(pressure_reading() if pressure is _UNREAD else pressure)
+    if block is None and io_gated and not io_escape and settings['admission_io_full_max_pct'] > 0:
+        block = io_block(settings, io_reading() if io is _UNREAD else io)
+    if block is None and (settings['admission_disk_min_free_gib'] > 0 or settings['admission_disk_min_free_pct'] > 0):
+        block = disk_block(settings, disk_reading(disk_paths(cwd)) if disks is _UNREAD else disks)
+    return block
+
+
 # --------------------------------------------------------------------------------------------------------
 # Memory samples (`sample`, `samples`): one line per watchdog pass, to see what the machine really holds
 # --------------------------------------------------------------------------------------------------------
@@ -3728,7 +3797,11 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
         return loaded[0]
     need_only_since = None        # since when the declared need is the only rule that keeps a reserved head out
     passes = spec['name'] == CPU_POOL and ticket is not None    # only the cpu pool passes (design D3)
+    who = _WAITING.get('who') or {}
+    cwd = who.get('cwd') or os.getcwd()
+    io_gated = bool(who.get('io_gated', spec['name'] != LIGHT_POOL))
     while True:
+        ios = io_settings()
         request = take_priority_request(os.getpid()) if ticket is not None else None
         if request is not None:
             move_to_front(directory, ticket, request)
@@ -3774,11 +3847,14 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                 holders, others = admission_inputs(spec['name'], admission_pools(spec, directory, held), unwrapped,
                                                    mine)
                 mem = read_meminfo().get('MemAvailable')
-                block = admission_block(weight, holders, others, mem, threshold, settle, time.time())
-                if block is None and spec['name'] != LIGHT_POOL:
-                    block = pressure_block(pressure_reading())   # light jobs never wait for pressure
-                    if spec['name'] == CPU_POOL:
-                        pressure_wait_mark(block is not None)
+                readings = {'pressure': pressure_reading() if spec['name'] != LIGHT_POOL else None,
+                            'io': io_reading(), 'disks': disk_reading(disk_paths(cwd))}
+                block = resource_block(spec, weight, holders, others, mem, time.time(), cwd, io_gated, ios,
+                                       **readings)
+                if spec['name'] == CPU_POOL and (block is None or block['reason'] in
+                                                 ('pressure', 'app-scope', 'io-pressure', 'disk')):
+                    # the memory pressure rule was evaluated (light jobs never wait for it)
+                    pressure_wait_mark(block is not None and block['reason'] in ('pressure', 'app-scope'))
                 if block is None and need_pct is not None:
                     block = need_block(need_pct, mem_settings())
                 if block is None and passes and n >= 2 and weight >= n and behind:
@@ -3884,14 +3960,16 @@ def build_info(slots, weight, kind, pid, args, mode, spec=None):
         'started_ts': time.time(),
         **({'resumable': True} if getattr(args, 'resumable', False) else {}),
         **({'repo': repo_key(cwd) or '', 'short': True} if spec['name'] == SHORT_POOL else {}),
+        'io_gated': io_gated_job(spec['name'], kind, args.cmd),
     }
 
 
-def waiter_info(args, kind, mode):
+def waiter_info(args, kind, mode, spec=None):
     """What the queue ticket says about a waiting job (`status` shows it)."""
     cwd = os.getcwd()
     info = {'mode': mode, 'kind': kind, 'label': args.label or '', 'cwd': cwd, 'project': project_of(cwd),
-            'argv': list(args.cmd), 'priority_aware': 1}
+            'argv': list(args.cmd), 'priority_aware': 1,
+            'io_gated': io_gated_job((spec or pool_spec(CPU_POOL))['name'], kind, args.cmd)}
     if getattr(args, 'detached_id', None):
         info['detached'] = args.detached_id
     need = need_memory_arg(args)
@@ -4721,7 +4799,7 @@ def cmd_run(args):
     ask_priority_for_self(args)
     job_id = getattr(args, 'detached_id', None) or new_job_id()
     fds, slots, directory, weight = acquire(resolve_weight(args, kind), args.max_wait, args.no_wait,
-                                            waiter_info(args, kind, 'run'), spec, job_id)
+                                            waiter_info(args, kind, 'run', spec), spec, job_id)
     env = dict(os.environ, **slot_env(spec, slots, args.label), **job_env(job_id, os.getpid(), spec, kind))
     if getattr(args, 'on_admitted', None):
         args.on_admitted()
@@ -4867,7 +4945,7 @@ def cmd_hold(args):
     ask_priority_for_self(args)
     job_id = new_job_id()
     fds, slots, directory, weight = acquire(resolve_weight(args, kind), args.max_wait, args.no_wait,
-                                            waiter_info(args, kind, 'hold'), spec, job_id)
+                                            waiter_info(args, kind, 'hold', spec), spec, job_id)
     for handle in fds:
         os.set_inheritable(handle, True)
     os.environ.update(slot_env(spec, slots, args.label))
