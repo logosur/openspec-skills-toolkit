@@ -8,6 +8,7 @@ paths:
 - global/config/heavy-job.json
 - global/rules/trabajos-pesados.md
 - global/modules/heavy-jobs.yaml
+- scripts/toolkit/apply.py
 behaviors:
 - id: HJ-FIFO
   statement: Waiters of a group start in arrival order, and a weight-two waiter is not overtaken by a later weight-one.
@@ -225,3 +226,74 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::SimulationTest::test_new_policy_halves_the_non_ml_median_wait
   - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::SimulationTest::test_the_target_also_holds_without_the_short_lane
   - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::SimulationTest::test_a_full_pool_job_waits_at_most_reserve_plus_longest_run
+- id: HJ-IO-PRESSURE-ADMISSION
+  statement: High system I/O pressure holds a test job, and an install of the rest group, even when nothing else runs; the command decides, not the kind.
+  since: 5e3c463 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoAdmissionTest::test_high_io_pressure_holds_a_test_job_with_nothing_else_running
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoAdmissionTest::test_the_job_starts_once_the_pressure_falls
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoAdmissionTest::test_an_install_of_the_rest_group_waits_and_a_lint_does_not
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoAdmissionTest::test_the_command_decides_not_the_kind
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoPassByTest::test_a_job_with_the_developers_priority_is_still_held_by_io_pressure
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoPassByTest::test_a_short_job_waits_with_reason_reserved_while_a_reserved_head_waits_for_io
+- id: HJ-DISK-ADMISSION
+  statement: Too little free disk in the job's directory or in the home directory holds a job of any group, and a waiter on another filesystem passes a head held by it.
+  since: 5e3c463 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoAdmissionTest::test_low_free_space_holds_a_light_job_too
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoAdmissionTest::test_either_half_blocks
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoAdmissionTest::test_a_filesystem_above_both_minimums_does_not_block
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoPassByTest::test_a_later_waiter_on_another_filesystem_passes_a_head_held_by_disk
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoPassByTest::test_a_waiter_on_the_same_full_filesystem_does_not_pass
+- id: HJ-IO-ESCAPE
+  statement: The I/O wait ends through an escape after a bounded time when no gated run job holds a slot, and an escape does not restart the clock.
+  since: 8764dc5 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_the_escape_admits_one_job_and_the_next_follows_it
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_no_escape_while_a_run_install_holds_a_slot_of_the_rest_group
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_a_running_lint_does_not_keep_the_escape_shut
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_a_hold_does_not_keep_the_escape_shut
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_memory_pressure_has_no_escape
+- id: HJ-DISK-TIMEOUT
+  statement: A wait for free disk ends with exit 75 after a bounded time, leaves the queue as disk-timeout and keeps no turn.
+  since: 8380cf0 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::DiskTimeoutTest::test_a_disk_wait_ends_with_exit_75_and_no_tombstone
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::DiskTimeoutTest::test_the_clock_restarts_when_the_wait_breaks
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::DiskTimeoutTest::test_a_zero_bound_falls_back_with_one_line
+- id: HJ-IO-FAIL-OPEN
+  statement: With no I/O or disk reading, or a limit at 0, nothing is held back and status says sin lectura.
+  since: 5e3c463 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoAdmissionTest::test_no_reading_never_blocks
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoAdmissionTest::test_a_file_without_a_full_line_never_blocks
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoAdmissionTest::test_without_a_reading_or_with_the_limits_at_zero_the_disk_never_blocks
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoStatusTest::test_a_missing_reading_is_sin_lectura_never_zero
+- id: HJ-IO-STATUS
+  statement: Status prints the I/O reading and the free disk with their limits, why a job would wait and for how long.
+  since: 4c95a49 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoStatusTest::test_status_prints_the_reading_the_limit_and_why_a_job_would_wait
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoStatusTest::test_the_rest_group_line_says_whether_an_install_would_wait
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoStatusTest::test_status_says_for_how_long_the_queue_waits_on_io
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoStatusTest::test_status_says_how_long_the_queue_waits_on_disk
+- id: HJ-WAITS-MEASURED
+  statement: The ledger records the seconds each job waited per block reason, report sums them, and samples carry the I/O pressure and the free disk.
+  since: 1e5afdc 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoLedgerTest::test_the_ledger_knows_why_a_job_waited
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoLedgerTest::test_a_cancelled_job_keeps_its_waits
+  - scripts/toolkit/tests/pieces/test_heavy_job_report.py::WaitsReportTest::test_report_sums_by_reason
+  - scripts/toolkit/tests/pieces/test_heavy_job_samples.py::IoSamplesTest::test_samples_carry_the_disk_and_the_io
+- id: HJ-IMPORT-GUARD
+  statement: Run as a program with a module of its lib missing, heavy-job retries once and exits 70 with one line; loaded as a module it raises.
+  since: fc6376b 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::ImportGuardTest::test_a_missing_module_ends_with_a_clear_message_after_one_retry
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::ImportGuardTest::test_loaded_as_a_module_it_raises_and_re_executes_nothing
+- id: HJ-INSTALL-LIBS-FIRST
+  statement: The installer writes the files under lib before the scripts that import them.
+  since: 3716588 2026-12-12
+  tests:
+  - scripts/toolkit/tests/test_installer.py::LibFirstTest::test_the_library_lands_before_its_script_and_its_hook
+  - scripts/toolkit/tests/test_installer.py::LibFirstTest::test_a_library_installed_as_an_executable_is_still_first

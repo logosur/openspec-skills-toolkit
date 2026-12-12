@@ -132,7 +132,7 @@ Parallel groups:
   `heavy_job_history.py` and `heavy_job_policy.py`: one line with the additive-names rule of R6.1.
   - R6.1, R7. Files: `H`, `global/rules/trabajos-pesados.md`, the three modules under `global/scripts/lib/`.
   - Check: `python3 scripts/validate-toolkit.py`.
-- [ ] 8.2 New entries in `scripts/toolkit/behaviors/heavy-jobs.yaml`, each with its tests: `HJ-IO-PRESSURE-ADMISSION`,
+- [x] 8.2 New entries in `scripts/toolkit/behaviors/heavy-jobs.yaml`, each with its tests: `HJ-IO-PRESSURE-ADMISSION`,
   `HJ-DISK-ADMISSION`, `HJ-IO-ESCAPE`, `HJ-DISK-TIMEOUT`, `HJ-IO-FAIL-OPEN`, `HJ-IO-STATUS`, `HJ-WAITS-MEASURED`,
   `HJ-IMPORT-GUARD`, `HJ-INSTALL-LIBS-FIRST`. Add `scripts/toolkit/apply.py` to its `paths`.
   - R7. Files: `scripts/toolkit/behaviors/heavy-jobs.yaml`.
