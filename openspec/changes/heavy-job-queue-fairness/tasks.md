@@ -211,7 +211,7 @@ Parallel groups:
 
 ## 8. R3: demotion of a full-pool run
 
-- [ ] 8.1 Tests first, in `T/test_heavy_job_fairness.py`:
+- [x] 8.1 Tests first, in `T/test_heavy_job_fairness.py`:
   - `DemotionTest`:
     - `test_a_full_pool_run_gives_back_all_but_one_slot_while_someone_waits`;
     - `test_nobody_waits_nothing_changes`;
@@ -221,7 +221,7 @@ Parallel groups:
     - `test_demotion_happens_once_and_is_in_the_ledger`.
 
   Use `$HEAVY_JOB_DEMOTE_POLL` = 0.2.
-- [ ] 8.2 In `H`:
+- [x] 8.2 In `H`:
   - add the demotion check to `wait_for_exit`, with `flock(LOCK_UN)`, closing the fd, removing the json, rewriting the
     first slot's json, and writing the ledger and the interventions log;
   - filter `fd_holders` by job mark;

@@ -407,5 +407,99 @@ class ReservationTest(QueueCase):
         self.assertEqual(len(lines), 1, out.stderr)
 
 
+
+class DemotionTest(QueueCase):
+    """Design D4: a full-pool run that held every slot for `full_pool_hold_max_min` while somebody waits gives back all
+    its slots but one and runs on; once; a hold never."""
+
+    def setUp(self):
+        super().setUp()
+        self.env['HEAVY_JOB_DEMOTE_POLL'] = '0.2'
+        self.configure(full_pool_hold_max_min=SECOND)
+
+    def slot_json(self, i):
+        try:
+            with open(os.path.join(self.dir, f'slot-{i}.json')) as handle:
+                return json.load(handle)
+        except (OSError, ValueError):
+            return None
+
+    def demoted(self):
+        info = self.slot_json(0)
+        return info if info and info.get('demoted_from') else None
+
+    def test_a_full_pool_run_gives_back_all_but_one_slot_while_someone_waits(self):
+        big, big_marker = self.starter('F', weight=2)
+        self.wait_until(lambda: self.started_at(big_marker), what='F starting')
+        waiter, marker = self.starter('W')
+        self.wait_until(lambda: self.started_at(marker), timeout=20, what='W starting in the slot F gave back')
+        info = self.demoted()
+        self.assertEqual((info['weight'], info['demoted_from'], info['slots']), (1, 2, [0]))
+        self.assertNotEqual(self.slot_json(1)['pid'], info['pid'])
+        self.assertIsNone(big.poll())                     # never signalled: it runs on
+
+    def test_nobody_waits_nothing_changes(self):
+        big, big_marker = self.starter('F', weight=2, sleep=2.5)
+        self.wait_until(lambda: self.started_at(big_marker), what='F starting')
+        time.sleep(1.8)                                   # past full_pool_hold_max_min, several polls
+        self.assertEqual(self.slot_json(0)['weight'], 2)
+        self.assertEqual(self.slot_json(1)['weight'], 2)
+        self.assertEqual(big.wait(timeout=30), 0)
+        self.assertNotIn('demoted', [e['event'] for e in self.events()])
+
+    def test_a_detached_run_is_demoted_too(self):
+        marker = os.path.join(self.tmp, 'started-D')
+        out = self.hj('run', '--detach', '--weight', '2', '--label', 'D', '--', sys.executable, '-c',
+                      f'import time; open({marker!r}, "w").write(repr(time.time())); time.sleep(30)')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        job_id = out.stdout.strip().splitlines()[0]
+        self.wait_until(lambda: self.started_at(marker), what='the detached job starting')
+        waiter, waiter_marker = self.starter('W')
+        self.wait_until(lambda: self.started_at(waiter_marker), timeout=20, what='W starting')
+        info = self.demoted()
+        self.assertEqual((info['demoted_from'], info.get('detached')), (2, job_id))
+        self.assertEqual([e['to'] for e in self.events(job_id) if e['event'] == 'demoted'], [1])
+
+    def test_a_hold_is_never_demoted_and_status_says_no_demote(self):
+        holder = self.spawn('hold', '--weight', '2', '--label', 'emu', '--', 'sleep', '30')
+        self.wait_held(1)
+        waiter, marker = self.starter('W')
+        self.wait_registered(waiter)
+        time.sleep(1.8)
+        self.assertIsNone(self.started_at(marker))
+        self.assertEqual(self.slot_json(0)['weight'], 2)
+        slot = self.status_json()['slots'][0]
+        self.assertTrue(slot['holder']['no_demote'], slot)
+        self.assertIn('no-demote', self.hj('status').stdout)
+        self.assertIsNone(holder.poll())
+
+    def test_status_does_not_list_the_demoted_job_on_a_released_slot(self):
+        big, big_marker = self.starter('F', weight=2)
+        self.wait_until(lambda: self.started_at(big_marker), what='F starting')
+        command_pid = self.slot_json(0)['pid']
+        waiter, marker = self.starter('W')
+        self.wait_until(lambda: self.started_at(marker), timeout=20, what='W starting')
+        slots = self.status_json()['slots']
+        self.assertTrue(slots[1]['held'])
+        self.assertNotIn(command_pid, slots[1]['fd_holders'])
+        self.assertIn(self.slot_json(1)['pid'], slots[1]['fd_holders'])
+        self.assertIn(command_pid, slots[0]['fd_holders'])
+
+    def test_demotion_happens_once_and_is_in_the_ledger(self):
+        big, big_marker = self.starter('F', weight=2)
+        self.wait_until(lambda: self.started_at(big_marker), what='F starting')
+        job = self.slot_json(0)['job_id']
+        first, first_marker = self.starter('W1', sleep=0)
+        self.assertEqual(first.wait(timeout=30), 0, first.stderr.read())
+        second, second_marker = self.starter('W2', sleep=0)
+        self.assertEqual(second.wait(timeout=30), 0, second.stderr.read())
+        time.sleep(1.0)
+        demoted = [e for e in self.events(job) if e['event'] == 'demoted']
+        self.assertEqual([(e['from'], e['to']) for e in demoted], [(2, 1)])
+        with open(self.env['HEAVY_JOB_INTERVENTIONS_LOG']) as handle:
+            self.assertEqual(sum('demoted: job ' + job in line for line in handle), 1)
+        self.assertIsNone(big.poll())
+
+
 if __name__ == '__main__':
     unittest.main()
