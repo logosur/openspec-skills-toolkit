@@ -267,6 +267,8 @@ from heavy_job_classifier import (
     CPU_POOL, LIGHT_KINDS, LIGHT_POOL, _count_test_files, classify_argv, classify_command,
     classify_outside_semaphore, light_kind_of, orphan_test_worker, pool_for,
 )
+import heavy_job_history as history
+import heavy_job_policy as policy
 
 try:
     from toolkit_config import load as _load_raw_config, load_checked as _load_config
@@ -326,6 +328,40 @@ def watch_setting(key):
         ok = isinstance(item, bool) if isinstance(fallback, bool) else _watch_positive(item)
         out[name] = item if ok else _watch_bad(f'{key}.{name}', item, fallback)
     return out
+
+
+# Queue fairness settings (short lane, pass-by, reservation, demotion, kept turn, ledger): checked by
+# lib/heavy_job_policy.py; a wrong value falls back to its default and each warning is printed once per process.
+_FAIRNESS_WARNED = set()
+
+
+def fairness_settings():
+    raw = _load_raw_config('heavy-job')
+    settings = policy.settings(raw if isinstance(raw, dict) else {})
+    for line in settings.warnings:
+        if line not in _FAIRNESS_WARNED:
+            _FAIRNESS_WARNED.add(line)
+            print(f'heavy-job: {line}', file=sys.stderr)
+    return settings
+
+
+def ledger(event, job, **fields):
+    """Append one event of job `job` to the history ledger (lib/heavy_job_history.py). Never raises, never changes the
+    outcome of a job: a failure prints at most one stderr line per process."""
+    if not job:
+        return False
+    try:
+        max_lines = fairness_settings().history_max_lines
+    except Exception:   # noqa: BLE001 - the history must never reach a job
+        max_lines = history.DEFAULT_MAX_LINES
+    return history.append(dict(fields, event=event, job=job), max_lines=max_lines)
+
+
+def job_key(cwd, pool, weight, argv):
+    """The identity of a job for its kept turn and the short lane's ban: its repository (every worktree is one), its
+    pool, its effective weight and the command after `--`. Options such as --label or --max-wait never change it."""
+    text = json.dumps([repo_key(cwd) or '', pool, int(weight or 1), list(argv or [])], separators=(',', ':'))
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]
 
 # 0 = wait as long as needed. A limit would make a queued job die and lose its place.
 DEFAULT_MAX_WAIT = 0
@@ -592,10 +628,13 @@ def read_queue(directory, prune=True):
             continue
         if lock_is_free(path):
             if prune:
-                try:
-                    os.unlink(path)
-                except OSError:
-                    pass
+                if match:
+                    dead_ticket(directory, path, int(match.group(1)))
+                else:
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        pass
             continue
         if not match:
             continue
@@ -610,6 +649,31 @@ def read_queue(directory, prune=True):
     for position, item in enumerate(live, 1):
         item['position'] = position
     return live
+
+
+DEAD_TICKET_PREFIX = '.dead-'
+
+
+def dead_ticket(directory, path, ts):
+    """Delete the ticket of a dead waiter (its lock is free: it was killed, even by SIGKILL) and record that it left the
+    queue unadmitted. The ticket is first renamed to a name of this process, so when two readers find it at once only
+    one of them records it."""
+    taken = os.path.join(os.path.dirname(path), f'{DEAD_TICKET_PREFIX}{os.getpid()}-{os.urandom(3).hex()}')
+    try:
+        os.rename(path, taken)
+    except OSError:
+        return              # somebody else took it, or it is gone
+    try:
+        with open(taken) as handle:
+            info = json.load(handle)
+    except (OSError, ValueError):
+        info = {}
+    try:
+        os.unlink(taken)
+    except OSError:
+        pass
+    if isinstance(info, dict) and info.get('job'):
+        ledger('cancelled', info['job'], reason='dead-ticket')
 
 
 ENQUEUE_RENAME_TRIES = 5
@@ -3177,12 +3241,31 @@ def acquire(weight, max_wait, no_wait, who=None, spec=None, job_id=None):
         print(f'heavy-job: el peso {weight} es mayor que los {n} huecos {POOL_OF[spec["name"]]} de este '
               f'equipo; lo dejo en {n}.', file=sys.stderr)
         weight = n
-    ticket = None if no_wait else enqueue(directory, dict(who or {}, weight=weight, queued=now_iso(),
-                                                          pool=spec['name']))
+    who = dict(who or {})
+    if job_id:
+        who['job'] = job_id
+    who['key'] = job_key(who.get('cwd'), spec['name'], weight, who.get('argv'))
+    ticket = None if no_wait else enqueue(directory, dict(who, weight=weight, queued=now_iso(), pool=spec['name']))
+    _WAITING.clear()
+    _WAITING.update(job=job_id, who=who, pool=spec['name'], weight=weight, ticket=ticket)
+    if ticket is not None:
+        ledger_queued(who, spec['name'], weight, ticket['ts'])
     try:
         return wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec, job_id)
     finally:
         leave_queue(ticket)  # after the slots are stamped, so the next waiter finds them held
+        _WAITING.clear()
+
+
+# The job this process is queueing for, while it waits (the signal handler and the --max-wait exit record its cancel).
+_WAITING = {}
+
+
+def ledger_queued(who, pool, weight, ts):
+    mode = 'detached' if who.get('detached') else who.get('mode')
+    ledger('queued', who.get('job'), key=who.get('key'), pool=pool, kind=who.get('kind'), weight=weight,
+           short=bool(who.get('short')), need=who.get('need'), mode=mode, project=who.get('project'),
+           label=who.get('label') or '', arrival=ts / 1e9, kept_turn=who.get('kept_turn'))
 
 
 def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, job_id=None):
@@ -3243,6 +3326,10 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                         print(f'heavy-job: {slots_text(shown)} {"libres" if len(slots) > 1 else "libre"} tras '
                               f'{int(time.monotonic() - started)} s, adelante.', file=sys.stderr)
                     claim_slots(fds, slots, directory, job_id)
+                    if ticket is None and _WAITING.get('who'):    # --no-wait: it was never queued, it starts now
+                        ledger_queued(_WAITING['who'], spec['name'], weight, time.time_ns())
+                    ledger('admitted', job_id, slots=[spec['offset'] + i for i in slots])
+                    _WAITING.clear()
                     return fds, slots, directory, weight
             for handle in fds:
                 os.close(handle)
@@ -3263,6 +3350,8 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                     why = f'no se puede arrancar ahora, {tail}' if no_wait else f'han pasado {int(elapsed)} s y {tail}'
                 print(f'heavy-job: {why}. Ocupan:', file=sys.stderr)
                 print('\n'.join(lines), file=sys.stderr)
+                if ticket is not None:
+                    left_queue('max-wait')
                 sys.exit(EX_TEMPFAIL)
             if block['reason'] == 'queue':
                 lead = f'{block["text"]}, espero mi turno'
@@ -3407,11 +3496,23 @@ def cloud_stop_note(pid):
         return None
 
 
+def left_queue(reason):
+    """Record that the job this process queues for leaves the queue unadmitted (`reason`: signal, max-wait, cloud,
+    need-timeout). Once: the record is dropped with the waiting state."""
+    if not _WAITING.get('job'):
+        return
+    job = _WAITING['job']
+    _WAITING.clear()
+    ledger('cancelled', job, reason=reason)
+
+
 def stopped_while_waiting(signum, _frame):
     """SIGTERM/SIGINT while queued: say why if cloud-tests stopped it, then leave (the ticket goes with the process)."""
     note = cloud_stop_note(os.getpid())
     if note:
+        left_queue('cloud')
         die(f'heavy-job: parado en la cola: {note}', CLOUD_EXIT)
+    left_queue('signal')
     sys.exit(128 + signum)
 
 
@@ -3794,6 +3895,7 @@ def cmd_guard(args):
         main_gone = main_fd == -1
         main_fd = main_fd if isinstance(main_fd, int) and main_fd >= 0 else None
     idle_delay = GUARD_IDLE_START_S
+    ended = [False]
     while True:
         polled = (launcher_pid is not None and launcher_fd is None) or (bool(main_pid) and not main_gone
                                                                          and main_fd is None)
@@ -3813,15 +3915,18 @@ def cmd_guard(args):
                 if data:
                     return 0                         # the wrapper says the job ended: nothing to stop
                 return guard_stop(args, 'el lanzador murió')
-            return guard_stop(args, 'la sesión que lo lanzó murió')
+            return guard_stop(args, 'la sesión que lo lanzó murió', ended[0])
         if launcher_pid is not None and launcher_fd is None and not pid_exists(launcher_pid):
-            return guard_stop(args, 'la sesión que lo lanzó murió')
+            return guard_stop(args, 'la sesión que lo lanzó murió', ended[0])
         if main_fd is not None and main_fd in ready:
             os.close(main_fd)
             main_fd, main_gone = None, True
         elif main_pid and not main_gone and main_fd is None and not pid_exists(main_pid):
             main_gone = True
         if main_pid and main_gone:
+            if not ended[0]:                         # a held command's end, for the history (its code is unknown)
+                ended[0] = True
+                ledger('ended', args.job_id, code=None, signal=None)
             # the command ended: leave when nothing of the job remains. While the scope still holds another process
             # there is nothing to scan (one small file says so); the look-ups come further apart each time, so a
             # child that outlives the command (a server an emulator leaves) costs next to nothing to wait for.
@@ -3831,8 +3936,10 @@ def cmd_guard(args):
                 idle_delay = min(idle_delay * 2, GUARD_IDLE_MAX_S)
 
 
-def guard_stop(args, why):
+def guard_stop(args, why, ended=False):
     stopped = reap_job(args.job_id, args.state, grace=args.grace, unit=args.unit or None)
+    if args.main_pid and not ended:                  # a held command stopped with the session that launched it
+        ledger('ended', args.job_id, code=None, signal=signal.SIGTERM)
     shown = ', '.join(f'{pid} ({" ".join(argv)[:40]})' for pid, argv in stopped[:6])
     guard_note(args.state, f'{why}: trabajo {args.job_id} parado, {len(stopped)} proceso(s) '
                            + (f'con SIGTERM ({shown})' if stopped else '(ninguno vivo)'))
@@ -4020,9 +4127,11 @@ def cmd_run(args):
         proc = proc or subprocess.Popen(args.cmd, env=env, pass_fds=tuple(fds), preexec_fn=preexec)
     except FileNotFoundError:
         release()
+        ledger('ended', job_id, code=127, signal=None)
         die(f'heavy-job: no encuentro el comando {args.cmd[0]!r}', 127)
     except PermissionError:
         release()
+        ledger('ended', job_id, code=126, signal=None)
         die(f'heavy-job: no se puede ejecutar {args.cmd[0]!r}', 126)
     child['proc'] = proc
     info = build_info(slots, weight, kind, proc.pid, args, 'run', spec)
@@ -4063,7 +4172,9 @@ def cmd_run(args):
     note = cloud_stop_note(os.getpid())
     if note:
         print(f'heavy-job: parado: {note}', file=sys.stderr)
+        ledger('ended', job_id, code=CLOUD_EXIT, signal=-code if code < 0 else None)
         return CLOUD_EXIT
+    ledger('ended', job_id, code=128 - code if code < 0 else code, signal=-code if code < 0 else None)
     return 128 - code if code < 0 else code
 
 
@@ -4102,9 +4213,11 @@ def cmd_hold(args):
         os.execvp(argv[0], argv)
     except FileNotFoundError:
         remove_infos(directory, slots, os.getpid())
+        ledger('ended', job_id, code=127, signal=None)
         die(f'heavy-job: no encuentro el comando {args.cmd[0]!r}', 127)
     except PermissionError:
         remove_infos(directory, slots, os.getpid())
+        ledger('ended', job_id, code=126, signal=None)
         die(f'heavy-job: no se puede ejecutar {args.cmd[0]!r}', 126)
 
 

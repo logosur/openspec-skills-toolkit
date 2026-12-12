@@ -120,7 +120,7 @@ Parallel groups:
 
 ## 5. Settings and ledger wiring (sequential)
 
-- [ ] 5.1 In `global/config/heavy-job.json`, add the keys of design D8 with their defaults.
+- [x] 5.1 In `global/config/heavy-job.json`, add the keys of design D8 with their defaults.
 
   In `H`, add a `fairness_settings()` helper that reads them through `heavy_job_policy.settings`, printing each
   warning once. Then make `H` append the ledger events of design D6:
