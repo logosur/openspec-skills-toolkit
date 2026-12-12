@@ -868,6 +868,27 @@ class TestApiErrors(NudgeTestCase):
         self.assertIn('[session-nudge] Tu turno se corto por un error de la API', json.dumps(s['inbox'].received))
         self.assertFalse(any('DELEGATED' in ln for ln in self.nudge_log()))
 
+    def test_socket_nudge_text_tells_to_carry_on_and_authorises_nothing(self):
+        s = self.session(status='idle', bypass=False, records=[self.api_error(20)])
+        os.remove(os.path.join(self.dirs['app'], 'acct', 'org', s['local'] + '.json'))
+        self.run_cli('stuck', '--send')
+        time.sleep(0.15)
+        self.assertEqual(len(s['inbox'].received), 1)
+        content = s['inbox'].received[0][1]['message']['content']
+        self.assertIn('continua donde lo dejaste', content)
+        self.assertIn('no autoriza commit, push, merge ni despliegue', content)
+
+    def test_socket_nudge_is_sent_once_per_error(self):
+        s = self.session(status='idle', bypass=False, records=[self.api_error(20)])
+        os.remove(os.path.join(self.dirs['app'], 'acct', 'org', s['local'] + '.json'))
+        self.run_cli('stuck', '--send')
+        time.sleep(0.15)
+        self.assertEqual(len(s['inbox'].received), 1)
+        _, out, _ = self.run_cli('stuck', '--send')   # the same error again: already nudged
+        time.sleep(0.15)
+        self.assertEqual(len(s['inbox'].received), 1)
+        self.assertIn('nudged 0 session(s)', out)
+
     def test_api_error_streak_without_an_app_record_stops_after_three(self):
         s = self.session(status='idle', bypass=False, records=[self.api_error(300)])
         os.remove(os.path.join(self.dirs['app'], 'acct', 'org', s['local'] + '.json'))
@@ -880,6 +901,20 @@ class TestApiErrors(NudgeTestCase):
                                      'message': {'role': 'assistant', 'content': err[2]}, **err[1]}) + '\n')
         time.sleep(0.15)
         self.assertEqual(len(s['inbox'].received), 3)
+
+    def test_progress_between_errors_resets_the_streak(self):
+        # the streak counts the socket nudges already sent in a row; a real assistant message between the last
+        # nudge and the next error means the retry worked, so the chain starts over
+        cli, first_error, nudged_at, next_error = 'cli-1', 1000, 2000, 5000
+        state = {f'a:{cli}:{first_error}': nudged_at}
+        no_progress = [{'type': 'assistant', 'isApiErrorMessage': True, '_ts': 3000, 'message': {'content': []}},
+                       {'type': 'user', '_ts': 2500, 'message': {'content': 'nudge'}}]
+        self.assertEqual(N.apierr_streak(state, cli, next_error, no_progress), 1)
+        progress = no_progress + [{'type': 'assistant', '_ts': 4000, 'message': {'content': []}}]
+        self.assertEqual(N.apierr_streak(state, cli, next_error, progress), 0)
+        # progress that came before the nudge does not count: the retry has not shown it works
+        before_nudge = no_progress + [{'type': 'assistant', '_ts': 1500, 'message': {'content': []}}]
+        self.assertEqual(N.apierr_streak(state, cli, next_error, before_nudge), 1)
 
     def test_non_transient_api_error_is_noted_as_what_it_is_not_delegated(self):
         # billing, a client certificate, a 4xx without a type: a retry repeats it, so it is never «DELEGATED revive»
