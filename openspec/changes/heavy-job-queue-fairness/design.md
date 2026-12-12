@@ -290,6 +290,14 @@ about 44 % of the time; about 136 weight-1 jobs with run median about 7.5 min an
 2. under `new`, it is at most 0.5 × the `old` value;
 3. under `new`, no weight-2 job waits more than `reserve_after_min` plus the longest run in the trace.
 
+Implemented in `test_heavy_job_policy.py` (`build_workload`, seed fixed): the weight-2 class is 27 relaunches of about an
+hour (the measured job was killed and relaunched again and again), 20 bursts of arrivals over the 61 h, and the 96
+longer weight-1 jobs have a log-normal run. The burst parameters were chosen by looking at the `old` policy only, until
+its non-ML median wait matched the audit's 27.2 min (the new policy was not consulted); the resulting figures are
+old 27.2 min, new 0.0 min with the defaults, and 11.5 min (ratio 0.42) with the short lane off. No default of D8 was
+tuned. The simulator does not model memory, pressure or the real contention of a demoted job, so `new` is optimistic by
+construction; the fidelity check on the machine (below) is what tells how much.
+
 If (2) fails with the defaults, the implementer tunes the defaults inside their stated meaning and says so; the
 threshold 0.5 is never relaxed. On the machine, once the ledger or the detached directories cover a window,
 `heavy-job report --mode detached --simulate` is run once and its `old` median is compared with the measured median of
