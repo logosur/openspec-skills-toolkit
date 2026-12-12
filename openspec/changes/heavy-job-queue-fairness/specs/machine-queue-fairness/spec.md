@@ -8,8 +8,8 @@
 ### Requirement: Fairness bends arrival order only within stated bounds and never memory admission
 No mechanism SHALL move a waiting ticket ahead of an older one, change a job's weight, or admit a job the memory, settle
 and pressure rules would not admit, except the bounded pass-by, kept turn and demotion of `heavy-job-queue-fairness`.
-A yielded job SHALL take a new ticket at the tail of its pool's queue. Priority SHALL remain only the developer's order
-(`heavy-job priority`, `--priority-order`), and a priority ticket SHALL never be passed nor overtaken by a kept turn.
+A yielded job SHALL take a new ticket at the tail of its pool's queue and SHALL be admitted only by the normal rules.
+Priority SHALL remain only the developer's order (`heavy-job priority`, `--priority-order`), never passed.
 
 #### Scenario: The yielded job goes to the tail
 - **GIVEN** jobs W1 (queued 09:20) and W2 (queued 10:00) waiting, and a resumable holder that yields at 14:00

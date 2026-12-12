@@ -158,9 +158,12 @@ ticket's own rules (its weight against the free slots, `admission_block` with it
 - **Full-pool entry:** a full-pool head F that could start does not claim while some later ticket W with
   `can_start(W)` finds F passable; W starts instead. F becomes reserved at `reserve_after_min` and then enters as soon
   as the slots drain and its admission passes.
-- **Starvation bound of the passed job:** nobody starts ahead of a ticket after it has waited `reserve_after_min`, so
-  its wait is at most `reserve_after_min` plus the remaining run of the jobs that started before that moment (the same
-  bound every waiter has today behind running jobs).
+- **Starvation bound of the passed job:** nobody starts ahead of a ticket after it has waited `reserve_after_min`
+  (passing stops, and a kept turn is stamped after every reserved ticket, D5), so its wait is at most
+  `reserve_after_min` plus the remaining run of the jobs that started before that moment plus the wait of the reserved
+  or priority tickets already ahead of it (the same bound every waiter has today behind running jobs). Two exceptions
+  that exist today stay: a later `--priority-order` ticket goes first, and an active project's job always goes before a
+  paused project's job, so a paused project's ticket has no bound while active work keeps arriving.
 - **Races:** two waiters may evaluate the predicate a few ms apart; the slot flocks still decide who gets which slot
   (all or nothing), so a race changes order at most, never double-books a slot. INFERENCE from `probe_slots`.
 - **Old waiters:** a waiter of the previous version keeps strict head-of-line; it is never passed by a reserved rule it
@@ -195,7 +198,9 @@ when model loading peaks, even when nobody waits).
 
 ## D5 — R4: a re-request keeps its turn
 
-- **Same job:** the key `sha256(json([repo_key(cwd), pool, weight, argv]))[:16]`. The label is not part of it (the
+- **Same job:** the key `sha256(json([repo_key(cwd), pool, weight, argv]))[:16]`, where `weight` is the effective one
+  (after the `ml` default and the clamp) and `argv` is the command after `--`, so options such as `--label`,
+  `--max-wait` or `--detach` never change it. The label is not part of it (the
   measured relaunches changed only their labels); the repository, not the `project` basename, identifies the project;
   two worktrees of one repository running the same argv share the key, which is the same project.
 - **Tombstone:** `<pool dir>/tombstones/<key>.json` = `{key, original_ts, cancelled_ts, restores, reason}`. Written
@@ -207,8 +212,13 @@ when model loading peaks, even when nobody waits).
 - **Consumed** at enqueue, before the ticket is written: a tombstone of the key with `now − cancelled_ts ≤
   keep_turn_window_min` (60) and `restores < keep_turn_max_restores` (3) is taken by renaming it to a unique name (the
   first rename wins; a loser enqueues normally), then deleted. The new ticket's stamp is `original_ts`, but never older
-  than the newest live developer-priority ticket of the pool + 1 ns; its json carries `kept_turn: {original_ts,
-  restores}` so a later cancel keeps the same origin. An expired tombstone is deleted and recorded as `turn-lost`.
+  than the newest live ticket of the pool that is a developer-priority ticket **or already reserved** (D3) + 1 ns; its
+  json carries `kept_turn: {original_ts, restores}` so a later cancel keeps the same origin. An expired tombstone is
+  deleted and recorded as `turn-lost`.
+- **Why the reserved clamp:** without it, a restored ticket could land ahead of a ticket that is already reserved, and
+  any number of keys, each up to `keep_turn_max_restores` times, could keep doing so, which would break the bound of D3.
+  With the clamp a restored job still goes ahead of every non-reserved waiter that arrived after it, which is the turn
+  it lost.
 - Paused ordering is applied after stamps (`waiters_ahead`), so a paused project's restored job still waits behind the
   active ones. Waiters of older code see the restored ticket in front by its name, as with `move_to_front`.
 
