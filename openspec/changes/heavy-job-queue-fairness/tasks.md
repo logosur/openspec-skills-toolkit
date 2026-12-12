@@ -330,18 +330,18 @@ Parallel groups:
 
 ## 12. Docs, module and rule
 
-- [ ] 12.1 Update the docstring of `H`:
+- [x] 12.1 Update the docstring of `H`:
   - queue: pass-by, reservation, kept turn, demotion and the short lane;
   - `--need-memory`, `--short` and exit 80;
   - `report`.
-- [ ] 12.2 Update `global/rules/trabajos-pesados.md`, generic and in the rule's language:
+- [x] 12.2 Update `global/rules/trabajos-pesados.md`, generic and in the rule's language:
   - `--short` for a single test under 5 min;
   - `--need-memory` instead of `heavy-job memory --wait` inside a job;
   - that a queued job cancelled and requested again keeps its turn for 60 min;
   - `heavy-job report`.
 
   The machine's detailed rule text (`~/.claude/rules-detail/`) is outside the repository and is not edited here.
-- [ ] 12.3 Add `lib/heavy_job_policy.py` and `lib/heavy_job_history.py` to `files:` in
+- [x] 12.3 Add `lib/heavy_job_policy.py` and `lib/heavy_job_history.py` to `files:` in
   `global/modules/heavy-jobs.yaml`.
   - Files: `H`, `global/rules/trabajos-pesados.md`, `global/modules/heavy-jobs.yaml`.
   - Check:
