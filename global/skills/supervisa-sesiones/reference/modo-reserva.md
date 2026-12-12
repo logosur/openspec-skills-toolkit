@@ -18,7 +18,8 @@
 
 Durante un episodio la supervisora solo la despiertan las señales de esta tabla y el aviso de que cambió la skill
 (`cambios.md`). Ninguna otra: una sesión hija que termina su turno, un error de conexión o el plazo del vigilante no
-la despiertan. Las filas completas están en `vigilancia.md`.
+la despiertan. Las filas completas están en `vigilancia.md`. La señal llega igual si el aviso de fin de tarea solo
+nombra el fichero de salida del vigilante: el freno lee su última línea y abre el turno una vez.
 
 | Despertar | El turno |
 |---|---|
@@ -97,6 +98,8 @@ desarrollador no se mueven.
      «la comprobación necesitara internet».
    - `blocked credential` («Not logged in», 401, 403): la reserva no tiene una credencial utilizable. Reencolar no
      sirve; se anota como límite duro (credencial nueva o corregida) y `fallback-mode doctor` dice qué falta.
+     `fallback-mode status` lo dice también («credential REJECTED», con el run y la hora) hasta que un run entra, y
+     el dueño ya recibió un aviso: la supervisora no le escribe otro.
    - `check_failed`: el modelo terminó bien y su comprobación falló.
    - `pending credit_refused` también cubre el HTTP 429 «usage limit reached» de un proveedor, si la configuración lo
      declara (`credit_refusal_pattern`: `{"statuses": [402, 429], "body_regex": "usage limit reached"}`).
