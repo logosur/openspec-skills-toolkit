@@ -67,7 +67,7 @@ Parallel groups:
   (defaults; 0 and a string for the two durations fall back with one stderr line; fractions accepted).
   - R3.5, R7. Files: `H`, `global/config/heavy-job.json`, `T/test_heavy_job_io.py`.
   - Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_heavy_job_io -k IoSettingsTest`.
-- [ ] 5.2 I/O reading: new `io_reading()` parses `/proc/pressure/io` (or `$HEAVY_JOB_IO_PRESSURE`) with
+- [x] 5.2 I/O reading: new `io_reading()` parses `/proc/pressure/io` (or `$HEAVY_JOB_IO_PRESSURE`) with
   `parse_pressure_file`, returns `full` and `some` avg60 and the source, or no reading. Class `IoReadingTest`: a fake
   file, a missing file, a file without a `full` line.
   - R1.1, R1.2, R7. Files: `H`, `T/test_heavy_job_io.py`.

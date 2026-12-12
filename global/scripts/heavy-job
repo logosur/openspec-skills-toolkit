@@ -2057,6 +2057,20 @@ def io_settings():
     return values
 
 
+IO_PRESSURE_FILE = '/proc/pressure/io'
+
+
+def io_reading():
+    """The system I/O pressure the I/O rule looks at: {'some_avg60', 'full_avg60', 'source'} (a value the file does not
+    have is None), or None when the file cannot be read ($HEAVY_JOB_IO_PRESSURE replaces /proc/pressure/io: tests)."""
+    path = os.environ.get('HEAVY_JOB_IO_PRESSURE') or IO_PRESSURE_FILE
+    found = parse_pressure_file(path)
+    if not found:
+        return None
+    return {'some_avg60': found['some'].get('avg60'), 'full_avg60': (found.get('full') or {}).get('avg60'),
+            'source': path}
+
+
 # --------------------------------------------------------------------------------------------------------
 # Memory samples (`sample`, `samples`): one line per watchdog pass, to see what the machine really holds
 # --------------------------------------------------------------------------------------------------------

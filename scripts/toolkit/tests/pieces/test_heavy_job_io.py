@@ -160,5 +160,41 @@ class IoSettingsTest(IoCase):
         self.assertEqual(len(err.strip().splitlines()), 3, err)
 
 
+class IoReadingTest(IoCase):
+    """R1.1, R1.2, R7: the I/O reading is `/proc/pressure/io` (`$HEAVY_JOB_IO_PRESSURE` in tests), `full` and `some` avg60; a
+    missing or unreadable file is no reading."""
+
+    def reading(self):
+        hj = self.module()
+        with mock.patch.dict(os.environ, self.env):
+            return hj.io_reading()
+
+    def test_a_fake_file_gives_both_avg60_values_and_its_source(self):
+        self.set_io(full=45.5, some=72.25)
+        self.assertEqual(self.reading(), {'some_avg60': 72.25, 'full_avg60': 45.5, 'source': self.io_file})
+
+    def test_a_missing_file_is_no_reading(self):
+        self.assertIsNone(self.reading())
+
+    def test_without_the_variable_the_system_file_is_read(self):
+        self.env.pop('HEAVY_JOB_IO_PRESSURE')
+        hj = self.module()
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(hj, 'parse_pressure_file',
+                                                                      return_value=None) as parse:
+            os.environ.pop('HEAVY_JOB_IO_PRESSURE', None)
+            self.assertIsNone(hj.io_reading())
+        parse.assert_called_once_with('/proc/pressure/io')
+
+    def test_a_file_without_a_full_line_has_no_full_value(self):
+        with open(self.io_file, 'w') as handle:
+            handle.write('some avg10=1.00 avg60=3.00 avg300=0.00 total=1\n')
+        self.assertEqual(self.reading(), {'some_avg60': 3.0, 'full_avg60': None, 'source': self.io_file})
+
+    def test_a_file_that_is_not_pressure_text_is_no_reading(self):
+        with open(self.io_file, 'w') as handle:
+            handle.write('nothing useful\n')
+        self.assertIsNone(self.reading())
+
+
 if __name__ == '__main__':
     unittest.main()
