@@ -43,13 +43,21 @@ def _backup_dir(target: Path, stamp: str) -> Path:
     return path
 
 
+def _lib_first(action) -> int:
+    """0 for a create or update whose destination has a `lib` directory in its path, else 1. Sorting by it is stable, so
+    each group keeps the plan's order (and the removals, which the plan puts last, stay last). The files under `lib` are
+    the modules the scripts import: written first, a script started during the install never meets a new script over old
+    modules. (The exec bit cannot tell a module from a program: some modules are installed 0755.)"""
+    return 0 if action.kind in ('create', 'update') and 'lib' in Path(action.dest).parts[:-1] else 1
+
+
 def install(plan: Plan, toolkit_version: str) -> dict:
     target = plan.target
     stamp = time.strftime('%Y%m%d-%H%M%S')
     previous = plan.previous
     originals: dict[str, str | None] = dict(previous.get('originals', {}))
     backup_dir = _backup_dir(target, stamp)
-    for action in plan.actions:
+    for action in sorted(plan.actions, key=_lib_first):
         dest, path = action.dest, target / action.dest
         if action.kind == 'create':
             originals.setdefault(dest, None)

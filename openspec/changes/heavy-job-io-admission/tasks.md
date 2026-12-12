@@ -38,7 +38,7 @@ Parallel groups:
 
 ## 2. Installer order (P1)
 
-- [ ] 2.1 Test first in `scripts/toolkit/tests/test_installer.py`, class `LibFirstTest`: patch `apply.write_atomic` to
+- [x] 2.1 Test first in `scripts/toolkit/tests/test_installer.py`, class `LibFirstTest`: patch `apply.write_atomic` to
   record its paths; install a fake module with `scripts/heavy-job`, `scripts/lib/heavy_job_policy.py`,
   `hooks/heavy-job-gate` and a `0755` `scripts/lib/x.py`. Both scenarios of the `global-install` delta. Then make
   `apply.install` run its create and update actions in two passes, those with a `lib` path component first.
