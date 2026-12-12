@@ -56,7 +56,7 @@ Parallel groups:
 
 ## 3. Policy module and simulator (P1)
 
-- [ ] 3.1 Tests first, in the new file `T/test_heavy_job_policy.py`. They use pure data, with no processes and no files:
+- [x] 3.1 Tests first, in the new file `T/test_heavy_job_policy.py`. They use pure data, with no processes and no files:
   - `PassableTest`:
     - `test_a_fresh_waiter_passes_nobody`;
     - `test_a_long_waiter_passes_a_head_whose_weight_does_not_fit`;
@@ -76,7 +76,7 @@ Parallel groups:
     - `test_new_policy_halves_the_non_ml_median_wait` (new ≤ 0.5 × old);
     - `test_a_full_pool_job_waits_at_most_reserve_plus_longest_run`;
     - `test_short_jobs_over_the_limit_are_stopped_in_the_simulation`.
-- [ ] 3.2 Write the new file `global/scripts/lib/heavy_job_policy.py`. It holds:
+- [x] 3.2 Write the new file `global/scripts/lib/heavy_job_policy.py`. It holds:
   - `Ticket` (dataclass: `ts`, `weight`, `pool`, `priority`, `need`, `repo`, `short`);
   - `settings(raw) -> Settings` (defaults and fallbacks of design D8, with a list of warnings);
   - `reserved(t, now, s)`;
