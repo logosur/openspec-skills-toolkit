@@ -128,7 +128,8 @@ def settings(raw):
 class Ticket:
     """A waiter of a queue. `ts` is its arrival stamp in seconds (the restored one for a kept turn); `priority` is the
     developer's order; `need` the declared memory need in percent of the RAM (or None); `repo` the repository key;
-    `short` whether it asked for the short lane."""
+    `short` whether it asked for the short lane; `cwd` the working directory of its job (the live admission checks the free
+    disk of the waiter's own filesystem with it; the policy and the simulator ignore it)."""
     ts: float
     weight: int
     pool: str = CPU
@@ -136,6 +137,7 @@ class Ticket:
     need: float = None
     repo: str = ''
     short: bool = False
+    cwd: str = ''
 
 
 def waited(t, now):

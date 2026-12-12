@@ -55,7 +55,7 @@ Parallel groups:
 
 ## 4. Policy ticket (P1)
 
-- [ ] 4.1 Test first in `T/test_heavy_job_policy.py`: `Ticket(ts=0, weight=1)` has `cwd == ''`, and `simulate` gives the
+- [x] 4.1 Test first in `T/test_heavy_job_policy.py`: `Ticket(ts=0, weight=1)` has `cwd == ''`, and `simulate` gives the
   same results for a trace whether its tickets carry a `cwd` or not. Then add the optional field.
   - R2. Files: `global/scripts/lib/heavy_job_policy.py`, `T/test_heavy_job_policy.py`.
   - Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_heavy_job_policy`.

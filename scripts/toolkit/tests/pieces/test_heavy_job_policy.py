@@ -301,6 +301,27 @@ class SimulationTest(unittest.TestCase):
         self.assertEqual(old[0].end - old[0].start, 900)
 
 
+class TicketCwdTest(unittest.TestCase):
+    """R2: a ticket may carry the working directory of its job (the live admission asks the waiter's own filesystem); the
+    policy and the simulator ignore it."""
+
+    def test_the_default_is_an_empty_directory(self):
+        self.assertEqual(policy.Ticket(ts=0, weight=1).cwd, '')
+
+    def test_it_is_part_of_the_ticket_without_changing_the_decisions(self):
+        plain, placed = ticket(12), policy.Ticket(ts=NOW - 12 * MIN, weight=1, cwd='/some/dir')
+        head = ticket(20, weight=2)
+        self.assertEqual(policy.passable(head, plain, NOW, DEFAULTS, ALWAYS, pool_size=2),
+                         policy.passable(head, placed, NOW, DEFAULTS, ALWAYS, pool_size=2))
+        self.assertEqual(policy.reserved(plain, NOW, DEFAULTS), policy.reserved(placed, NOW, DEFAULTS))
+
+    def test_simulate_gives_the_same_results_with_or_without_a_cwd(self):
+        trace = build_workload(bursts=3, ml_runs=2)[:25]
+        placed = [dict(item, cwd=f'/work/{item["project"]}') for item in trace]
+        for name in ('old', 'new'):
+            self.assertEqual(policy.simulate(trace, name, DEFAULTS), policy.simulate(placed, name, DEFAULTS))
+
+
 class SimulatorMechanicsTest(unittest.TestCase):
     def test_old_policy_keeps_head_of_line(self):
         trace = [job(0, 1000, project='a'), job(1, 1000, project='b'), job(2, 1000, weight=2, kind='ml', project='c'),
