@@ -88,7 +88,7 @@ $HEAVY_JOB_SCOPE_LAUNCHER (`auto`, `systemd`, `none`) and $HEAVY_JOB_SYSTEMD_RUN
     - `--detach` starts no guard. The guard blocks on descriptors: it spends no CPU waiting. What it did is in
       $HEAVY_JOB_DIR/guard.log.
 
-Pressure admission (compile-and-test pool only): a job also waits while the memory pressure of the user's service
+Pressure admission (the compile-and-test pool and the short lane; the rest group never waits for it): a job also waits while the memory pressure of the user's service
 cgroup (`user@<uid>.service/memory.pressure`, PSI `some avg10`, the cgroup systemd-oomd watches; /proc/pressure/memory
 when it cannot be read) is above `admission_psi_some_max_pct` (config, 25), or while the app's scopes (`memory.current`
 of the cgroups matching `app_scope_globs` under that cgroup) use more of MemTotal than `admission_app_scope_max_pct`
@@ -97,6 +97,37 @@ from the sessions alone is the risk, and avg10 falls within seconds once stalls 
 `status --json` has `pressure`. The wait has no cap and no automatic skip, but `status` says for how many minutes the
 queue has waited on pressure (`admission.pressure_wait`, from $HEAVY_JOB_DIR/pressure-wait.json). Tests: $HEAVY_JOB_USER_PRESSURE (a pressure file) and $HEAVY_JOB_CGROUP_ROOT (a fake
 user service cgroup).
+
+I/O and disk admission (config keys, all off by default): a job also waits while the system's I/O pressure
+(/proc/pressure/io, `full` avg60) is above `admission_io_full_max_pct` (0 = off; the limit is exclusive), and while the
+filesystem of its working directory or $HOME has less free space than `admission_disk_min_free_gib` or
+`admission_disk_min_free_pct` (each 0 = off; free space is what an unprivileged writer can use, one reading per device).
+The I/O rule holds the compile-and-test pool, the short lane and, in the rest group, installs only (the command decides,
+not `--kind`: `--kind gate -- npm ci` is gated, a typecheck, a lint or a light command never is); the disk rule holds every
+group. Both apply with or without other jobs running, and the developer's priority (`--priority-order`) puts a job
+first in its queue without lifting them. No reading, no block: `status` says «sin lectura». A reserved head of the cpu
+queue held by one of them keeps short jobs out (reason `reserved`), as for memory. The two waits end differently:
+  - I/O has an escape: once the queue has waited on `io-pressure` for `admission_io_escape_after_min` (20, above 0;
+    $HEAVY_JOB_DIR/io-wait.json) a waiter allowed to probe is admitted when no `run` job that the I/O rule gates holds a
+    slot (a held slot without a json counts as one; a `hold` and an ungated rest-group job do not). It prints one stderr
+    line, the ledger says `io_escape: true` and the other rules still apply. Only an admission that passed the rule restarts
+    the clock; an escape does not, so the next waiter escapes at its next poll. Two waits of different groups can escape in
+    the same poll (one extra job, once), and several `hold`s admitted that way do not close the escape: both are accepted.
+    Memory pressure has no escape.
+  - disk has a bound: a waiter held by `disk` for `admission_disk_max_wait_min` (30, above 0) without a break exits 75 naming
+    the filesystem, with the cancellation `disk-timeout` and no tombstone ($HEAVY_JOB_DIR/disk-wait.json is for `status`).
+`status` prints the I/O reading and the free space with their limits, why a job would wait (`io-pressure` or `disk`), whether
+an install of the rest group would, and for how long the queue has waited (`admission.io_wait`, `admission.disk_wait`;
+`status --json` has `io` and `disk`). The ledger's `admitted` and `cancelled` carry `waits` (seconds per block reason);
+`report` sums them (`waits`, `io_escapes`, `disk_timeouts`) and `sample` records `io_some_avg60`, `io_full_avg60`,
+`disk_home_free_gib` and `disk_home_free_pct`, which `samples` summarises: that is how to calibrate the limits. Tests:
+$HEAVY_JOB_IO_PRESSURE (a pressure file) and $HEAVY_JOB_DISK_FAKE (a JSON {realpath: {avail_bytes, total_bytes, dev}}); the
+test sandbox points both at missing paths.
+
+Half-done installs: run as a program, a failed import of one of its modules waits $HEAVY_JOB_IMPORT_RETRY_S (1 s) and runs
+the script again once ($HEAVY_JOB_IMPORT_RETRIED); a second failure prints one line naming the module and exits 70. The
+installer writes the files under `lib/` first. Loaded as a module it raises the ImportError. So that an old script keeps
+working with new modules, a name of `heavy_job_*.py` is removed or renamed only one release after the script stopped using it.
 
 Memory samples: `heavy-job sample` appends one JSON line (user PSI some/full avg10, RAM, swap, the app scopes' size,
 anon and swap, the number and RSS of this uid's processes named `claude`, held slots and live heavy-job units) to
@@ -261,7 +292,7 @@ parent does not reap them). `--need` outside 0-100, or need + reserve above 100 
      decides with its documented sources and, if they do not settle it, its decision panel.
   5. UNKNOWN (3): no verdict; the step is not taken as if it were GO.
 
-Exit codes: 0 ok (`memory`: GO), 2 usage error, 3 `memory` could not read the memory (UNKNOWN), 77 an app build (the command produces an APK, AAB, IPA or native app) in a project
+Exit codes: 0 ok (`memory`: GO), 2 usage error, 70 an import of the script failed twice (half-done install; for a detached job `wait` also gives 70 to a runner that died), 3 `memory` could not read the memory (UNKNOWN), 77 an app build (the command produces an APK, AAB, IPA or native app) in a project
 that is not excluded from the cloud: apps are built in the cloud (`cloud-tests build`), never on this machine, 76 the same
 suite on the same code runs or already passed in the cloud (wait for that run), 79 the project's full suite when the change
 reaches only some tests (run those, `cloud-tests affected --worktree`; CLOUD_TESTS_FULL_WHY='<reason>' runs it), 75 no slot or older waiters (--no-wait, or --max-wait S elapsed; by default it waits without limit), or `memory` WAIT, 126/127 the

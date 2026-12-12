@@ -89,6 +89,14 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   trabajo en su scope: pone la propiedad `ManagedOOMPreference` y escribe el atributo `user.oomd_avoid` del cgroup (la
   propiedad sola no lo crea), lo lee de vuelta y solo dice «aplicado» si está; `oom-avoid status` dice por unidad si es
   efectivo y por qué, y que lo comprobado es el atributo y su dueño, no que oomd lo respete bajo presión.
+- **Presión de E/S y disco libre (apagadas por defecto):** `admission_io_full_max_pct` (PSI `full` avg60 de
+  `/proc/pressure/io`), `admission_disk_min_free_gib` y `admission_disk_min_free_pct` (espacio libre de la carpeta del
+  trabajo y de `$HOME`) hacen esperar a compilar y tests, al carril corto y, en el resto, a las instalaciones (decide el
+  comando, no `--kind`); el disco vale para todos. La espera por E/S tiene salida de emergencia a los
+  `admission_io_escape_after_min` (20) si no corre ningún `run` que esa regla frene, con una línea en stderr y
+  `io_escape` en el registro; la del disco tiene tope: a los `admission_disk_max_wait_min` (30) sale con 75 y no deja
+  turno. Sin lectura no se bloquea (`status` dice «sin lectura»). `heavy-job samples` y `heavy-job report` (`waits`,
+  `io_escapes`, `disk_timeouts`) dan los datos para calibrar los límites.
 - **Ningún proceso sobrevive a su trabajo:** todo proceso de un trabajo lleva su marca (`HEAVY_JOB_ID`) y, al terminar
   o al pararlo (`run`, también `--detach`), `heavy-job` para los que queden vivos. Cuentan también los que pierden la
   marca (un navegador de Playwright arranca con su propio entorno): los que cuelgan del trabajo y, con `--detach`, los

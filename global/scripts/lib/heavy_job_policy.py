@@ -18,10 +18,14 @@ Units: a ticket's `ts` and every `now` are seconds on one clock (the live code c
 `*_min`, `*_h` and `*_s` settings keep the units of their names, and the `*_s` properties of `Settings` give seconds.
 
 `can_start(ticket)` is a callback of the caller: it applies the ticket's own rules (its weight against the free slots,
-the memory and pressure admission with its weight, its declared memory need) and says whether the ticket could start
+the memory, I/O and disk admission with its weight and its working directory, its declared memory need) and says whether the ticket could start
 right now. The policy never evaluates those rules itself.
 
 Only the cpu pool passes: the light pool and the short lane keep their FIFO.
+
+Compatibility rule (design heavy-job-io-admission D10): the installer writes `lib/` before the scripts, so an old script
+may briefly meet new modules. A name this module exports is removed or renamed only one release after the scripts
+stopped using it; new names are additive.
 """
 import heapq
 import itertools

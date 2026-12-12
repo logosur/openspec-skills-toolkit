@@ -22,6 +22,10 @@ kept_turn), `admitted` (slots, waits, io_escape), `demoted` (from, to), `oversta
 `kept-turn` and `turn-lost` (key, gap_s). Every line has `event`, `job` and `t` (epoch seconds). `waits` is a dict of
 seconds the job waited per block reason (`queue`, `slots`, `io-pressure`, `disk`, ...) and `io_escape` is true when the
 job entered through the I/O escape; a line without them folds to `{}` and False.
+
+Compatibility rule (design heavy-job-io-admission D10): the installer writes `lib/` before the scripts, so an old script
+may briefly meet new modules. A name this module exports is removed or renamed only one release after the scripts
+stopped using it; new names are additive.
 """
 import fcntl
 import json

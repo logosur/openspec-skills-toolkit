@@ -125,7 +125,7 @@ Parallel groups:
 
 ## 8. Documentation and contract (P2)
 
-- [ ] 8.1 Docstring of `H`: the «Pressure admission» paragraph (also correct «compile-and-test pool only»: the short
+- [x] 8.1 Docstring of `H`: the «Pressure admission» paragraph (also correct «compile-and-test pool only»: the short
   lane waits too), a new «I/O and disk admission» paragraph, the new environment variables and exit 70.
   `global/rules/trabajos-pesados.md`: one bullet with the two rules, their keys (off by default), the escape and the
   disk bound, and `samples`/`report` for calibration. The docstrings of `heavy_job_classifier.py`,
