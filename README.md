@@ -544,7 +544,7 @@ By default only the tests a change reaches run. The recipe's `affected` section 
 
 `request` first runs the recipe's `preflight` (the validator and the privacy check, a few seconds) in the checkout that asks, and queues the run only when they pass. The cloud session checks out the exact pushed commit, runs `scripts/cloud/setup.sh` (installs `socat`, `sqlite3`, `zstd`, `bubblewrap` and PyYAML only when missing) and then the suite. The same code and command are never run twice: a finished run is reused and one in flight is waited for. Only the validator and the privacy check are meant to run on a laptop; the `discover` suite and `try.sh` are heavy, and a cloud result for the same tree already stands for them.
 
-The runner publishes each result as `runs/<run>.json` on the branch `cloud-tests-results`, and that branch is public. Results are redacted before they are published: email addresses become `<email>`, public IP addresses `<ip>` and home paths `~/`. The runner's kit does it (`cloud_tests_kit.py redact`), and `cloud-tests` redacts again what it reads back, older files included.
+The runner publishes each result as `runs/<run>.json` on the branch `cloud-tests-results`, and that branch is public. Results are redacted before they are published: email addresses become `<email>`, public IP addresses `<ip>` and home paths `~/` (a home directory inside another path keeps its surroundings: `/tmp/x/home/<user>/y`); any other dotted quad the repository's privacy scanner flags (reserved, out of range) becomes `<ip>` too. The runner's kit does it (`cloud_tests_kit.py redact`), and `cloud-tests` redacts again what it reads back, older files included.
 
 ### Behaviour contracts: what worked keeps working
 
