@@ -307,6 +307,17 @@ the same window (fidelity of the simulator, recorded as evidence, not a gate).
 counts them) and whether the real gap between cancel and re-request falls inside 60 min (the report counts kept and
 lost turns).
 
+**Fidelity check on the machine (2026-12-12).** `heavy-job report --mode detached --hours 72 --simulate` over the 72 h
+ending 2026-12-12 06:13 (+01:00): 297 detached jobs, 187 of them finished in the build-and-test group. Almost the whole
+window precedes the install (06:12), so it measures the old policy. Measured: median wait of the group 18.91 min
+(n=203); median wait of the non-ML jobs 22.71 min (n=167), a ratio of 0.835 against the 27.2 min baseline. Simulator,
+live configuration at the time of the run (1 slot since 2026-12-12 03:25): old 69.48 min, new 48.27 min, ratio 0.695.
+Simulator with 2 slots (`HEAVY_JOB_SLOTS=2`, what the machine had during the whole window except its last 3 h): old
+9.7 min, new 0.0 min. Neither simulated old median falls within ±30 % of the measured one: with 2 slots the simulator
+is 57 % below 22.71 min, with 1 slot it is 3.06 times above it. Reading (inference): the real window ran with 2 slots
+plus memory and pressure waits that the simulator does not model, which is why the measured value lies between the two.
+This is evidence, not a gate; acceptance stays task 15.1 after 48 h.
+
 ## D8 — Configuration (`heavy-job` piece)
 
 | key | default | meaning (0 turns it off unless said) |
