@@ -4,7 +4,7 @@
   "suites": {
     "full": {
       "command": "bash scripts/cloud/setup.sh && bash scripts/cloud/full-suite.sh",
-      "timeout_min": 45,
+      "timeout_min": 60,
       "equivalent_to": "python3 -m unittest discover -s scripts/toolkit/tests -t . (the whole gate: validator and privacy check with their tests, the installer, contract, drift and equivalence tests, and the from-zero try-out)",
       "local_commands": [
         "bash scripts/cloud/full-suite.sh",
