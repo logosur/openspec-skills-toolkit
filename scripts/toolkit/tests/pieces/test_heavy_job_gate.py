@@ -208,6 +208,24 @@ class GateTest(GateHelpers, unittest.TestCase):
         self.assertEqual(len(self.read_log('decisions.log').splitlines()), 2)
 
 
+class MemoryWaitInSlotTest(GateHelpers, unittest.TestCase):
+    """A memory wait wrapped in a slot holds the slot idle: denied, naming `--need-memory` (design D1.4)."""
+
+    def test_a_wrapped_memory_wait_is_denied_naming_need_memory(self):
+        line = "heavy-job run --kind ml -- sh -c 'timeout 900 heavy-job memory --need 20 --wait && python serve.py'"
+        reason = self.assert_denied(self.bash(line))
+        self.assertIn('--need-memory', reason)
+        self.assertIn('kind=memory-wait', self.read_log('decisions.log'))
+
+    def test_need_memory_form_is_allowed(self):
+        self.assert_allowed(self.bash('heavy-job run --kind ml --need-memory 20 -- python serve.py'))
+
+    def test_a_standalone_memory_wait_is_allowed(self):
+        self.assert_allowed(self.bash('heavy-job memory --need 20 --wait --max-wait 600'))
+        self.assert_allowed(self.bash('timeout 900 heavy-job memory --need 20 --wait && heavy-job run --kind ml -- '
+                                      'python serve.py'))
+
+
 if __name__ == '__main__':
     unittest.main()
 

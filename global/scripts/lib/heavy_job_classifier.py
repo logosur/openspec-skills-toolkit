@@ -633,6 +633,42 @@ def _loop_counts(header):
     return False
 
 
+def _memory_wait_in(argv, inside, depth):
+    """True if this simple command (unwrapped through the usual wrappers and shells) runs `heavy-job memory … --wait`
+    while `inside` a `heavy-job run|hold -- CMD`, or is a `heavy-job run|hold -- CMD` whose CMD does."""
+    if depth > MAX_DEPTH:
+        return False
+    for _ in range(40):
+        argv = _strip_leading(argv)
+        if not argv:
+            return False
+        prog = _base(argv[0])
+        if prog == 'heavy-job':
+            if argv[1:2] == ['memory']:
+                return inside and '--wait' in argv[2:]
+            if argv[1:2] and argv[1] in ('run', 'hold') and '--' in argv:
+                inside = True
+                argv = argv[argv.index('--') + 1:]
+                continue
+            return False
+        step = _wrapper_step(prog, argv[1:]) or _interpreter_step(prog, argv[1:])
+        if step is None or step[0] in ('light', 'hit'):
+            return False
+        if step[0] == 'cmd':
+            return any(_memory_wait_in(sub, inside, depth + 1) for sub in _split_commands(step[1]))
+        argv = step[1]
+        if len(argv) == 1 and re.search(r'\s', argv[0]):  # `ddev exec "a && b"`
+            return any(_memory_wait_in(sub, inside, depth + 1) for sub in _split_commands(argv[0]))
+    return False
+
+
+def memory_wait_in_slot(command):
+    """True when a real `heavy-job run|hold … -- CMD` of this shell line wraps a command that runs
+    `heavy-job memory … --wait`: the wait would keep the slot from everybody while nothing runs. heavy-job-gate denies
+    it and names `run --need-memory`, which waits in the queue instead. A standalone `heavy-job memory --wait` is fine."""
+    return any(_memory_wait_in(argv, False, 0) for argv in _split_commands(command))
+
+
 def _runs_heavy_job(text, depth=0):
     """True if a simple command of this shell text really runs `heavy-job run|hold`: the script gates itself."""
     if depth > MAX_DEPTH:

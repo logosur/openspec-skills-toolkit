@@ -638,11 +638,16 @@ def read_queue(directory, prune=True):
             continue
         if not match:
             continue
-        try:
-            with open(path) as handle:
-                info = json.load(handle)
-        except (OSError, ValueError):
-            info = {}
+        info = {}
+        for attempt in range(3):     # a waiter rewrites its ticket in place (update_ticket): read it again
+            try:
+                with open(path) as handle:
+                    info = json.load(handle)
+                break
+            except OSError:
+                break
+            except ValueError:
+                time.sleep(0.01)
         live.append({'ts': int(match.group(1)), 'pid': int(match.group(2)), 'path': path,
                      'info': info if isinstance(info, dict) else {}})
     live.sort(key=lambda item: (item['ts'], item['pid']))
@@ -2723,7 +2728,8 @@ def queue_entry(item):
             'project': info.get('project'), 'weight': info.get('weight', 1), 'mode': info.get('mode'),
             'queued': info.get('queued'), 'argv': info.get('argv') or [], 'paused': paused_cwd(info.get('cwd')),
             'priority': info.get('priority') if isinstance(info.get('priority'), dict) else None,
-            'detached': info.get('detached'), 'cwd': info.get('cwd')}
+            'detached': info.get('detached'), 'cwd': info.get('cwd'), 'job': info.get('job'),
+            'reason': info.get('reason'), 'need': info.get('need')}
 
 
 def queue_in_turn_order(queue):
@@ -2751,6 +2757,8 @@ def queue_line(entry, numbered=True):
         parts.append(f'(PRIORIDAD por orden del desarrollador: «{entry["priority"].get("order") or ""}»)')
     if entry.get('detached'):
         parts.append(f'(desacoplado {entry["detached"]})')
+    if entry.get('reason') == 'need-memory':
+        parts.append(f'(espera la memoria que declaró: --need-memory {entry.get("need") or 0:g}, sin ocupar hueco)')
     text = ' '.join(parts)
     if entry.get('argv'):
         text += ': ' + ' '.join(entry['argv'])[:120]
@@ -3169,7 +3177,13 @@ def cmd_memory(args):
         die(f'memory: --need {args.need:g} + reserva {settings["memory_reserve_pct"]:g} pasa de 100 %: nunca sería GO')
     deadline = time.monotonic() + args.max_wait if args.max_wait > 0 else None
     result = collect_memory(args.need, settings)
-    if args.wait and result['verdict'] == 'WAIT':
+    inside = live_job_mark()
+    if args.wait and inside:
+        # waiting here would keep the job's slots from everybody while nothing runs: answer once
+        print(f'heavy-job: memory --wait dentro del trabajo {inside}, que ya ocupa su hueco: no espero, contesto una vez. '
+              'Esperar aquí deja el hueco parado para todos; la memoria se espera en la cola, sin hueco: '
+              f'heavy-job run --need-memory {args.need:g} -- <comando>.', file=sys.stderr)
+    elif args.wait and result['verdict'] == 'WAIT':
         if not args.json:
             print_memory(result)
             print('Esperando a que se libere memoria…', flush=True)
@@ -3251,7 +3265,7 @@ def acquire(weight, max_wait, no_wait, who=None, spec=None, job_id=None):
     if ticket is not None:
         ledger_queued(who, spec['name'], weight, ticket['ts'])
     try:
-        return wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec, job_id)
+        return wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec, job_id, need_pct=who.get('need'))
     finally:
         leave_queue(ticket)  # after the slots are stamped, so the next waiter finds them held
         _WAITING.clear()
@@ -3268,7 +3282,50 @@ def ledger_queued(who, pool, weight, ts):
            label=who.get('label') or '', arrival=ts / 1e9, kept_turn=who.get('kept_turn'))
 
 
-def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, job_id=None):
+def need_block(need_pct, settings):
+    """The declared memory need of a job (`--need-memory PCT`) as an admission rule: None when `heavy-job memory --need
+    PCT` says GO, else a block with reason `need-memory` (UNKNOWN counts as WAIT). It applies with nothing else running."""
+    result = memory_verdict(read_meminfo(), read_pressure(), need_pct, settings)
+    if result['verdict'] == 'GO':
+        return None
+    return {'reason': 'need-memory', 'wait': None, 'verdict': result['text'],
+            'text': f'la memoria que declaró (--need-memory {need_pct:g}) no está: {result["text"]}'}
+
+
+def update_ticket(ticket, **fields):
+    """Change what a waiter's ticket says (`status` reads it) without losing its lock: written in place through the fd
+    that holds the lock; a reader that catches it half-written reads it again (read_queue)."""
+    if not ticket:
+        return
+    info = ticket['info']
+    if all(info.get(k) == v for k, v in fields.items()):
+        return
+    info.update(fields)
+    data = json.dumps(dict(info, pid=os.getpid(), queued_ts=ticket['ts'] / 1e9)).encode()
+    try:
+        os.pwrite(ticket['fd'], data, 0)
+        os.ftruncate(ticket['fd'], len(data))
+    except OSError:
+        pass
+
+
+def ticket_of(info, ts_ns, weight, pool):
+    """The policy's view of a waiter (lib/heavy_job_policy.py): arrival in seconds, weight, pool, priority, need."""
+    return policy.Ticket(ts=ts_ns / 1e9, weight=int(weight or 1), pool=pool,
+                         priority=isinstance(info.get('priority'), dict), need=info.get('need'),
+                         repo=info.get('repo') or '', short=bool(info.get('short')))
+
+
+def need_timeout_exit(need_pct, block, waited_s):
+    print(f'heavy-job: llevo {int(waited_s)} s el primero de la cola, con turno reservado, esperando solo la memoria que '
+          f'declaré (--need-memory {need_pct:g}); no llega y salgo con {EX_TEMPFAIL} para que pase el siguiente. '
+          f'{block.get("verdict") or ""}. Quién ocupa la memoria: heavy-job memory --need {need_pct:g} '
+          '(el procedimiento de espera y auditoría está en heavy-job memory --help).', file=sys.stderr)
+    left_queue('need-timeout')
+    sys.exit(EX_TEMPFAIL)
+
+
+def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, job_id=None, need_pct=None):
     spec = spec or pool_spec(CPU_POOL)
     poll = float(os.environ.get('HEAVY_JOB_POLL', '5'))
     threshold = spec['threshold']
@@ -3277,6 +3334,9 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
     which = f' {POOL_OF[spec["name"]]}' if light_slot_count() > 0 else ''
     started = time.monotonic()
     announced = None
+    fair = fairness_settings()
+    mem_settings = memory_settings() if need_pct is not None else None
+    need_only_since = None        # since when the declared need is the only rule that keeps a reserved head out
     while True:
         request = take_priority_request(os.getpid()) if ticket is not None else None
         if request is not None:
@@ -3315,6 +3375,8 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                 if block is None and spec['name'] == CPU_POOL:
                     block = pressure_block(pressure_reading())   # light jobs never wait for pressure
                     pressure_wait_mark(block is not None)
+                if block is None and need_pct is not None:
+                    block = need_block(need_pct, mem_settings)
                 if block is None:
                     if not others and threshold > 0 and mem is not None \
                             and mem < threshold * weight * 1048576:
@@ -3333,6 +3395,14 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                     return fds, slots, directory, weight
             for handle in fds:
                 os.close(handle)
+        update_ticket(ticket, reason=block['reason'])
+        if block['reason'] == 'need-memory' and ticket is not None and \
+                policy.reserved(ticket_of(ticket['info'], ticket['ts'], weight, spec['name']), time.time(), fair):
+            need_only_since = need_only_since or time.monotonic()
+            if fair.need_memory_max_wait_s > 0 and time.monotonic() - need_only_since >= fair.need_memory_max_wait_s:
+                need_timeout_exit(need_pct, block, time.monotonic() - need_only_since)
+        else:
+            need_only_since = None
         elapsed = time.monotonic() - started
         limited = bool(max_wait) and max_wait > 0     # 0 or None: wait as long as needed
         out_of_time = no_wait or (limited and elapsed >= max_wait)
@@ -3409,7 +3479,24 @@ def waiter_info(args, kind, mode):
             'argv': list(args.cmd), 'priority_aware': 1}
     if getattr(args, 'detached_id', None):
         info['detached'] = args.detached_id
+    need = need_memory_arg(args)
+    if need is not None:
+        info['need'] = need
     return info
+
+
+def need_memory_arg(args):
+    """`--need-memory PCT` of run/hold (None without it), checked like `memory --need`: a percent of the total RAM that
+    with the reserve stays within 100."""
+    need = getattr(args, 'need_memory', None)
+    if need is None:
+        return None
+    reserve = memory_settings()['memory_reserve_pct']
+    if not 0 <= need <= 100:
+        die('heavy-job: --need-memory es un porcentaje de la RAM total, entre 0 y 100')
+    if need + reserve > 100:
+        die(f'heavy-job: --need-memory {need:g} + reserva {reserve:g} pasa de 100 %: nunca habría memoria')
+    return need
 
 
 def ask_priority_for_self(args):
@@ -3588,6 +3675,15 @@ def priority_hook(kind):
             except Exception:           # noqa: BLE001 - a hook between fork and exec must never fail the job
                 pass
     return apply
+
+
+def live_job_mark():
+    """The id of the live job (any pool) whose slot the current process runs inside, or None: HEAVY_JOB_ID with the
+    owner of HEAVY_JOB_OWNER still alive."""
+    job = os.environ.get('HEAVY_JOB_ID')
+    if job and owner_alive(os.environ.get('HEAVY_JOB_OWNER', '')):
+        return job
+    return None
 
 
 def nested_job(spec):
@@ -4451,6 +4547,7 @@ def run_detached(args):
     kind = resolve_kind(args)
     spec = start_pool(args, kind)
     cloud_guard(args, spec)
+    need_memory_arg(args)
     order = (getattr(args, 'priority_order', None) or '').strip()
     if order:
         ok, why = developer_ordered_here()
@@ -4465,6 +4562,7 @@ def run_detached(args):
         'id': job_id, 'argv': list(args.cmd), 'cwd': os.getcwd(), 'env': dict(os.environ),
         'kind': args.kind, 'label': args.label or '', 'weight': args.weight, 'max_wait': args.max_wait,
         'no_wait': args.no_wait, 'priority_order': order, 'resumable': bool(getattr(args, 'resumable', False)),
+        'need_memory': need_memory_arg(args),
         'session': os.environ.get('CLAUDE_CODE_SESSION_ID', ''),
         'project': project_of(os.getcwd()), 'requested': now_iso(), 'requested_ts': time.time()})
     how = start_runner(job_id, base, args.label)
@@ -4518,6 +4616,7 @@ def cmd_detached_runner(args):
         ns = argparse.Namespace(command='run', kind=job.get('kind'), label=job.get('label'), max_wait=job.get('max_wait'),
                                 no_wait=job.get('no_wait'), weight=job.get('weight'), resumable=resumable,
                                 priority_order=job.get('priority_order'), cmd=job['argv'], detached_id=args.job_id,
+                                need_memory=job.get('need_memory'),
                                 on_admitted=lambda: write_json(os.path.join(base, 'runner.json'),
                                                                dict(runner, admitted=now_iso())))
         while True:
@@ -4627,6 +4726,9 @@ def build_parser():
         p.add_argument('--weight', type=int, metavar='N', help='slots the job takes (default 1, or 2 for --kind ml)')
         p.add_argument('--priority-order', metavar='SUS PALABRAS',
                        help="go first in the queue, only on the developer's order given in this same session")
+        p.add_argument('--need-memory', type=float, metavar='PCT',
+                       help='percent of the total RAM the job needs: it waits for it in the queue, holding no slot '
+                            '(the verdict of `heavy-job memory --need PCT`)')
         if name == 'run':
             p.add_argument('--detach', action='store_true',
                            help='return at once with an id; the job waits and runs outside this session')
