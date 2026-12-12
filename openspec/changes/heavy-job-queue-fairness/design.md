@@ -387,3 +387,20 @@ New tests (written first by the tasks; ids fixed in `tasks.md`):
   installed by then, the simulator's fidelity check uses a later window.
 - **Mixed versions during install:** old waiters keep strict head-of-line and order by ticket names, which the restored
   and priority stamps already respect.
+
+## D11 — Decisions taken during the implementation
+
+- **The reason a waiter shows in `status` (tasks 6 and 7).** Two requirements name a reason for the same entry:
+  «status SHALL give the reason `need-memory`» (R1) and «status shows the reason `passable`, or `reserved` with the
+  time» (task 7.2). A waiter rewrites its own ticket in place with the rule that keeps it out (`reason`: `queue`,
+  `slots`, `memory`, `pressure`, `need-memory`, or `passable` when a full-pool head lets a backlog go first) and a
+  `passable` flag (it cannot start and a ticket behind it has waited `pass_after_min`). `status` adds `reserved` and
+  `reserved_at` from the stamp and the settings. The entry's `reason` is the declared need when that is what fails;
+  otherwise `reserved` for a reserved ticket and `passable` for a passable one; otherwise the waiter's own rule. Both
+  requirements hold: a job waiting for its need always says `need-memory`, and the `reserved`/`passable` flags are in
+  the entry anyway. The ticket is rewritten through the fd that holds its lock (a rename would drop the lock and make
+  it look dead); a reader that catches it half-written reads it again.
+- **`--no-wait` and the ledger (task 5).** A `--no-wait` job has no ticket; its `queued` is written just before its
+  `admitted`, so a refused `--no-wait` leaves nothing in the ledger (it never queued).
+- **Dead tickets are taken by rename (task 5).** A reader that finds a dead ticket renames it to a name of its own
+  before reading and deleting it, so two readers never record the same `cancelled dead-ticket`.

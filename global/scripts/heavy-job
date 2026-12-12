@@ -750,9 +750,15 @@ def waiters_ahead(directory, ticket):
 
     Order: first come, first served, except that a job of a project the developer paused waits behind every job of an
     active project, whenever it arrived."""
+    return turn_split(directory, ticket)[0]
+
+
+def turn_split(directory, ticket):
+    """(ahead, behind): the live waiters that go before `ticket` and the ones that go after it, each in turn order
+    (see waiters_ahead). Without a ticket every waiter is ahead."""
     queue = read_queue(directory)
     if ticket is None:
-        return queue
+        return queue, []
     if not any(item['path'] == ticket['path'] for item in queue):
         os.close(ticket['fd'])
         ticket.update(enqueue(directory, ticket['info'], ticket['ts']))
@@ -760,15 +766,17 @@ def waiters_ahead(directory, ticket):
     mine = (ticket['ts'], os.getpid())
     others = [item for item in queue if item['path'] != ticket['path']]
     my_paused = paused_cwd((ticket.get('info') or {}).get('cwd'))
-    ahead = []
+    ahead, behind = [], []
     for item in others:
         their_paused = paused_cwd(item['info'].get('cwd'))
         if their_paused == my_paused:
-            if (item['ts'], item['pid']) < mine:
-                ahead.append(item)
+            (ahead if (item['ts'], item['pid']) < mine else behind).append(item)
         elif my_paused:
             ahead.append(item)  # an active project's job goes first
-    return ahead
+        else:
+            behind.append(item)
+    behind.sort(key=lambda item: paused_cwd(item['info'].get('cwd')))   # stable: arrival within each group
+    return ahead, behind
 
 
 # Priority, on the developer's order only: a job can go first in its queue with `heavy-job priority <pid> --order
@@ -2573,6 +2581,7 @@ def vitals_text(vitals):
 
 
 def collect_status():
+    fair = fairness_settings()
     specs = [pool_spec(CPU_POOL)]
     if light_slot_count() > 0:
         specs.append(pool_spec(LIGHT_POOL))
@@ -2621,7 +2630,7 @@ def collect_status():
             'slots': slots,
             'stale': state['stale'],
             'jobs': [e['holder'] for e in slots if e['held'] and e['holder'] and not secondary_slot(e)],
-            'queue': queue_in_turn_order(queue),
+            'queue': queue_in_turn_order(queue, spec['name'], fair),
             'free_effective': free_effective,
             'min_avail_gib': spec['threshold'],
             'settle_s': spec['settle'],
@@ -2637,6 +2646,10 @@ def collect_status():
                                            'min_avail_gib', 'settle_s', 'admission')},
                 hostname=socket.gethostname(),
                 **{'yield': yield_config},
+                fairness={'pass_after_min': fair.pass_after_min, 'reserve_after_min': fair.reserve_after_min,
+                          'full_pool_hold_max_min': fair.full_pool_hold_max_min,
+                          'need_memory_max_wait_min': fair.need_memory_max_wait_min,
+                          'short_slots': fair.short_slots, 'short_max_s': fair.short_max_s},
                 unwrapped=[dict(u, pool=unwrapped_pool(u)) for u in shown],
                 light=pools.get(LIGHT_POOL),
                 mem_available_kib=mem.get('MemAvailable'),
@@ -2732,10 +2745,30 @@ def queue_entry(item):
             'reason': info.get('reason'), 'need': info.get('need')}
 
 
-def queue_in_turn_order(queue):
+def queue_in_turn_order(queue, pool=None, fair=None):
     """Status entries in the order the waiters really take their turn (waiters_ahead): a paused project's jobs go
-    after every active one, each group by arrival; `position` is renumbered to match."""
-    entries = sorted((queue_entry(item) for item in queue), key=lambda entry: entry['paused'])  # stable: keeps arrival
+    after every active one, each group by arrival; `position` is renumbered to match. In the cpu pool (with `fair`)
+    each entry says whether its turn is reserved (nobody passes it) and since when (design D3)."""
+    entries = []
+    now = time.time()
+    for item in queue:
+        entry = queue_entry(item)
+        if pool == CPU_POOL and fair is not None:
+            t = ticket_of(item['info'], item['ts'], item['info'].get('weight', 1), pool)
+            entry['reserved'] = policy.reserved(t, now, fair)
+            since = None
+            if t.priority:
+                since = (item['info'].get('priority') or {}).get('at')
+            elif fair.reserve_after_s > 0:
+                since = datetime.fromtimestamp(t.ts + fair.reserve_after_s).astimezone().isoformat(timespec='seconds')
+            entry['reserved_at'] = since
+            entry['passable'] = bool(item['info'].get('passable')) and not entry['reserved']
+            if entry['reserved'] and entry.get('reason') not in ('need-memory',):
+                entry['reason'] = 'reserved'
+            elif entry['passable'] and entry.get('reason') != 'need-memory':
+                entry['reason'] = 'passable'
+        entries.append(entry)
+    entries.sort(key=lambda entry: entry['paused'])  # stable: keeps arrival
     for position, entry in enumerate(entries, 1):
         entry['position'] = position
     return entries
@@ -2759,6 +2792,11 @@ def queue_line(entry, numbered=True):
         parts.append(f'(desacoplado {entry["detached"]})')
     if entry.get('reason') == 'need-memory':
         parts.append(f'(espera la memoria que declaró: --need-memory {entry.get("need") or 0:g}, sin ocupar hueco)')
+    if entry.get('reserved'):
+        parts.append(f'(turno reservado desde hace {age_text(entry.get("reserved_at"))}: nadie lo adelanta)'
+                     if entry.get('reserved_at') else '(turno reservado: nadie lo adelanta)')
+    elif entry.get('passable'):
+        parts.append('(ahora no puede arrancar o llenaría todos los huecos: lo adelanta quien lleva rato esperando)')
     text = ' '.join(parts)
     if entry.get('argv'):
         text += ': ' + ' '.join(entry['argv'])[:120]
@@ -3292,6 +3330,39 @@ def need_block(need_pct, settings):
             'text': f'la memoria que declaró (--need-memory {need_pct:g}) no está: {result["text"]}'}
 
 
+def admission_context(spec, directory, n, held, unwrapped, need_settings):
+    """`can_start(ticket)` for the queue policy (lib/heavy_job_policy.py): could that waiter start right now? Its weight
+    against the slots free now (`held`: the slots others hold; unwrapped jobs count), the memory admission with its weight,
+    the memory pressure (cpu pool) and its declared need. Read once per poll; each weight and need answered once."""
+    mine = [u for u in unwrapped if unwrapped_pool(u) == spec['name']]
+    free = n - len(held) - slots_taken(mine)
+    by_pool = {spec['name']: (slot_holders(directory, held), len(held))}
+    if spec['name'] == LIGHT_POOL:
+        other = pool_spec(CPU_POOL)
+        other_held = held_slots(other['dir'], other['n'])
+        by_pool[CPU_POOL] = (slot_holders(other['dir'], other_held), len(other_held))
+    holders, others = admission_inputs(spec['name'], by_pool, unwrapped, mine)
+    mem = read_meminfo().get('MemAvailable')
+    pressure = pressure_block(pressure_reading()) if spec['name'] == CPU_POOL else None
+    now = time.time()
+    answers = {}
+
+    def can_start(t):
+        key = (t.weight, t.need)
+        if key not in answers:
+            ok = t.weight <= free and pressure is None and \
+                admission_block(t.weight, holders, others, mem, spec['threshold'], spec['settle'], now) is None
+            if ok and t.need is not None:
+                ok = need_block(t.need, need_settings()) is None
+            answers[key] = ok
+        return answers[key]
+    return can_start
+
+
+def policy_tickets(items, pool):
+    return [ticket_of(item['info'], item['ts'], item['info'].get('weight', 1), pool) for item in items]
+
+
 def update_ticket(ticket, **fields):
     """Change what a waiter's ticket says (`status` reads it) without losing its lock: written in place through the fd
     that holds the lock; a reader that catches it half-written reads it again (read_queue)."""
@@ -3335,8 +3406,14 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
     started = time.monotonic()
     announced = None
     fair = fairness_settings()
-    mem_settings = memory_settings() if need_pct is not None else None
+    loaded = []
+
+    def mem_settings():
+        if not loaded:
+            loaded.append(memory_settings())
+        return loaded[0]
     need_only_since = None        # since when the declared need is the only rule that keeps a reserved head out
+    passes = spec['name'] == CPU_POOL and ticket is not None    # only the cpu pool passes (design D3)
     while True:
         request = take_priority_request(os.getpid()) if ticket is not None else None
         if request is not None:
@@ -3344,10 +3421,18 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
             print(f'heavy-job: por orden del desarrollador («{request.get("order") or ""}»), este trabajo pasa el '
                   'primero de la cola; lo que ya está en marcha sigue hasta terminar.', file=sys.stderr)
             announced = None
-        ahead = waiters_ahead(directory, ticket)
+        ahead, behind = turn_split(directory, ticket)
         block = {'reason': 'slots', 'wait': None, 'text': f'sin hueco libre ({n} huecos{which}{need})'}
         fds, slots, held, unwrapped = [], [], [], []
-        if ahead:
+        now = time.time()
+        me = ticket_of(ticket['info'], ticket['ts'], weight, spec['name']) if ticket is not None else None
+        overtaking = False
+        if ahead and passes and fair.pass_after_s > 0 and policy.waited(me, now) >= fair.pass_after_s:
+            # bounded pass-by: probe when every ticket ahead is passable (it cannot start, or it fills the pool)
+            scanned = counted_unwrapped(mark_covered(scan_unwrapped())) if scan_enabled() else []
+            can_start = admission_context(spec, directory, n, held_slots(directory, n), scanned, mem_settings)
+            overtaking = policy.may_probe(me, policy_tickets(ahead, spec['name']), now, fair, can_start, n)
+        if ahead and not overtaking:
             block = {'reason': 'queue', 'wait': None,
                      'text': f'{queue_text(len(ahead))} antes que este trabajo (primero: {queue_line(queue_entry(ahead[0]), numbered=False)})'}
         else:
@@ -3376,7 +3461,15 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                     block = pressure_block(pressure_reading())   # light jobs never wait for pressure
                     pressure_wait_mark(block is not None)
                 if block is None and need_pct is not None:
-                    block = need_block(need_pct, mem_settings)
+                    block = need_block(need_pct, mem_settings())
+                if block is None and passes and n >= 2 and weight >= n and behind:
+                    # a full-pool job does not enter over a long-waiting backlog that can start (design D3)
+                    can_start = admission_context(spec, directory, n, held, unwrapped, mem_settings)
+                    if policy.defer_full_pool(me, policy_tickets(behind, spec['name']), now, fair, can_start, n,
+                                              policy_tickets(ahead, spec['name'])):
+                        block = {'reason': 'passable', 'wait': None,
+                                 'text': 'ocupa todos los huecos y detrás espera desde hace rato un trabajo que puede '
+                                         'arrancar: lo dejo pasar (entra en cuanto su turno queda reservado)'}
                 if block is None:
                     if not others and threshold > 0 and mem is not None \
                             and mem < threshold * weight * 1048576:
@@ -3395,9 +3488,11 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                     return fds, slots, directory, weight
             for handle in fds:
                 os.close(handle)
-        update_ticket(ticket, reason=block['reason'])
-        if block['reason'] == 'need-memory' and ticket is not None and \
-                policy.reserved(ticket_of(ticket['info'], ticket['ts'], weight, spec['name']), time.time(), fair):
+        reserved_now = me is not None and policy.reserved(me, time.time(), fair)
+        passable_now = passes and not reserved_now and block['reason'] != 'queue' and fair.pass_after_s > 0 and \
+            any(policy.waited(t, now) >= fair.pass_after_s for t in policy_tickets(behind, spec['name']))
+        update_ticket(ticket, reason=block['reason'], passable=passable_now or block['reason'] == 'passable')
+        if block['reason'] == 'need-memory' and reserved_now:
             need_only_since = need_only_since or time.monotonic()
             if fair.need_memory_max_wait_s > 0 and time.monotonic() - need_only_since >= fair.need_memory_max_wait_s:
                 need_timeout_exit(need_pct, block, time.monotonic() - need_only_since)
