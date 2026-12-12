@@ -1,4 +1,7 @@
+import atexit
 import os
+import shutil
+import tempfile
 
 # Tests never create real systemd user units: heavy-job's own-scope launcher (`run`/`hold` in a transient user scope)
 # stays off in every subprocess a test starts, here and in the cloud, unless a test turns it on with a fake systemd-run.
@@ -15,3 +18,10 @@ os.environ.setdefault('SUPERVISOR_MEMORY_GATE', 'off')
 os.environ.setdefault('HEAVY_JOB_SYSTEMCTL', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'systemctl'))
 # And no `--detach` starts a real `systemd --user` unit: the detached runner uses plain setsid unless a test says otherwise.
 os.environ.setdefault('HEAVY_JOB_DETACH_LAUNCHER', 'setsid')
+# No test appends to the machine's real heavy-job history ledger: it points into a throw-away directory that goes away with
+# the test process; and none reads the real user journal: the journal file is a path that does not exist, which `report`
+# treats as "journal unreadable" unless a test writes its own fake journal there.
+_HISTORY_DIR = tempfile.mkdtemp(prefix='heavy-job-history-')
+atexit.register(shutil.rmtree, _HISTORY_DIR, True)
+os.environ.setdefault('HEAVY_JOB_HISTORY', os.path.join(_HISTORY_DIR, 'history.jsonl'))
+os.environ.setdefault('HEAVY_JOB_JOURNAL_FILE', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'journal'))
