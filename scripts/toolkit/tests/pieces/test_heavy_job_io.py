@@ -401,25 +401,16 @@ class IoAdmissionTest(IoCase):
 
     def test_the_io_gate_is_in_the_queue_ticket(self):
         self.config_piece(admission_io_full_max_pct=30)
-        self.set_io(45)
-        self.spawn('run', '--kind', 'install', '--', self.script('i.sh'))
-        self.spawn('run', '--kind', 'lint', '--', self.script('l.sh'))
-        tickets = {}
-        deadline = time.monotonic() + 20
-        while len(tickets) < 2 and time.monotonic() < deadline:
-            for pool_dir in (self.state, os.path.join(self.state, 'light')):
-                queue = os.path.join(pool_dir, 'queue')
-                for name in (os.listdir(queue) if os.path.isdir(queue) else []):
-                    try:
-                        with open(os.path.join(queue, name)) as handle:
-                            info = json.load(handle)
-                        tickets[info['kind']] = info
-                    except (OSError, ValueError, KeyError):
-                        pass
-            time.sleep(0.05)
-        self.assertEqual(tickets.get('install', {}).get('io_gated'), True)
-        self.assertEqual(tickets.get('lint', {}).get('io_gated'), False)
-        self.assertEqual(tickets['install'].get('cwd'), self.work)
+        self.set_io(10)
+        self.spawn('run', '--kind', 'lint', '--', self.script('hold.sh', 'sleep 60'))      # holds the only rest slot
+        self.slot_json(os.path.join(self.state, 'light'), kind='lint')
+        install = self.spawn('run', '--kind', 'install', '--', self.script('i.sh'))
+        lint = self.spawn('run', '--kind', 'lint', '--', self.script('l.sh'))
+        tickets = self.wait_for(lambda: (lambda found: found if install.pid in found and lint.pid in found else None)(
+            self.tickets('light')), 'both tickets in the rest queue')
+        self.assertIs(tickets[install.pid].get('io_gated'), True)
+        self.assertIs(tickets[lint.pid].get('io_gated'), False)
+        self.assertEqual(tickets[install.pid].get('cwd'), self.work)
 
     def test_low_free_space_holds_a_light_job_too(self):
         self.config_piece(admission_disk_min_free_pct=10)
@@ -483,7 +474,7 @@ class IoPassByTest(IoCase):
         self.assertEqual(later.returncode, 0, err)
         self.assertIn('adelantado', out)
         self.assertIsNone(head.poll(), 'the head keeps waiting')
-        self.assertEqual(self.tickets()[head.pid]['reason'], 'disk')
+        self.wait_for(lambda: (self.tickets().get(head.pid) or {}).get('reason') == 'disk', 'the head held by disk again')
 
     def test_a_waiter_on_the_same_full_filesystem_does_not_pass(self):
         head_dir, other_dir = (os.path.join(self.tmp, name) for name in ('head', 'other'))
