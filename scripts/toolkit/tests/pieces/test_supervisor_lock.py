@@ -54,7 +54,12 @@ class Base(unittest.TestCase):
         self.config = self.mkdir('toolkit-config')
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(SCRUB_PREFIXES)}
         self.env.update(HOME=self.home, CLAUDE_TOOLKIT_CONFIG_DIR=self.config, TMPDIR=self.mkdir('tmp'),
-                        GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, SUPERVISOR_USAGE='unknown')
+                        GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, SUPERVISOR_USAGE='unknown',
+                        # The hook looks for an armed watcher (`supervisor-lock wait --owner local_sup`) in the process
+                        # table of the whole machine, and every test names its owner `local_sup`. With the sandbox set it
+                        # counts only watchers started with this same value, so a watcher of a test that runs in another
+                        # process at the same time (the sharded cloud suite) never arms this test's owner.
+                        SUPERVISOR_SELFTEST_SANDBOX=self.tmp)
 
     def mkdir(self, name):
         path = os.path.join(self.tmp, name)
@@ -913,6 +918,29 @@ class ReportStampHookTest(TitlesBase):
         reason = self.reason(self.stop(self.PARTE, armed=False))
         self.assertIn('sin vigilante', reason)
         self.assertTrue(os.path.isfile(self.stamp))
+
+    def fake_watcher(self, env):
+        """A process whose command line is `supervisor-lock wait --owner local_sup`, started with `env`."""
+        script = os.path.join(self.mkdir('fake-watcher'), 'supervisor-lock')
+        with open(script, 'w') as fh:
+            fh.write('#!/bin/sh\nsleep 60\ntrue\n')
+        proc = subprocess.Popen(['/bin/sh', script, 'wait', '--owner', 'local_sup', '--timeout', '600'], env=env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(proc.wait)
+        self.addCleanup(os.killpg, proc.pid, 9)   # the shell and its `sleep`, both started by this test
+        time.sleep(0.3)
+        return proc
+
+    def test_a_watcher_of_another_process_does_not_arm_this_owner(self):
+        # The sharded cloud suite runs many tests at once and each names its owner `local_sup`: a watcher of a test in
+        # another process (another sandbox, or none) must not count, or the no-watcher block never comes back.
+        self.fake_watcher({k: v for k, v in self.env.items() if k != 'SUPERVISOR_SELFTEST_SANDBOX'})
+        self.fake_watcher(dict(self.env, SUPERVISOR_SELFTEST_SANDBOX=os.path.join(self.tmp, 'another-sandbox')))
+        self.assertIn('sin vigilante', self.reason(self.stop(self.PARTE, armed=False)))
+
+    def test_a_watcher_of_this_test_does_arm_its_owner(self):
+        self.fake_watcher(self.env)
+        self.assertNotIn('sin vigilante', self.reason(self.stop(self.PARTE, armed=False)))
 
     def test_a_short_message_does_not_stamp(self):
         self.stop('Sigo esperando.', active=True)
@@ -4583,6 +4611,11 @@ print(json.dumps([askdue.askdue_state(project), qw.queue_source(project)[0], qw.
 
 
 class SelfTestTest(Base):
+    def setUp(self):
+        super().setUp()
+        # the self-test makes its own sandbox and refuses to start inside one it was not given the paths of
+        del self.env['SUPERVISOR_SELFTEST_SANDBOX']
+
     def test_the_self_test_refuses_paths_outside_its_sandbox(self):
         sandbox = self.mkdir('sandbox')
         r = self.run_cli('self-test', env={'SUPERVISOR_SELFTEST_SANDBOX': sandbox})
