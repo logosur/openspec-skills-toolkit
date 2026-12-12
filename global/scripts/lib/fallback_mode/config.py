@@ -39,10 +39,12 @@ DEFAULTS = {
     'windows': ['five_hour', 'seven_day'],
     # The reserve provider is any compatible endpoint, defined by the machine's override. The shipped defaults are
     # empty for the URL, the health URL and the service, so the module is inert as shipped. The credential is never
-    # a value here: `auth.token_file` names a file the launcher reads when a run starts and `auth.token_env` the
-    # variable of the child's environment that receives it (an endpoint that needs none leaves both empty). With
-    # `token_env` set, the file may be a bare one-line token or an env file whose `NAME=value` line for that variable
-    # holds it (other lines are ignored and never read for their values).
+    # a value here: `auth.token_file` names a file the launcher reads when a run starts and `auth.token_env` the name
+    # of the credential (an endpoint that needs none leaves both empty). With `token_env` set, the file may be a bare
+    # one-line token or an env file whose `NAME=value` line for that name holds it (other lines are ignored and never
+    # read for their values). The CLI receives it under `token_env` when that is ANTHROPIC_AUTH_TOKEN or
+    # ANTHROPIC_API_KEY, and as ANTHROPIC_AUTH_TOKEN otherwise (`redact.cli_token_env`), so another tool's env file
+    # works as it is.
     'provider': {
         'base_url': '',
         'health_url': '',

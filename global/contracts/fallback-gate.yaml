@@ -58,6 +58,27 @@ probes:
     exit: [0]
     stdout: json
     contains: ["\"deny\"", "cheap model"]
+  # The app wakes a session whose background command ended with a notice that names the output file and leaves the
+  # output out; the watcher's signal is the file's last line.
+  - name: a watcher signal in the output file a task notice names opens the turn
+    stdin: {hook_event_name: UserPromptSubmit, session_id: probe-session, origin: {kind: task-notification},
+            prompt: "<task-notification>\n<task-id>t1</task-id>\n<output-file>{dir}/claude-{uid}/project/probe-session/tasks/t1.output</output-file>\n<status>completed</status>\n</task-notification>"}
+    env: {FALLBACK_MODE_HOME: "{dir}/gate-state", FALLBACK_MODE_NOW: "1800000000"}
+    files:
+      gate-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000}
+      claude-{uid}/project/probe-session/tasks/t1.output: "FALLBACK 7 five_hour=0% seven_day=80% paid=off extra=0%\n\n[exited with code 0]\n"
+    exit: [0]
+    stdout: empty
+  - name: an output file of another session is no signal and the notice is held
+    stdin: {hook_event_name: UserPromptSubmit, session_id: probe-other, origin: {kind: task-notification},
+            prompt: "<task-notification>\n<task-id>t1</task-id>\n<output-file>{dir}/claude-{uid}/project/probe-session/tasks/t1.output</output-file>\n<status>completed</status>\n</task-notification>"}
+    env: {FALLBACK_MODE_HOME: "{dir}/gate-state", FALLBACK_MODE_NOW: "1800000000"}
+    files:
+      gate-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000}
+      claude-{uid}/project/probe-session/tasks/t1.output: "FALLBACK 7 five_hour=0% seven_day=80% paid=off extra=0%\n"
+    exit: [0]
+    stdout: json
+    contains: ["\"block\"", "held"]
   - name: malformed input in a reserve process is denied
     stdin_raw: "{not json"
     env: {CLAUDE_FALLBACK_RUN: "1"}

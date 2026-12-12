@@ -9,6 +9,8 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
 ## Qué hace una sesión
 - **Excepción:** los proyectos de `plan_projects` (configuración del módulo) siguen en el plan como si no hubiera episodio.
 - **Los avisos automáticos se retienen:** despertares, mensajes, notificaciones y nudges no abren turnos del plan.
+  Las señales del vigilante sí lo abren, una vez cada una, tanto si vienen en el texto como si vienen en el fichero de
+  salida que nombra el aviso de fin de tarea (solo un fichero de esa misma sesión).
 - **El turno de entrega es corto:** tras el aviso hay un presupuesto de llamadas para dejar cada trabajo abierto en un
   run con su brief, su worktree y su comprobación, rearmar el vigilante de la supervisora y terminar el turno.
 - **El presupuesto es por turno:** cada señal del vigilante que abre un turno lo pone a cero (`handoff_max_calls` en la
@@ -29,8 +31,13 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
   seguirlos. Son secuenciales por proyecto y no comparten worktree; los pendientes esperan al terminar el modo.
 - **La credencial sale de un fichero** (configuración del módulo, `provider.auth.token_file`): el lanzador la entrega
   al proceso en su variable y nunca en una orden, un registro ni un texto. Con `provider.auth.token_env`, el fichero
-  puede ser un fichero de entorno: se usa su línea `NOMBRE=valor` (con `export` o comillas, si las hay) de esa
-  variable. Un run sin credencial acaba `blocked credential`; si el modelo sale con error sin commits, `model_failed`.
+  puede ser un fichero de entorno: se usa su línea `NOMBRE=valor` (con `export` o comillas, si las hay) de ese
+  nombre. La CLI la recibe con ese nombre si es `ANTHROPIC_AUTH_TOKEN` o `ANTHROPIC_API_KEY`, y si no, como
+  `ANTHROPIC_AUTH_TOKEN`; ningún hook la hereda. Un run sin credencial acaba `blocked credential`; si el modelo sale
+  con error sin commits, `model_failed`.
+- **Una credencial rechazada se ve:** tras un run `blocked credential`, `fallback-mode status` deja de decir
+  `provider ok` y nombra el run y desde cuándo, `doctor` falla y el dueño recibe un aviso por episodio, hasta que un
+  run entra.
 - **Cada run trabaja en una copia privada de su rama publicada** (un clon en un directorio temporal suyo), dentro de
   un sandbox del lanzador que envuelve toda la CLI, y nunca ve el repositorio del desarrollador. **No escribe git:**
   edita los ficheros y deja su mensaje en `.fallback-commit-message`. Al terminar, el runner hace un solo commit del

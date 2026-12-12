@@ -53,7 +53,7 @@ its timer. `access` installs `mailbox` and `stores`, which do nothing until a se
 | Path | Effect |
 |---|---|
 | `override.yaml` | all eleven modules: `openspec`, `core`, `devtools`, `sessions`, `supervision`, `heavy-jobs`, `accounts`, `routines`, `access`, `usage`, `provider-fallback` |
-| `config/fallback-mode.json` | `provider-fallback` enabled with placeholder models on two tiers, loopback provider addresses, no credential file (the example provider needs none) and one synthetic other checkout denied to a reserve run; no real provider, account or credential |
+| `config/fallback-mode.json` | `provider-fallback` enabled with placeholder models on two tiers, loopback provider addresses, no credential file (the example provider needs none; a provider that needs one sets `auth.token_file` to a file and `auth.token_env` to the name of its line, which may be another tool's name: the CLI receives it as `ANTHROPIC_AUTH_TOKEN` unless that name is already `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY`) and one synthetic other checkout denied to a reserve run; no real provider, account or credential |
 | `config/supervision.json` | the four message exceptions (`account_switch`, `project_resume`, `skill_reload`, `supervisor_revive`), `~/.claude` as the folder whose sessions may send a skill reload or a revive, and one synthetic `subprojects` entry for a repository called `demo-repo` (see below) |
 | `config/heavy-job.json` | two slots for compiling and tests; set what your machine can take |
 | `config/worktree-location.json`, `config/test-account.json` | the worktree root and the notes folder test users must never be written to |

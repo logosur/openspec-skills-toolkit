@@ -92,13 +92,30 @@ def read_token(path: str | None, name: str | None = None):
 
 
 def token_env(cfg: dict | None):
-    """The variable of the child's environment that receives the credential, as configured ('' when none)."""
+    """`provider.auth.token_env` as configured ('' when none): the name of the credential's line in an env file, and
+    the CLI's variable only when the CLI reads that name (`cli_token_env`)."""
     try:
         cfg = cfg if cfg is not None else _load()
         value = (cfg.get('provider') or {}).get('auth', {}).get('token_env')
     except Exception:
         return ''
     return value.strip() if isinstance(value, str) else ''
+
+
+# The variables the Claude CLI takes its credential from for a custom endpoint: ANTHROPIC_AUTH_TOKEN (sent as a bearer
+# token) and ANTHROPIC_API_KEY (sent as an API key). Any other name reaches the CLI as nothing: "Not logged in".
+CLI_CREDENTIAL_VARS = ('ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY')
+CLI_DEFAULT_VAR = 'ANTHROPIC_AUTH_TOKEN'
+
+
+def cli_token_env(cfg: dict | None):
+    """The variable of the CLI's environment that receives the credential ('' when `token_env` is empty): `token_env`
+    when the CLI reads that name, else ANTHROPIC_AUTH_TOKEN. An env file that belongs to another tool keeps its own
+    line name, and the CLI still gets the value under a name it reads."""
+    name = token_env(cfg)
+    if not name:
+        return ''
+    return name if name in CLI_CREDENTIAL_VARS else CLI_DEFAULT_VAR
 
 
 def secret(cfg: dict | None = None) -> str | None:

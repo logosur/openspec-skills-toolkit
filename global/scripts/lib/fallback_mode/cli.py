@@ -141,7 +141,15 @@ def status_data(cfg: dict, now: float) -> dict:
         'provider_latch': S.latch(st), 'provider_waiting': S.latch_phase(st, now) == 'waiting',
         'run_fail_streak': st.get('run_fail_streak'), 'forced': st.get('forced') if S.forced_in_force(st, now) else None,
         'in_fallback': S.in_fallback(st, now), 'launcher_error': B.error(),
+        'credential_rejected': S.credential_rejected(),
     }
+
+
+def credential_text(rejected: dict) -> str:
+    """'reserve credential REJECTED …': which run, since when, and that every run ends the same way."""
+    run = re.sub(r'[^0-9a-f-]', '', str(rejected.get('run')))[:40]
+    return (f'reserve credential REJECTED since {stamp(rejected.get("since"))} (run {run} ended blocked credential): '
+            'every reserve run ends the same way until a run signs in')
 
 
 def reading_text(s: dict) -> str:
@@ -181,8 +189,12 @@ def status_line(s: dict) -> str:
         why = s['problem'] and reader.PROBLEMS.get(s['problem'], s['problem'])
         parts.append(f'reading unknown since {stamp(s["reading_at"]) if s["reading_at"] else "ever"}'
                      + (f' ({why})' if why else ''))
+    rejected = s.get('credential_rejected')
     if s['provider_ok'] is not None:
-        parts.append('provider ' + ('ok' if s['provider_ok'] else 'NOT answering'))
+        # An answering provider that refuses the credential is not ok: it is reported as what it is.
+        parts.append('provider ' + (('answers' if rejected else 'ok') if s['provider_ok'] else 'NOT answering'))
+    if rejected:
+        parts.append(credential_text(rejected))
     latch = S.latch(s)
     if latch:
         phase = S.latch_phase(s, s['now'])
@@ -198,6 +210,8 @@ def status_line(s: dict) -> str:
 def cmd_status(args, cfg, now):
     s = status_data(cfg, now)
     line = status_line(s)
+    if s['credential_rejected'] and 'credential REJECTED' not in line:
+        line += '; ' + credential_text(s['credential_rejected'])   # also when the state itself is not usable
     if s['launcher_error']:
         line += f'; sandbox launcher refused: {s["launcher_error"]}'
     print(json.dumps(s, indent=2, sort_keys=True) if args.json else line)
@@ -263,6 +277,17 @@ def cmd_doctor(args, cfg, now):
                   + (f' (variable {token_env})' if token_env else ''))
         else:
             print('ok    the credential resolves' + (f' from variable {token_env}' if token_env else ''))
+            if token_env:
+                # The name the launcher gives it, computed as the launcher computes it: the CLI reads no other.
+                cli_env = R.cli_token_env(cfg)
+                report(cli_env in R.CLI_CREDENTIAL_VARS,
+                       f'the CLI receives the credential as {cli_env}' if cli_env in R.CLI_CREDENTIAL_VARS else
+                       f'the CLI would receive the credential as {cli_env or "nothing"}, a variable it does not read: '
+                       'every run would end "Not logged in"')
+    rejected = S.credential_rejected()
+    if rejected:
+        report(False, credential_text(rejected) + '; check the credential file and `fallback-mode run logs '
+                      f'{re.sub(r"[^0-9a-f-]", "", str(rejected.get("run")))[:40]}`')
     report(os.path.isfile(reader.account_switch_path()), 'accounts module (account-switch script) present')
     history = reader.app_history_status(cfg, now)
     if history['status'] != 'disabled':
