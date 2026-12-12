@@ -103,6 +103,29 @@ class IoCase(unittest.TestCase):
         os.chmod(path, 0o755)
         return './' + name
 
+    def tickets(self, pool=''):
+        """The live tickets of a pool's queue (`''` the cpu pool, `'light'`, `'short'`) as {pid: info}."""
+        directory = os.path.join(self.state, pool, 'queue')
+        found = {}
+        for name in os.listdir(directory) if os.path.isdir(directory) else []:
+            if name.endswith('.ticket') and not name.startswith('.'):
+                try:
+                    with open(os.path.join(directory, name)) as handle:
+                        info = json.load(handle)
+                    found[info['pid']] = info
+                except (OSError, ValueError, KeyError):
+                    pass
+        return found
+
+    def wait_for(self, check, what, timeout=20):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            value = check()
+            if value:
+                return value
+            time.sleep(0.05)
+        self.fail(f'timed out waiting for {what}')
+
     def events(self, name):
         return [e for e in self.ledger() if e.get('event') == name]
 
@@ -437,6 +460,77 @@ class IoAdmissionTest(IoCase):
         self.assertIn('io-pressure', out.stderr)
         os.killpg(running.pid, signal.SIGKILL)
         running.communicate()
+
+class IoPassByTest(IoCase):
+    """R2 (pass-by on the waiter's own filesystem) and R3.1: the queue policy asks the same rules, and a short job is held back
+    while a reserved cpu head waits for I/O or disk."""
+
+    def test_a_later_waiter_on_another_filesystem_passes_a_head_held_by_disk(self):
+        head_dir, other_dir = (os.path.join(self.tmp, name) for name in ('head', 'other'))
+        os.makedirs(head_dir)
+        os.makedirs(other_dir)
+        self.config_piece(admission_disk_min_free_pct=10, pass_after_min=0.01, reserve_after_min=30)
+        self.set_disk({head_dir: (5, 100, 1), other_dir: (60, 100, 2), self.home: (60, 100, 2)})
+        head = self.spawn('run', '--max-wait', '60', '--', 'true', cwd=head_dir)
+        self.wait_for(lambda: (self.tickets().get(head.pid) or {}).get('reason') == 'disk', 'the head held by disk')
+        later = self.spawn('run', '--max-wait', '60', '--', 'echo', 'adelantado', cwd=other_dir)
+        out, err = later.communicate(timeout=30)
+        self.assertEqual(later.returncode, 0, err)
+        self.assertIn('adelantado', out)
+        self.assertIsNone(head.poll(), 'the head keeps waiting')
+        self.assertEqual(self.tickets()[head.pid]['reason'], 'disk')
+
+    def test_a_waiter_on_the_same_full_filesystem_does_not_pass(self):
+        head_dir, other_dir = (os.path.join(self.tmp, name) for name in ('head', 'other'))
+        os.makedirs(head_dir)
+        os.makedirs(other_dir)
+        self.config_piece(admission_disk_min_free_pct=10, pass_after_min=0.01, reserve_after_min=30)
+        self.set_disk({head_dir: (5, 100, 1), other_dir: (5, 100, 1), self.home: (60, 100, 2)})
+        head = self.spawn('run', '--max-wait', '60', '--', 'true', cwd=head_dir)
+        self.wait_for(lambda: (self.tickets().get(head.pid) or {}).get('reason') == 'disk', 'the head held by disk')
+        later = self.spawn('run', '--max-wait', '3', '--', 'echo', 'no-pasa', cwd=other_dir)
+        out, err = later.communicate(timeout=30)
+        self.assertEqual(later.returncode, 75, err)
+        self.assertNotIn('no-pasa', out)
+
+    def test_a_short_job_waits_with_reason_reserved_while_a_reserved_head_waits_for_io(self):
+        self.config_piece(admission_io_full_max_pct=30, pass_after_min=0.002, reserve_after_min=0.004, short_slots=1)
+        self.set_io(45)
+        head = self.spawn('run', '--max-wait', '60', '--', self.script('head.sh'))
+        self.wait_for(lambda: (self.tickets().get(head.pid) or {}).get('reason') == 'io-pressure', 'the head on I/O')
+        time.sleep(0.6)                                                   # past its reservation
+        short = self.spawn('run', '--short', '--max-wait', '60', '--', self.script('short.sh'))
+        self.wait_for(lambda: (self.tickets('short').get(short.pid) or {}).get('reason') == 'reserved',
+                      'the short job held back by the reserved head')
+        time.sleep(0.5)
+        self.assertEqual(self.tickets('short')[short.pid]['reason'], 'reserved', 'and it stays held back')
+
+    def test_a_short_job_waits_for_io_itself_when_no_reserved_head_holds_it(self):
+        self.config_piece(admission_io_full_max_pct=30, short_slots=1)
+        self.set_io(45)
+        short = self.spawn('run', '--short', '--max-wait', '60', '--', self.script('short.sh'))
+        self.wait_for(lambda: (self.tickets('short').get(short.pid) or {}).get('reason') == 'io-pressure',
+                      'the short job held by I/O pressure')
+
+    def test_a_job_with_the_developers_priority_is_still_held_by_io_pressure(self):
+        self.config_piece(admission_io_full_max_pct=30)
+        self.set_io(45)
+        first = self.spawn('run', '--max-wait', '60', '--', self.script('first.sh'))
+        self.wait_for(lambda: (self.tickets().get(first.pid) or {}).get('reason') == 'io-pressure', 'the head on I/O')
+        second = self.spawn('run', '--max-wait', '60', '--', self.script('second.sh'))
+        self.wait_for(lambda: second.pid in self.tickets(), 'the second ticket')
+        priority = os.path.join(self.state, 'priority')
+        os.makedirs(priority, exist_ok=True)
+        with open(os.path.join(priority, f'{second.pid}.json'), 'w') as handle:
+            json.dump({'order': 'run this first', 'at_epoch': time.time()}, handle)
+        self.wait_for(lambda: (self.tickets().get(second.pid) or {}).get('priority'), 'the priority taken')
+        time.sleep(1.0)
+        self.assertIsNone(second.poll(), 'the priority puts the job first; it does not lift the I/O rule')
+        self.assertEqual(self.tickets()[second.pid]['reason'], 'io-pressure')
+        self.set_io(10)
+        second.communicate(timeout=30)
+        self.assertEqual(second.returncode, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

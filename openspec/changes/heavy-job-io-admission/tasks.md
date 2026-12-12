@@ -84,7 +84,7 @@ Parallel groups:
   two of R2.
   - R1.1, R1.2, R2. Files: `H`, `T/test_heavy_job_io.py`.
   - Check: `… -k IoAdmissionTest`.
-- [ ] 6.2 The same function in `admission_context.can_start` (cache key with the device) and `collect_status`; `ticket_of`
+- [x] 6.2 The same function in `admission_context.can_start` (cache key with the device) and `collect_status`; `ticket_of`
   passes `cwd`; `short_lane_block` adds `io-pressure` and `disk`. Class `IoPassByTest`: the pass-by scenario of R2, a
   short job held with reason `reserved` while a reserved cpu head waits on `io-pressure` (R3.1), and a job with the
   developer's priority that keeps waiting on `io-pressure` (R3.1, «Priority does not lift the I/O rule»).

@@ -3702,12 +3702,12 @@ def short_capped(directory, n, t):
 
 def short_lane_block(directory, n, me, fair, now):
     """Why a short waiter may not start now whatever the slots say, or None (design D2): while a reserved cpu head waits
-    for memory (its threshold or its declared need) no short job enters, so a stream of them cannot starve it; and a
-    repository holds one short slot at a time."""
+    for memory (its threshold or its declared need), for the I/O pressure or for free disk no short job enters, so a
+    stream of them cannot starve it; and a repository holds one short slot at a time."""
     cpu = pool_spec(CPU_POOL)
     for item in read_queue(cpu['dir'], prune=False):
         info = item['info']
-        if info.get('reason') in ('memory', 'need-memory') and \
+        if info.get('reason') in ('memory', 'need-memory', 'io-pressure', 'disk') and \
                 policy.reserved(ticket_of(info, item['ts'], info.get('weight', 1), CPU_POOL), now, fair):
             return {'reason': 'reserved', 'wait': None,
                     'text': 'el primero de la cola de compilar y tests tiene el turno reservado y espera memoria: no '
@@ -3720,21 +3720,27 @@ def short_lane_block(directory, n, me, fair, now):
 
 def admission_context(spec, directory, n, held, unwrapped, need_settings):
     """`can_start(ticket)` for the queue policy (lib/heavy_job_policy.py): could that waiter start right now? Its weight
-    against the slots free now (`held`: the slots others hold; unwrapped jobs count), the memory admission with its weight,
-    the memory pressure (cpu pool) and its declared need. Read once per poll; each weight and need answered once."""
+    against the slots free now (`held`: the slots others hold; unwrapped jobs count), `resource_block` with its weight (the
+    memory admission, the memory pressure of the cpu pool, the I/O pressure and the free disk of the waiter's own working
+    directory: a waiter on another filesystem can pass one held by a full disk) and its declared need. Read once per poll;
+    each weight, need and directory answered once. The I/O rule counts for every waiter of the cpu and short pools; the
+    rest group never passes anybody (design D3), so its install-only gate is not asked here."""
     mine = [u for u in unwrapped if unwrapped_pool(u) == spec['name']]
     free = n - len(held) - slots_taken(mine)
     holders, others = admission_inputs(spec['name'], admission_pools(spec, directory, held), unwrapped, mine)
     mem = read_meminfo().get('MemAvailable')
-    pressure = pressure_block(pressure_reading()) if spec['name'] != LIGHT_POOL else None
+    pressure = pressure_reading() if spec['name'] != LIGHT_POOL else None
+    settings = io_settings()
+    io = io_reading() if settings['admission_io_full_max_pct'] > 0 else None
+    io_gated = spec['name'] != LIGHT_POOL
     now = time.time()
     answers = {}
 
     def can_start(t):
-        key = (t.weight, t.need)
+        key = (t.weight, t.need, t.cwd)
         if key not in answers:
-            ok = t.weight <= free and pressure is None and \
-                admission_block(t.weight, holders, others, mem, spec['threshold'], spec['settle'], now) is None
+            ok = t.weight <= free and resource_block(spec, t.weight, holders, others, mem, now, t.cwd or os.getcwd(),
+                                                     io_gated, settings, pressure=pressure, io=io) is None
             if ok and t.need is not None:
                 ok = need_block(t.need, need_settings()) is None
             answers[key] = ok
@@ -3764,10 +3770,11 @@ def update_ticket(ticket, **fields):
 
 
 def ticket_of(info, ts_ns, weight, pool):
-    """The policy's view of a waiter (lib/heavy_job_policy.py): arrival in seconds, weight, pool, priority, need."""
+    """The policy's view of a waiter (lib/heavy_job_policy.py): arrival in seconds, weight, pool, priority, need, repo,
+    short lane and working directory."""
     return policy.Ticket(ts=ts_ns / 1e9, weight=int(weight or 1), pool=pool,
                          priority=isinstance(info.get('priority'), dict), need=info.get('need'),
-                         repo=info.get('repo') or '', short=bool(info.get('short')))
+                         repo=info.get('repo') or '', short=bool(info.get('short')), cwd=info.get('cwd') or '')
 
 
 def need_timeout_exit(need_pct, block, waited_s):
