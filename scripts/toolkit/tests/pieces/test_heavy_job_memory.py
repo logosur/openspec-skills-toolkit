@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -74,6 +75,8 @@ class MemoryCase(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, self.env)
         patcher.start()
         self.addCleanup(patcher.stop)
+        for name in ('HEAVY_JOB_ID', 'HEAVY_JOB_OWNER'):   # a suite run inside a heavy-job slot is not a job here
+            os.environ.pop(name, None)
         self.config_patch = mock.patch.dict(HJ.CONFIG, {'memory_reserve_pct': 15, 'memory_psi_some_max_pct': 10,
                                                         'memory_top_holders': 10})
         self.config_patch.start()
@@ -337,6 +340,164 @@ class BriefAndDocsTest(MemoryCase):
                                  'heavy-job memory --need 30 --wait --max-wait 600'],
                                 capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.strip(), 'None')
+
+
+
+class NeedMemoryTest(MemoryCase):
+    """`run|hold --need-memory PCT`: the declared need is an admission rule; the job waits in the queue holding no
+    slot, even with nothing else running, and a reserved head waits for it only for a bounded time."""
+
+    def setUp(self):
+        super().setUp()
+        self.state = os.path.join(self.tmp, 'state')
+        self.config = os.path.join(self.tmp, 'config')
+        os.makedirs(self.config)
+        self.ledger = os.path.join(self.tmp, 'history.jsonl')
+        self.write('meminfo', meminfo(32, 6.4))           # 20 % available: short of 20 % + 15 % of reserve
+        self.run_env = dict(os.environ, HOME=self.tmp, CLAUDE_TOOLKIT_CONFIG_DIR=self.config, HEAVY_JOB_DIR=self.state,
+                            HEAVY_JOB_SLOTS='2', HEAVY_JOB_POLL='0.2', HEAVY_JOB_MIN_AVAIL_GIB='0',
+                            HEAVY_JOB_SETTLE='0', HEAVY_JOB_SCAN_SCOPE=os.path.basename(self.tmp),
+                            HEAVY_JOB_HISTORY=self.ledger,
+                            HEAVY_JOB_DETACHED_DIR=os.path.join(self.tmp, 'detached'),
+                            HEAVY_JOB_DETACH_LAUNCHER='setsid')
+        for name in ('HEAVY_JOB_SLOT', 'HEAVY_JOB_STATE'):
+            self.run_env.pop(name, None)
+        self.procs = []
+        self.addCleanup(self.kill_leftovers)
+
+    def kill_leftovers(self):
+        ddir = self.run_env['HEAVY_JOB_DETACHED_DIR']
+        for name in (os.listdir(ddir) if os.path.isdir(ddir) else []):
+            try:
+                with open(os.path.join(ddir, name, 'runner.json')) as handle:
+                    os.killpg(json.load(handle)['pid'], 9)
+            except (OSError, ValueError, KeyError):
+                pass
+        for proc in self.procs:
+            try:
+                os.killpg(proc.pid, 9)
+            except OSError:
+                pass
+            proc.wait()
+            for stream in (proc.stdout, proc.stderr):
+                if stream:
+                    stream.close()
+
+    def hj(self, *argv, timeout=60):
+        return subprocess.run([sys.executable, SCRIPT, *argv], capture_output=True, text=True, env=self.run_env,
+                              timeout=timeout)
+
+    def spawn(self, *argv):
+        proc = subprocess.Popen([sys.executable, SCRIPT, *argv], env=self.run_env, start_new_session=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.procs.append(proc)
+        return proc
+
+    def marker_job(self, name):
+        path = os.path.join(self.tmp, name)
+        return path, [sys.executable, '-c', f'open({path!r}, "w").write("ran")']
+
+    def status(self):
+        out = self.hj('status', '--json')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def wait_for(self, check, what, timeout=20):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            value = check()
+            if value:
+                return value
+            time.sleep(0.1)
+        self.fail(f'{what} never happened')
+
+    def queued_with_need(self):
+        queue = self.status()['queue']
+        return queue if queue and queue[0].get('reason') == 'need-memory' else None
+
+    def test_the_job_waits_in_the_queue_holding_no_slot(self):
+        marker, cmd = self.marker_job('ran')
+        proc = self.spawn('run', '--need-memory', '20', '--label', 'needy', '--', *cmd)
+        queue = self.wait_for(self.queued_with_need, 'the need-memory reason in status')
+        status = self.status()
+        self.assertFalse([e for e in status['slots'] if e['held']], status['slots'])
+        self.assertEqual(queue[0]['need'], 20)
+        self.assertFalse(os.path.exists(marker))
+        self.write('meminfo', meminfo(32, 11.2))          # 35 %: need plus reserve
+        self.assertEqual(proc.wait(timeout=30), 0, proc.stderr.read())
+        self.assertTrue(os.path.exists(marker))
+
+    def test_nothing_else_running_does_not_waive_the_need(self):
+        marker, cmd = self.marker_job('ran')
+        out = self.hj('run', '--need-memory', '20', '--max-wait', '1.5', '--label', 'needy', '--', *cmd)
+        self.assertEqual(out.returncode, 75, out.stderr)
+        self.assertIn('--need-memory 20', out.stderr)
+        self.assertFalse(os.path.exists(marker))
+
+    def test_detached_keeps_need_memory_in_job_json(self):
+        marker, cmd = self.marker_job('ran')
+        out = self.hj('run', '--detach', '--need-memory', '20', '--label', 'needy', '--', *cmd)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        job_id = out.stdout.strip().splitlines()[0]
+        with open(os.path.join(self.run_env['HEAVY_JOB_DETACHED_DIR'], job_id, 'job.json')) as handle:
+            self.assertEqual(json.load(handle)['need_memory'], 20)
+        queue = self.wait_for(self.queued_with_need, 'the detached runner waiting for its need')
+        self.assertEqual(queue[0]['detached'], job_id)
+        self.assertFalse(os.path.exists(marker))
+        self.write('meminfo', meminfo(32, 11.2))
+        self.assertEqual(self.hj('wait', job_id, '--timeout', '60').returncode, 0)
+        self.assertTrue(os.path.exists(marker))
+
+    def test_a_reserved_head_times_out_with_75_and_no_tombstone(self):
+        with open(os.path.join(self.config, 'heavy-job.json'), 'w') as handle:
+            json.dump({'pass_after_min': 0.005, 'reserve_after_min': 0.01, 'need_memory_max_wait_min': 0.02}, handle)
+        self.run_env['HEAVY_JOB_SLOTS'] = '1'
+        marker, cmd = self.marker_job('never')
+        head = self.spawn('run', '--need-memory', '20', '--label', 'needy', '--', *cmd)
+        self.wait_for(self.queued_with_need, 'the head waiting for its need')
+        after, after_cmd = self.marker_job('after')
+        behind = self.spawn('run', '--label', 'behind', '--', *after_cmd)
+        started = time.monotonic()
+        self.assertEqual(head.wait(timeout=30), 75)
+        self.assertLess(time.monotonic() - started, 15)
+        err = head.stderr.read()
+        self.assertIn('--need-memory 20', err)
+        self.assertIn('heavy-job memory', err)
+        self.assertEqual(behind.wait(timeout=30), 0)
+        self.assertTrue(os.path.exists(after))
+        self.assertFalse(os.path.exists(marker))
+        for pool_dir in (self.state, os.path.join(self.state, 'light'), os.path.join(self.state, 'short')):
+            tomb = os.path.join(pool_dir, 'tombstones')
+            self.assertEqual(os.listdir(tomb) if os.path.isdir(tomb) else [], [])
+        with open(self.ledger) as handle:
+            reasons = [json.loads(line).get('reason') for line in handle if '"cancelled"' in line]
+        self.assertEqual(reasons, ['need-timeout'])
+
+
+class InSlotWaitTest(MemoryCase):
+    """Inside a live job (HEAVY_JOB_ID with a live HEAVY_JOB_OWNER), `memory --wait` answers once."""
+
+    def inside_a_job(self):
+        patcher = mock.patch.dict(os.environ, {'HEAVY_JOB_ID': 'job-in-slot', 'HEAVY_JOB_OWNER': HJ.owner_mark(os.getpid())})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_wait_inside_a_live_job_answers_once_with_75(self):
+        self.write('meminfo', meminfo(32, 12))            # 37.5 % available, short of 30 % + 15 % of reserve
+        self.inside_a_job()
+        started = time.monotonic()
+        code, out, err = self.run_memory('--need', '30', '--wait', '--interval', '0.01', '--max-wait', '900')
+        self.assertEqual(code, 75)
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertIn('--need-memory', err)
+        self.assertNotIn('Esperando', out)
+        self.assertTrue(out.strip().splitlines()[-1].startswith('WAIT: '))
+
+    def test_wait_inside_a_live_job_exits_0_on_go(self):
+        self.inside_a_job()
+        code, out, _ = self.run_memory('--need', '30', '--wait', '--interval', '0.01', '--max-wait', '900')
+        self.assertEqual(code, 0)
+        self.assertTrue(out.strip().splitlines()[-1].startswith('GO: '))
 
 
 if __name__ == '__main__':

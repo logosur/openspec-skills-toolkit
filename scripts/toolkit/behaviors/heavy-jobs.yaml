@@ -1,0 +1,227 @@
+# Behaviour contract of the heavy-jobs module. How to add one, how the gates fail, how a waiver works: README.md here.
+contract: heavy-jobs
+summary: The heavy-job semaphore shares the machine's heavy-job slots fairly between projects, and measures it.
+paths:
+- global/scripts/heavy-job
+- global/scripts/lib/heavy_job_*.py
+- global/hooks/heavy-job-gate
+- global/config/heavy-job.json
+- global/rules/trabajos-pesados.md
+- global/modules/heavy-jobs.yaml
+behaviors:
+- id: HJ-FIFO
+  statement: Waiters of a group start in arrival order, and a weight-two waiter is not overtaken by a later weight-one.
+  since: 0c9c3ea 2026-11-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job.py::QueueTest::test_waiters_start_in_arrival_order
+  - scripts/toolkit/tests/pieces/test_heavy_job.py::QueueTest::test_weight_two_waiter_is_not_overtaken_by_a_later_weight_one
+- id: HJ-OWN-QUEUES
+  statement: A light job runs while the cpu pool is full and queued, and the light queue is its own FIFO.
+  since: 0c9c3ea 2026-11-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job.py::LightPoolTest::test_light_job_runs_while_cpu_pool_is_full_and_queued
+  - scripts/toolkit/tests/pieces/test_heavy_job.py::LightPoolTest::test_light_queue_is_its_own_fifo
+- id: HJ-MEMORY-ADMISSION
+  statement: Low memory holds a job while another one runs, and does not when nothing heavy runs.
+  since: 0c9c3ea 2026-11-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job.py::AdmissionTest::test_low_memory_blocks_while_another_job_runs
+  - scripts/toolkit/tests/pieces/test_heavy_job.py::AdmissionTest::test_low_memory_does_not_block_when_nothing_heavy_runs
+- id: HJ-PRESSURE-ADMISSION
+  statement: High user memory pressure holds a test job even when nothing else runs.
+  since: 314bf8e 2026-12-06
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_pressure.py::PressureRuleTest::test_high_user_pressure_holds_a_test_job_even_with_nothing_else_running
+- id: HJ-PAUSED-BEHIND
+  statement: A job of an active project goes before earlier jobs of paused projects.
+  since: 0c9c3ea 2026-11-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job.py::PausedProjectPriorityTest::test_an_active_job_goes_before_earlier_paused_jobs
+- id: HJ-PRIORITY-BY-ORDER
+  statement: The developer's priority order moves a waiter to the front, and is refused without his presence or with an old
+    message.
+  since: 032b103 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_dev_priority.py::DeveloperPriorityTest::test_priority_order_moves_a_waiter_to_the_front
+  - scripts/toolkit/tests/pieces/test_heavy_job_dev_priority.py::DeveloperPriorityTest::test_priority_without_presence_is_refused
+  - scripts/toolkit/tests/pieces/test_heavy_job_dev_priority.py::DeveloperPriorityTest::test_an_old_message_is_not_presence
+- id: HJ-NO-WAIT-75
+  statement: '`--no-wait` exits 75 when the pool is busy.'
+  since: 0c9c3ea 2026-11-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job.py::SlotTest::test_no_wait_exits_75_when_busy
+- id: HJ-APP-BUILD-77
+  statement: An app build is refused with exit 77.
+  since: 0c9c3ea 2026-11-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job.py::AppBuildGuardTest::test_run_refuses_an_app_build_with_exit_77
+- id: HJ-CLOUD-76
+  statement: A suite that already runs or passed in the cloud for the same code is refused with exit 76.
+  since: c35df0e 2026-11-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_cloud_tests.py::TestLocalGuard::test_heavy_job_refuses_it_with_76
+- id: HJ-AFFECTED-79
+  statement: A full suite is refused with exit 79 when only the affected tests are due, and it does not run.
+  since: 6628f39 2026-12-11
+  tests:
+  - scripts/toolkit/tests/pieces/test_cloud_tests_affected.py::TestLocalGate::test_heavy_job_refuses_it_with_79_and_does_not_run_it
+- id: HJ-NICE-CGROUP
+  statement: A job starts with CPU priority lowered by ten, and detached units carry a low CPU and IO weight and a memory
+    high limit.
+  since: 66c38d3 2026-12-02
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_priority.py::NicenessTest::test_default_lowers_cpu_priority_by_ten
+  - scripts/toolkit/tests/pieces/test_heavy_job_priority.py::CgroupLimitsTest::test_defaults_are_a_low_cpu_and_io_weight_and_a_memory_high
+- id: HJ-NO-DESCENDANT
+  statement: A background child of a job is stopped when the job ends.
+  since: 0545e5a 2026-11-27
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_orphans.py::SweepTest::test_background_child_is_stopped_when_the_job_ends
+- id: HJ-DETACH-SURVIVES
+  statement: A detached job survives the death of the session that launched it.
+  since: 0c9c3ea 2026-11-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job.py::DetachTest::test_survives_the_death_of_the_launching_session
+- id: HJ-HOLD-KEEPS-SLOTS
+  statement: A weight-two hold keeps both slots.
+  since: 0c9c3ea 2026-11-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job.py::WeightTest::test_hold_weight_two_keeps_both_slots
+- id: HJ-NEED-MEMORY-OUTSIDE-SLOT
+  statement: A job with `--need-memory` waits for its memory in the queue holding no slot, even when nothing else runs, and
+    a reserved head that never gets it times out with 75.
+  since: 86e7783 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_memory.py::NeedMemoryTest::test_the_job_waits_in_the_queue_holding_no_slot
+  - scripts/toolkit/tests/pieces/test_heavy_job_memory.py::NeedMemoryTest::test_nothing_else_running_does_not_waive_the_need
+  - scripts/toolkit/tests/pieces/test_heavy_job_memory.py::NeedMemoryTest::test_detached_keeps_need_memory_in_job_json
+  - scripts/toolkit/tests/pieces/test_heavy_job_memory.py::NeedMemoryTest::test_a_reserved_head_times_out_with_75_and_no_tombstone
+- id: HJ-MEMORY-WAIT-IN-SLOT
+  statement: Inside a live job `heavy-job memory --wait` answers once with 75 instead of waiting, and the gate denies a
+    wrapped memory wait while allowing `--need-memory` and a standalone wait.
+  since: 86e7783 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_memory.py::InSlotWaitTest::test_wait_inside_a_live_job_answers_once_with_75
+  - scripts/toolkit/tests/pieces/test_heavy_job_memory.py::InSlotWaitTest::test_wait_inside_a_live_job_exits_0_on_go
+  - scripts/toolkit/tests/pieces/test_heavy_job_gate.py::MemoryWaitInSlotTest::test_a_wrapped_memory_wait_is_denied_naming_need_memory
+  - scripts/toolkit/tests/pieces/test_heavy_job_gate.py::MemoryWaitInSlotTest::test_need_memory_form_is_allowed
+  - scripts/toolkit/tests/pieces/test_heavy_job_gate.py::MemoryWaitInSlotTest::test_a_standalone_memory_wait_is_allowed
+- id: HJ-SHORT-LANE
+  statement: A short job runs on its own lane while both cpu slots are held, within the memory rule, one per repository,
+    and a job that cannot be short (weight two, hold, excluded kind, light) is refused or ignored.
+  since: 70883ac 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_short.py::ShortLaneTest::test_a_short_job_runs_while_both_cpu_slots_are_held
+  - scripts/toolkit/tests/pieces/test_heavy_job_short.py::ShortLaneTest::test_lane_off_sends_it_to_the_cpu_queue
+  - scripts/toolkit/tests/pieces/test_heavy_job_short.py::ShortLaneTest::test_hold_short_and_weight_two_short_exit_2
+  - scripts/toolkit/tests/pieces/test_heavy_job_short.py::ShortLaneTest::test_an_excluded_kind_exits_2
+  - scripts/toolkit/tests/pieces/test_heavy_job_short.py::ShortLaneTest::test_a_light_command_ignores_short
+  - scripts/toolkit/tests/pieces/test_heavy_job_short.py::ShortLaneTest::test_short_admission_applies_the_cpu_memory_rule
+  - scripts/toolkit/tests/pieces/test_heavy_job_short.py::ShortLaneTest::test_cpu_admission_counts_short_holders
+  - scripts/toolkit/tests/pieces/test_heavy_job_short.py::ShortLaneTest::test_one_short_slot_per_repository
+- id: HJ-SHORT-OVERSTAY
+  statement: A short job that overstays is stopped with exit 80 leaving no process, is written to the ledger, and its command
+    key loses the lane for the ban time.
+  since: 70883ac 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_short.py::OverstayTest::test_overstay_exits_80_and_leaves_no_process
+  - scripts/toolkit/tests/pieces/test_heavy_job_short.py::OverstayTest::test_overstay_is_in_the_ledger
+  - scripts/toolkit/tests/pieces/test_heavy_job_short.py::OverstayTest::test_a_banned_key_runs_in_the_cpu_queue_with_a_note
+  - scripts/toolkit/tests/pieces/test_heavy_job_short.py::OverstayTest::test_detached_wait_returns_80
+- id: HJ-PASS-BY-BOUNDED
+  statement: A waiter that has waited long enough uses a slot an earlier waiter cannot use, a fresh arrival never passes, order
+    is kept among those that can start, and a passing job still needs its own admission.
+  since: aa03b9e 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::PassByTest::test_a_long_waiting_job_uses_the_slot_a_weight_two_head_cannot_use
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::PassByTest::test_a_fresh_arrival_does_not_pass
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::PassByTest::test_a_full_pool_head_does_not_enter_over_a_long_waiting_backlog
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::PassByTest::test_order_is_kept_among_jobs_that_can_start
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::PassByTest::test_a_passing_job_still_needs_its_own_admission
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::PassByTest::test_the_live_queue_takes_its_decision_from_the_policy
+  - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::PassableTest::test_a_fresh_waiter_passes_nobody
+  - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::PassableTest::test_a_long_waiter_passes_a_head_whose_weight_does_not_fit
+  - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::PassableTest::test_a_long_waiter_passes_a_head_blocked_by_its_memory
+  - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::PassableTest::test_a_long_waiter_passes_a_full_pool_head_that_could_start
+  - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::PassableTest::test_order_is_kept_among_tickets_that_can_start
+  - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::PassableTest::test_the_head_always_probes
+  - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::PassableTest::test_the_light_and_short_pools_stay_fifo
+  - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::PassableTest::test_off_when_pass_after_is_zero
+- id: HJ-RESERVED-NOT-PASSED
+  statement: A waiter that has waited past the reserve time is never passed, and a developer-priority ticket is never passed.
+  since: aa03b9e 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::ReservationTest::test_a_reserved_head_is_not_passed
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::ReservationTest::test_a_priority_ticket_is_never_passed
+  - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::PassableTest::test_a_reserved_ticket_is_never_passed
+  - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::PassableTest::test_a_priority_ticket_is_never_passed
+- id: HJ-FULL-POOL-DEMOTED
+  statement: A run that holds every slot of its group while someone waits gives back all but one and keeps running, once;
+    a hold is never demoted.
+  since: df1a3fc 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::DemotionTest::test_a_full_pool_run_gives_back_all_but_one_slot_while_someone_waits
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::DemotionTest::test_nobody_waits_nothing_changes
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::DemotionTest::test_a_detached_run_is_demoted_too
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::DemotionTest::test_a_hold_is_never_demoted_and_status_says_no_demote
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::DemotionTest::test_status_does_not_list_the_demoted_job_on_a_released_slot
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::DemotionTest::test_demotion_happens_once_and_is_in_the_ledger
+- id: HJ-KEEP-TURN
+  statement: A job that left the queue unadmitted and is requested again within the window gets its arrival back, once per
+    tombstone and never ahead of a developer-priority ticket; another repository is another job.
+  since: 5f4f693 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::KeepTurnTest::test_a_cancelled_job_requested_again_gets_its_original_stamp
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::KeepTurnTest::test_another_label_is_the_same_job
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::KeepTurnTest::test_another_repository_is_another_job
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::KeepTurnTest::test_outside_the_window_is_stamped_now_and_logged_turn_lost
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::KeepTurnTest::test_two_takers_one_wins
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::KeepTurnTest::test_a_cloud_stop_leaves_no_tombstone
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::KeepTurnTest::test_no_wait_leaves_no_tombstone
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::KeepTurnTest::test_a_sigkilled_waiter_leaves_a_tombstone_when_pruned
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::KeepTurnTest::test_max_restores_is_respected
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::KeepTurnTest::test_priority_stays_first
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::KeepTurnTest::test_a_restored_ticket_never_lands_ahead_of_a_reserved_one
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::KeepTurnTest::test_a_paused_project_still_waits_behind_active_ones
+- id: HJ-LEDGER
+  statement: Every job writes queued, admitted and ended lines to a private, rotated history ledger, and an unwritable ledger
+    never changes a job's exit code.
+  since: fee9807 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_history.py::LedgerTest::test_append_writes_one_json_line_with_mode_0600
+  - scripts/toolkit/tests/pieces/test_heavy_job_history.py::LedgerTest::test_concurrent_appends_do_not_interleave
+  - scripts/toolkit/tests/pieces/test_heavy_job_history.py::LedgerTest::test_rotation_keeps_the_old_lines_in_dot_one
+  - scripts/toolkit/tests/pieces/test_heavy_job_history.py::LedgerTest::test_an_unwritable_ledger_never_raises_and_warns_once
+  - scripts/toolkit/tests/pieces/test_heavy_job_history.py::LedgerTest::test_read_merges_dot_one_and_the_current_file
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::LedgerWiringTest::test_one_attached_run_writes_queued_admitted_ended
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::LedgerWiringTest::test_a_signalled_waiter_writes_cancelled_signal
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::LedgerWiringTest::test_a_detached_job_uses_its_detached_id
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::LedgerWiringTest::test_an_unwritable_ledger_does_not_change_the_exit_code
+- id: HJ-LEDGER-SANDBOX
+  statement: A sandbox that isolates heavy-job's state, such as the cloud-tests self-test, also isolates its history ledger,
+    so a throwaway run writes no fake job events to the machine's real ledger or to the HOME.
+  since: e8662f9 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_cloud_tests.py::TestSelfTestSandbox::test_the_sandbox_keeps_the_heavy_job_history_ledger_inside_it
+- id: HJ-REPORT
+  statement: '`heavy-job report` is read-only and gives wait and run percentiles, each job''s slot share, cancelled and
+    lost queue time, kept and lost turns, OOM kills and the baseline ratio, and its trace carries no path, argv or project
+    name.'
+  since: 31d7008 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_report.py::ReportTest::test_percentiles_per_group
+  - scripts/toolkit/tests/pieces/test_heavy_job_report.py::ReportTest::test_slot_share_of_a_monopolist
+  - scripts/toolkit/tests/pieces/test_heavy_job_report.py::ReportTest::test_cancelled_and_lost_queue_time_by_reason
+  - scripts/toolkit/tests/pieces/test_heavy_job_report.py::ReportTest::test_kept_and_lost_turns_and_overstays_are_counted
+  - scripts/toolkit/tests/pieces/test_heavy_job_report.py::ReportTest::test_oom_from_the_journal_file
+  - scripts/toolkit/tests/pieces/test_heavy_job_report.py::ReportTest::test_report_is_read_only
+  - scripts/toolkit/tests/pieces/test_heavy_job_report.py::ReportTest::test_baseline_ratio_and_target_line
+  - scripts/toolkit/tests/pieces/test_heavy_job_report.py::TraceTest::test_trace_has_no_path_argv_or_project_name
+- id: HJ-SIMULATED-TARGET
+  statement: Replaying a workload of the audit's shape, the new policy halves the median wait of non-ML jobs, with or without
+    the short lane, and a full-pool job waits at most the reserve time plus the longest run.
+  since: 22ada55 2026-12-12
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::SimulationTest::test_new_policy_halves_the_non_ml_median_wait
+  - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::SimulationTest::test_the_target_also_holds_without_the_short_lane
+  - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::SimulationTest::test_a_full_pool_job_waits_at_most_reserve_plus_longest_run

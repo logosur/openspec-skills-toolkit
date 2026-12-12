@@ -3517,6 +3517,14 @@ elif a and a[0] == '-p':
 '''
 
 
+def self_test_heavy_job_env(tmp):
+    """The heavy-job state of the self-test sandbox, all under `tmp`: never the real slots and never the real history
+    ledger (heavy-job appends its job events to $HEAVY_JOB_HISTORY, which defaults to ~/.local/state/heavy-job/, outside
+    the sandbox, and would fill the machine's ledger with the fake jobs of the self-test)."""
+    return {'HEAVY_JOB_DIR': os.path.join(tmp, 'hj'),
+            'HEAVY_JOB_HISTORY': os.path.join(tmp, 'hj-history', 'history.jsonl')}
+
+
 def self_test():
     global HEAVY_JOB_BIN
     failures = []
@@ -3539,7 +3547,7 @@ def self_test():
                CLOUD_TESTS_OWN_KEY='1', CLOUD_TESTS_NO_PUMP='1', FAKE_CLAUDE_LOG=os.path.join(tmp, 'claude.log'),
                CLOUD_TESTS_LIMIT='none',  # never the real account's usage
                CLOUD_TESTS_API='http://127.0.0.1:9', CLOUD_TESTS_CREDENTIALS=os.path.join(tmp, 'no-login.json'),
-               HEAVY_JOB_BIN=HEAVY_JOB_BIN, HEAVY_JOB_DIR=os.path.join(tmp, 'hj'))  # never the real API or slots
+               HEAVY_JOB_BIN=HEAVY_JOB_BIN, **self_test_heavy_job_env(tmp))
     # The throwaway repositories commit with the git identity already configured on the machine (authorship rule).
     env.pop('GIT_DIR', None)
     fake = os.path.join(tmp, 'claude')
@@ -3826,6 +3834,8 @@ def self_test():
     for proc in (first, second):
         if proc.poll() is None:
             proc.kill()
+    check('heavy-job: its job events went to the sandbox history ledger, not to the real one',
+          os.path.exists(env['HEAVY_JOB_HISTORY']) and os.path.getsize(env['HEAVY_JOB_HISTORY']) > 0)
 
     # ---- the queue ---------------------------------------------------------------------------------------------
     drain()

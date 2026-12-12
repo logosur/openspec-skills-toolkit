@@ -25,6 +25,17 @@
     "app.slice/app-gnome-com.anthropic.Claude-*.scope"
   ],
   "samples_max_lines": 5000,
+  "short_slots": 1,
+  "short_max_s": 300,
+  "short_ban_h": 24,
+  "pass_after_min": 10,
+  "reserve_after_min": 45,
+  "full_pool_hold_max_min": 30,
+  "need_memory_max_wait_min": 30,
+  "keep_turn_window_min": 60,
+  "keep_turn_max_restores": 3,
+  "history_max_lines": 20000,
+  "report_journal_timeout_s": 20,
   "oom_avoid": false,
   "oom_avoid_globs": [
     "app.slice/app-com.anthropic.Claude-*.scope",

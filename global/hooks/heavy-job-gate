@@ -27,6 +27,10 @@ whether or not `heavy-job run|hold` wraps them, with the project's own way to ge
 (`{"excluded": true}`) and the machine's owner approved that file (`project-override approve`); a declared but
 unapproved file is refused with a text that says what to approve.
 
+Memory waits inside a slot: a line where a real `heavy-job run|hold … -- CMD` wraps `heavy-job memory … --wait` is
+denied (the wait would hold the slot idle), naming `heavy-job run --need-memory PCT`, which waits in the queue holding
+no slot (`memory_wait_in_slot` of the classifier). A standalone `heavy-job memory --wait` passes. Fails open.
+
 What it does not cover: heavy jobs started by project scripts or by processes the agent did not type
 (heavy-job's own `scan` sees those), and anything the classifier considers light. It never scans /proc, so
 it stays fast. It fails open: any error (bad JSON, missing script, import error, classifier crash) is
@@ -190,6 +194,24 @@ def check_app_build(classifier, command, cwd, payload):
     deny(text)
 
 
+def check_memory_wait(classifier, command, payload):
+    """A `heavy-job memory … --wait` inside a `heavy-job run|hold -- CMD` waits for memory while holding the slot, so
+    nobody else can use it: denied, naming `run --need-memory`, which waits in the queue holding no slot. Fails open."""
+    try:
+        finder = getattr(classifier, 'memory_wait_in_slot', None)   # an older classifier copy has none
+        if not finder or not finder(command):
+            return
+    except Exception:
+        fail_open('memory-wait')
+    append('decisions.log', '%s session=%s cwd=%s kind=memory-wait why=memory --wait inside a slot cmd=%s' % (
+        now_iso(), payload.get('session_id') or '-', payload.get('cwd') or '-', command[:200]))
+    deny("Espera de memoria dentro de un hueco (~/.claude/rules/trabajos-pesados.md): `heavy-job memory --wait` "
+         "dentro de `heavy-job run|hold` ocupa el hueco sin hacer nada mientras espera, y nadie más puede usarlo. "
+         "Declara la memoria al pedir el hueco y espera en la cola, sin ocuparlo: "
+         "~/.claude/scripts/heavy-job run --need-memory <PCT> --kind <tipo> --label '<qué es>' -- <comando sin la "
+         "espera>. Fuera de un hueco, `heavy-job memory --need <PCT> --wait` sigue valiendo.")
+
+
 # Tools that run a shell command line in `tool_input.command`: Bash, the Monitor tool and the app terminal tool
 # (`mcp__<server>__run_in_terminal`). Any other tool, or an input of another shape, is let through.
 SHELL_TOOLS = {'Bash', 'Monitor'}
@@ -221,6 +243,7 @@ def main():
                           os.path.join(os.path.dirname(os.path.realpath(SCRIPT)), 'lib', 'heavy_job_classifier.py'))
         cwd = payload.get('cwd') or None
         check_app_build(classifier, command, cwd, payload)
+        check_memory_wait(classifier, command, payload)
         result = classifier.classify_outside_semaphore(command, cwd)
         if not result:
             try:
