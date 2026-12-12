@@ -29,7 +29,7 @@ Parallel groups:
 
 ## 1. Sandbox (first)
 
-- [ ] 1.1 Add `setdefault` lines to `scripts/toolkit/tests/__init__.py` so that `HEAVY_JOB_IO_PRESSURE` and
+- [x] 1.1 Add `setdefault` lines to `scripts/toolkit/tests/__init__.py` so that `HEAVY_JOB_IO_PRESSURE` and
   `HEAVY_JOB_DISK_FAKE` name missing paths under `/nonexistent/heavy-job-tests/`. Add both names to the key list of
   `LooseScriptProtectionTest::test_the_package_defaults_cover_scopes_units_pressure_and_oomd`, and `test_heavy_job_io` to
   its `FILES`.

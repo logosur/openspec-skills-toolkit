@@ -25,3 +25,7 @@ _HISTORY_DIR = tempfile.mkdtemp(prefix='heavy-job-history-')
 atexit.register(shutil.rmtree, _HISTORY_DIR, True)
 os.environ.setdefault('HEAVY_JOB_HISTORY', os.path.join(_HISTORY_DIR, 'history.jsonl'))
 os.environ.setdefault('HEAVY_JOB_JOURNAL_FILE', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'journal'))
+# Nor does heavy-job's I/O pressure or free-disk admission read the machine's /proc/pressure/io or its disks: a missing
+# file means "no reading" (the rule does not hold anything back) unless a test points these at its own synthetic files.
+os.environ.setdefault('HEAVY_JOB_IO_PRESSURE', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'io.pressure'))
+os.environ.setdefault('HEAVY_JOB_DISK_FAKE', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'disk.json'))
