@@ -121,6 +121,64 @@ class SampleTest(SamplesCase):
         self.assertEqual(self.hj('sample', '--', 'true').returncode, 2)
 
 
+class IoSamplesTest(SamplesCase):
+    """R5.2: a sample carries the I/O pressure and the free disk of $HOME, and the summary says how the disk and the I/O
+    behaved."""
+
+    def put(self, rows):
+        os.makedirs(os.path.dirname(self.samples), exist_ok=True)
+        with open(self.samples, 'w') as handle:
+            for row in rows:
+                handle.write(json.dumps(row) + '\n')
+
+    def fakes(self, full=37.5, some=61.0, free_gib=12, total_gib=100):
+        io = self.write('io.pressure', f'some avg10=1 avg60={some:.2f} avg300=1 total=1\n'
+                                       f'full avg10=1 avg60={full:.2f} avg300=1 total=1\n')
+        os.makedirs(self.env['HOME'], exist_ok=True)
+        disk = self.write('disk.json', json.dumps({os.path.realpath(self.env['HOME']): {
+            'avail_bytes': free_gib * GIB, 'total_bytes': total_gib * GIB, 'dev': 1}}))
+        return dict(self.env, HEAVY_JOB_IO_PRESSURE=io, HEAVY_JOB_DISK_FAKE=disk)
+
+    def test_samples_carry_the_disk_and_the_io(self):
+        self.assertEqual(self.hj('sample', env=self.fakes()).returncode, 0)
+        row = self.lines()[0]
+        self.assertEqual((row['io_full_avg60'], row['io_some_avg60']), (37.5, 61.0))
+        self.assertEqual((row['disk_home_free_gib'], row['disk_home_free_pct']), (12.0, 12.0))
+
+    def test_unreadable_readings_are_null(self):
+        self.assertEqual(self.hj('sample').returncode, 0)
+        row = self.lines()[0]
+        for key in ('io_full_avg60', 'io_some_avg60', 'disk_home_free_gib', 'disk_home_free_pct'):
+            self.assertIn(key, row)
+            self.assertIsNone(row[key], key)
+
+    def test_the_summary_has_the_percentiles_the_minimum_and_the_share_above_the_limit(self):
+        with open(os.path.join(self.config, 'heavy-job.json'), 'w') as handle:
+            json.dump({'admission_io_full_max_pct': 30}, handle)
+        now = time.time()
+        values = [10, 20, 30, 40, 50]
+        self.put([{'ts': now - 60 * (5 - i), 'io_full_avg60': v, 'disk_home_free_gib': 20 - 3 * i,
+                   'disk_home_free_pct': 20.0 - 3 * i} for i, v in enumerate(values)])
+        data = json.loads(self.hj('samples', '--json').stdout)
+        self.assertEqual((data['io_full_p50'], data['io_full_p90'], data['io_full_max']), (30, 46.0, 50))
+        self.assertEqual(data['disk_home_free_min_gib'], 8)
+        self.assertEqual(data['disk_home_free_min_pct'], 8.0)
+        self.assertEqual(data['io_above_limit_share'], 0.4)
+        self.assertEqual(data['io_limit_pct'], 30)
+        text = self.hj('samples').stdout
+        self.assertIn('E/S', text)
+        self.assertIn('40 %', text)
+        self.assertIn('8 GiB', text)
+
+    def test_the_summary_without_io_data_says_so(self):
+        self.put([{'ts': time.time() - 60, 'session_procs': 3, 'psi_some': 5.0}])
+        data = json.loads(self.hj('samples', '--json').stdout)
+        self.assertIsNone(data['io_full_p50'])
+        self.assertIsNone(data['io_above_limit_share'])
+        self.assertIsNone(data['disk_home_free_min_gib'])
+        self.assertNotIn('E/S', self.hj('samples').stdout)
+
+
 class SummaryTest(SamplesCase):
     def put(self, rows):
         os.makedirs(os.path.dirname(self.samples), exist_ok=True)

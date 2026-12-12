@@ -17,8 +17,15 @@ and only for a week). This module is the standard-library-only base of `heavy-jo
   - `percentiles(values)`: p50, p75 and p90 by linear interpolation.
 
 Events (`event` names) and their fields: `queued` (key, pool, kind, weight, short, need, mode, project, arrival,
-kept_turn), `admitted` (slots), `demoted` (from, to), `overstay`, `cancelled` (reason), `ended` (code, signal),
-`kept-turn` and `turn-lost` (key, gap_s). Every line has `event`, `job` and `t` (epoch seconds).
+kept_turn), `admitted` (slots, waits, io_escape), `demoted` (from, to), `overstay`, `cancelled` (reason, waits),
+`ended` (code, signal),
+`kept-turn` and `turn-lost` (key, gap_s). Every line has `event`, `job` and `t` (epoch seconds). `waits` is a dict of
+seconds the job waited per block reason (`queue`, `slots`, `io-pressure`, `disk`, ...) and `io_escape` is true when the
+job entered through the I/O escape; a line without them folds to `{}` and False.
+
+Compatibility rule (design heavy-job-io-admission D10): the installer writes `lib/` before the scripts, so an old script
+may briefly meet new modules. A name this module exports is removed or renamed only one release after the scripts
+stopped using it; new names are additive.
 """
 import fcntl
 import json
@@ -175,6 +182,8 @@ class JobRecord:
     kept_turn_gap_s: float = None
     turn_lost: bool = False
     turn_lost_gap_s: float = None
+    waits: dict = field(default_factory=dict)     # seconds waited per block reason (`admitted` or `cancelled`)
+    io_escape: bool = False                       # admitted through the I/O escape
     extra: dict = field(default_factory=dict)
 
     @property
@@ -209,6 +218,15 @@ class JobRecord:
         return 'queued'
 
 
+def _waits(value):
+    """The `waits` of an event as {reason: seconds}: only non-negative numbers under string keys; anything else is {}."""
+    if not isinstance(value, dict):
+        return {}
+    return {key: float(seconds) for key, seconds in value.items()
+            if isinstance(key, str) and isinstance(seconds, (int, float)) and not isinstance(seconds, bool)
+            and seconds >= 0}
+
+
 def _apply(rec, event):
     name, t = event.get('event'), event.get('t')
     if name == 'queued':
@@ -224,12 +242,15 @@ def _apply(rec, event):
             rec.admitted_t = t
         if event.get('slots') is not None:
             rec.slots = event['slots']
+        rec.waits = _waits(event.get('waits')) or rec.waits
+        rec.io_escape = rec.io_escape or event.get('io_escape') is True
     elif name == 'demoted':
         rec.demoted_from, rec.demoted_to, rec.demoted_t = event.get('from'), event.get('to'), t
     elif name == 'overstay':
         rec.overstay = True
     elif name == 'cancelled':
         rec.cancelled_reason, rec.cancelled_t = event.get('reason') or 'unknown', t
+        rec.waits = _waits(event.get('waits')) or rec.waits
     elif name == 'ended':
         rec.ended_t, rec.code, rec.signal = t, event.get('code'), event.get('signal')
     elif name == 'kept-turn':

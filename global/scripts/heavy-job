@@ -88,7 +88,7 @@ $HEAVY_JOB_SCOPE_LAUNCHER (`auto`, `systemd`, `none`) and $HEAVY_JOB_SYSTEMD_RUN
     - `--detach` starts no guard. The guard blocks on descriptors: it spends no CPU waiting. What it did is in
       $HEAVY_JOB_DIR/guard.log.
 
-Pressure admission (compile-and-test pool only): a job also waits while the memory pressure of the user's service
+Pressure admission (the compile-and-test pool and the short lane; the rest group never waits for it): a job also waits while the memory pressure of the user's service
 cgroup (`user@<uid>.service/memory.pressure`, PSI `some avg10`, the cgroup systemd-oomd watches; /proc/pressure/memory
 when it cannot be read) is above `admission_psi_some_max_pct` (config, 25), or while the app's scopes (`memory.current`
 of the cgroups matching `app_scope_globs` under that cgroup) use more of MemTotal than `admission_app_scope_max_pct`
@@ -97,6 +97,39 @@ from the sessions alone is the risk, and avg10 falls within seconds once stalls 
 `status --json` has `pressure`. The wait has no cap and no automatic skip, but `status` says for how many minutes the
 queue has waited on pressure (`admission.pressure_wait`, from $HEAVY_JOB_DIR/pressure-wait.json). Tests: $HEAVY_JOB_USER_PRESSURE (a pressure file) and $HEAVY_JOB_CGROUP_ROOT (a fake
 user service cgroup).
+
+I/O and disk admission (config keys, all off by default): a job also waits while the system's I/O pressure
+(/proc/pressure/io, `full` avg60) is above `admission_io_full_max_pct` (0 = off; the limit is exclusive), and while the
+filesystem of its working directory or $HOME has less free space than `admission_disk_min_free_gib` or
+`admission_disk_min_free_pct` (each 0 = off; free space is what an unprivileged writer can use, one reading per device).
+The I/O rule holds the compile-and-test pool, the short lane and, in the rest group, installs only (the command decides,
+not `--kind`: `--kind gate -- npm ci` is gated, a typecheck, a lint or a light command never is); the disk rule holds every
+group. Both apply with or without other jobs running, and the developer's priority (`--priority-order`) puts a job
+first in its queue without lifting them. No reading, no block: `status` says «sin lectura». A reserved head of the cpu
+queue held by one of them keeps short jobs out (reason `reserved`), as for memory. The two waits end differently:
+  - I/O has an escape: once the queue has waited on `io-pressure` for `admission_io_escape_after_min` (20, above 0;
+    $HEAVY_JOB_DIR/io-wait.json) a waiter allowed to probe is admitted when no `run` job that the I/O rule gates holds a
+    slot (a held slot without a json counts as one; a `hold` and an ungated rest-group job do not). It prints one stderr
+    line, the ledger says `io_escape: true` and the other rules still apply. The clock is how long the reading has been above
+    the limit with a job under the rule waiting: each poll of such a job that did not pass the rule renews it, also one with
+    no free slot, so it does not expire while the escaped job runs. Only an admission that passed the rule restarts the
+    clock; an escape does not, so the next waiter escapes at its next poll. Two waits of different groups can escape in
+    the same poll (one extra job, once), and several `hold`s admitted that way do not close the escape: both are accepted.
+    Memory pressure has no escape.
+  - disk has a bound: a waiter held by `disk` for `admission_disk_max_wait_min` (30, above 0) without a break exits 75 naming
+    the filesystem, with the cancellation `disk-timeout` and no tombstone ($HEAVY_JOB_DIR/disk-wait.json is for `status`).
+`status` prints the I/O reading and the free space with their limits, why a job would wait (`io-pressure` or `disk`), whether
+an install of the rest group would, and for how long the queue has waited (`admission.io_wait`, `admission.disk_wait`;
+`status --json` has `io` and `disk`). The ledger's `admitted` and `cancelled` carry `waits` (seconds per block reason);
+`report` sums them (`waits`, `io_escapes`, `disk_timeouts`) and `sample` records `io_some_avg60`, `io_full_avg60`,
+`disk_home_free_gib` and `disk_home_free_pct`, which `samples` summarises: that is how to calibrate the limits. Tests:
+$HEAVY_JOB_WAIT_FRESH_S (seconds a wait record stays valid, default 90), $HEAVY_JOB_IO_PRESSURE (a pressure file) and $HEAVY_JOB_DISK_FAKE (a JSON {realpath: {avail_bytes, total_bytes, dev}}); the
+test sandbox points both at missing paths.
+
+Half-done installs: run as a program, a failed import of one of its modules waits $HEAVY_JOB_IMPORT_RETRY_S (1 s) and runs
+the script again once ($HEAVY_JOB_IMPORT_RETRIED, removed from the environment once the imports succeed); a second failure prints one line naming the module and exits 70. The
+installer writes the files under `lib/` first. Loaded as a module it raises the ImportError. So that an old script keeps
+working with new modules, a name of `heavy_job_*.py` is removed or renamed only one release after the script stopped using it.
 
 Memory samples: `heavy-job sample` appends one JSON line (user PSI some/full avg10, RAM, swap, the app scopes' size,
 anon and swap, the number and RSS of this uid's processes named `claude`, held slots and live heavy-job units) to
@@ -261,7 +294,7 @@ parent does not reap them). `--need` outside 0-100, or need + reserve above 100 
      decides with its documented sources and, if they do not settle it, its decision panel.
   5. UNKNOWN (3): no verdict; the step is not taken as if it were GO.
 
-Exit codes: 0 ok (`memory`: GO), 2 usage error, 3 `memory` could not read the memory (UNKNOWN), 77 an app build (the command produces an APK, AAB, IPA or native app) in a project
+Exit codes: 0 ok (`memory`: GO), 2 usage error, 70 an import of the script failed twice (half-done install; for a detached job `wait` also gives 70 to a runner that died), 3 `memory` could not read the memory (UNKNOWN), 77 an app build (the command produces an APK, AAB, IPA or native app) in a project
 that is not excluded from the cloud: apps are built in the cloud (`cloud-tests build`), never on this machine, 76 the same
 suite on the same code runs or already passed in the cloud (wait for that run), 79 the project's full suite when the change
 reaches only some tests (run those, `cloud-tests affected --worktree`; CLOUD_TESTS_FULL_WHY='<reason>' runs it), 75 no slot or older waiters (--no-wait, or --max-wait S elapsed; by default it waits without limit), or `memory` WAIT, 126/127 the
@@ -301,13 +334,41 @@ from datetime import datetime
 LIB_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib')
 if LIB_DIR not in sys.path:
     sys.path.insert(0, LIB_DIR)
-import heavy_job_classifier as classifier
-from heavy_job_classifier import (
-    CPU_POOL, LIGHT_KINDS, LIGHT_POOL, _count_test_files, classify_argv, classify_command,
-    classify_outside_semaphore, light_kind_of, orphan_test_worker, pool_for,
-)
-import heavy_job_history as history
-import heavy_job_policy as policy
+
+
+def _import_failed(error):
+    """Run as a program, a module that does not load means the toolkit install is half done (the installer replaces the
+    files one by one): wait $HEAVY_JOB_IMPORT_RETRY_S (1 s) and run again once ($HEAVY_JOB_IMPORT_RETRIED stops a loop).
+    The second failure prints one line naming the module and exits 70, the code `wait` already gives a runner that died
+    without one. Never returns."""
+    if not os.environ.get('HEAVY_JOB_IMPORT_RETRIED'):
+        try:
+            delay = float(os.environ.get('HEAVY_JOB_IMPORT_RETRY_S', '1'))
+        except ValueError:
+            delay = 1.0
+        os.environ['HEAVY_JOB_IMPORT_RETRIED'] = '1'
+        time.sleep(max(0.0, delay if delay == delay else 1.0))
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+    module = getattr(error, 'name', None) or str(error)
+    print(f'heavy-job: no se pudo cargar {module}: la instalación del toolkit está a medias o rota: vuelve a lanzarlo.',
+          file=sys.stderr)
+    sys.exit(70)
+
+
+try:
+    import heavy_job_classifier as classifier
+    from heavy_job_classifier import (
+        CPU_POOL, LIGHT_KINDS, LIGHT_POOL, _count_test_files, classify_argv, classify_command,
+        classify_outside_semaphore, light_kind_of, orphan_test_worker, pool_for,
+    )
+    import heavy_job_history as history
+    import heavy_job_policy as policy
+except ImportError as _import_error:
+    if __name__ != '__main__':
+        raise                       # a test or the gate that loads this file as a module sees the error unchanged
+    _import_failed(_import_error)
+if __name__ == '__main__':
+    os.environ.pop('HEAVY_JOB_IMPORT_RETRIED', None)       # the retry is over: the jobs this script starts must not inherit it
 
 try:
     from toolkit_config import load as _load_raw_config, load_checked as _load_config
@@ -326,7 +387,10 @@ CONFIG = _load_config('heavy-job', {'default_slots': 4, 'reap_grace_s': 10, 'orp
                                     'admission_psi_some_max_pct': 25,
                                     'admission_app_scope_max_pct': 0, 'app_scope_globs': APP_SCOPE_GLOBS,
                                     'samples_max_lines': 5000, 'oom_avoid': False,
-                                    'oom_avoid_globs': OOM_AVOID_GLOBS})
+                                    'oom_avoid_globs': OOM_AVOID_GLOBS,
+                                    'admission_io_full_max_pct': 0, 'admission_disk_min_free_gib': 0,
+                                    'admission_disk_min_free_pct': 0, 'admission_io_escape_after_min': 20,
+                                    'admission_disk_max_wait_min': 30})
 SUPERVISION = _load_config('supervision', {'presence_min': 20})
 
 # Task watchdog settings (vitals and the checkpoint yield). A wrong value falls back to its default with one stderr
@@ -1975,15 +2039,29 @@ PRESSURE_WAIT_FILE = 'pressure-wait.json'
 PRESSURE_WAIT_FRESH_S = 90      # `last` older than this: nobody is waiting on pressure any more
 
 
-def pressure_wait_path():
-    return os.path.join(state_dir(), PRESSURE_WAIT_FILE)
+def wait_fresh_s():
+    """How long a wait record (`pressure-wait.json`, `io-wait.json`, `disk-wait.json`) stays valid without a renewal:
+    PRESSURE_WAIT_FRESH_S, or $HEAVY_JOB_WAIT_FRESH_S (tests only: a record that should expire after seconds, not
+    minutes)."""
+    try:
+        value = float(os.environ.get('HEAVY_JOB_WAIT_FRESH_S') or PRESSURE_WAIT_FRESH_S)
+    except ValueError:
+        return float(PRESSURE_WAIT_FRESH_S)
+    return value if value > 0 else float(PRESSURE_WAIT_FRESH_S)
+IO_WAIT_FILE = 'io-wait.json'    # since when the queue waits on `io-pressure` (the escape clock)
+DISK_WAIT_FILE = 'disk-wait.json'    # since when the queue waits on `disk` (for `status`)
 
 
-def pressure_wait_mark(waiting):
-    """Called by the waiter that evaluated the pressure rule: remember since when the queue waits on pressure
-    (`since`, kept while the waits follow each other; `last` renewed at most every 10 s), or forget it when the rule
-    admitted the job. A wait is never capped or skipped: this is only to say how long it has lasted."""
-    path, now = pressure_wait_path(), time.time()
+def pressure_wait_path(name=PRESSURE_WAIT_FILE):
+    return os.path.join(state_dir(), name)
+
+
+def pressure_wait_mark(waiting, name=PRESSURE_WAIT_FILE):
+    """Called by the waiter that evaluated a waiting rule: remember since when the queue waits on it (`since`, kept while
+    the waits follow each other; `last` renewed at most every 10 s), or forget it when the rule admitted the job. `name` is
+    the file: `pressure-wait.json` for the memory pressure (a wait never capped or skipped: this is only to say how long it
+    has lasted), `io-wait.json` and `disk-wait.json` for the I/O and disk rules."""
+    path, now = pressure_wait_path(name), time.time()
     try:
         with open(path) as handle:
             data = json.load(handle)
@@ -1997,29 +2075,229 @@ def pressure_wait_mark(waiting):
             return
         since, last = data.get('since'), data.get('last')
         fresh = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (since, last)) \
-            and now - last <= PRESSURE_WAIT_FRESH_S
-        if fresh and now - last < 10:
+            and now - last <= wait_fresh_s()
+        if fresh and now - last < min(10.0, wait_fresh_s() / 3):
             return
         write_json(path, {'since': since if fresh else now, 'last': now})
     except OSError:
         pass
 
 
-def pressure_wait_info(block):
-    """{'since': ISO time, 'minutes': float} when the queue has been waiting on pressure (`block`, what the pressure
-    rule says now, is a pressure block and a waiter renewed the record lately), else None."""
-    if not block or block.get('reason') != 'pressure':
-        return None
+def wait_since(name):
+    """Epoch seconds since when the queue waits on the rule of file `name`, or None (no record, a broken one, or one that no
+    waiter renewed in the last PRESSURE_WAIT_FRESH_S seconds)."""
     try:
-        with open(pressure_wait_path()) as handle:
+        with open(pressure_wait_path(name)) as handle:
             data = json.load(handle)
         since, last = float(data['since']), float(data['last'])
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    if time.time() - last > PRESSURE_WAIT_FRESH_S:
+    return since if time.time() - last <= wait_fresh_s() else None
+
+
+def pressure_wait_info(block, reason='pressure', name=PRESSURE_WAIT_FILE):
+    """{'since': ISO time, 'minutes': float} when the queue has been waiting on a rule (`block`, what that rule says now,
+    has reason `reason` and a waiter renewed the record `name` lately), else None."""
+    if not block or block.get('reason') != reason:
+        return None
+    since = wait_since(name)
+    if since is None:
         return None
     return {'since': datetime.fromtimestamp(since).astimezone().isoformat(timespec='seconds'),
             'minutes': round(max(0.0, (time.time() - since) / 60), 1)}
+
+
+# --------------------------------------------------------------------------------------------------------
+# I/O pressure and free-disk admission (design heavy-job-io-admission)
+# --------------------------------------------------------------------------------------------------------
+
+# The five keys of the config piece, all new. 0 turns a limit off; the two durations must be above 0. Fractions are
+# accepted (a test waits seconds, not minutes); a wrong value falls back to its default with one stderr line.
+IO_DEFAULTS = {'admission_io_full_max_pct': 0, 'admission_disk_min_free_gib': 0, 'admission_disk_min_free_pct': 0,
+               'admission_io_escape_after_min': 20, 'admission_disk_max_wait_min': 30}
+IO_PERCENT_KEYS = ('admission_io_full_max_pct', 'admission_disk_min_free_pct')
+IO_POSITIVE_KEYS = ('admission_io_escape_after_min', 'admission_disk_max_wait_min')
+
+
+def io_settings():
+    """The I/O and disk keys of the `heavy-job` config piece, each checked (read raw: `load_checked` would drop a fraction
+    where the default is a whole number). A wrong value falls back to its default, with one stderr line per process."""
+    raw = _load_raw_config('heavy-job')
+    raw = raw if isinstance(raw, dict) else {}
+    values = {}
+    for key, default in IO_DEFAULTS.items():
+        value = raw.get(key, default)
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value == value \
+            and value not in (float('inf'), float('-inf'))
+        if ok and key in IO_PERCENT_KEYS:
+            ok = 0 <= value <= 100
+        elif ok and key in IO_POSITIVE_KEYS:
+            ok = value > 0
+        elif ok:
+            ok = value >= 0
+        values[key] = value if ok else _watch_bad(key, value, default)
+    return values
+
+
+IO_PRESSURE_FILE = '/proc/pressure/io'
+
+
+def io_reading():
+    """The system I/O pressure the I/O rule looks at: {'some_avg60', 'full_avg60', 'source'} (a value the file does not
+    have is None), or None when the file cannot be read ($HEAVY_JOB_IO_PRESSURE replaces /proc/pressure/io: tests)."""
+    path = os.environ.get('HEAVY_JOB_IO_PRESSURE') or IO_PRESSURE_FILE
+    found = parse_pressure_file(path)
+    if not found:
+        return None
+    return {'some_avg60': found['some'].get('avg60'), 'full_avg60': (found.get('full') or {}).get('avg60'),
+            'source': path}
+
+
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value == value \
+        and value not in (float('inf'), float('-inf'))
+
+
+def disk_reading(paths):
+    """The free space of the filesystems of `paths`, one entry per device (the first path of a device names it):
+    [{'path', 'dev', 'avail_bytes', 'total_bytes', 'free_gib', 'free_pct'}]. Free space is what an unprivileged writer can
+    use (f_bavail x f_frsize); the share is that over the size of the filesystem. A path that cannot be read has no entry.
+    $HEAVY_JOB_DISK_FAKE names a JSON file {realpath: {avail_bytes, total_bytes, dev}} that replaces the system calls
+    (tests): then only the paths it lists have a reading, and a missing or broken file means none."""
+    fake = os.environ.get('HEAVY_JOB_DISK_FAKE')
+    table = None
+    if fake:
+        try:
+            with open(fake) as handle:
+                table = json.load(handle)
+        except (OSError, ValueError):
+            table = {}
+        table = table if isinstance(table, dict) else {}
+    found, seen = [], set()
+    for path in paths:
+        if not path:
+            continue
+        real = os.path.realpath(path)
+        if table is not None:
+            entry = table.get(real)
+            if not isinstance(entry, dict):
+                continue
+            avail, total, dev = entry.get('avail_bytes'), entry.get('total_bytes'), entry.get('dev', real)
+        else:
+            try:
+                stat = os.statvfs(real)
+                dev = os.stat(real).st_dev
+            except OSError:
+                continue
+            avail, total = stat.f_bavail * stat.f_frsize, stat.f_blocks * stat.f_frsize
+        if not (_number(avail) and _number(total)) or total <= 0 or avail < 0 or dev in seen:
+            continue
+        seen.add(dev)
+        found.append({'path': real, 'dev': dev, 'avail_bytes': avail, 'total_bytes': total,
+                      'free_gib': round(avail / 1073741824, 2), 'free_pct': round(100.0 * avail / total, 1)})
+    return found
+
+
+def disk_paths(cwd):
+    """The directories whose filesystems a job needs: where it works, and $HOME (package caches, and the ledger, the
+    samples and the detached jobs under ~/.local/state)."""
+    return [cwd, os.path.expanduser('~')]
+
+
+def io_gated_job(pool, kind, argv):
+    """Does the I/O rule hold this job back? (design D2) The build-and-tests group and the short lane always; in the rest
+    group only an install: a command the classifier calls an install, or an opaque command declared `--kind install`.
+    The command decides, not the declared kind: `--kind gate -- npm ci` is gated, `--kind install -- tsc` is not. Typecheck,
+    lint and light commands never wait for I/O."""
+    if pool != LIGHT_POOL:
+        return True
+    found = classify_argv(argv)
+    if found and found[0] == 'install':
+        return True
+    light = light_kind_of(argv)
+    if light == 'install':
+        return True
+    return not found and light is None and kind == 'install'
+
+
+def io_block(settings, reading):
+    """Why a gated job must wait for the system I/O pressure, or None (no limit, no reading and no `full` value never
+    block). The limit is exclusive: `full` avg60 above it blocks."""
+    limit = settings['admission_io_full_max_pct']
+    full = (reading or {}).get('full_avg60')
+    if limit <= 0 or full is None or full <= limit:
+        return None
+    return {'reason': 'io-pressure', 'wait': None,
+            'text': f'io-pressure: presión de E/S del sistema {full:g} % > {limit:g} % (PSI full avg60): se espera a '
+                    'que baje'}
+
+
+def disk_block(settings, readings):
+    """Why a job must wait for free disk space, or None: the first filesystem of `readings` (`disk_reading`) with less free
+    space than `admission_disk_min_free_gib` or less than `admission_disk_min_free_pct`. Each key at 0 turns its half off;
+    a filesystem without a reading never blocks."""
+    gib_min, pct_min = settings['admission_disk_min_free_gib'], settings['admission_disk_min_free_pct']
+    for entry in readings or []:
+        short = []
+        if gib_min > 0 and entry['free_gib'] < gib_min:
+            short.append(f'{gib_min:g} GiB')
+        if pct_min > 0 and entry['free_pct'] < pct_min:
+            short.append(f'{pct_min:g} %')
+        if short:
+            return {'reason': 'disk', 'wait': None, 'path': entry['path'], 'free_gib': entry['free_gib'],
+                    'free_pct': entry['free_pct'],
+                    'text': f'disk: en {entry["path"]} quedan {entry["free_gib"]:g} GiB libres ({entry["free_pct"]:g} %), '
+                            f'mínimo {" o ".join(short)}: se espera a que alguien libere espacio'}
+    return None
+
+
+_UNREAD = object()      # `resource_block` argument not given: read it now (None is a reading that is missing)
+
+
+def resource_block(spec, weight, holders, others, mem, now, cwd, io_gated, settings=None, pressure=_UNREAD,
+                   io=_UNREAD, disks=_UNREAD, io_escape=False):
+    """Why a job of `weight` that found enough free slots must still wait, or None to admit it: the one function that
+    `wait_for_turn`, the pass-by callback of `admission_context` and `collect_status` evaluate, so `status` and admission
+    never disagree. In order: `admission_block` (memory and settle, only while another heavy job runs), the memory pressure
+    (every group but the rest group), the I/O pressure (jobs `io_gated` only; skipped with `io_escape`, the escape of
+    `io_escape_open`) and the free disk of the job's directory and $HOME (every group). The readings are read now unless the
+    caller gives them (`pressure` a `pressure_reading()`, `io` an `io_reading()` or None, `disks` a `disk_reading()`)."""
+    settings = settings or io_settings()
+    block = admission_block(weight, holders, others, mem, spec['threshold'], spec['settle'], now)
+    if block is None and spec['name'] != LIGHT_POOL:
+        block = pressure_block(pressure_reading() if pressure is _UNREAD else pressure)
+    if block is None and io_gated and not io_escape and settings['admission_io_full_max_pct'] > 0:
+        block = io_block(settings, io_reading() if io is _UNREAD else io)
+    if block is None and (settings['admission_disk_min_free_gib'] > 0 or settings['admission_disk_min_free_pct'] > 0):
+        block = disk_block(settings, disk_reading(disk_paths(cwd)) if disks is _UNREAD else disks)
+    return block
+
+
+def gated_run_holds_slot(spec, directory, held):
+    """Does a `run` job that the I/O rule gates hold a slot of `spec`'s own pool (`held`, as `probe_slots` found them in
+    `directory`) or of another pool? A held slot without a json counts as one; a `hold` and a rest-group job the rule does
+    not gate (typecheck, lint, light) do not: an emulator never ends, and a stream of `tsc` would keep the escape shut for
+    ever (design D5). Jobs nothing wrapped are not looked at."""
+    def gated(where, i):
+        info = read_info(where, i)
+        return info is None or (info.get('mode') == 'run' and info.get('io_gated', True))
+    if any(gated(directory, i) for i in held):
+        return True
+    for name, count in ((CPU_POOL, slot_count), (LIGHT_POOL, light_slot_count), (SHORT_POOL, short_slot_count)):
+        if name == spec['name'] or count() < 1:
+            continue
+        other = pool_spec(name)
+        if any(gated(other['dir'], i) for i in held_slots(other['dir'], other['n'])):
+            return True
+    return False
+
+
+def io_escape_open(spec, directory, held, settings, now):
+    """Is the I/O escape open (design D5)? The queue has waited on `io-pressure` for `admission_io_escape_after_min` (the
+    record `io-wait.json`) and no gated `run` job holds a slot."""
+    since = wait_since(IO_WAIT_FILE)
+    return since is not None and now - since >= settings['admission_io_escape_after_min'] * 60 \
+        and not gated_run_holds_slot(spec, directory, held)
 
 
 # --------------------------------------------------------------------------------------------------------
@@ -2111,7 +2389,11 @@ def take_sample():
     app = safe(app_scope_usage)
     procs, procs_rss = safe(session_processes) or (None, None)
     swap_total, swap_free = mem.get('SwapTotal'), mem.get('SwapFree')
+    io = safe(io_reading) or {}
+    disk = (safe(disk_reading, [os.path.expanduser('~')]) or [{}])[0]
     return {'ts': round(time.time(), 1), 'psi_source': source,
+            'io_some_avg60': io.get('some_avg60'), 'io_full_avg60': io.get('full_avg60'),
+            'disk_home_free_gib': disk.get('free_gib'), 'disk_home_free_pct': disk.get('free_pct'),
             'psi_some': psi['some']['avg10'] if psi else None,
             'psi_full': (psi.get('full') or {}).get('avg10') if psi else None,
             'mem_total_kib': mem.get('MemTotal'), 'mem_available_kib': mem.get('MemAvailable'),
@@ -2183,7 +2465,18 @@ def summarise_samples(rows, psi_limit):
     under = [b['sessions'] for b in table if b['psi_some_max'] is not None and b['psi_some_max'] < psi_limit]
     psi_max, psi_avg = stats('psi_some')
     app_max, app_avg = stats('app_scope_kib')
-    return {'samples': len(rows), 'first_ts': rows[0]['ts'] if rows else None, 'last_ts': rows[-1]['ts'] if rows else None,
+    io_full = [row['io_full_avg60'] for row in rows if isinstance(row.get('io_full_avg60'), (int, float))]
+    io_limit = io_settings()['admission_io_full_max_pct']
+    io_pct = history.percentiles(io_full)
+    disk_gib = [row['disk_home_free_gib'] for row in rows if isinstance(row.get('disk_home_free_gib'), (int, float))]
+    disk_pct = [row['disk_home_free_pct'] for row in rows if isinstance(row.get('disk_home_free_pct'), (int, float))]
+    return {'io_full_p50': io_pct['p50'], 'io_full_p90': io_pct['p90'], 'io_full_max': max(io_full) if io_full else None,
+            'io_limit_pct': io_limit,
+            'io_above_limit_share': round(sum(1 for v in io_full if v > io_limit) / len(io_full), 3)
+            if io_full and io_limit > 0 else None,
+            'disk_home_free_min_gib': min(disk_gib) if disk_gib else None,
+            'disk_home_free_min_pct': min(disk_pct) if disk_pct else None,
+            'samples': len(rows), 'first_ts': rows[0]['ts'] if rows else None, 'last_ts': rows[-1]['ts'] if rows else None,
             'psi_some_max': psi_max, 'psi_some_avg': psi_avg, 'app_scope_max_kib': app_max, 'app_scope_avg_kib': app_avg,
             'psi_limit_pct': psi_limit, 'buckets': table,
             'fits': max(under) if under and psi_limit > 0 else None}
@@ -2206,6 +2499,15 @@ def cmd_samples(args):
         print(f'Presión (PSI some avg10): máxima {summary["psi_some_max"]:g} %, media {summary["psi_some_avg"]:g} %.')
     if summary['app_scope_max_kib'] is not None:
         print(f'La app: máximo {gib(summary["app_scope_max_kib"])}, media {gib(summary["app_scope_avg_kib"])}.')
+    if summary['io_full_p50'] is not None:
+        share = summary['io_above_limit_share']
+        print(f'Presión de E/S (PSI full avg60): mediana {summary["io_full_p50"]:g} %, p90 {summary["io_full_p90"]:g} %, '
+              f'máxima {summary["io_full_max"]:g} %'
+              + (f'; por encima del límite de {summary["io_limit_pct"]:g} % en el {share * 100:g} % de las muestras.'
+                 if share is not None else '; sin límite de E/S configurado.'))
+    if summary['disk_home_free_min_gib'] is not None:
+        print(f'Disco libre de $HOME: mínimo {summary["disk_home_free_min_gib"]:g} GiB '
+              f'({summary["disk_home_free_min_pct"]:g} %).')
     print('Por número de sesiones abiertas:')
     for bucket in summary['buckets']:
         psi = '-' if bucket['psi_some_max'] is None else f'{bucket["psi_some_max"]:g} %'
@@ -2744,6 +3046,36 @@ def vitals_text(vitals):
     return ', '.join(parts[:1]) + (' — ' + ', '.join(parts[1:]) if len(parts) > 1 else '')
 
 
+def disk_status(settings, tickets_cwd, cwd):
+    """The `disk` section of `status --json`: the minimums and, for $HOME, the directory of each queued ticket and the
+    directory `status` runs in, one entry per filesystem: {path, free_gib, free_pct, blocking}."""
+    paths = [os.path.expanduser('~')] + [c for c in tickets_cwd if c] + [cwd]
+    entries = [dict({k: e[k] for k in ('path', 'free_gib', 'free_pct')}, blocking=disk_block(settings, [e]) is not None)
+               for e in disk_reading(paths)]
+    return {'min_free_gib': settings['admission_disk_min_free_gib'], 'min_free_pct': settings['admission_disk_min_free_pct'],
+            'filesystems': entries}
+
+
+def io_status(settings, reading):
+    """The `io` section of `status --json`: the reading (None: no reading), where it came from and the limit (0: off)."""
+    return {'reading': None if reading is None else {'some_avg60': reading['some_avg60'],
+                                                     'full_avg60': reading['full_avg60']},
+            'source': (reading or {}).get('source') or os.environ.get('HEAVY_JOB_IO_PRESSURE') or IO_PRESSURE_FILE,
+            'limit': settings['admission_io_full_max_pct']}
+
+
+def wait_extras(settings, io_now, disk_now):
+    """`io_wait` and `disk_wait` of an admission entry: how long the queue has waited on the rule that blocks now."""
+    extra = {}
+    wait = pressure_wait_info(io_now, 'io-pressure', IO_WAIT_FILE)
+    if wait:
+        extra['io_wait'] = dict(wait, escape_after_min=settings['admission_io_escape_after_min'])
+    wait = pressure_wait_info(disk_now, 'disk', DISK_WAIT_FILE)
+    if wait:
+        extra['disk_wait'] = dict(wait, timeout_after_min=settings['admission_disk_max_wait_min'])
+    return extra
+
+
 def collect_status():
     fair = fairness_settings()
     specs = all_specs()
@@ -2752,6 +3084,10 @@ def collect_status():
     unwrapped = counted_unwrapped(shown)
     mem = read_meminfo()
     pressure = pressure_reading(mem.get('MemTotal'))
+    ios = io_settings()
+    io = io_reading()
+    cwd = os.getcwd()
+    disks = disk_reading(disk_paths(cwd))
     now = time.time()
     by_pool = {}
     for state in states:
@@ -2774,17 +3110,22 @@ def collect_status():
         mine = [u for u in unwrapped if unwrapped_pool(u) == spec['name']]
         free_effective = max(0, spec['n'] - held_count - slots_taken(mine))
         queue = state['queue']
+        gated = spec['name'] != LIGHT_POOL
         if queue:
             block = {'reason': 'queue', 'text': f'{queue_text(len(queue))}: un trabajo nuevo se pone a la cola'}
         elif free_effective < 1:
             block = {'reason': 'slots', 'text': 'no queda ningún hueco libre'}
         else:
             holders, others = admission_inputs(spec['name'], by_pool, unwrapped, mine)
-            block = admission_block(1, holders, others, mem.get('MemAvailable'), spec['threshold'], spec['settle'],
-                                    now)
-            if block is None and spec['name'] != LIGHT_POOL:
-                block = pressure_block(pressure)
+            block = resource_block(spec, 1, holders, others, mem.get('MemAvailable'), now, cwd, gated, ios,
+                                   pressure=pressure, io=io, disks=disks)
         pressure_now = pressure_block(pressure) if spec['name'] == CPU_POOL else None   # also behind a queue
+        io_now = io_block(ios, io) if gated or spec['name'] == LIGHT_POOL else None      # also behind a queue
+        disk_now = disk_block(ios, disks)
+        extras = wait_extras(ios, io_now if gated else None, disk_now)
+        if spec['name'] == LIGHT_POOL:
+            # the rest group is gated for installs only: say whether one would wait, whatever else is running
+            extras['install_waits_for_io'] = io_now is not None
         pools[spec['name']] = {
             'dir': spec['dir'],
             'slot_count': spec['n'],
@@ -2799,7 +3140,8 @@ def collect_status():
             'admission': dict({'weight': 1, 'admitted': block is None, 'reason': block['reason'] if block else None,
                                'text': block['text'] if block else None},
                               **({'pressure_wait': pressure_wait_info(pressure_now)}
-                                 if pressure_now and pressure_now['reason'] == 'pressure' else {})),
+                                 if pressure_now and pressure_now['reason'] == 'pressure' else {}),
+                              **extras),
         }
     swap_used = mem['SwapTotal'] - mem['SwapFree'] if 'SwapTotal' in mem and 'SwapFree' in mem else None
     cpu = pools[CPU_POOL]
@@ -2817,6 +3159,8 @@ def collect_status():
                 short=pools.get(SHORT_POOL),
                 mem_available_kib=mem.get('MemAvailable'),
                 pressure=pressure,
+                io=io_status(ios, io),
+                disk=disk_status(ios, [item['info'].get('cwd') for state in states for item in state['queue']], cwd),
                 swap_total_kib=mem.get('SwapTotal'),
                 swap_used_kib=swap_used,
                 load=list(os.getloadavg()))
@@ -2998,6 +3342,50 @@ def print_pool(pool, title):
         print(f'Cola de espera{title}: vacía')
 
 
+def io_text(io):
+    """The I/O rule of `status`: the reading with its limit, «regla desactivada» or «sin lectura» (never a made-up 0)."""
+    io = io or {}
+    reading, limit = io.get('reading'), io.get('limit') or 0
+    rule = f'límite {limit:g} % (full avg60)' if limit > 0 else 'regla desactivada'
+    if not reading or reading.get('full_avg60') is None:
+        return f'Presión de E/S del sistema: sin lectura; {rule}.'
+    some = reading.get('some_avg60')
+    return (f'Presión de E/S del sistema: full avg60 {reading["full_avg60"]:g} %'
+            + (f', some avg60 {some:g} %' if some is not None else '') + f'; {rule}.')
+
+
+def disk_lines(disk):
+    """The free-disk lines of `status`: the minimum and, per filesystem, the free space (or «sin lectura»)."""
+    disk = disk or {}
+    gib_min, pct_min = disk.get('min_free_gib') or 0, disk.get('min_free_pct') or 0
+    rule = ' o '.join(part for part, on in ((f'{gib_min:g} GiB', gib_min > 0), (f'{pct_min:g} %', pct_min > 0)) if on) \
+        or None
+    head = f'Disco libre: mínimo {rule}' if rule else 'Disco libre: regla desactivada'
+    entries = disk.get('filesystems') or []
+    if not entries:
+        return [f'{head}; sin lectura.']
+    lines = [f'{head}:']
+    lines += [f'  {e["path"]}: {e["free_gib"]:g} GiB libres ({e["free_pct"]:g} %)' + (' (por debajo del mínimo)' if e['blocking'] else '')
+              for e in entries]
+    return lines
+
+
+def wait_lines(admission):
+    """How long the queue has waited on the I/O pressure or on the disk, and what ends the wait."""
+    lines = []
+    wait = admission.get('io_wait')
+    if wait:
+        lines.append(f'La cola espera por E/S desde hace {wait["minutes"]:g} min (desde las {wait["since"][11:16]}); si '
+                     f'sigue así, a los {wait["escape_after_min"]:g} min arranca un trabajo si no corre ninguno de los que '
+                     'esta regla frena (salida de emergencia).')
+    wait = admission.get('disk_wait')
+    if wait:
+        lines.append(f'La cola espera por espacio en disco desde hace {wait["minutes"]:g} min (desde las '
+                     f'{wait["since"][11:16]}); el que lleva {wait["timeout_after_min"]:g} min esperando sale con '
+                     f'{EX_TEMPFAIL}.')
+    return lines
+
+
 def print_status(status):
     light = status.get('light')
     print(f'Huecos: {status["slot_count"]} ({status["dir"]}), libres de verdad: {status["free_effective"]}'
@@ -3026,6 +3414,9 @@ def print_status(status):
                    else 'desactivado')
     print(f'Admisión: umbral de memoria {memory_rule}; pausa de arranque {status["settle_s"]:g} s.')
     print(f'  {pressure_text(status.get("pressure"))}')
+    print(f'  {io_text(status.get("io"))}')
+    for line in disk_lines(status.get('disk')):
+        print(f'  {line}')
     admission = status['admission']
     print('  Un trabajo de peso 1 ahora: ' + ('se admitiría.' if admission['admitted']
                                               else f'NO se admitiría: {admission["text"]}.'))
@@ -3033,6 +3424,8 @@ def print_status(status):
     if waiting:
         print(f'  La cola espera por presión desde hace {waiting["minutes"]:g} min (desde las '
               f'{waiting["since"][11:16]}); no hay tope ni salto automático: se admite cuando la presión baja.')
+    for line in wait_lines(admission):
+        print(f'  {line}')
     light = status.get('light')
     if light:
         light_rule = (f'{light["min_avail_gib"]:g} GiB disponibles por peso' if light['min_avail_gib'] > 0
@@ -3041,6 +3434,11 @@ def print_status(status):
         admission = light['admission']
         print('  Un trabajo del resto de peso 1 ahora: ' + ('se admitiría.' if admission['admitted']
                                                             else f'NO se admitiría: {admission["text"]}.'))
+        if 'install_waits_for_io' in admission:
+            print('  Una instalación del resto ahora: ' + ('esperaría por la presión de E/S.'
+                                                          if admission['install_waits_for_io'] else 'no esperaría por E/S.'))
+        for line in wait_lines(admission):
+            print(f'  {line}')
 
 
 # --------------------------------------------------------------------------------------------------------
@@ -3502,6 +3900,25 @@ def acquire(weight, max_wait, no_wait, who=None, spec=None, job_id=None):
 _WAITING = {}
 
 
+def waits_mark(reason):
+    """Account the time since the last mark to the block reason of that stretch (`_WAITING['waits']`, seconds per
+    reason) and start a new stretch for `reason` (None: no new stretch). The ledger's `admitted` and `cancelled` carry the
+    sums (design D8)."""
+    now = time.monotonic()
+    previous = _WAITING.get('wait_mark')
+    if previous:
+        waits = _WAITING.setdefault('waits', {})
+        waits[previous[1]] = waits.get(previous[1], 0.0) + max(0.0, now - previous[0])
+    _WAITING['wait_mark'] = (now, reason) if reason else None
+
+
+def waits_fields():
+    """{'waits': {reason: seconds}} for a ledger event, or {} when the job never waited (a stretch under 0.05 s is not
+    a wait)."""
+    waits = {reason: round(seconds, 1) for reason, seconds in (_WAITING.get('waits') or {}).items() if seconds >= 0.05}
+    return {'waits': waits} if waits else {}
+
+
 def ledger_queued(who, pool, weight, ts):
     mode = 'detached' if who.get('detached') else who.get('mode')
     ledger('queued', who.get('job'), key=who.get('key'), pool=pool, kind=who.get('kind'), weight=weight,
@@ -3533,12 +3950,12 @@ def short_capped(directory, n, t):
 
 def short_lane_block(directory, n, me, fair, now):
     """Why a short waiter may not start now whatever the slots say, or None (design D2): while a reserved cpu head waits
-    for memory (its threshold or its declared need) no short job enters, so a stream of them cannot starve it; and a
-    repository holds one short slot at a time."""
+    for memory (its threshold or its declared need), for the I/O pressure or for free disk no short job enters, so a
+    stream of them cannot starve it; and a repository holds one short slot at a time."""
     cpu = pool_spec(CPU_POOL)
     for item in read_queue(cpu['dir'], prune=False):
         info = item['info']
-        if info.get('reason') in ('memory', 'need-memory') and \
+        if info.get('reason') in ('memory', 'need-memory', 'io-pressure', 'disk') and \
                 policy.reserved(ticket_of(info, item['ts'], info.get('weight', 1), CPU_POOL), now, fair):
             return {'reason': 'reserved', 'wait': None,
                     'text': 'el primero de la cola de compilar y tests tiene el turno reservado y espera memoria: no '
@@ -3551,21 +3968,27 @@ def short_lane_block(directory, n, me, fair, now):
 
 def admission_context(spec, directory, n, held, unwrapped, need_settings):
     """`can_start(ticket)` for the queue policy (lib/heavy_job_policy.py): could that waiter start right now? Its weight
-    against the slots free now (`held`: the slots others hold; unwrapped jobs count), the memory admission with its weight,
-    the memory pressure (cpu pool) and its declared need. Read once per poll; each weight and need answered once."""
+    against the slots free now (`held`: the slots others hold; unwrapped jobs count), `resource_block` with its weight (the
+    memory admission, the memory pressure of the cpu pool, the I/O pressure and the free disk of the waiter's own working
+    directory: a waiter on another filesystem can pass one held by a full disk) and its declared need. Read once per poll;
+    each weight, need and directory answered once. The I/O rule counts for every waiter of the cpu and short pools; the
+    rest group never passes anybody (design D3), so its install-only gate is not asked here."""
     mine = [u for u in unwrapped if unwrapped_pool(u) == spec['name']]
     free = n - len(held) - slots_taken(mine)
     holders, others = admission_inputs(spec['name'], admission_pools(spec, directory, held), unwrapped, mine)
     mem = read_meminfo().get('MemAvailable')
-    pressure = pressure_block(pressure_reading()) if spec['name'] != LIGHT_POOL else None
+    pressure = pressure_reading() if spec['name'] != LIGHT_POOL else None
+    settings = io_settings()
+    io = io_reading() if settings['admission_io_full_max_pct'] > 0 else None
+    io_gated = spec['name'] != LIGHT_POOL
     now = time.time()
     answers = {}
 
     def can_start(t):
-        key = (t.weight, t.need)
+        key = (t.weight, t.need, t.cwd)
         if key not in answers:
-            ok = t.weight <= free and pressure is None and \
-                admission_block(t.weight, holders, others, mem, spec['threshold'], spec['settle'], now) is None
+            ok = t.weight <= free and resource_block(spec, t.weight, holders, others, mem, now, t.cwd or os.getcwd(),
+                                                     io_gated, settings, pressure=pressure, io=io) is None
             if ok and t.need is not None:
                 ok = need_block(t.need, need_settings()) is None
             answers[key] = ok
@@ -3595,10 +4018,20 @@ def update_ticket(ticket, **fields):
 
 
 def ticket_of(info, ts_ns, weight, pool):
-    """The policy's view of a waiter (lib/heavy_job_policy.py): arrival in seconds, weight, pool, priority, need."""
+    """The policy's view of a waiter (lib/heavy_job_policy.py): arrival in seconds, weight, pool, priority, need, repo,
+    short lane and working directory."""
     return policy.Ticket(ts=ts_ns / 1e9, weight=int(weight or 1), pool=pool,
                          priority=isinstance(info.get('priority'), dict), need=info.get('need'),
-                         repo=info.get('repo') or '', short=bool(info.get('short')))
+                         repo=info.get('repo') or '', short=bool(info.get('short')), cwd=info.get('cwd') or '')
+
+
+def disk_timeout_exit(block, waited_s):
+    """The free disk kept this waiter out for `admission_disk_max_wait_min`: leave with 75, naming the filesystem. The reason
+    `disk-timeout` writes no tombstone (it is not `signal` or `max-wait`), so a relaunch does not jump back to the head."""
+    print(f'heavy-job: llevo {int(waited_s)} s esperando espacio en disco y sigue sin haberlo ({block["text"]}); salgo con '
+          f'{EX_TEMPFAIL} para no ocupar la cola. Libera espacio y vuelve a lanzarlo.', file=sys.stderr)
+    left_queue('disk-timeout')
+    sys.exit(EX_TEMPFAIL)
 
 
 def need_timeout_exit(need_pct, block, waited_s):
@@ -3627,8 +4060,13 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
             loaded.append(memory_settings())
         return loaded[0]
     need_only_since = None        # since when the declared need is the only rule that keeps a reserved head out
+    disk_since = None             # since when the free disk is what holds this waiter, without a break
     passes = spec['name'] == CPU_POOL and ticket is not None    # only the cpu pool passes (design D3)
+    who = _WAITING.get('who') or {}
+    cwd = who.get('cwd') or os.getcwd()
+    io_gated = bool(who.get('io_gated', spec['name'] != LIGHT_POOL))
     while True:
+        ios = io_settings()
         request = take_priority_request(os.getpid()) if ticket is not None else None
         if request is not None:
             move_to_front(directory, ticket, request)
@@ -3638,6 +4076,7 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
         ahead, behind = turn_split(directory, ticket)
         block = {'reason': 'slots', 'wait': None, 'text': f'sin hueco libre ({n} huecos{which}{need})'}
         fds, slots, held, unwrapped = [], [], [], []
+        io_now = _UNREAD            # this poll's I/O reading, once taken (None: no reading)
         now = time.time()
         me = ticket_of(ticket['info'], ticket['ts'], weight, spec['name']) if ticket is not None else None
         overtaking = False
@@ -3674,11 +4113,23 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                 holders, others = admission_inputs(spec['name'], admission_pools(spec, directory, held), unwrapped,
                                                    mine)
                 mem = read_meminfo().get('MemAvailable')
-                block = admission_block(weight, holders, others, mem, threshold, settle, time.time())
-                if block is None and spec['name'] != LIGHT_POOL:
-                    block = pressure_block(pressure_reading())   # light jobs never wait for pressure
-                    if spec['name'] == CPU_POOL:
-                        pressure_wait_mark(block is not None)
+                io_now = io_reading()
+                readings = {'pressure': pressure_reading() if spec['name'] != LIGHT_POOL else None,
+                            'io': io_now, 'disks': disk_reading(disk_paths(cwd))}
+                block = resource_block(spec, weight, holders, others, mem, time.time(), cwd, io_gated, ios,
+                                       **readings)
+                if spec['name'] == CPU_POOL and (block is None or block['reason'] in
+                                                 ('pressure', 'app-scope', 'io-pressure', 'disk')):
+                    # the memory pressure rule was evaluated (light jobs never wait for it)
+                    pressure_wait_mark(block is not None and block['reason'] in ('pressure', 'app-scope'))
+                escaped = False
+                if block is not None and block['reason'] == 'io-pressure':
+                    pressure_wait_mark(True, IO_WAIT_FILE)
+                    if io_escape_open(spec, directory, held, ios, time.time()):
+                        # the pressure may come from outside the semaphore: let one job through, the other rules still apply
+                        block = resource_block(spec, weight, holders, others, mem, time.time(), cwd, io_gated, ios,
+                                               io_escape=True, **readings)
+                        escaped = block is None
                 if block is None and need_pct is not None:
                     block = need_block(need_pct, mem_settings())
                 if block is None and passes and n >= 2 and weight >= n and behind:
@@ -3702,11 +4153,38 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                     claim_slots(fds, slots, directory, job_id)
                     if ticket is None and _WAITING.get('who'):    # --no-wait: it was never queued, it starts now
                         ledger_queued(_WAITING['who'], spec['name'], weight, time.time_ns())
-                    ledger('admitted', job_id, slots=[spec['offset'] + i for i in slots])
+                    if escaped:
+                        print('heavy-job: la presión de E/S lleva más de '
+                              f'{ios["admission_io_escape_after_min"]:g} min sin bajar y no corre ningún trabajo con '
+                              'esa regla: arranco este por la salida de emergencia (io_escape).', file=sys.stderr)
+                    elif io_gated and ios['admission_io_full_max_pct'] > 0:
+                        pressure_wait_mark(False, IO_WAIT_FILE)     # only an admission that passed the rule restarts it
+                    if ios['admission_disk_min_free_gib'] > 0 or ios['admission_disk_min_free_pct'] > 0:
+                        pressure_wait_mark(False, DISK_WAIT_FILE)
+                    waits_mark(None)
+                    ledger('admitted', job_id, slots=[spec['offset'] + i for i in slots], **waits_fields(),
+                           **({'io_escape': True} if escaped else {}))
                     _WAITING.clear()
                     return fds, slots, directory, weight
             for handle in fds:
                 os.close(handle)
+        if block['reason'] == 'disk':
+            # a full disk is never skipped, but a wait for it ends (design D6): the waiter's own clock, restarted by any
+            # poll that is held by something else; disk-wait.json is only for `status`
+            pressure_wait_mark(True, DISK_WAIT_FILE)
+            disk_since = disk_since or time.monotonic()
+            if time.monotonic() - disk_since >= ios['admission_disk_max_wait_min'] * 60:
+                disk_timeout_exit(block, time.monotonic() - disk_since)
+        else:
+            disk_since = None
+        if io_gated and ios['admission_io_full_max_pct'] > 0:
+            # The escape clock measures how long the reading has been above the limit with a job under the rule waiting
+            # (design D5): every such waiter that did not pass the rule renews it, also one that found no free slot or
+            # stands behind the queue and never evaluated it, or the record would expire while the escaped job runs.
+            io_now = io_reading() if io_now is _UNREAD else io_now
+            if io_block(ios, io_now) is not None:
+                pressure_wait_mark(True, IO_WAIT_FILE)
+        waits_mark(block['reason'])
         reserved_now = me is not None and policy.reserved(me, time.time(), fair)
         passable_now = passes and not reserved_now and block['reason'] != 'queue' and fair.pass_after_s > 0 and \
             any(policy.waited(t, now) >= fair.pass_after_s for t in policy_tickets(behind, spec['name']))
@@ -3784,14 +4262,16 @@ def build_info(slots, weight, kind, pid, args, mode, spec=None):
         'started_ts': time.time(),
         **({'resumable': True} if getattr(args, 'resumable', False) else {}),
         **({'repo': repo_key(cwd) or '', 'short': True} if spec['name'] == SHORT_POOL else {}),
+        'io_gated': io_gated_job(spec['name'], kind, args.cmd),
     }
 
 
-def waiter_info(args, kind, mode):
+def waiter_info(args, kind, mode, spec=None):
     """What the queue ticket says about a waiting job (`status` shows it)."""
     cwd = os.getcwd()
     info = {'mode': mode, 'kind': kind, 'label': args.label or '', 'cwd': cwd, 'project': project_of(cwd),
-            'argv': list(args.cmd), 'priority_aware': 1}
+            'argv': list(args.cmd), 'priority_aware': 1,
+            'io_gated': io_gated_job((spec or pool_spec(CPU_POOL))['name'], kind, args.cmd)}
     if getattr(args, 'detached_id', None):
         info['detached'] = args.detached_id
     need = need_memory_arg(args)
@@ -3962,8 +4442,10 @@ def left_queue(reason):
         _WAITING.clear()
         return
     job = _WAITING['job']
+    waits_mark(None)
+    waits = waits_fields()
     _WAITING.clear()
-    ledger('cancelled', job, reason=reason)
+    ledger('cancelled', job, reason=reason, **waits)
 
 
 def queue_path_of(ticket):
@@ -4621,7 +5103,7 @@ def cmd_run(args):
     ask_priority_for_self(args)
     job_id = getattr(args, 'detached_id', None) or new_job_id()
     fds, slots, directory, weight = acquire(resolve_weight(args, kind), args.max_wait, args.no_wait,
-                                            waiter_info(args, kind, 'run'), spec, job_id)
+                                            waiter_info(args, kind, 'run', spec), spec, job_id)
     env = dict(os.environ, **slot_env(spec, slots, args.label), **job_env(job_id, os.getpid(), spec, kind))
     if getattr(args, 'on_admitted', None):
         args.on_admitted()
@@ -4767,7 +5249,7 @@ def cmd_hold(args):
     ask_priority_for_self(args)
     job_id = new_job_id()
     fds, slots, directory, weight = acquire(resolve_weight(args, kind), args.max_wait, args.no_wait,
-                                            waiter_info(args, kind, 'hold'), spec, job_id)
+                                            waiter_info(args, kind, 'hold', spec), spec, job_id)
     for handle in fds:
         os.set_inheritable(handle, True)
     os.environ.update(slot_env(spec, slots, args.label))
@@ -5333,6 +5815,13 @@ def collect_report(args):
         entry = cancelled.setdefault(rec.cancelled_reason or 'unknown', {'count': 0, 'queue_hours': 0.0})
         entry['count'] += 1
         entry['queue_hours'] = round(entry['queue_hours'] + (rec.queued_s or 0.0) / 3600.0, 3)
+    by_reason = {}
+    for rec in records:
+        for reason, seconds in (rec.waits or {}).items():
+            by_reason.setdefault(reason, []).append(seconds)
+    waits = {reason: {'jobs': len(values), 'hours': round(sum(values) / 3600.0, 3),
+                      'median_min': report_minutes(history.percentiles(values)['p50'])}
+             for reason, values in sorted(by_reason.items())}
     kept_gaps = [r.kept_turn_gap_s for r in records if r.kept_turn and r.kept_turn_gap_s is not None]
     lost_gaps = [r.turn_lost_gap_s for r in records if r.turn_lost and r.turn_lost_gap_s is not None]
     heavy = [r.wait_s for r in records if r.wait_s is not None and r.kind != 'ml'
@@ -5349,6 +5838,8 @@ def collect_report(args):
                    'until': datetime.fromtimestamp(now).astimezone().isoformat(timespec='seconds'),
                    'hours': round((now - since) / 3600.0, 2)},
         'mode': args.mode, 'jobs': len(records), 'groups': groups, 'top': top, 'cancelled': cancelled,
+        'waits': waits, 'io_escapes': sum(1 for r in records if r.io_escape),
+        'disk_timeouts': sum(1 for r in records if r.outcome == 'cancelled' and r.cancelled_reason == 'disk-timeout'),
         'turns': {'kept': sum(1 for r in records if r.kept_turn), 'lost': sum(1 for r in records if r.turn_lost),
                   'kept_median_gap_min': report_minutes(history.percentiles(kept_gaps)['p50']),
                   'lost_median_gap_min': report_minutes(history.percentiles(lost_gaps)['p50'])},
@@ -5389,6 +5880,14 @@ def print_report(report):
                                                    for reason, v in report['cancelled'].items()))
     else:
         print('Cancelados en la cola: ninguno')
+    if report.get('waits'):
+        print('Esperas por motivo (trabajos que esperaron por él, horas en total, mediana por trabajo): ' + '; '.join(
+            f'{reason}: {v["jobs"]} trabajos, {v["hours"]:g} h, mediana '
+            + (f'{v["median_min"]:g} min' if v['median_min'] is not None else 'n/d') for reason, v in report['waits'].items()))
+    if report.get('io_escapes') or report.get('disk_timeouts'):
+        escapes, timeouts = report.get('io_escapes', 0), report.get('disk_timeouts', 0)
+        print(f'{escapes} salida{"s" if escapes != 1 else ""} de emergencia de E/S; {timeouts} '
+              f'salida{"s" if timeouts != 1 else ""} por esperar demasiado el disco (disk-timeout)')
     turns = report['turns']
     print(f'Turnos recuperados: {turns["kept"]} (mediana entre cancelar y volver a pedirlo: '
           f'{turns["kept_median_gap_min"] if turns["kept_median_gap_min"] is not None else "n/d"} min); perdidos: '

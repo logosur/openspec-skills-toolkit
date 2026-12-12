@@ -6,6 +6,10 @@ command executes (at most SCRIPT_MAX_BYTES, to judge its own commands) and the p
 (`.claude/cloud-tests.json`, whose `local_commands` are heavy), plus the package.json and the Makefile a
 `npm run X` or `make X` resolves through (kind `app-build`). No state, no /proc, no config.
 
+Compatibility rule (design heavy-job-io-admission D10): the installer writes `lib/` before the scripts, so an old script
+may briefly meet new modules. A name this module exports is removed or renamed only one release after the scripts
+stopped using it; new names are additive.
+
 Kind `app-build`: a command that produces an app artifact (an APK, an AAB, an IPA, a native build). Apps are built
 in the cloud, never on this machine; heavy-job-gate and heavy-job refuse it. It is judged by `find_app_build`,
 which also looks inside `heavy-job run|hold` and inside scripts that gate themselves, because a slot does not make

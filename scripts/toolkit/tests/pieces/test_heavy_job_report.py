@@ -228,6 +228,46 @@ class ReportTest(ReportCase):
         self.assertEqual(data['window']['hours'], 48)
 
 
+class WaitsReportTest(ReportCase):
+    """R5.1: `report` sums the waits by block reason and counts the I/O escapes and the disk timeouts."""
+
+    def admit(self, n, waits, **extra):
+        job = jid(n)
+        self.add('queued', job, 0, pool='cpu', kind='test', weight=1, project='alpha', label=f'j{n}', mode='run',
+                 short=False, key=f'key-{n}', arrival=self.at(0))
+        self.add('admitted', job, 1 * HOUR, slots=[0], waits=waits, **extra)
+        self.add('ended', job, 2 * HOUR, code=0, signal=None)
+
+    def test_report_sums_by_reason(self):
+        self.admit(1, {'io-pressure': 600.0})
+        self.admit(2, {'io-pressure': 1200.0, 'queue': 30.0}, io_escape=True)
+        data = self.report_json()
+        self.assertEqual(data['waits']['io-pressure'], {'jobs': 2, 'hours': 0.5, 'median_min': 15.0})
+        self.assertEqual(data['waits']['queue'], {'jobs': 1, 'hours': 0.008, 'median_min': 0.5})
+        self.assertEqual(data['io_escapes'], 1)
+        self.assertEqual(data['disk_timeouts'], 0)
+
+    def test_a_cancelled_job_counts_its_waits_and_a_disk_timeout_is_counted(self):
+        job = self.job(3, 0, None, None)
+        self.add('cancelled', job, 40 * MIN, reason='disk-timeout', waits={'disk': 2400.0})
+        data = self.report_json()
+        self.assertEqual(data['waits']['disk'], {'jobs': 1, 'hours': 0.667, 'median_min': 40.0})
+        self.assertEqual(data['disk_timeouts'], 1)
+        self.assertEqual(data['cancelled']['disk-timeout']['count'], 1)
+
+    def test_a_ledger_without_waits_reports_none(self):
+        self.job(4, 0, 5 * MIN, 10 * MIN)
+        data = self.report_json()
+        self.assertEqual((data['waits'], data['io_escapes'], data['disk_timeouts']), ({}, 0, 0))
+
+    def test_the_text_says_the_waits_per_reason(self):
+        self.admit(1, {'io-pressure': 600.0})
+        self.admit(2, {'io-pressure': 1200.0}, io_escape=True)
+        text = self.report().stdout
+        self.assertRegex(text, r'io-pressure: 2 trabajos, 0\.5 h, mediana 15 min')
+        self.assertIn('1 salida de emergencia', text)
+
+
 class TraceTest(ReportCase):
 
     def test_trace_has_no_path_argv_or_project_name(self):

@@ -558,5 +558,60 @@ class ProviderFallbackContractTest(Sandbox):
         self.assertEqual(ran, sum(len(c['probes']) for c in wanted))
 
 
+class LibFirstTest(Sandbox):
+    """R6.1 (global-install): the files under a `lib` directory are written before any other created or updated file, so a
+    script started during the install never meets old modules under a new script."""
+
+    def desired(self, dest: str, text: str, mode: int = 0o644) -> plan_mod.Desired:
+        return plan_mod.Desired(dest, text.encode(), mode, 'toolkit', 'fake')
+
+    def install(self, actions: list[plan_mod.Action]) -> tuple[list[str], plan_mod.Plan]:
+        plan = plan_mod.Plan(self.target, ['fake'], {a.dest: a.desired for a in actions if a.desired}, actions, [], [],
+                             {})
+        written: list[str] = []
+        real = apply_mod.write_atomic
+
+        def record(path, data, mode=None):
+            written.append(path.relative_to(self.target).as_posix())
+            return real(path, data, mode)
+        with unittest.mock.patch.object(apply_mod, 'write_atomic', record):
+            apply_mod.install(plan, 'test')
+        return written, plan
+
+    def test_the_library_lands_before_its_script_and_its_hook(self):
+        dests = ('hooks/heavy-job-gate', 'scripts/heavy-job', 'scripts/lib/heavy_job_policy.py')
+        for dest in dests:
+            self.write(dest, 'old\n')
+        actions = [plan_mod.Action('update', 'hooks/heavy-job-gate', self.desired('hooks/heavy-job-gate', 'new\n', 0o755)),
+                   plan_mod.Action('update', 'scripts/heavy-job', self.desired('scripts/heavy-job', 'new\n', 0o755)),
+                   plan_mod.Action('create', 'scripts/lib/heavy_job_policy.py',
+                                   self.desired('scripts/lib/heavy_job_policy.py', 'new\n'))]
+        written, plan = self.install(actions)
+        written = [w for w in written if w in dests]
+        self.assertEqual(written, ['scripts/lib/heavy_job_policy.py', 'hooks/heavy-job-gate', 'scripts/heavy-job'])
+        self.assertEqual([a.dest for a in plan.actions], [a.dest for a in actions], 'the plan keeps its own order')
+
+    def test_a_library_installed_as_an_executable_is_still_first(self):
+        self.write('scripts/lib/x.py', 'old\n')
+        self.write('scripts/a', 'old\n')
+        actions = [plan_mod.Action('update', 'scripts/a', self.desired('scripts/a', 'new\n', 0o755)),
+                   plan_mod.Action('update', 'scripts/lib/x.py', self.desired('scripts/lib/x.py', 'new\n', 0o755))]
+        written, _ = self.install(actions)
+        self.assertEqual([w for w in written if w.startswith('scripts/')], ['scripts/lib/x.py', 'scripts/a'])
+
+    def test_sorted_order_inside_each_group_and_removals_stay_last(self):
+        self.write('scripts/old', 'gone\n')
+        actions = [plan_mod.Action('create', 'scripts/b', self.desired('scripts/b', 'b\n')),
+                   plan_mod.Action('create', 'scripts/lib/z.py', self.desired('scripts/lib/z.py', 'z\n')),
+                   plan_mod.Action('create', 'scripts/lib/y.py', self.desired('scripts/lib/y.py', 'y\n')),
+                   plan_mod.Action('create', 'scripts/c', self.desired('scripts/c', 'c\n')),
+                   plan_mod.Action('remove', 'scripts/old')]
+        written, _ = self.install(actions)
+        self.assertEqual([w for w in written if w.startswith('scripts/')],
+                         ['scripts/lib/z.py', 'scripts/lib/y.py', 'scripts/b', 'scripts/c'],
+                         'each group keeps the order of the plan, which the planner sorts')
+        self.assertFalse((self.target / 'scripts/old').exists())
+
+
 if __name__ == '__main__':
     unittest.main()

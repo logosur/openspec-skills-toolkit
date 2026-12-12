@@ -303,6 +303,40 @@ class JobsTest(Sandbox):
             self.assertIsNone(history.oom_kills(0, 5))
 
 
+class WaitsFoldTest(unittest.TestCase):
+    """R5.1: `admitted` and `cancelled` carry `waits` (seconds per block reason); `admitted` says `io_escape` when the job
+    entered through the I/O escape. A record without them folds to an empty dict and False."""
+
+    def event(self, name, job, t, **fields):
+        return dict(fields, event=name, job=job, t=t)
+
+    def test_admitted_keeps_its_waits_and_the_escape_flag(self):
+        events = [self.event('queued', 'a', 1.0, pool='cpu'),
+                  self.event('admitted', 'a', 9.0, slots=[0], waits={'queue': 2.5, 'io-pressure': 6}, io_escape=True)]
+        rec = history.fold(events)['a']
+        self.assertEqual(rec.waits, {'queue': 2.5, 'io-pressure': 6.0})
+        self.assertIs(rec.io_escape, True)
+
+    def test_cancelled_keeps_its_waits(self):
+        events = [self.event('queued', 'b', 1.0, pool='cpu'),
+                  self.event('cancelled', 'b', 5.0, reason='signal', waits={'disk': 3})]
+        rec = history.fold(events)['b']
+        self.assertEqual(rec.waits, {'disk': 3.0})
+        self.assertIs(rec.io_escape, False)
+
+    def test_a_record_without_them_has_empty_waits_and_no_escape(self):
+        rec = history.fold([self.event('queued', 'c', 1.0), self.event('admitted', 'c', 2.0, slots=[0])])['c']
+        self.assertEqual(rec.waits, {})
+        self.assertIs(rec.io_escape, False)
+
+    def test_malformed_waits_are_ignored(self):
+        events = [self.event('admitted', 'd', 2.0, waits=['io-pressure', 3]),
+                  self.event('admitted', 'e', 2.0, waits={'io-pressure': 'x', 'disk': True, 'queue': -1, 'ok': 4})]
+        jobs = history.fold(events)
+        self.assertEqual(jobs['d'].waits, {})
+        self.assertEqual(jobs['e'].waits, {'ok': 4.0})
+
+
 class PercentilesTest(unittest.TestCase):
     def test_five_waits(self):
         p = history.percentiles([1, 2, 3, 4, 10])

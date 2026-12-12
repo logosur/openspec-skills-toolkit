@@ -575,8 +575,8 @@ class LooseScriptProtectionTest(unittest.TestCase):
     skip it and could create real scopes. Each file of this change imports the package itself, before anything else of
     the repository, and the package sets the detached launcher to setsid."""
 
-    FILES = ('test_cloud_tests', 'test_heavy_job', 'test_heavy_job_oom_avoid', 'test_heavy_job_orphans',
-             'test_heavy_job_pressure', 'test_heavy_job_samples', 'test_heavy_job_scope', 'test_supervisor_memory_gate')
+    FILES = ('test_cloud_tests', 'test_heavy_job', 'test_heavy_job_io', 'test_heavy_job_oom_avoid',
+             'test_heavy_job_orphans', 'test_heavy_job_pressure', 'test_heavy_job_samples', 'test_heavy_job_scope', 'test_supervisor_memory_gate')
 
     def test_each_file_imports_the_protection_before_other_repository_imports(self):
         for name in self.FILES:
@@ -590,7 +590,7 @@ class LooseScriptProtectionTest(unittest.TestCase):
         text = (REPO_ROOT / 'scripts/toolkit/tests/__init__.py').read_text(encoding='utf-8')
         for key in ('HEAVY_JOB_SCOPE_LAUNCHER', 'HEAVY_JOB_DETACH_LAUNCHER', 'HEAVY_JOB_USER_PRESSURE',
                     'HEAVY_JOB_CGROUP_ROOT', 'SUPERVISOR_MEMORY_GATE', 'HEAVY_JOB_SYSTEMCTL', 'HEAVY_JOB_HISTORY',
-                    'HEAVY_JOB_JOURNAL_FILE'):
+                    'HEAVY_JOB_JOURNAL_FILE', 'HEAVY_JOB_IO_PRESSURE', 'HEAVY_JOB_DISK_FAKE'):
             self.assertIn(f"setdefault('{key}'", text)
 
     def test_started_as_a_script_a_file_gets_the_defaults(self):
