@@ -455,7 +455,17 @@ def cmd_run(request_path):
 EMAIL_RE = re.compile(r'[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}')
 IPV4_RE = re.compile(r'(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?!\w|\.\d)')
 IPV6_RE = re.compile(r'(?<![\w:.])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:])')
-HOME_RE = re.compile(r'(?<![\w./~-])/(?:home|Users)/[^/\s:\'"]+(?=/|\s|:|\'|"|$)')
+HOME_RE = re.compile(r'(?<![\w./~-])/(?:home|Users)/(?!<user>)[^/\s:\'"]+(?=/|\s|:|\'|"|$)', re.IGNORECASE)
+
+# What scripts/privacy-check.py reports, copied here because the runner cannot read the repository's pattern file; a test
+# fails when a copy and the pattern file differ. Whatever it flags that the patterns above leave behind is redacted by
+# the second passes below: a home directory that is not at the start of a path (glued to a progress line or nested in
+# another directory) and an address that is not a global one (CGNAT, benchmarking, reserved, out of range, leading zeros).
+SCANNED_HOME_RE = re.compile(r'/(?:home|Users)/(?!user\b|USER\b|runner\b|<|\$|\{|\*)[A-Za-z_][\w.-]*', re.IGNORECASE)
+SCANNED_IPV4_RE = re.compile(r'(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])', re.IGNORECASE)
+SCANNED_IPV4_ALLOW = tuple(re.compile(a, re.IGNORECASE) for a in (
+    r'^(?:0|10|127)\.', r'^169\.254\.', r'^172\.(?:1[6-9]|2\d|3[01])\.', r'^192\.168\.', r'^192\.0\.2\.',
+    r'^198\.51\.100\.', r'^203\.0\.113\.', r'^255\.'))
 
 
 def _public_ip(match):
@@ -468,12 +478,37 @@ def _public_ip(match):
     return '<ip>' if address.is_global else text
 
 
-def redact_text(text):
-    """Email addresses -> <email>, public IP addresses -> <ip>, /home/<user> and /Users/<user> -> ~. Deterministic."""
+def _scanned_ip(match):
+    """`<ip>` for a dotted quad the scanner flags (no private, loopback, documentation or broadcast prefix)."""
+    text = match.group(0)
+    return text if any(a.search(text) for a in SCANNED_IPV4_ALLOW) else '<ip>'
+
+
+def _nested_home(match):
+    """A home directory that does not start a path keeps its surroundings and loses only the user: `/home/<user>`."""
+    return match.group(0)[:match.group(0).index('/', 1) + 1] + '<user>'
+
+
+def _redact_once(text):
     text = EMAIL_RE.sub('<email>', text)
     text = IPV6_RE.sub(_public_ip, text)
     text = IPV4_RE.sub(_public_ip, text)
-    return HOME_RE.sub('~', text)
+    text = SCANNED_IPV4_RE.sub(_scanned_ip, text)
+    text = HOME_RE.sub('~', text)
+    return SCANNED_HOME_RE.sub(_nested_home, text)
+
+
+def redact_text(text):
+    """Email addresses -> <email>, public IP addresses -> <ip>, /home/<user> and /Users/<user> -> ~ (at the start of a
+    path) or /home/<user> (inside one, e.g. /tmp/x/home/<name>/y). Deterministic. The passes repeat until nothing
+    changes (a placeholder can end up next to text that now matches, as in an address followed by `::7`), so redacting
+    a redacted text changes nothing."""
+    for _ in range(8):
+        again = _redact_once(text)
+        if again == text:
+            break
+        text = again
+    return text
 
 
 def redact_value(value):
