@@ -423,3 +423,9 @@ New tests (written first by the tasks; ids fixed in `tasks.md`):
   reached `keep_turn_max_restores` is deleted and recorded as `turn-lost` with `why: restores` (an expired one with
   `why: window`). SIGHUP is now handled while queued like SIGTERM and SIGINT (exit 129, `cancelled signal`, tombstone),
   as D5 lists it; before, a SIGHUP killed the waiter without a record.
+- **`heavy-job report` (task 11).** A job is in the window when any of its stamps (queued, admitted, ended, cancelled) is
+  inside it. Without `--hours` or `--since` the window is 72 h. The report never creates the state or detached
+  directories (it reads the slot locks of `HEAVY_JOB_DIR` only if they exist, to tell a running job from one that
+  died). `--trace` prints one JSON line per record and, with `--simulate`, one more with the simulation; the text
+  output and the `--json` object carry the simulation as `simulation`. The simulation replays only records that ended
+  (a run time is needed), with every non-light record in the cpu pool and the machine's cpu slot count.

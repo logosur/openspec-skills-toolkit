@@ -305,7 +305,7 @@ Parallel groups:
 
 ## 11. R5: `heavy-job report`
 
-- [ ] 11.1 Tests first, in the new file `T/test_heavy_job_report.py`. Each test uses a fixture ledger and fake
+- [x] 11.1 Tests first, in the new file `T/test_heavy_job_report.py`. Each test uses a fixture ledger and fake
   detached dirs:
   - `ReportTest`:
     - `test_percentiles_per_group`;
@@ -323,7 +323,7 @@ Parallel groups:
   - `TraceTest`:
     - `test_trace_has_no_path_argv_or_project_name`;
     - `test_simulate_prints_old_and_new_medians_and_its_limits`.
-- [ ] 11.2 In `H`, add `cmd_report` and its parser. It uses `heavy_job_history` and `heavy_job_policy.simulate`, and
+- [x] 11.2 In `H`, add `cmd_report` and its parser. It uses `heavy_job_history` and `heavy_job_policy.simulate`, and
   writes nothing.
   - Files: `H`, `T/test_heavy_job_report.py`.
   - Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_heavy_job_report`.
