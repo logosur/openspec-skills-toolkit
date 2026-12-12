@@ -62,6 +62,13 @@ behaviors:
   - scripts/toolkit/tests/test_installer_behavior_gate.py::BehaviorGate::test_a_behaviour_removed_since_the_last_install_refuses_the_next_one
   - scripts/toolkit/tests/test_installer_behavior_gate.py::BehaviorGate::test_a_green_install_records_the_snapshot_and_uninstall_removes_it
   - scripts/toolkit/tests/test_installer_behavior_gate.py::BehaviorGate::test_a_dry_run_reports_the_broken_behaviour_and_writes_nothing
+- id: BC-INSTALL-NOOP
+  statement: An install with nothing to do runs no piece, starts no process and writes nothing, except the behaviour snapshot
+    when it is missing or no longer matches the tree.
+  since: '2026-12-12'
+  tests:
+  - scripts/toolkit/tests/pieces/test_access_setup.py::InstallerReport::test_already_installed_runs_no_piece_and_writes_nothing
+  - scripts/toolkit/tests/test_installer_behavior_gate.py::BehaviorGate::test_an_install_with_nothing_to_do_starts_no_process_and_rewrites_only_a_stale_snapshot
 - id: BC-REGISTRY-GREEN
   statement: The registry shipped in this repository is green.
   since: '2026-12-11'

@@ -4,6 +4,7 @@ that worked lost its protection, and records what it checked against after a goo
 Run:  python3 -m unittest scripts.toolkit.tests.test_installer_behavior_gate -v
 """
 import json
+import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -61,6 +62,24 @@ class BehaviorGate(ti.Sandbox):
         self.assertIn('PB-TWO', out)
         self.assertIn('since the last install', out)
         self.assertEqual((self.target / bc.SNAPSHOT_REL).read_text(), before)
+
+    def test_an_install_with_nothing_to_do_starts_no_process_and_rewrites_only_a_stale_snapshot(self):
+        root = self.registry_root({'PB-ONE': ['probe/test_probe.py::Probe::test_one']})
+        self.assertEqual(self.install(root)[0], 0)
+        snap = self.target / bc.SNAPSHOT_REL
+        current = snap.read_text()
+        with mock.patch.object(subprocess, 'Popen', side_effect=AssertionError('a process was started')):
+            code, out = self.install(root)
+            self.assertEqual(code, 0, out)
+            self.assertIn('already installed', out)
+            self.assertEqual(snap.read_text(), current)
+            old = json.loads(current)
+            del old['suite']
+            snap.write_text(json.dumps(old))
+            code, out = self.install(root)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(snap.read_text())['suite'], json.loads(current)['suite'])
+        self.assertEqual(json.loads(snap.read_text())['toolkit_version'], json.loads(current)['toolkit_version'])
 
     def test_a_dry_run_reports_the_broken_behaviour_and_writes_nothing(self):
         root = self.registry_root({'PB-ONE': ['probe/test_probe.py::Probe::test_gone']})
