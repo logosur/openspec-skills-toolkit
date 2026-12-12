@@ -372,16 +372,22 @@ Parallel groups:
 
 ## 14. Verification (P2, after 13)
 
-- [ ] 14a Run the whole suite in the cloud (`cloud-tests request`, then `cloud-tests wait <run> --timeout <s>`).
+- [x] 14a Run the whole suite in the cloud (`cloud-tests request`, then `cloud-tests wait <run> --timeout <s>`).
   - It must be green, with `behavior_check` and the suite ratchet green.
   - Check: the cloud result.
-- [ ] 14b Run the real-trace calibration once on the machine. It is light: a read-only report.
+  - Result (2026-12-12): full cloud pass `20261212-054913-1662` on tree `3f7c66f93b3a`: exit 0, 5658 tests, 0
+    failures, 1114 s.
+- [x] 14b Run the real-trace calibration once on the machine. It is light: a read-only report.
   - Run `heavy-job report --mode detached --hours 72 --simulate`, plus `--baseline-wait-min 27.2` to put on record
     today's figure against the audit baseline.
   - Write in design D7 the simulator's old-policy median against the measured one. The simulator's old-policy median
     should be within ±30 % of the measured one (evidence, not a gate).
   - Files: `openspec/changes/heavy-job-queue-fairness/design.md`.
   - Check: the two numbers are in design D7.
+  - Result (2026-12-12): the figures are written in design D7, «Fidelity check on the machine (2026-12-12)»: measured
+    non-ML median 22.71 min (n=167); simulated old policy with 2 slots 9.7 min (new 0.0 min), and with the live
+    1-slot configuration 69.48 min (new 48.27 min). Neither simulated old median falls within ±30 % of the measured
+    one; recorded as evidence, not a gate.
 
 ## 15. Acceptance on the real workload (after install)
 
