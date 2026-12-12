@@ -1,0 +1,25 @@
+# Behaviour contract of the cloud full suite. How to add one, how the gates fail, how a waiver works: README.md here.
+contract: cloud-suite
+summary: The cloud full suite runs the toolkit's tests in parallel shards without losing, repeating or hiding any of them.
+paths:
+- scripts/cloud/suite_shards.py
+- scripts/cloud/full-suite.sh
+behaviors:
+- id: CS-SHARDED-FULL-SUITE
+  statement: The full cloud suite runs every test file of the toolkit's suite exactly once across its shards, fails if any
+    shard fails, overstays its timeout or runs another number of tests than discover finds, and ends with the same summary line.
+  since: '2026-12-12'
+  tests:
+  - scripts/toolkit/tests/pieces/test_suite_shards.py::PlannerTests::test_it_lists_what_discover_loads_and_nothing_else
+  - scripts/toolkit/tests/pieces/test_suite_shards.py::PlannerTests::test_every_file_is_in_exactly_one_shard_for_any_number_of_shards
+  - scripts/toolkit/tests/pieces/test_suite_shards.py::PlannerTests::test_the_planner_refuses_a_plan_that_loses_or_repeats_a_file
+  - scripts/toolkit/tests/pieces/test_suite_shards.py::PlannerTests::test_the_real_tree_is_planned_with_every_file_once
+  - scripts/toolkit/tests/pieces/test_suite_shards.py::RunnerTests::test_counts_exit_status_timeout_and_summary_of_a_mixed_tree
+  - scripts/toolkit/tests/pieces/test_suite_shards.py::RunnerTests::test_the_timed_out_shard_leaves_no_process_behind
+  - scripts/toolkit/tests/pieces/test_suite_shards.py::RunnerTests::test_a_green_tree_passes_and_the_guard_agrees_with_discover
+  - scripts/toolkit/tests/pieces/test_suite_shards.py::RunnerTests::test_skipped_tests_are_added_up_and_shown_on_the_last_line
+  - scripts/toolkit/tests/pieces/test_suite_shards.py::RunnerTests::test_a_count_that_differs_from_discover_fails_the_step
+  - scripts/toolkit/tests/pieces/test_suite_shards.py::RunnerTests::test_a_shard_that_dies_without_a_result_is_an_error_never_green
+  - scripts/toolkit/tests/pieces/test_suite_shards.py::FullSuiteScriptTests::test_one_shard_runs_discover_in_series_as_before_and_more_shards_run_the_planner
+  - scripts/toolkit/tests/pieces/test_suite_shards.py::FullSuiteScriptTests::test_the_summary_line_keeps_its_format_and_adds_up_the_shards
+  - scripts/toolkit/tests/pieces/test_suite_shards.py::FullSuiteScriptTests::test_a_green_run_ends_with_the_summary_line_and_exit_zero
