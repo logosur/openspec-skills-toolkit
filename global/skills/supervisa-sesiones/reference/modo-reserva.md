@@ -135,9 +135,13 @@ las sesiones del plan y se reencola solo si hay otro episodio.
 
 ## Qué sigue haciendo la supervisora y qué no
 
-- **Un proyecto de `plan_projects`** (lista de la máquina en la configuración del módulo, nombres o rutas) ignora el
-  episodio: ni `FALLBACK` ni retención de avisos, despertares o nudges, y todo lo de abajo no se le aplica. Existe para
-  que el propio toolkit se pueda arreglar y mejorar mientras la máquina espera al plan.
+- **Un proyecto que sigue en el plan** —ya sea porque su override de proyecto
+  (`.claude/toolkit-override/fallback-mode.json`, clave `stay_on_plan: true`, clase *concede*, solo en vigor mientras el
+  dueño haya aprobado ese fichero exacto y sin que editar la lista de la máquina pueda deshacerlo) lo declara o porque
+  figura en `plan_projects` (lista de la máquina en la configuración del módulo, nombres o rutas)— ignora el episodio:
+  ni `FALLBACK` ni retención de avisos, despertares o nudges, y todo lo de abajo no se le aplica. `fallback-mode status`
+  y `doctor` dicen de dónde sale cada uno. Existe para que el propio toolkit (o cualquier proyecto aprobado así) se
+  pueda arreglar y mejorar mientras la máquina espera al plan.
 
 - **Decide con los documentos** (reglas del proyecto, `Decisiones.md`, memorias) y anota cada decisión con su fuente.
   Lo que no zanjan, con la opción más reversible, anotada para el panel.

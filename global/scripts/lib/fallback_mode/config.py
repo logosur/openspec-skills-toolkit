@@ -8,9 +8,11 @@ Projects kept away from fallback runs: a project declares it about itself in `.c
 (`{"excluded": true}`, see `project-override`); the machine's `excluded_projects` (names or paths) remains for
 repositories the owner cannot or must not write to.
 
-Projects kept on the plan: the machine's `plan_projects` (names or paths of main checkouts) lists the projects that
-behave as if no episode were active, so they keep being fixed and improved while the rest of the machine waits or runs
-on the reserve provider (see `plan.py`). It is a machine list only: a project cannot grant itself the plan.
+Projects kept on the plan: a project declares `{"stay_on_plan": true}` in `.claude/toolkit-override/fallback-mode.json`
+(a `grant` key: in force only while the machine's owner has approved that exact file, see `project-override`), or the
+machine's `plan_projects` (names or paths of main checkouts) lists it. Either way it behaves as if no episode were
+active, so it keeps being fixed and improved while the rest of the machine waits or runs on the reserve provider (see
+`plan.py`).
 """
 from __future__ import annotations
 
@@ -135,7 +137,7 @@ DEFAULTS = {
              'disk_min_free_mib': 2048, 'check_timeout_min': 30, 'check_memory_max_mib': 8192,
              'tasks_max': 1024, 'memory_swap_max_mib': 2048, 'tmpfs_max_mib': 256, 'disk_foreign_margin_mib': 1024},
     'excluded_projects': [],   # machine list; a project declares `excluded` in its own toolkit-override instead
-    'plan_projects': [],   # machine list of projects that ignore an episode; empty as shipped (see plan.py)
+    'plan_projects': [],   # machine list of projects that ignore an episode; projects can also declare `stay_on_plan` in toolkit-override (see plan.py)
     'bin_dir': '~/.local/bin',
     'bin_links': [],
     'desktop': {

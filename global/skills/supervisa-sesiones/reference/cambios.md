@@ -16,6 +16,10 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-13 (2): un proyecto puede declarar `stay_on_plan` en su override
+
+1. Un proyecto que deba seguir en el plan durante un episodio de reserva puede declararlo en su propio repositorio (`.claude/toolkit-override/fallback-mode.json`, `{"stay_on_plan": true}`, clase *concede*, solo con aprobación del dueño mediante `project-override approve`); ver `modo-reserva.md` y `override-de-proyecto.md`. Esta entrada no lleva ningún paso manual.
+
 ## 2026-12-13: las sesiones de informes antiguas se archivan siempre
 
 1. Relee en `informes.md` «Cuando la sesión de informes se llena» y la fila `REPORTARCHIVE` de `vigilancia.md`.

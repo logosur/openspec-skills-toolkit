@@ -59,6 +59,7 @@ from fallback_mode import runner as RUN  # noqa: E402
 from fallback_mode import runs  # noqa: E402
 from fallback_mode import session_usage as U  # noqa: E402
 from fallback_mode import state as S  # noqa: E402
+import project_override as PO  # noqa: E402
 
 REAL_HOME = os.path.realpath(os.path.expanduser('~'))
 H = 3600
@@ -148,7 +149,8 @@ class Base(unittest.TestCase):
         # Hermetic git: an identity, a configuration or a repository named by the caller's environment (a cloud
         # environment exports the owner's identity) never reaches a test or a process it starts. The patch above
         # restores the whole environment afterwards.
-        for key in [key for key in os.environ if key.startswith('GIT_') or key == 'FALLBACK_MODE_RUN_ID']:
+        for key in [key for key in os.environ if key.startswith(('GIT_', 'CLAUDE_FALLBACK'))
+                    or key in ('FALLBACK_MODE_RUN_ID', 'CLAUDE_PROJECT_OVERRIDE_STATE')]:
             del os.environ[key]
         self.assertNotEqual(os.path.realpath(self.home), REAL_HOME)
 
@@ -192,7 +194,8 @@ class Base(unittest.TestCase):
         """The environment of a script run: the temporary HOME, config and state, and a PATH holding only the stubs,
         so a missing stub can never reach the real systemctl, routines or notify-send."""
         env = {k: v for k, v in os.environ.items()
-               if k not in ('FALLBACK_MODE_NOW', 'FALLBACK_MODE_ROUTINES', 'CLAUDE_PROJECT_DIR')
+               if k not in ('FALLBACK_MODE_NOW', 'FALLBACK_MODE_ROUTINES', 'CLAUDE_PROJECT_DIR',
+                            'CLAUDE_PROJECT_OVERRIDE_STATE')
                and not k.startswith('CLAUDE_FALLBACK')}
         env.update(HOME=self.home, CLAUDE_TOOLKIT_CONFIG_DIR=self.config_dir, FALLBACK_MODE_HOME=self.state_dir,
                    PATH=self.bin)
@@ -1444,6 +1447,63 @@ class CliTests(CliBase):
         later = NOW + 30 * 60
         self.run_cli('force', 'on', '--for', '5m', now=later)
         self.assertEqual(self.state()['mode'], 'anthropic')
+
+    def test_cli_status_and_doctor_report_plan_projects_and_their_source(self):
+        self.enable()
+        self.account(usage=usage_answer(five=10))
+        self.install_launcher()
+        self.run_cli('tick')
+
+        # Nothing kept on the plan yet.
+        status_none = self.run_cli('status')
+        self.assertNotIn('plan projects:', status_none.stdout)
+        self.assertEqual(json.loads(self.run_cli('status', '--json').stdout)['plan_projects'], [])
+        doc_none = self.run_cli('doctor')
+        self.assertEqual((doc_none.returncode, doc_none.stdout.count('FAIL')), (0, 0), doc_none.stdout)
+        self.assertIn('ok    plan projects: none', doc_none.stdout)
+
+        # Machine list alone.
+        self.patch_config({'plan_projects': ['alpha']})
+        self.assertIn('plan projects: alpha (machine list)', self.run_cli('status').stdout)
+        self.assertEqual(json.loads(self.run_cli('status', '--json').stdout)['plan_projects'],
+                         [{'path': None, 'project': 'alpha', 'sources': ['machine_list']}])
+        doc_m = self.run_cli('doctor')
+        self.assertEqual((doc_m.returncode, doc_m.stdout.count('FAIL')), (0, 0), doc_m.stdout)
+        self.assertIn('ok    plan project: alpha (machine list)', doc_m.stdout)
+
+        # Project override: unapproved is NOT listed; once approved it is reported as project override.
+        repo = os.path.realpath(os.path.join(self.tmp, 'beta'))
+        os.makedirs(os.path.join(repo, '.git'))
+        folder = os.path.join(repo, PO.DIR)
+        os.makedirs(folder)
+        override_path = os.path.join(folder, 'fallback-mode.json')
+        with open(override_path, 'w', encoding='utf-8') as fh:
+            fh.write('{"stay_on_plan": true}\n')
+        self.patch_config({'plan_projects': []})
+        self.assertNotIn('beta', self.run_cli('status').stdout)
+        self.assertIn('ok    plan projects: none', self.run_cli('doctor').stdout)
+
+        found = PO.locate('fallback-mode', repo)
+        PO.approve(found[2], 'fallback-mode', found[1], 'owner order')
+        self.assertIn('plan projects: beta (project override)', self.run_cli('status').stdout)
+        self.assertEqual(json.loads(self.run_cli('status', '--json').stdout)['plan_projects'],
+                         [{'path': repo, 'project': 'beta', 'sources': ['project_override']}])
+        doc_o = self.run_cli('doctor')
+        self.assertEqual((doc_o.returncode, doc_o.stdout.count('FAIL')), (0, 0), doc_o.stdout)
+        self.assertIn('ok    plan project: beta (project override)', doc_o.stdout)
+
+        # Overlap (machine list + project override for beta) alongside machine-list-only alpha.
+        self.patch_config({'plan_projects': ['alpha', 'beta']})
+        status_both = self.run_cli('status')
+        self.assertIn('alpha (machine list)', status_both.stdout)
+        self.assertIn('beta (machine list, project override)', status_both.stdout)
+        self.assertEqual(json.loads(self.run_cli('status', '--json').stdout)['plan_projects'],
+                         [{'path': None, 'project': 'alpha', 'sources': ['machine_list']},
+                          {'path': repo, 'project': 'beta', 'sources': ['machine_list', 'project_override']}])
+        doc_both = self.run_cli('doctor')
+        self.assertEqual((doc_both.returncode, doc_both.stdout.count('FAIL')), (0, 0), doc_both.stdout)
+        self.assertIn('ok    plan project: alpha (machine list)', doc_both.stdout)
+        self.assertIn('ok    plan project: beta (machine list, project override)', doc_both.stdout)
 
 
 class InstallTests(CliBase):
@@ -5022,6 +5082,70 @@ class GateRelayTests(GateBase):
                 reason = self.reason(tool=tool, tool_input=tool_input)
                 self.assertIn('turn on the plan', reason)
                 self.assertNotIn('run add', reason)
+
+    def test_gate_stay_on_plan_approved_keeps_turns_tools_and_messages_and_unapproved_does_not(self):
+        self.git_repo()
+        subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q',
+                        '--allow-empty', '-m', 'first'], cwd=self.cwd, check=True, capture_output=True)
+        repo = os.path.realpath(self.cwd)
+        override_dir = os.path.join(repo, PO.DIR)
+        os.makedirs(override_dir)
+        override_file = os.path.join(override_dir, 'fallback-mode.json')
+        with open(override_file, 'w', encoding='utf-8') as fh:
+            fh.write('{"stay_on_plan": true, "excluded": true}\n')
+        self.patch_config({'plan_projects': []})
+        self.activate()
+        notice = '<task-notification>' + ('synthetic ' * 40) + '</task-notification>'
+
+        # Declared but not approved: turns and tools remain held/refused (and excluded takes effect unapproved).
+        self.assertIn('waits for the plan', self.reason(tool='Agent', tool_input=self.AGENT))
+        self.assertEqual(self.hook(prompt=notice, origin='task-notification')['decision'], 'block')
+
+        # Approve the exact file: the project stays on the plan (and wins over excluded), even with empty plan_projects.
+        found = PO.locate('fallback-mode', repo)
+        PO.approve(found[2], 'fallback-mode', found[1], 'owner order')
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', tool_input=self.AGENT))
+        self.assertIsNone(self.hook(event='PreToolUse', tool='mcp__ccd_session__start_session', tool_input={}))
+        self.assertIsNone(self.hook(event='PreToolUse', tool='advisor', tool_input={}))
+        self.assertIsNone(self.hook(prompt=notice, origin='task-notification'))
+        self.assertEqual(self.session_files(), [])
+
+        # Linked worktree of the approved project stays on the plan too.
+        linked = os.path.join(self.tmp, 'linked-stay')
+        subprocess.run(['git', 'worktree', 'add', '-q', '-b', 'feature/stay', linked], cwd=repo, check=True,
+                       capture_output=True)
+        saved_cwd = self.cwd
+        self.cwd = linked
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', tool_input=self.AGENT))
+
+        # Another held session can message a session of the approved stay_on_plan project, but not a held project.
+        other = os.path.realpath(os.path.join(self.tmp, 'held-other'))
+        os.makedirs(other)
+        subprocess.run(['git', 'init', '-q', other], check=True)
+        sessions_dir = os.path.join(self.home, '.claude', 'sessions')
+        os.makedirs(sessions_dir, exist_ok=True)
+        for filename, row in (
+            ('stay.json', {'pid': os.getpid(), 'sessionId': '11111111-1111-4111-8111-111111111111',
+                           'hostSessionId': 'local_stay', 'name': 'Sup stay', 'cwd': linked}),
+            ('other.json', {'pid': os.getpid(), 'sessionId': '22222222-2222-4222-8222-222222222222',
+                            'hostSessionId': 'local_other', 'name': 'Sup other', 'cwd': other}),
+        ):
+            with open(os.path.join(sessions_dir, filename), 'w') as fh:
+                json.dump(row, fh)
+        self.cwd = other
+        self.noticed()
+        self.assertIsNone(self.hook(event='PreToolUse', tool='SendMessage',
+                                    tool_input={'to': 'Sup stay', 'message': 'wake'}))
+        self.assertIn('turn on the plan',
+                      self.reason(tool='SendMessage', tool_input={'to': 'Sup other', 'message': 'wake'}))
+
+        # Editing the file invalidates the approval: turns and messages are held again.
+        with open(override_file, 'a', encoding='utf-8') as fh:
+            fh.write('\n')
+        self.assertIn('turn on the plan',
+                      self.reason(tool='SendMessage', tool_input={'to': 'Sup stay', 'message': 'wake'}))
+        self.cwd = saved_cwd
+        self.assertEqual(self.hook(prompt=notice, origin='task-notification')['decision'], 'block')
 
     def test_gate_relay_an_unknown_project_keeps_the_command_of_today_and_answers_quickly(self):
         self.assertNotIn('.git', os.listdir(self.cwd))   # no repository: the project cannot be known
@@ -10013,6 +10137,90 @@ class PlanProjectTests(Base):
             fh.write('not a pointer\n')
         self.assertIsNone(PLAN.project_of(broken))
         self.assertFalse(PLAN.plan_project(broken, ['broken']))
+
+    def write_override(self, repo, data, approve=False):
+        folder = os.path.join(repo, PO.DIR)
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, 'fallback-mode.json')
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(data if isinstance(data, str) else json.dumps(data))
+        if approve:
+            found = PO.locate('fallback-mode', repo)
+            PO.approve(found[2], 'fallback-mode', found[1], 'owner order')
+        return path
+
+    def test_plan_stay_on_plan_declared_and_approved_survives_machine_list_edits(self):
+        repo = self.repo('override-example')
+        other = self.repo('other-example')
+        linked = self.worktree(repo)
+        sub = os.path.join(repo, 'nested', 'dir')
+        os.makedirs(sub)
+        self.write_override(repo, {'stay_on_plan': True}, approve=True)
+        for where in (repo, sub, linked):
+            self.assertTrue(PLAN.plan_project(where), where)
+            self.assertTrue(PLAN.plan_project(where, []), where)
+            self.assertTrue(PLAN.plan_project(where, ['other-example']), where)
+        self.assertFalse(PLAN.plan_project(other, []))
+        self.assertTrue(PLAN.any_plan_project([]))
+        # Editing or breaking the machine list cannot undo an approved override.
+        self.set_config({'plan_projects': ['other-example']})
+        self.assertTrue(PLAN.plan_project(repo))
+        self.set_config({'plan_projects': []})
+        self.assertTrue(PLAN.plan_project(repo))
+        self.set_config('{not json')
+        self.assertTrue(PLAN.plan_project(repo))
+        # A reserve process is still never a plan project.
+        with mock.patch.dict(os.environ, {'CLAUDE_FALLBACK_RUN': '1'}):
+            self.assertFalse(PLAN.plan_project(repo, []))
+
+    def test_plan_stay_on_plan_declared_but_not_approved_or_edited_is_not_on_plan(self):
+        repo = self.repo('unapproved-example')
+        path = self.write_override(repo, {'stay_on_plan': True}, approve=False)
+        self.assertFalse(PLAN.plan_project(repo))
+        self.assertFalse(PLAN.plan_project(repo, []))
+        self.assertFalse(PLAN.any_plan_project([]))
+        # Machine list alone still works even when an unapproved override exists.
+        self.assertTrue(PLAN.plan_project(repo, ['unapproved-example']))
+        # Approving puts it in force; any edit or revoke takes it back.
+        found = PO.locate('fallback-mode', repo)
+        PO.approve(found[2], 'fallback-mode', found[1], 'owner order')
+        self.assertTrue(PLAN.plan_project(repo, []))
+        with open(path, 'a', encoding='utf-8') as fh:
+            fh.write('\n')
+        self.assertFalse(PLAN.plan_project(repo, []))
+        found = PO.locate('fallback-mode', repo)
+        PO.approve(found[2], 'fallback-mode', found[1], 'owner order 2')
+        self.assertTrue(PLAN.plan_project(repo, []))
+        PO.revoke(repo, 'fallback-mode')
+        self.assertFalse(PLAN.plan_project(repo, []))
+        # Wrong shape or false, even approved, never keeps the project on the plan.
+        for value in (False, 'true', 1, None):
+            with self.subTest(value=value):
+                self.write_override(repo, {'stay_on_plan': value}, approve=True)
+                self.assertFalse(PLAN.plan_project(repo, []))
+
+    def test_plan_entries_reports_each_project_and_source(self):
+        repo_a = self.repo('proj-a')
+        repo_b = self.repo('proj-b')
+        repo_c = self.repo('proj-c')
+        self.write_override(repo_a, {'stay_on_plan': True}, approve=True)
+        self.write_override(repo_b, {'stay_on_plan': True}, approve=True)
+        self.write_override(repo_c, {'stay_on_plan': True}, approve=False)   # unapproved: omitted
+        self.assertEqual(
+            PLAN.entries(['proj-b', 'machine-only']),
+            [
+                {'project': 'machine-only', 'path': None, 'sources': ['machine_list']},
+                {'project': 'proj-a', 'path': repo_a, 'sources': ['project_override']},
+                {'project': 'proj-b', 'path': repo_b, 'sources': ['machine_list', 'project_override']},
+            ],
+        )
+        # Machine list alone (no approved overrides).
+        PO.revoke(repo_a, 'fallback-mode')
+        PO.revoke(repo_b, 'fallback-mode')
+        self.assertEqual(
+            PLAN.entries(['machine-only']),
+            [{'project': 'machine-only', 'path': None, 'sources': ['machine_list']}],
+        )
 
 
 class ConfigTests(Base):

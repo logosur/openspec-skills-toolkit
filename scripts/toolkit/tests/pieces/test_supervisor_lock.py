@@ -35,7 +35,7 @@ EXPORTS = ('cli_dir', 'collect_sessions', 'pid_alive', 'read_json_files', 'read_
            'title_names_project', 'session_files', 'last_human_input')
 SCRUB_PREFIXES = ('SUPERVISOR_', 'ASK_GATE', 'ASK_QUEUE', 'CLOUD_TESTS_', 'ACCOUNT_SWITCH', 'PROJECT_PAUSE',
                   'CROSS_PROJECT_GATE_', 'CLAUDE_TOOLKIT_', 'CLAUDE_CODE_', 'CLAUDE_CONFIG_DIR', 'CLAUDE_FALLBACK',
-                  'FALLBACK_', 'XDG_')
+                  'CLAUDE_PROJECT_OVERRIDE_', 'FALLBACK_', 'XDG_')
 
 
 def load_entry(name):
@@ -1941,6 +1941,73 @@ watchdog.cmd_watchdog_with_nudge(args)
 print(len(calls))
 ''', env={'SUPERVISOR_WATCHDOG_CLOUD': '0'})
         self.assertEqual(out.strip().splitlines()[-1], '1')
+
+    def write_stay_on_plan(self, repo=None, approve=False):
+        target = repo or self.repo_dir
+        folder = os.path.join(target, '.claude', 'toolkit-override')
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, 'fallback-mode.json')
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write('{"stay_on_plan": true}\n')
+        if approve:
+            cli = str(REPO_ROOT / 'global/scripts/project-override')
+            r = subprocess.run([sys.executable, cli, 'approve', '--project', target, '--note', 'owner order',
+                                'fallback-mode'], capture_output=True, text=True, env=self.env, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        return path
+
+    def test_fallback_stay_on_plan_override_approved_keeps_supervisor_orchestrating_and_unapproved_does_not(self):
+        self.write_fallback()
+        self.list_plan_projects([])
+        other = self.repo('another')
+
+        # Declared but not approved: episode still applies (watcher signals FALLBACK, revive holds).
+        override_path = self.write_stay_on_plan(approve=False)
+        out = self.python(LOADER + f'''
+lock = load('supervisor_lock')
+providers = lock._module('providers')
+print(providers.fallback_of(project={self.repo_dir!r}) is not None, providers.plan_projects_listed())
+''')
+        self.assertEqual(out.split(), ['True', 'False'])
+        self.assertEqual(self.wait().stdout.strip(), self.START)
+        r = self.run_cli('revive', '--json')
+        self.assertTrue(any('HOLD fallback' in note for note in json.loads(r.stdout)['notes']), r.stdout)
+
+        # Clear the watcher marker written while unapproved, then approve the exact file.
+        marker_dir = os.path.join(self.home, '.claude', 'supervisor', 'fallback')
+        shutil.rmtree(marker_dir, ignore_errors=True)
+        self.write_stay_on_plan(approve=True)
+
+        # Approved stay_on_plan (with empty machine plan_projects): supervisor keeps orchestrating on Claude.
+        out = self.python(LOADER + f'''
+lock = load('supervisor_lock')
+providers = lock._module('providers')
+print(providers.fallback_of() is not None, providers.fallback_of(project={self.repo_dir!r}) is not None,
+      providers.fallback_of(project={other!r}) is not None, providers.plan_projects_listed())
+''')
+        self.assertEqual(out.split(), ['True', 'False', 'True', 'True'])
+        self.assertEqual(self.wait().stdout.split(), ['TIMEOUT', '1s'])
+        self.assertFalse(os.path.exists(marker_dir) and os.listdir(marker_dir))
+        r = self.run_cli('revive', '--json')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(any('HOLD fallback' in note for note in json.loads(r.stdout)['notes']), r.stdout)
+        out = self.python(LOADER + '''
+import argparse
+lock = load('supervisor_lock')
+watchdog, providers, titles = (lock._module(n) for n in ('watchdog', 'providers', 'titles'))
+calls = []
+providers.run_nudge = lambda: (calls.append(1), (0, [], set()))[1]
+titles.watchdog_sync = lambda: None
+args = argparse.Namespace(notify=False, nudge=True, dead_after=600, stale_after=2700, realert_after=0)
+watchdog.cmd_watchdog_with_nudge(args)
+print(len(calls))
+''', env={'SUPERVISOR_WATCHDOG_CLOUD': '0'})
+        self.assertEqual(out.strip().splitlines()[-1], '1')
+
+        # Editing the approved file withdraws stay_on_plan: watcher emits FALLBACK again.
+        with open(override_path, 'a', encoding='utf-8') as fh:
+            fh.write('\n')
+        self.assertEqual(self.wait().stdout.strip(), self.START)
 
     def test_fallback_watch_events_pass_the_guard_filter(self):
         out = self.python(LOADER + '''
