@@ -11200,7 +11200,8 @@ class ProviderChainConfigTests(Base):
 
 class ProviderChainRunBase(RunBase):
     """Two or three reserve providers named alpha, beta and gamma, each with its own credential file, and a launcher
-    stub that answers or refuses for credit according to the provider the runner names with `--provider`."""
+    stub that answers, refuses for credit or rejects the credential according to the provider the runner names with
+    `--provider`."""
 
     EXECUTE = {'SYSTEMD_STUB_EXECUTE': '1'}
     ANSWER = 'printf "RESULT: done\\n"'
@@ -11227,13 +11228,16 @@ class ProviderChainRunBase(RunBase):
         return entries
 
     def serve(self, **behaviour):
-        """A launcher that logs each call's arguments and, per provider name, answers ('ok') or refuses ('credit')."""
+        """A launcher that logs each call's arguments and, per provider name, answers ('ok'), refuses ('credit') or
+        rejects the credential ('reject')."""
         self.calls_log = os.path.join(self.tmp, 'launcher-calls.log')
-        cases = ''.join(f'  *" --provider {name} "*) {self.REFUSAL if how == "credit" else self.ANSWER};;\n'
+        bodies = {'ok': self.ANSWER, 'credit': self.REFUSAL, 'reject': self.REJECTION}
+        cases = ''.join(f'  *" --provider {name} "*) {bodies[how]};;\n'
                         for name, how in behaviour.items())
         self.launcher(f'echo "$*" >> "{self.calls_log}"\ncat > /dev/null\ncase " $* " in\n{cases}  *) {self.ANSWER};;\nesac')
 
     REFUSAL = CREDIT_REFUSAL
+    REJECTION = 'printf "Not logged in \\xc2\\xb7 Please run /login\\n"\nexit 1'
 
     def called(self):
         """The provider names the launcher was started with, in order."""
@@ -11467,6 +11471,84 @@ class ProviderChainRunTests(ProviderChainRunBase):
         row = self.row(run_id)
         self.assertEqual((row['status'], row['attempts']), ('pending', 1))
         self.assertNotIn('provider ', self.run_cli('run', 'list').stdout)   # the single provider adds no line
+
+    def rejections_told(self):
+        return [line for line in self.notices() if 'rejected the credential' in line]
+
+    def test_chain_run_a_rejected_credential_passes_the_same_run_on_at_once(self):
+        self.chain('alpha', 'beta')
+        self.serve(alpha='reject')
+        self.tick()   # the episode is under way when the run is queued
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['alpha', 'beta'])   # the same tick, no wait
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['provider'], row['rejected_by'], row['refused_by'], row['attempts']),
+                         ('done', 'beta', ['alpha'], [], 0))
+        self.assertEqual((self.result(run_id)['provider'], self.result(run_id)['rejected_by']), ('beta', ['alpha']))
+        self.assertNotIn('alpha', self.state().get('provider_latches') or {})   # no credit retry latch
+        for command in (('list',), ('wait', run_id, '--timeout', '1'), ('result', run_id)):
+            self.assertIn('credential rejected by alpha', self.run_cli('run', *command).stdout, command)
+        line = self.run_cli('status').stdout
+        self.assertNotIn('provider ok', line)
+        self.assertIn(f'reserve credential REJECTED since 2027-01-15T08:00Z (provider alpha, run {run_id})', line)
+        self.assertEqual(self.states(), {'alpha': 'credential rejected', 'beta': 'ok'})
+        doctor = self.run_cli('doctor').stdout
+        self.assertIn('FAIL  reserve credential REJECTED', doctor)
+        self.assertIn('provider alpha', doctor)
+        self.assertEqual(len(self.rejections_told()), 1, self.notices())
+        # without a latch the next run tries alpha again, and the owner is not told twice
+        self.start()
+        self.tick(NOW + 60)
+        self.assertEqual(self.called(), ['alpha', 'beta', 'alpha', 'beta'])
+        self.assertEqual(len(self.rejections_told()), 1, self.notices())
+        # a run of it that signs in clears the mark
+        self.serve()
+        self.start()
+        self.tick(NOW + 120)
+        self.assertEqual(self.called()[-1], 'alpha')
+        line = self.run_cli('status').stdout
+        self.assertNotIn('REJECTED', line)
+        self.assertIn('provider ok', line)
+
+    def test_chain_run_every_provider_rejecting_ends_blocked_credential_naming_each(self):
+        self.chain('alpha', 'beta')
+        self.serve(alpha='reject', beta='reject')
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['alpha', 'beta'])
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['reason'], row['attempts'], row['provider'], row['rejected_by']),
+                         ('blocked', 'credential', 0, None, ['alpha', 'beta']))
+        text = self.result(run_id)['model_output']
+        self.assertIn('alpha: credential rejected', text)
+        self.assertIn('beta: credential rejected', text)
+        line = self.run_cli('status').stdout
+        self.assertIn(f'(provider alpha, run {run_id})', line)
+        self.assertIn(f'(provider beta, run {run_id})', line)
+        doctor = self.run_cli('doctor').stdout
+        self.assertEqual(doctor.count('FAIL  reserve credential REJECTED'), 2, doctor)
+        self.assertEqual(len(self.rejections_told()), 1, self.notices())
+        self.tick(NOW + 60)
+        self.assertEqual(self.called(), ['alpha', 'beta'])
+
+    def test_chain_run_a_rejection_with_the_others_out_of_credit_waits_without_starting_again(self):
+        self.chain('alpha', 'beta')
+        self.serve(alpha='credit', beta='reject')
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['alpha', 'beta'])
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['reason'], row['attempts'], row['rejected_by'], row['refused_by']),
+                         ('pending', 'provider_unavailable', 0, ['beta'], ['alpha']))
+        for minute in (1, 10, 59):
+            self.tick(NOW + minute * 60)
+        self.assertEqual(self.called(), ['alpha', 'beta'])   # the run does not go back to the one that rejected it
+        self.serve()
+        self.tick(NOW + 61 * 60)   # alpha's latch has expired
+        self.assertEqual(self.called(), ['alpha', 'beta', 'alpha'])
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['provider'], row['rejected_by']), ('done', 'alpha', ['beta']))
 
 
 class ProviderChainStatusTests(ProviderChainRunBase):
