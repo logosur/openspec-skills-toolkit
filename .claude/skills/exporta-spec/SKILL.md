@@ -1,398 +1,76 @@
 ---
 name: exporta-spec
-description: Exports a Claude Code command or skill bundle from the current repo to all OpenSpec projects under PROJECTS_BASE. Use on /exporta-spec, exporta spec, export bundle, propaga a los proyectos, exporta todos.
+description: Updates the copy of the OpenSpec catalog (a Claude Code command or skill) that other projects keep in their own repository, without touching what each project adapted. Use on /exporta-spec, exporta spec, export bundle, propaga a los proyectos, exporta todos.
 ---
 
-# Exporta spec — propagar comando/skill a proyectos OpenSpec
+# Exporta spec — refresh the catalog copies of other projects
 
-> **Command:** `.claude/commands/exporta-spec.md`  
-> **Skill:** `.claude/skills/exporta-spec/SKILL.md`  
-> **Script:** `<ai-developer>/scripts/exporta-spec.sh`
+> **Command:** `.claude/commands/exporta-spec.md`
+> **Program:** `scripts/catalog_copies.py`, in the toolkit repository
 
-Propagates Claude Code infrastructure (command `.md`, skill folder — rules are folded into the skill's `SKILL.md`, no separate rule file) from the **source repo** to every OpenSpec project discovered under the developer's **projects base directory** (parent of `htdocs/`).
+A project may keep its own copy of the catalog: `.claude/` and `.cursor/` commands and skills, Cursor rules and
+`docs/openspec/`. Cursor and cloud sessions read that copy, and it ages. The program compares each file with every
+version the toolkit ever had at that path and updates only what the project never touched.
 
----
+## Preconditions
 
-## Phase 0 — Parse human intent
+- Run it from the top folder of the toolkit repository. If `scripts/catalog_copies.py` is not there, this is a project
+  that only holds a copy: say so and stop, there is nothing to export from here.
+- `git fetch origin` first. The source is the published commit (`--ref`, default `origin/main`), never the working tree:
+  an unpublished change is not exported.
 
-Extract from the message:
-
-| Field | Examples |
-|-------|----------|
-| **Slug** | `html`, `comando-verificar`, `gaps-spec`, `exporta-spec`, `repasa-spec` |
-| **Type** | `command`, `skill`, `bundle` (optional — default `bundle`) |
-| **Scope** | `all`, `todos` → deploy every bundle under `templates/openspec-cursor/*/bundle.manifest` |
-| **PROJECTS_BASE** | env `PROJECTS_BASE=…`, legacy `HTDOCS_BASE=…`, or default |
-
-**Slug normalization:** lowercase, hyphens; strip leading `/` from command names (`/html` → `html`).
-
-When the developer asks to export **everything** (all spec commands/skills including `exporta-spec` itself):
+## Phase 1 — See what there is (writes nothing)
 
 ```bash
-bash "${AI_DEV}/scripts/exporta-spec.sh" --all --projects-base "${PROJECTS_BASE}"
+python3 -m scripts.catalog_copies list --projects-base <folder>
+python3 -m scripts.catalog_copies plan --target <project> [--only <slug>]
 ```
 
----
+`--projects-base` defaults to the folder that holds the toolkit. If the projects are not there, use the folder the
+person names; never guess one.
 
-## Phase 1 — Resolve paths
+| State | Meaning | What happens |
+|-------|---------|--------------|
+| `current` | same as the source | nothing |
+| `outdated` | an earlier version of the toolkit | updated |
+| `adapted` | the toolkit never had that content there | never touched, and its whole unit is `held` |
+| `missing` | the project has no such file | written only when the project already has that skill; new ones with `--with-new` |
+| `retired` | the toolkit no longer has it | reported, never deleted |
 
-### Source repo
+A unit is a skill folder with the command and the rule of its same name, in one tree. A unit with uncommitted changes is
+`busy` and is left alone. `--history-ref <branch>` also accepts as earlier versions those of another branch of the
+toolkit: use it when a copy was taken from a branch that was never merged.
+
+## Phase 2 — Choose the projects
+
+- The person says which projects to write in. `all` / `todos` means every project of `list` whose rules allow it.
+- Read each project's own rules first. One that forbids publishing, or that belongs to a team, is left out and named.
+
+## Phase 3 — Update
+
+Work on a branch or worktree that starts from the published branch of the project, so that nobody's unsaved work is
+mixed in:
 
 ```bash
-SOURCE_ROOT="$(git rev-parse --show-toplevel)"
+python3 -m scripts.catalog_copies apply --target <worktree of the project> [--target …] [--only <slug>]
 ```
 
-### Projects base (mandatory check)
+It writes files and nothing else: no `git add`, commit, branch or push. Then, in each project, read the diff, run the
+checks its rules ask for and publish it as those rules say. Commit only when the person or the project's rules allow it.
 
-Default scans from the **parent directory** (includes `htdocs/` and sibling repos):
+## Phase 4 — Report
 
-```bash
-PROJECTS_BASE="${PROJECTS_BASE:-${HTDOCS_BASE:-$HOME/projects}}"
-if [[ ! -d "${PROJECTS_BASE}" ]]; then
-  # STOP — AskQuestion: "¿Cuál es la ruta base de tus proyectos?"
-  # Re-run with: exporta-spec.sh --slug … --projects-base "<answer>"
-fi
-```
+In the chat, for every project: files written, units held (with the adapted files that hold them), units busy, and
+whether the change is committed and published. Name the projects that were left out and why.
 
-Legacy alias: `--htdocs-base` and env `HTDOCS_BASE` still work.
+| Exit | Meaning | What to do |
+|------|---------|------------|
+| `0` | everything asked was done; held and busy units are listed | report them |
+| `1` | a project was refused or a file could not be written | read the reason; the other projects were updated |
+| `2` | wrong usage, or a ref that does not exist | fix the call |
 
-### Projects registry (local-only — never commit)
+## Forbidden
 
-After discovery/deploy the script writes:
-
-| File | Path |
-|------|------|
-| JSON registry | `<PROJECTS_BASE>/.claude-local/export-spec/projects-registry.json` |
-| Markdown list | `<PROJECTS_BASE>/.claude-local/export-spec/projects-registry.md` |
-| Per-repo mirror (gitignored) | `<each-project>/.claude/context/export-spec/projects-registry.json` |
-
-**Prohibited:** commit registry files. They live under `.claude-local/` (outside git) or `.claude/context/` (gitignored in product repos).
-
-### ai-developer (canonical bundle store)
-
-Try in order until `scripts/exporta-spec.sh` exists:
-
-```bash
-AI_DEV=""
-for candidate in \
-  "${PROJECTS_BASE}/htdocs/ai-developer" \
-  "${PROJECTS_BASE}/ai-developer" \
-  "$(dirname "${SOURCE_ROOT}")/../ai-developer" \
-  "$(dirname "${SOURCE_ROOT}")/ai-developer"; do
-  resolved="$(cd "${candidate}" 2>/dev/null && pwd)" || continue
-  if [[ -f "${resolved}/scripts/exporta-spec.sh" ]]; then
-    AI_DEV="${resolved}"
-    break
-  fi
-done
-```
-
-If not found → **STOP**; report that `ai-developer` clone is required.
-
----
-
-## Phase 2 — Discover artifact files (source repo)
-
-### By type
-
-| Type | Source path(s) |
-|------|----------------|
-| **command** | `.claude/commands/<slug>.md` |
-| **skill** | `.claude/skills/<skill-dir>/` — at minimum `SKILL.md`; include sibling `*.md` in same folder |
-| **bundle** | All related files for slug (see heuristics below) |
-
-### Bundle heuristics (type omitted or `bundle`)
-
-For slug `S`, collect existing files:
-
-| Pattern | Path |
-|---------|------|
-| Command | `.claude/commands/${S}.md` |
-| Skill dir | `.claude/skills/${S}/SKILL.md` |
-| Alt skill names | `.claude/skills/openspec-gap-analysis/` when `S=gaps-spec`; grep `name: ${S}` in skill frontmatter |
-
-**Extra paths:** if command/skill mentions `docs/openspec/`, `openspec/specs/`, copy those paths too into bundle preserving relative layout.
-
-**Validate:** at least **one** file must exist or **STOP** with list of paths tried.
-
----
-
-## Phase 3 — Build bundle
-
-Target directory:
-
-```text
-${AI_DEV}/templates/openspec-cursor/<slug>/
-```
-
-### bundle.manifest format
-
-One deploy mapping per line: `src_in_bundle=dest_in_project`
-
-```text
-# bundle.manifest — generated by /exporta-spec
-html.md=.claude/commands/html.md
-SKILL.md=.claude/skills/html/SKILL.md
-# optional universal copy for link-ai-developer:
-universal:SKILL.md=html/SKILL.md
-```
-
-Rules:
-
-- Left side: path relative to bundle root (use subdirs if needed: `docs/foo.md=docs/foo.md`).
-- Lines starting with `#` ignored.
-- `universal:` prefix copies to `ai-developer/skills/universal/` (not to each project).
-
-### Copy files
-
-```bash
-BUNDLE="${AI_DEV}/templates/openspec-cursor/${SLUG}"
-mkdir -p "${BUNDLE}"
-# cp each source → bundle using manifest left-hand names
-```
-
-### README.md (if missing)
-
-```markdown
-# <slug> — OpenSpec Claude Code bundle
-
-Exported from: <SOURCE_ROOT>
-Deploy: bash ai-developer/scripts/exporta-spec.sh --slug <slug>
-Deploy all: bash ai-developer/scripts/exporta-spec.sh --all
-```
-
----
-
-## Phase 3b — Exclusion list and drift (before any wide export)
-
-### Exclusion list
-
-A project that keeps its own version of a bundle is declared, not patched back by hand after each run:
-
-```text
-# <bundle>/bundle.exclude
-my-app  # master is production; each session publishes its own verified work
-```
-
-Sources, in load order: `templates/openspec-cursor/exclude.global` (all bundles), `<bundle>/bundle.exclude` (this bundle), `--exclude-file FILE`, `--exclude PATTERN`. A pattern containing `/` matches the absolute project path (glob allowed); a bare word matches the project directory name. Reason after `#` is printed on every run.
-
-Excluded projects are skipped entirely and listed in `## EXPORT_EXCLUDED` as `EXCLUDED:<path>|<pattern>|<reason>|<source>`.
-
-### Drift
-
-The exporter records what it delivered — `sha256` per file — in the local registry, outside every repo:
-
-```text
-<PROJECTS_BASE>/.cursor-local/export-spec/baselines/<project>/<slug>.sha256
-```
-
-Never inside the project: `.cursor/context/` is gitignored in some repos and not in others, and a baseline written there shows up as a dirty file in the ones where it is not.
-
-Classification per file: `new`, `unchanged`, `updated` (differs from bundle but matches baseline — the bundle moved on), `updated-nobaseline` (no baseline, file clean), `drift` (differs from both baseline and bundle, or no baseline and uncommitted local changes).
-
-**Drift is never overwritten.** The run reports it, stats carry `FILES_DRIFT` / `PROJECTS_DRIFT`, the `## EXPORT_DRIFT` block lists `DRIFT:<root>|<dst>`, and the exit code is **3**. The baseline is kept as it was, so the drift keeps surfacing until somebody decides.
-
-On drift, the agent **must** diff the project file against the bundle and report which of the three it is — improvement to port upstream, intentional divergence to declare in `bundle.exclude`, or stale copy to discard with `--accept-drift`. Reporting "exit 3" without that reading is not a result.
-
-`--check-drift` audits without writing (implies `--dry-run`). Run it before any `--all` export.
-`--check-drift` y `--dry-run` no escriben nada, y su informe lo dice: `Done (plan only, nothing written)`, `WRITES_PERFORMED=0` y contadores `WOULD_FILES_NEW` / `WOULD_FILES_UPDATED` / `WOULD_PROJECTS_TOUCH`. Nunca leer un log de auditoría como prueba de despliegue: solo una pasada real emite `FILES_NEW` / `FILES_UPDATED`.
-
-
-### Adding new entries to an existing bundle
-
-A new manifest entry has no baseline anywhere, so a consumer that already has a file at that path is unprotected on the first run: tracked and clean it is overwritten as `FIRSTRUN`, untracked it is overwritten silently as `no baseline`. Before the first export of new entries:
-
-1. For every consumer and every new destination that already exists and differs from the bundle, compare it with **every historical version** of that path — this repo, any fork of it, and the files ever stored in `ai-developer/templates`. A match is an old delivery: safe to update.
-2. Anything without a known origin is the project's own work until proven otherwise. Protect it before exporting by seeding its baseline with the bundle's sha (`<sha>  <dst>` in `<PROJECTS_BASE>/.cursor-local/export-spec/baselines/<project>/<slug>.sha256`): it then reports as `DRIFT` and is never written.
-3. Run `--check-drift` and confirm the protected set is entirely inside `## EXPORT_DRIFT` before the real run.
-
-On 2026-10-15 adding the Claude surface and the lifecycle commands found 228 such files across consumers: 102 were old deliveries and 126 had no known origin, mostly in projects with their own evolved tooling.
-
-### Symlinked layouts
-
-When `.claude/commands` (or `skills`, `scripts`) is a symlink to `.cursor/…`, two entries resolve to one real file. The script resolves every destination with `realpath -m` — which works even when intermediate directories do not exist yet, unlike `readlink -f` — and keeps the entry whose path does **not** traverse a symlink: that surface owns the files. Manifest order never decides which variant the project gets.
-
-### Excluding a project by hand (when there is no other way)
-
-If a project must be left out for one run and no pattern fits, back up **every** entry of the manifest for it — not only the ones a `--dry-run` flagged as divergent. Files that match the bundle are rewritten too, and that is where an incoherent half-and-half state comes from (learned the hard way on a real export).
-
-## Locking — two sessions never interleave an export
-
-Only one export of a given bundle runs at a time. A second run of the same bundle prints `WAIT: another export of '<slug>' holds the lock (…)` and continues on its own when the first finishes; different bundles may run in parallel. The shared projects registry has its own short lock.
-
-- Locks live in `<PROJECTS_BASE>/.cursor-local/export-spec/locks/` (`<slug>.lock`, `registry.lock`), outside every repo.
-- The kernel releases a lock when its holder exits or is killed, so a crashed run never leaves it stuck. The lock file records the last holder; the `WAIT` line says whether that process is still alive instead of trusting a stale record.
-- `--lock-timeout SECONDS` (default 1800) bounds the wait; on timeout the script exits **4** without writing anything.
-- Audits (`--check-drift`, `--dry-run`) take the lock too, so they never read a half-finished export.
-
-Why it exists: on 2026-10-15 two sessions exported the same bundle a minute apart. Nothing broke only because the content matched; with different bundle versions one would have overwritten the other and the baselines would describe a delivery that no longer exists, which silently disables drift detection.
-
-## Phase 4 — Deploy (smart update)
-
-Default: **compare before copy**. For each manifest entry in each target project:
-
-| State | Script action |
-|-------|---------------|
-| Destination missing | `NEW` — copy from bundle |
-| Exists, `cmp` differs | `UPDATE` — overwrite |
-| Exists, `cmp` identical | `SKIP` (unchanged) — no write |
-| `--force` | `FORCE` — always overwrite |
-
-Project-level: `SKIP project (all files unchanged)` when every mapped file matches the bundle.
-
-```bash
-bash "${AI_DEV}/scripts/exporta-spec.sh" --slug "${SLUG}" --projects-base "${PROJECTS_BASE}"
-```
-
-**All bundles** (includes `exporta-spec`, `repasa-spec`, `gaps-spec`, `html`, …):
-
-```bash
-bash "${AI_DEV}/scripts/exporta-spec.sh" --all --projects-base "${PROJECTS_BASE}"
-```
-
-**Dry-run** when human says `simular` / `dry-run`:
-
-```bash
-bash "${AI_DEV}/scripts/exporta-spec.sh" --slug "${SLUG}" --projects-base "${PROJECTS_BASE}" --dry-run
-```
-
-**Force full re-copy** only when developer explicitly requests it:
-
-```bash
-bash "${AI_DEV}/scripts/exporta-spec.sh" --slug "${SLUG}" --projects-base "${PROJECTS_BASE}" --force
-```
-
-### Exit handling
-
-| Exit | Action |
-|------|--------|
-| `0` | Parse `discovered=N` and `## EXPORT_STATS`; **paste all `TARGET:` lines** under `## Directorios exportados`; mention `REGISTRY=` path |
-| `1` | Show stderr; fix manifest/files |
-| `2` | Ask for `PROJECTS_BASE`; do not proceed until answered |
-| `4` | Lock timeout: another export of the same bundle is still running. Nothing was written. Never delete a lock file to get past it |
-| `3` | Drift: read `## EXPORT_DRIFT`, diff each file, and report improvement / intentional divergence / stale copy. Never re-run with `--accept-drift` on your own initiative |
-
----
-
-## Phase 5 — Optional post-patches
-
-When exporting a **new** bundle (first time), append to **source** repo docs (not auto-patched in targets — agent may do per project if asked):
-
-- `.claude/skills/README.md` — table row for skill/command
-
-Use `grep` to avoid duplicate entries.
-
----
-
-## Phase 6 — Reply (mandatory directory list)
-
-The script **always** prints a machine-readable block at the end:
-
-```text
-## EXPORT_TARGETS
-PROJECTS_BASE=$HOME/projects
-REGISTRY=$HOME/projects/.claude-local/export-spec/projects-registry.json
-SLUG=html
-COUNT=12
-TARGET:/path/to/project-a
-TARGET:/path/to/project-b
-…
-```
-
-**Always** include in the chat message:
-
-```markdown
-## Directorios exportados
-
-- **Base:** `<PROJECTS_BASE>`
-- **Registro (local):** `<REGISTRY>` — no versionar
-- **Slug:** `<slug>` or `all`
-- **Total:** N proyectos
-
-1. `/path/to/project-a`
-2. `/path/to/project-b`
-…
-```
-
-Copy every `TARGET:` path from script stdout (sorted as emitted). Applies to **real deploy and `--dry-run`**.
-
-```markdown
-## Estadísticas de despliegue
-
-- **Nuevos:** FILES_NEW
-- **Actualizados:** FILES_UPDATED
-- **Sin cambios:** FILES_UNCHANGED
-- **Proyectos tocados:** PROJECTS_TOUCHED
-- **Proyectos sin cambios:** PROJECTS_UNCHANGED
-
-## Verification
-- **Verified:** `exporta-spec.sh --slug <slug> --projects-base <path>` exit 0; stdout `discovered=N` + `COUNT=N` in `## EXPORT_TARGETS` + `## EXPORT_STATS`
-- **Verified:** bundle at `<AI_DEV>/templates/openspec-cursor/<slug>/bundle.manifest` (M files)
-- **Verified:** registry at `<PROJECTS_BASE>/.claude-local/export-spec/projects-registry.json`
-
-## Resumen
-- Exportado `<slug>`: N proyectos revisados; X archivos nuevos, Y actualizados, Z sin cambios; listado completo en **Directorios exportados**.
-```
-
----
-
-## Examples
-
-### Full bundle
-
-```
-/exporta-spec html
-```
-
-→ Bundle `html` with command + skill → all OpenSpec targets under `$PROJECTS_BASE`.
-
-### Export all spec bundles
-
-```
-/exporta-spec all
-```
-
-→ Every `templates/openspec-cursor/*/bundle.manifest` including `exporta-spec` itself.
-
-### Command only
-
-```
-/exporta-spec command my-command
-```
-
-→ Single line in manifest: `my-command.md=.claude/commands/my-command.md`
-
-### Re-sync existing bundle
-
-```
-/exporta-spec bundle html
-```
-
-→ Skip Phase 2 discovery; run script only (manifest must exist).
-
-### Custom base
-
-```
-/exporta-spec html
-PROJECTS_BASE=/data/projects
-```
-
----
-
-## Anti-patterns — forbidden
-
-1. Deploy without writing `bundle.manifest` first.
-2. Invent `PROJECTS_BASE` when default path is missing.
-3. Export to non-OpenSpec dirs manually (use discovery script only).
-4. Skip verification of script exit code.
-5. **Commit** `projects-registry.json` or `.claude/context/export-spec/` mirrors.
-
----
-
-## Self-export
-
-To propagate `/exporta-spec` itself (or everything at once):
-
-```bash
-bash ai-developer/scripts/exporta-spec.sh --all --projects-base "$PROJECTS_BASE"
-```
+- Editing an adapted file by hand to make it match: if the project's version is better, bring it to the toolkit first.
+- Writing in a project nobody named, or in its main folder while it has unsaved work in those files.
+- Touching `.claude/toolkit-override/`: it belongs to the project.

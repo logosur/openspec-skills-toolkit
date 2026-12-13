@@ -8,6 +8,8 @@ Exit codes:
     0  everything asked was done (held and busy units are reported, not errors)
     1  a target was refused or a file could not be written or read back
     2  wrong usage or unreadable source ref
+
+`--history-ref REF` (repeatable, in the three) also takes as earlier versions those another branch of the toolkit had.
 """
 from __future__ import annotations
 
@@ -186,10 +188,12 @@ def read_source_entries(source: Path, commit: str) -> dict[str, SourceEntry]:
     return entries
 
 
-def read_catalog_history(source: Path, commit: str, current_entries: dict[str, SourceEntry]) -> dict[str, frozenset[str]]:
+def read_catalog_history(
+    source: Path, commits: list[str], current_entries: dict[str, SourceEntry],
+) -> dict[str, frozenset[str]]:
     r = _run_git(
         source,
-        ['log', '--raw', '--no-abbrev', '--no-renames', '-m', '-z', '--format=', commit, '--', *CATALOG_PATHSPECS],
+        ['log', '--raw', '--no-abbrev', '--no-renames', '-m', '-z', '--format=', *commits, '--', *CATALOG_PATHSPECS],
     )
     blobs_by_path: dict[str, set[str]] = {p: {e.blob} for p, e in current_entries.items()}
     if r.returncode != 0:
@@ -219,12 +223,17 @@ def read_catalog_history(source: Path, commit: str, current_entries: dict[str, S
     return {p: frozenset(s) for p, s in blobs_by_path.items()}
 
 
-def load_catalog_source(source: Path, ref: str) -> CatalogSource | None:
-    commit = resolve_commit(source, ref)
-    if commit is None:
-        return None
+def load_catalog_source(source: Path, ref: str, history_refs: list[str] | None = None) -> CatalogSource:
+    """The catalog of `ref`, with its history and that of `history_refs`. Raises ValueError naming a ref that is not a commit."""
+    commits = []
+    for name in (ref, *(history_refs or ())):
+        commit = resolve_commit(source, name)
+        if commit is None:
+            raise ValueError(name)
+        commits.append(commit)
+    commit = commits[0]
     entries = read_source_entries(source, commit)
-    history = read_catalog_history(source, commit, entries)
+    history = read_catalog_history(source, commits, entries)
     return CatalogSource(root=source.resolve(), ref=ref, commit=commit, entries=entries, history=history)
 
 
@@ -768,6 +777,8 @@ def format_json(command: str, catalog: CatalogSource, reports: list[TargetReport
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument('--ref', default=DEFAULT_REF, help=f'source commit or ref (default: {DEFAULT_REF})')
+    common.add_argument('--history-ref', action='append', default=[], metavar='REF',
+                        help='another ref whose versions also count as earlier versions of the toolkit (repeatable)')
     common.add_argument('--source', type=Path, default=DEFAULT_SOURCE, help='path to the toolkit repository')
     common.add_argument('--json', action='store_true', help='emit one JSON document')
 
@@ -796,9 +807,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     source = args.source.resolve()
-    catalog = load_catalog_source(source, args.ref)
-    if catalog is None:
-        print(f'error: cannot resolve ref {args.ref!r} in {source}', file=sys.stderr)
+    try:
+        catalog = load_catalog_source(source, args.ref, args.history_ref)
+    except ValueError as exc:
+        print(f'error: cannot resolve ref {str(exc)!r} in {source}', file=sys.stderr)
         return 2
 
     source_common = git_common_dir(source)

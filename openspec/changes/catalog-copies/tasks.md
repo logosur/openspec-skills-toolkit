@@ -13,8 +13,8 @@
 
 ## 3. The export command and the documents
 
-- [ ] 3.1 `/exporta-spec`: command and skill in `.claude/` and `.cursor/`, and the Cursor rule, use the new command.
-- [ ] 3.2 `README.md` («Use the catalog in one project only») and the export section of `CLAUDE.md`.
+- [x] 3.1 `/exporta-spec`: command and skill in `.claude/` and `.cursor/`, and the Cursor rule, use the new command.
+- [x] 3.2 `README.md` («Use the catalog in one project only») and the export section of `CLAUDE.md`.
 - [ ] 3.3 The validator, the privacy check and the whole suite pass in the cloud.
 
 ## 4. Verification on a machine

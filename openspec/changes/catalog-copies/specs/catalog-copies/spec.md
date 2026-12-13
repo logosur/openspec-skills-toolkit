@@ -20,6 +20,11 @@ history reachable from the source commit. Content the toolkit never had at that 
 - **WHEN** `plan` runs
 - **THEN** the file is `adapted`
 
+#### Scenario: A version from another branch of the toolkit
+- **GIVEN** a project whose file is a version that only another branch of the toolkit had
+- **WHEN** `plan` runs
+- **THEN** the file is `adapted`, and it is `outdated` with `--history-ref` naming that branch
+
 #### Scenario: The working tree of the toolkit is dirty
 - **GIVEN** uncommitted changes in a catalog file of this repository
 - **WHEN** `plan` runs
@@ -72,6 +77,16 @@ with uncommitted changes. It SHALL NOT follow symlinks, stage, commit, switch br
 - **GIVEN** an `outdated` skill with one of its files modified back to another old version and not committed
 - **WHEN** `apply` runs
 - **THEN** the unit is `busy` and nothing in it changes
+
+#### Scenario: Git cannot say what is pending
+- **GIVEN** a target where `git status` fails
+- **WHEN** `apply` runs
+- **THEN** the target is refused and nothing is written in it
+
+#### Scenario: A file edited while the command runs
+- **GIVEN** a file that changes after it was judged and before it is written
+- **WHEN** `apply` reaches it
+- **THEN** it stays as it was edited, it is listed as an error and the exit code is 1
 
 #### Scenario: A link inside the copy
 - **GIVEN** `.claude/skills/<name>` is a symlink to a folder outside the project

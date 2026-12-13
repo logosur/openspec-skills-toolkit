@@ -22,6 +22,9 @@ had in the history reachable from the source commit (`git log --raw --no-abbrev 
 | `retired` | a path the source no longer has, with content the toolkit once had | reported only |
 | `unsafe` | a symlink anywhere in the path, not a regular file, or unreadable | never |
 
+`--history-ref REF` (repeatable) adds the history of another branch of the toolkit: a copy may have been taken from a
+branch that was never merged. It is the person who names it, because a branch may also hold versions newer than the source.
+
 Content decides, not dates or registries: nothing has to be remembered between runs, and a doubt reads as `adapted`.
 
 ## D3 — Units are updated whole
@@ -43,6 +46,8 @@ in a tree where the project already has at least one catalog file. Not having a 
 - `apply` needs at least one `--target DIR`; there is no way to write in every repository at once.
 - The target must be the top folder of a git working tree that is not this repository (nor one of its worktrees), with
   no merge, rebase, cherry-pick or revert in progress. Otherwise it is refused and the others go on.
+- A target whose `git status` fails is refused: not knowing is not the same as nothing pending.
+- A file whose content changed between the decision and the write is left as it is and reported as an error.
 - A unit with a file that has uncommitted changes, staged or not, is reported as `busy` and not written. An untracked or
   ignored copy is judged by its content alone.
 - Every folder between the target and the file is checked without following links. The new content goes to a temporary
@@ -50,12 +55,12 @@ in a tree where the project already has at least one catalog file. Not having a 
 
 ## D6 — Commands and exit codes
 
-- `list [--projects-base DIR] [--depth N]`: repositories under the base (default: the folder that holds this repository,
-  depth 3) with more than three catalog files, one line each with its counts. Linked worktrees and nested `worktrees`
+- `list [--projects-base DIR] [--depth N]`: repositories under the base (default: the folder that holds the main checkout of
+  this repository, depth 3) with more than three catalog files, one line each with its counts. Linked worktrees and nested `worktrees`
   folders are skipped.
 - `plan --target DIR...`: what `apply` would do, unit by unit, without writing.
 - `apply --target DIR... [--only SLUG]... [--with-new]`: writes, then reads back each file and compares its blob.
-- `--json` in the three; `--ref REF` in the three.
+- `--json`, `--ref REF` and `--history-ref REF` in the three.
 - Exit 0 when everything asked was done (held and busy units are not errors: they are listed); 1 when a target was
   refused or a file could not be written or read back; 2 for wrong usage.
 

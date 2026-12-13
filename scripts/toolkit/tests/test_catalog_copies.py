@@ -133,6 +133,24 @@ class CatalogCopiesTest(unittest.TestCase):
         self.assertEqual(t['counts']['adapted'], 1)
         self.assertEqual(t['would_write'], [])
 
+    def test_r1_a_version_from_another_branch_counts_only_when_named(self) -> None:
+        tk = self._make_toolkit()
+        _git(tk, 'checkout', '-b', 'side', 'HEAD~1')
+        _write(tk, '.claude/commands/beta.md', 'beta cmd side\n')
+        _commit_all(tk, 'side')
+        _git(tk, 'checkout', 'main')
+        proj = _init_repo(self.root / 'proj')
+        _write(proj, '.claude/commands/beta.md', 'beta cmd side\n')
+        _commit_all(proj, 'init')
+
+        base = ['plan', '--source', str(tk), '--ref', 'main', '--target', str(proj), '--json']
+        for extra, state in (([], 'adapted'), (['--history-ref', 'side'], 'outdated')):
+            rc, out, _ = _run_cli(base + extra)
+            self.assertEqual((rc, json.loads(out)['targets'][0]['counts'][state]), (0, 1), extra)
+        rc, _, err = _run_cli(base + ['--history-ref', 'no-such-branch'])
+        self.assertEqual(rc, 2)
+        self.assertIn('no-such-branch', err)
+
     def test_r1_dirty_toolkit_working_tree(self) -> None:
         tk = self._make_toolkit()
         # Uncommitted edit in toolkit working tree must be ignored.
