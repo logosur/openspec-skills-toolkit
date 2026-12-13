@@ -1,4 +1,5 @@
 """The watcher: waits for an event of the supervised sessions."""
+from datetime import datetime
 import glob
 import json
 import os
@@ -317,8 +318,9 @@ REPORTDUE_REANNOUNCE_S = 10 ** 9   # a slot is announced once: the Stop hook ask
 # ones of `titles`, `beat` and the skill check. `skill-lint` compares this list with the first column of the signal table
 # of `reference/vigilancia.md` both ways, so a signal cannot be emitted without a documented remedy nor documented
 # without code that emits it.
-SIGNALS = GUARD_EVENTS + ('TURN', 'STATUS', 'ALLIDLE', 'USAGE', 'RESUMED', 'TIMEOUT', 'SKILL_CHANGED', 'RENAME', 'PENDING',
-                          'DETACH', 'REPORTLINT', 'REPORTCMD', 'REPORTFULL', 'REPORTARCHIVE', 'REPORTUNSEEN', 'SIN', 'PICKUP-FAILED')
+SIGNALS = GUARD_EVENTS + ('TURN', 'STATUS', 'ALLIDLE', 'USAGE', 'RESUMED', 'TIMEOUT', 'SKILL_CHANGED', 'WATCHER_REARM',
+                          'RENAME', 'PENDING', 'DETACH', 'REPORTLINT', 'REPORTCMD', 'REPORTFULL', 'REPORTARCHIVE',
+                          'REPORTUNSEEN', 'SIN', 'PICKUP-FAILED')
 
 
 # A turn a transient API error cut (a network drop) ends with no process exit and no message the app lets through, but
@@ -452,6 +454,7 @@ def wait_events(args):
         excluded.add(args.owner)
     refs = [x.strip() for x in (args.refs or '').split(',') if x.strip()]
     started = time.time()
+    started_scripts = lint.script_digest() if args.owner else None
 
     def hide_reports_session():
         """The lock's reports session (and the previous ones) is a helper: never a subject of TURN, STATUS, ALLIDLE,
@@ -567,7 +570,7 @@ def wait_events(args):
                 for name in refs}
 
     def skill_line():
-        """A state of the owner's own lock to act on: the skill changed, or a pause for the limit outlived it."""
+        """A state of the owner's own lock to act on: the skill text changed, or a pause for the limit outlived it."""
         if not args.owner:
             return None
         line = lint.skill_changed_line(project, args.owner)
@@ -578,6 +581,23 @@ def wait_events(args):
         except Exception:
             util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
             return None
+
+    def watcher_rearm_line():
+        """WATCHER_REARM line when supervisor-lock scripts changed on disk while this watcher was running and
+        `args.owner` still holds the lock, else None. The supervisor does not reload the skill; it only rearms."""
+        if not args.owner or started_scripts is None:
+            return None
+        if lint.script_digest() == started_scripts:
+            return None
+        lock = lock_mod.Store().read(project['key'])
+        if lock is None or lock.get('session_id') != args.owner:
+            return None
+        when = lint.script_mtime() or time.time()
+        stamp = datetime.fromtimestamp(when).astimezone().isoformat(timespec='seconds')
+        guard_flag = ' --guard' if args.guard else ''
+        return (f'WATCHER_REARM {stamp} (only supervisor-lock scripts changed, not the skill or rules: do not re-invoke '
+                f'supervisa-sesiones or run beat --skill-seen; just rearm the watcher with one call: '
+                f'supervisor-lock wait --owner {args.owner}{subprojects.watcher_flag(lock)}{guard_flag})')
 
     line = skill_line()  # a state to act on: reported at once, not only when it changes
     if line:
@@ -787,7 +807,7 @@ def wait_events(args):
         if args.owner and time.monotonic() - last_beat >= args.beat_every:
             lock_mod.beat_owner(project, args.owner)
             last_beat = time.monotonic()
-        line = skill_line()
+        line = skill_line() or watcher_rearm_line()
         if line:
             emit(line)
             return 0

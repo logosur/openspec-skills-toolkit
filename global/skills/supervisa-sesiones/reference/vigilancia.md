@@ -39,7 +39,7 @@ La app no la reabre sola: si está instalado el vigía externo, avisa al desarro
 
 Cada despertar es un tick. No cuenta como ronda de F4.
 
-1. Si llegó `SKILL_CHANGED`, vuelves a invocar la skill y `$L beat --session <id> --skill-seen`.
+1. Si llegó `SKILL_CHANGED`, vuelves a invocar la skill y `$L beat --session <id> --skill-seen`; si llegó `WATCHER_REARM`, solo rearmas el vigilante en una llamada y terminas el turno (sin recargar la skill ni `--skill-seen`).
 2. `$L beat`.
 3. Miras la salida del vigilante, `$L sessions` y **Trabajo en vuelo**: qué cambió y qué venció.
 4. Actúas según la tabla de señales.
@@ -59,6 +59,7 @@ allá del plazo más cercano de **Trabajo en vuelo**; el primer evento lo devuel
 ya no se repiten si nada ha cambiado: el vigilante espera cada vez más entre dos `ALLIDLE` seguidos y repite un mismo
 trabajo en cola o con hueco cada dos horas (`all_idle_backoff_max_min`, `queued_reannounce_min` y
 `slotheld_reannounce_min` en la pieza de configuración `supervision`).
+Al esperar a que se renueve la cuota del plan no armes ningún temporizador propio: basta con el vigilante (muchos temporizadores saltando a la vez al renovarse recargan todas las conversaciones de golpe).
 
 ### Parte: qué pasa y la prueba de que está controlado
 
@@ -141,7 +142,8 @@ empiezo la escalera.
 | `NEW` | Apareció una sesión del proyecto | Censo (F1) e informe (F2). Su modo se anota, no se cambia |
 | `MODE <id> <modo>` | Cambió el modo de permisos de una sesión | Se anota. No se sube: «Permisos y preguntas» |
 | El hook cita mensajes del desarrollador en tu sesión | El desarrollador te escribió | Contestar eso primero, en prosa; si pide un cambio, decir qué haces y cuándo |
-| `SKILL_CHANGED` | La skill cambió en disco | Volver a invocarla, `--skill-seen` y seguir |
+| `SKILL_CHANGED` | Cambió en disco texto que cargas (la skill `supervisa-sesiones`, sus referencias, una regla global o la configuración `supervision`) | Volver a invocarla, releer las referencias que uses, `$L beat --session <id> --skill-seen` y seguir |
+| `WATCHER_REARM` | Solo cambiaron los scripts (`supervisor-lock` y sus librerías) mientras tu vigilante corría; ni la skill ni las reglas cambiaron | Rearmar solo el vigilante en una llamada (`$L wait --owner <id> …`) y terminar el turno; no vuelvas a invocar la skill ni ejecutes `--skill-seen` |
 | Un mensaje «[reanimar supervisora]» que dice que la skill cambió y no la has recargado (reason `skill` de `revive`; también llega a una supervisora de un proyecto en pausa) | Pasaron más de `skill_reload_after_min` (15 min) desde el último cambio de una skill, una regla global o `supervisor-lock` y tu cerrojo no lo ha recargado: tu vigilante no te lo dijo (durante una pausa duerme) o no tienes | Recargar y nada más: invocar la skill, aplicar lo nuevo de `cambios.md` y `$L beat --session <id> --skill-seen`. Se manda una vez por versión de la skill y cerrojo. En una pausa NO es una reanudación: no retomes trabajo, no lances ni escribas a sesiones, no toques rutinas |
 | `RESUMED` | El proyecto salió de una pausa (si hay pieza de pausa) | Tick completo |
 | `TIMEOUT` | Pasó el `--timeout` sin eventos | Barrer **Trabajo en vuelo** y rearmar |

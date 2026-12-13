@@ -16,6 +16,10 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-14: `SKILL_CHANGED` solo por texto; cambios de scripts solo rearmar (`WATCHER_REARM`)
+
+1. Lee en `vigilancia.md` la fila `WATCHER_REARM` y la línea sobre esperar la renovación de cuota sin temporizadores propios: si solo cambian `supervisor-lock` o sus librerías no recargues la skill ni ejecutes `--skill-seen`, solo rearma el vigilante en una llamada (en proyectos en pausa el aviso de recarga sigue igual que antes).
+
 ## 2026-12-13: las sesiones de informes antiguas se archivan siempre
 
 1. Relee en `informes.md` «Cuando la sesión de informes se llena» y la fila `REPORTARCHIVE` de `vigilancia.md`.

@@ -28,35 +28,71 @@ def skill_name():
 
 
 def reload_globs():
+    """Broad reload globs (all skills, global rules, supervisor-lock and its libraries): kept for paused projects and
+    explicit SUPERVISOR_RELOAD_GLOBS overrides."""
     value = os.environ.get('SUPERVISOR_RELOAD_GLOBS')
     return [p for p in value.split(os.pathsep) if p] if value else list(settings.RELOAD_GLOBS)
 
 
-def reload_floor():
-    """Newest mtime of what a skill reload covers: the skill (with its references), the global rules and the
-    supervisor-lock code (`reload_globs`, the list the message gate uses). A load older than this missed an update."""
+def text_reload_globs():
+    """Globs of text a live supervisor loads beyond its own skill files (global rules); honors SUPERVISOR_RELOAD_GLOBS
+    when a caller sets it explicitly."""
+    value = os.environ.get('SUPERVISOR_RELOAD_GLOBS')
+    return [p for p in value.split(os.pathsep) if p] if value else list(settings.TEXT_RELOAD_GLOBS)
+
+
+def script_reload_globs():
+    """Globs of supervisor-lock and its libraries: changes here rearm a running watcher instead of reloading the skill."""
+    value = os.environ.get('SUPERVISOR_SCRIPT_GLOBS')
+    return [p for p in value.split(os.pathsep) if p] if value else list(settings.SCRIPT_RELOAD_GLOBS)
+
+
+def reload_floor(include_scripts=False):
+    """Newest mtime of what a reload covers.
+
+    With `include_scripts=False` (default, live supervisors): the supervisa-sesiones skill files and the global rules
+    (`text_reload_globs`). With `include_scripts=True` (paused projects, the broad check): every `reload_globs` file,
+    including supervisor-lock and its libraries. A load older than this missed an update."""
     newest = skill_mtime() or 0.0
-    for pattern in reload_globs():
+    for pattern in (reload_globs() if include_scripts else text_reload_globs()):
         for path in glob.glob(os.path.expanduser(pattern)):
             newest = max(newest, util.file_mtime(path))
     return newest
 
 
-def reload_digest():
-    """Content digest of what a skill reload covers: the skill and its references, every `reload_globs` file and the
-    supervision config (`skill_seen_hash` records it). Content, not mtime: a copy that keeps an old mtime still moves it."""
+def reload_digest(include_scripts=False):
+    """Content digest of what a reload covers: the skill, its references, `text_reload_globs` (or broad `reload_globs`
+    when `include_scripts=True`) and the supervision config (`skill_text_hash` / `skill_seen_hash` record them).
+    Content, not mtime: a copy that keeps an old mtime still moves it."""
     skill = skill_file()
-    return reloaddigest.digest(reload_globs() + [os.path.join(glob.escape(os.path.dirname(skill)), 'reference', '*.md')],
+    patterns = reload_globs() if include_scripts else text_reload_globs()
+    return reloaddigest.digest(patterns + [os.path.join(glob.escape(os.path.dirname(skill)), 'reference', '*.md')],
                                [skill, reloaddigest.config_file()])
 
 
-def skill_load_proof(session):
+def script_mtime():
+    """Newest mtime (float) of supervisor-lock and its libraries (`script_reload_globs`), or None when none exist."""
+    newest = None
+    for pattern in script_reload_globs():
+        for path in glob.glob(os.path.expanduser(pattern)):
+            mt = util.file_mtime(path)
+            if mt:
+                newest = mt if newest is None else max(newest, mt)
+    return newest
+
+
+def script_digest():
+    """Content digest of supervisor-lock and its libraries (`script_reload_globs`)."""
+    return reloaddigest.digest(script_reload_globs())
+
+
+def skill_load_proof(session, include_scripts=False):
     """Whether `session`'s own transcript shows it loaded the skill after the newest update (`reload_floor`).
 
     ('loaded', epoch of that load); ('not-loaded', floor) when a transcript was read and has none, or the scan ran over
     its budget, which the supervisor fixes by invoking the skill; ('no-transcript', None) when none can be found or
     read, which it cannot fix: the caller then fails open and says so."""
-    floor = reload_floor()
+    floor = reload_floor(include_scripts=include_scripts)
     read_any = False
     for path in census.transcripts_of(session):
         try:
@@ -268,15 +304,15 @@ def cmd_skill_lint(args):
     return 1 if problems else 0
 
 
-def skill_newer(lock):
+def skill_newer(lock, include_scripts=False):
     """A time (float) when the lock's owner has not read the skill or read an older version, else None.
 
     Without `skill_seen` the owner never read it (acquire/reclaim do not record it): any existing skill file counts.
-    Two signals, either one reports: the skill or a reference is newer than the read (mtime), or the lock holds
-    `skill_seen_hash` and the digest of every file a reload covers (the skill, its references, the global rules, the
-    supervisor code and the supervision config) differs from the one recorded when the owner loaded it, so a change
-    that keeps an old mtime (`cp -p`, a restore) is still seen, and a `touch` of a rule alone is not a change. A lock
-    from before the digest (no hash) is judged by mtime only.
+    With `include_scripts=False` (default, live active supervisors): only text a supervisor loads counts (the
+    supervisa-sesiones skill files, the global rules and the supervision config, stored in `skill_text_hash`).
+    With `include_scripts=True` (paused projects, the broad check): every `reload_globs` file counts, including
+    supervisor-lock and its libraries (stored in `skill_seen_hash`). A lock from before the digests is judged by mtime
+    only.
     """
     mtime = skill_mtime()
     if mtime is None:
@@ -286,9 +322,23 @@ def skill_newer(lock):
         return mtime
     if mtime > seen + 1e-6:
         return mtime   # the skill files are newer than the read: the old rule, kept
-    stored = lock.get('skill_seen_hash')
-    if isinstance(stored, str) and stored and reload_digest() != stored:
-        return reload_floor() or mtime   # same or older mtime but another content (cp -p, a restore, a rule, the config)
+    if include_scripts:
+        stored = lock.get('skill_seen_hash')
+        if isinstance(stored, str) and stored and reload_digest(include_scripts=True) != stored:
+            return reload_floor(include_scripts=True) or mtime
+        return None
+    stored = lock.get('skill_text_hash')
+    if isinstance(stored, str) and stored:
+        if reload_digest(include_scripts=False) != stored:
+            return reload_floor(include_scripts=False) or mtime
+        return None
+    # A lock written before `skill_text_hash` existed (it holds the broad `skill_seen_hash`, not the text-only digest):
+    # judge rules by mtime so script-only changes never fire SKILL_CHANGED before the first reload after upgrade.
+    if isinstance(lock.get('skill_seen_hash'), str) and lock.get('skill_seen_hash'):
+        floor = reload_floor(include_scripts=False)
+        read_at = max(seen, util.num(lock.get('skill_seen_at')) or 0.0)
+        if floor > read_at + 1e-6:
+            return floor
     return None
 
 

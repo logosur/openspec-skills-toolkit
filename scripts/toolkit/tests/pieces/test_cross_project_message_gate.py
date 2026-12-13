@@ -656,6 +656,13 @@ class SkillReloadExceptionTest(unittest.TestCase):
         self.assertIsNone(self.send(text=RELOAD))
         self.assertIn('allow-skill-reload', self.log())
 
+    def pause_double(self, paused):
+        path = os.path.join(self.tmp, 'project-pause-double')
+        with open(path, 'w') as fh:
+            fh.write('def paused_marker(path):\n    return %s\n'
+                     % ('{"paused_at": "2026-12-05T10:05:00+00:00"}' if paused else 'None'))
+        self.extra_env = dict(getattr(self, 'extra_env', {}), PROJECT_PAUSE_BIN=path)
+
     def test_a_change_to_the_supervisor_lock_package_makes_a_reload_due(self):
         self.updated_globs = ''  # the hook's own list, under the throwaway HOME
         package = os.path.join(self.tmp, 'home', '.claude', 'scripts', 'lib', 'supervisor')
@@ -663,8 +670,74 @@ class SkillReloadExceptionTest(unittest.TestCase):
         open(os.path.join(package, 'cli.py'), 'w').close()
         now = time.time()
         self.lock(skill_seen=now - 7200, skill_seen_at=now - 600)
+        # active project: script-only change does NOT allow [recarga de skill]
+        self.assertGated(self.send(text=RELOAD), 'ya recargó la skill después del último cambio')
+        # paused project: keeps the broad check, so a script change still makes a reload due
+        self.pause_double(True)
         self.assertIsNone(self.send(text=RELOAD))
         self.assertIn('allow-skill-reload', self.log())
+
+    def test_active_supervisor_allows_reload_only_for_own_skill_or_global_rule(self):
+        self.updated_globs = ''  # use the hook's own config defaults under the throwaway HOME
+        claude = os.path.join(self.tmp, 'home', '.claude')
+        own_dir = os.path.join(claude, 'skills', 'supervisa-sesiones')
+        other_dir = os.path.join(claude, 'skills', 'otra-skill')
+        rules_dir = os.path.join(claude, 'rules')
+        pkg_dir = os.path.join(claude, 'scripts', 'lib', 'supervisor')
+        for d in (own_dir, other_dir, rules_dir, pkg_dir):
+            os.makedirs(d, exist_ok=True)
+        own_skill = os.path.join(own_dir, 'SKILL.md')
+        other_skill = os.path.join(other_dir, 'SKILL.md')
+        rule = os.path.join(rules_dir, 'regla.md')
+        watch_py = os.path.join(pkg_dir, 'watch.py')
+        old = time.time() - 7200
+        for path, body in ((own_skill, 'skill v1\n'), (other_skill, 'other v1\n'),
+                           (rule, 'rule v1\n'), (watch_py, 'watch v1\n')):
+            with open(path, 'w') as fh:
+                fh.write(body)
+            os.utime(path, (old, old))
+        sys.path.insert(0, str(REPO_ROOT / 'global/scripts/lib'))
+        try:
+            from supervisor import reloaddigest
+            cfg_file = os.path.join(self.tmp, 'toolkit-config', 'supervision.json')
+            os.makedirs(os.path.dirname(cfg_file), exist_ok=True)
+            with open(cfg_file, 'w') as fh:
+                json.dump({'message_exceptions': EVERY_EXCEPTION}, fh)
+            text_hash = reloaddigest.digest([os.path.join(rules_dir, '*.md'),
+                                             os.path.join(own_dir, 'reference', '*.md')], [own_skill, cfg_file])
+            broad_hash = reloaddigest.digest([os.path.join(claude, 'skills', '*', 'SKILL.md'),
+                                              os.path.join(claude, 'skills', '*', 'reference', '*.md'),
+                                              os.path.join(rules_dir, '*.md'),
+                                              os.path.join(claude, 'scripts', 'supervisor-lock'),
+                                              os.path.join(pkg_dir, '*.py')], [own_skill, cfg_file])
+        finally:
+            sys.path.remove(str(REPO_ROOT / 'global/scripts/lib'))
+        self.lock(skill_seen=old, skill_seen_at=time.time() - 600,
+                  skill_seen_hash=broad_hash, skill_text_hash=text_hash)
+        # changing only a script or another skill is gated for an active project
+        with open(watch_py, 'w') as fh:
+            fh.write('watch v2\n')
+        with open(other_skill, 'w') as fh:
+            fh.write('other v2\n')
+        self.assertGated(self.send(text=RELOAD), 'ya recargó la skill después del último cambio')
+        # paused project sees the script change via skill_seen_hash (broad digest)
+        self.pause_double(True)
+        self.assertIsNone(self.send(text=RELOAD))
+        self.assertIn('allow-skill-reload', self.log())
+        # back to active: changing a global rule (even keeping old mtime) allows [recarga de skill]
+        self.pause_double(False)
+        with open(rule, 'w') as fh:
+            fh.write('rule v2\n')
+        os.utime(rule, (old, old))
+        self.assertIsNone(self.send(text=RELOAD))
+        # restoring the rule and changing supervisa-sesiones/SKILL.md (old mtime) also allows it
+        with open(rule, 'w') as fh:
+            fh.write('rule v1\n')
+        os.utime(rule, (old, old))
+        with open(own_skill, 'w') as fh:
+            fh.write('skill v2\n')
+        os.utime(own_skill, (old, old))
+        self.assertIsNone(self.send(text=RELOAD))
 
     def test_a_supervisor_that_never_read_the_skill_may_be_told_to(self):
         self.lock()  # no skill_seen
@@ -828,6 +901,7 @@ class SupervisorReviveExceptionTest(SkillReloadExceptionTest):
     test_a_change_older_than_the_reload_is_not_new_although_the_skill_is_older = None
     test_a_change_after_the_reload_passes = None
     test_a_change_to_the_supervisor_lock_package_makes_a_reload_due = None
+    test_active_supervisor_allows_reload_only_for_own_skill_or_global_rule = None
     test_a_change_newer_than_the_version_she_read_passes_even_days_later = None
     test_a_supervisor_that_never_read_the_skill_may_be_told_to = None
     test_without_the_marker_it_is_gated_as_before = None

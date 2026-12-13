@@ -76,6 +76,8 @@ DEFAULTS = {
     'skill_lint_roots': [],
     'reload_globs': ['~/.claude/skills/*/SKILL.md', '~/.claude/skills/*/reference/*.md', '~/.claude/rules/*.md',
                      '~/.claude/scripts/supervisor-lock', '~/.claude/scripts/lib/supervisor/*.py'],
+    'text_reload_globs': ['~/.claude/rules/*.md'],
+    'script_reload_globs': ['~/.claude/scripts/supervisor-lock', '~/.claude/scripts/lib/supervisor/*.py'],
     'deploy_rule': 'despliegue-y-limites-duros.md',
     'deploy_preauthorised': False,
     'excluded_projects': [],
@@ -338,9 +340,13 @@ SKILL_FILE = CONFIG['skill_file']
 GUARD_SECTION = CONFIG['guard_section']
 SKILL_ANCHORS = tuple(CONFIG['skill_anchors'][:5]) + (GUARD_SECTION,) + tuple(CONFIG['skill_anchors'][5:])
 SKILL_LINT_ROOTS = tuple(CONFIG['skill_lint_roots'])
-# what a skill reload covers: a change to any of these files after a supervisor last loaded the skill is an update it
-# has not read (the message gate lets a reload order through for it, and `beat --skill-seen` asks for a newer load)
+# what a skill reload covers: `RELOAD_GLOBS` is the broad list kept for paused projects (all skills, global rules and
+# supervisor-lock code); live active supervisors reload only on text they load (`skill_file`, its `reference/*.md`,
+# `TEXT_RELOAD_GLOBS` and config), while `SCRIPT_RELOAD_GLOBS` triggers only a watcher rearm when a running watcher
+# runs older code
 RELOAD_GLOBS = tuple(CONFIG['reload_globs'])
+TEXT_RELOAD_GLOBS = tuple(CONFIG['text_reload_globs'])
+SCRIPT_RELOAD_GLOBS = tuple(CONFIG['script_reload_globs'])
 
 # deploys: the rule that says who may deploy, and whether the developer has authorised them in writing
 DEPLOY_RULE = '~/.claude/rules/' + CONFIG['deploy_rule']

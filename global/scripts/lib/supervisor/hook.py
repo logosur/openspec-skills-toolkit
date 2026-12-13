@@ -227,7 +227,9 @@ def _hook_decide(raw):
                        f'fichero entero.')
         return json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': context}})
     if event == 'Stop' and not payload.get('stop_hook_active'):
-        mtime = lint.skill_newer(owner)  # before the watcher check: an old watcher runs old code and never says so
+        # text-only check: only skill files, global rules or config ask for a skill reload; script-only changes are
+        # handled by the running watcher's WATCHER_REARM signal without making the supervisor reload the skill
+        mtime = lint.skill_newer(owner)
         reread = recycle_hook.skill_missing_after_clear(owner, local)   # a fresh context must prove the skill again
         if reread and mtime is None:
             mtime = lint.skill_mtime() or time.time()
