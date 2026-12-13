@@ -2,14 +2,14 @@
 
 ## 1. The command (`scripts/catalog_copies.py`, standard library only)
 
-- [ ] 1.1 Source catalog and history of each path from a commit (D1, D2), with one `git log` and one `cat-file --batch`.
-- [ ] 1.2 Classification and units (D2, D3, D4).
-- [ ] 1.3 `list`, `plan` and `apply` with their options, output and exit codes (D5, D6).
+- [x] 1.1 Source catalog and history of each path from a commit (D1, D2), with one `git log` and one `cat-file --batch`.
+- [x] 1.2 Classification and units (D2, D3, D4).
+- [x] 1.3 `list`, `plan` and `apply` with their options, output and exit codes (D5, D6).
 
 ## 2. Tests (`scripts/toolkit/tests/test_catalog_copies.py`)
 
-- [ ] 2.1 One test per scenario of R1 to R4, on throwaway git repositories; none touches a real project.
-- [ ] 2.2 `python3 -B -m unittest scripts/toolkit/tests/test_catalog_copies.py` passes.
+- [x] 2.1 One test per scenario of R1 to R4, on throwaway git repositories; none touches a real project.
+- [x] 2.2 `python3 -B -m unittest scripts/toolkit/tests/test_catalog_copies.py` passes.
 
 ## 3. The export command and the documents
 
