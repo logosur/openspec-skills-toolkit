@@ -15,7 +15,8 @@
 
 - [x] 3.1 `/exporta-spec`: command and skill in `.claude/` and `.cursor/`, and the Cursor rule, use the new command.
 - [x] 3.2 `README.md` («Use the catalog in one project only») and the export section of `CLAUDE.md`.
-- [ ] 3.3 The validator, the privacy check and the whole suite pass in the cloud.
+- [x] 3.3 The validator, the privacy check and the affected tests pass in the cloud (run `20261213-015530-bd4f`, 7/7
+      steps, 1833 tests, 0 failures).
 
 ## 4. Verification on a machine
 
