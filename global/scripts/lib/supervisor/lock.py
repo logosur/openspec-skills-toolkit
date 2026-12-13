@@ -434,8 +434,8 @@ def generate_reports(owner):
     try:
         from . import reports  # lazily: reports imports this module
         reports.ensure_for(owner)
-        for hint in (reports.section_hint(owner), reports.full_hint(owner)):
-            if hint:   # the project's own section failed or was refused, or the reports session is full: told on every beat
+        for hint in (reports.section_hint(owner), reports.full_hint(owner), reports.archive_hint(owner)):
+            if hint:   # the project's own section failed or was refused, the reports session is full, or earlier ones wait to be archived: told on every beat
                 print(hint, file=sys.stderr)
     except Exception:
         pass

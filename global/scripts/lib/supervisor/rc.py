@@ -111,7 +111,8 @@ def sessions_of(lock, records):
     for role, sid, _ in titles.expected_titles(lock):
         if sid in records and sid not in seen:
             seen.add(sid)
-            out.append((role, sid))
+            if role != titles.PREVIOUS_REPORTS_ROLE:   # an earlier reports session is only archived, never given Remote Control
+                out.append((role, sid))
     owner = lock.get('session_id')
     for sid in sorted(records):
         rec = records[sid]
@@ -296,6 +297,15 @@ def cmd_rc(args):
     return 0
 
 
+def previous_reports_ids(key):
+    """The ids in `reports_previous` of lock `key`: sessions that Remote Control never covers."""
+    out = set()
+    for lock in lock_mod.all_lock_files():
+        if lock.get('key') == key and isinstance(lock.get('reports_previous'), list):
+            out.update(i for i in lock['reports_previous'] if isinstance(i, str))
+    return out
+
+
 def off_rows(key, now=None, live=None):
     """The sessions of lock `key` that must get Remote Control back, before the admission of wakes: lost (no process,
     whatever was reported, or woken again since it lost it: `is_lost`, no grace), or live and reported off for longer
@@ -312,6 +322,10 @@ def off_rows(key, now=None, live=None):
             entries[sid] = e
         elif e.get('state') == 'off' and since is not None and now - since > settings.RC_OFF_GRACE_MIN * 60:
             entries[sid] = e
+    if not entries:
+        return []
+    previous = previous_reports_ids(key)   # a stale entry of a session that was the reports one before the rotation
+    entries = {sid: e for sid, e in entries.items() if sid not in previous}
     if not entries:
         return []
     records = titles.app_records(sorted(entries))

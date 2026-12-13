@@ -148,17 +148,81 @@ def full_block(owner, local, recs, now):
     title = reports.reports_session_title(owner)
     if start_session_results(recs, title):
         return ''   # the new session was opened (or refused) in this turn: registering it is left to the beat hint
-    key = owner['key']
     return (f'Antes de terminar el turno: la sesión de informes ({old}) tiene ya {tokens} tokens de contexto y no hay '
             f'limpieza automática que la renueve. El desarrollador te acaba de escribir, el único momento en que la app '
             f'abre una sesión nueva: llama a start_session con el título exacto «{title}», el modelo y el esfuerzo de la '
             f'fila Messenger de la regla de modelo por rol, la carpeta del proyecto y sin worktree; registra la nueva con '
             f'`supervisor-lock beat --session {local} --reports <id>` (la antigua pasa a «{title}'
             f'{settings.REPORTS["previous_suffix"]}» y sigue sin contar como trabajo) y sácala de tu ventana con '
-            f'detach_session. La antigua se archiva solo si F4b te lo autoriza; si no, una sola pregunta: '
-            f'`ask-queue add --project "{owner.get("checkout")}" --key reports-previous:{key} --question "¿Archivo la sesión '
-            f'de informes anterior?" --default "Dejarla sin archivar" --why "Ya no se usa y ocupa sitio en la lista" '
-            f'--blocks nada`. Si la app se niega, no lo reintentes: los informes siguen saliendo igualmente.')
+            f'detach_session. Justo después de registrarla, archiva la antigua ({old}) y cualquier otra de las anteriores '
+            f'que siga sin archivar, con la herramienta de la app archive_session: es orden del desarrollador y no se '
+            f'pregunta a nadie. Si la app contesta que la sesión «still has live work» (suele ser su cliente de Remote '
+            f'Control), apágale antes el Remote Control con set_remote_control con enabled en false y repite la llamada '
+            f'una vez. Si la app se niega al abrir la nueva, no lo reintentes: los informes siguen saliendo igualmente.')
+
+
+ARCHIVE_TOOL = 'mcp__ccd_session_mgmt__archive_session'
+ARCHIVE_ASK_S = 3600            # a previous reports session is named at most once an hour
+ARCHIVE_DECLINED_S = 24 * 3600  # after the app refused to archive it, nobody insists this long
+
+
+def archive_results(recs, ids):
+    """{id: refused} for the newest archive_session call of the turn that names each session of `ids`, with whether its
+    result reads as a refusal."""
+    calls = {}
+    for rec in recs:
+        content = (rec.get('message') or {}).get('content')
+        for item in content if isinstance(content, list) else []:
+            if isinstance(item, dict) and item.get('type') == 'tool_use' and item.get('name') == ARCHIVE_TOOL:
+                named = json.dumps(item.get('input') or {}, ensure_ascii=False)
+                calls[item.get('id')] = [sid for sid in ids if sid in named]
+    out = {}
+    for rec in recs:
+        content = (rec.get('message') or {}).get('content')
+        for item in content if isinstance(content, list) else []:
+            if isinstance(item, dict) and item.get('type') == 'tool_result' and item.get('tool_use_id') in calls:
+                text = _text_of(item.get('content'))
+                for sid in calls[item['tool_use_id']]:
+                    out[sid] = bool(item.get('is_error')) or bool(_RE_REFUSAL.search(text))
+    return out
+
+
+def archive_block(owner, local, recs, state, now):
+    """Earlier reports sessions (`reports_previous`) that are still not archived: ask the supervisor to archive them, in
+    any turn, naming the ids. Once per session and hour (`archive_asked`); a session the app refused to archive is left
+    alone for 24 h (`archive_declined`, read from the turn's own archive_session results). Standing rule: a new reports
+    session replaces the old ones, which are archived, never asked about."""
+    ids = reports.unarchived_previous(owner)
+    asked = state.setdefault('archive_asked', {})
+    declined = state.setdefault('archive_declined', {})
+    for sid in [s for s in list(asked) + list(declined) if s not in ids]:   # archived since: forgotten
+        asked.pop(sid, None)
+        declined.pop(sid, None)
+    if not ids:
+        return ''
+    for sid, refused in archive_results(recs, ids).items():
+        if refused:
+            declined[sid] = now
+    due = []
+    for sid in ids:
+        gone, last = util.num(declined.get(sid)), util.num(asked.get(sid))
+        if gone is not None and 0 <= now - gone < ARCHIVE_DECLINED_S:
+            continue
+        if last is not None and 0 <= now - last < ARCHIVE_ASK_S:
+            continue
+        due.append(sid)
+    if not due:
+        return ''
+    for sid in due:
+        asked[sid] = now
+    return (f'Antes de terminar el turno: quedan sesiones de informes antiguas sin archivar ({", ".join(due)}). El '
+            f'desarrollador lo dejó como regla: cuando se abre una sesión de informes nueva, las antiguas se archivan, '
+            f'y no se pregunta a nadie. Archiva cada una ahora con la herramienta de la app archive_session '
+            f'(mcp__ccd_session_mgmt__archive_session). Si la app contesta que la sesión «still has live work» (suele ser '
+            f'su cliente de Remote Control), apágale antes el Remote Control con set_remote_control '
+            f'(mcp__ccd_session_mgmt__set_remote_control) con enabled en false y repite la llamada una vez. Una sesión de '
+            f'informes antigua no necesita Remote Control. Si la app se niega otra vez, no insistas: no se te vuelve a '
+            f'pedir esa sesión en 24 horas.')
 
 
 LINT_WORDS = {
@@ -259,7 +323,8 @@ def stop_reasons(owner, local, payload, session, now=None):
         since = now - 3600 if since is None else since
         path = payload.get('transcript_path')
         recs = turn_records(path, since) if isinstance(path, str) else []
-        parts = [open_block(owner, local, recs, now), full_block(owner, local, recs, now), lint_block(owner, local, state, now),
+        parts = [open_block(owner, local, recs, now), full_block(owner, local, recs, now),
+                 archive_block(owner, local, recs, state, now), lint_block(owner, local, state, now),
                  due_block(owner, local, state, now)]
         state['last_stop'] = now
         write_state(key, state)

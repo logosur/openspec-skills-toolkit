@@ -62,8 +62,9 @@ Motivos de `REPORTDUE`: `no-session`, `archived`, `declined`, `giveup`, `wrong-t
   con el prefijo «<proyecto> · » que pone el renombrado de sesiones hijas), el vigía, `beat`, el vigilante o tu turno
   la adoptan solos (`REPORTS-ADOPTED`, `reports.auto_adopt`); con varias, la de actividad más reciente, y las demás salen
   en `REPORTS-OTHERS` sin tocarlas.
-- **Es de la casa:** nunca se cierra ni se archiva mientras esté registrada, no cuenta como trabajo del proyecto y no
-  genera `TURN`, `STATUS`, `IDLE`, `HUNG`, `HANDOFF`, `CLOSABLE` ni `NOWAKE`.
+- **Es de la casa:** la sesión de informes **actual** nunca se cierra ni se archiva mientras esté registrada, no cuenta
+  como trabajo del proyecto y no genera `TURN`, `STATUS`, `IDLE`, `HUNG`, `HANDOFF`, `CLOSABLE` ni `NOWAKE`. Las
+  antiguas (`reports_previous`) se archivan al rotar, sin preguntar (ver «Cuando la sesión de informes se llena»).
 - **Fuera de un turno del desarrollador** el hook no puede abrir una sesión (la app solo lo permite entonces): un turno
   automático (aviso de tarea, vigilante, otra sesión) no bloquea por la falta de la sesión de informes. Lo que sí
   funciona sin él es la escalera: el informe se genera y se guarda, el hook de la supervisora lo entrega en su propia
@@ -85,8 +86,15 @@ registro de uso de la sesión (`reports.full_tokens`, 130 000 por defecto).
   En un turno que abre el desarrollador, el hook de fin de turno te pide una vez la rotación: abre una sesión nueva
   con el mismo título, regístrala con `$L beat --session <tu id> --reports <id nuevo>` (la antigua pasa a
   `reports_previous`, `titles` la renombra con « (anterior)» y el censo la sigue tratando como ayuda), y sácala de tu
-  ventana con `detach_session`. La antigua se archiva solo si lo autoriza F4b; si no, una sola pregunta en
-  `ask-queue add --key reports-previous:<clave>` con «Dejarla sin archivar» por defecto y `--blocks nada`.
+  ventana con `detach_session`.
+- **Las antiguas se archivan siempre, sin preguntar** (regla del desarrollador, vigente desde 2026-12-13: «cuando se abre una nueva,
+  las antiguas deben archivarse»). Justo después de registrar la nueva, archiva con `archive_session` todas las de
+  `reports_previous` que sigan sin archivar. Si la app contesta que la sesión «still has live work» (suele ser su
+  cliente de Remote Control), apágale antes el Remote Control con `set_remote_control` en `false` y repite la llamada una
+  vez. Una sesión de informes antigua no necesita Remote Control: `rc`, `RCOFF` y el aviso de fin de turno de Remote
+  Control la excluyen. `beat` imprime `REPORTARCHIVE <clave> <ids>` mientras quede alguna sin archivar y el hook de fin
+  de turno te la pide en cualquier turno (no solo en los del desarrollador), como mucho una vez por sesión y hora; si la
+  app se niega a archivarla, el hook no insiste durante 24 h. No hay `ask-queue` para esto.
 - Fuera de un turno del desarrollador no se fuerza nada: el informe sigue saliendo por la escalera y la sesión se
   rota en el primer turno suyo.
 
