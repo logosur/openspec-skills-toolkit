@@ -7,6 +7,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -342,7 +343,49 @@ class CatalogCopiesTest(unittest.TestCase):
         self.assertEqual(_git(proj, 'rev-parse', 'HEAD').strip(), commit_before)
         self.assertEqual(_git(proj, 'ls-files', '--stage'), index_before)
 
+    def _old_beta(self) -> Path:
+        proj = _init_repo(self.root / 'proj')
+        _write(proj, '.claude/commands/beta.md', 'beta cmd v1\n')
+        _commit_all(proj, 'init')
+        return proj
+
+    def test_r3_unknown_git_status_refuses_the_target(self) -> None:
+        tk, proj = self._make_toolkit(), self._old_beta()
+        (proj / '.git/index').write_bytes(b'not an index')
+        rc, out, _ = _run_cli(['apply', '--source', str(tk), '--ref', 'HEAD', '--target', str(proj), '--json'])
+        t = json.loads(out)['targets'][0]
+        self.assertEqual((rc, t['status'], t['reason']), (1, 'refused', 'git status failed'))
+        self.assertEqual((proj / '.claude/commands/beta.md').read_text(encoding='utf-8'), 'beta cmd v1\n')
+
+    def test_r3_a_file_edited_while_it_runs_is_not_overwritten(self) -> None:
+        tk, proj = self._make_toolkit(), self._old_beta()
+        read = catalog_copies.read_source_blobs
+
+        def edit_then_read(source: Path, blobs: list[str]) -> dict[str, bytes]:
+            _write(proj, '.claude/commands/beta.md', 'edited meanwhile\n')
+            return read(source, blobs)
+
+        with mock.patch.object(catalog_copies, 'read_source_blobs', edit_then_read):
+            rc, out, _ = _run_cli(['apply', '--source', str(tk), '--ref', 'HEAD', '--target', str(proj), '--json'])
+        t = json.loads(out)['targets'][0]
+        self.assertEqual((rc, t['written']), (1, ['.claude/skills/beta/SKILL.md']))
+        self.assertEqual(t['errors'], ['.claude/commands/beta.md: changed while the command ran; not written'])
+        self.assertEqual((proj / '.claude/commands/beta.md').read_text(encoding='utf-8'), 'edited meanwhile\n')
+
     # ---------------------------------------------------------------------------------------------------------- R4
+
+    def test_r4_text_plan_names_the_files(self) -> None:
+        tk, proj = self._make_toolkit(), self._old_beta()
+        rc, out, _ = _run_cli(['plan', '--source', str(tk), '--ref', 'HEAD', '--target', str(proj)])
+        self.assertEqual(rc, 0)
+        self.assertIn('  write  .claude/commands/beta.md\n', out)
+
+    def test_r4_the_default_base_is_next_to_the_main_checkout(self) -> None:
+        tk = self._make_toolkit()
+        linked = self.root / 'elsewhere' / 'linked'
+        _git(tk, 'worktree', 'add', '--detach', str(linked))
+        common = catalog_copies.git_common_dir(linked)
+        self.assertEqual(catalog_copies.default_base(linked, common), self.root.resolve())
 
     def test_r4_json_of_plan(self) -> None:
         tk = self._make_toolkit()

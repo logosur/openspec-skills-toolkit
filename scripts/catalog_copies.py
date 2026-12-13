@@ -425,14 +425,15 @@ def validate_target(target: Path, source_common: Path | None) -> tuple[bool, str
     return True, None
 
 
-def dirty_tracked_paths(target: Path) -> set[str]:
+def dirty_tracked_paths(target: Path) -> set[str] | None:
+    """Tracked paths with uncommitted changes, staged or not; None when git could not tell."""
     r = _run_git(
         target,
         ['status', '--porcelain=v1', '-z', '--untracked-files=no'],
         read_only_target=True,
     )
     if r.returncode != 0:
-        return set()
+        return None
     dirty: set[str] = set()
     tokens = r.stdout.split(b'\0')
     i = 0
@@ -525,8 +526,11 @@ def _ensure_safe_dir(target: Path, rel_parent: Path) -> None:
             raise OSError(f'not a directory: {cur}')
 
 
-def _write_and_verify_file(target: Path, entry: SourceEntry, content: bytes) -> None:
+def _write_and_verify_file(target: Path, entry: SourceEntry, content: bytes, judged: FileCheck) -> None:
     rel_path = Path(entry.path)
+    _status, now, _reason = _safe_read_file(target, entry.path)
+    if (git_blob_id(now) if now is not None else None) != judged.blob:
+        raise OSError('changed while the command ran; not written')
     _ensure_safe_dir(target, rel_path.parent)
     dest = target / rel_path
     try:
@@ -577,8 +581,10 @@ def evaluate_target(
     if not ok:
         return TargetReport(target=target, status='refused', reason=reason)
 
-    checks = {rel: classify_file(target, rel, catalog) for rel in catalog.entries}
     dirty = dirty_tracked_paths(target)
+    if dirty is None:
+        return TargetReport(target=target, status='refused', reason='git status failed')
+    checks = {rel: classify_file(target, rel, catalog) for rel in catalog.entries}
     decisions = decide_units(units, checks, dirty, with_new=with_new, only=only)
     retired = find_retired_files(target, catalog)
 
@@ -641,7 +647,7 @@ def evaluate_target(
             for rel in would_write:
                 entry = catalog.entries[rel]
                 try:
-                    _write_and_verify_file(target, entry, blob_data[entry.blob])
+                    _write_and_verify_file(target, entry, blob_data[entry.blob], checks[rel])
                     written.append(rel)
                 except OSError as exc:
                     errors.append(f'{rel}: {exc}')
@@ -661,6 +667,12 @@ def evaluate_target(
 
 
 # ------------------------------------------------------------------------------------------------------ discovery
+
+def default_base(source: Path, source_common: Path | None) -> Path:
+    """The folder that holds the main checkout, also when the command runs from a linked worktree."""
+    main = source_common.parent if source_common is not None and source_common.name == '.git' else source
+    return main.parent
+
 
 def discover_projects(base: Path, depth: int, source_common: Path | None) -> list[Path]:
     found: list[Path] = []
@@ -725,6 +737,8 @@ def format_text(command: str, catalog: CatalogSource, reports: list[TargetReport
             parts.append(f'would_write={c["would_write"]}')
         lines.append(f'{rep.target}  ' + ' '.join(parts))
 
+        for rel in rep.written if command == 'apply' else rep.would_write if command == 'plan' else ():
+            lines.append(f'  write  {rel}')
         for item in rep.held:
             files = ', '.join(item['files'])  # type: ignore[arg-type]
             lines.append(f'  held  {item["unit"]} ({item["reason"]}): {files}')
@@ -792,7 +806,7 @@ def main(argv: list[str] | None = None) -> int:
 
     reports: list[TargetReport] = []
     if args.command == 'list':
-        base = args.projects_base.resolve() if args.projects_base is not None else source.parent
+        base = args.projects_base.resolve() if args.projects_base is not None else default_base(source, source_common)
         if not base.is_dir():
             print(f'error: projects base does not exist: {base}', file=sys.stderr)
             return 2
