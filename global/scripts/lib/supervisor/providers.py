@@ -134,6 +134,22 @@ def plan_project(path):
         return False
 
 
+def gate_would_hold(sessions, episode, line):
+    """Whether `fallback-gate` would hold the watcher signal `line` as a prompt of one of `sessions` (CLI session ids)
+    during `episode`: it admits each signal once per session and episode, and only in the episode it names. A watcher
+    that printed such a line would end and leave its supervisor without one. Any doubt answers False."""
+    if not sessions:
+        return False
+    try:
+        lib = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from fallback_mode import signals
+        return signals.would_be_held(sessions, episode, line)
+    except Exception:
+        return False
+
+
 def plan_projects_listed():
     """Whether any project stays on the plan during an episode (machine list or approved project override)."""
     try:

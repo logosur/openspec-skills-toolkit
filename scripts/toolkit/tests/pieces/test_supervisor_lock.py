@@ -2170,6 +2170,57 @@ print(watch.run_signal('r3', {'status': 'blocked', 'reason': 'blocked'}, {'outco
         plan_out = self.wait(owner='local_sup', env=env).stdout.strip()
         self.assertTrue(plan_out.startswith('SKILL_CHANGED '), plan_out)
 
+    # The gate admits one `FALLBACK <episode>` per session and episode: a second one would be held, and the supervisor
+    # would be left without its watcher. The watcher reads the gate's own session record before it prints a signal.
+    def gate_record(self, cli, episode, markers):
+        folder = os.path.join(self.state_dir, 'sessions')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, cli + '.json'), 'w') as fh:
+            json.dump({'episode': episode, 'noticed': False, 'calls': 0, 'markers': markers}, fh)
+
+    def supervisor_env(self):
+        return {'CLAUDE_CODE_SESSION_ID': 'cli-sup', 'CLAUDE_CODE_HOST_SESSION_ID': 'local_sup'}
+
+    def test_the_watcher_does_not_repeat_a_start_the_gate_already_admitted_when_plan_projects_changes(self):
+        env = self.supervisor_env()
+        self.assertEqual(self.run_cli('acquire', '--dir', self.repo_dir, '--session', 'local_sup').returncode, 0)
+        self.list_plan_projects(['proj'])
+        self.write_fallback()
+        self.gate_record('cli-sup', 4, ['FALLBACK'])   # the start of episode 4 reached this session earlier
+        watcher = self.arm('local_sup', env)
+        self.still_holding(watcher)
+        self.list_plan_projects([])   # the project leaves plan_projects while the watcher waits
+        self.still_holding(watcher, 0.6)   # the gate would hold a second FALLBACK 4: the watcher keeps holding
+        run_id = '20261129-010203-abcdef'
+        self.write_run(run_id, 'done', outcome='done')
+        self.assertEqual(self.finish(watcher), f'FALLBACK_RUN {run_id} done')
+        end = self.arm('local_sup', env)
+        self.still_holding(end)
+        self.write_fallback(mode='anthropic')
+        self.assertTrue(self.finish(end).startswith('FALLBACK_END 4 '))
+
+    def test_the_watcher_still_starts_an_episode_the_session_has_not_been_told_about(self):
+        env = self.supervisor_env()
+        self.assertEqual(self.run_cli('acquire', '--dir', self.repo_dir, '--session', 'local_sup').returncode, 0)
+        self.write_fallback()
+        self.gate_record('cli-sup', 3, ['FALLBACK'])   # a record of the episode before: it counts for nothing now
+        self.assertEqual(self.wait(owner='local_sup', env=env).stdout.strip(), self.START)
+
+    def test_the_watcher_does_not_print_a_run_signal_the_gate_would_hold(self):
+        env = self.supervisor_env()
+        self.assertEqual(self.run_cli('acquire', '--dir', self.repo_dir, '--session', 'local_sup').returncode, 0)
+        self.write_fallback()
+        self.gate_record('cli-sup', 4, ['FALLBACK', 'FALLBACK_RUN 20261129-010203-abcdef blocked'])
+        watcher = self.arm('local_sup', env)
+        self.still_holding(watcher)
+        # the same outcome with another reason has the same marker for the gate: it would be held
+        self.write_run('20261129-010203-abcdef', 'blocked', reason='check_failed', outcome='blocked')
+        # a run queued in an earlier episode: the gate reads its episode from the run and holds it
+        self.write_run('20261129-010204-abcdef', 'done', outcome='done', episode=3, ended_at=time.time())
+        self.still_holding(watcher, 0.6)
+        self.write_run('20261129-010205-abcdef', 'failed', outcome='failed')
+        self.assertEqual(self.finish(watcher), 'FALLBACK_RUN 20261129-010205-abcdef failed')
+
     def test_a_paused_project_emits_nothing_during_an_episode(self):
         pause = self.mkdir('pause')
         with open(os.path.join(pause, 'proj.json'), 'w') as fh:

@@ -179,29 +179,30 @@ def excluded(project: str, cfg: dict) -> bool:
 def summary(data: dict) -> dict:
     """The metadata `run list` exposes; brief text and the check command stay out of it."""
     keys = ('id', 'status', 'cwd', 'project', 'branch', 'label', 'tier', 'attempts', 'created_at', 'started_at',
-            'ended_at', 'immediate', 'episode', 'unit', 'reason', 'model_error', 'provider', 'refused_by')
+            'ended_at', 'immediate', 'episode', 'unit', 'reason', 'model_error', 'provider', 'refused_by',
+            'rejected_by')
     return {key: printable(data.get(key)) if key == 'model_error' and data.get(key) else data.get(key)
             for key in keys}
 
 
 def provider_text(data: dict) -> str:
-    """'provider NAME' plus 'refused for credit by A, B' for a run of a chain, or '' when every name involved (the
-    one that served and the ones that refused) is the original single provider, `default`. A provider of a real
-    chain is always named. A name that refused several times prints once, in order of its first refusal. The names
-    are the chain's own, made printable."""
+    """'provider NAME' plus 'refused for credit by A, B' and 'credential rejected by C' for a run of a chain, or ''
+    when every name involved is the original single provider, `default`. A provider of a real chain is always named.
+    A name that refused several times prints once, in order of its first refusal. The names are the chain's own, made
+    printable."""
     served = data.get('provider')
     served = served if isinstance(served, str) and served else None
-    refused = []
-    for name in data.get('refused_by') or []:
-        if isinstance(name, str) and name not in refused:
-            refused.append(name)
-    if all(name == S.DEFAULT_PROVIDER for name in ([served] if served else []) + refused):
+    refused, rejected = ([name for name in dict.fromkeys(data.get(key) or []) if isinstance(name, str)]
+                         for key in ('refused_by', 'rejected_by'))
+    if all(name == S.DEFAULT_PROVIDER for name in ([served] if served else []) + refused + rejected):
         return ''
     parts = []
     if served:
         parts.append(f'provider {printable(served)}')
     if refused:
         parts.append('refused for credit by ' + ', '.join(printable(name) for name in refused))
+    if rejected:
+        parts.append('credential rejected by ' + ', '.join(printable(name) for name in rejected))
     return '; '.join(parts)
 
 
@@ -692,7 +693,7 @@ def result(run_id: str) -> dict:
         return stored
     data = load(run_id)
     return {'id': run_id, 'outcome': data.get('status'), 'reason': data.get('reason'),
-            **{key: data[key] for key in ('provider', 'refused_by') if data.get(key)}}
+            **{key: data[key] for key in ('provider', 'refused_by', 'rejected_by') if data.get(key)}}
 
 
 # What `run logs` prints of a run's output log at most (design D18): the runner writes less, so only a log changed
