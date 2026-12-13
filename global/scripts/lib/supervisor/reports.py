@@ -244,6 +244,22 @@ def reports_record(owner):
         return None
 
 
+def unarchived_previous(owner):
+    """The ids of `reports_previous` whose app record is still there and not archived, in order and without repeats:
+    the earlier reports sessions that are left to archive. Never raises."""
+    try:
+        ids = []
+        for sid in (owner or {}).get('reports_previous') or []:
+            if isinstance(sid, str) and sid and sid not in ids:
+                ids.append(sid)
+        if not ids:
+            return []
+        records = titles.app_records(ids)
+        return [sid for sid in ids if sid in records]
+    except Exception:
+        return []
+
+
 def lacks_reports(owner, now=None):
     """True for a supervision that should have a reports session and has none: option on, lock running (any phase,
     the guard included), project not paused, no provider-fallback episode, started more than `no_reports_grace_min`
@@ -353,6 +369,21 @@ def full_hint(owner):
     """`REPORTFULL <key> <id> <ctx>` for a full reports session (stderr of `beat`); '' when it is not."""
     found = full_session(owner)
     return f'REPORTFULL {owner["key"]} {found[0]} ctx={found[1]}' if found else ''
+
+
+def archive_hint(owner):
+    """`REPORTARCHIVE <key> <ids>: ...` on one line when earlier reports sessions are still not archived (stderr of
+    `beat`, so the supervisor that has just registered a new one archives the old ones in that same turn); '' when none
+    is left. Only reads; never raises."""
+    try:
+        ids = unarchived_previous(owner) if generating(owner) else []
+        if not ids:
+            return ''
+        return (f'REPORTARCHIVE {owner["key"]} {",".join(ids)}: sesiones de informes antiguas sin archivar; archívalas ya '
+                f'con archive_session, sin preguntar (si la app dice «still has live work», antes set_remote_control en '
+                f'false)')
+    except Exception:
+        return ''
 
 
 def section_hint(owner):
