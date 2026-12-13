@@ -4959,6 +4959,70 @@ class GateRelayTests(GateBase):
         self.patch_config({'plan_projects': 'work'})
         self.assertIn('fallback-mode run add', self.reason(tool='Agent', tool_input=self.AGENT))
 
+    def test_gate_plan_project_admits_messages_to_plan_projects_and_refuses_others(self):
+        self.git_repo()
+        plan_repo = os.path.realpath(os.path.join(self.tmp, 'plan-proj'))
+        held_repo = os.path.realpath(os.path.join(self.tmp, 'held-proj'))
+        for repo in (plan_repo, held_repo):
+            os.makedirs(repo)
+            subprocess.run(['git', 'init', '-q', repo], check=True)
+            subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q',
+                            '--allow-empty', '-m', 'first'], cwd=repo, check=True, capture_output=True)
+        plan_wt = os.path.join(self.tmp, 'plan-proj-wt')
+        subprocess.run(['git', 'worktree', 'add', '-q', '-b', 'feature/wake', plan_wt], cwd=plan_repo, check=True,
+                       capture_output=True)
+        sessions_dir = os.path.join(self.home, '.claude', 'sessions')
+        app_dir = os.path.join(self.home, '.config', 'Claude', 'claude-code-sessions', 'acc', 'org')
+        os.makedirs(sessions_dir)
+        os.makedirs(app_dir)
+        plan_uuid = '11111111-1111-4111-8111-111111111111'
+        sleep_uuid = '22222222-2222-4222-8222-222222222222'
+        held_uuid = '33333333-3333-4333-8333-333333333333'
+        for filename, row in (
+            ('plan.json', {'pid': os.getpid(), 'sessionId': plan_uuid, 'hostSessionId': 'local_plan_live',
+                           'name': 'Sup plan', 'cwd': plan_wt}),
+            ('held.json', {'pid': os.getpid(), 'sessionId': held_uuid, 'hostSessionId': 'local_held_live',
+                           'name': 'Sup held', 'cwd': held_repo}),
+            ('ambig_a.json', {'pid': os.getpid(), 'sessionId': '44444444-4444-4444-8444-444444444444',
+                              'name': 'Shared name', 'cwd': plan_repo}),
+            ('ambig_b.json', {'pid': os.getpid(), 'sessionId': '55555555-5555-4555-8555-555555555555',
+                              'name': 'Shared name', 'cwd': held_repo}),
+            ('nongit.json', {'pid': os.getpid(), 'sessionId': '66666666-6666-4666-8666-666666666666',
+                             'name': 'No repo', 'cwd': self.outside()}),
+        ):
+            with open(os.path.join(sessions_dir, filename), 'w') as fh:
+                json.dump(row, fh)
+        for local_id, cli_id, cwd in (
+            ('local_plan_sleep', sleep_uuid, plan_repo),
+            ('local_held_sleep', '77777777-7777-4777-8777-777777777777', held_repo),
+        ):
+            with open(os.path.join(app_dir, f'{local_id}.json'), 'w') as fh:
+                json.dump({'sessionId': local_id, 'cliSessionId': cli_id, 'cwd': cwd}, fh)
+        self.patch_config({'plan_projects': ['plan-proj']})
+        self.activate()
+        self.noticed()
+        for tool, tool_input in (
+            ('SendMessage', {'to': 'Sup plan', 'message': 'wake'}),
+            ('SendMessage', {'to': 'Sup plan [a1b2c3d4]', 'message': 'wake'}),
+            ('SendMessage', {'to': 'local_plan_sleep', 'message': 'wake'}),
+            ('mcp__ccd_session_mgmt__send_message', {'session_id': 'local_plan_sleep', 'message': 'wake'}),
+            ('mcp__ccd_session__send_message', {'session_id': sleep_uuid, 'message': 'wake'}),
+        ):
+            with self.subTest(admitted=tool, target=tool_input):
+                self.assertIsNone(self.hook(event='PreToolUse', tool=tool, tool_input=tool_input))
+        for tool, tool_input in (
+            ('SendMessage', {'to': 'Sup held', 'message': 'wake'}),
+            ('mcp__ccd_session_mgmt__send_message', {'session_id': 'local_held_sleep', 'message': 'wake'}),
+            ('SendMessage', {'to': 'no-such-session', 'message': 'wake'}),
+            ('mcp__ccd_session_mgmt__send_message', {'session_id': 'local_missing', 'message': 'wake'}),
+            ('SendMessage', {'to': 'Shared name', 'message': 'wake'}),
+            ('SendMessage', {'to': 'No repo', 'message': 'wake'}),
+        ):
+            with self.subTest(refused=tool, target=tool_input):
+                reason = self.reason(tool=tool, tool_input=tool_input)
+                self.assertIn('turn on the plan', reason)
+                self.assertNotIn('run add', reason)
+
     def test_gate_relay_an_unknown_project_keeps_the_command_of_today_and_answers_quickly(self):
         self.assertNotIn('.git', os.listdir(self.cwd))   # no repository: the project cannot be known
         self.activate()

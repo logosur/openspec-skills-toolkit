@@ -34,7 +34,8 @@ EXPORTS = ('cli_dir', 'collect_sessions', 'pid_alive', 'read_json_files', 'read_
            'ASK_GATE_MAILBOX_TITLES', 'NOT_HUMAN_PREFIXES', 'app_glob', 'fold_text', 'session_role',
            'title_names_project', 'session_files', 'last_human_input')
 SCRUB_PREFIXES = ('SUPERVISOR_', 'ASK_GATE', 'ASK_QUEUE', 'CLOUD_TESTS_', 'ACCOUNT_SWITCH', 'PROJECT_PAUSE',
-                  'CROSS_PROJECT_GATE_', 'CLAUDE_TOOLKIT_', 'CLAUDE_CODE_', 'CLAUDE_CONFIG_DIR', 'FALLBACK_', 'XDG_')
+                  'CROSS_PROJECT_GATE_', 'CLAUDE_TOOLKIT_', 'CLAUDE_CODE_', 'CLAUDE_CONFIG_DIR', 'CLAUDE_FALLBACK',
+                  'FALLBACK_', 'XDG_')
 
 
 def load_entry(name):
@@ -2066,7 +2067,7 @@ print(watch.run_signal('r3', {'status': 'blocked', 'reason': 'blocked'}, {'outco
         self.assertEqual(out.splitlines(), ['FALLBACK_RUN r1 blocked untrusted_text', 'FALLBACK_RUN r2 failed check_failed',
                                             'FALLBACK_RUN r3 blocked blocked'])
 
-    # 7.3: no other signal during an episode, except the skill-change line
+    # 7.3: no signal the gate would hold during an episode (SKILL_CHANGED is deferred until after FALLBACK_END)
     def test_the_skill_changes_during_an_episode(self):
         skill = self.mkdir('skill')
         skill_file = os.path.join(skill, 'SKILL.md')
@@ -2080,17 +2081,27 @@ print(watch.run_signal('r3', {'status': 'blocked', 'reason': 'blocked'}, {'outco
         record_path = os.path.join(self.home, '.claude', 'supervisor', 'locks', name)
         with open(record_path) as fh:
             record = json.load(fh)
-        record['skill_seen'] = time.time()
+        record['skill_seen'] = time.time() - 100
         with open(record_path, 'w') as fh:
             json.dump(record, fh)
         self.write_fallback()
         self.assertEqual(self.wait(owner='local_sup', env=env).stdout.strip(), self.START)
+        os.utime(skill_file, None)   # the skill changed before the watcher is armed
         watcher = self.arm('local_sup', env)
         self.still_holding(watcher)
-        os.utime(skill_file, None)   # the skill changed while the episode lasts
+        os.utime(skill_file, None)   # and while the watcher holds: it still does not exit on SKILL_CHANGED
+        self.still_holding(watcher)
+        self.write_fallback(mode='anthropic')
         out = self.finish(watcher)
-        self.assertTrue(out.startswith('SKILL_CHANGED '), out)
-        self.assertIn('--skill-seen', out)
+        self.assertEqual(out, 'FALLBACK_END 4 runs=none held=none')
+        after = self.wait(owner='local_sup', env=env).stdout.strip()
+        self.assertTrue(after.startswith('SKILL_CHANGED '), after)
+        self.assertIn('--skill-seen', after)
+        # a project in plan_projects still receives SKILL_CHANGED during an episode
+        self.list_plan_projects(['proj'])
+        self.write_fallback(episode=5)
+        plan_out = self.wait(owner='local_sup', env=env).stdout.strip()
+        self.assertTrue(plan_out.startswith('SKILL_CHANGED '), plan_out)
 
     def test_a_paused_project_emits_nothing_during_an_episode(self):
         pause = self.mkdir('pause')
