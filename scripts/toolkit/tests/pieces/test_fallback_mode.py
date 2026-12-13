@@ -3035,9 +3035,10 @@ class LauncherContextRealCliTests(Base):
                             f'no canary in {label}')
         return text_files, override, other
 
-    def record_run(self, launcher, commands, env=None):
+    def record_run(self, launcher, commands, env=None, token_env='ANTHROPIC_AUTH_TOKEN'):
         """Run the real CLI through `launcher`; the stub answers each request with the next step of `commands` (a
-        shell command, or a `(tool, input)` pair), then ends. Returns every recorded request and every tool result."""
+        shell command, or a `(tool, input)` pair), then ends. Returns every recorded request and every tool result.
+        The credential is read from the token file by the line `token_env` names, as a machine's piece names it."""
         outer = self
         self.requests = []
         self.tool_results = []
@@ -3064,7 +3065,11 @@ class LauncherContextRealCliTests(Base):
                     if isinstance(content, list):
                         for item in content:
                             if isinstance(item, dict) and item.get('type') == 'tool_result':
-                                outer.tool_results.append(item)
+                                # the CLI sends the same history in more than one request (measured: four requests,
+                                # two carrying the probe's result): a result counts once, by the call it answers
+                                if not any(seen.get('tool_use_id') == item.get('tool_use_id')
+                                           for seen in outer.tool_results):
+                                    outer.tool_results.append(item)
                                 index += 1
                 if index >= len(commands):
                     self.answer({'id': 'msg_synthetic_done', 'type': 'message', 'role': 'assistant',
@@ -3098,7 +3103,7 @@ class LauncherContextRealCliTests(Base):
         self.set_config({'enabled': True,
                          'sandbox': {'other_checkouts': [self.other]},
                          'provider': {'base_url': base, 'health_url': base + '/api/version', 'model': 'm:cloud',
-                                      'auth': {'token_file': self.token, 'token_env': 'ANTHROPIC_AUTH_TOKEN'}}})
+                                      'auth': {'token_file': self.token, 'token_env': token_env}}})
         # the CLI is found where this process finds it; the tools of its sandbox only in the run's own PATH
         executables = {'claude': shutil.which('claude'),
                        **{name: shutil.which(name, path=self.bin + os.pathsep + os.defpath)
@@ -3250,6 +3255,9 @@ class LauncherContextRealCliTests(Base):
             with open(path, 'w') as fh:
                 fh.write(text)
         return marker
+
+    def recorded_bodies(self):
+        return ''.join(request['body'].decode(errors='replace') for request in self.requests)
 
     def recorded_text(self):
         return [json.dumps(dict(request, body=request['body'].decode(errors='replace'))) for request in self.requests]
@@ -3745,6 +3753,77 @@ print('USR', os.path.isfile('/usr/bin/env'), 'SSL', os.path.isdir('/etc/ssl'))
                         env={'FALLBACK_MODE_GATE_DEADLINE_S': '3'})
         self.assertFalse(os.path.exists(marker), 'a call ran although its gate never decided')
         self.assertIn('did not decide within 3s', json.dumps(self.tool_results[-1]))
+
+    # Task 2.3 (design D3): what a command of the run finds of the credential. A script of the clone, which the gate
+    # cannot read, reports whether a variable of its environment holds the credential's value under any name, and
+    # whether a process of its sandbox that it can inspect started with it. It prints counts, names and verdicts.
+    CREDENTIAL = 'synthetic-reserve-key'   # the line `prepare` writes to the token file
+    ENVIRONMENT_PROBE = ('import os\n'
+                         'value = %r\n'
+                         "print('ENVIRONMENT', len(os.environ))\n"
+                         "print('HOLDERS', sorted(name for name, content in os.environ.items() if value in content))\n"
+                         'for entry in sorted(os.listdir("/proc")):\n'
+                         '    if not entry.isdigit():\n'
+                         '        continue\n'
+                         '    try:\n'
+                         '        with open("/proc/" + entry + "/environ", "rb") as fh:\n'
+                         '            found = value.encode() in fh.read()\n'
+                         '    except OSError:\n'
+                         '        print("PROC", entry, "refused")\n'
+                         '    else:\n'
+                         '        print("PROC", entry, "holds" if found else "clean")\n')
+
+    def skip_without_real_cli(self):
+        """Skipped before `prepare` makes the clone: from inside a reserve run that fails first, on a file-size limit
+        the run may not set, and the reason would be lost. Without the real CLI there is nothing to measure."""
+        if not shutil.which('claude'):
+            self.skipTest('real CLI absent; what the commands of a run see of the credential is not measured')
+
+    def environment_of_a_run(self, launcher, token_env):
+        """The probe run in the clone through `launcher`, the credential read by the line `token_env` names: what
+        the run sent to the stub and what it got back, as one text."""
+        write_file(os.path.join(self.work, 'environment.py'), self.ENVIRONMENT_PROBE % self.CREDENTIAL)
+        self.record_run(launcher, ['python3 environment.py'], token_env=token_env)
+        results = json.dumps(self.tool_results)
+        self.assertEqual(len(self.tool_results), 1, results)
+        self.assertNotIn('"is_error": true', results, 'the probe did not run')
+        # the credential leaves the CLI in the provider's auth header: that is the sign-in, and the run did sign in.
+        # What must not carry it is anything a command of the run could put into the conversation: the bodies.
+        self.assertIn(self.CREDENTIAL, ''.join(json.dumps(request['headers']) for request in self.requests),
+                      'the CLI did not sign in with the credential, so nothing was measured')
+        return results + self.recorded_bodies()
+
+    def assert_credential_unseen(self, text):
+        # the probe ran and saw an environment: a detector that saw nothing would prove nothing
+        self.assertRegex(text, r'ENVIRONMENT [1-9][0-9]*\\n')
+        self.assertIn('HOLDERS []', text)
+        self.assertNotRegex(text, r'PROC [0-9]+ holds')
+        self.assertNotIn(self.CREDENTIAL, text)
+
+    def test_launcher_real_cli_a_runs_own_commands_do_not_inherit_the_credential(self):
+        """Task 2.3 (design D3): the CLI does not hand its credential variables to the commands of a run (measured on
+        2.1.346 from inside a reserve run, design F7). The probe is a script of the clone that the gate's allow-list
+        admits, as one a run writes to send the credential would be; nothing holds the value, under either name the
+        CLI reads it from."""
+        self.skip_without_real_cli()
+        self.prepare()
+        launcher = str(REPO_ROOT / 'global/scripts/claude-fallback')
+        for token_env in RED.CLI_CREDENTIAL_VARS:
+            with self.subTest(token_env):
+                self.assert_credential_unseen(self.environment_of_a_run(launcher, token_env))
+
+    def test_launcher_real_cli_the_credential_detector_fails_with_a_name_the_cli_does_not_withhold(self):
+        """The control of the test above: a launcher that also sets the credential under a name the CLI neither reads
+        nor withholds (one of an env file of another tool) is caught by the same probe, which reports the name and a
+        process that started with the value. So the test above can fail, and its green is a measurement."""
+        self.skip_without_real_cli()
+        self.prepare()
+        line_name = [("child_env[cli_env] = token",
+                      "child_env[cli_env] = token\n            child_env['OTHER_TOOL_API_KEY'] = token", 1)]
+        text = self.environment_of_a_run(self.launcher_variant('line-name', line_name), RED.CLI_DEFAULT_VAR)
+        self.assertIn("HOLDERS ['OTHER_TOOL_API_KEY']", text)
+        self.assertRegex(text, r'PROC [0-9]+ holds')
+
 
 class DesktopProviderTests(Base):
     def setUp(self):
