@@ -233,10 +233,10 @@ def hold_while_fallback(project, interval, owner=None):
     """Signal each machine-wide fallback episode once, hold without a timeout, then report its end.
 
     While it holds, each poll looks for a reserve run of the project that ended or went back to the queue for credit
-    and, once per run, exits with its `FALLBACK_RUN` line; and it computes the notice that the skill changed, the one
-    other line an episode lets through. The per-project marker survives the wait process: after a signal returns, the
-    next wait holds instead of emitting the same lines again. With the optional script absent no marker is read or
-    written and behavior is unchanged.
+    and, once per run, exits with its `FALLBACK_RUN` line. Signals that `fallback-gate` would hold (such as
+    `SKILL_CHANGED`) are deferred until after `FALLBACK_END`, so the watcher survives the episode. The per-project
+    marker survives the wait process: after a signal returns, the next wait holds instead of emitting the same lines
+    again. With the optional script absent no marker is read or written and behavior is unchanged.
     """
     if not providers.fallback_installed():
         return False
@@ -255,15 +255,6 @@ def hold_while_fallback(project, interval, owner=None):
             if line:
                 emit(line)
                 return True
-            if owner:
-                try:
-                    changed = lint.skill_changed_line(project, owner)
-                except Exception:
-                    util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
-                    changed = None
-                if changed:
-                    emit(changed)
-                    return True
             time.sleep(max(0.05, float(interval or 30)))
             continue
         if seen.get('active'):

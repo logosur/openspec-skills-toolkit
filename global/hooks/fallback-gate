@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import fcntl
 import fnmatch
+import glob
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -181,6 +183,233 @@ def plan_project(cwd, cfg):
     try:
         from fallback_mode import plan
         return plan.plan_project(cwd, cfg.get('plan_projects'))
+    except Exception:
+        return False
+
+
+RECIPIENT_REF = re.compile(r'\s*\[[0-9a-f]{4,12}\]\s*$')
+RECIPIENT_LOCAL = re.compile(r'^local_[A-Za-z0-9_-]{1,128}$')
+RECIPIENT_UUID = re.compile(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$', re.I)
+RECIPIENT_UDS = re.compile(r'^uds:.*/(\d+)\.sock$')
+RECIPIENT_SCAN_BUDGET_S = 1.0
+
+
+def message_recipient(tool, tool_input):
+    """The recipient id or name of a SendMessage / *send_message call, or ''."""
+    keys = ('to', 'recipient') if tool == 'SendMessage' else ('session_id', 'sessionId', 'to', 'id', 'recipient')
+    for key in keys:
+        value = tool_input.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ''
+
+
+def _cwd_project(cwd, plan_mod):
+    """Main checkout path of an absolute session `cwd`, or None."""
+    if not isinstance(cwd, str) or not cwd.strip():
+        return None
+    expanded = os.path.expanduser(cwd.strip())
+    if not os.path.isabs(expanded):
+        return None
+    return plan_mod.project_of(expanded)
+
+
+def _sessions_registry():
+    """Rows from `~/.claude/sessions/*.json`, each tagged with whether its pid is alive."""
+    rows = []
+    directory = os.path.join(paths.claude_dir(), 'sessions')
+    for path in glob.glob(os.path.join(glob.escape(directory), '*.json')):
+        try:
+            with open(path) as fh:
+                row = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(row, dict):
+            continue
+        pid = row.get('pid')
+        row['_alive'] = isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and os.path.exists(f'/proc/{pid}')
+        rows.append(row)
+    return rows
+
+
+def _app_sessions_root():
+    cfg = load_checked('supervision', {'app_sessions_dir': '~/.config/Claude/claude-code-sessions'})
+    return os.path.expanduser(cfg['app_sessions_dir'])
+
+
+def _app_session_dirs():
+    root = _app_sessions_root()
+    dirs = [d for d in glob.glob(os.path.join(glob.escape(root), '*', '*')) if os.path.isdir(d)]
+    return sorted(dirs, key=os.path.getmtime, reverse=True)
+
+
+def _read_app_record(path):
+    try:
+        with open(path, errors='ignore') as fh:
+            rec = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return rec if isinstance(rec, dict) and rec.get('sessionId') else None
+
+
+def _app_records_by_local(local_id):
+    """The newest desktop session record named `<local_id>.json`, as a one-element list, or []."""
+    best = None
+    for directory in _app_session_dirs():
+        path = os.path.join(directory, f'{local_id}.json')
+        rec = _read_app_record(path)
+        if not rec or rec.get('sessionId') != local_id:
+            continue
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            mtime = 0.0
+        key = (not bool(rec.get('isArchived')), mtime)
+        if best is None or key > best[0]:
+            best = (key, rec)
+    return [best[1]] if best else []
+
+
+def _app_records_scan(needle, test):
+    """Desktop session records matching `test`, newest account directory first, bounded by RECIPIENT_SCAN_BUDGET_S."""
+    deadline = time.monotonic() + RECIPIENT_SCAN_BUDGET_S
+    dirs = _app_session_dirs()
+    by_path = None
+    if RECIPIENT_UUID.match(needle):
+        try:
+            from supervisor import appindex
+            pattern = os.path.join(glob.escape(_app_sessions_root()), '*', '*', 'local_*.json')
+            by_path = {}
+            for hit in appindex.by_cli(needle, pattern):
+                by_path.setdefault(os.path.dirname(hit['path']), []).append(hit['path'])
+            dirs = [d for d in dirs if d in by_path]
+        except Exception:
+            by_path = None
+    for directory in dirs:
+        found = []
+        candidates = by_path[directory] if by_path is not None else glob.glob(
+            os.path.join(glob.escape(directory), 'local_*.json'))
+        for path in candidates:
+            if time.monotonic() > deadline:
+                return []
+            try:
+                with open(path, errors='ignore') as fh:
+                    text = fh.read()
+            except OSError:
+                continue
+            if needle not in text:
+                continue
+            try:
+                rec = json.loads(text)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and rec.get('sessionId') and test(rec):
+                found.append(rec)
+        if found:
+            return found
+    return []
+
+
+def _app_record_project(rec, plan_mod):
+    """Main checkout path of a desktop session record, or None when it cannot be resolved."""
+    cwd = rec.get('cwd')
+    if isinstance(cwd, str) and cwd.strip():
+        expanded = os.path.expanduser(cwd.strip())
+        if os.path.isabs(expanded):
+            if os.path.isdir(expanded):
+                return plan_mod.project_of(expanded)
+            project = plan_mod.project_of(expanded)
+            if project:
+                return project
+    project = _cwd_project(rec.get('originCwd'), plan_mod)
+    if project:
+        return project
+    for anchor in rec.get('gitAnchors') or ():
+        common = anchor.get('commonDir') if isinstance(anchor, dict) else None
+        if isinstance(common, str) and common.strip():
+            expanded = os.path.expanduser(common.strip())
+            if os.path.isabs(expanded):
+                real = os.path.realpath(expanded)
+                return os.path.dirname(real) if os.path.basename(real) == '.git' else real
+    return None
+
+
+def _recipient_projects(to, tool, own_sid, plan_mod):
+    """Non-empty list of main checkout paths resolved for `to`, or None when any match cannot be resolved."""
+    rows = _sessions_registry()
+    match = RECIPIENT_UDS.match(to)
+    if match:
+        pid = match.group(1)
+        row = next((r for r in rows if str(r.get('pid')) == pid), None)
+        cwd = (row or {}).get('cwd')
+        if not (isinstance(cwd, str) and cwd.strip()):
+            try:
+                cwd = os.readlink(f'/proc/{pid}/cwd')
+            except OSError:
+                return None
+        project = _cwd_project(cwd, plan_mod)
+        return [project] if project else None
+    name = RECIPIENT_REF.sub('', to).strip()
+    ids = {value for value in (to, name) if value}
+    by_id = [r for r in rows if r.get('sessionId') in ids or r.get('hostSessionId') in ids]
+    candidates = by_id or [r for r in rows if r.get('name') in ids]
+    matched = [r for r in candidates if r['_alive']] or candidates
+    if matched:
+        resolved = []
+        for row in matched:
+            project = _cwd_project(row.get('cwd'), plan_mod)
+            if not project:
+                return None
+            resolved.append(project)
+        return resolved
+    if not name:
+        return None
+    recs = []
+    if RECIPIENT_LOCAL.match(name):
+        recs = _app_records_by_local(name)
+    elif RECIPIENT_UUID.match(name):
+        recs = _app_records_scan(name, lambda r: r.get('cliSessionId') == name)
+    elif tool != 'SendMessage':
+        if name == 'parent':
+            me = (_app_records_scan(own_sid, lambda r: r.get('cliSessionId') == own_sid)
+                  if own_sid and RECIPIENT_UUID.match(own_sid) else [])
+            parent = ((me[0].get('spawnedFrom') or {}).get('sessionId') or '') if me else ''
+            if RECIPIENT_LOCAL.match(parent):
+                recs = _app_records_by_local(parent)
+        else:
+            all_recs = _app_records_scan(name, lambda r: (r.get('spawnedFrom') or {}).get('name') == name
+                                         and not r.get('isArchived'))
+            if all_recs:
+                me = (_app_records_scan(own_sid, lambda r: r.get('cliSessionId') == own_sid)
+                      if own_sid and RECIPIENT_UUID.match(own_sid) else [])
+                parent = ((me[0].get('spawnedFrom') or {}).get('sessionId') or '') if me else ''
+                family = {me[0].get('sessionId') if me else None, parent} - {None, ''}
+                in_family = [r for r in all_recs if (r.get('spawnedFrom') or {}).get('sessionId') in family]
+                recs = in_family or all_recs
+    if not recs:
+        return None
+    resolved = []
+    for rec in recs:
+        project = _app_record_project(rec, plan_mod)
+        if not project:
+            return None
+        resolved.append(project)
+    return resolved
+
+
+def message_to_plan_project(tool, tool_input, session, cfg):
+    """True only when the recipient of `SendMessage` / `*send_message` resolves cleanly to session(s) whose project is
+    listed in `plan_projects`. Any doubt, ambiguity or error returns False."""
+    try:
+        from fallback_mode import plan
+        listed = plan.clean(cfg.get('plan_projects'))
+        if not listed:
+            return False
+        to = message_recipient(tool, tool_input)
+        if not to:
+            return False
+        projects = _recipient_projects(to, tool, session, plan)
+        return bool(projects) and all(plan.matches(project, listed) for project in projects)
     except Exception:
         return False
 
@@ -633,27 +862,33 @@ def desktop_decision(payload, cfg, current):
     def refuse(text, kind):
         deny(text, kind, session, tool)
 
-    # Delegation is refused from the first call of a turn, before any budget is counted. The one exception is a
-    # review subagent marked for a finished reserve run of this episode (counted below, when the call is admitted).
+    # Delegation is refused from the first call of a turn, before any budget is counted. Exceptions: a review subagent
+    # marked for a finished reserve run of this episode (counted below, when admitted), and a message whose recipient
+    # belongs to a project listed in `plan_projects` (that recipient is not held).
     review = None
     if denied_tool(tool, cfg):
-        review = review_verdict(tool_input, episode, cfg) if tool in ('Agent', 'Task') else None
-        if review is None or not review[0]:
-            if review is not None:
-                refuse(review[1], 'review')
-            elif project_excluded(session_cwd(payload), cfg):
-                refuse('Fallback mode is active and this project is excluded from reserve runs: its work waits for '
-                       'the plan. Do not queue a run for it; end the turn.', 'delegation')
-            elif tool == 'advisor':
-                refuse('The advisor runs on a plan model: during an episode the work is decided with the documents, '
-                       'and the decision panel waits for after the episode.' + waiting_sentence(current, cfg), 'delegation')
-            elif tool == 'SendMessage' or tool.endswith('send_message'):
-                refuse('A message would wake another session for a turn on the plan, and that turn is held anyway: '
-                       'during an episode no message goes to another session.' + waiting_sentence(current, cfg), 'delegation')
-            else:
-                refuse(f'Fallback mode does not start subagents or app sessions on the plan; use {RUN_ADD} instead.'
-                       + waiting_sentence(current, cfg), 'delegation')
-            return
+        is_message = tool == 'SendMessage' or tool.endswith('send_message')
+        if is_message and message_to_plan_project(tool, tool_input, session, cfg):
+            pass
+        else:
+            review = review_verdict(tool_input, episode, cfg) if tool in ('Agent', 'Task') else None
+            if review is None or not review[0]:
+                if review is not None:
+                    refuse(review[1], 'review')
+                elif project_excluded(session_cwd(payload), cfg):
+                    refuse('Fallback mode is active and this project is excluded from reserve runs: its work waits for '
+                           'the plan. Do not queue a run for it; end the turn.', 'delegation')
+                elif tool == 'advisor':
+                    refuse('The advisor runs on a plan model: during an episode the work is decided with the documents, '
+                           'and the decision panel waits for after the episode.' + waiting_sentence(current, cfg), 'delegation')
+                elif is_message:
+                    refuse('A message would wake another session for a turn on the plan, and that turn is held anyway: '
+                           'during an episode no message goes to a session outside plan_projects.'
+                           + waiting_sentence(current, cfg), 'delegation')
+                else:
+                    refuse(f'Fallback mode does not start subagents or app sessions on the plan; use {RUN_ADD} instead.'
+                           + waiting_sentence(current, cfg), 'delegation')
+                return
     if operation_in_progress(payload, cfg):
         return   # nothing in progress is cut in halves; a delegation tool was already refused above
     with session_record(session, episode) as record:
