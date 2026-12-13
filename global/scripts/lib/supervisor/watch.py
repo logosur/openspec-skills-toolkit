@@ -206,9 +206,11 @@ def _after(value, since):
             and isinstance(since, (int, float)) and not isinstance(since, bool) and value >= since)
 
 
-def pending_run_signal(project, episode, active, seen, path):
+def pending_run_signal(project, episode, active, seen, path, held=None):
     """The signal of the first run of the episode this watcher has not delivered yet (the marker remembers them, so
-    a run that ended between two watchers is delivered by the next one). Writes the marker and returns the line."""
+    a run that ended between two watchers is delivered by the next one). Writes the marker and returns the line.
+    `held(line)` says the gate would hold that line for the supervisor's session: it is marked delivered and never
+    printed, because a printed line the gate holds ends the watcher without waking anyone."""
     delivered = seen.get('delivered')
     delivered = dict(delivered) if isinstance(delivered, dict) else {}
     since = active.get('since')
@@ -221,12 +223,31 @@ def pending_run_signal(project, episode, active, seen, path):
         line = run_signal(run_id, meta, result)
         if line and delivered.get(run_id) != line:
             waiting.append(((meta.get('ended_at') or meta.get('started_at') or 0), run_id, line))
-    if not waiting:
-        return None
-    _at, run_id, line = min(waiting)
-    delivered[run_id] = line
-    util.write_json_atomic(path, dict(seen, active=True, episode=episode, delivered=delivered))
-    return line
+    for _at, run_id, line in sorted(waiting):
+        delivered[run_id] = line
+        if held is not None and held(line):
+            continue
+        util.write_json_atomic(path, dict(seen, active=True, episode=episode, delivered=delivered))
+        return line
+    if waiting:
+        util.write_json_atomic(path, dict(seen, active=True, episode=episode, delivered=delivered))
+    return None
+
+
+def owner_cli_ids(owner):
+    """The CLI session ids the prompt gate sees for the supervisor `owner` (its app `local_...` id): the gate keys its
+    records by them. Empty when none is known."""
+    ids = []
+    try:
+        env_cli = os.environ.get('CLAUDE_CODE_SESSION_ID')
+        if env_cli and owner in (os.environ.get('CLAUDE_CODE_HOST_SESSION_ID'), env_cli):
+            ids.append(env_cli)
+        for alias in census.session_aliases(owner):
+            if alias not in ids and not str(alias).startswith('local_'):
+                ids.append(alias)
+    except Exception:
+        pass
+    return ids
 
 
 def hold_while_fallback(project, interval, owner=None):
@@ -234,13 +255,21 @@ def hold_while_fallback(project, interval, owner=None):
 
     While it holds, each poll looks for a reserve run of the project that ended or went back to the queue for credit
     and, once per run, exits with its `FALLBACK_RUN` line. Signals that `fallback-gate` would hold (such as
-    `SKILL_CHANGED`) are deferred until after `FALLBACK_END`, so the watcher survives the episode. The per-project
+    `SKILL_CHANGED`, or a `FALLBACK` or `FALLBACK_RUN` line that session already received in this episode) are
+    never printed during an episode, so the watcher survives it; `SKILL_CHANGED` comes after `FALLBACK_END`. The per-project
     marker survives the wait process: after a signal returns, the next wait holds instead of emitting the same lines
     again. With the optional script absent no marker is read or written and behavior is unchanged.
     """
     if not providers.fallback_installed():
         return False
     path = fallback_watch_path(project['key'])
+
+    def held(episode):
+        """Would the gate hold this line for the owner's session? It admits each signal once per session and episode
+        (a project that left `plan_projects` mid-episode is told of the episode only if it was not told before)."""
+        ids = owner_cli_ids(owner) if owner else []
+        return lambda line: providers.gate_would_hold(ids, episode, line)
+
     while True:
         seen = util.read_json(path, {})
         seen = seen if isinstance(seen, dict) else {}
@@ -249,9 +278,12 @@ def hold_while_fallback(project, interval, owner=None):
             episode = active.get('episode', 0)
             if not seen.get('active') or seen.get('episode') != episode:
                 util.write_json_atomic(path, {'active': True, 'episode': episode, 'delivered': {}})
-                emit(fallback_line(active))
+                line = fallback_line(active)
+                if held(episode)(line):
+                    continue   # the session was told of this episode already: stay armed, announce the runs and the end
+                emit(line)
                 return True
-            line = pending_run_signal(project, episode, active, seen, path)
+            line = pending_run_signal(project, episode, active, seen, path, held(episode))
             if line:
                 emit(line)
                 return True

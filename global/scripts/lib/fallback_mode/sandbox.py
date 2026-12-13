@@ -12,6 +12,7 @@ import fnmatch
 import json
 import os
 import re
+import resource
 import shutil
 import stat
 import subprocess
@@ -119,6 +120,20 @@ def read_only_view(hidden=()) -> list[str]:
     for path in dict.fromkeys(hidden):
         argv += ['--remount-ro', path]
     return argv
+
+
+def cap_rlimit(kind: int, soft: int, hard: int | None = None) -> tuple[int, int]:
+    """Apply `resource.setrlimit(kind, (soft, hard))`, clamping both bounds to the process's current hard limit so it
+    never tries to raise an existing hard cap (for instance inside a reserve run). When `hard` is omitted it equals
+    `soft`; when the current hard limit is unlimited (`RLIM_INFINITY`) the requested values apply as given."""
+    if hard is None:
+        hard = soft
+    _current_soft, current_hard = resource.getrlimit(kind)
+    if current_hard != resource.RLIM_INFINITY:
+        soft = current_hard if soft == resource.RLIM_INFINITY else min(soft, current_hard)
+        hard = current_hard if hard == resource.RLIM_INFINITY else min(hard, current_hard)
+    resource.setrlimit(kind, (soft, hard))
+    return soft, hard
 
 
 # Run inside a probe sandbox: whether a process there can still make a user namespace (and so mount a file system).
