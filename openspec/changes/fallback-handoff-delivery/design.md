@@ -10,7 +10,7 @@
 | F4 | The launcher set `child_env[token_env] = token`; `token_env` is also the line name `read_token` looks for. | `global/scripts/claude-fallback`, `redact.read_token` |
 | F5 | The CLI takes a custom endpoint's credential from `ANTHROPIC_AUTH_TOKEN` (bearer) or `ANTHROPIC_API_KEY` (API key). | the owner's own working launcher for the same provider uses `ANTHROPIC_AUTH_TOKEN` with `ANTHROPIC_API_KEY=''` |
 | F6 | The CLI offers `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, which strips Anthropic credentials from subprocesses but also forces the permission mode to `default` and needs its own bubblewrap setup. | the CLI's own help text |
-| F7 | The installed CLI (2.1.346) starts the commands of a run without `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`. Inside a reserve run started by this launcher, a script in the clone found none of the three in its environment, nor had the shell that ran it, while the launcher's other variables were there; the first process of its sandbox refused its environment to the script. The same absence was found for hooks on 2026-11-29. | measured on 2026-12-13 from inside a reserve run, names and presence only; `kimi-fallback`, probe 0.1 |
+| F7 | The installed CLI (2.1.346) starts the commands of a run without `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`. Inside a reserve run started by this launcher, a script in the clone found none of the three in its environment, nor had the shell that ran it, while the launcher's other variables were there; the first process of its sandbox refused its environment to the script. The same absence was found for hooks on 2026-11-29. Measured again outside a reserve run, on 2026-12-13, with the real CLI 2.1.346 and a stub provider (the credential in the token file under each of the two names the CLI reads): the same script found no variable holding the value (`HOLDERS []`) and no process of the sandbox that started with it, while the control, a launcher that also sets the value under a name the CLI does not withhold, found both. | first measured on 2026-12-13 from inside a reserve run, names and presence only (`kimi-fallback`, probe 0.1); then by the two real-CLI tests of task 2.3 |
 
 ## Decisions
 
@@ -57,11 +57,16 @@ CLI's own, and the launcher already does its part:
 The scrub of F6 is not used: it would still force the permission mode to `default`, which stops an unattended `-p`
 run at its first edit. The launcher is not changed for this task.
 
-The proof is with the real CLI, and it is not done: task 2.3 stays open. A script of the clone prints whether a
-variable of its environment, or of a process of its sandbox it can inspect, holds the credential's value, under
-either name the CLI reads it from. The two tests are written and have run only as skips: they cannot run from inside
-a reserve run (see Limits). The gate's allow-list is as it was: it refuses `$`, `env`, `printenv` and every
-interpreter one-liner, and `python3 <script in the clone>` is allowed, which is what the tests use.
+The proof is with the real CLI, and it is done (task 2.3, measured on 2026-12-13 with CLI 2.1.346). A script of the
+clone prints whether a variable of its environment, or of a process of its sandbox it can inspect, holds the
+credential's value, under either name the CLI reads it from. `test_launcher_real_cli_a_runs_own_commands_do_not_inherit_the_credential`
+passes for both names; its control, `test_launcher_real_cli_the_credential_detector_fails_with_a_name_the_cli_does_not_withhold`,
+shows the same script finding the value when the launcher also sets it under a name the CLI does not withhold, so
+the first test can fail. The credential does leave in the auth header of the CLI's requests (that is the sign-in);
+what the test asserts is that nothing a command prints, and no request body, carries it. The gate's allow-list is as
+it was: it refuses `$`, `env`, `printenv` and every interpreter one-liner, and `python3 <script in the clone>` is
+allowed, which is what the tests use. The measurement holds for the CLI version it was made on: **measure again
+when the CLI changes major or minor version** (the two tests are the way, outside a reserve run).
 
 ### D4 — The refusal of the credential is its own small record
 

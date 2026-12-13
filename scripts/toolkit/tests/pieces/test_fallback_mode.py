@@ -3064,7 +3064,11 @@ class LauncherContextRealCliTests(Base):
                     if isinstance(content, list):
                         for item in content:
                             if isinstance(item, dict) and item.get('type') == 'tool_result':
-                                outer.tool_results.append(item)
+                                # the CLI sends the same history in more than one request (measured: four requests,
+                                # two carrying the probe's result): a result counts once, by the call it answers
+                                if not any(seen.get('tool_use_id') == item.get('tool_use_id')
+                                           for seen in outer.tool_results):
+                                    outer.tool_results.append(item)
                                 index += 1
                 if index >= len(commands):
                     self.answer({'id': 'msg_synthetic_done', 'type': 'message', 'role': 'assistant',
@@ -3250,6 +3254,9 @@ class LauncherContextRealCliTests(Base):
             with open(path, 'w') as fh:
                 fh.write(text)
         return marker
+
+    def recorded_bodies(self):
+        return ''.join(request['body'].decode(errors='replace') for request in self.requests)
 
     def recorded_text(self):
         return [json.dumps(dict(request, body=request['body'].decode(errors='replace'))) for request in self.requests]
@@ -3779,7 +3786,11 @@ print('USR', os.path.isfile('/usr/bin/env'), 'SSL', os.path.isdir('/etc/ssl'))
         results = json.dumps(self.tool_results)
         self.assertEqual(len(self.tool_results), 1, results)
         self.assertNotIn('"is_error": true', results, 'the probe did not run')
-        return results + ''.join(self.recorded_text())
+        # the credential leaves the CLI in the provider's auth header: that is the sign-in, and the run did sign in.
+        # What must not carry it is anything a command of the run could put into the conversation: the bodies.
+        self.assertIn(self.CREDENTIAL, ''.join(json.dumps(request['headers']) for request in self.requests),
+                      'the CLI did not sign in with the credential, so nothing was measured')
+        return results + self.recorded_bodies()
 
     def assert_credential_unseen(self, text):
         # the probe ran and saw an environment: a detector that saw nothing would prove nothing
@@ -3801,10 +3812,9 @@ print('USR', os.path.isfile('/usr/bin/env'), 'SSL', os.path.isdir('/etc/ssl'))
                 self.assert_credential_unseen(self.environment_of_a_run(launcher, token_env))
 
     def test_launcher_real_cli_the_credential_detector_fails_with_a_name_the_cli_does_not_withhold(self):
-        """The control of the test above. Before task 2.2 the launcher set the credential under the name of its line
-        only; this launcher sets it under that name as well, so that the CLI still signs in. The name is one of an env
-        file of another tool, which the CLI neither reads nor withholds: the probe finds the value and it leaves to
-        the provider stub, so the test above can fail."""
+        """The control of the test above: a launcher that also sets the credential under a name the CLI neither reads
+        nor withholds (one of an env file of another tool) is caught by the same probe, which reports the name and a
+        process that started with the value. So the test above can fail, and its green is a measurement."""
         self.skip_without_real_cli()
         self.prepare()
         line_name = [("child_env[cli_env] = token",
@@ -3812,7 +3822,7 @@ print('USR', os.path.isfile('/usr/bin/env'), 'SSL', os.path.isdir('/etc/ssl'))
         text = self.environment_of_a_run(self.launcher_variant('line-name', line_name), RED.CLI_DEFAULT_VAR)
         self.assertIn("HOLDERS ['OTHER_TOOL_API_KEY']", text)
         self.assertRegex(text, r'PROC [0-9]+ holds')
-        self.assertIn(self.CREDENTIAL, ''.join(self.recorded_text()))
+
 
 class DesktopProviderTests(Base):
     def setUp(self):

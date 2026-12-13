@@ -38,6 +38,7 @@ Three faults, all measured on the machine:
 ## Out of scope
 
 - A run's own commands and the credential (see `design.md`, D3): the installed CLI starts them without its credential
-  variables, so the launcher is not changed for it. The real-CLI tests that pin it are written and have not run,
-  because they cannot run from inside a reserve run: task 2.3 stays open.
+  variables, so the launcher is not changed for it. The real-CLI tests that pin it passed on 2026-12-13 (CLI
+  2.1.346, outside a reserve run), control included: task 2.3 is done; measure again when the CLI changes major or
+  minor version.
 - Installing, the live episode and the real provider: the owner checks them after installing.
