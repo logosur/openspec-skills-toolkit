@@ -8,8 +8,9 @@
 
 - [x] 2.1 One test per scenario of R1. Each fails without 1.1.
 - [x] 2.2 The tests that call `execute` directly pass a fixed clock (D2).
-- [ ] 2.3 `python3 -B -m unittest -k run_clock -k run_latch -k chain_run scripts/toolkit/tests/pieces/test_fallback_mode.py`
-      passes.
+- [x] 2.3 `python3 -B -m unittest -k run_clock -k run_latch -k chain_run scripts/toolkit/tests/pieces/test_fallback_mode.py`
+      passes (33 tests, 2026-12-13; they start processes that the run's own sandbox does not allow, so they
+      were run outside it after the review).
 
 ## 3. Verification on a machine
 
