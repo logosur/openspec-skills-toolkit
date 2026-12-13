@@ -1,0 +1,17 @@
+# Tasks: a reserve run ends at the hour it ends
+
+## 1. Runner
+
+- [ ] 1.1 `execute` takes `clock` and reads it after each attempt (D1).
+
+## 2. Tests (`RunClockTests`, names starting with `test_run_clock_`)
+
+- [ ] 2.1 One test per scenario of R1. Each fails without 1.1.
+- [ ] 2.2 The tests that call `execute` directly pass a fixed clock (D2).
+- [ ] 2.3 `python3 -B -m unittest -k run_clock -k run_latch -k chain_run scripts/toolkit/tests/pieces/test_fallback_mode.py`
+      passes.
+
+## 3. Verification on a machine
+
+- [ ] 3.1 [prod-verify] A real run of more than ten minutes: its `ended_at` is later than its `started_at`, and the state
+      is fresh right after it.
