@@ -4004,6 +4004,101 @@ class GatePromptTests(GateBase):
         self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl')))
 
 
+class GateSwitchTests(GateBase):
+    """The resume after an account switch is never held (change fallback-switch-resume)."""
+
+    SWITCH = "TASK_ID = 'resume-task'\nREVIVE_TASK_ID = 'revive-task'\n\n\ndef rescue_due():\n    return {due!r}\n"
+
+    def setUp(self):
+        super().setUp()
+        self.script = os.path.join(self.tmp, 'synthetic-account-switch')
+        self.install_switch(None)
+        self.configure()
+        self.activate()
+
+    def configure(self, **extra):
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'},
+                         'held_prompt_prefixes': ['<scheduled-task'], **extra})
+
+    def install_switch(self, due=None, text=None):
+        with open(self.script, 'w') as fh:
+            fh.write(self.SWITCH.format(due=due) if text is None else text)
+
+    def task(self, name, **extra):
+        return self.hook(prompt=f'<scheduled-task name="{name}" file="x">\nsynthetic brief', origin=None,
+                         env={'FALLBACK_MODE_ACCOUNT_SWITCH': self.script}, **extra)
+
+    def call(self, tool, tool_input=None, **extra):
+        out = self.hook(event='PreToolUse', tool=tool, tool_input=tool_input, **extra)
+        return out and out['hookSpecificOutput']['permissionDecisionReason']
+
+    def held(self):
+        return os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl'))
+
+    def test_gate_switch_the_resume_task_passes(self):
+        self.assertIsNone(self.task('resume-task'))
+        self.assertFalse(self.held())
+
+    def test_gate_switch_the_revive_task_passes_while_a_switch_waits_for_its_rescue(self):
+        self.install_switch({'event': '1', 'due_in': 0})
+        self.assertIsNone(self.task('revive-task'))
+        self.assertFalse(self.held())
+
+    def test_gate_switch_the_revive_task_is_held_with_nothing_to_rescue(self):
+        self.assertEqual(self.task('revive-task')['decision'], 'block')
+        self.assertTrue(self.held())
+
+    def test_gate_switch_another_scheduled_task_is_held_during_a_switch(self):
+        self.install_switch({'event': '1', 'due_in': 0})
+        self.assertEqual(self.task('synthetic-task')['decision'], 'block')
+        self.assertEqual(self.task('resume-task-2')['decision'], 'block')
+
+    def test_gate_switch_without_a_usable_script_the_task_is_held(self):
+        errors = os.path.join(self.state_dir, 'errors.log')
+        os.unlink(self.script)
+        self.assertEqual(self.task('resume-task')['decision'], 'block')
+        self.assertFalse(os.path.exists(errors))
+        self.install_switch(text='raise RuntimeError("synthetic failure")\n')
+        self.assertEqual(self.task('resume-task')['decision'], 'block')
+        with open(errors) as fh:
+            self.assertIn('synthetic failure', fh.read())
+
+    def test_gate_switch_its_turn_has_no_budget_and_no_subagents(self):
+        self.configure(handoff_max_calls=2)
+        self.task('resume-task')
+        for _ in range(5):
+            self.assertIsNone(self.call('Bash', {'command': 'true'}))
+        self.assertIn('subagents', self.call('Agent', {'prompt': 'x'}))
+
+    def test_gate_switch_a_typed_prompt_brings_the_budget_back(self):
+        self.configure(handoff_max_calls=2)
+        self.task('resume-task')
+        self.hook(prompt='synthetic question')
+        self.assertIsNone(self.call('Bash', {'command': 'true'}))
+        self.assertIsNone(self.call('Bash', {'command': 'true'}))
+        self.assertIn('budget is spent', self.call('Bash', {'command': 'true'}))
+
+    def test_gate_switch_the_marked_message_goes_out_uncounted(self):
+        for tool in ('SendMessage', 'mcp__synthetic__send_message'):
+            with self.subTest(tool=tool):
+                self.assertIsNone(self.call(tool, {'message': '[cambio de cuenta] synthetic resume'}))
+        self.assertEqual(self.session_files(), [])
+
+    def test_gate_switch_any_other_message_is_refused(self):
+        for message in ('synthetic, about [cambio de cuenta]', '', None, ['[cambio de cuenta]']):
+            with self.subTest(message=message):
+                self.assertIn('no message goes to a session outside plan_projects',
+                              self.call('mcp__synthetic__send_message', {'message': message}))
+
+    def test_gate_switch_the_installed_script_has_what_the_gate_asks(self):
+        code = ('from fallback_mode import reader\n'
+                f'm = reader.load_account_switch({str(REPO_ROOT / "global/scripts/account-switch")!r})\n'
+                'print(m.TASK_ID, m.REVIVE_TASK_ID, m.rescue_due())\n')
+        env = self.env(PYTHONPATH=str(REPO_ROOT / 'global/scripts/lib'))
+        out = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(out.stdout.split(), ['account-switch-resume', 'reanimar-supervisoras', 'None'], out.stderr)
+
+
 class GateDesktopTests(GateBase):
     def test_gate_desktop_denies_subagents_and_session_creation_with_the_run_command(self):
         self.activate()
