@@ -53,5 +53,5 @@ cloud. `T` stands for `scripts/toolkit/tests/pieces/test_fallback_mode.py`.
   and `held-<episode>.jsonl` holds no watcher notice.
   - Done 2026-12-13: episode 4 — the supervisor outside `plan_projects` got its hand-off turn from the watcher's
     `FALLBACK 4` notice; `held-4.jsonl` (23 entries: scheduled tasks and task notices) holds no watcher notice.
-- [ ] 5.2 **[prod-verify]** A run with the machine's credential file: it signs in and ends with its `RESULT:` line;
+- [x] 5.2 **[prod-verify]** A run with the machine's credential file: it signs in and ends with its `RESULT:` line;
   `status` says `provider ok`.

@@ -86,7 +86,7 @@ scripts.toolkit.tests.pieces.test_fallback_mode`); the whole suite runs in the c
 
 ## 8. On the real machine, after install
 
-- [ ] 8.1 [prod-verify] `fallback-mode doctor` and `fallback-mode status` on the real config with two real reserve
+- [x] 8.1 [prod-verify] `fallback-mode doctor` and `fallback-mode status` on the real config with two real reserve
   plans: each provider shows its state, and a missing credential file shows `no credential (skipped)`.
 - [ ] 8.2 [prod-verify] `claude-fallback --provider <name>` against each real provider with the real CLI: a one-line
   answer from each, with the base URL, models and credential of that provider only.
