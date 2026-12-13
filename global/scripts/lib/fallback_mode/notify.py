@@ -58,9 +58,9 @@ def texts(kind: str, reason=None, extra=None, service: bool = False) -> tuple[st
                                                   'waits: nothing moves to another provider or to the plan.')
     if kind == 'credential-rejected':
         return ('Reserve provider rejected the credential',
-                'A reserve run ended because the reserve provider did not accept its credential. Every reserve run '
-                'ends the same way until the credential is fixed: the work waits. `fallback-mode status` names the '
-                'run and `fallback-mode doctor` checks the credential.')
+                'A reserve provider did not accept its credential. Runs go on to the next provider of the chain; '
+                'with none left they end blocked until the credential is fixed. `fallback-mode status` names the '
+                'provider and the run and `fallback-mode doctor` checks the credential.')
     if kind == 'credit-back':
         return ('Reserve provider answers again', 'The reserve provider answered a run again. Queued runs can start.')
     return ('Reserve provider answers again', 'Queued runs can start.')

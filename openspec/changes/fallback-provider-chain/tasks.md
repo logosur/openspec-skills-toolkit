@@ -94,7 +94,11 @@ scripts.toolkit.tests.pieces.test_fallback_mode`); the whole suite runs in the c
 - [ ] 8.4 [prod-verify] One real episode in which the first provider runs out: the same run is served by the second,
   and the first is tried again after its retry time.
 
-## 9. Not done, by decision
+## 9. Passing a run on after a rejected credential (R12)
 
-- [ ] 9.1 Passing a run on when a provider **rejects its credential** (401, 403) is not implemented: such a run still
-  ends `blocked credential` and names the provider (design, Limits). Only a refusal for credit passes on.
+- [x] 9.1 A provider that rejects the run's credential passes the same run on (design D9): `runner.py` (the loop,
+  `rejected_by`, the ending), `state.py` (one rejection per provider), `chain.py` (`credential_rejected`, no way back
+  for that run), `runs.py`, `cli.py` (records, `status`, `doctor`), `notify.py` (the notice text). Tests in `T`,
+  `ProviderChainRunTests`: `test_chain_run_a_rejected_credential_passes_the_same_run_on_at_once`,
+  `test_chain_run_every_provider_rejecting_ends_blocked_credential_naming_each`,
+  `test_chain_run_a_rejection_with_the_others_out_of_credit_waits_without_starting_again`.

@@ -9,6 +9,8 @@ A provider's `status`:
     not_configured  no base URL or no model
     no_credential   `auth` names a file that is missing, empty or unreadable (only in a `providers` chain): skipped
     latched         out of credit (or failed runs), waiting for its retry time
+    credential_rejected  set by `mark_rejected` only: it rejected the credential of the run in hand, so that run does
+                    not go back to it while the rejection stands
     probe           its latch has expired: one run at a time may try it again
     down            its health probe said it is not answering
     unknown         never probed yet
@@ -63,6 +65,24 @@ def states(cfg: dict, stored: dict, now: float) -> list[dict]:
     return out
 
 
+def rejected_providers() -> set:
+    """The providers whose rejection of the credential still stands: no run of theirs has signed in since."""
+    return {row.get('provider') for row in S.rejections(S.credential_rejected()) if row.get('provider')}
+
+
+def still_rejected(rejected_by) -> list[str]:
+    """The names of a run's `rejected_by` whose rejection still stands: that run is not started on them."""
+    standing = rejected_providers()
+    return [name for name in rejected_by or [] if name in standing]
+
+
+def mark_rejected(entries: list[dict], names) -> list[dict]:
+    """`entries` with the named providers as `credential_rejected`, unless they are unusable for another reason."""
+    return [dict(entry, status='credential_rejected')
+            if entry['name'] in names and entry['status'] in ('ok', 'unknown', 'probe', 'down') else entry
+            for entry in entries]
+
+
 def waiting(entries: list[dict]) -> bool:
     """True when the work waits for a provider's credit: every provider is latched, or cannot be used for want of a
     configuration or a credential, and at least one is latched."""
@@ -72,10 +92,11 @@ def waiting(entries: list[dict]) -> bool:
 
 def credential_blocked(entries: list[dict]) -> bool:
     """True when no provider can be used and the only reasons are configuration and credentials, at least one of them
-    a missing credential: a run started then ends blocked for the credential, so the owner sees it. A provider that
-    is merely out of credit or not answering never makes a run end this way: the work waits for it."""
-    return (any(entry['status'] == 'no_credential' for entry in entries)
-            and all(entry['status'] in ('no_credential', 'not_configured') for entry in entries))
+    a missing or rejected credential: a run then ends blocked for the credential, so the owner sees it. A provider
+    that is merely out of credit or not answering never makes a run end this way: the work waits for it."""
+    refused = ('no_credential', 'credential_rejected')
+    return (any(entry['status'] in refused for entry in entries)
+            and all(entry['status'] in refused + ('not_configured',) for entry in entries))
 
 
 def pick(cfg: dict, stored: dict, now: float, run_id=None, exclude=()):
@@ -114,6 +135,8 @@ def describe(entry: dict, stamp) -> str:
         return 'not configured'
     if status == 'no_credential':
         return 'no credential (skipped)'
+    if status == 'credential_rejected':
+        return 'credential rejected'
     if status == 'down':
         return 'not answering'
     latch = entry['latch'] or {}
@@ -139,15 +162,16 @@ def dispatch_pick(cfg: dict, stored: dict, rows: list[dict], row: dict, now: flo
     expired latch lets this run go as its probe (the oldest pending run, one at a time per provider; `latest()` reads
     the state again because a run started in this pass may already have taken the probe). A provider waiting out a
     latch, down or not yet probed is passed over; when no provider can be used only because credentials are missing,
-    the run starts all the same and ends blocked for the credential (R3), so the owner sees it."""
-    entries = states(cfg, stored, now)
+    the run starts all the same and ends blocked for the credential (R3), so the owner sees it. A provider that
+    rejected this run's credential is passed over while that rejection stands."""
+    entries = mark_rejected(states(cfg, stored, now), still_rejected(row.get('rejected_by')))
     for entry in entries:
         status = entry['status']
         if status == 'probe':
             if not ((in_fallback and entry['ok'] is True) or row.get('immediate')):
                 continue
             fresh = next((e for e in states(cfg, latest(), now) if e['name'] == entry['name']), None)
-            if fresh is None or fresh['status'] != 'probe' or not _probe_allows(fresh['latch'], rows, row):
+            if fresh is None or fresh['status'] != 'probe' or not _probe_allows(fresh['latch'], rows, row, entry['name']):
                 continue
             return entry
         if status == 'ok' and (in_fallback or row.get('immediate')):
@@ -157,12 +181,13 @@ def dispatch_pick(cfg: dict, stored: dict, rows: list[dict], row: dict, now: flo
     return None
 
 
-def _probe_allows(latch, rows, row) -> bool:
+def _probe_allows(latch, rows, row, name) -> bool:
     """Under an expired latch exactly one pending run may start: the one already released while it is still active,
-    else the oldest pending run (`rows` is in queue order)."""
+    else the oldest pending run that may start on `name` (`rows` is in queue order)."""
     released = (latch or {}).get('probe')
     if not released:
-        return row['id'] == next((other['id'] for other in rows if other.get('status') == 'pending'), None)
+        return row['id'] == next((other['id'] for other in rows if other.get('status') == 'pending'
+                                  and name not in still_rejected(other.get('rejected_by'))), None)
     if released == row['id']:
         return True
     return not any(other['id'] == released and other.get('status') in ('pending', 'running', 'settling')
