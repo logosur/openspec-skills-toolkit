@@ -30,6 +30,10 @@ cloud. `T` stands for `scripts/toolkit/tests/pieces/test_fallback_mode.py`.
   name, and hides every credential name from the hook commands. Check: 2.1 and the `test_launcher_` credential tests.
 - [ ] 2.3 Keep the credential out of a run's own commands (design D3): a CLI-level mechanism proven with the real CLI
   (`LauncherContextRealCliTests`), e.g. a command that prints its environment through a script in the clone.
+  Written, not run: `test_launcher_real_cli_a_runs_own_commands_do_not_inherit_the_credential` and its control
+  `test_launcher_real_cli_the_credential_detector_fails_with_a_name_the_cli_does_not_withhold`. The launcher is not
+  changed (design D3, F7). The class cannot run from inside a reserve run (design, Limits): run both outside one, on
+  the installed CLI, and tick when the first passes and the second shows the leak.
 
 ## 3. Honest status (R3) and the notice (R4)
 

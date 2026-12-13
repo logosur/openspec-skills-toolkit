@@ -37,8 +37,7 @@ Three faults, all measured on the machine:
 
 ## Out of scope
 
-- The CLI's own Bash tool inherits the CLI's environment. A run's commands are limited by the gate's allow-list (no
-  `$`, no `env`, no `printenv`), but a script the run writes in its clone and runs with `python3` can still read its
-  own environment, as it could before under the other name. Closing that needs a CLI-level mechanism that was not
-  verified here (see `design.md`, D3).
+- A run's own commands and the credential (see `design.md`, D3): the installed CLI starts them without its credential
+  variables, so the launcher is not changed for it. The real-CLI tests that pin it are written and have not run,
+  because they cannot run from inside a reserve run: task 2.3 stays open.
 - Installing, the live episode and the real provider: the owner checks them after installing.
