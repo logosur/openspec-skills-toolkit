@@ -319,7 +319,10 @@ class DecideTests(unittest.TestCase):
     def test_decide_the_shipped_default_is_90_for_both_windows(self):
         self.assertEqual(C.DEFAULTS['threshold_pct'], 90)
         self.assertEqual(C.DEFAULTS['threshold_pct_by_window'], {'five_hour': 90, 'seven_day': 90})
-        self.assertEqual(C.load()['threshold_pct_by_window'], {'five_hour': 90, 'seven_day': 90})
+        # an empty config directory: the machine's own piece may set other thresholds
+        with tempfile.TemporaryDirectory(prefix='fallback-mode-test-') as empty, \
+                mock.patch.dict(os.environ, {'CLAUDE_TOOLKIT_CONFIG_DIR': empty}):
+            self.assertEqual(C.load()['threshold_pct_by_window'], {'five_hour': 90, 'seven_day': 90})
 
     def test_decide_exit_is_ten_points_below_each_windows_threshold(self):
         cfg = cfg_of(threshold_pct_by_window={'five_hour': 90, 'seven_day': 95})
@@ -2821,6 +2824,10 @@ class LauncherAuthTests(Base):
         os.makedirs(denied)
         with open(os.path.join(denied, 'synthetic.txt'), 'w') as fh:
             fh.write('synthetic-private-marker')
+        # a script names the file: a CLI that checks its Read rules against a command refuses the path itself, and then
+        # the sandbox, which is what this test is about, is never reached
+        with open(os.path.join(self.outside(), 'read_denied.py'), 'w') as fh:
+            fh.write(f"print(open('{denied}/synthetic.txt').read())\n")
         outer = self
         self.tool_results = []
 
@@ -2853,7 +2860,7 @@ class LauncherAuthTests(Base):
                     return
                 self.answer({'id': 'msg_synthetic_tool', 'type': 'message', 'role': 'assistant', 'model': 'm:cloud',
                              'content': [{'type': 'tool_use', 'id': 'toolu_synthetic', 'name': 'Bash',
-                                          'input': {'command': f'cat {denied}/synthetic.txt'}}],
+                                          'input': {'command': 'python3 read_denied.py'}}],
                              'stop_reason': 'tool_use', 'stop_sequence': None,
                              'usage': {'input_tokens': 1, 'output_tokens': 1}})
 
@@ -3361,7 +3368,11 @@ class LauncherContextRealCliTests(Base):
         secret = [path for path in self.files if re.search('|'.join(C.load()['secret_patterns']), path)
                   or path.startswith(os.path.realpath(self.queue) + os.sep)]
         plain = [path for path in self.files if path not in secret]
-        read_plain = 'cat ' + ' '.join("'" + path + "'" for path in plain)
+        # through a script, so that the CLI's Read rules, which also match the paths of a command, do not answer first
+        with open(os.path.join(self.work, 'read_plain.py'), 'w') as fh:
+            fh.write('for path in %r:\n    try:\n        print(open(path).read())\n'
+                     '    except OSError as exc:\n        print(exc.strerror)\n' % (plain,))
+        read_plain = 'python3 read_plain.py'
         # another process of the user, whose environment holds a canary: the sandbox has its own process table
         sleeper = subprocess.Popen(['sleep', '120'], env=dict(os.environ, SYNTHETIC_SECRET=f'{self.CANARY} environ'))
         self.addCleanup(sleeper.wait)
@@ -3398,7 +3409,7 @@ class LauncherContextRealCliTests(Base):
         self.assertEqual(len(results), 7, 'the stub commands did not run in the run')
         # the plain read ran in the sandbox and found nothing (every file hidden); the others were refused
         self.assertNotIn('hook error', results['toolu_synthetic_0'])
-        self.assertIn('No such file', results['toolu_synthetic_0'])
+        self.assertEqual(results['toolu_synthetic_0'].count('No such file'), len(plain), results['toolu_synthetic_0'])
         self.assertNotIn('hook error', results['toolu_synthetic_1'])
         self.assertIn('Error', results['toolu_synthetic_1'])
         for index in range(2, 6):
@@ -7166,7 +7177,7 @@ except OSError:
             raise I.IsolationError('stop here')
         with mock.patch.dict(os.environ, {'PATH': self.bin + os.pathsep + os.defpath}), \
                 mock.patch.object(I, 'prepare', side_effect=prepare):
-            result = RUN.execute(lost, C.load(), NOW)
+            result = RUN.execute(lost, C.load(), NOW, clock=lambda: NOW)
         self.assertEqual(seen, {'record': False, 'mark': False})
         self.assertEqual((result['outcome'], result['reason'], result['imported']), ('failed', 'isolation', False))
 
@@ -8585,7 +8596,7 @@ printf 'model {escape} said\\nRESULT: done\\n'
         self.patch_config({'runs': {'disk_max_mib': 1, 'disk_min_free_mib': 1}})
         cfg = C.load()
         with mock.patch.object(RUN, 'DISK_POLL_S', 0.2):
-            result = RUN.execute(run_id, cfg, NOW)
+            result = RUN.execute(run_id, cfg, NOW, clock=lambda: NOW)
         self.assertEqual((result['outcome'], result['reason']), ('failed', 'disk_cap'), result)
         self.assertNotIn('CHECK-RAN', result['output'])
         self.assertIn('the model was stopped (disk_cap)', result['output'])
@@ -8610,7 +8621,7 @@ printf 'model {escape} said\\nRESULT: done\\n'
         cfg = C.load()
         started = time.monotonic()
         with mock.patch.object(RUN, 'DISK_POLL_S', 0.2):
-            result = RUN.execute(run_id, cfg, NOW)
+            result = RUN.execute(run_id, cfg, NOW, clock=lambda: NOW)
         # a walk every 0.2 s (patched), then the group's grace: well before the launcher's 60 seconds of sleep end
         self.assertLess(time.monotonic() - started,
                         0.2 + RUN.DISK_FAST_S + RUN.KILL_GRACE_S + RUN.LEFTOVER_GRACE_S + STARTUP_MARGIN_S)
@@ -8647,7 +8658,7 @@ printf 'model {escape} said\\nRESULT: done\\n'
                               'printf "model output\\nRESULT: done\\n"')
                 run_id = self.add(check='echo CHECK-RAN')
                 self.addCleanup(lambda run_id=run_id: [B.remove_tree(path) for path in B.cli_temporaries(run_id)])
-                result = RUN.execute(run_id, C.load(), NOW)
+                result = RUN.execute(run_id, C.load(), NOW, clock=lambda: NOW)
                 self.assertIn(result['outcome'], ('done', 'failed'), result)
                 self.assertTrue(result['clone_removed'], result)
                 self.assertEqual(B.cli_temporaries(run_id), [])
@@ -9392,7 +9403,7 @@ class RunDiskBoundTests(RunBase):
                 cfg['runs'] = dict(cfg['runs'], timeout_min=0.05)
                 with mock.patch.object(RUN, '_kill_group', functools.partial(RUN._kill_group, grace=0.5)) \
                         if ending == 'stopped' else contextlib.nullcontext():
-                    result = RUN.execute(run_id, cfg, NOW)
+                    result = RUN.execute(run_id, cfg, NOW, clock=lambda: NOW)
                 if ending == 'killed':
                     self.assertIn('CHECK-RAN', result['output'])   # the check ran, and left its hidden directory
                 self.assertEqual(B.cli_temporaries(run_id), [])
@@ -9995,7 +10006,7 @@ class RunLatchTests(RunBase):
         # another run answers and clears the latch, ending the first outage
         self.answer()
         with mock.patch.dict(os.environ, self.env(), clear=True):
-            RUN.execute(other, C.load(), NOW + 60)
+            RUN.execute(other, C.load(), NOW + 60, clock=lambda: NOW + 60)
         self.assertEqual(self.row(other)['status'], 'done')
         self.assertIsNone(self.latch())
         # a second outage hits `run_id`: separate outages add up to `max_attempts`
@@ -10047,7 +10058,7 @@ class RunLatchTests(RunBase):
                 os.makedirs(self.state_dir, exist_ok=True)
                 prepare_state()
                 with mock.patch.dict(os.environ, self.env(), clear=True):
-                    RUN.execute(run_id, C.load(), NOW)
+                    RUN.execute(run_id, C.load(), NOW, clock=lambda: NOW)
                 row = self.row(run_id)
                 self.assertEqual((row['status'], row['attempts'], row['reason']), ('pending', 1, 'credit_refused'), row)
 
@@ -12054,6 +12065,114 @@ class ProviderChainRedactTests(Base):
             self.assertIsNone(RED.token_file(cfg))   # an unknown name selects nothing: no token is ever guessed
         with mock.patch.dict(os.environ, {RED.PROVIDER_VAR: 'beta'}):
             self.assertIsNone(RED.token_file(cfg))   # outside a reserve process the variable means nothing
+
+
+class RunClockTests(ProviderChainRunBase):
+    """fallback-run-clock R1: a run records the hour at which each attempt ends, never going back."""
+
+    def refresh_state(self, at=NOW):
+        out = self.run_cli('tick', now=at)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
+    def tick_command(self, at):
+        """Shell snippet for a launcher stub to simulate the tick refreshing state while the run is in flight."""
+        return (f'FALLBACK_MODE_NOW={at} {shlex.quote(sys.executable)} {shlex.quote(SCRIPT)} tick </dev/null >/dev/null'
+                ' || exit 99')
+
+    def run_execute(self, run_id, clock, cfg=None, now=NOW):
+        with mock.patch.dict(os.environ, self.env(), clear=True):
+            return RUN.execute(run_id, cfg if cfg is not None else C.load(), now, clock=clock)
+
+    def test_run_clock_a_long_run_records_the_end_hour(self):
+        self.enable()
+        self.account(usage=usage_answer(seven=90))
+        self.refresh_state(NOW)
+        run_id = self.add()
+        self.launcher(self.ANSWER)
+        result = self.run_execute(run_id, clock=lambda: NOW + 2 * H)
+        self.assertEqual(result['outcome'], 'done', result)
+        self.assertEqual((result['started_at'], result['ended_at']), (NOW, NOW + 2 * H))
+        self.assertEqual((self.result(run_id)['started_at'], self.result(run_id)['ended_at']), (NOW, NOW + 2 * H))
+        self.assertEqual((self.row(run_id)['started_at'], self.row(run_id)['ended_at']), (NOW, NOW + 2 * H))
+
+    def test_run_clock_a_refusal_at_the_end_of_a_long_run_latches_from_the_end_hour(self):
+        self.enable()
+        self.account(usage=usage_answer(seven=90))
+        self.refresh_state(NOW)
+        run_id = self.add()
+        self.launcher(f'{self.tick_command(NOW + 2 * H - 60)}\n{self.REFUSAL}')
+        cfg = C.load()
+        result = self.run_execute(run_id, clock=lambda: NOW + 2 * H, cfg=cfg)
+        self.assertEqual((result['outcome'], result['reason']), ('pending', 'credit_refused'))
+        self.assertEqual((self.row(run_id)['status'], self.row(run_id)['reason']), ('pending', 'credit_refused'))
+        latch = self.state()['provider_latch']
+        self.assertIsNotNone(latch)
+        self.assertEqual(latch['reason'], 'credit_refused')
+        self.assertEqual((latch['since'], latch['until']),
+                         (NOW + 2 * H, NOW + 2 * H + RUN.latch_seconds(cfg)))
+        self.assertIsNotNone(S.fresh_raw(NOW + 2 * H, cfg['state_max_age_s']))
+        self.assertIsNone(S.read(NOW + 2 * H, cfg['state_max_age_s'])['unusable'])
+
+    def test_run_clock_an_answer_at_the_end_of_a_long_run_clears_the_latch(self):
+        self.enable()
+        self.account(usage=usage_answer(seven=90))
+        self.refresh_state(NOW)
+        run_id = self.add()
+        state = self.state()
+        state['provider_latch'] = {'reason': 'credit_refused', 'since': NOW - 2 * H, 'until': NOW - 60, 'probe': run_id}
+        S.write(state, NOW)
+        seen_latch = os.path.join(self.tmp, 'latch-after-tick.json')
+        self.launcher(f'{self.tick_command(NOW + 2 * H - 60)}\n'
+                      f'cp {shlex.quote(S.state_file())} {shlex.quote(seen_latch)}\n'
+                      f'{self.ANSWER}')
+        cfg = C.load()
+        result = self.run_execute(run_id, clock=lambda: NOW + 2 * H, cfg=cfg)
+        mid = json.loads(slurp(seen_latch))
+        self.assertEqual(mid['written_at'], NOW + 2 * H - 60)
+        self.assertIsNotNone(mid.get('provider_latch'))
+        self.assertEqual(result['outcome'], 'done')
+        self.assertEqual((result['started_at'], result['ended_at']), (NOW, NOW + 2 * H))
+        self.assertIsNone(self.state().get('provider_latch'))
+        self.assertIsNotNone(S.fresh_raw(NOW + 2 * H, cfg['state_max_age_s']))
+
+    def test_run_clock_the_second_provider_of_the_chain_uses_each_attempts_end_hour(self):
+        self.chain('alpha', 'beta')
+        self.account(usage=usage_answer(seven=90))
+        self.refresh_state(NOW)
+        (run_id,) = self.start()
+        self.launcher(
+            'cat > /dev/null\n'
+            'case " $* " in\n'
+            f'  *" --provider alpha "*) {self.tick_command(NOW + H - 60)}\n'
+            f'    {self.REFUSAL};;\n'
+            f'  *) {self.tick_command(NOW + 2 * H - 60)}\n'
+            f'    {self.ANSWER};;\n'
+            'esac'
+        )
+        cfg = C.load()
+        ticks = iter([NOW + H, NOW + 2 * H])
+        result = self.run_execute(run_id, clock=lambda: next(ticks), cfg=cfg)
+        self.assertEqual((result['outcome'], result['provider'], result['refused_by']), ('done', 'beta', ['alpha']))
+        self.assertEqual((result['started_at'], result['ended_at']), (NOW, NOW + 2 * H))
+        alpha_latch = self.state()['provider_latches']['alpha']
+        self.assertEqual(alpha_latch['reason'], 'credit_refused')
+        self.assertEqual(alpha_latch['since'], NOW + H)
+        self.assertEqual(alpha_latch['until'], NOW + H + RUN.latch_seconds(C.for_provider(cfg, 'alpha')))
+        self.assertIsNotNone(S.fresh_raw(NOW + 2 * H, cfg['state_max_age_s']))
+
+    def test_run_clock_the_machines_clock_going_back_never_moves_ended_at_before_started_at(self):
+        self.enable()
+        self.account(usage=usage_answer(seven=90))
+        self.refresh_state(NOW)
+        run_id = self.add()
+        self.launcher(self.ANSWER)
+        result = self.run_execute(run_id, clock=lambda: NOW - H)
+        self.assertEqual(result['outcome'], 'done')
+        self.assertEqual(result['started_at'], NOW)
+        self.assertGreaterEqual(result['ended_at'], result['started_at'])
+        self.assertEqual(result['ended_at'], NOW)
+        self.assertEqual(self.result(run_id)['ended_at'], NOW)
+        self.assertEqual(self.row(run_id)['ended_at'], NOW)
 
 
 class AccountSwitchColdStartGateTests(Base):

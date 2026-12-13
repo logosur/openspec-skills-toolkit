@@ -985,13 +985,14 @@ def record_end(refused: bool, reason, now: float, cfg: dict | None = None, provi
     return notice
 
 
-def execute(run_id: str, cfg: dict, now: float) -> dict:
+def execute(run_id: str, cfg: dict, now: float, clock=None) -> dict:
     """Run the model in a private clone of its branch, export and check what it left, import its verified commits
     into a quarantine ref, and atomically record the end (design D9, D15, D17). The only writes to the developer's
     repository are the run's verified objects and that one new ref."""
     data = runs.load(run_id)
     if data.get('status') not in ('pending', 'running'):
         return data
+    clock = clock or paths.now
     base = runs.run_dir(run_id)
     data.update(status='running', started_at=data.get('started_at') or now, runner_pid=os.getpid(), reason=None)
     runs.write_json(runs.metadata_path(run_id), data)
@@ -1100,6 +1101,7 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
             if 'result' in checked:
                 check_exit, check_output = checked['result']
                 check_output = redact(check_output, cfg)
+        now = max(now, clock())
         if reason is None and not credit_refused(structured, cfg) and not found['new_commits'] \
                 and not found['authorship'] and not found['error'] \
                 and not (result_line(stdout_text) or '').startswith('blocked') \
