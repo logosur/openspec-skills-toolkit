@@ -403,7 +403,7 @@ Not held: the `cloud-tests sweep` and `heavy-job sample` lines of the `superviso
 | `.claude/scripts/openspec-list.sh` | List active OpenSpec changes (Markdown + HTML). |
 | `.cursor/commands/`, `.cursor/skills/`, `.cursor/rules/` | The same catalog as a Cursor package (secondary target), kept in parity, exported per project. |
 | `docs/openspec/` | Index, master prompts, GAPS + RUN-LOOP templates, operator notes. |
-| `scripts/` | Repo tooling, never installed: catalog validator, privacy check, their tests and declared exceptions. |
+| `scripts/` | Repo tooling, never installed: catalog validator, privacy check, the refresh of a project's copy of the catalog, their tests and declared exceptions. |
 | `openspec/` | The toolkit's own OpenSpec changes (e.g. `openspec/changes/archive/2026-12-02-global-claude-toolkit/`). It ships no product `openspec/` tree for consuming applications. |
 
 ## Use the catalog in one project only (Cursor or Claude Code)
@@ -415,6 +415,11 @@ into one repository instead, copy `.claude/commands/`, `.claude/skills/` and `do
 **Cursor:** copy `.cursor/commands/`, `.cursor/skills/`, `.cursor/rules/` and `docs/openspec/` into the
 target repo (or use `/exporta-spec`), and add a project-stack rule there (e.g.
 `.cursor/rules/01-project-stack-quality-gate.mdc`).
+
+**Keeping those copies up to date:** a copy ages. From this repository, `python3 -m scripts.catalog_copies list` says
+which repositories next to it hold one and how old it is; `plan --target DIR` says what would change and
+`apply --target DIR` updates it. Only files that are an earlier version of the toolkit are replaced: what the project
+adapted stays, nothing is deleted and nothing is committed. `/exporta-spec` follows these same steps.
 
 In both cases install the [OpenSpec CLI](https://github.com/Fission-AI/OpenSpec) and keep `openspec/`
 in the application repo.

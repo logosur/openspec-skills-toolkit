@@ -103,7 +103,7 @@ Folders not covered by the sections above. Every skill folder must be named some
 | [`30-openspec-anti-hallucination/`](30-openspec-anti-hallucination/SKILL.md) | Never invent implementation details: verify them or mark them NOT VERIFIABLE. |
 | [`40-openspec-safe-apply/`](40-openspec-safe-apply/SKILL.md) | Keep the APPLY step inside its scope and close it only with evidence. |
 | [`comando-verificar/`](comando-verificar/SKILL.md) | Deep combinatorial verification with a matrix artifact — forms, services, casuistics. |
-| [`exporta-spec/`](exporta-spec/SKILL.md) | Export a command, skill or rule bundle to every OpenSpec project under `PROJECTS_BASE`. |
+| [`exporta-spec/`](exporta-spec/SKILL.md) | Update the copy of the catalog that other projects keep, without touching what each one adapted. |
 | [`harness-spec/`](harness-spec/SKILL.md) | Persistent, re-runnable test harness for a spec/change plus an independent supervisor agent. |
 | [`multiagente/`](multiagente/SKILL.md) | Unattended multi-agent execution of a specified task. |
 | [`openspec-anti-hallucination/`](openspec-anti-hallucination/SKILL.md) | **Deprecated alias** of `30-openspec-anti-hallucination` (not model-invocable; kept so old references resolve). |

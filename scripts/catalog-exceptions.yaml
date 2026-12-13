@@ -19,9 +19,6 @@ claude_only_skills:
     reason: Cursor ships it as a rule (.cursor/rules/openspec-fix-changes-gitignore.mdc); Claude Code has no rules, so the content is folded into a skill.
 
 description_divergence:
-  - kind: command
-    name: exporta-spec
-    reason: Cursor exports command, skill and rule bundles; Claude Code has no rules, so its description names commands and skills only.
   - kind: skill
     name: exporta-spec
     reason: Cursor exports command, skill and rule bundles; Claude Code has no rules, so its description names commands and skills only.
