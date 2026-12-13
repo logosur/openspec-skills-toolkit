@@ -2658,16 +2658,18 @@ def audit_app_init(event, lines):
     title = "la app cargó todas las sesiones al abrir la cuenta nueva"
     start = logout_moment(event, lines) or event["at"] - LOGOUT_BEFORE
     target = list(event["to"])
+    # The app also logs "Loaded 0 persisted sessions" for the same account in other folders: only this one counts.
+    folder = os.path.normpath(os.path.join(APP_SESSIONS, *target))
     loaded = next(
         ((idx, at, int(m.group(1)), int(m.group(3) or 0))
          for idx, (at, text) in enumerate(lines) for m in [APP_LOADED.search(text)]
-         if m and os.path.normpath(m.group(2)).split(os.sep)[-2:] == target and start <= at <= event["at"] + TASKS_AFTER),
+         if m and os.path.normpath(m.group(2)) == folder and start <= at <= event["at"] + TASKS_AFTER),
         None,
     )
     if loaded is not None:
         idx, at, opened, archived = loaded
         if archived > 0 and not any(
-            m and os.path.normpath(m.group(1)).split(os.sep)[-2:] == target
+            m and os.path.normpath(m.group(1)) == folder
             for _, text in lines[idx + 1:] for m in [APP_DEFERRED.search(text)]
         ):
             return _check("app_init", title, "unknown", ["la app aún no ha cargado las archivadas"])

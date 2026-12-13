@@ -2404,12 +2404,12 @@ class AccountSwitchTest(unittest.TestCase):
         self.rc_log(
             self.rc_off('local_s2'), self.rc_on('local_s2', 40),
             (70, '[info] [LocalSessionManager] Initialization succeeded — accountId=c, orgId=d, existingSessions=99'),
-            (61, '[info] Loaded 1 persisted sessions from /fake/sessions/c/d '
+            (61, f'[info] Loaded 1 persisted sessions from {self.app}/c/d '
                  '(2 archived deferred, 1 of them unopened; hint used)'),
             (61, '[info] [LocalSessionManager] Initialization succeeded — accountId=c, orgId=d, existingSessions=1'),
-            (56, '[info] Loaded 0 persisted sessions from /fake/sessions/c/d '
+            (56, f'[info] Loaded 0 persisted sessions from {self.app}/c/d '
                  '(2 archived deferred, 1 of them unopened; hint used)'),
-            (39, '[info] Loaded 1 deferred archived sessions from /fake/sessions/c/d (after_active, 120 ms)'),
+            (39, f'[info] Loaded 1 deferred archived sessions from {self.app}/c/d (after_active, 120 ms)'),
         )
         code, out, _ = self.audit(items, '--json')
         check = next(c for c in json.loads(out)['checks'] if c['check'] == 'app_init')
@@ -2420,7 +2420,7 @@ class AccountSwitchTest(unittest.TestCase):
         items = self.audit_scene()
         self.rc_log(
             self.rc_off('local_s2'), self.rc_on('local_s2', 40),
-            (61, '[info] Loaded 1 persisted sessions from /fake/sessions/c/d (hint used)'),
+            (61, f'[info] Loaded 1 persisted sessions from {self.app}/c/d (hint used)'),
         )
         code, out, _ = self.audit(items, '--json')
         check = next(c for c in json.loads(out)['checks'] if c['check'] == 'app_init')
@@ -2438,7 +2438,7 @@ class AccountSwitchTest(unittest.TestCase):
         items = self.audit_scene()
         self.rc_log(
             self.rc_off('local_s2'), self.rc_on('local_s2', 40),
-            (61, '[info] Loaded 2 persisted sessions from /fake/sessions/a/b (hint used)'),
+            (61, f'[info] Loaded 2 persisted sessions from {self.app}/a/b (hint used)'),
         )
         code, out, _ = self.audit(items, '--json')
         check = next(c for c in json.loads(out)['checks'] if c['check'] == 'app_init')
@@ -2448,13 +2448,25 @@ class AccountSwitchTest(unittest.TestCase):
         items = self.audit_scene()
         self.rc_log(
             self.rc_off('local_s2'), self.rc_on('local_s2', 40),
-            (61, '[info] Loaded 1 persisted sessions from /fake/sessions/c/d '
+            (61, f'[info] Loaded 1 persisted sessions from {self.app}/c/d '
                  '(1 archived deferred, 1 of them unopened; hint used)'),
         )
         code, out, _ = self.audit(items, '--json')
         check = next(c for c in json.loads(out)['checks'] if c['check'] == 'app_init')
         self.assertEqual((code, check['status']), (2, 'unknown'), check)
         self.assertEqual(check['details'], ['la app aún no ha cargado las archivadas'])
+
+    def test_audit_loaded_ignores_the_same_account_in_another_folder_of_the_app(self):
+        items = self.audit_scene()
+        self.rc_log(
+            self.rc_off('local_s2'), self.rc_on('local_s2', 40),
+            (65, f'[info] Loaded 0 persisted sessions from {self.app}-other-mode/c/d'),
+            (61, f'[info] Loaded 2 persisted sessions from {self.app}/c/d (0 archived deferred, 0 of them unopened)'),
+        )
+        code, out, _ = self.audit(items, '--json')
+        check = next(c for c in json.loads(out)['checks'] if c['check'] == 'app_init')
+        self.assertEqual((code, check['status']), (0, 'ok'), check)
+        self.assertTrue(check['details'][0].startswith('2 sesiones abiertas y 0 archivadas cargadas a las '), check)
 
     def test_sidebar_plan_lists_what_to_create_and_says_when_it_cannot_tell(self):
         self.audit_scene()
