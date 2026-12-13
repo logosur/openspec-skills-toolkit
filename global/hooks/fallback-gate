@@ -1482,6 +1482,52 @@ def usable_fallback(current, now, session=None):
     return S.in_fallback(current, now, session)
 
 
+def cold_start_stopped_task_decision(payload, now):
+    """During `resume_admission.cold_start_min` (default 15) after an account switch to a low-cap plan, hold
+    `<task-notification>` with `<status>stopped</status>` for any session not yet admitted by `account-switch`,
+    journaling it like fallback mode so it does not open a cold-cache turn."""
+    if os.environ.get('CLAUDE_FALLBACK_RUN') == '1':
+        return False
+    prompt = payload.get('prompt')
+    if not isinstance(prompt, str) or '<task-notification' not in prompt or '<status>stopped</status>' not in prompt:
+        return False
+    ra = load_checked('account-switch', {'resume_admission': {}}).get('resume_admission')
+    ra = ra if isinstance(ra, dict) else {}
+    enabled = ra['enabled'] if isinstance(ra.get('enabled'), bool) else True
+    cold = ra.get('cold_start_min')
+    cold_min = float(cold) if isinstance(cold, (int, float)) and not isinstance(cold, bool) and cold >= 0 else 15.0
+    if not enabled or cold_min <= 0:
+        return False
+    state_dir = os.environ.get('ACCOUNT_SWITCH_STATE') or os.path.join(paths.claude_dir(), 'state', 'account-switch')
+    try:
+        with open(os.path.join(state_dir, 'event.json')) as fh:
+            event = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(event, dict) or not isinstance(event.get('at'), (int, float)):
+        return False
+    age = now - float(event['at'])
+    if age < 0 or age > cold_min * 60:
+        return False
+    adm = event.get('admission') if isinstance(event.get('admission'), dict) else None
+    if adm is not None:
+        low_cap = bool(adm.get('low_cap', True))
+    elif 'low_cap_plan' in event:
+        low_cap = bool(event['low_cap_plan'])
+    else:
+        low_cap = True
+    if not low_cap:
+        return False
+    session = payload.get('session_id') or 'unknown'
+    admitted = set((adm or {}).get('admitted') or []) | set((adm or {}).get('admitted_cli') or [])
+    if session in admitted:
+        return False
+    journal(payload, f"switch-{event.get('id') or 'recent'}", now)
+    block('Account switch cold-start window (low-cap plan): stopped-task notification is held until '
+          'account-switch admits this session.', 'held-cold-start', session)
+    return True
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -1498,6 +1544,8 @@ def main():
         current = S.read(now, cfg['state_max_age_s'])
         session = payload.get('session_id') or 'unknown'
         if not usable_fallback(current, now, session):
+            if event == 'UserPromptSubmit':
+                cold_start_stopped_task_decision(payload, now)
             return
         if plan_project(session_cwd(payload), cfg):
             return

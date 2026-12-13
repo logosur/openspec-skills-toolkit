@@ -80,6 +80,12 @@ class AccountSwitchTest(unittest.TestCase):
         for d in (self.home, self.queue):
             self.addCleanup(shutil.rmtree, d, True)
         self.queue_bin = ASK_QUEUE
+        # Existing tests run without credentials/usage fixtures; opt out of quota admission in the base fixture
+        # (ResumeAdmissionTest tests admission with the real defaults).
+        cfg_dir = os.path.join(self.home, '.claude', 'toolkit', 'config')
+        os.makedirs(cfg_dir, exist_ok=True)
+        with open(os.path.join(cfg_dir, 'account-switch.json'), 'w') as fh:
+            json.dump({'resume_admission': {'enabled': False}}, fh)
         for name in ('resume.md', 'revive.md'):
             with open(os.path.join(self.tasks, name), 'w') as fh:
                 fh.write('prompt\n')
@@ -2063,7 +2069,7 @@ class AccountSwitchTest(unittest.TestCase):
             shipped = json.load(fh)
         self.assertEqual((shipped['remote'], shipped['sidebar']), (mod.REMOTE, mod.SIDEBAR))
         folder = os.path.join(self.home, '.claude', 'toolkit', 'config')
-        os.makedirs(folder)
+        os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, 'account-switch.json'), 'w') as fh:
             json.dump({'remote': {'per_pass': 1, 'need_pct': 'x', 'skip_on_small_plan': 0, 'max_per_switch': -1},
                        'sidebar': {'apply_grace_min': 45}}, fh)
@@ -2808,6 +2814,121 @@ class SubprojectAccountSwitchTest(unittest.TestCase):
         self.assertNotIn('subproject', found['local_boss'])
         mod = self.module()
         self.assertNotIn('--subproject', mod.questions_text(['x']))
+
+
+class ResumeAdmissionTest(unittest.TestCase):
+    def setUp(self):
+        self.state = tempfile.mkdtemp(prefix='account-switch-adm-state-')
+        self.home = tempfile.mkdtemp(prefix='account-switch-adm-home-')
+        self.addCleanup(shutil.rmtree, self.state, True)
+        self.addCleanup(shutil.rmtree, self.home, True)
+
+    def module(self):
+        spec = importlib.util.spec_from_loader('account_switch_adm',
+                                               importlib.machinery.SourceFileLoader('account_switch_adm', SCRIPT))
+        mod = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(os.environ, {'HOME': self.home, 'ACCOUNT_SWITCH_STATE': self.state}):
+            spec.loader.exec_module(mod)
+        return mod
+
+    def _make_event(self, sessions, at=None):
+        t = (time.time() - 60) if at is None else at
+        ev = {'id': 'ev-adm', 'at': t, 'from': ['a', 'o1'], 'to': ['b', 'o2'],
+              'claimed_by': 'caller', 'claimed_at': t, 'done': False, 'sessions': sessions}
+        os.makedirs(self.state, exist_ok=True)
+        with open(os.path.join(self.state, 'event.json'), 'w') as fh:
+            json.dump(ev, fh)
+        return ev
+
+    def _sessions(self):
+        return [
+            {'sessionId': 'local_s1', 'cliSessionId': 'cli_s1', 'title': 'A worker', 'kind': 'hard'},
+            {'sessionId': 'local_sup1', 'cliSessionId': 'cli_sup1', 'title': 'B supervisor', 'kind': 'watcher'},
+            {'sessionId': 'local_s2', 'cliSessionId': 'cli_s2', 'title': 'C worker', 'kind': 'soft'},
+            {'sessionId': 'local_sup2', 'cliSessionId': 'cli_sup2', 'title': 'D supervisor', 'kind': 'watcher'},
+        ]
+
+    def test_pro_zero_pct_admits_only_two_supervisors_first_and_defers_rest(self):
+        mod = self.module()
+        ev = self._make_event(self._sessions())
+        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_pro'}, 'p@e')), \
+             mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 0}}), \
+             mock.patch.object(mod, 'settled', return_value=False), \
+             mock.patch.object(mod, 'lock_roles', return_value={}):
+            mod.admit_resume(ev)
+        admitted = [s['sessionId'] for s in ev['sessions'] if not s.get('resume_deferred')]
+        deferred = [s['sessionId'] for s in ev['sessions'] if s.get('resume_deferred')]
+        self.assertEqual(admitted, ['local_sup1', 'local_sup2'])
+        self.assertEqual(deferred, ['local_s1', 'local_s2'])
+        for s in ev['sessions']:
+            if s['sessionId'] in deferred:
+                self.assertEqual(s.get('resume_why'), 'cupo')
+
+    def test_pro_at_70_pct_admits_none_and_defers_all_with_reason(self):
+        mod = self.module()
+        ev = self._make_event(self._sessions())
+        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_pro'}, 'p@e')), \
+             mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 70}}), \
+             mock.patch.object(mod, 'settled', return_value=False), \
+             mock.patch.object(mod, 'lock_roles', return_value={}):
+            mod.admit_resume(ev)
+        admitted = [s['sessionId'] for s in ev['sessions'] if not s.get('resume_deferred')]
+        self.assertEqual(admitted, [])
+        self.assertTrue(all(s.get('resume_deferred') and s.get('resume_why') == 'cupo' for s in ev['sessions']))
+
+    def test_max_plan_admits_all_as_before(self):
+        mod = self.module()
+        ev = self._make_event(self._sessions())
+        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_max'}, 'm@e')), \
+             mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 70}}), \
+             mock.patch.object(mod, 'settled', return_value=False), \
+             mock.patch.object(mod, 'lock_roles', return_value={}):
+            mod.admit_resume(ev)
+        self.assertTrue(all(not s.get('resume_deferred') for s in ev['sessions']))
+
+    def test_missing_usage_reading_behaves_like_low_cap_pro(self):
+        mod = self.module()
+        ev = self._make_event(self._sessions())
+        with mock.patch.object(mod, 'cli_profile', return_value=(None, None)), \
+             mock.patch.object(mod, 'usage', return_value=None), \
+             mock.patch.object(mod, 'settled', return_value=False), \
+             mock.patch.object(mod, 'lock_roles', return_value={}):
+            mod.admit_resume(ev)
+        admitted = [s['sessionId'] for s in ev['sessions'] if not s.get('resume_deferred')]
+        self.assertEqual(len(admitted), 2)
+        self.assertEqual(admitted, ['local_sup1', 'local_sup2'])
+
+    def test_audit_does_not_count_deferred_sessions_as_difference(self):
+        mod = self.module()
+        ev = self._make_event(self._sessions())
+        ev['done'] = True
+        for s in ev['sessions']:
+            s['resume_deferred'] = True
+            s['resume_why'] = 'cupo'
+        check = mod.audit_resumed(ev)
+        self.assertEqual(check['status'], 'ok')
+
+    def test_revive_admission_cap_respects_plan_and_30_min_window(self):
+        mod = self.module()
+        self._make_event(self._sessions(), at=time.time() - 300)
+        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_pro'}, 'p@e')), \
+             mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 10}}):
+            cap, note = mod.revive_admission_cap()
+            self.assertEqual(cap, 2)
+            self.assertIsNotNone(note)
+        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_pro'}, 'p@e')), \
+             mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 70}}):
+            cap, _note = mod.revive_admission_cap()
+            self.assertEqual(cap, 0)
+        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_max'}, 'm@e')), \
+             mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 70}}):
+            cap, _note = mod.revive_admission_cap()
+            self.assertIsNone(cap)
+        self._make_event(self._sessions(), at=time.time() - 31 * 60)
+        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_pro'}, 'p@e')), \
+             mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 10}}):
+            cap, _note = mod.revive_admission_cap()
+            self.assertIsNone(cap)
 
 
 class ModuleTest(unittest.TestCase):

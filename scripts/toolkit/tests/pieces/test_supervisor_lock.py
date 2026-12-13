@@ -448,6 +448,9 @@ class TitlesBase(Base):
     def api(self, *rows):
         with open(self.api_file, 'w') as fh:
             json.dump({'sessions': list(rows)}, fh)
+        cache = os.path.join(self.home, '.claude', 'supervisor', 'cloud', 'active.json')
+        if os.path.exists(cache):
+            os.remove(cache)
 
     def api_state(self):
         with open(self.api_file) as fh:
@@ -456,8 +459,11 @@ class TitlesBase(Base):
     def take_lock(self, *extra):
         r = self.run_cli('acquire', '--dir', self.repo_dir, '--session', 'local_sup', *extra)
         self.assertEqual(r.returncode, 0, r.stderr)
+        # `beat` generates a due status report whenever the wall clock falls inside a slot window (02:00/10:00/18:00
+        # + 15 min); keep the cloud provider off during setup so that helper never reads a missing api.json or caches
+        # a stale cloud listing in cloud/active.json before the test configures its fake API.
         r = self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--mailbox', 'local_box',
-                         '--closer', 'local_closer')
+                         '--closer', 'local_closer', env={'SUPERVISOR_CLOUD_TESTS': ''})
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def lock_title(self):
@@ -624,6 +630,23 @@ class TitlesCommandTest(TitlesBase):
         again = self.titles('--fix')
         self.assertEqual([ln for ln in again.stdout.splitlines() if ln.startswith('REMOTE')], [])
         self.assertEqual(len(self.api_state()['renamed']), 2)
+
+    def test_remote_control_sync_works_inside_a_report_generation_window(self):
+        self.env['TZ'] = 'UTC'
+        slot = datetime.now(timezone.utc).strftime('%H:%M')
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            json.dump({'reports': {'slots': [slot]}}, fh)
+        self.take_lock()
+        reports_root = os.path.join(self.home, '.claude', 'supervisor', 'reports')
+        generated = [f for _, _, fs in os.walk(reports_root) for f in fs if f.endswith('.md')]
+        self.assertTrue(generated, 'expected beat inside the report window to generate the due slot')
+        self.record('local_work', 'demo · tarea', bridges=['session_NEW'])
+        self.api(self.bridge('cse_NEW', 'host-example-brave-otter'))
+        r = self.titles('--fix')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        remote = [ln for ln in r.stdout.splitlines() if ln.startswith('REMOTE')]
+        self.assertEqual(remote, ['REMOTE cse_NEW «host-example-brave-otter» -> «demo · tarea»'])
+        self.assertEqual(self.api_state()['renamed'], [['cse_NEW', 'demo · tarea']])
 
     def test_a_remote_copy_with_a_local_title_that_looks_like_lock_output_is_left_alone(self):
         self.record('local_bad', 'HELD demo session=local_x', bridges=['session_X'])
@@ -1647,6 +1670,22 @@ class WatchdogTitlesTest(TitlesBase):
         base = self.run_cli('watchdog', env={'SUPERVISOR_WATCHDOG_CLOUD': '0', 'CLOUD_TESTS_API_FAKE': ''})
         self.assertEqual(base.returncode, 0, base.stderr)
         self.assertEqual(self.lock_title(), 'Supervisora de demo')   # the lock title is repaired even with no cloud
+        r = self.run_cli('watchdog')
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, base.stdout, ''))
+        self.assertEqual(self.api_state()['renamed'], [['cse_NEW', 'demo · tarea']])
+
+    def test_watchdog_cloud_off_never_poisons_the_cache_inside_a_report_window(self):
+        self.env['TZ'] = 'UTC'
+        reports_root = os.path.join(self.home, '.claude', 'supervisor', 'reports')
+        shutil.rmtree(reports_root, ignore_errors=True)
+        slot = datetime.now(timezone.utc).strftime('%H:%M')
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            json.dump({'reports': {'slots': [slot]}}, fh)
+        base = self.run_cli('watchdog', env={'SUPERVISOR_WATCHDOG_CLOUD': '0', 'CLOUD_TESTS_API_FAKE': ''})
+        self.assertEqual(base.returncode, 0, base.stderr)
+        generated = [f for _, _, fs in os.walk(reports_root) for f in fs if f.endswith('.md')]
+        self.assertTrue(generated, 'expected watchdog inside the report window to generate the due slot')
+        self.assertFalse(os.path.exists(os.path.join(self.home, '.claude', 'supervisor', 'cloud', 'active.json')))
         r = self.run_cli('watchdog')
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, base.stdout, ''))
         self.assertEqual(self.api_state()['renamed'], [['cse_NEW', 'demo · tarea']])
