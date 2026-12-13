@@ -8,12 +8,11 @@ Claude Code solo carga este archivo y `.claude/rules/*.md`; `.cursor/rules/*.mdc
 
 ## Export
 
-- `/exporta-spec <slug>` | `/exporta-spec all` | `/exporta-spec command|skill <slug>`.
-- Flujo: bundle `<ai-developer>/templates/openspec-cursor/<slug>/bundle.manifest` → `bash <ai-developer>/scripts/exporta-spec.sh --slug <slug> --projects-base "$PROJECTS_BASE"` (o `--all`). Diff `cmp -s`: NEW/UPDATE/SKIP; `--force` solo si se pide.
-- `PROJECTS_BASE` defecto `$HOME/projects`; si no existe, preguntar (exit 2), nunca adivinar.
-- Script en clon externo: `<ai-developer>/scripts/exporta-spec.sh` (ruta local del clon, fuera de este repo) (no aquí). Si falta: parar e informar.
-- Registro `<PROJECTS_BASE>/.claude-local/export-spec/` y `.claude/context/export-spec/`: gitignored, nunca commitear.
-- Tras exportar: pegar lista completa `## EXPORT_TARGETS` en chat.
+- `/exporta-spec` | `/exporta-spec <slug> [proyecto…]` | `/exporta-spec all [proyecto…]`.
+- Programa: `python3 -m scripts.catalog_copies list|plan|apply`, desde la raíz de este repo. Origen: un commit publicado (`--ref`, por defecto `origin/main`), nunca el árbol de trabajo.
+- Compara cada fichero con el historial del toolkit: lo antiguo se actualiza; lo que el proyecto adaptó, y toda su unidad, no se toca; no borra nada.
+- `apply` solo escribe en los `--target` indicados y no hace `git add`, commit ni push: publicar en cada proyecto sigue las reglas de ese proyecto.
+- Tras exportar: informar por proyecto de lo escrito, lo retenido y lo publicado.
 
 ## Layout
 
@@ -45,7 +44,7 @@ Claude Code solo carga este archivo y `.claude/rules/*.md`; `.cursor/rules/*.mdc
 - **Privacidad antes de cada commit:** `python3 scripts/privacy-check.py --staged --require-private` y `--message <fichero>` en 0; nada personal (IPs, correos, UUID de cuentas, rutas de home, nombres de proyectos o clientes, citas literales) entra en el repo. Ante la duda, al override.
 - **Las piezas solo se ejecutan en un `HOME` temporal** (`verify`, tests, `equivalence`); el `~/.claude` real solo se lee.
 - Antes de cerrar un cambio del instalador o de `global/`: la suite `full` en la nube (incluye `python3 -m unittest discover -s scripts/toolkit/tests -t .` y `examples/override-full/try.sh`; ninguno de los dos se corre en el portátil, son pesados). Si añades un módulo de tests, nada que tocar: `discover` lo encuentra solo. La prueba de carga del self-test de `supervisor-lock` es la suite `stress` y solo corre en la nube.
-- Prohibido: `git commit/push/merge` sin orden; commitear registros export; cerrar apply/verify sin evidencia; aflojar aserciones E2E; deploy sin diálogo (`run-spec` para en gate).
+- Prohibido: `git commit/push/merge` sin orden; cerrar apply/verify sin evidencia; aflojar aserciones E2E; deploy sin diálogo (`run-spec` para en gate).
 - Fases `repasa-spec`/`run-spec` secuenciales, nunca paralelas. Gate se lee de disco (`GAPS.md`, `tasks.md`), no de lo que afirme un agente.
 
 ## Qué .mdc leer según el tema (`.cursor/rules/`)
