@@ -18,7 +18,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from . import paths, sandbox as B, state as S
+from . import chain, paths, sandbox as B, state as S
 
 try:
     from project_override import flag as _project_flag
@@ -179,9 +179,30 @@ def excluded(project: str, cfg: dict) -> bool:
 def summary(data: dict) -> dict:
     """The metadata `run list` exposes; brief text and the check command stay out of it."""
     keys = ('id', 'status', 'cwd', 'project', 'branch', 'label', 'tier', 'attempts', 'created_at', 'started_at',
-            'ended_at', 'immediate', 'episode', 'unit', 'reason', 'model_error')
+            'ended_at', 'immediate', 'episode', 'unit', 'reason', 'model_error', 'provider', 'refused_by')
     return {key: printable(data.get(key)) if key == 'model_error' and data.get(key) else data.get(key)
             for key in keys}
+
+
+def provider_text(data: dict) -> str:
+    """'provider NAME' plus 'refused for credit by A, B' for a run of a chain, or '' when every name involved (the
+    one that served and the ones that refused) is the original single provider, `default`. A provider of a real
+    chain is always named. A name that refused several times prints once, in order of its first refusal. The names
+    are the chain's own, made printable."""
+    served = data.get('provider')
+    served = served if isinstance(served, str) and served else None
+    refused = []
+    for name in data.get('refused_by') or []:
+        if isinstance(name, str) and name not in refused:
+            refused.append(name)
+    if all(name == S.DEFAULT_PROVIDER for name in ([served] if served else []) + refused):
+        return ''
+    parts = []
+    if served:
+        parts.append(f'provider {printable(served)}')
+    if refused:
+        parts.append('refused for credit by ' + ', '.join(printable(name) for name in refused))
+    return '; '.join(parts)
 
 
 def load(run_id: str) -> dict:
@@ -290,28 +311,21 @@ def cancel_ordinary_pending(now: float, reason: str = 'mode_not_fallback') -> li
     return cancelled
 
 
-def release_probe(cfg: dict, now: float, run_id: str) -> None:
-    """Name the pending run the dispatcher releases as the probe of an expired latch. Never revives stale state."""
+def release_probe(cfg: dict, now: float, run_id: str, provider: str = S.DEFAULT_PROVIDER) -> None:
+    """Name the pending run the dispatcher releases as the probe of the expired latch of `provider`. Never revives
+    stale state."""
     with S.locked():
         stored = S.fresh_raw(now, cfg['state_max_age_s'])
-        if stored is None or S.latch_phase(stored, now) != 'probe':
+        if stored is None or S.latch_phase(stored, now, provider) != 'probe':
             return
-        value = S.latch(stored)
+        value = S.latch_of(stored, provider)
         if value.get('probe') != run_id:
             value['probe'] = run_id
             S.write(stored, now)
             S.sync_flag(stored, now)
 
 
-def _probe_allows(stored, rows, row) -> bool:
-    """Under an expired latch exactly one pending run may start: the one already released while it is still active,
-    else the oldest pending run (`rows` is in queue order)."""
-    released = (S.latch(stored) or {}).get('probe')
-    if not released:
-        return row['id'] == next((other['id'] for other in rows if other.get('status') == 'pending'), None)
-    if released == row['id']:
-        return True
-    return not any(other['id'] == released and other.get('status') in ACTIVE for other in rows)
+_probe_allows = chain._probe_allows   # the one-probe-at-a-time rule lives with the chain
 
 
 def runner_alive(row: dict):
@@ -339,9 +353,12 @@ def runner_alive(row: dict):
 def _clear_probe(cfg: dict, now: float, run_id: str) -> None:
     with S.locked():
         stored = S.fresh_raw(now, cfg['state_max_age_s'])
-        value = S.latch(stored) if stored is not None else None
-        if value and value.get('probe') == run_id:
-            value['probe'] = None
+        changed = False
+        for value in (S.latches(stored).values() if stored is not None else ()):
+            if value.get('probe') == run_id:
+                value['probe'] = None
+                changed = True
+        if changed:
             S.write(stored, now)
             S.sync_flag(stored, now)
 
@@ -492,8 +509,6 @@ def dispatch(cfg: dict, now: float, script: str) -> list[str]:
         finish_settled(cfg, now, settled)
         rows = all_runs()
         stored = S.read(now, cfg['state_max_age_s'])
-        phase = S.latch_phase(stored, now)
-        provider_ok = stored.get('provider_ok')
         # a run another process is settling still holds its project, its worktree and its place
         running = [row for row in rows if row.get('status') in ('running', 'settling')]
         busy_projects = {row.get('project') for row in running}
@@ -503,19 +518,11 @@ def dispatch(cfg: dict, now: float, script: str) -> list[str]:
                 continue
             if not _provider_ready(cfg):
                 break   # no base URL: nothing starts, whatever the queue holds
-            ordinary = S.in_fallback(stored, now) and provider_ok is True
-            if not (ordinary or row.get('immediate')):
-                continue
-            if phase == 'waiting':
-                continue   # the work waits: no run starts inside the retry interval
-            if phase == 'probe':
-                # The probe may have ended since this pass began (a synchronous stub, or a very short run): ask again.
-                latest = S.read(now, cfg['state_max_age_s'])
-                if S.latch_phase(latest, now) != 'probe':
-                    break
-                if not _probe_allows(latest, rows, row):
-                    continue
-            elif provider_ok is not True:
+            # The first provider of the chain that may take this run now: ready, or one released as the probe of an
+            # expired latch. While every provider is waiting out a latch the work waits (design D6).
+            chosen = chain.dispatch_pick(cfg, stored, rows, row, now, S.in_fallback(stored, now),
+                                         lambda: S.read(now, cfg['state_max_age_s']))
+            if chosen is None:
                 continue
             if len(running) >= cfg['runs']['max_parallel']:
                 break
@@ -528,8 +535,8 @@ def dispatch(cfg: dict, now: float, script: str) -> list[str]:
             except isolation.IsolationError as exc:
                 print(f'fallback-mode: {run_id} not started: {exc}'[:300], file=sys.stderr)
                 continue
-            if phase == 'probe':
-                release_probe(cfg, now, run_id)
+            if chosen['status'] == 'probe':
+                release_probe(cfg, now, run_id, chosen['name'])
             row.update(status='running', started_at=now, ended_at=None, reason=None)
             write_json(metadata_path(run_id), row)
             command = ['systemd-run', '--user', '--quiet', '--collect', f'--unit={row["unit"]}',
@@ -684,7 +691,8 @@ def result(run_id: str) -> dict:
     if stored is not None:
         return stored
     data = load(run_id)
-    return {'id': run_id, 'outcome': data.get('status'), 'reason': data.get('reason')}
+    return {'id': run_id, 'outcome': data.get('status'), 'reason': data.get('reason'),
+            **{key: data[key] for key in ('provider', 'refused_by') if data.get(key)}}
 
 
 # What `run logs` prints of a run's output log at most (design D18): the runner writes less, so only a log changed

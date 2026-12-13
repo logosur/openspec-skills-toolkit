@@ -72,3 +72,48 @@ probes:
     exit: [0, 1]
     stdout: any
     contains: ["provider base URL configured", "provider health URL not configured"]
+  # A chain of reserve providers (the `providers` key): one state per provider in list order, a provider without its
+  # credential file skipped, one out of credit named with its retry time, and the summary still `provider ok` while
+  # another provider is usable. The state lives in its own directory, because the probes of a piece share one and an earlier
+  # probe leaves a rejected-credential record in `mode-state`.
+  - name: status with a chain lists every provider in order with its state
+    args: [status]
+    config_json: {enabled: true, providers: [
+      {name: provider-a, base_url: "https://provider-a.example/anthropic", model: model-a,
+       auth: {token_file: "/nonexistent/provider-a-token", token_env: ANTHROPIC_AUTH_TOKEN}},
+      {name: provider-b, base_url: "https://provider-b.example/anthropic", model: model-b},
+      {name: provider-c, base_url: "", model: model-c}]}
+    env: {FALLBACK_MODE_HOME: "{dir}/chain-state", FALLBACK_MODE_NOW: "1800000000"}
+    files:
+      chain-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000, trusted: true,
+                              reading_at: 1800000000, reading_source: synthetic, provider_ok: true,
+                              provider_oks: {provider-b: true},
+                              usage: {five_hour: 95, seven_day: 40}}
+    exit: [0]
+    stdout: any
+    contains: ["providers in order: provider-a no credential (skipped) | provider-b ok | provider-c not configured",
+               "provider ok"]
+  - name: status with a chain names the provider that is out of credit and its retry time
+    args: [status]
+    config_json: {enabled: true, providers: [
+      {name: provider-a, base_url: "https://provider-a.example/anthropic", model: model-a},
+      {name: provider-b, base_url: "https://provider-b.example/anthropic", model: model-b}]}
+    env: {FALLBACK_MODE_HOME: "{dir}/chain-state", FALLBACK_MODE_NOW: "1800000000"}
+    files:
+      chain-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000, trusted: true,
+                              reading_at: 1800000000, reading_source: synthetic, provider_ok: true,
+                              provider_oks: {provider-b: true},
+                              provider_latches: {provider-a: {reason: credit_refused, since: 1799999500,
+                                                              until: 1800003100}},
+                              usage: {five_hour: 95, seven_day: 40}}
+    exit: [0]
+    stdout: any
+    contains: ["provider-a out of credit since", ", retry ", "provider-b ok", "provider ok"]
+  - name: status --json carries the providers of a chain in order
+    args: [status, --json]
+    config_json: {enabled: true, providers: [
+      {name: provider-a, base_url: "https://provider-a.example/anthropic", model: model-a},
+      {name: provider-b, base_url: "https://provider-b.example/anthropic", model: model-b}]}
+    exit: [0]
+    stdout: json
+    contains: ["\"providers\"", "\"provider-a\"", "\"provider-b\""]

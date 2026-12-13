@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from . import config
+
 READING_MAX_AGE_S = 600   # a reading older than this is as good as none (account-switch's USAGE_STALE)
 MODES = ('anthropic', 'fallback')
 
@@ -165,7 +167,7 @@ def decide(reading, refusal, state, cfg, now) -> dict:
                usage=st.get('usage'), extra=st.get('extra'))   # the last trusted reading's figures
     reading = reading if isinstance(reading, dict) else {}
 
-    if not cfg.get('enabled') or not (cfg.get('provider') or {}).get('model', '').strip():
+    if not cfg.get('enabled') or not config.model_set(cfg):
         if st['mode'] == 'fallback':
             out.update(mode='anthropic', event='exit')
         out.update(reason={'kind': 'disabled'}, problem='disabled', forced=None if st['mode'] == 'fallback' else forced)

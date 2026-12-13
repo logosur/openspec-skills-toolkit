@@ -33,6 +33,7 @@ RESERVE_PROCESS = os.environ.get('CLAUDE_FALLBACK_RUN') == '1'
 ISOLATED_RUN = RESERVE_PROCESS and bool(os.environ.get('FALLBACK_MODE_WORK_ROOT'))
 
 try:
+    from fallback_mode import chain as CH  # noqa: E402
     from fallback_mode import config as C  # noqa: E402
     from fallback_mode import decide as D  # noqa: E402
     from fallback_mode import paths  # noqa: E402
@@ -456,9 +457,14 @@ def prompt_decision(payload, cfg, current, now):
                                  'additionalContext': TYPED_CONTEXT + ' ' + extra_sentence(current)}})
 
 
-def waiting_sentence(current) -> str:
+def waiting_sentence(current, cfg=None) -> str:
     """Added to a refusal of delegation while the reserve provider is latched: the reason then says that the work
-    waits for it and goes nowhere else."""
+    waits for it and goes nowhere else. With a chain of providers it is said only when every one of them is out."""
+    if cfg is not None and C.explicit(cfg):
+        if not CH.waiting(CH.states(cfg, current, paths.now())):
+            return ''
+        return (' Every reserve provider of the chain is latched (out of credit, or not answering): the work waits '
+                'for one of them; nothing moves to another provider or to the plan.')
     if not S.latch(current):
         return ''
     return (' The reserve provider is latched (out of credit, or not answering): the work waits for the reserve '
@@ -624,13 +630,13 @@ def desktop_decision(payload, cfg, current):
                        'the plan. Do not queue a run for it; end the turn.', 'delegation')
             elif tool == 'advisor':
                 refuse('The advisor runs on a plan model: during an episode the work is decided with the documents, '
-                       'and the decision panel waits for after the episode.' + waiting_sentence(current), 'delegation')
+                       'and the decision panel waits for after the episode.' + waiting_sentence(current, cfg), 'delegation')
             elif tool == 'SendMessage' or tool.endswith('send_message'):
                 refuse('A message would wake another session for a turn on the plan, and that turn is held anyway: '
-                       'during an episode no message goes to another session.' + waiting_sentence(current), 'delegation')
+                       'during an episode no message goes to another session.' + waiting_sentence(current, cfg), 'delegation')
             else:
                 refuse(f'Fallback mode does not start subagents or app sessions on the plan; use {RUN_ADD} instead.'
-                       + waiting_sentence(current), 'delegation')
+                       + waiting_sentence(current, cfg), 'delegation')
             return
     if operation_in_progress(payload, cfg):
         return   # nothing in progress is cut in halves; a delegation tool was already refused above
