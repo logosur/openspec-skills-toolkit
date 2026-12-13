@@ -11107,6 +11107,7 @@ class ProviderChainRunTests(ProviderChainRunBase):
 
     def test_chain_run_an_outage_of_the_whole_chain_longer_than_the_cap_leaves_the_run_pending(self):
         entries = self.chain('alpha', 'beta')
+        self.account(usage=usage_answer(five=90, five_resets=5 * H))   # the mode outlives the whole outage
         self.set_config({'enabled': True, 'providers': entries, 'runs': {'max_attempts': 2}})
         self.serve(alpha='credit', beta='credit')
         (run_id,) = self.start()
