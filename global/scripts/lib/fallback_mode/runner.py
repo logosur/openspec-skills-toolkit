@@ -688,15 +688,16 @@ def _held_deleted(pid: int, devices: set, seen: set, budget: int = PROBE_BUDGET,
 
 def resource_limits(file_cap: int | None, memory_cap: int | None = None):
     """A `preexec_fn`: no file the process tree writes larger than `file_cap` bytes (`RLIMIT_FSIZE`) and, when given,
-    no process of it with an address space past `memory_cap` bytes (`RLIMIT_AS`). None when there is nothing to set."""
+    no process of it with an address space past `memory_cap` bytes (`RLIMIT_AS`), each clamped to the process's current
+    hard limit. None when there is nothing to set."""
     if not file_cap and not memory_cap:
         return None
 
     def apply():
         if file_cap:
-            resource.setrlimit(resource.RLIMIT_FSIZE, (file_cap, file_cap))
+            B.cap_rlimit(resource.RLIMIT_FSIZE, file_cap)
         if memory_cap:
-            resource.setrlimit(resource.RLIMIT_AS, (memory_cap, memory_cap))
+            B.cap_rlimit(resource.RLIMIT_AS, memory_cap)
     return apply
 
 

@@ -19,6 +19,7 @@ import json
 import os
 import glob
 import re
+import resource
 import shlex
 import shutil
 import signal
@@ -7944,6 +7945,78 @@ printf 'RESULT: done\\n'
         self.assertEqual(self.git(self.tree, 'log', '-1', '--format=%an <%ae>|%cn <%ce>', result['quarantine_ref']),
                          'Cloud Owner <owner@example.invalid>|Cloud Owner <owner@example.invalid>')
 
+    def test_isolation_rlimits_clamp_to_the_current_hard_limit(self):
+        """A reserve run starts with a lowered hard `RLIMIT_FSIZE`, so `cap_rlimit` and every `preexec_fn` that uses
+        it (`isolation.prepare`/`checkout`, `_limit_size`, `_bounded` and `runner.resource_limits`) clamp requested
+        bounds to the current hard limit without raising it, and keep the requested value when unlimited."""
+        unlimited = (resource.RLIM_INFINITY, resource.RLIM_INFINITY)
+        with mock.patch.object(B.resource, 'getrlimit', return_value=unlimited), \
+                mock.patch.object(B.resource, 'setrlimit') as set_mock:
+            self.assertEqual(B.cap_rlimit(resource.RLIMIT_FSIZE, 8192 * I.MIB), (8192 * I.MIB, 8192 * I.MIB))
+            set_mock.assert_called_once_with(resource.RLIMIT_FSIZE, (8192 * I.MIB, 8192 * I.MIB))
+        with mock.patch.object(B.resource, 'getrlimit', return_value=(64 * I.MIB, 64 * I.MIB)), \
+                mock.patch.object(B.resource, 'setrlimit') as set_mock:
+            self.assertEqual(B.cap_rlimit(resource.RLIMIT_FSIZE, 32 * I.MIB, resource.RLIM_INFINITY),
+                             (32 * I.MIB, 64 * I.MIB))
+            set_mock.assert_called_once_with(resource.RLIMIT_FSIZE, (32 * I.MIB, 64 * I.MIB))
+        run_id = '20261210-000070-c1a300'
+        os.makedirs(runs.run_dir(run_id, must_exist=False))
+        bwrap_bin = shutil.which('bwrap', path=I.EXPORT_PATH)
+        real_bwrap = bool(bwrap_bin and subprocess.run(
+            [bwrap_bin, '--unshare-all', '--ro-bind', '/', '/', '--', '/bin/true'],
+            capture_output=True, timeout=20).returncode == 0)
+        bwrap_stub = None if real_bwrap else self.stub('bwrap')
+        child = (
+            'import json, os, resource, subprocess, sys\n'
+            'from unittest import mock\n'
+            f'sys.path.insert(0, {LIB!r})\n'
+            'from fallback_mode import isolation as I, runner as RUN, sandbox as B\n'
+            'fsize_hi = 64 * I.MIB\n'
+            'fsize_lo = 32 * I.MIB\n'
+            'cpu_cap = 120\n'
+            'B.cap_rlimit(resource.RLIMIT_FSIZE, fsize_hi)\n'
+            'B.cap_rlimit(resource.RLIMIT_CPU, cpu_cap)\n'
+            'hi_actual = resource.getrlimit(resource.RLIMIT_FSIZE)[1]\n'
+            'cpu_actual = resource.getrlimit(resource.RLIMIT_CPU)[1]\n'
+            'clamped = B.cap_rlimit(resource.RLIMIT_FSIZE, 8192 * I.MIB)\n'
+            'assert clamped == (hi_actual, hi_actual), clamped\n'
+            'lowered = B.cap_rlimit(resource.RLIMIT_FSIZE, fsize_lo)\n'
+            'lo_actual = resource.getrlimit(resource.RLIMIT_FSIZE)[1]\n'
+            'assert lowered == (lo_actual, lo_actual) and lo_actual <= fsize_lo, (lowered, lo_actual)\n'
+            'real_export = I.export_command\n'
+            f'stub = {bwrap_stub!r}\n'
+            'ctx = (mock.patch.object(I, "export_command",\n'
+            '       side_effect=lambda *a, **kw: real_export(*a, **dict(kw, bwrap=stub)))\n'
+            '       if stub else mock.patch.object(I, "export_command", wraps=real_export))\n'
+            'with ctx:\n'
+            f'    rec = I.prepare({run_id!r}, {{"cwd": {self.tree!r}, "branch": "feature/a", "project": {self.repo!r}}})\n'
+            '    prepared = os.path.isdir(rec["clone"]) and os.path.isfile(os.path.join(rec["clone"], "tracked.txt"))\n'
+            '    I.destroy(rec)\n'
+            'B.cap_rlimit(resource.RLIMIT_AS, I.INDEX_PACK_MEMORY)\n'
+            'as_actual = resource.getrlimit(resource.RLIMIT_AS)[1]\n'
+            'probe = ("import json, resource; print(json.dumps(["\n'
+            '         "list(resource.getrlimit(resource.RLIMIT_FSIZE)), "\n'
+            '         "list(resource.getrlimit(resource.RLIMIT_AS)), "\n'
+            '         "list(resource.getrlimit(resource.RLIMIT_CPU))]))")\n'
+            'r1 = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True,\n'
+            '                    preexec_fn=RUN.resource_limits(8192 * I.MIB, 16384 * I.MIB))\n'
+            'd1 = json.loads(r1.stdout)\n'
+            'assert d1[0] == [lo_actual, lo_actual] and d1[1] == [as_actual, as_actual], d1\n'
+            'r2 = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True,\n'
+            '                    preexec_fn=I._limit_size)\n'
+            'assert json.loads(r2.stdout)[0] == [lo_actual, lo_actual], r2.stdout\n'
+            'r3 = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True,\n'
+            '                    preexec_fn=I._bounded)\n'
+            'd3 = json.loads(r3.stdout)\n'
+            'assert d3[1] == [as_actual, as_actual] and d3[2] == [cpu_actual, cpu_actual], d3\n'
+            'print(json.dumps({"ok": True, "prepared": prepared}))\n'
+        )
+        out = subprocess.run([sys.executable, '-c', child], capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        data = json.loads(out.stdout.strip())
+        self.assertTrue(data['ok'])
+        self.assertTrue(data['prepared'])
+
 
 class RelayAttributionTests(unittest.TestCase):
     """Design D17.7, the fifth review's minor 2: the relay's own attribution check reads a commit as a reader sees it
@@ -9098,9 +9171,9 @@ class RunDiskBoundTests(RunBase):
             'os.symlink(sys.argv[3], "out", dir_fd=fd)\n'
             'os.chmod(f"/proc/self/fd/{fd}", 0o500)\n'), top, 'locked', outside], check=True, timeout=60)
         out = subprocess.run([sys.executable, '-c', 'import resource, sys\n'
-                              'resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))\n'
                               f'sys.path.insert(0, {LIB!r})\n'
                               'from fallback_mode import sandbox as B\n'
+                              'B.cap_rlimit(resource.RLIMIT_NOFILE, 64)\n'
                               'print(B.remove_tree(sys.argv[1]))\n', top],
                              capture_output=True, text=True, timeout=120)
         self.assertEqual(out.stdout.strip(), 'True', out.stderr[-2000:])
