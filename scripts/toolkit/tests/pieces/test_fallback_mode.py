@@ -19,6 +19,7 @@ import json
 import os
 import glob
 import re
+import resource
 import shlex
 import shutil
 import signal
@@ -3041,9 +3042,10 @@ class LauncherContextRealCliTests(Base):
                             f'no canary in {label}')
         return text_files, override, other
 
-    def record_run(self, launcher, commands, env=None):
+    def record_run(self, launcher, commands, env=None, token_env='ANTHROPIC_AUTH_TOKEN'):
         """Run the real CLI through `launcher`; the stub answers each request with the next step of `commands` (a
-        shell command, or a `(tool, input)` pair), then ends. Returns every recorded request and every tool result."""
+        shell command, or a `(tool, input)` pair), then ends. Returns every recorded request and every tool result.
+        The credential is read from the token file by the line `token_env` names, as a machine's piece names it."""
         outer = self
         self.requests = []
         self.tool_results = []
@@ -3070,7 +3072,11 @@ class LauncherContextRealCliTests(Base):
                     if isinstance(content, list):
                         for item in content:
                             if isinstance(item, dict) and item.get('type') == 'tool_result':
-                                outer.tool_results.append(item)
+                                # the CLI sends the same history in more than one request (measured: four requests,
+                                # two carrying the probe's result): a result counts once, by the call it answers
+                                if not any(seen.get('tool_use_id') == item.get('tool_use_id')
+                                           for seen in outer.tool_results):
+                                    outer.tool_results.append(item)
                                 index += 1
                 if index >= len(commands):
                     self.answer({'id': 'msg_synthetic_done', 'type': 'message', 'role': 'assistant',
@@ -3104,7 +3110,7 @@ class LauncherContextRealCliTests(Base):
         self.set_config({'enabled': True,
                          'sandbox': {'other_checkouts': [self.other]},
                          'provider': {'base_url': base, 'health_url': base + '/api/version', 'model': 'm:cloud',
-                                      'auth': {'token_file': self.token, 'token_env': 'ANTHROPIC_AUTH_TOKEN'}}})
+                                      'auth': {'token_file': self.token, 'token_env': token_env}}})
         # the CLI is found where this process finds it; the tools of its sandbox only in the run's own PATH
         executables = {'claude': shutil.which('claude'),
                        **{name: shutil.which(name, path=self.bin + os.pathsep + os.defpath)
@@ -3256,6 +3262,9 @@ class LauncherContextRealCliTests(Base):
             with open(path, 'w') as fh:
                 fh.write(text)
         return marker
+
+    def recorded_bodies(self):
+        return ''.join(request['body'].decode(errors='replace') for request in self.requests)
 
     def recorded_text(self):
         return [json.dumps(dict(request, body=request['body'].decode(errors='replace'))) for request in self.requests]
@@ -3755,6 +3764,77 @@ print('USR', os.path.isfile('/usr/bin/env'), 'SSL', os.path.isdir('/etc/ssl'))
                         env={'FALLBACK_MODE_GATE_DEADLINE_S': '3'})
         self.assertFalse(os.path.exists(marker), 'a call ran although its gate never decided')
         self.assertIn('did not decide within 3s', json.dumps(self.tool_results[-1]))
+
+    # Task 2.3 (design D3): what a command of the run finds of the credential. A script of the clone, which the gate
+    # cannot read, reports whether a variable of its environment holds the credential's value under any name, and
+    # whether a process of its sandbox that it can inspect started with it. It prints counts, names and verdicts.
+    CREDENTIAL = 'synthetic-reserve-key'   # the line `prepare` writes to the token file
+    ENVIRONMENT_PROBE = ('import os\n'
+                         'value = %r\n'
+                         "print('ENVIRONMENT', len(os.environ))\n"
+                         "print('HOLDERS', sorted(name for name, content in os.environ.items() if value in content))\n"
+                         'for entry in sorted(os.listdir("/proc")):\n'
+                         '    if not entry.isdigit():\n'
+                         '        continue\n'
+                         '    try:\n'
+                         '        with open("/proc/" + entry + "/environ", "rb") as fh:\n'
+                         '            found = value.encode() in fh.read()\n'
+                         '    except OSError:\n'
+                         '        print("PROC", entry, "refused")\n'
+                         '    else:\n'
+                         '        print("PROC", entry, "holds" if found else "clean")\n')
+
+    def skip_without_real_cli(self):
+        """Skipped before `prepare` makes the clone: from inside a reserve run that fails first, on a file-size limit
+        the run may not set, and the reason would be lost. Without the real CLI there is nothing to measure."""
+        if not shutil.which('claude'):
+            self.skipTest('real CLI absent; what the commands of a run see of the credential is not measured')
+
+    def environment_of_a_run(self, launcher, token_env):
+        """The probe run in the clone through `launcher`, the credential read by the line `token_env` names: what
+        the run sent to the stub and what it got back, as one text."""
+        write_file(os.path.join(self.work, 'environment.py'), self.ENVIRONMENT_PROBE % self.CREDENTIAL)
+        self.record_run(launcher, ['python3 environment.py'], token_env=token_env)
+        results = json.dumps(self.tool_results)
+        self.assertEqual(len(self.tool_results), 1, results)
+        self.assertNotIn('"is_error": true', results, 'the probe did not run')
+        # the credential leaves the CLI in the provider's auth header: that is the sign-in, and the run did sign in.
+        # What must not carry it is anything a command of the run could put into the conversation: the bodies.
+        self.assertIn(self.CREDENTIAL, ''.join(json.dumps(request['headers']) for request in self.requests),
+                      'the CLI did not sign in with the credential, so nothing was measured')
+        return results + self.recorded_bodies()
+
+    def assert_credential_unseen(self, text):
+        # the probe ran and saw an environment: a detector that saw nothing would prove nothing
+        self.assertRegex(text, r'ENVIRONMENT [1-9][0-9]*\\n')
+        self.assertIn('HOLDERS []', text)
+        self.assertNotRegex(text, r'PROC [0-9]+ holds')
+        self.assertNotIn(self.CREDENTIAL, text)
+
+    def test_launcher_real_cli_a_runs_own_commands_do_not_inherit_the_credential(self):
+        """Task 2.3 (design D3): the CLI does not hand its credential variables to the commands of a run (measured on
+        2.1.346 from inside a reserve run, design F7). The probe is a script of the clone that the gate's allow-list
+        admits, as one a run writes to send the credential would be; nothing holds the value, under either name the
+        CLI reads it from."""
+        self.skip_without_real_cli()
+        self.prepare()
+        launcher = str(REPO_ROOT / 'global/scripts/claude-fallback')
+        for token_env in RED.CLI_CREDENTIAL_VARS:
+            with self.subTest(token_env):
+                self.assert_credential_unseen(self.environment_of_a_run(launcher, token_env))
+
+    def test_launcher_real_cli_the_credential_detector_fails_with_a_name_the_cli_does_not_withhold(self):
+        """The control of the test above: a launcher that also sets the credential under a name the CLI neither reads
+        nor withholds (one of an env file of another tool) is caught by the same probe, which reports the name and a
+        process that started with the value. So the test above can fail, and its green is a measurement."""
+        self.skip_without_real_cli()
+        self.prepare()
+        line_name = [("child_env[cli_env] = token",
+                      "child_env[cli_env] = token\n            child_env['OTHER_TOOL_API_KEY'] = token", 1)]
+        text = self.environment_of_a_run(self.launcher_variant('line-name', line_name), RED.CLI_DEFAULT_VAR)
+        self.assertIn("HOLDERS ['OTHER_TOOL_API_KEY']", text)
+        self.assertRegex(text, r'PROC [0-9]+ holds')
+
 
 class DesktopProviderTests(Base):
     def setUp(self):
@@ -4969,6 +5049,70 @@ class GateRelayTests(GateBase):
         self.plan_session('work')
         self.patch_config({'plan_projects': 'work'})
         self.assertIn('fallback-mode run add', self.reason(tool='Agent', tool_input=self.AGENT))
+
+    def test_gate_plan_project_admits_messages_to_plan_projects_and_refuses_others(self):
+        self.git_repo()
+        plan_repo = os.path.realpath(os.path.join(self.tmp, 'plan-proj'))
+        held_repo = os.path.realpath(os.path.join(self.tmp, 'held-proj'))
+        for repo in (plan_repo, held_repo):
+            os.makedirs(repo)
+            subprocess.run(['git', 'init', '-q', repo], check=True)
+            subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q',
+                            '--allow-empty', '-m', 'first'], cwd=repo, check=True, capture_output=True)
+        plan_wt = os.path.join(self.tmp, 'plan-proj-wt')
+        subprocess.run(['git', 'worktree', 'add', '-q', '-b', 'feature/wake', plan_wt], cwd=plan_repo, check=True,
+                       capture_output=True)
+        sessions_dir = os.path.join(self.home, '.claude', 'sessions')
+        app_dir = os.path.join(self.home, '.config', 'Claude', 'claude-code-sessions', 'acc', 'org')
+        os.makedirs(sessions_dir)
+        os.makedirs(app_dir)
+        plan_uuid = '11111111-1111-4111-8111-111111111111'
+        sleep_uuid = '22222222-2222-4222-8222-222222222222'
+        held_uuid = '33333333-3333-4333-8333-333333333333'
+        for filename, row in (
+            ('plan.json', {'pid': os.getpid(), 'sessionId': plan_uuid, 'hostSessionId': 'local_plan_live',
+                           'name': 'Sup plan', 'cwd': plan_wt}),
+            ('held.json', {'pid': os.getpid(), 'sessionId': held_uuid, 'hostSessionId': 'local_held_live',
+                           'name': 'Sup held', 'cwd': held_repo}),
+            ('ambig_a.json', {'pid': os.getpid(), 'sessionId': '44444444-4444-4444-8444-444444444444',
+                              'name': 'Shared name', 'cwd': plan_repo}),
+            ('ambig_b.json', {'pid': os.getpid(), 'sessionId': '55555555-5555-4555-8555-555555555555',
+                              'name': 'Shared name', 'cwd': held_repo}),
+            ('nongit.json', {'pid': os.getpid(), 'sessionId': '66666666-6666-4666-8666-666666666666',
+                             'name': 'No repo', 'cwd': self.outside()}),
+        ):
+            with open(os.path.join(sessions_dir, filename), 'w') as fh:
+                json.dump(row, fh)
+        for local_id, cli_id, cwd in (
+            ('local_plan_sleep', sleep_uuid, plan_repo),
+            ('local_held_sleep', '77777777-7777-4777-8777-777777777777', held_repo),
+        ):
+            with open(os.path.join(app_dir, f'{local_id}.json'), 'w') as fh:
+                json.dump({'sessionId': local_id, 'cliSessionId': cli_id, 'cwd': cwd}, fh)
+        self.patch_config({'plan_projects': ['plan-proj']})
+        self.activate()
+        self.noticed()
+        for tool, tool_input in (
+            ('SendMessage', {'to': 'Sup plan', 'message': 'wake'}),
+            ('SendMessage', {'to': 'Sup plan [a1b2c3d4]', 'message': 'wake'}),
+            ('SendMessage', {'to': 'local_plan_sleep', 'message': 'wake'}),
+            ('mcp__ccd_session_mgmt__send_message', {'session_id': 'local_plan_sleep', 'message': 'wake'}),
+            ('mcp__ccd_session__send_message', {'session_id': sleep_uuid, 'message': 'wake'}),
+        ):
+            with self.subTest(admitted=tool, target=tool_input):
+                self.assertIsNone(self.hook(event='PreToolUse', tool=tool, tool_input=tool_input))
+        for tool, tool_input in (
+            ('SendMessage', {'to': 'Sup held', 'message': 'wake'}),
+            ('mcp__ccd_session_mgmt__send_message', {'session_id': 'local_held_sleep', 'message': 'wake'}),
+            ('SendMessage', {'to': 'no-such-session', 'message': 'wake'}),
+            ('mcp__ccd_session_mgmt__send_message', {'session_id': 'local_missing', 'message': 'wake'}),
+            ('SendMessage', {'to': 'Shared name', 'message': 'wake'}),
+            ('SendMessage', {'to': 'No repo', 'message': 'wake'}),
+        ):
+            with self.subTest(refused=tool, target=tool_input):
+                reason = self.reason(tool=tool, tool_input=tool_input)
+                self.assertIn('turn on the plan', reason)
+                self.assertNotIn('run add', reason)
 
     def test_gate_relay_an_unknown_project_keeps_the_command_of_today_and_answers_quickly(self):
         self.assertNotIn('.git', os.listdir(self.cwd))   # no repository: the project cannot be known
@@ -7891,6 +8035,78 @@ printf 'RESULT: done\\n'
         self.assertEqual(self.git(self.tree, 'log', '-1', '--format=%an <%ae>|%cn <%ce>', result['quarantine_ref']),
                          'Cloud Owner <owner@example.invalid>|Cloud Owner <owner@example.invalid>')
 
+    def test_isolation_rlimits_clamp_to_the_current_hard_limit(self):
+        """A reserve run starts with a lowered hard `RLIMIT_FSIZE`, so `cap_rlimit` and every `preexec_fn` that uses
+        it (`isolation.prepare`/`checkout`, `_limit_size`, `_bounded` and `runner.resource_limits`) clamp requested
+        bounds to the current hard limit without raising it, and keep the requested value when unlimited."""
+        unlimited = (resource.RLIM_INFINITY, resource.RLIM_INFINITY)
+        with mock.patch.object(B.resource, 'getrlimit', return_value=unlimited), \
+                mock.patch.object(B.resource, 'setrlimit') as set_mock:
+            self.assertEqual(B.cap_rlimit(resource.RLIMIT_FSIZE, 8192 * I.MIB), (8192 * I.MIB, 8192 * I.MIB))
+            set_mock.assert_called_once_with(resource.RLIMIT_FSIZE, (8192 * I.MIB, 8192 * I.MIB))
+        with mock.patch.object(B.resource, 'getrlimit', return_value=(64 * I.MIB, 64 * I.MIB)), \
+                mock.patch.object(B.resource, 'setrlimit') as set_mock:
+            self.assertEqual(B.cap_rlimit(resource.RLIMIT_FSIZE, 32 * I.MIB, resource.RLIM_INFINITY),
+                             (32 * I.MIB, 64 * I.MIB))
+            set_mock.assert_called_once_with(resource.RLIMIT_FSIZE, (32 * I.MIB, 64 * I.MIB))
+        run_id = '20261210-000070-c1a300'
+        os.makedirs(runs.run_dir(run_id, must_exist=False))
+        bwrap_bin = shutil.which('bwrap', path=I.EXPORT_PATH)
+        real_bwrap = bool(bwrap_bin and subprocess.run(
+            [bwrap_bin, '--unshare-all', '--ro-bind', '/', '/', '--', '/bin/true'],
+            capture_output=True, timeout=20).returncode == 0)
+        bwrap_stub = None if real_bwrap else self.stub('bwrap')
+        child = (
+            'import json, os, resource, subprocess, sys\n'
+            'from unittest import mock\n'
+            f'sys.path.insert(0, {LIB!r})\n'
+            'from fallback_mode import isolation as I, runner as RUN, sandbox as B\n'
+            'fsize_hi = 64 * I.MIB\n'
+            'fsize_lo = 32 * I.MIB\n'
+            'cpu_cap = 120\n'
+            'B.cap_rlimit(resource.RLIMIT_FSIZE, fsize_hi)\n'
+            'B.cap_rlimit(resource.RLIMIT_CPU, cpu_cap)\n'
+            'hi_actual = resource.getrlimit(resource.RLIMIT_FSIZE)[1]\n'
+            'cpu_actual = resource.getrlimit(resource.RLIMIT_CPU)[1]\n'
+            'clamped = B.cap_rlimit(resource.RLIMIT_FSIZE, 8192 * I.MIB)\n'
+            'assert clamped == (hi_actual, hi_actual), clamped\n'
+            'lowered = B.cap_rlimit(resource.RLIMIT_FSIZE, fsize_lo)\n'
+            'lo_actual = resource.getrlimit(resource.RLIMIT_FSIZE)[1]\n'
+            'assert lowered == (lo_actual, lo_actual) and lo_actual <= fsize_lo, (lowered, lo_actual)\n'
+            'real_export = I.export_command\n'
+            f'stub = {bwrap_stub!r}\n'
+            'ctx = (mock.patch.object(I, "export_command",\n'
+            '       side_effect=lambda *a, **kw: real_export(*a, **dict(kw, bwrap=stub)))\n'
+            '       if stub else mock.patch.object(I, "export_command", wraps=real_export))\n'
+            'with ctx:\n'
+            f'    rec = I.prepare({run_id!r}, {{"cwd": {self.tree!r}, "branch": "feature/a", "project": {self.repo!r}}})\n'
+            '    prepared = os.path.isdir(rec["clone"]) and os.path.isfile(os.path.join(rec["clone"], "tracked.txt"))\n'
+            '    I.destroy(rec)\n'
+            'B.cap_rlimit(resource.RLIMIT_AS, I.INDEX_PACK_MEMORY)\n'
+            'as_actual = resource.getrlimit(resource.RLIMIT_AS)[1]\n'
+            'probe = ("import json, resource; print(json.dumps(["\n'
+            '         "list(resource.getrlimit(resource.RLIMIT_FSIZE)), "\n'
+            '         "list(resource.getrlimit(resource.RLIMIT_AS)), "\n'
+            '         "list(resource.getrlimit(resource.RLIMIT_CPU))]))")\n'
+            'r1 = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True,\n'
+            '                    preexec_fn=RUN.resource_limits(8192 * I.MIB, 16384 * I.MIB))\n'
+            'd1 = json.loads(r1.stdout)\n'
+            'assert d1[0] == [lo_actual, lo_actual] and d1[1] == [as_actual, as_actual], d1\n'
+            'r2 = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True,\n'
+            '                    preexec_fn=I._limit_size)\n'
+            'assert json.loads(r2.stdout)[0] == [lo_actual, lo_actual], r2.stdout\n'
+            'r3 = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True,\n'
+            '                    preexec_fn=I._bounded)\n'
+            'd3 = json.loads(r3.stdout)\n'
+            'assert d3[1] == [as_actual, as_actual] and d3[2] == [cpu_actual, cpu_actual], d3\n'
+            'print(json.dumps({"ok": True, "prepared": prepared}))\n'
+        )
+        out = subprocess.run([sys.executable, '-c', child], capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        data = json.loads(out.stdout.strip())
+        self.assertTrue(data['ok'])
+        self.assertTrue(data['prepared'])
+
 
 class RelayAttributionTests(unittest.TestCase):
     """Design D17.7, the fifth review's minor 2: the relay's own attribution check reads a commit as a reader sees it
@@ -9045,9 +9261,9 @@ class RunDiskBoundTests(RunBase):
             'os.symlink(sys.argv[3], "out", dir_fd=fd)\n'
             'os.chmod(f"/proc/self/fd/{fd}", 0o500)\n'), top, 'locked', outside], check=True, timeout=60)
         out = subprocess.run([sys.executable, '-c', 'import resource, sys\n'
-                              'resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))\n'
                               f'sys.path.insert(0, {LIB!r})\n'
                               'from fallback_mode import sandbox as B\n'
+                              'B.cap_rlimit(resource.RLIMIT_NOFILE, 64)\n'
                               'print(B.remove_tree(sys.argv[1]))\n', top],
                              capture_output=True, text=True, timeout=120)
         self.assertEqual(out.stdout.strip(), 'True', out.stderr[-2000:])
@@ -10995,7 +11211,8 @@ class ProviderChainConfigTests(Base):
 
 class ProviderChainRunBase(RunBase):
     """Two or three reserve providers named alpha, beta and gamma, each with its own credential file, and a launcher
-    stub that answers or refuses for credit according to the provider the runner names with `--provider`."""
+    stub that answers, refuses for credit or rejects the credential according to the provider the runner names with
+    `--provider`."""
 
     EXECUTE = {'SYSTEMD_STUB_EXECUTE': '1'}
     ANSWER = 'printf "RESULT: done\\n"'
@@ -11022,13 +11239,16 @@ class ProviderChainRunBase(RunBase):
         return entries
 
     def serve(self, **behaviour):
-        """A launcher that logs each call's arguments and, per provider name, answers ('ok') or refuses ('credit')."""
+        """A launcher that logs each call's arguments and, per provider name, answers ('ok'), refuses ('credit') or
+        rejects the credential ('reject')."""
         self.calls_log = os.path.join(self.tmp, 'launcher-calls.log')
-        cases = ''.join(f'  *" --provider {name} "*) {self.REFUSAL if how == "credit" else self.ANSWER};;\n'
+        bodies = {'ok': self.ANSWER, 'credit': self.REFUSAL, 'reject': self.REJECTION}
+        cases = ''.join(f'  *" --provider {name} "*) {bodies[how]};;\n'
                         for name, how in behaviour.items())
         self.launcher(f'echo "$*" >> "{self.calls_log}"\ncat > /dev/null\ncase " $* " in\n{cases}  *) {self.ANSWER};;\nesac')
 
     REFUSAL = CREDIT_REFUSAL
+    REJECTION = 'printf "Not logged in \\xc2\\xb7 Please run /login\\n"\nexit 1'
 
     def called(self):
         """The provider names the launcher was started with, in order."""
@@ -11262,6 +11482,84 @@ class ProviderChainRunTests(ProviderChainRunBase):
         row = self.row(run_id)
         self.assertEqual((row['status'], row['attempts']), ('pending', 1))
         self.assertNotIn('provider ', self.run_cli('run', 'list').stdout)   # the single provider adds no line
+
+    def rejections_told(self):
+        return [line for line in self.notices() if 'rejected the credential' in line]
+
+    def test_chain_run_a_rejected_credential_passes_the_same_run_on_at_once(self):
+        self.chain('alpha', 'beta')
+        self.serve(alpha='reject')
+        self.tick()   # the episode is under way when the run is queued
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['alpha', 'beta'])   # the same tick, no wait
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['provider'], row['rejected_by'], row['refused_by'], row['attempts']),
+                         ('done', 'beta', ['alpha'], [], 0))
+        self.assertEqual((self.result(run_id)['provider'], self.result(run_id)['rejected_by']), ('beta', ['alpha']))
+        self.assertNotIn('alpha', self.state().get('provider_latches') or {})   # no credit retry latch
+        for command in (('list',), ('wait', run_id, '--timeout', '1'), ('result', run_id)):
+            self.assertIn('credential rejected by alpha', self.run_cli('run', *command).stdout, command)
+        line = self.run_cli('status').stdout
+        self.assertNotIn('provider ok', line)
+        self.assertIn(f'reserve credential REJECTED since 2027-01-15T08:00Z (provider alpha, run {run_id})', line)
+        self.assertEqual(self.states(), {'alpha': 'credential rejected', 'beta': 'ok'})
+        doctor = self.run_cli('doctor').stdout
+        self.assertIn('FAIL  reserve credential REJECTED', doctor)
+        self.assertIn('provider alpha', doctor)
+        self.assertEqual(len(self.rejections_told()), 1, self.notices())
+        # without a latch the next run tries alpha again, and the owner is not told twice
+        self.start()
+        self.tick(NOW + 60)
+        self.assertEqual(self.called(), ['alpha', 'beta', 'alpha', 'beta'])
+        self.assertEqual(len(self.rejections_told()), 1, self.notices())
+        # a run of it that signs in clears the mark
+        self.serve()
+        self.start()
+        self.tick(NOW + 120)
+        self.assertEqual(self.called()[-1], 'alpha')
+        line = self.run_cli('status').stdout
+        self.assertNotIn('REJECTED', line)
+        self.assertIn('provider ok', line)
+
+    def test_chain_run_every_provider_rejecting_ends_blocked_credential_naming_each(self):
+        self.chain('alpha', 'beta')
+        self.serve(alpha='reject', beta='reject')
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['alpha', 'beta'])
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['reason'], row['attempts'], row['provider'], row['rejected_by']),
+                         ('blocked', 'credential', 0, None, ['alpha', 'beta']))
+        text = self.result(run_id)['model_output']
+        self.assertIn('alpha: credential rejected', text)
+        self.assertIn('beta: credential rejected', text)
+        line = self.run_cli('status').stdout
+        self.assertIn(f'(provider alpha, run {run_id})', line)
+        self.assertIn(f'(provider beta, run {run_id})', line)
+        doctor = self.run_cli('doctor').stdout
+        self.assertEqual(doctor.count('FAIL  reserve credential REJECTED'), 2, doctor)
+        self.assertEqual(len(self.rejections_told()), 1, self.notices())
+        self.tick(NOW + 60)
+        self.assertEqual(self.called(), ['alpha', 'beta'])
+
+    def test_chain_run_a_rejection_with_the_others_out_of_credit_waits_without_starting_again(self):
+        self.chain('alpha', 'beta')
+        self.serve(alpha='credit', beta='reject')
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['alpha', 'beta'])
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['reason'], row['attempts'], row['rejected_by'], row['refused_by']),
+                         ('pending', 'provider_unavailable', 0, ['beta'], ['alpha']))
+        for minute in (1, 10, 59):
+            self.tick(NOW + minute * 60)
+        self.assertEqual(self.called(), ['alpha', 'beta'])   # the run does not go back to the one that rejected it
+        self.serve()
+        self.tick(NOW + 61 * 60)   # alpha's latch has expired
+        self.assertEqual(self.called(), ['alpha', 'beta', 'alpha'])
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['provider'], row['rejected_by']), ('done', 'alpha', ['beta']))
 
 
 class ProviderChainStatusTests(ProviderChainRunBase):

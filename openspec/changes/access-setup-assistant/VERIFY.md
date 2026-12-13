@@ -26,4 +26,10 @@
 
 ## Verdict
 
-**READY TO APPLY**: the unknowns above do not block the implementation, which is tested against fakes and fails closed on an option fastlane does not know. The real read of task 4.6 passed on 2026-12-12.
+**READY TO APPLY**: the unknowns above do not block the implementation, which is tested against fakes and fails closed on an option fastlane does not know. The real read of task 4.6 passed on 2026-12-12 and is recorded again below (2026-12-13).
+
+## Task 4.6: real read with fastlane (2026-12-13)
+
+fastlane 2.224.0, real service-account key, one configured app: `stores fastlane <alias> track_version_codes
+track:internal` exited 0, found one version code and printed no key material. Two other configured apps answered
+"The caller does not have permission": the service account has not been granted access to them.

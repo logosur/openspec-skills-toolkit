@@ -253,14 +253,15 @@ def sync_flag(state: dict, now: float) -> bool:
 
 
 def credential_file() -> str:
-    """Where the module keeps the last refusal of the reserve credential, apart from the state the tick rewrites: it
-    lasts until a run signs in, whatever the mode and the age of the state."""
+    """Where the module keeps the rejections of the reserve credentials, apart from the state the tick rewrites: each
+    lasts until a run of its provider signs in, whatever the mode and the age of the state."""
     return os.path.join(paths.state_dir(), 'credential.json')
 
 
 def credential_rejected():
-    """`{'run', 'since', 'notified_episode'}` while the reserve provider has refused the credential of the last run
-    that reached it, else None."""
+    """`{'run', 'since', 'notified_episode'[, 'provider', 'more']}` while a reserve provider has rejected the
+    credential of the last run that reached it, else None. The top fields are one rejection; `more` lists those of
+    the other providers of a chain (`rejections` reads them all)."""
     try:
         with open(credential_file()) as fh:
             data = json.load(fh)
@@ -269,42 +270,69 @@ def credential_rejected():
     return data if isinstance(data, dict) and isinstance(data.get('run'), str) else None
 
 
-def mark_credential(run_id: str, now: float, episode, provider=None) -> bool:
-    """Record that run `run_id` ended for want of an accepted credential. The first refusal keeps its time. Returns
-    whether the owner is to be told: once per episode while the refusal lasts. `provider` names the chain entry that
-    refused it (a refusal of another entry starts its own record)."""
-    with locked():
-        previous = credential_rejected() or {}
-        if previous.get('provider') != provider:
-            previous = {}
-        notify = previous.get('notified_episode') != episode
-        data = {'run': run_id, 'since': previous.get('since', now), 'last_at': now,
-                'notified_episode': episode if notify else previous.get('notified_episode')}
-        if provider:
-            data['provider'] = provider
-        os.makedirs(paths.state_dir(), exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=paths.state_dir(), prefix='credential.', suffix='.tmp')
+def rejections(data) -> list[dict]:
+    """Every rejection `credential_rejected` returned, one per provider, the oldest first."""
+    if not data:
+        return []
+    more = data.get('more') if isinstance(data.get('more'), list) else []
+    top = {key: data[key] for key in ('run', 'since', 'last_at', 'provider') if key in data}
+    return [top] + [row for row in more if isinstance(row, dict) and isinstance(row.get('run'), str)]
+
+
+def _write_rejections(rows: list[dict], episode) -> None:
+    data = dict(rows[0], notified_episode=episode)
+    if rows[1:]:
+        data['more'] = rows[1:]
+    os.makedirs(paths.state_dir(), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=paths.state_dir(), prefix='credential.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w') as fh:
+            json.dump(data, fh, sort_keys=True)
+            fh.write('\n')
+        os.replace(tmp, credential_file())
+    except BaseException:
         try:
-            with os.fdopen(fd, 'w') as fh:
-                json.dump(data, fh, sort_keys=True)
-                fh.write('\n')
-            os.replace(tmp, credential_file())
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def mark_credential(run_id: str, now: float, episode, provider=None) -> bool:
+    """Record that the credential of run `run_id` was rejected. The first rejection of a provider keeps its time.
+    Returns whether the owner is to be told: once per episode while any rejection lasts. `provider` names the chain
+    entry that rejected it; without one (no chain) there is a single record."""
+    with locked():
+        stored = credential_rejected()
+        rows = [row for row in rejections(stored) if provider and row.get('provider')]
+        index = next((i for i, row in enumerate(rows) if row['provider'] == provider), None)
+        previous = rows[index] if index is not None else {}
+        if not provider:
+            previous = next((row for row in rejections(stored) if not row.get('provider')), {})
+        record = {'run': run_id, 'since': previous.get('since', now), 'last_at': now}
+        if provider:
+            record['provider'] = provider
+        if index is None:
+            rows.append(record)
+        else:
+            rows[index] = record
+        notify = (stored or {}).get('notified_episode') != episode
+        _write_rejections(rows, episode)
     return notify
 
 
 def clear_credential(provider=None) -> bool:
-    """A run signed in: the refusal is over. Returns whether one was recorded. With `provider`, a refusal recorded
-    for another entry of the chain stays."""
+    """A run signed in: the rejection is over. Returns whether one was recorded. With `provider`, the rejections
+    recorded for the other entries of the chain stay."""
     with locked():
-        recorded = credential_rejected()
-        if provider and recorded and recorded.get('provider') not in (None, provider):
+        stored = credential_rejected()
+        rows = rejections(stored)
+        kept = [row for row in rows if provider and row.get('provider') not in (None, provider)]
+        if rows and len(kept) == len(rows):
             return False
+        if kept:
+            _write_rejections(kept, stored.get('notified_episode'))
+            return True
         try:
             os.unlink(credential_file())
             return True

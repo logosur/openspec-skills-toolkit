@@ -46,7 +46,7 @@ file with only the old single latch SHALL be read as the latch of the provider `
 ### Requirement: R3 — A provider without a credential is skipped, not blocking
 A provider whose `auth.token_file` is missing, empty or unreadable (under the rules the launcher already uses) SHALL be
 skipped and reported `no credential (skipped)`; the others SHALL still serve. When no provider can be used and the
-reasons are configuration and credentials, at least one of them a missing credential, the run SHALL end `blocked
+reasons are configuration and credentials, at least one of them a missing or rejected credential, the run SHALL end `blocked
 credential` and its output SHALL name the providers and why. A provider that is merely out of credit or not answering
 SHALL keep the work waiting instead.
 
@@ -99,7 +99,8 @@ SHALL NOT reach the process, and the gate's redaction SHALL read the selected pr
 ### Requirement: R7 — Records and `status` show who served and what each provider is
 A run's record SHALL hold the name of the provider that served it and the names that refused it before; `run list`, `run
 result` and `run wait` SHALL show them. `status` SHALL list every provider in order with one state each: `ok`, `out of
-credit since <time>, retry <time>`, `no credential (skipped)`, `not answering` or `not configured`, and its summary
+credit since <time>, retry <time>`, `no credential (skipped)`, `credential rejected`, `not answering` or `not
+configured`, and its summary
 SHALL keep saying `provider ok` while at least one is usable. `doctor` SHALL check each provider and fail only when none
 is usable; a rejected credential SHALL name its provider.
 
@@ -142,3 +143,28 @@ provider, one out of credit with its retry time, and `status --json` listing the
 #### Scenario: The probes pass
 - **WHEN** the contract probes of `fallback-mode` run in a sandbox home
 - **THEN** all pass
+
+### Requirement: R12 — A rejected credential passes the same run on at once
+When a provider of a `providers` chain rejects the run's credential (401, 403 or "Not logged in") and the attempt left
+no commit, the same run SHALL be tried at once on the next usable provider, without counting a failed attempt. The
+rejecting provider SHALL get no retry latch and SHALL stay marked until a run of it signs in; `status` SHALL NOT say a
+plain `provider ok` and SHALL name it, the run and the time, `doctor` SHALL fail for it, and the owner SHALL get one
+notice per episode. The run SHALL end `blocked credential` only when every provider is unusable, naming each one and
+why; `run list`, `run result` and `run wait` SHALL show who served it and who rejected it. A run SHALL NOT go back to a
+provider that rejected it while that mark stands.
+
+#### Scenario: The next provider serves
+- **GIVEN** `alpha` rejects the credential and `beta` answers
+- **WHEN** a run is dispatched
+- **THEN** the launcher is called with `alpha` then `beta`, the run is `done` with `attempts` 0 and `rejected_by`
+  `alpha`, `alpha` has no latch, and `status`, `doctor` and one notice report the rejection
+
+#### Scenario: Every provider rejects
+- **GIVEN** `alpha` and `beta` both reject the credential
+- **WHEN** a run is dispatched
+- **THEN** it ends `blocked credential` naming both, and nothing is started again
+
+#### Scenario: The other provider is out of credit
+- **GIVEN** `alpha` refuses for credit and `beta` rejects the credential
+- **WHEN** a run is dispatched and later ticks pass
+- **THEN** the run is `pending provider_unavailable` and is not started again until `alpha`'s retry time

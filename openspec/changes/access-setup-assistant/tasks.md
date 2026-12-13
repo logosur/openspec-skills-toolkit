@@ -56,3 +56,7 @@ Each test builds its own temporary `HOME`, config directory, override and cache 
 - [x] 4.4 Whole suite under a temporary home. Check, exit 0: `env -u DISPLAY -u WAYLAND_DISPLAY -u CLAUDE_CONFIG_DIR -u CLAUDE_TOOLKIT_CONFIG_DIR -u CLAUDE_TOOLKIT_OVERRIDE HOME="$(mktemp -d)" PYTHONUSERBASE="$(python3 -m site --user-base)" python3 -m unittest discover -s scripts/toolkit/tests -t .`
 - [x] 4.5 Repository checks. Check, exit 0: `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py && openspec validate access-setup-assistant --strict && python3 scripts/privacy-check.py --require-private` (the last one reads the owner's private denylist by design; it is a scan, not a test).
 - [x] 4.6 [prod-verify] One read with a real fastlane and a real key, on a machine that has both: `stores fastlane <alias> track_version_codes track:internal` exits 0 and prints no key material. Record the fastlane version in `VERIFY.md`.
+
+  - Done 2026-12-13: fastlane 2.224.0 with the real key: `stores fastlane <alias>
+    track_version_codes track:internal` exited 0 (one version code found) and printed no key material. The service
+    account lacks permission on other configured apps. Recorded in `VERIFY.md`.
