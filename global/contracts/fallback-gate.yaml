@@ -21,6 +21,14 @@ probes:
     exit: [0]
     stdout: json
     contains: ["\"deny\""]
+  - name: the message that resumes a session after an account switch goes out during an episode
+    stdin: {hook_event_name: PreToolUse, tool_name: mcp__ccd_session_mgmt__send_message, session_id: probe,
+            tool_input: {session_id: synthetic, message: "[cambio de cuenta] synthetic resume"}}
+    env: {FALLBACK_MODE_HOME: "{dir}/gate-state", FALLBACK_MODE_NOW: "1800000000"}
+    files:
+      gate-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000}
+    exit: [0]
+    stdout: empty
   - name: the first call of a session in an episode gets the notice once
     stdin: {hook_event_name: PreToolUse, tool_name: Read, tool_input: {file_path: /dev/null}, session_id: probe}
     env: {FALLBACK_MODE_HOME: "{dir}/gate-state", FALLBACK_MODE_NOW: "1800000000"}
