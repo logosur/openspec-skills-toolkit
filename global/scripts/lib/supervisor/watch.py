@@ -295,7 +295,7 @@ REPORTDUE_REANNOUNCE_S = 10 ** 9   # a slot is announced once: the Stop hook ask
 # of `reference/vigilancia.md` both ways, so a signal cannot be emitted without a documented remedy nor documented
 # without code that emits it.
 SIGNALS = GUARD_EVENTS + ('TURN', 'STATUS', 'ALLIDLE', 'USAGE', 'RESUMED', 'TIMEOUT', 'SKILL_CHANGED', 'RENAME', 'PENDING',
-                          'DETACH', 'REPORTLINT', 'REPORTCMD', 'REPORTFULL', 'REPORTUNSEEN', 'SIN', 'PICKUP-FAILED')
+                          'DETACH', 'REPORTLINT', 'REPORTCMD', 'REPORTFULL', 'REPORTARCHIVE', 'REPORTUNSEEN', 'SIN', 'PICKUP-FAILED')
 
 
 # A turn a transient API error cut (a network drop) ends with no process exit and no message the app lets through, but

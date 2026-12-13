@@ -17,7 +17,7 @@
 - [x] 2.4 A refusal for credit under a `failed_runs` latch counts.
 - [x] 2.4b With a chain, the latch looked at is the one of the last provider that refused: an outage of every provider
       longer than the cap leaves the run `pending` (`ProviderChainRunTests`).
-- [ ] 2.5 `python3 -B -m unittest -k run_latch scripts/toolkit/tests/pieces/test_fallback_mode.py` passes.
+- [x] 2.5 `python3 -B -m unittest -k run_latch scripts/toolkit/tests/pieces/test_fallback_mode.py` passes.
 
 ## 3. Verification on a machine
 

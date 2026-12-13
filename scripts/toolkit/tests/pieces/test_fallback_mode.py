@@ -192,7 +192,8 @@ class Base(unittest.TestCase):
         """The environment of a script run: the temporary HOME, config and state, and a PATH holding only the stubs,
         so a missing stub can never reach the real systemctl, routines or notify-send."""
         env = {k: v for k, v in os.environ.items()
-               if k not in ('FALLBACK_MODE_NOW', 'FALLBACK_MODE_ROUTINES') and not k.startswith('CLAUDE_FALLBACK')}
+               if k not in ('FALLBACK_MODE_NOW', 'FALLBACK_MODE_ROUTINES', 'CLAUDE_PROJECT_DIR')
+               and not k.startswith('CLAUDE_FALLBACK')}
         env.update(HOME=self.home, CLAUDE_TOOLKIT_CONFIG_DIR=self.config_dir, FALLBACK_MODE_HOME=self.state_dir,
                    PATH=self.bin)
         env.update(extra)
@@ -4933,6 +4934,36 @@ class GateRelayTests(GateBase):
         with open(os.path.join(override, 'fallback-mode.json'), 'w') as fh:
             fh.write('{"excluded": true}')
         self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', tool_input=self.AGENT))
+
+    def test_gate_plan_project_follows_the_start_directory_when_the_shell_left_the_repository(self):
+        repo = self.plan_session('work')
+        self.cwd = self.outside()   # the session's shell moved to a folder outside any repository
+        notice = '<task-notification>' + ('synthetic ' * 40) + '</task-notification>'
+        self.assertIsNone(self.hook(prompt=notice, origin='task-notification', env={'CLAUDE_PROJECT_DIR': repo}))
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', tool_input=self.AGENT,
+                                    env={'CLAUDE_PROJECT_DIR': repo}))
+        self.assertEqual(self.session_files(), [])
+
+    def test_gate_plan_project_start_directory_of_an_unlisted_project_is_held_whatever_the_cwd(self):
+        self.plan_session('work')   # the cwd is a listed repository, but the session started in another project
+        other = os.path.join(self.tmp, 'other-project')
+        os.makedirs(other)
+        subprocess.run(['git', 'init', '-q', '-b', 'main', other], check=True)
+        notice = '<task-notification>' + ('synthetic ' * 40) + '</task-notification>'
+        self.assertEqual(self.hook(prompt=notice, origin='task-notification',
+                                   env={'CLAUDE_PROJECT_DIR': other})['decision'], 'block')
+
+    def test_gate_plan_project_without_a_start_directory_a_cwd_outside_a_repository_is_held(self):
+        self.plan_session('work')
+        self.cwd = self.outside()
+        notice = '<task-notification>' + ('synthetic ' * 40) + '</task-notification>'
+        self.assertEqual(self.hook(prompt=notice, origin='task-notification')['decision'], 'block')
+
+    def test_gate_plan_project_a_start_directory_outside_a_repository_falls_back_to_the_cwd(self):
+        repo = self.plan_session('work')
+        notice = '<task-notification>' + ('synthetic ' * 40) + '</task-notification>'
+        self.assertIsNone(self.hook(prompt=notice, origin='task-notification',
+                                    env={'CLAUDE_PROJECT_DIR': self.outside()}))   # cwd is the listed repository
 
     def test_gate_plan_project_with_a_malformed_list_leaves_the_episode_as_it_is(self):
         self.plan_session('work')

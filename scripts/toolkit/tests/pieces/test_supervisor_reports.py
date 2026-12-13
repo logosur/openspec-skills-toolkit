@@ -2331,9 +2331,10 @@ class ReportsFullTest(ReportsDeliveryBase):
         self.developer()
         reason = self.stop()
         for piece in (self.TITLE, 'start_session', 'beat --session local_sup --reports', 'detach_session', 'Messenger',
-                      'local_r', '(anterior)', 'ask-queue add', f'--key reports-previous:{self.key}',
-                      'Dejarla sin archivar', '--blocks nada'):
+                      'local_r', '(anterior)', 'archive_session', 'set_remote_control', 'still has live work'):
             self.assertIn(piece, reason)
+        for piece in ('ask-queue', 'reports-previous', 'Dejarla sin archivar', 'F4b'):   # the old one is never asked about
+            self.assertNotIn(piece, reason)
         self.assertEqual(self.stop(active=True), '')
 
     def test_an_automatic_turn_forces_nothing_but_the_beat_still_names_it(self):
@@ -2419,6 +2420,139 @@ print(json.dumps({'full': reports.full_session(owner),
                 self.assertEqual(got['full'], ['local_r', 150000])
                 self.assertIn(self.TITLE, got['block'])
                 self.assertEqual(len(got['lines']), 1)
+
+
+class ReportsArchivePreviousTest(ReportsDeliveryBase):
+    """Earlier reports sessions are archived once a new one is registered, in any turn, without asking anybody."""
+    stamp, write, developer, automatic, stop = (ReportsStopTest.stamp, ReportsStopTest.write, ReportsStopTest.developer,
+                                                ReportsStopTest.automatic, ReportsStopTest.stop)
+    PARTE = ReportsStopTest.PARTE
+    ARCHIVE = 'mcp__ccd_session_mgmt__archive_session'
+
+    def setUp(self):
+        super().setUp()
+        self.app_record('local_sup', title='Supervisión de demo', cwd=self.repo_dir, cliSessionId='cli-sup')
+        self.transcript = os.path.join(self.tmp, 'sup.jsonl')
+        open(self.transcript, 'w').close()
+        self.clock = 0.0
+        self.app_record('local_old', title='Informes de la supervisión de demo (anterior)', cwd=self.repo_dir)
+        self.edit_lock(reports_previous=['local_old'])
+
+    def hook_path(self):
+        return os.path.join(self.reports_home(self.key), 'hook.json')
+
+    def hook_state(self):
+        return read_json(self.hook_path())
+
+    def age_stamps(self, field, seconds):
+        state = self.hook_state()
+        state[field] = {sid: stamp - seconds for sid, stamp in state[field].items()}
+        with open(self.hook_path(), 'w') as fh:
+            json.dump(state, fh)
+
+    def archive_call(self, ident, result, error=False, sid='local_old'):
+        self.write({'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+            {'type': 'tool_use', 'id': ident, 'name': self.ARCHIVE, 'input': {'session_id': sid}}]}},
+            {'type': 'user', 'message': {'role': 'user', 'content': [
+                {'type': 'tool_result', 'tool_use_id': ident, 'content': result, 'is_error': error}]}})
+
+    def test_any_turn_is_told_to_archive_the_old_session_without_asking(self):
+        for turn in (self.developer, self.automatic):
+            self.edit_lock(reports_previous=['local_old'])
+            if os.path.exists(self.hook_path()):
+                os.remove(self.hook_path())
+            turn()
+            reason = self.stop()
+            for piece in ('local_old', 'archive_session', 'set_remote_control', 'still has live work', 'regla'):
+                self.assertIn(piece, reason)
+            for piece in ('ask-queue', 'reports-previous', 'Dejarla sin archivar'):
+                self.assertNotIn(piece, reason)
+
+    def test_nothing_is_said_when_every_old_session_is_archived(self):
+        self.app_record('local_old', title='Informes de la supervisión de demo (anterior)', cwd=self.repo_dir, archived=True)
+        self.automatic()
+        self.assertNotIn('archive_session', self.stop())
+        self.assertEqual(self.hook_state().get('archive_asked'), {})
+
+    def test_a_session_whose_record_is_gone_is_not_named(self):
+        self.edit_lock(reports_previous=['local_gone'])
+        self.automatic()
+        self.assertNotIn('local_gone', self.stop())
+
+    def test_it_is_not_repeated_within_the_hour_and_returns_after_it(self):
+        self.automatic()
+        self.assertIn('local_old', self.stop())
+        self.automatic()
+        self.assertNotIn('archive_session', self.stop())
+        self.age_stamps('archive_asked', 3601)
+        self.automatic()
+        self.assertIn('local_old', self.stop())
+
+    def test_the_retry_of_the_same_turn_is_not_blocked_again(self):
+        self.automatic()
+        self.assertIn('local_old', self.stop())
+        self.assertEqual(self.stop(active=True), '')
+
+    def test_an_archived_session_is_forgotten_by_the_hook_state(self):
+        self.automatic()
+        self.stop()
+        self.assertEqual(sorted(self.hook_state()['archive_asked']), ['local_old'])
+        self.app_record('local_old', title='x', cwd=self.repo_dir, archived=True)
+        self.automatic()
+        self.stop()
+        self.assertEqual(self.hook_state()['archive_asked'], {})
+
+    def test_a_refusal_of_the_app_is_not_insisted_on_for_a_day(self):
+        self.automatic()
+        self.assertIn('local_old', self.stop())
+        self.archive_call('a1', 'La app rechazó archivar la sesión: cannot archive', error=True)
+        self.age_stamps('archive_asked', 3601)
+        self.automatic()
+        self.assertNotIn('archive_session', self.stop())
+        self.assertEqual(sorted(self.hook_state()['archive_declined']), ['local_old'])
+        self.age_stamps('archive_declined', 23 * 3600)
+        self.automatic()
+        self.assertNotIn('archive_session', self.stop())
+        self.age_stamps('archive_declined', 2 * 3600)
+        self.automatic()
+        self.assertIn('local_old', self.stop())
+
+    def test_a_successful_archive_call_is_no_refusal(self):
+        self.automatic()
+        self.stop()
+        self.archive_call('a1', 'Archived session local_old')
+        self.age_stamps('archive_asked', 3601)
+        self.automatic()
+        self.assertIn('local_old', self.stop())          # still there (the record says so): asked again after the hour
+        self.assertEqual(self.hook_state().get('archive_declined'), {})
+
+    def test_a_paused_project_is_left_alone(self):
+        self.env.update(self.pause_bin(True))
+        self.automatic()
+        self.assertNotIn('archive_session', self.stop())
+
+    def test_the_option_off_changes_nothing(self):
+        self.config_reports(enabled=False)
+        self.automatic()
+        self.assertNotIn('archive_session', self.stop())
+
+    def test_beat_lists_the_old_sessions_left_after_registering_the_new_one(self):
+        self.app_record('local_new', cwd=self.repo_dir, cliSessionId='cli-n')
+        r = self.beat('--reports', 'local_new')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = [l for l in r.stderr.splitlines() if l.startswith('REPORTARCHIVE')]
+        self.assertEqual(len(lines), 1, r.stderr)
+        self.assertIn(f'REPORTARCHIVE {self.key} local_old,local_r:', lines[0])
+        self.assertIn('archive_session', lines[0])
+        self.assertNotIn('ask-queue', lines[0])
+
+    def test_beat_says_nothing_once_they_are_archived(self):
+        self.app_record('local_old', title='x', cwd=self.repo_dir, archived=True)
+        self.assertEqual([l for l in self.beat().stderr.splitlines() if l.startswith('REPORTARCHIVE')], [])
+
+    def test_beat_says_nothing_for_a_paused_project(self):
+        self.env.update(self.pause_bin(True))
+        self.assertEqual([l for l in self.beat().stderr.splitlines() if l.startswith('REPORTARCHIVE')], [])
 
 
 if __name__ == '__main__':

@@ -141,6 +141,22 @@ def denied_tool(tool, cfg):
     return False
 
 
+def session_cwd(payload):
+    """The directory that names the session's project for `plan_projects` and exclusions: the one the session started
+    in (`CLAUDE_PROJECT_DIR`, set by Claude Code for hooks) when it is inside a git repository, else the payload's
+    `cwd`. A desktop session's `cwd` follows its shell, so a `cd` out of the repository (into a notes folder, say) must
+    not change which project the session belongs to. Any doubt answers the payload's `cwd`."""
+    cwd = payload.get('cwd')
+    start = os.environ.get('CLAUDE_PROJECT_DIR')
+    if not start or not os.path.isdir(start):
+        return cwd
+    try:
+        from fallback_mode import plan
+        return start if plan.project_of(start) else cwd
+    except Exception:
+        return cwd
+
+
 def project_excluded(cwd, cfg):
     """Whether the session's project never queues a reserve run. Any doubt answers False: the refusal then keeps the
     command that queues a run, as before this change. In a reserve process no git runs here: its working directory
@@ -625,7 +641,7 @@ def desktop_decision(payload, cfg, current):
         if review is None or not review[0]:
             if review is not None:
                 refuse(review[1], 'review')
-            elif project_excluded(payload.get('cwd'), cfg):
+            elif project_excluded(session_cwd(payload), cfg):
                 refuse('Fallback mode is active and this project is excluded from reserve runs: its work waits for '
                        'the plan. Do not queue a run for it; end the turn.', 'delegation')
             elif tool == 'advisor':
@@ -1264,7 +1280,7 @@ def main():
         session = payload.get('session_id') or 'unknown'
         if not usable_fallback(current, now, session):
             return
-        if plan_project(payload.get('cwd'), cfg):
+        if plan_project(session_cwd(payload), cfg):
             return
         if event == 'UserPromptSubmit':
             prompt_decision(payload, cfg, current, now)
