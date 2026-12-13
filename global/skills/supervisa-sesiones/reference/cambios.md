@@ -16,6 +16,14 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-13: las sesiones de informes antiguas se archivan siempre
+
+1. Relee en `informes.md` «Cuando la sesión de informes se llena» y la fila `REPORTARCHIVE` de `vigilancia.md`.
+2. Archiva ahora con `archive_session` las sesiones de `reports_previous` de tu supervisión que sigan sin archivar (si la
+   app dice «still has live work», antes `set_remote_control` en `false` y repite una vez).
+3. Cierra con `ask-queue close <id> --note "archivada al abrirse la sesión de informes nueva"` las preguntas pendientes con clave
+   `reports-previous:` (las lista `~/.claude/scripts/ask-queue list`). Esa pregunta ya no se hace.
+
 ## 2026-12-11 (4): tras un cambio de cuenta, la barra lateral la aplicas tú
 
 1. El aviso «[cambio de cuenta]» que rearma tu vigilante trae una frase más: ejecuta `account-switch sidebar-plan

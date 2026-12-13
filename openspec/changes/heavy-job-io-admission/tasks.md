@@ -149,10 +149,13 @@ Parallel groups:
 
 ## 9. Verification (after 8)
 
-- [ ] 9.1 Run the whole suite in the cloud (`cloud-tests request`, then `cloud-tests wait <run> --timeout <s>`). It must
+- [x] 9.1 Run the whole suite in the cloud (`cloud-tests request`, then `cloud-tests wait <run> --timeout <s>`). It must
   be green, with `behavior_check` and the suite ratchet green. Then `python3 scripts/validate-toolkit.py` and
   `timeout 400 python3 scripts/privacy-check.py` locally (both light).
   - R1.1–R7. Files: none. Check: the cloud result and both local outputs, recorded here.
+  - Done 2026-12-13: cloud full suite on main `8a512b8` (includes this change): all steps green, 5860 tests, 0
+    failures; behaviour contracts ok (run `20261213-083403-8406`). Locally on `118d7a9`: `validate-toolkit` 0 errors,
+    0 warnings; `privacy-check` 0 findings.
 - [ ] 9.2 After install on a machine (its supervisor, not this change): calibrate with design D9 and record the chosen
   limits and the `samples` figures that justify them in that machine's own notes, never in this repository.
   - R5.2. Files: none in the repository. Check: the figures exist in the machine's notes.
