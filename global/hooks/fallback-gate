@@ -11,7 +11,6 @@ from __future__ import annotations
 import fcntl
 import fnmatch
 import glob
-import hashlib
 import json
 import os
 import re
@@ -41,6 +40,7 @@ try:
     from fallback_mode import paths  # noqa: E402
     from fallback_mode import redact as R  # noqa: E402
     from fallback_mode import sandbox as B  # noqa: E402
+    from fallback_mode import signals as SIG  # noqa: E402
     from fallback_mode import state as S  # noqa: E402
     from toolkit_config import load_checked  # noqa: E402
 except Exception:
@@ -58,10 +58,9 @@ NOT_HUMAN_PREFIXES = (
     'Another Claude session sent a message', '<side-sessions-event', '<ci-monitor-event', '<cross-session-message',
     '[SYSTEM NOTIFICATION',
 )
-# A watcher's signal in a prompt: `FALLBACK <episode>`, `FALLBACK_END <episode>` or `FALLBACK_RUN <run id>`.
-WATCH_MARKER = re.compile(r'\bFALLBACK(?:_END)?\s+(\d+)\b|\bFALLBACK_RUN\s+([0-9]{8}-[0-9]{6}-[0-9a-f]{6})\b')
-# The outcome the watcher prints after the run id of a signal: an ended run, or one back in the queue for credit.
-RUN_OUTCOME = re.compile(r'\s+(done|failed|blocked|stopped|cancelled|pending\s+credit_refused)(?![a-z_])')
+# The shape of a watcher's signal lives with the watcher's own check (`fallback_mode/signals.py`).
+WATCH_MARKER = SIG.WATCH_MARKER
+RUN_OUTCOME = SIG.RUN_OUTCOME
 REVIEW_MARK = re.compile(r'\[relay-review ([0-9]{8}-[0-9]{6}-[0-9a-f]{6})\]')
 TYPED_CONTEXT = (
     'Fallback mode is active because the plan is nearly spent. Keep this turn short and put remaining work in '
@@ -530,8 +529,7 @@ def is_human(payload, account):
 
 
 def session_name(session):
-    safe = re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', session or '')
-    return safe.group(0) if safe else hashlib.sha256((session or 'unknown').encode()).hexdigest()[:32]
+    return SIG.session_name(session)
 
 
 @contextmanager
@@ -539,7 +537,7 @@ def session_record(session, episode):
     """One locked per-session record; a new episode starts with no notice, calls or watcher markers."""
     directory = os.path.join(paths.state_dir(), 'sessions')
     os.makedirs(directory, mode=0o700, exist_ok=True)
-    path = os.path.join(directory, session_name(session) + '.json')
+    path = SIG.record_path(session)
     with open(path + '.lock', 'a+') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
@@ -582,21 +580,7 @@ def journal(payload, episode, now):
 def watcher_signal(text, anchored=False):
     """(marker, episode) of the watcher's signal in `text`, or None. `anchored` requires the signal at the start of
     the text (a line of an output file); a prompt may carry it anywhere."""
-    watcher = WATCH_MARKER.match(text) if anchored else WATCH_MARKER.search(text)
-    if not watcher:
-        return None
-    if watcher.group(1) is not None:
-        marker = 'FALLBACK_END' if text[watcher.start():].startswith('FALLBACK_END') else 'FALLBACK'
-        try:
-            return marker, int(watcher.group(1))
-        except ValueError:
-            return marker, None
-    # The outcome of a reserve run reaches the supervisor's turn: once per signal, in the run's episode. The watcher
-    # delivers a run again when its outcome changes (back to the queue for credit, then ended). A run id with an
-    # outcome the watcher does not print is not a signal: it is held like any other prompt.
-    tail = RUN_OUTCOME.match(text, watcher.end())
-    marker = 'FALLBACK_RUN ' + watcher.group(2) + (' ' + ' '.join(tail.groups()) if tail else '')
-    return marker, (run_episode(watcher.group(2)) if tail else None)
+    return SIG.parse(text, anchored, run_episode)
 
 
 # The app wakes a session whose background command ended with a notice that names the command's output file and
