@@ -11,6 +11,10 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
 - **Los avisos automáticos se retienen:** despertares, mensajes, notificaciones y nudges no abren turnos del plan.
   Las señales del vigilante sí lo abren, una vez cada una, tanto si vienen en el texto como si vienen en el fichero de
   salida que nombra el aviso de fin de tarea (solo un fichero de esa misma sesión).
+- **Un cambio de cuenta nunca se retiene:** pasan la tarea de la app que reanuda las sesiones, la que la rescata
+  mientras haya un cambio sin reclamar, y los mensajes «[cambio de cuenta]», al enviarlos y al recibirlos. El turno de
+  esas dos tareas no gasta presupuesto; todo lo demás que el modo niega (subagentes, sesiones, otros mensajes), también
+  se les niega a ellas.
 - **El turno de entrega es corto:** tras el aviso hay un presupuesto de llamadas para dejar cada trabajo abierto en un
   run con su brief, su worktree y su comprobación, rearmar el vigilante de la supervisora y terminar el turno.
 - **El presupuesto es por turno:** cada señal del vigilante que abre un turno lo pone a cero (`handoff_max_calls` en la

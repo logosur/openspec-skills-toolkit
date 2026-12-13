@@ -37,6 +37,7 @@ try:
     from fallback_mode import config as C  # noqa: E402
     from fallback_mode import decide as D  # noqa: E402
     from fallback_mode import paths  # noqa: E402
+    from fallback_mode import reader  # noqa: E402
     from fallback_mode import redact as R  # noqa: E402
     from fallback_mode import sandbox as B  # noqa: E402
     from fallback_mode import state as S  # noqa: E402
@@ -60,6 +61,8 @@ NOT_HUMAN_PREFIXES = (
 WATCH_MARKER = re.compile(r'\bFALLBACK(?:_END)?\s+(\d+)\b|\bFALLBACK_RUN\s+([0-9]{8}-[0-9]{6}-[0-9a-f]{6})\b')
 # The outcome the watcher prints after the run id of a signal: an ended run, or one back in the queue for credit.
 RUN_OUTCOME = re.compile(r'\s+(done|failed|blocked|stopped|cancelled|pending\s+credit_refused)(?![a-z_])')
+# How the app opens the prompt of a scheduled task.
+SCHEDULED_TASK = re.compile(r'<scheduled-task name="([^"\n]{1,200})"')
 REVIEW_MARK = re.compile(r'\[relay-review ([0-9]{8}-[0-9]{6}-[0-9a-f]{6})\]')
 TYPED_CONTEXT = (
     'Fallback mode is active because the plan is nearly spent. Keep this turn short and put remaining work in '
@@ -271,6 +274,35 @@ def account_marker():
     return cfg['account_switch_marker']
 
 
+def switch_message(tool, tool_input):
+    """Whether the call sends the text that resumes a session after an account switch. Its receiver's turn passes
+    this gate (`prompt_decision`), so its sender's call passes too."""
+    if tool != 'SendMessage' and not tool.endswith('send_message'):
+        return False
+    text, account = tool_input.get('message'), account_marker()
+    return bool(account) and isinstance(text, str) and text.lstrip().startswith(account)
+
+
+def switch_task(prompt):
+    """Whether the prompt is an app task at work on an account switch: the one that resumes the sessions, or the one
+    that wakes supervisors while a switch waits for its rescue. Both tasks belong to `account-switch`, which says
+    their ids and whether a rescue is due. Any doubt answers False: the prompt is then held as any other."""
+    match = SCHEDULED_TASK.match(prompt)
+    if not match:
+        return False
+    path = reader.account_switch_path()
+    if not os.path.isfile(path):
+        return False
+    try:
+        switch = reader.load_account_switch(path)
+        if match.group(1) == switch.TASK_ID:
+            return True
+        return match.group(1) == switch.REVIVE_TASK_ID and switch.rescue_due() is not None
+    except Exception:
+        log_exception()
+        return False
+
+
 def is_human(payload, account):
     prompt = payload.get('prompt')
     if not isinstance(prompt, str):
@@ -433,6 +465,11 @@ def prompt_decision(payload, cfg, current, now):
     account = account_marker()
     if account and stripped.startswith(account):
         return
+    if switch_task(stripped):
+        # Its turn resumes every session the switch stopped: no notice in the middle and no hand-off budget.
+        with session_record(session, episode) as record:
+            record.update(noticed=True, calls=0, switch=True)
+        return
     # The signal in the prompt's text first, then the one in the output file a task notice names: both open the
     # turn once per signal and start its budget again.
     signals = [signal for signal in (watcher_signal(prompt),) if signal]
@@ -444,7 +481,7 @@ def prompt_decision(payload, cfg, current, now):
             markers = record.setdefault('markers', [])
             if marker not in markers:
                 markers.append(marker)
-                record['calls'] = 0   # a signal of the watcher starts a turn: the budget begins again
+                record.update(calls=0, switch=False)   # a signal starts a turn: the budget begins again
                 return
     if any(stripped.startswith(prefix) for prefix in cfg['held_prompt_prefixes']) or not is_human(payload, account):
         journal(payload, episode, now)
@@ -452,7 +489,7 @@ def prompt_decision(payload, cfg, current, now):
               '`fallback-mode run add` and let the session end its turn.', 'held-prompt', session)
         return
     with session_record(session, episode) as record:
-        record.update(noticed=True, calls=0)
+        record.update(noticed=True, calls=0, switch=False)
     emit({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
                                  'additionalContext': TYPED_CONTEXT + ' ' + extra_sentence(current)}})
 
@@ -617,6 +654,8 @@ def desktop_decision(payload, cfg, current):
     def refuse(text, kind):
         deny(text, kind, session, tool)
 
+    if switch_message(tool, tool_input):
+        return
     # Delegation is refused from the first call of a turn, before any budget is counted. The one exception is a
     # review subagent marked for a finished reserve run of this episode (counted below, when the call is admitted).
     review = None
@@ -644,6 +683,8 @@ def desktop_decision(payload, cfg, current):
         if not record.get('noticed'):
             record.update(noticed=True, calls=0)
             deny(notice_text(current))
+            return
+        if record.get('switch'):
             return
         if record.get('calls', 0) >= cfg['handoff_max_calls']:
             if allowed_after_cap(tool, tool_input):
