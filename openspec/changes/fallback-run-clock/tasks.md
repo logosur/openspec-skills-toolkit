@@ -2,12 +2,12 @@
 
 ## 1. Runner
 
-- [ ] 1.1 `execute` takes `clock` and reads it after each attempt (D1).
+- [x] 1.1 `execute` takes `clock` and reads it after each attempt (D1).
 
 ## 2. Tests (`RunClockTests`, names starting with `test_run_clock_`)
 
-- [ ] 2.1 One test per scenario of R1. Each fails without 1.1.
-- [ ] 2.2 The tests that call `execute` directly pass a fixed clock (D2).
+- [x] 2.1 One test per scenario of R1. Each fails without 1.1.
+- [x] 2.2 The tests that call `execute` directly pass a fixed clock (D2).
 - [ ] 2.3 `python3 -B -m unittest -k run_clock -k run_latch -k chain_run scripts/toolkit/tests/pieces/test_fallback_mode.py`
       passes.
 
