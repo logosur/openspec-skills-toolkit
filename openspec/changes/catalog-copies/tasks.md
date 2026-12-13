@@ -19,5 +19,7 @@
 
 ## 4. Verification on a machine
 
-- [ ] 4.1 [prod-verify] `list` and `plan` on the real repositories agree with an independent count.
+- [x] 4.1 [prod-verify] `list` and `plan` on the real repositories agree with an independent count. 2026-12-13: eleven
+      repositories; after `apply`, a separate check with git alone found that all 375 files were an earlier version of the
+      toolkit before and are its current version now.
 - [ ] 4.2 [prod-verify] `apply` on the repositories the owner names, then their own checks.

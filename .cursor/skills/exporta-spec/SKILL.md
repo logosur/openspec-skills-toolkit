@@ -59,6 +59,15 @@ python3 -m scripts.catalog_copies apply --target <worktree of the project> [--ta
 It writes files and nothing else: no `git add`, commit, branch or push. Then, in each project, read the diff, run the
 checks its rules ask for and publish it as those rules say. Commit only when the person or the project's rules allow it.
 
+Before the commit, look at how the project keeps its two trees, because the program treats each one on its own:
+
+- **One tree is generated from the other** (a script or a check of the project says so): keep the new files of the
+  source tree and of `docs/openspec/`, put the generated tree back as it was, and run the project's generator.
+- **Both trees must be identical:** every pair that was identical has to stay so. Copy the new version to the other
+  tree, or drop it where the other tree holds an adapted file.
+- **The main folder has an unsaved version of the same file that the toolkit never had:** leave that file out of the
+  commit. It is somebody's work in progress.
+
 ## Phase 4 — Report
 
 In the chat, for every project: files written, units held (with the adapted files that hold them), units busy, and
