@@ -927,6 +927,15 @@ def latch_seconds(cfg: dict) -> float:
     return cfg['runs']['credit_retry_min'] * 60
 
 
+def credit_latch_open(now: float, cfg: dict, provider: str | None = None) -> bool:
+    """Whether the fresh stored state already holds a `credit_refused` latch of the provider that served the run,
+    whatever its `until`: that outage is counted. Missing, stale or unreadable state reads as not open, so a refusal
+    is counted rather than guessed away. In a chain the caller asks for the last provider that refused."""
+    stored = S.fresh_raw(now, cfg['state_max_age_s'])
+    latch = S.latch_of(stored, provider or C.current_name(cfg)) if stored is not None else None
+    return latch is not None and latch.get('reason') == 'credit_refused'
+
+
 def record_end(refused: bool, reason, now: float, cfg: dict | None = None, provider: str | None = None) -> str | None:
     """Let the state learn from how a run ended, without reviving stale state or its active flag. `cfg` is the
     config for the provider that served the run (`config.for_provider`), `provider` names it when `cfg` does not.
@@ -1114,8 +1123,9 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
     elif found['error']:
         outcome, reason = 'failed', 'import'
     elif refused:
-        # The work waits: the run goes back to the queue until its attempts are used up (design D6).
-        attempts += 1
+        # The work waits: a credit outage counts once, only when no credit latch is open yet (design D6).
+        if not credit_latch_open(now, cfg, name):
+            attempts += 1
         exhausted = attempts >= cfg['runs']['max_attempts']
         outcome, reason = ('failed' if exhausted else 'pending'), 'credit_refused'
     elif reason == 'timeout':

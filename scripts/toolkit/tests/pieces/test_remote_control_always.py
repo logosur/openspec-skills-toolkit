@@ -294,6 +294,53 @@ class SignalAndGateTest(Base):
         self.assertEqual(self.stop(), '')
 
 
+class PreviousReportsTest(Base):
+    """An earlier reports session is archived, never given Remote Control (a standing rule of the supervision)."""
+    wait, stop, off = SignalAndGateTest.wait, SignalAndGateTest.stop, SignalAndGateTest.off
+
+    def setUp(self):
+        super().setUp()
+        self.write_config(remote_control_always=True, rc_off_grace_min=10)
+
+    def rotate(self):
+        """The reports session is rotated: `local_rold` is replaced by `local_rnew`, which becomes the registered one."""
+        self.record('local_rold', 'Informes de la supervisión de demo', cliSessionId='cli-rold',
+                    spawnedFrom={'sessionId': 'local_sup'})
+        self.record('local_rnew', 'Informes de la supervisión de demo', cliSessionId='cli-rnew',
+                    spawnedFrom={'sessionId': 'local_sup'})
+        self.process('local_rold')
+        self.process('local_rnew')
+        for sid in ('local_rold', 'local_rnew'):
+            r = self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--reports', sid)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_the_previous_reports_session_is_not_wanted_but_the_current_one_is(self):
+        self.rotate()
+        rows = self.wanted()
+        self.assertIn('local_rnew', rows)
+        self.assertEqual(rows['local_rnew']['role'], 'reports')
+        self.assertNotIn('local_rold', rows)
+        self.assertNotIn('local_rold', self.rc().stdout)
+
+    def test_it_is_not_taken_for_a_child_of_the_supervisor_either(self):
+        self.rotate()
+        self.assertNotIn('local_rold', [sid for sid, row in self.wanted().items() if row['role'] == 'child'])
+
+    def test_a_remote_control_entry_it_had_before_the_rotation_is_never_signalled(self):
+        self.record('local_rold', 'Informes de la supervisión de demo', cliSessionId='cli-rold',
+                    spawnedFrom={'sessionId': 'local_sup'})
+        self.process('local_rold')
+        self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--reports', 'local_rold')
+        self.off('local_rold', 20)                      # it was the reports session, off for a long while
+        self.assertIn('RCOFF 1 local_rold', self.wait())
+        self.record('local_rnew', 'Informes de la supervisión de demo', cliSessionId='cli-rnew',
+                    spawnedFrom={'sessionId': 'local_sup'})
+        self.process('local_rnew')
+        self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--reports', 'local_rnew')
+        self.assertNotIn('RCOFF', self.wait())
+        self.assertNotIn('responsabilidad tuya', self.stop())   # the end-of-turn block of Remote Control; the archive one differs
+
+
 class LostAndAdmissionTest(SignalAndGateTest):
     """Remote Control lost with the process, and the memory admission and cap of the wakes (design D3 and D4)."""
 

@@ -192,7 +192,8 @@ class Base(unittest.TestCase):
         """The environment of a script run: the temporary HOME, config and state, and a PATH holding only the stubs,
         so a missing stub can never reach the real systemctl, routines or notify-send."""
         env = {k: v for k, v in os.environ.items()
-               if k not in ('FALLBACK_MODE_NOW', 'FALLBACK_MODE_ROUTINES') and not k.startswith('CLAUDE_FALLBACK')}
+               if k not in ('FALLBACK_MODE_NOW', 'FALLBACK_MODE_ROUTINES', 'CLAUDE_PROJECT_DIR')
+               and not k.startswith('CLAUDE_FALLBACK')}
         env.update(HOME=self.home, CLAUDE_TOOLKIT_CONFIG_DIR=self.config_dir, FALLBACK_MODE_HOME=self.state_dir,
                    PATH=self.bin)
         env.update(extra)
@@ -4006,7 +4007,7 @@ class GateSwitchTests(GateBase):
     def test_gate_switch_any_other_message_is_refused(self):
         for message in ('synthetic, about [cambio de cuenta]', '', None, ['[cambio de cuenta]']):
             with self.subTest(message=message):
-                self.assertIn('no message goes to another session',
+                self.assertIn('no message goes to a session outside plan_projects',
                               self.call('mcp__synthetic__send_message', {'message': message}))
 
     def test_gate_switch_the_installed_script_has_what_the_gate_asks(self):
@@ -5018,10 +5019,104 @@ class GateRelayTests(GateBase):
             fh.write('{"excluded": true}')
         self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', tool_input=self.AGENT))
 
+    def test_gate_plan_project_follows_the_start_directory_when_the_shell_left_the_repository(self):
+        repo = self.plan_session('work')
+        self.cwd = self.outside()   # the session's shell moved to a folder outside any repository
+        notice = '<task-notification>' + ('synthetic ' * 40) + '</task-notification>'
+        self.assertIsNone(self.hook(prompt=notice, origin='task-notification', env={'CLAUDE_PROJECT_DIR': repo}))
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', tool_input=self.AGENT,
+                                    env={'CLAUDE_PROJECT_DIR': repo}))
+        self.assertEqual(self.session_files(), [])
+
+    def test_gate_plan_project_start_directory_of_an_unlisted_project_is_held_whatever_the_cwd(self):
+        self.plan_session('work')   # the cwd is a listed repository, but the session started in another project
+        other = os.path.join(self.tmp, 'other-project')
+        os.makedirs(other)
+        subprocess.run(['git', 'init', '-q', '-b', 'main', other], check=True)
+        notice = '<task-notification>' + ('synthetic ' * 40) + '</task-notification>'
+        self.assertEqual(self.hook(prompt=notice, origin='task-notification',
+                                   env={'CLAUDE_PROJECT_DIR': other})['decision'], 'block')
+
+    def test_gate_plan_project_without_a_start_directory_a_cwd_outside_a_repository_is_held(self):
+        self.plan_session('work')
+        self.cwd = self.outside()
+        notice = '<task-notification>' + ('synthetic ' * 40) + '</task-notification>'
+        self.assertEqual(self.hook(prompt=notice, origin='task-notification')['decision'], 'block')
+
+    def test_gate_plan_project_a_start_directory_outside_a_repository_falls_back_to_the_cwd(self):
+        repo = self.plan_session('work')
+        notice = '<task-notification>' + ('synthetic ' * 40) + '</task-notification>'
+        self.assertIsNone(self.hook(prompt=notice, origin='task-notification',
+                                    env={'CLAUDE_PROJECT_DIR': self.outside()}))   # cwd is the listed repository
+
     def test_gate_plan_project_with_a_malformed_list_leaves_the_episode_as_it_is(self):
         self.plan_session('work')
         self.patch_config({'plan_projects': 'work'})
         self.assertIn('fallback-mode run add', self.reason(tool='Agent', tool_input=self.AGENT))
+
+    def test_gate_plan_project_admits_messages_to_plan_projects_and_refuses_others(self):
+        self.git_repo()
+        plan_repo = os.path.realpath(os.path.join(self.tmp, 'plan-proj'))
+        held_repo = os.path.realpath(os.path.join(self.tmp, 'held-proj'))
+        for repo in (plan_repo, held_repo):
+            os.makedirs(repo)
+            subprocess.run(['git', 'init', '-q', repo], check=True)
+            subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q',
+                            '--allow-empty', '-m', 'first'], cwd=repo, check=True, capture_output=True)
+        plan_wt = os.path.join(self.tmp, 'plan-proj-wt')
+        subprocess.run(['git', 'worktree', 'add', '-q', '-b', 'feature/wake', plan_wt], cwd=plan_repo, check=True,
+                       capture_output=True)
+        sessions_dir = os.path.join(self.home, '.claude', 'sessions')
+        app_dir = os.path.join(self.home, '.config', 'Claude', 'claude-code-sessions', 'acc', 'org')
+        os.makedirs(sessions_dir)
+        os.makedirs(app_dir)
+        plan_uuid = '11111111-1111-4111-8111-111111111111'
+        sleep_uuid = '22222222-2222-4222-8222-222222222222'
+        held_uuid = '33333333-3333-4333-8333-333333333333'
+        for filename, row in (
+            ('plan.json', {'pid': os.getpid(), 'sessionId': plan_uuid, 'hostSessionId': 'local_plan_live',
+                           'name': 'Sup plan', 'cwd': plan_wt}),
+            ('held.json', {'pid': os.getpid(), 'sessionId': held_uuid, 'hostSessionId': 'local_held_live',
+                           'name': 'Sup held', 'cwd': held_repo}),
+            ('ambig_a.json', {'pid': os.getpid(), 'sessionId': '44444444-4444-4444-8444-444444444444',
+                              'name': 'Shared name', 'cwd': plan_repo}),
+            ('ambig_b.json', {'pid': os.getpid(), 'sessionId': '55555555-5555-4555-8555-555555555555',
+                              'name': 'Shared name', 'cwd': held_repo}),
+            ('nongit.json', {'pid': os.getpid(), 'sessionId': '66666666-6666-4666-8666-666666666666',
+                             'name': 'No repo', 'cwd': self.outside()}),
+        ):
+            with open(os.path.join(sessions_dir, filename), 'w') as fh:
+                json.dump(row, fh)
+        for local_id, cli_id, cwd in (
+            ('local_plan_sleep', sleep_uuid, plan_repo),
+            ('local_held_sleep', '77777777-7777-4777-8777-777777777777', held_repo),
+        ):
+            with open(os.path.join(app_dir, f'{local_id}.json'), 'w') as fh:
+                json.dump({'sessionId': local_id, 'cliSessionId': cli_id, 'cwd': cwd}, fh)
+        self.patch_config({'plan_projects': ['plan-proj']})
+        self.activate()
+        self.noticed()
+        for tool, tool_input in (
+            ('SendMessage', {'to': 'Sup plan', 'message': 'wake'}),
+            ('SendMessage', {'to': 'Sup plan [a1b2c3d4]', 'message': 'wake'}),
+            ('SendMessage', {'to': 'local_plan_sleep', 'message': 'wake'}),
+            ('mcp__ccd_session_mgmt__send_message', {'session_id': 'local_plan_sleep', 'message': 'wake'}),
+            ('mcp__ccd_session__send_message', {'session_id': sleep_uuid, 'message': 'wake'}),
+        ):
+            with self.subTest(admitted=tool, target=tool_input):
+                self.assertIsNone(self.hook(event='PreToolUse', tool=tool, tool_input=tool_input))
+        for tool, tool_input in (
+            ('SendMessage', {'to': 'Sup held', 'message': 'wake'}),
+            ('mcp__ccd_session_mgmt__send_message', {'session_id': 'local_held_sleep', 'message': 'wake'}),
+            ('SendMessage', {'to': 'no-such-session', 'message': 'wake'}),
+            ('mcp__ccd_session_mgmt__send_message', {'session_id': 'local_missing', 'message': 'wake'}),
+            ('SendMessage', {'to': 'Shared name', 'message': 'wake'}),
+            ('SendMessage', {'to': 'No repo', 'message': 'wake'}),
+        ):
+            with self.subTest(refused=tool, target=tool_input):
+                reason = self.reason(tool=tool, tool_input=tool_input)
+                self.assertIn('turn on the plan', reason)
+                self.assertNotIn('run add', reason)
 
     def test_gate_relay_an_unknown_project_keeps_the_command_of_today_and_answers_quickly(self):
         self.assertNotIn('.git', os.listdir(self.cwd))   # no repository: the project cannot be known
@@ -9567,7 +9662,7 @@ class RunLatchTests(RunBase):
         # 61 minutes after the refusal: exactly one run, the oldest, is released as the probe
         self.tick(NOW + 61 * 60)
         self.assertEqual(len(self.systemd_calls()), calls + 1)
-        self.assertEqual(self.row(first)['attempts'], 2)
+        self.assertEqual(self.row(first)['attempts'], 1)
         self.assertEqual(self.row(first)['status'], 'pending')
         self.assertEqual(self.row(second)['attempts'], 0)
         self.assertEqual(self.latch()['until'], NOW + 61 * 60 + 60 * 60)   # refused again: the latch starts again
@@ -9577,21 +9672,128 @@ class RunLatchTests(RunBase):
         out = self.run_cli('run', 'cancel', run_id)
         self.assertEqual(out.returncode, 0, out.stderr)
 
-    def test_run_latch_too_many_attempts_end_the_run_failed(self):
+    def test_run_latch_a_refused_probe_keeps_its_attempts_and_restarts_the_latch(self):
         self.execute_inline()
-        self.patch_config({'runs': {'max_attempts': 2}})
         (run_id,) = self.queue(1)
         self.refuse()
         self.tick()
-        self.assertEqual((self.row(run_id)['status'], self.row(run_id)['attempts']), ('pending', 1))
-        self.tick(NOW + 61 * 60)
         row = self.row(run_id)
-        self.assertEqual((row['status'], row['attempts'], row['reason']), ('failed', 2, 'credit_refused'))
+        self.assertEqual((row['status'], row['attempts'], row['reason']), ('pending', 1, 'credit_refused'), row)
+        self.assertEqual((self.latch()['reason'], self.latch()['until']), ('credit_refused', NOW + 60 * 60))
+        calls = len(self.systemd_calls())
+        self.tick(NOW + 61 * 60)
+        self.assertEqual(len(self.systemd_calls()), calls + 1)
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['attempts'], row['reason']), ('pending', 1, 'credit_refused'), row)
+        self.assertEqual((self.latch()['reason'], self.latch()['until']), ('credit_refused', NOW + 61 * 60 + 60 * 60))
+
+    def test_run_latch_an_outage_longer_than_the_cap_leaves_the_run_pending(self):
+        self.execute_inline()
+        self.account(usage=usage_answer(seven=90))
+        self.patch_config({'runs': {'max_attempts': 2}})
+        first, second = self.queue(2)
+        self.refuse()
+        self.tick()
+        row = self.row(first)
+        self.assertEqual((row['status'], row['attempts'], row['reason']), ('pending', 1, 'credit_refused'), row)
+        calls = len(self.systemd_calls())
+        for probe in range(1, 6):
+            at = NOW + probe * 61 * 60
+            self.tick(at)
+            self.assertEqual(len(self.systemd_calls()), calls + probe)
+            row = self.row(first)
+            self.assertEqual((row['status'], row['attempts'], row['reason']), ('pending', 1, 'credit_refused'), row)
+            self.assertEqual((self.latch()['reason'], self.latch()['until']), ('credit_refused', at + 60 * 60))
+        self.assertEqual((self.row(second)['status'], self.row(second)['attempts']), ('pending', 0))
+        self.assertEqual([row['id'] for row in self.rows() if row['status'] == 'failed'], [])
+
+    def test_run_latch_too_many_attempts_end_the_run_failed(self):
+        self.execute_inline()
+        self.patch_config({'runs': {'max_attempts': 2}})
+        run_id, other = self.queue(2)
+        self.refuse()
+        self.tick()
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['attempts']), ('pending', 1), row)
+        self.assertEqual(self.latch()['reason'], 'credit_refused')
+        # another run answers and clears the latch, ending the first outage
+        self.answer()
+        with mock.patch.dict(os.environ, self.env(), clear=True):
+            RUN.execute(other, C.load(), NOW + 60)
+        self.assertEqual(self.row(other)['status'], 'done')
+        self.assertIsNone(self.latch())
+        # a second outage hits `run_id`: separate outages add up to `max_attempts`
+        self.refuse()
+        self.tick(NOW + 2 * 60)
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['attempts'], row['reason']), ('failed', 2, 'credit_refused'), row)
         self.assertEqual(self.result(run_id)['outcome'], 'failed')
         self.tick(NOW + 3 * 60 * 60)
         self.assertEqual(self.row(run_id)['status'], 'failed')   # and it stays so
         out = self.run_cli('run', 'wait', run_id, '--timeout', '1')
         self.assertEqual((out.returncode, out.stdout.strip()), (1, f'{run_id} failed: credit_refused'))
+
+    def test_run_latch_a_credit_refusal_under_a_failed_runs_latch_counts(self):
+        self.enable()
+        self.patch_config({'provider': {'health_url': '', 'service': ''}, 'runs': {'max_parallel': 1}})
+        self.account(usage=usage_answer(seven=90))
+        self.tick()
+        first, second, third, fourth = self.queue(4)
+        self.launcher(self.FAILURE)
+        for offset in (1, 2, 3):
+            self.tick(NOW + offset * 60)
+        self.assertEqual(self.latch()['reason'], 'failed_runs')
+        self.assertEqual((self.row(fourth)['status'], self.row(fourth)['attempts']), ('pending', 0))
+        self.refuse()
+        self.tick(NOW + 64 * 60)
+        row = self.row(fourth)
+        self.assertEqual((row['status'], row['attempts'], row['reason']), ('pending', 1, 'credit_refused'), row)
+        self.assertEqual(self.latch()['reason'], 'credit_refused')
+
+    def test_run_latch_a_credit_refusal_without_fresh_state_counts(self):
+        self.enable()
+        self.refuse()
+        stale_latch = {'reason': 'credit_refused', 'since': NOW - 2 * H, 'until': NOW + H}
+
+        def write_corrupt():
+            with open(S.state_file(), 'w') as fh:
+                fh.write('{broken')
+
+        cases = (
+            ('missing', lambda: os.path.exists(S.state_file()) and os.unlink(S.state_file())),
+            ('stale', lambda: S.write(fallback_state(provider_latch=stale_latch),
+                                      NOW - C.DEFAULTS['state_max_age_s'] - 60)),
+            ('corrupt', write_corrupt),
+        )
+        for index, (label, prepare_state) in enumerate(cases):
+            with self.subTest(state=label):
+                run_id = self.add(cwd=self.make_worktree(self.repo, f'tree-state-{index}', f'feature/state-{index}'))
+                os.makedirs(self.state_dir, exist_ok=True)
+                prepare_state()
+                with mock.patch.dict(os.environ, self.env(), clear=True):
+                    RUN.execute(run_id, C.load(), NOW)
+                row = self.row(run_id)
+                self.assertEqual((row['status'], row['attempts'], row['reason']), ('pending', 1, 'credit_refused'), row)
+
+    def test_run_latch_credit_latch_open_reads_only_fresh_credit_refused_latch(self):
+        cfg = cfg_of()
+        self.assertFalse(RUN.credit_latch_open(NOW, cfg))
+        os.makedirs(self.state_dir, exist_ok=True)
+        with open(S.state_file(), 'w') as fh:
+            fh.write('{broken')
+        self.assertFalse(RUN.credit_latch_open(NOW, cfg))
+        credit = {'reason': 'credit_refused', 'since': NOW - 60, 'until': NOW + 3600}
+        S.write(fallback_state(provider_latch=credit), NOW - cfg['state_max_age_s'] - 60)
+        self.assertFalse(RUN.credit_latch_open(NOW, cfg))
+        S.write(fallback_state(provider_latch=None), NOW)
+        self.assertFalse(RUN.credit_latch_open(NOW, cfg))
+        S.write(fallback_state(provider_latch={'reason': 'failed_runs', 'since': NOW - 60, 'until': NOW + 3600}), NOW)
+        self.assertFalse(RUN.credit_latch_open(NOW, cfg))
+        S.write(fallback_state(provider_latch=credit), NOW)
+        self.assertTrue(RUN.credit_latch_open(NOW, cfg))
+        expired = {'reason': 'credit_refused', 'since': NOW - 2 * H, 'until': NOW - 60, 'probe': '20260101-000000-aaaaaa'}
+        S.write(fallback_state(provider_latch=expired), NOW)
+        self.assertTrue(RUN.credit_latch_open(NOW, cfg))
 
     def test_run_latch_the_quota_is_back_clears_the_latch_and_the_next_run_starts(self):
         self.execute_inline()
@@ -11081,7 +11283,10 @@ class ProviderChainRunTests(ProviderChainRunBase):
         (run_id,) = self.start()
         self.tick()
         self.assertEqual(self.row(run_id)['refused_by'], ['alpha', 'beta'])
-        self.tick(NOW + 61 * 60)   # both latches are past their retry time: the same run is refused again
+        state = self.state()
+        S.clear_latches(state)   # the first outage is over
+        S.write(state, NOW + 60)
+        self.tick(NOW + 2 * 60)   # a second outage: the same run is refused again
         self.assertEqual(self.called(), ['alpha', 'beta', 'alpha', 'beta'])
         row = self.row(run_id)
         self.assertEqual((row['status'], row['attempts'], row['refused_by']), ('failed', 2, ['alpha', 'beta']))
@@ -11089,6 +11294,19 @@ class ProviderChainRunTests(ProviderChainRunBase):
         for shown in (self.run_cli('run', 'wait', run_id, '--timeout', '1').stdout, self.run_cli('run', 'result', run_id).stdout):
             self.assertIn('refused for credit by alpha, beta', shown)
             self.assertNotIn('alpha, beta, alpha', shown)
+
+    def test_chain_run_an_outage_of_the_whole_chain_longer_than_the_cap_leaves_the_run_pending(self):
+        entries = self.chain('alpha', 'beta')
+        self.account(usage=usage_answer(five=90, five_resets=5 * H))   # the mode outlives the whole outage
+        self.set_config({'enabled': True, 'providers': entries, 'runs': {'max_attempts': 2}})
+        self.serve(alpha='credit', beta='credit')
+        (run_id,) = self.start()
+        self.tick()
+        for probe in range(1, 4):
+            self.tick(NOW + probe * 61 * 60)   # both latches are past their retry time: refused again
+            row = self.row(run_id)
+            self.assertEqual((row['status'], row['attempts'], row['refused_by']), ('pending', 1, ['alpha', 'beta']), row)
+        self.assertEqual(self.called(), ['alpha', 'beta'] * 4)
 
     def test_chain_run_provider_text_is_empty_for_the_single_default_provider_and_names_a_chain(self):
         refused = {'provider': S.DEFAULT_PROVIDER, 'refused_by': [S.DEFAULT_PROVIDER, S.DEFAULT_PROVIDER]}

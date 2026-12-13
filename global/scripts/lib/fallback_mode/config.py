@@ -115,7 +115,8 @@ DEFAULTS = {
     # `fail_streak`: consecutive runs that end with a provider or launcher error and no result line, after which a
     # provider without a health URL is latched as unavailable. `credit_retry_min`: how long that latch, and the one
     # set by a refusal for credit, keeps every run waiting; then one pending run is released as the probe.
-    # `max_attempts`: refusals for credit after which a run ends failed.
+    # `max_attempts`: separate credit outages after which a run ends failed (refused probes inside one outage do not
+    # add to the count).
     # Bounds on what a run's import and the next run's checkout may expand to (design D17.4): the largest new blob,
     # the growth of a new commit's tree over the run's base (blob bytes and entries, counted with multiplicity), and
     # the whole tree `prepare` checks out. `disk_max_mib`: what a run may write in its clone and temporary directory
