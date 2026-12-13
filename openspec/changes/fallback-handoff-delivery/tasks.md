@@ -51,5 +51,5 @@ cloud. `T` stands for `scripts/toolkit/tests/pieces/test_fallback_mode.py`.
 
 - [ ] 5.1 **[prod-verify]** An episode: each supervisor gets its hand-off turn from the watcher's `FALLBACK` notice,
   and `held-<episode>.jsonl` holds no watcher notice.
-- [ ] 5.2 **[prod-verify]** A run with the machine's credential file: it signs in and ends with its `RESULT:` line;
+- [x] 5.2 **[prod-verify]** A run with the machine's credential file: it signs in and ends with its `RESULT:` line;
   `status` says `provider ok`.
