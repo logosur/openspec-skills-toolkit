@@ -35,6 +35,7 @@
       "body_regex": ""
     }
   },
+  "providers": [],
   "env_keep": [
     "HOME",
     "USER",

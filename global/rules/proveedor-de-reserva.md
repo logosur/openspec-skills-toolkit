@@ -17,14 +17,24 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
   configuración del módulo).
 - **Uso extra pagado:** cuando la lectura dice que está activado, se informa tal cual, con sus cifras; nunca se
   oculta y nunca decide el modo.
-- **Sin crédito en el proveedor de reserva** no se vuelve al plan ni se cambia de proveedor: el trabajo espera.
+- **Sin crédito en el proveedor de reserva** no se vuelve al plan ni se cae en un proveedor que no esté en la lista:
+  el trabajo espera.
+- **La reserva puede ser una cadena** (`providers` en la configuración del módulo: una lista ordenada con un `name`
+  por proveedor). Cada run empieza por el primero de la lista que se puede usar. Si ese proveedor rechaza por falta de
+  crédito, queda en espera (su propio plazo de reintento) y **el mismo run pasa de inmediato al siguiente**, sin contar
+  como intento fallido; cuando se acaba el plazo del primero, los runs nuevos vuelven a él. Un proveedor cuyo fichero de
+  credencial falta o está vacío **se salta** (`status` dice «no credential (skipped)») y no bloquea a los demás.
+  **Nunca fuera de la lista:** si todos están sin crédito o inservibles, el run queda esperando (`pending
+  credit_refused`), no se contacta ningún otro punto de acceso y nadie activa saldo de pago ni uso extra. Sin
+  `providers`, el `provider` de siempre es una cadena de uno, llamada `default`, y todo funciona como antes.
 - **Nada se corta a medias:** un merge, rebase, cherry-pick o despliegue en curso termina con sus salvaguardas antes
   del límite; las sesiones ocupadas solo se paran si no están en una de esas operaciones.
 - **Siguen en el plan:** los prompts escritos por el desarrollador, el final de los turnos ya abiertos, los turnos de
   entrega y las sesiones de la nube que ya corrían. La integración y el despliegue esperan a la supervisora en el plan.
 - **No hay asesor, subagentes ni sesiones nuevas en los modelos del plan:** esas llamadas se sustituyen por runs del
   proveedor de reserva. El desarrollador puede abrir `claude-fallback` en una terminal, fuera de todo repositorio
-  (dentro de uno se niega a arrancar).
+  (dentro de uno se niega a arrancar); con una cadena usa el primer proveedor utilizable y `--provider NOMBRE` elige
+  uno (un nombre desconocido es un error que lista los nombres).
 
 ## Runs del proveedor de reserva
 - Se encolan con `fallback-mode run add`; el lanzador los ejecuta desacoplados y `run wait`, `logs` y `result` permiten

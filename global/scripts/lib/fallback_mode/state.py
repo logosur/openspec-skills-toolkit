@@ -12,12 +12,16 @@ from contextlib import contextmanager
 
 from . import paths
 
+# The per-provider maps of a chain of providers: written only while they hold something, so that a single provider's
+# state file is exactly what it always was.
+CHAIN_FIELDS = ('provider_oks', 'provider_latches', 'provider_streaks')
 STATE_FIELDS = ('mode', 'episode', 'since', 'reason', 'entered_key', 'reading_at', 'reading_source', 'reading_summary',
                 'usage', 'extra', 'trusted', 'problem',
                 'provider_ok', 'provider_notified_episode', 'provider_latch', 'run_fail_streak', 'forced',
-                'written_at')
+                'provider_oks', 'provider_latches', 'provider_streaks', 'written_at')
 LATCH_REASONS = ('credit_refused', 'failed_runs')   # why no reserve run starts: the provider refused for credit, or
 # its runs kept failing and it has no health URL to ask
+DEFAULT_PROVIDER = 'default'   # the provider whose latch, failure streak and health live in the original fields
 
 
 def state_file() -> str:
@@ -94,21 +98,103 @@ def fresh_raw(now: float, max_age_s: float):
     return raw
 
 
-def latch(state: dict):
-    """The unavailable latch of the reserve provider: `{'reason', 'since', 'until'[, 'probe']}` or None. `until` is
-    when a probe may be released; `probe` is the pending run released as that probe, while it is active."""
-    value = state.get('provider_latch')
+def _valid_latch(value):
     return value if isinstance(value, dict) and value.get('reason') in LATCH_REASONS else None
 
 
-def latch_phase(state: dict, now: float) -> str | None:
-    """'waiting' while the latch lasts, 'probe' once it has expired (one pending run may then be released), and None
-    when the provider is not latched."""
-    value = latch(state)
+def latch(state: dict):
+    """The unavailable latch of the reserve provider called `default` (the only provider of a config without
+    `providers`): `{'reason', 'since', 'until'[, 'probe']}` or None. `until` is when a probe may be released; `probe`
+    is the pending run released as that probe, while it is active."""
+    return _valid_latch(state.get('provider_latch'))
+
+
+def latch_of(state: dict, name: str = DEFAULT_PROVIDER):
+    """The latch of the provider `name`: the original field for `default`, the `provider_latches` entry for the rest."""
+    if name == DEFAULT_PROVIDER:
+        return latch(state)
+    latches = state.get('provider_latches')
+    return _valid_latch(latches.get(name)) if isinstance(latches, dict) else None
+
+
+def latches(state: dict) -> dict:
+    """Every latch set, by provider name (the original field is `default`'s)."""
+    out = {}
+    stored = state.get('provider_latches')
+    if isinstance(stored, dict):
+        out.update({name: value for name, value in stored.items()
+                    if isinstance(name, str) and _valid_latch(value)})
+    if latch(state):
+        out[DEFAULT_PROVIDER] = state['provider_latch']
+    return out
+
+
+def set_latch(state: dict, name: str, value) -> None:
+    """Set (a dict) or clear (None) the latch of `name` in a state about to be written."""
+    if name == DEFAULT_PROVIDER:
+        state['provider_latch'] = value
+        return
+    stored = dict(state.get('provider_latches') or {})
+    if value is None:
+        stored.pop(name, None)
+    else:
+        stored[name] = value
+    state['provider_latches'] = stored or None
+
+
+def clear_latches(state: dict) -> None:
+    state['provider_latch'] = None
+    state['provider_latches'] = None
+
+
+def streak_of(state: dict, name: str = DEFAULT_PROVIDER) -> int:
+    """Consecutive runs of `name` that ended with a provider error and no result line."""
+    if name == DEFAULT_PROVIDER:
+        value = state.get('run_fail_streak')
+    else:
+        stored = state.get('provider_streaks')
+        value = stored.get(name) if isinstance(stored, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def set_streak(state: dict, name: str, count: int) -> None:
+    if name == DEFAULT_PROVIDER:
+        state['run_fail_streak'] = count
+        return
+    stored = dict(state.get('provider_streaks') or {})
+    if count:
+        stored[name] = count
+    else:
+        stored.pop(name, None)
+    state['provider_streaks'] = stored or None
+
+
+def clear_streaks(state: dict) -> None:
+    state['run_fail_streak'] = 0
+    state['provider_streaks'] = None
+
+
+def ok_of(state: dict, name: str = DEFAULT_PROVIDER):
+    """What the last probe said of `name`: True, False, or None when it was never probed. The summary field
+    `provider_ok` stands for `default` when no per-provider entry exists (a state written before the chain)."""
+    stored = state.get('provider_oks')
+    if isinstance(stored, dict) and isinstance(stored.get(name), bool):
+        return stored[name]
+    return state.get('provider_ok') if name == DEFAULT_PROVIDER and isinstance(state.get('provider_ok'), bool) else None
+
+
+def phase_of(value, now: float) -> str | None:
+    """'waiting' while a latch lasts, 'probe' once it has expired, None without a latch."""
     if value is None:
         return None
     until = value.get('until')
     return 'waiting' if isinstance(until, (int, float)) and not isinstance(until, bool) and until > now else 'probe'
+
+
+def latch_phase(state: dict, now: float, name: str = DEFAULT_PROVIDER) -> str | None:
+    """'waiting' while the latch lasts, 'probe' once it has expired (one pending run may then be released), and None
+    when the provider is not latched."""
+    return phase_of(latch_of(state, name), now)
 
 
 def forced_in_force(state: dict, now: float) -> bool:
@@ -134,7 +220,7 @@ def in_fallback(state: dict, now: float, session=None) -> bool:
 def write(state: dict, now: float) -> None:
     """Atomic write of the stored fields; `written_at` is set here. Raises OSError when the directory is unwritable."""
     os.makedirs(paths.state_dir(), exist_ok=True)
-    data = {k: state.get(k) for k in STATE_FIELDS if k != 'written_at'}
+    data = {k: state.get(k) for k in STATE_FIELDS if k != 'written_at' and (k not in CHAIN_FIELDS or state.get(k))}
     data['written_at'] = now
     fd, tmp = tempfile.mkstemp(dir=paths.state_dir(), prefix='state.', suffix='.tmp')
     try:
@@ -183,14 +269,19 @@ def credential_rejected():
     return data if isinstance(data, dict) and isinstance(data.get('run'), str) else None
 
 
-def mark_credential(run_id: str, now: float, episode) -> bool:
+def mark_credential(run_id: str, now: float, episode, provider=None) -> bool:
     """Record that run `run_id` ended for want of an accepted credential. The first refusal keeps its time. Returns
-    whether the owner is to be told: once per episode while the refusal lasts."""
+    whether the owner is to be told: once per episode while the refusal lasts. `provider` names the chain entry that
+    refused it (a refusal of another entry starts its own record)."""
     with locked():
         previous = credential_rejected() or {}
+        if previous.get('provider') != provider:
+            previous = {}
         notify = previous.get('notified_episode') != episode
         data = {'run': run_id, 'since': previous.get('since', now), 'last_at': now,
                 'notified_episode': episode if notify else previous.get('notified_episode')}
+        if provider:
+            data['provider'] = provider
         os.makedirs(paths.state_dir(), exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=paths.state_dir(), prefix='credential.', suffix='.tmp')
         try:
@@ -207,9 +298,13 @@ def mark_credential(run_id: str, now: float, episode) -> bool:
     return notify
 
 
-def clear_credential() -> bool:
-    """A run signed in: the refusal is over. Returns whether one was recorded."""
+def clear_credential(provider=None) -> bool:
+    """A run signed in: the refusal is over. Returns whether one was recorded. With `provider`, a refusal recorded
+    for another entry of the chain stays."""
     with locked():
+        recorded = credential_rejected()
+        if provider and recorded and recorded.get('provider') not in (None, provider):
+            return False
         try:
             os.unlink(credential_file())
             return True

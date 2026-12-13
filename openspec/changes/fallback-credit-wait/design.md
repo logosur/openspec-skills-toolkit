@@ -10,6 +10,10 @@ an outage that some run already counted: `attempts` stays as it was. Otherwise t
 The read needs no lock shared with the write of the latch. Two runs refused in the same instant at the start of an
 outage may both count it; that is bounded by `runs.max_parallel` and harmless.
 
+With a chain of providers the latch that counts is the one of the last provider that refused the run, since the run
+only comes back to the queue when no other one is left. A refusal that is passed on to the next provider is never an
+attempt, as before.
+
 ## D2 — Everything else stays
 
 - The run goes back to `pending` with the reason `credit_refused`, and `record_end` starts the latch again from the

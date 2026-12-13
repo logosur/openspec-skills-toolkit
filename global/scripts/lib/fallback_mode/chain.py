@@ -1,0 +1,169 @@
+"""The chain of reserve providers: which one serves the next run, and what each one's state is.
+
+The chain is `config.chain(cfg)`: the entries of the `providers` list in order, or the single `provider` object as a
+chain of one called `default` (the original shape, whose behaviour is unchanged: no credential check, no skipping).
+Nothing here reaches outside that list, and nothing here sends a request: the states come from the config, from the
+credential files (read to see whether they resolve, never kept) and from the state file.
+
+A provider's `status`:
+    not_configured  no base URL or no model
+    no_credential   `auth` names a file that is missing, empty or unreadable (only in a `providers` chain): skipped
+    latched         out of credit (or failed runs), waiting for its retry time
+    probe           its latch has expired: one run at a time may try it again
+    down            its health probe said it is not answering
+    unknown         never probed yet
+    ok              usable
+"""
+from __future__ import annotations
+
+import os
+
+from . import config as C
+from . import redact as R
+from . import state as S
+
+USABLE = ('ok', 'unknown', 'probe')   # what the runner may start a run on (a probe only when its slot is free)
+
+
+def token_problem(provider: dict):
+    """Why the credential of `provider` is not available, or None: it names no credential file, or the file resolves
+    under the launcher's own rules (`redact.read_token`). The reason never holds the file's content."""
+    auth = provider.get('auth') or {}
+    path = (auth.get('token_file') or '').strip()
+    if not path:
+        return None
+    env = (auth.get('token_env') or '').strip()
+    if not env:
+        return 'auth.token_env is empty'
+    _token, problem = R.read_token(os.path.realpath(os.path.expanduser(path)), env)
+    return problem
+
+
+def states(cfg: dict, stored: dict, now: float) -> list[dict]:
+    """One entry per provider of the chain, in order: `name`, `provider`, `status`, and `why` (the credential's
+    problem), `latch`, `phase` and `ok` when they apply."""
+    explicit = C.explicit(cfg)
+    out = []
+    for provider in C.chain(cfg):
+        name = provider['name']
+        entry = {'name': name, 'provider': provider, 'status': None, 'why': None,
+                 'latch': S.latch_of(stored, name), 'phase': None, 'ok': S.ok_of(stored, name)}
+        entry['phase'] = S.phase_of(entry['latch'], now)
+        if not (C.provider_base_url(provider) and C.provider_model_set(provider)):
+            entry['status'] = 'not_configured'
+        elif explicit and token_problem(provider):
+            entry['status'], entry['why'] = 'no_credential', token_problem(provider)
+        elif entry['phase'] == 'waiting':
+            entry['status'] = 'latched'
+        elif entry['phase'] == 'probe':
+            entry['status'] = 'probe'
+        else:
+            entry['status'] = 'ok' if entry['ok'] is True else 'down' if entry['ok'] is False else 'unknown'
+        out.append(entry)
+    return out
+
+
+def waiting(entries: list[dict]) -> bool:
+    """True when the work waits for a provider's credit: every provider is latched, or cannot be used for want of a
+    configuration or a credential, and at least one is latched."""
+    return (any(entry['status'] == 'latched' for entry in entries)
+            and all(entry['status'] in ('latched', 'no_credential', 'not_configured') for entry in entries))
+
+
+def credential_blocked(entries: list[dict]) -> bool:
+    """True when no provider can be used and the only reasons are configuration and credentials, at least one of them
+    a missing credential: a run started then ends blocked for the credential, so the owner sees it. A provider that
+    is merely out of credit or not answering never makes a run end this way: the work waits for it."""
+    return (any(entry['status'] == 'no_credential' for entry in entries)
+            and all(entry['status'] in ('no_credential', 'not_configured') for entry in entries))
+
+
+def pick(cfg: dict, stored: dict, now: float, run_id=None, exclude=()):
+    """The provider that serves a run that is about to start: the first of the chain, in order, whose status is
+    usable and which is not in `exclude`; an expired latch counts only while its probe slot is free or belongs to
+    `run_id`. None when there is none. A chain of one `default` always serves (the original behaviour: the launcher
+    judges the provider), unless excluded."""
+    if not C.explicit(cfg):
+        entry = states(cfg, stored, now)[0]
+        return None if entry['name'] in exclude else entry
+    for entry in states(cfg, stored, now):
+        if entry['name'] in exclude:
+            continue
+        if entry['status'] in ('ok', 'unknown'):
+            return entry
+        if entry['status'] == 'probe' and (entry['latch'].get('probe') in (None, run_id)):
+            return entry
+    return None
+
+
+def launchable(cfg: dict, stored: dict, now: float):
+    """The provider an interactive session uses when none is named: the first that is configured, has its credential
+    and is not waiting out a latch (its health is the launcher's own business)."""
+    for entry in states(cfg, stored, now):
+        if entry['status'] in ('ok', 'unknown', 'probe', 'down'):
+            return entry
+    return None
+
+
+def describe(entry: dict, stamp) -> str:
+    """The one-phrase state of a provider, as `status` says it."""
+    status = entry['status']
+    if status == 'ok' or status == 'unknown':
+        return 'ok' if status == 'ok' else 'ok (not probed yet)'
+    if status == 'not_configured':
+        return 'not configured'
+    if status == 'no_credential':
+        return 'no credential (skipped)'
+    if status == 'down':
+        return 'not answering'
+    latch = entry['latch'] or {}
+    why = 'out of credit' if latch.get('reason') == 'credit_refused' else 'not answering'
+    when = f'{why} since {stamp(latch.get("since"))}, retry {stamp(latch.get("until"))}'
+    return when if status == 'latched' else when + ' (a probe may run)'
+
+
+def summary_ok(cfg: dict, oks: dict, previous):
+    """The one health value for the chain: True when some provider that can be used answers, False when some was
+    probed and none answers, else `previous`."""
+    seen = [oks[entry['name']] for entry in states(cfg, {'provider_oks': oks}, 0)
+            if entry['status'] != 'not_configured' and entry['status'] != 'no_credential'
+            and isinstance(oks.get(entry['name']), bool)]
+    if any(seen):
+        return True
+    return False if seen else previous
+
+
+def dispatch_pick(cfg: dict, stored: dict, rows: list[dict], row: dict, now: float, in_fallback: bool, latest):
+    """The provider entry a pending run may start on, or None, for the dispatcher. In order, the first provider that
+    is ready (it answers and no latch holds it) when the machine is in fallback or the run is immediate, or whose
+    expired latch lets this run go as its probe (the oldest pending run, one at a time per provider; `latest()` reads
+    the state again because a run started in this pass may already have taken the probe). A provider waiting out a
+    latch, down or not yet probed is passed over; when no provider can be used only because credentials are missing,
+    the run starts all the same and ends blocked for the credential (R3), so the owner sees it."""
+    entries = states(cfg, stored, now)
+    for entry in entries:
+        status = entry['status']
+        if status == 'probe':
+            if not ((in_fallback and entry['ok'] is True) or row.get('immediate')):
+                continue
+            fresh = next((e for e in states(cfg, latest(), now) if e['name'] == entry['name']), None)
+            if fresh is None or fresh['status'] != 'probe' or not _probe_allows(fresh['latch'], rows, row):
+                continue
+            return entry
+        if status == 'ok' and (in_fallback or row.get('immediate')):
+            return entry
+    if credential_blocked(entries) and (in_fallback or row.get('immediate')):
+        return {'name': None, 'status': 'no_credential', 'provider': None}
+    return None
+
+
+def _probe_allows(latch, rows, row) -> bool:
+    """Under an expired latch exactly one pending run may start: the one already released while it is still active,
+    else the oldest pending run (`rows` is in queue order)."""
+    released = (latch or {}).get('probe')
+    if not released:
+        return row['id'] == next((other['id'] for other in rows if other.get('status') == 'pending'), None)
+    if released == row['id']:
+        return True
+    return not any(other['id'] == released and other.get('status') in ('pending', 'running', 'settling')
+                   for other in rows)

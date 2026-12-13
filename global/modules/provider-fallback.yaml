@@ -3,8 +3,9 @@ summary: >-
   Moves the machine's automatic model work to a reserve provider (any endpoint configured in the piece) while the
   plan's usage is nearly spent, and back when it recovers. fallback-mode reads usage through account-switch's shared
   cache, decides the mode with a threshold per window and hysteresis, keeps one state file that hooks read without
-  network, and sends a desktop notice at each change. When the provider runs out of credit the work waits: nothing
-  falls through to another provider or to the plan.
+  network, and sends a desktop notice at each change. The reserve can be one provider or an ordered list of them
+  (`providers`): a provider out of credit hands the run to the next one of the list, and when every one of them is out
+  the work waits: nothing falls through to a provider that is not on the list or to the plan.
 depends: [core]
 requires:
   python: "3.10"

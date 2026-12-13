@@ -101,6 +101,14 @@ desarrollador no se mueven.
      `fallback-mode status` lo dice también («credential REJECTED», con el run y la hora) hasta que un run entra, y
      el dueño ya recibió un aviso: la supervisora no le escribe otro.
    - `check_failed`: el modelo terminó bien y su comprobación falló.
+   - **Con una cadena de proveedores** (`providers`): `fallback-mode status` lista cada proveedor en orden con un solo
+     estado: `ok`, `out of credit since <hora>, retry <hora>`, `no credential (skipped)`, `not answering` o `not
+     configured`, y el resumen sigue diciendo `provider ok` mientras al menos uno se pueda usar. `run list`, `run
+     result` y `run wait` dicen qué proveedor sirvió el run y cuáles lo rechazaron antes (`refused for credit by …`):
+     un run que pasó al segundo proveedor no es un fallo y no se reencola. Solo cuando `status` dice que todos están
+     fuera (`every reserve provider is out`) el trabajo espera, y es el mismo caso de `pending credit_refused` de abajo.
+     Un `blocked credential` con la cadena nombra los proveedores y por qué cada uno no se pudo usar: `fallback-mode
+     doctor` revisa cada uno y falla solo si ninguno es utilizable.
    - `pending credit_refused` también cubre el HTTP 429 «usage limit reached» de un proveedor, si la configuración lo
      declara (`credit_refusal_pattern`: `{"statuses": [402, 429], "body_regex": "usage limit reached"}`).
 2. **Su commit verificado también está en su cuarentena**, sin extraer ni publicar: no se adelanta la rama ni se

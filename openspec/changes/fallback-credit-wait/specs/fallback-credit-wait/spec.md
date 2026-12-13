@@ -4,7 +4,8 @@
 A refusal for credit recorded while the `credit_refused` provider latch is already set SHALL leave the run's
 `attempts` as it was; the run SHALL go back to `pending credit_refused` and the latch SHALL start again. Only a
 refusal recorded with no `credit_refused` latch set SHALL increase `attempts`, and a run SHALL end
-`failed credit_refused` only when that count reaches `runs.max_attempts`.
+`failed credit_refused` only when that count reaches `runs.max_attempts`. With several providers, the latch looked at
+SHALL be the one of the last provider that refused the run.
 
 #### Scenario: A refused probe keeps its attempts
 - **GIVEN** a run whose first refusal set the latch, with `attempts` 1, and the retry interval passed
@@ -25,6 +26,11 @@ refusal recorded with no `credit_refused` latch set SHALL increase `attempts`, a
 - **GIVEN** a `failed_runs` latch set and a run with `attempts` 0
 - **WHEN** the provider refuses that run for credit
 - **THEN** the run is `pending` with `attempts` 1
+
+#### Scenario: The whole chain is out for longer than the cap
+- **GIVEN** `runs.max_attempts` 2 and the providers `alpha` and `beta`, both refusing for credit
+- **WHEN** the same run is released as the probe and refused by both three more times
+- **THEN** it is still `pending` with `attempts` 1 and `refused_by` `alpha`, `beta`
 
 #### Scenario: No readable state
 - **GIVEN** no fresh stored state and a run with `attempts` 0

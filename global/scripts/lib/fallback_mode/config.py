@@ -20,9 +20,14 @@ except ImportError:  # no helper, or one older than load_checked: the code's def
     def _load_checked(piece, defaults):
         return dict(defaults)
 
+import re
+
 from . import plan
 
 PIECE = 'fallback-mode'
+DEFAULT_PROVIDER = 'default'   # the name of the provider a config without `providers` has: the `provider` object
+PROVIDER_NAME = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')   # kebab-case, short
+PROVIDER_NAME_MAX = 32
 
 DEFAULTS = {
     'enabled': False,
@@ -59,6 +64,15 @@ DEFAULTS = {
         # {'statuses': [402, 429], 'body_regex': 'usage limit reached'}; a bare 429 is an ordinary rate limit.
         'credit_refusal_pattern': {'statuses': [402], 'body_regex': ''},
     },
+    # An ordered chain of reserve providers: a list of objects with the fields of `provider` plus a required `name`
+    # (short, kebab-case, unique in the list). Each run goes to the first entry that is usable (configured, its
+    # credential available when `auth` names one, not out of credit); an entry that refuses a run for lack of credit
+    # is latched and the same run goes at once to the next one; when every entry is out, the work waits. Nothing
+    # outside this list is ever used, and nothing in it turns on paid balance or extra usage: list only plans of a
+    # fixed quota. With no valid entry the chain is the `provider` object above, a chain of one named `default`; with
+    # valid entries `providers` wins and `provider` is ignored (status says so when both are set). The credential of
+    # each entry is read from its own file when a run starts; no entry ever sees another's.
+    'providers': [],
     # The launcher's own environment. The CLI's is narrower: no variable of the desktop session and no location only
     # the gate needs reaches it whatever this list says (claude-fallback, NEVER_IN_CHILD; design D18).
     'env_keep': ['HOME', 'USER', 'LOGNAME', 'PATH', 'SHELL', 'LANG', 'LC_*', 'TERM', 'COLORTERM', 'TMPDIR', 'XDG_*',
@@ -191,6 +205,26 @@ def _percent_map(value, default: dict) -> dict:
     return out or _copy(default)
 
 
+def _providers(value) -> list[dict]:
+    """The `providers` chain entry by entry, in list order: an item that is not an object, or whose `name` is not a
+    short kebab-case string, or repeats an earlier name, is dropped; the fields of a kept item are checked like those
+    of `provider` (a field of the wrong shape keeps its default, which leaves the item unusable rather than wrong)."""
+    if not isinstance(value, list):
+        return []
+    out, seen = [], set()
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        name = item.get('name')
+        if not isinstance(name, str) or len(name) > PROVIDER_NAME_MAX or not PROVIDER_NAME.fullmatch(name) \
+                or name in seen:
+            continue
+        seen.add(name)
+        entry = _nested(item, DEFAULTS['provider'], NESTED_POSITIVE['provider'])
+        out.append(dict(entry, name=name))
+    return out
+
+
 def _copy(value):
     if isinstance(value, dict):
         return {k: _copy(v) for k, v in value.items()}
@@ -199,7 +233,7 @@ def _copy(value):
 
 def load() -> dict:
     """The effective config: shipped defaults overlaid by the machine's piece, every value checked."""
-    flat = {k: v for k, v in DEFAULTS.items() if not isinstance(v, dict)}
+    flat = {k: v for k, v in DEFAULTS.items() if not isinstance(v, dict) and k != 'providers'}
     cfg = _load_checked(PIECE, flat)
     for key in POSITIVE:
         if not cfg[key]:
@@ -211,8 +245,13 @@ def load() -> dict:
     for key, default in DEFAULTS.items():
         if key == 'threshold_pct_by_window':
             cfg[key] = _percent_map(nested.get(key), default)
+        elif key == 'providers':
+            cfg[key] = _providers(nested.get(key))
         elif isinstance(default, dict):
             cfg[key] = _nested(nested.get(key), default, NESTED_POSITIVE.get(key, ()), NESTED_INTEGER.get(key, ()))
+    if cfg['providers']:
+        # `providers` wins: the `provider` object is ignored, so nothing that missed the chain can read it by mistake
+        cfg['provider'] = _copy(DEFAULTS['provider'])
     cfg['windows'] = cfg['windows'] or list(DEFAULTS['windows'])
     # entry by entry, like the nested objects: a bad entry is dropped and can match no project, the good ones stay
     cfg['plan_projects'] = plan.clean(nested.get('plan_projects'))
@@ -228,12 +267,70 @@ def _raw_nested() -> dict:
         return {}
 
 
+def chain(cfg: dict) -> list[dict]:
+    """The reserve providers in priority order, each a copy with its `name`: the valid entries of `providers` when
+    there are any, else the `provider` object as a chain of one named `default`."""
+    entries = cfg.get('providers')
+    if isinstance(entries, list) and entries:
+        return [dict(entry) for entry in entries]
+    return [dict(cfg.get('provider') or {}, name=DEFAULT_PROVIDER)]
+
+
+def explicit(cfg: dict) -> bool:
+    """True when the chain comes from `providers` (a chain of one `default` from `provider` is the legacy shape)."""
+    return bool(cfg.get('providers'))
+
+
+def provider_named(cfg: dict, name: str):
+    """The chain entry called `name`, or None."""
+    return next((entry for entry in chain(cfg) if entry['name'] == name), None)
+
+
+def names(cfg: dict) -> list[str]:
+    return [entry['name'] for entry in chain(cfg)]
+
+
+def for_provider(cfg: dict, name: str) -> dict:
+    """`cfg` with `provider` set to the chain entry `name` (which carries its `name`), so that everything that reads
+    one provider's settings (the probe, the launcher, the sandbox, the credential, the refusal pattern) reads that
+    entry's. The chain itself stays in the copy. An unknown name is a ValueError."""
+    entry = provider_named(cfg, name)
+    if entry is None:
+        raise ValueError(f'no reserve provider is called {name!r}')
+    return dict(cfg, provider=entry)
+
+
+def current_name(cfg: dict) -> str:
+    """The name of the provider `cfg['provider']` stands for (`for_provider` sets it; a plain config is `default`)."""
+    return (cfg.get('provider') or {}).get('name') or DEFAULT_PROVIDER
+
+
+def ignored_provider(cfg: dict) -> bool:
+    """True when `providers` is in force and the machine's file also sets the `provider` object, which is then
+    ignored (status says so)."""
+    if not explicit(cfg):
+        return False
+    raw = _raw_nested().get('provider')
+    return isinstance(raw, dict) and any(isinstance(raw.get(key), str) and raw[key].strip()
+                                         for key in ('base_url', 'model'))
+
+
+def provider_model_set(provider: dict) -> bool:
+    return bool((provider.get('model') or '').strip())
+
+
+def provider_base_url(provider: dict) -> str:
+    return (provider.get('base_url') or '').strip()
+
+
 def model_set(cfg: dict) -> bool:
-    return bool((cfg.get('provider') or {}).get('model', '').strip())
+    """True when some provider of the chain names a model."""
+    return any(provider_model_set(entry) for entry in chain(cfg))
 
 
 def base_url(cfg: dict) -> str:
-    return ((cfg.get('provider') or {}).get('base_url') or '').strip()
+    """The base URL of the first provider of the chain that has one ('' when none has)."""
+    return next((url for url in (provider_base_url(entry) for entry in chain(cfg)) if url), '')
 
 
 def ready(cfg: dict) -> str | None:
