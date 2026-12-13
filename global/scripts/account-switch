@@ -785,6 +785,8 @@ RC_FAILED = re.compile(r"\b(?:Failed to|Cannot) toggle remote control for (local
 LOGOUT = re.compile(r"\[LocalSessionManager\] Account logged out|\[account\] Navigated to /logout")
 APP_INIT = re.compile(r"\[LocalSessionManager\] Initialization succeeded\b.*?\baccountId=([0-9A-Za-z_-]+), "
                       r"orgId=([0-9A-Za-z_-]+), existingSessions=(\d+)")
+APP_LOADED = re.compile(r"\bLoaded (\d+) persisted sessions from ([^\r\n(]+?)(?:\s+\((?:(\d+) archived deferred\b)?|\s*$)")
+APP_DEFERRED = re.compile(r"\bLoaded \d+ deferred archived sessions from ([^\r\n(]+?)(?:\s+\(|\s*$)")
 LOGOUT_BEFORE = 60 * 60   # the logout of the old account is looked for this far before the switch: signing in takes time
 LOGOUT_BURST = 30         # the "Disabling" lines of the logout are written within this of it
 APP_CONFIG = os.environ.get("ACCOUNT_SWITCH_APP_CONFIG") or os.path.join(os.path.dirname(APP_SESSIONS),
@@ -2655,11 +2657,29 @@ def audit_app_init(event, lines):
     """(b) The count the app logged when it opened the new account equals the records that existed then."""
     title = "la app cargó todas las sesiones al abrir la cuenta nueva"
     start = logout_moment(event, lines) or event["at"] - LOGOUT_BEFORE
-    init = next(((at, int(m.group(3))) for at, text in lines for m in [APP_INIT.search(text)]
-                 if m and [m.group(1), m.group(2)] == list(event["to"]) and start <= at <= event["at"] + TASKS_AFTER), None)
-    if init is None:
-        return _check("app_init", title, "unknown", ["el registro de la app no muestra cuándo abrió la cuenta nueva"])
-    at, logged = init
+    target = list(event["to"])
+    loaded = next(
+        ((idx, at, int(m.group(1)), int(m.group(3) or 0))
+         for idx, (at, text) in enumerate(lines) for m in [APP_LOADED.search(text)]
+         if m and os.path.normpath(m.group(2)).split(os.sep)[-2:] == target and start <= at <= event["at"] + TASKS_AFTER),
+        None,
+    )
+    if loaded is not None:
+        idx, at, opened, archived = loaded
+        if archived > 0 and not any(
+            m and os.path.normpath(m.group(1)).split(os.sep)[-2:] == target
+            for _, text in lines[idx + 1:] for m in [APP_DEFERRED.search(text)]
+        ):
+            return _check("app_init", title, "unknown", ["la app aún no ha cargado las archivadas"])
+        logged = opened + archived
+        note = f"{opened} sesiones abiertas y {archived} archivadas cargadas a las {hhmm(at)}"
+    else:
+        init = next(((at, int(m.group(3))) for at, text in lines for m in [APP_INIT.search(text)]
+                     if m and [m.group(1), m.group(2)] == target and start <= at <= event["at"] + TASKS_AFTER), None)
+        if init is None:
+            return _check("app_init", title, "unknown", ["el registro de la app no muestra cuándo abrió la cuenta nueva"])
+        at, logged = init
+        note = f"{logged} sesiones cargadas a las {hhmm(at)}"
     existed = 0
     for path in glob.glob(os.path.join(APP_SESSIONS, *event["to"], "local_*.json")):
         created = load(path, {}).get("createdAt")
@@ -2668,7 +2688,6 @@ def audit_app_init(event, lines):
     if logged < existed:
         return _check("app_init", title, "difference",
                       [f"la app cargó {logged} sesiones a las {hhmm(at)} y había {existed} registros"])
-    note = f"{logged} sesiones cargadas a las {hhmm(at)}"
     if logged > existed:
         note += f"; {logged - existed} se han borrado desde entonces"
     return _check("app_init", title, "ok", [note])
