@@ -314,7 +314,10 @@ class DecideTests(unittest.TestCase):
     def test_decide_the_shipped_default_is_90_for_both_windows(self):
         self.assertEqual(C.DEFAULTS['threshold_pct'], 90)
         self.assertEqual(C.DEFAULTS['threshold_pct_by_window'], {'five_hour': 90, 'seven_day': 90})
-        self.assertEqual(C.load()['threshold_pct_by_window'], {'five_hour': 90, 'seven_day': 90})
+        # an empty config directory: the machine's own piece may set other thresholds
+        with tempfile.TemporaryDirectory(prefix='fallback-mode-test-') as empty, \
+                mock.patch.dict(os.environ, {'CLAUDE_TOOLKIT_CONFIG_DIR': empty}):
+            self.assertEqual(C.load()['threshold_pct_by_window'], {'five_hour': 90, 'seven_day': 90})
 
     def test_decide_exit_is_ten_points_below_each_windows_threshold(self):
         cfg = cfg_of(threshold_pct_by_window={'five_hour': 90, 'seven_day': 95})
@@ -2759,6 +2762,10 @@ class LauncherAuthTests(Base):
         os.makedirs(denied)
         with open(os.path.join(denied, 'synthetic.txt'), 'w') as fh:
             fh.write('synthetic-private-marker')
+        # a script names the file: a CLI that checks its Read rules against a command refuses the path itself, and then
+        # the sandbox, which is what this test is about, is never reached
+        with open(os.path.join(self.outside(), 'read_denied.py'), 'w') as fh:
+            fh.write(f"print(open('{denied}/synthetic.txt').read())\n")
         outer = self
         self.tool_results = []
 
@@ -2791,7 +2798,7 @@ class LauncherAuthTests(Base):
                     return
                 self.answer({'id': 'msg_synthetic_tool', 'type': 'message', 'role': 'assistant', 'model': 'm:cloud',
                              'content': [{'type': 'tool_use', 'id': 'toolu_synthetic', 'name': 'Bash',
-                                          'input': {'command': f'cat {denied}/synthetic.txt'}}],
+                                          'input': {'command': 'python3 read_denied.py'}}],
                              'stop_reason': 'tool_use', 'stop_sequence': None,
                              'usage': {'input_tokens': 1, 'output_tokens': 1}})
 
@@ -3291,7 +3298,11 @@ class LauncherContextRealCliTests(Base):
         secret = [path for path in self.files if re.search('|'.join(C.load()['secret_patterns']), path)
                   or path.startswith(os.path.realpath(self.queue) + os.sep)]
         plain = [path for path in self.files if path not in secret]
-        read_plain = 'cat ' + ' '.join("'" + path + "'" for path in plain)
+        # through a script, so that the CLI's Read rules, which also match the paths of a command, do not answer first
+        with open(os.path.join(self.work, 'read_plain.py'), 'w') as fh:
+            fh.write('for path in %r:\n    try:\n        print(open(path).read())\n'
+                     '    except OSError as exc:\n        print(exc.strerror)\n' % (plain,))
+        read_plain = 'python3 read_plain.py'
         # another process of the user, whose environment holds a canary: the sandbox has its own process table
         sleeper = subprocess.Popen(['sleep', '120'], env=dict(os.environ, SYNTHETIC_SECRET=f'{self.CANARY} environ'))
         self.addCleanup(sleeper.wait)
@@ -3328,7 +3339,7 @@ class LauncherContextRealCliTests(Base):
         self.assertEqual(len(results), 7, 'the stub commands did not run in the run')
         # the plain read ran in the sandbox and found nothing (every file hidden); the others were refused
         self.assertNotIn('hook error', results['toolu_synthetic_0'])
-        self.assertIn('No such file', results['toolu_synthetic_0'])
+        self.assertEqual(results['toolu_synthetic_0'].count('No such file'), len(plain), results['toolu_synthetic_0'])
         self.assertNotIn('hook error', results['toolu_synthetic_1'])
         self.assertIn('Error', results['toolu_synthetic_1'])
         for index in range(2, 6):
